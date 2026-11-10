@@ -1,0 +1,285 @@
+"""The aggregates a twin of a table is built from: the distribution of each asked column within
+a population, the number of rows of that population with every asked cell filled, and the rank
+correlations among a subset of the columns.
+
+What leaves the operation, and why. A numeric column leaves as 99 quantiles (1% to 99%), a mean
+and a spread, and only when at least ``MIN_QUANTILE_ROWS`` rows hold a value; the smallest and
+the largest value never leave, because one row alone is an extreme. A categorical column leaves as
+its level labels with their counts; a level that fewer than ``min_cell`` rows hold has no label and
+joins one merged group. That group always holds at least ``min_cell`` rows: when the rare levels
+hold fewer, the smallest shown level joins them, so the group count cannot be subtracted from the
+total to find a rare level. A cell is read as the analysis reads it: stripped, a stored number
+``1.0`` equal to ``1``, and a missing code of the column spec counted as missing. A correlation
+leaves as a rounded rank coefficient, and as nothing when fewer than ``min_cell`` rows hold both
+columns. No row, no cell of a single row and no relation to any column outside ``related`` leaves. A
+population or a complete-case set with fewer than ``min_cell`` rows answers with an error.
+
+Which rows. With ``rows`` the answer reads only the rows of the named parts of the exploration
+split, chosen before the population filter, so a release can leave the confirmation rows out;
+without it every row of the table is read."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+import numpy as np
+import pandas as pd
+from pydantic import BaseModel, Field
+
+from logos_tables.masks import number_text
+from logos_tables.split import PART_NAMES, split_labels
+
+Answer = dict[str, Any]
+
+#: The quantile levels of a numeric column: 0.01 to 0.99.
+QUANTILE_LEVELS = [round(i / 100, 2) for i in range(1, 100)]
+UNKNOWN_COLUMN = "a column of the request is not in the table"
+TOO_FEW_ROWS = "the population has fewer than min_cell rows"
+DECIMALS = 6
+#: Fewest filled values for which quantiles leave. With fewer, 99 interpolated quantiles to six
+#: decimals pin down the order statistics, the smallest and the largest included.
+MIN_QUANTILE_ROWS = 100
+
+
+class Column(BaseModel):
+    name: str
+    kind: Literal["numeric", "categorical"]
+    levels: list[str] = []  # the order of a categorical column; empty: most frequent first
+    missing: list[str | int | float] = []  # codes whose cells count as missing
+
+
+class Filter(BaseModel):
+    """Rows kept: those whose cell is one of ``levels`` and, when bounds are given, a number
+    within them (both ends included)."""
+
+    variable: str
+    levels: list[str] = []
+    min: float | None = None
+    max: float | None = None
+
+
+class Rows(BaseModel):
+    """The parts of the exploration split the answer reads: the rows whose label (from
+    ``split_labels`` of the table's length, the file's sha256, the fractions and, for a split by
+    unit, the ``unit_column``) is in ``parts``."""
+
+    seed_sha256: str
+    fractions: dict[str, float]
+    unit_column: str | None = None  # absent: the split drew every row on its own
+    parts: list[Literal["exploration", "confirmation", "reserve"]]
+
+
+class RelationsArgs(BaseModel):
+    columns: list[Column]
+    related: list[str] = []
+    population: list[Filter] = []
+    min_cell: int = Field(ge=1)
+    max_levels: int = Field(ge=2)
+    rows: Rows | None = None  # absent: every row of the table
+
+
+def _code_text(code: str | int | float) -> str:
+    return number_text(float(code)) if isinstance(code, (int, float)) else str(code).strip()
+
+
+def _is_number(code: str | int | float) -> bool:
+    try:
+        float(code)
+    except ValueError:
+        return False
+    return True
+
+
+def _alias(text: str) -> str:
+    """A number written as text in its short form (``1.0`` is ``1``); other text as it is."""
+    try:
+        return number_text(float(text))
+    except (ValueError, OverflowError):
+        return text
+
+
+def _texts(series: pd.Series, missing: list[str | int | float]) -> pd.Series:
+    """The cells as stripped text; an empty cell, a missing cell and a missing code are NaN. A
+    stored number ``7.0`` is ``7``. The same reading as ``logos_analysis.frame``, which this
+    package cannot import (that package imports this one)."""
+    if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+        mapping = {u: number_text(float(u)) for u in series.dropna().unique()}
+        text = series.map(mapping).astype(object)
+    else:
+        text = series.map(lambda x: np.nan if pd.isna(x) else str(x).strip()).astype(object)
+    text = text.mask(text == "")
+    if missing:
+        coded = text.isin({_code_text(c) for c in missing})
+        numbers = [float(c) for c in missing if _is_number(c)]
+        if numbers:
+            coded = coded | pd.to_numeric(text, errors="coerce").isin(numbers)
+        text = text.mask(coded)
+    return text
+
+
+def _numbers(series: pd.Series, missing: list[str | int | float]) -> pd.Series:
+    numbers = pd.to_numeric(_texts(series, missing), errors="coerce").astype(float)
+    return numbers.mask(~np.isfinite(numbers))
+
+
+def _part_rows(frame: pd.DataFrame, rows: Rows | None) -> pd.DataFrame:
+    """The rows of the named parts; every row when none are named."""
+    if rows is None:
+        return frame
+    if rows.unit_column is not None and rows.unit_column not in frame.columns:
+        raise ValueError(f"the split is by unit {rows.unit_column}, a column the table lacks")
+    units = None if rows.unit_column is None else frame[rows.unit_column]
+    labels = split_labels(len(frame), rows.seed_sha256, rows.fractions, units)
+    wanted = [code for code, name in PART_NAMES.items() if name in rows.parts]
+    return frame[np.isin(labels, wanted)]
+
+
+def _population(frame: pd.DataFrame, a: RelationsArgs) -> pd.DataFrame:
+    keep = pd.Series(True, index=frame.index)
+    codes = {c.name: c.missing for c in a.columns}
+    for f in a.population:
+        cells = frame[f.variable]
+        missing = codes.get(f.variable, [])
+        if f.levels:
+            wanted = {_alias(_code_text(v)) for v in f.levels}
+            aliased = _texts(cells, missing).map(lambda t: t if pd.isna(t) else _alias(t))
+            keep &= aliased.isin(wanted)
+        if f.min is not None or f.max is not None:
+            values = _numbers(cells, missing)
+            keep &= values.notna()
+            if f.min is not None:
+                keep &= values >= f.min
+            if f.max is not None:
+                keep &= values <= f.max
+    return frame[keep]
+
+
+def _round(value: float) -> float:
+    return round(float(value), DECIMALS)
+
+
+def _numeric(values: pd.Series) -> Answer:
+    present = values.dropna().to_numpy(dtype=float)
+    out: Answer = {
+        "kind": "numeric",
+        "n_missing": int(len(values) - len(present)),
+        "quantiles": None,
+        "mean": None,
+        "sd": None,
+        "integer": bool(len(present) > 0 and np.all(np.mod(present, 1) == 0)),
+    }
+    if len(present) >= MIN_QUANTILE_ROWS:
+        points = np.quantile(present, QUANTILE_LEVELS)
+        out["quantiles"] = {
+            "levels": QUANTILE_LEVELS,
+            "values": [_round(v) for v in points],
+        }
+        # three significant digits: an exact mean with the quantiles solves for the order statistics
+        out["mean"] = float(f"{present.mean():.3g}")
+        if len(present) > 1:
+            out["sd"] = _round(present.std(ddof=1))
+    return out
+
+
+def _level_order(counts: pd.Series, given: list[str], min_cell: int, max_levels: int) -> list[str]:
+    """The labels that may show, in order: the given levels that no row holds or at least
+    ``min_cell`` rows hold, then the others by descending count (ties by label); at most
+    ``max_levels``."""
+    shown: list[str] = []
+    for level in given:
+        n = int(counts.get(level, 0))
+        if (n == 0 or n >= min_cell) and level not in shown:
+            shown.append(level)
+    rest = sorted(
+        (str(k) for k, n in counts.items() if n >= min_cell and k not in shown),
+        key=lambda k: (-int(counts[k]), k),
+    )
+    return (shown + rest)[:max_levels]
+
+
+def _categorical(values: pd.Series, column: Column, a: RelationsArgs) -> tuple[Answer, pd.Series]:
+    """The answer for one categorical column, and its codes (the index in the shown order, the
+    merged levels sharing the next code after the shown ones; missing stays missing)."""
+    values = _texts(values, column.missing)
+    text = values.dropna()
+    counts = text.value_counts()
+    shown = _level_order(counts, column.levels, a.min_cell, a.max_levels)
+    total = int(counts[~counts.index.isin(shown)].sum())
+    while 0 < total < a.min_cell:
+        # a small merged group would give its size away as the rows left over: a shown level joins
+        joinable = [k for k in shown if int(counts.get(k, 0)) > 0]
+        if not joinable:
+            break
+        smallest = min(reversed(joinable), key=lambda k: int(counts[k]))
+        shown.remove(smallest)
+        total += int(counts[smallest])
+    hidden = counts[~counts.index.isin(shown)]
+    merged = {"levels": int(len(hidden)), "count": total} if len(hidden) else None
+    out: Answer = {
+        "kind": "categorical",
+        "n_missing": int(len(values) - len(text)),
+        "levels": [{"label": k, "count": int(counts.get(k, 0))} for k in shown],
+        "merged": merged,
+    }
+    code = {k: i for i, k in enumerate(shown)}
+    codes = values.map(lambda v: np.nan if pd.isna(v) else code.get(v, len(shown)))
+    return out, codes.astype(float)
+
+
+def _spearman(x: pd.Series, y: pd.Series) -> float | None:
+    rx, ry = x.rank(method="average").to_numpy(), y.rank(method="average").to_numpy()
+    if rx.std() == 0 or ry.std() == 0:
+        return None
+    return _round(np.corrcoef(rx, ry)[0, 1])
+
+
+def _correlation(coded: dict[str, pd.Series], related: list[str], a: RelationsArgs) -> Answer:
+    matrix: list[list[float | None]] = []
+    n_min: int | None = None
+    for i, first in enumerate(related):
+        row: list[float | None] = []
+        for j, second in enumerate(related):
+            if i == j:
+                row.append(1.0)
+                continue
+            both = coded[first].notna() & coded[second].notna()
+            n = int(both.sum())
+            n_min = n if n_min is None else min(n_min, n)
+            row.append(
+                _spearman(coded[first][both], coded[second][both]) if n >= a.min_cell else None
+            )
+        matrix.append(row)
+    if n_min is None:  # fewer than two columns: no pair
+        n_min = int(coded[related[0]].notna().sum()) if related else 0
+    return {"columns": related, "matrix": matrix, "n_min": n_min, "method": "spearman"}
+
+
+def relations(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    a = RelationsArgs.model_validate(args)
+    names = [c.name for c in a.columns]
+    wanted = {*names, *a.related, *(f.variable for f in a.population)}
+    if not wanted <= {str(c) for c in frame.columns} or not set(a.related) <= set(names):
+        return {"error": UNKNOWN_COLUMN}
+    rows = _population(_part_rows(frame, a.rows), a)
+    if len(rows) < a.min_cell:
+        return {"error": TOO_FEW_ROWS}
+    columns: Answer = {}
+    coded: dict[str, pd.Series] = {}
+    for column in a.columns:
+        if column.kind == "numeric":
+            values = _numbers(rows[column.name], column.missing)
+            if int(values.notna().sum()) < MIN_QUANTILE_ROWS:
+                return {"error": TOO_FEW_ROWS}
+            columns[column.name] = _numeric(values)
+            coded[column.name] = values
+        else:
+            columns[column.name], coded[column.name] = _categorical(rows[column.name], column, a)
+    filled = int(pd.DataFrame(coded, index=rows.index).notna().all(axis=1).sum())
+    if filled < a.min_cell:
+        return {"error": TOO_FEW_ROWS}
+    return {
+        "n": int(len(rows)),
+        "complete": filled,
+        "columns": columns,
+        "correlation": _correlation(coded, a.related, a),
+    }

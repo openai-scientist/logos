@@ -1,0 +1,243 @@
+"""Measurable oddities of numeric columns that code reports, so that no agent has to notice them:
+a code that many rows share at an end of a column, far from every other value, values far from
+the median or a lopsided middle in one column, two columns that move almost together, and a
+column recorded in another unit in some groups of rows.
+
+Each function returns names, levels and counts only. A value leaves only when at least five rows
+hold it; a relation between a column and another leaves as the fact that they move together, with
+no coefficient."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from logos_tables.quality import suppress_counts
+
+MIN_CODE_ROWS = 5  # fewest rows that share a suspect code
+MIN_CODE_SHARE = 0.002  # least share of the non-missing rows that share a suspect code
+CODE_DISTANCE = 10.0  # robust spreads between a suspect code and the rest of the column
+MAD_SCALE = 1.4826  # makes the median absolute deviation a standard deviation for normal data
+IQR_SCALE = 0.7413  # makes the interquartile range a standard deviation for normal data
+NEAR_COPY_R = 0.98  # least absolute Pearson correlation of two columns that move together
+NEAR_COPY_ROWS = 30  # fewest rows that hold both columns
+SCALE_GROUP_ROWS = 30  # fewest rows of a group that is compared
+SCALE_MAX_LEVELS = 20  # most levels of a column that groups the rows
+SCALE_TOLERANCE = 0.25  # a ratio from a fifth less to a quarter more counts as that power
+SCALE_POWERS = (10, 100, 1000)
+
+
+def _numbers(series: pd.Series) -> pd.Series:
+    """The finite numbers of a column; a cell that is not a number is missing."""
+    numbers = pd.to_numeric(series, errors="coerce")
+    return numbers[np.isfinite(numbers)].astype(float)
+
+
+def _code_of(text: str) -> float | None:
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _spread(values: pd.Series) -> float:
+    """The robust spread of a column: the median absolute deviation, or the interquartile range
+    when half the rows share one value. Both are scaled to a standard deviation of normal data."""
+    mad = float((values - values.median()).abs().median())
+    if mad > 0:
+        return MAD_SCALE * mad
+    return IQR_SCALE * float(values.quantile(0.75) - values.quantile(0.25))
+
+
+def _stranded(numbers: pd.Series, floor: int, side: int) -> list[tuple[float, int]]:
+    """The values at one end of a column (``side`` 1 the top, -1 the bottom) that each hold at
+    least ``floor`` rows and stand more than ``CODE_DISTANCE`` spreads from every other value."""
+    found: list[tuple[float, int]] = []
+    rest = numbers
+    while not rest.empty:
+        value = float(rest.max() if side > 0 else rest.min())
+        rows = int((rest == value).sum())
+        rest = rest[rest != value]
+        if rows < floor or rest.empty:
+            break
+        spread = _spread(rest)
+        nearest = float(rest.max() if side > 0 else rest.min())
+        if spread <= 0 or abs(value - nearest) <= CODE_DISTANCE * spread:
+            break
+        found.append((value, rows))
+    return found
+
+
+def suspect_codes(
+    frame: pd.DataFrame,
+    numeric: Sequence[str],
+    declared: Mapping[str, Sequence[str]],
+    min_cell: int,
+) -> list[dict[str, Any]]:
+    """A value at an end of a column that at least ``MIN_CODE_ROWS`` rows (and ``MIN_CODE_SHARE``
+    of the filled ones) share, with more than ``CODE_DISTANCE`` robust spreads between it and every
+    other value. A value inside the column's range is never a suspect, so a rounded salary with
+    higher salaries above it is left alone. A declared missing code is no suspect, and a column
+    whose other rows barely vary is left alone. A negative value leaves as its magnitude with
+    ``negative`` true."""
+    found: list[dict[str, Any]] = []
+    for column in numeric:
+        if column not in frame.columns or pd.api.types.is_bool_dtype(frame[column]):
+            continue
+        numbers = _numbers(frame[column])
+        codes = [c for c in (_code_of(str(t)) for t in declared.get(column, [])) if c is not None]
+        numbers = numbers[~numbers.isin(codes)]
+        floor = max(MIN_CODE_ROWS, math.ceil(MIN_CODE_SHARE * len(numbers)))
+        for side in (1, -1):
+            for value, rows in _stranded(numbers, floor, side):
+                found.append(
+                    {
+                        "column": str(column),
+                        "value": abs(value),
+                        "negative": value < 0,
+                        "n_rows": suppress_counts({"n": rows}, min_cell)["n"],
+                    }
+                )
+    return found
+
+
+def extreme_values(
+    frame: pd.DataFrame,
+    numeric: Sequence[str],
+    declared: Mapping[str, Sequence[str]],
+    distance: float,
+    skew_max: float,
+    min_cell: int,
+    max_columns: int,
+) -> list[dict[str, Any]]:
+    """Numeric columns with values far from the rest or with a lopsided middle, by two robust
+    measures that need no assumption of a normal shape. Both are in units of the column's own
+    spread, so one setting serves every scale.
+
+    ``n_beyond`` counts the values more than ``distance`` robust spreads from the median (the
+    median absolute deviation, scaled to a standard deviation of normal data; see Leys et al.
+    2013, J Exp Soc Psychol). ``skew`` is Bowley's quartile skewness, (Q3 + Q1 - 2 Q2) / (Q3 - Q1),
+    between -1 and 1; a column is lopsided when its size reaches ``skew_max``. The skew leaves as
+    its size with ``negative`` true for a long left tail, because an answer never holds a negative
+    number. A column with fewer than ``NEAR_COPY_ROWS`` filled rows is left alone. A declared
+    missing code and a suspect code (``suspect_codes``) are set aside first, so that a code is
+    reported once. At most ``max_columns`` columns are read; ``n_beyond`` is None when it lies
+    between 1 and ``min_cell - 1``."""
+    found: list[dict[str, Any]] = []
+    for column in list(numeric)[:max_columns]:
+        if column not in frame.columns or pd.api.types.is_bool_dtype(frame[column]):
+            continue
+        numbers = _numbers(frame[column])
+        codes = [c for c in (_code_of(str(t)) for t in declared.get(column, [])) if c is not None]
+        numbers = numbers[~numbers.isin(codes)]
+        floor = max(MIN_CODE_ROWS, math.ceil(MIN_CODE_SHARE * len(numbers)))
+        for side in (1, -1):
+            for value, _ in _stranded(numbers, floor, side):
+                numbers = numbers[numbers != value]
+        if len(numbers) < NEAR_COPY_ROWS:
+            continue
+        median = float(numbers.median())
+        spread = _spread(numbers)
+        beyond = int(((numbers - median).abs() > distance * spread).sum()) if spread > 0 else 0
+        q1, q3 = (float(q) for q in numbers.quantile([0.25, 0.75]))
+        skew = (q3 + q1 - 2 * median) / (q3 - q1) if q3 > q1 else 0.0
+        lopsided = abs(skew) >= skew_max
+        if beyond == 0 and not lopsided:
+            continue
+        found.append(
+            {
+                "column": str(column),
+                "n_beyond": suppress_counts({"n": beyond}, min_cell)["n"],
+                "skew": round(abs(skew), 2),
+                "negative": skew < 0,
+                "lopsided": lopsided,
+            }
+        )
+    return found
+
+
+def near_copies(
+    frame: pd.DataFrame,
+    numeric: Sequence[str],
+    identifiers: Sequence[str],
+    max_columns: int,
+) -> dict[str, Any]:
+    """Pairs of numeric columns whose absolute Pearson correlation is at least ``NEAR_COPY_R`` over
+    at least ``NEAR_COPY_ROWS`` rows that hold both. A pair of identifiers is left out. Only the
+    first ``max_columns`` numeric columns are compared; ``limited`` says when more were there."""
+    columns = [
+        c for c in numeric if c in frame.columns and not pd.api.types.is_bool_dtype(frame[c])
+    ]
+    compared = columns[:max_columns]
+    data = pd.DataFrame({c: pd.to_numeric(frame[c], errors="coerce") for c in compared})
+    data = data.replace([np.inf, -np.inf], np.nan)
+    matrix = data.corr(min_periods=NEAR_COPY_ROWS).abs()
+    skip = set(identifiers)
+    pairs = [
+        [a, b]
+        for i, a in enumerate(compared)
+        for b in compared[i + 1 :]
+        if not (a in skip and b in skip) and matrix.loc[a, b] >= NEAR_COPY_R
+    ]
+    return {"pairs": pairs, "compared": len(compared), "limited": len(columns) > len(compared)}
+
+
+def _power(ratio: float) -> int | None:
+    for power in SCALE_POWERS:
+        if power / (1 + SCALE_TOLERANCE) <= ratio <= power * (1 + SCALE_TOLERANCE):
+            return power
+    return None
+
+
+def scale_shifts(
+    frame: pd.DataFrame, numeric: Sequence[str], max_columns: int
+) -> list[dict[str, Any]]:
+    """A numeric column that looks recorded in another unit in some levels of a categorical column
+    of 2 to ``SCALE_MAX_LEVELS`` levels. Groups of at least ``SCALE_GROUP_ROWS`` filled rows are
+    compared; every compared group needs a positive median and a spread. When the ratio of the
+    largest median to the smallest and the ratio of the spreads of those two groups both lie
+    within ``SCALE_TOLERANCE`` of the same power of ten, the levels on the side with fewer levels
+    (the lower side on a tie) are the ones in the other unit."""
+    numerics = [c for c in numeric if c in frame.columns][:max_columns]
+    groupers = [
+        c
+        for c in frame.columns
+        if c not in numeric
+        and not pd.api.types.is_numeric_dtype(frame[c])
+        and not pd.api.types.is_datetime64_any_dtype(frame[c])
+        and 2 <= frame[c].nunique() <= SCALE_MAX_LEVELS
+    ][:max_columns]
+    found: list[dict[str, Any]] = []
+    for column in numerics:
+        numbers = _numbers(frame[column])
+        for by in groupers:
+            stats = _group_stats(numbers, frame[by])
+            if len(stats) < 2 or any(m <= 0 or d == 0 for m, d in stats.values()):
+                continue
+            low = min(stats, key=lambda g: stats[g][0])
+            high = max(stats, key=lambda g: stats[g][0])
+            power = _power(stats[high][0] / stats[low][0])
+            if power is None or power != _power(stats[high][1] / stats[low][1]):
+                continue
+            middle = math.sqrt(stats[low][0] * stats[high][0])
+            lower = [g for g in stats if stats[g][0] < middle]
+            upper = [g for g in stats if stats[g][0] >= middle]
+            affected = upper if len(upper) < len(lower) else lower
+            found.append(
+                {"column": str(column), "by": str(by), "levels": sorted(affected), "power": power}
+            )
+    return found
+
+
+def _group_stats(numbers: pd.Series, by: pd.Series) -> dict[str, tuple[float, float]]:
+    """Median and median absolute deviation of each group with enough filled rows."""
+    stats: dict[str, tuple[float, float]] = {}
+    for level, group in numbers.groupby(by.loc[numbers.index].astype(str)):
+        if len(group) >= SCALE_GROUP_ROWS:
+            centre = float(group.median())
+            stats[str(level)] = (centre, float((group - centre).abs().median()))
+    return stats

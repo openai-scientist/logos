@@ -1,0 +1,86 @@
+"""The cleaning recipe: a short list of reversible steps, each tied to a found anomaly, and the
+function that applies it to a frame."""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Mapping
+
+import pandas as pd
+from pydantic import BaseModel, Field
+
+from logos_tables.checks import DataCheck, failing_mask
+from logos_tables.harmonise import normalise_text
+
+
+class RecipeError(ValueError):
+    """A step that cannot apply; the message names steps, checks and columns, never a value."""
+
+
+class RecipeStep(BaseModel):
+    kind: str
+    column: str
+    cites: str  # the anomaly id this step answers
+    codes: list[str] = Field(default_factory=list)
+    type: str | None = None
+    check_id: str | None = None
+
+
+_CASTS = {"int": "Int64", "float": "float64", "string": "string", "category": "category"}
+
+
+def _cast(series: pd.Series, type_: str | None) -> pd.Series:
+    if type_ in ("int", "float"):
+        numbers = pd.to_numeric(series, errors="coerce")
+        return numbers.astype(_CASTS[type_])
+    if type_ == "datetime":
+        return pd.to_datetime(series, errors="coerce")
+    if type_ in _CASTS:
+        return series.astype(_CASTS[type_])
+    raise RecipeError(f"unknown cast type {type_!r}")
+
+
+def _code_cells(series: pd.Series, codes: list[str]) -> pd.Series:
+    """The cells that hold one of ``codes``. A number column matches by value, so the code ``-99``
+    finds ``-99.0``; any other column matches by text."""
+    if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+        numbers = pd.to_numeric(pd.Series(codes, dtype="object"), errors="coerce").dropna()
+        return series.isin(numbers.to_numpy(dtype=float))
+    return series.astype(str).isin(set(codes))
+
+
+def apply_recipe(
+    frame: pd.DataFrame,
+    steps: list[RecipeStep],
+    checks: Mapping[str, DataCheck] | None = None,
+) -> pd.DataFrame:
+    """A cleaned copy. ``checks`` holds the checks that ``set_invalid_missing`` steps name."""
+    out = frame.copy()
+    for step in steps:
+        if step.kind == "set_missing_codes":
+            out[step.column] = out[step.column].mask(_code_cells(out[step.column], step.codes))
+        elif step.kind == "normalise_text":
+            out[step.column] = out[step.column].map(
+                lambda v: normalise_text(v) if isinstance(v, str) else v
+            )
+        elif step.kind == "cast":
+            out[step.column] = _cast(out[step.column], step.type)
+        elif step.kind == "set_invalid_missing":
+            check = (checks or {}).get(step.check_id or "")
+            if check is None or check.kind not in ("range", "levels"):
+                raise RecipeError(f"step needs a range or levels check, got {step.check_id!r}")
+            if check.columns != [step.column]:
+                raise RecipeError(f"check {check.id} is not on column {step.column}")
+            out[step.column] = out[step.column].mask(failing_mask(out, check))
+        else:
+            raise RecipeError(f"unknown step kind {step.kind!r}")
+    return out
+
+
+def frame_hash(frame: pd.DataFrame) -> str:
+    """SHA-256 over column names, dtypes and the hash of every cell and index value."""
+    digest = hashlib.sha256()
+    digest.update("\x1f".join(map(str, frame.columns)).encode())
+    digest.update("\x1f".join(str(t) for t in frame.dtypes).encode())
+    digest.update(pd.util.hash_pandas_object(frame, index=True).to_numpy().tobytes())
+    return digest.hexdigest()

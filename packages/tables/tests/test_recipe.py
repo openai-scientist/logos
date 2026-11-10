@@ -1,0 +1,45 @@
+import pandas as pd
+import pytest
+
+from logos_tables.checks import DataCheck
+from logos_tables.recipe import RecipeStep, apply_recipe, frame_hash
+
+
+def step(kind, column="x", cites="A1", **kw):
+    return RecipeStep(kind=kind, column=column, cites=cites, **kw)
+
+
+def test_apply_recipe_steps_and_replay_hash():
+    frame = pd.DataFrame({"x": ["NA", "5", "7"], "t": ["it’s  ok", "a b", "c"]})
+    frame["y"] = [10, 5000, 20]
+    check = DataCheck(id="c", kind="range", columns=["y"], params={"max": 100})
+    steps = [
+        step("set_missing_codes", codes=["NA"]),
+        step("cast", type="float"),
+        step("normalise_text", column="t"),
+        step("set_invalid_missing", column="y", check_id="c"),
+    ]
+    out = apply_recipe(frame, steps, {"c": check})
+    assert out["x"].isna().tolist() == [True, False, False]
+    assert out["t"].tolist() == ["it's ok", "a b", "c"]
+    assert out["y"].isna().tolist() == [False, True, False]
+    assert frame["x"].tolist() == ["NA", "5", "7"]  # the input is untouched
+    assert frame_hash(apply_recipe(frame, steps, {"c": check})) == frame_hash(out)
+    assert frame_hash(out) != frame_hash(frame)
+
+
+def test_set_invalid_missing_needs_a_matching_check():
+    with pytest.raises(ValueError):
+        apply_recipe(pd.DataFrame({"x": [1]}), [step("set_invalid_missing", check_id="nope")])
+
+
+def test_a_missing_code_is_set_missing_in_a_float_column():
+    frame = pd.DataFrame({"a": [1.0, 2.0, -99.0, -99.0, 3.0]})
+    out = apply_recipe(frame, [step("set_missing_codes", column="a", codes=["-99"])])
+    assert out["a"].isna().tolist() == [False, False, True, True, False]
+
+
+def test_a_missing_code_with_a_decimal_point_matches_a_whole_number_column():
+    frame = pd.DataFrame({"a": pd.array([1, -99, 3], dtype="Int64")})
+    out = apply_recipe(frame, [step("set_missing_codes", column="a", codes=["-99.0"])])
+    assert out["a"].isna().tolist() == [False, True, False]

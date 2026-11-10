@@ -1,0 +1,389 @@
+"""The computations over one table that a stage asks for, run where the table is: in the
+engine for a file on the Platform, on the researcher's runner for a file that stays on their
+machine. Both run this module, so a table gives the same answers wherever it lives.
+
+Each operation takes the table (empty cells and missing tokens already missing, the cleaning
+recipe already applied when the ask carries one) and its arguments, and returns aggregates only:
+counts, shares, hashes, column names and level labels. No row and no cell value of a single row
+leaves an operation."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from io import BytesIO
+from typing import Any
+
+import pandas as pd
+from logos_contract.jobs import TableAsk, TableCall, TableRecipe
+from pydantic import BaseModel, Field
+
+from logos_tables.association import association_scan
+from logos_tables.blind import leakage_flags
+from logos_tables.checks import DataCheck, order_candidates, run_check
+from logos_tables.harmonise import is_numeric, level_set, overlap_share
+from logos_tables.imputation import ImputationError, sensitivity
+from logos_tables.keys import key_report
+from logos_tables.masks import as_missing
+from logos_tables.numeric_anomalies import (
+    extreme_values,
+    near_copies,
+    scale_shifts,
+    suspect_codes,
+)
+from logos_tables.quality import missingness_patterns, profile_quality, text_variants
+from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash
+from logos_tables.relations import UNKNOWN_COLUMN, relations
+from logos_tables.split import PART_NAMES, mask_digest, split_labels
+
+Answer = dict[str, Any]
+
+
+def stored(frame: pd.DataFrame) -> pd.DataFrame:
+    """``frame`` as the engine stores it (Parquet), so a table read on a runner has the same
+    dtypes, and so the same hashes, as the table the engine reads back."""
+    return pd.read_parquet(BytesIO(frame.to_parquet()))
+
+
+def cleaned(frame: pd.DataFrame, recipe: TableRecipe) -> pd.DataFrame:
+    """The table with the recipe applied; ``RecipeError`` when a step cannot apply."""
+    try:
+        steps = [RecipeStep.model_validate(s) for s in recipe.steps]
+        checks = {c.id: c for c in (DataCheck.model_validate(x) for x in recipe.checks)}
+        return apply_recipe(frame, steps, checks)
+    except RecipeError:
+        raise
+    except (ValueError, KeyError, TypeError) as exc:
+        # pandas' own message may quote a cell; only the kind of error leaves, named by its
+        # base class so that a subclass of a library does not show
+        kind = next(k for k in (KeyError, TypeError, ValueError) if isinstance(exc, k))
+        raise RecipeError(kind.__name__) from exc
+
+
+# -- arguments of each operation ---------------------------------------------------------------
+
+
+class _MinCell(BaseModel):
+    min_cell: int = Field(ge=1)
+
+
+class _Keys(BaseModel):
+    columns: list[str]
+
+
+class _Missingness(BaseModel):
+    numeric: list[str] = []  # columns the profile reads as numbers
+    high: float
+    low: float
+    min_cell: int = Field(ge=1)
+    max_levels: int = Field(ge=2)
+    # for the numeric oddities that the same call reports
+    identifiers: list[str] = []
+    missing_codes: dict[str, list[str]] = {}  # declared missing codes per column
+    max_columns: int = Field(200, ge=2)  # numeric columns compared for near-copies and scales
+    outlier_distance: float = Field(10.0, gt=0)  # robust spreads from the median
+    skew_max: float = Field(0.5, gt=0, le=1)  # quartile skewness that counts as lopsided
+
+
+class _Checks(BaseModel):
+    checks: list[dict[str, Any]]
+
+
+class _Order(BaseModel):
+    groups: dict[str, list[str]]  # unit -> numeric columns of that unit
+    min_cell: int = Field(ge=1)
+    violation_max: float
+    ordinal_max_levels: int = Field(ge=2)
+
+
+class _Recipe(BaseModel):
+    steps: list[dict[str, Any]]
+    checks: list[dict[str, Any]] = []
+
+
+class _SplitBy(BaseModel):
+    seed_sha256: str
+    fractions: dict[str, float]
+    unit_column: str  # the split draws once per unit of this column
+
+
+class _Complete(BaseModel):
+    groups: list[list[str]]
+    split: _SplitBy | None = None  # also count the rows of each part of a split by unit
+
+
+class _Leakage(BaseModel):
+    outcome: str
+    threshold: float
+    columns: list[str] | None = None  # the columns to screen; none screens every other column
+
+
+class _Impute(BaseModel):
+    outcome: str
+    exposure: str
+    covariates: list[str] = []
+    reference_level: str | None = None  # the level a two-level categorical exposure is against
+    seed: int
+    imputations: int = Field(ge=2)
+    deltas: list[float]  # shifts of the imputed outcome, in standard deviations of the outcome
+    sesoi: float | None = Field(None, gt=0)
+    min_cell: int = Field(ge=1)
+
+
+class _ExposureScan(BaseModel):
+    outcomes: list[str]
+    exposures: list[str]  # numeric or two-valued (0 and 1) columns
+    adjust: dict[str, list[str]] = {}  # the covariates of each outcome; the same for every exposure
+    cluster: str | None = None  # standard errors are clustered by the units of this column
+    min_rows: int = Field(ge=3)  # complete rows a test needs
+    min_cell: int = Field(ge=1)  # rows an arm of a two-valued exposure needs
+
+
+class _Overlap(BaseModel):
+    column: str
+    levels: list[str]  # the other table's levels, already normalised
+    numeric: bool  # whether the other table's column holds numbers
+    value_map: dict[str, str] = {}
+
+
+# -- the operations ----------------------------------------------------------------------------
+
+
+def _quality(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    return {"quality": profile_quality(frame, _MinCell.model_validate(args).min_cell)}
+
+
+def _keys(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    wanted = _Keys.model_validate(args).columns
+    return {"keys": {c: key_report(frame, c) for c in wanted if c in frame.columns}}
+
+
+def _hash(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    return {"hash": frame_hash(frame), "rows": len(frame)}
+
+
+def _missingness(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """Structured missingness, and with it the numeric oddities of the same typed table: suspect
+    codes, near-copies and columns recorded in another unit in some groups."""
+    a = _Missingness.model_validate(args)
+    typed = frame.copy()
+    for column in a.numeric:
+        if column in typed.columns:
+            typed[column] = pd.to_numeric(typed[column], errors="coerce")
+    patterns = missingness_patterns(typed, a.high, a.low, a.min_cell, a.max_levels)
+    n_missing = {p["column"]: int(frame[p["column"]].isna().sum()) for p in patterns}
+    return {
+        "patterns": patterns,
+        "n_missing": n_missing,
+        "suspect_codes": suspect_codes(typed, a.numeric, a.missing_codes, a.min_cell),
+        "near_copies": near_copies(typed, a.numeric, a.identifiers, a.max_columns),
+        "scale_shifts": scale_shifts(typed, a.numeric, a.max_columns),
+        "extremes": extreme_values(
+            typed,
+            a.numeric,
+            a.missing_codes,
+            a.outlier_distance,
+            a.skew_max,
+            a.min_cell,
+            a.max_columns,
+        ),
+    }
+
+
+def _text_variants(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    return {"variants": text_variants(frame)}
+
+
+def _checks(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    runs: dict[str, Any] = {}
+    for raw in _Checks.model_validate(args).checks:
+        check = DataCheck.model_validate(raw)
+        if all(c in frame.columns for c in check.columns):
+            runs[check.id] = run_check(frame, check).model_dump(mode="json")
+    return {"runs": runs}
+
+
+def _order(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    a = _Order.model_validate(args)
+    found = order_candidates(frame, a.groups, a.min_cell, a.violation_max, a.ordinal_max_levels)
+    return {"candidates": found}
+
+
+def _recipe(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The hash of the table cleaned by ``steps``, computed twice: a replay must give the same."""
+    a = _Recipe.model_validate(args)
+    recipe = TableRecipe(steps=a.steps, checks=a.checks)
+    try:
+        first = frame_hash(cleaned(frame, recipe))
+        replayed = frame_hash(cleaned(frame, recipe))
+    except RecipeError as exc:
+        return {"error": f"a step cannot be applied ({exc})"}
+    return {"hash": first, "replayed_hash": replayed, "rows": len(frame)}
+
+
+def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """Rows complete on each set of columns; a column the table lacks is left out of its set.
+    With ``split`` the answer also holds the rows of each part of the split by unit and the
+    digest of its part labels."""
+    a = _Complete.model_validate(args)
+    counts = [
+        int(frame[[c for c in group if c in frame.columns]].notna().all(axis=1).sum())
+        for group in a.groups
+    ]
+    answer: Answer = {"rows": len(frame), "complete": counts}
+    if a.split is not None:
+        if a.split.unit_column not in frame.columns:
+            return {"error": UNKNOWN_COLUMN}
+        labels = split_labels(
+            len(frame), a.split.seed_sha256, a.split.fractions, frame[a.split.unit_column]
+        )
+        answer["parts"] = {
+            name: int((labels == code).sum())
+            for code, name in PART_NAMES.items()
+            if name in a.split.fractions
+        }
+        answer["mask_digest"] = mask_digest(labels)
+    return answer
+
+
+def _leakage(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    a = _Leakage.model_validate(args)
+    wanted = a.columns if a.columns is not None else [str(c) for c in frame.columns]
+    others = [c for c in wanted if c != a.outcome and c in frame.columns]
+    return {"flags": leakage_flags(frame, a.outcome, others, a.threshold)}
+
+
+def _signed(x: float) -> Answer:
+    """A number that may be negative as a size and a sign: an answer holds no negative number."""
+    return {"abs": abs(x), "negative": x < 0}
+
+
+def impute_sensitivity(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``impute_sensitivity``. It is not in ``OPS`` yet: a runner can call only the
+    operations named by ``TableOp`` in the contract, which does not list this one, so the engine
+    calls it here for a table it holds.
+
+    The pooled coefficient of ``exposure`` on ``outcome`` (least squares, HC3) over
+    ``imputations`` tables completed under missing at random, and under each shift of the imputed
+    outcome. Every size of an estimate is a size with a sign (``_signed``); a table that cannot be
+    served answers ``status`` ``fail`` with a fixed ``reason``."""
+    a = _Impute.model_validate(args)
+    try:
+        found = sensitivity(
+            frame,
+            outcome=a.outcome,
+            exposure=a.exposure,
+            covariates=a.covariates,
+            reference_level=a.reference_level,
+            seed=a.seed,
+            imputations=a.imputations,
+            deltas=a.deltas,
+            sesoi=a.sesoi,
+            min_rows=a.min_cell,
+        )
+    except ImputationError as error:
+        return {"imputed": {"status": "fail", "reason": error.reason}}
+
+    def row(shift: float | None, pooled) -> Answer:
+        low, high = pooled.interval()
+        return {
+            **({} if shift is None else {"delta": _signed(shift)}),
+            "estimate": _signed(pooled.value),
+            "ci_low": _signed(low),
+            "ci_high": _signed(high),
+            "p_value": pooled.p_value,
+            "df": pooled.df,
+            "fmi": pooled.fmi,
+        }
+
+    return {
+        "imputed": {
+            "status": "pass",
+            "imputations": a.imputations,
+            "rows": found["rows"],
+            "outcome_sd": found["outcome_sd"],
+            "complete_case": row(None, found["complete_case"]),
+            "grid": [row(shift, pooled) for shift, pooled in found["grid"].items()],
+            "reaches": found["reaches"],
+            "tipping": None if found["tipping"] is None else _signed(found["tipping"]),
+        }
+    }
+
+
+def exposure_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``exposure_scan``. It is not in ``OPS`` yet, for the reason given at
+    ``impute_sensitivity``.
+
+    Each outcome fitted on each exposure with the covariates of that outcome (least squares,
+    robust standard errors, see ``association``). An answer holds, for each test, the exposure
+    and outcome names, the estimate as a size and a sign (``_signed``), its standard error, the
+    two-sided p, the rows used and the size of the effect in standard deviations; and the number
+    of tests skipped. No row and no cell value of one row leaves."""
+    a = _ExposureScan.model_validate(args)
+    tests, skipped = association_scan(
+        frame,
+        outcomes=a.outcomes,
+        exposures=a.exposures,
+        adjust=a.adjust,
+        cluster=a.cluster,
+        min_rows=a.min_rows,
+        min_cell=a.min_cell,
+    )
+    return {
+        "exposure_scan": {
+            "tests": [
+                {
+                    "exposure": t.exposure,
+                    "outcome": t.outcome,
+                    "estimate": _signed(t.estimate),
+                    "se": t.se,
+                    "p_value": t.p_value,
+                    "n": t.n,
+                    "effect": t.effect,
+                }
+                for t in tests
+            ],
+            "skipped": skipped,
+        }
+    }
+
+
+def _overlap(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    a = _Overlap.model_validate(args)
+    series = frame[a.column]
+    if a.numeric and is_numeric(series):
+        return {"overlap": 1.0}
+    return {"overlap": overlap_share(level_set(series, a.value_map), set(a.levels))}
+
+
+OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
+    "quality": _quality,
+    "keys": _keys,
+    "hash": _hash,
+    "missingness": _missingness,
+    "text_variants": _text_variants,
+    "checks": _checks,
+    "order_candidates": _order,
+    "recipe": _recipe,
+    "complete": _complete,
+    "leakage": _leakage,
+    "overlap": _overlap,
+    "relations": relations,
+}
+
+
+def answer_calls(
+    frame: pd.DataFrame, calls: list[TableCall], recipe: TableRecipe | None = None
+) -> list[Answer]:
+    """One answer per call, over ``frame`` (missing cells already missing) cleaned by ``recipe``
+    when there is one. A recipe that cannot apply answers every call with its error."""
+    if recipe is not None:
+        try:
+            frame = cleaned(frame, recipe)
+        except RecipeError as exc:
+            return [{"error": f"the recipe cannot be applied ({exc})"} for _ in calls]
+    return [OPS[call.op](frame, call.args) for call in calls]
+
+
+def answer(raw: pd.DataFrame, ask: TableAsk) -> list[Answer]:
+    """The answers to ``ask`` over a table as read from its file (cells as the file gave them)."""
+    return answer_calls(as_missing(stored(raw)), ask.calls, ask.recipe)
