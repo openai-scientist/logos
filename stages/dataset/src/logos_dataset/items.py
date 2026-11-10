@@ -7,6 +7,7 @@ does not apply to the run passes on its own."""
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Callable
 from typing import Any
@@ -536,10 +537,19 @@ def data_check_draft(ws: Workspace) -> str:
     return "\n".join(lines)
 
 
+def _outward(value: float, side: int) -> float:
+    """``value`` moved one unit of its sixth significant digit toward ``side`` (-1 or 1). The card
+    keeps six significant digits, so the file's own value lies within half a unit of the card's:
+    the draft range never ends inside it, and a rule marked file does not fail on a boundary row."""
+    exponent = math.floor(math.log10(abs(value))) if value else 0
+    step = 10.0 ** (exponent - 5)
+    return round(value + side * step, max(0, 5 - exponent))
+
+
 def _draft_check(found: dict[str, Any], numeric: bool) -> dict[str, Any] | None:
     name, summary = found["name"], found.get("summary") or {}
     if (numeric or found.get("measure") in NUMERIC_MEASURES) and summary.get("min") is not None:
-        bounds = {"min": summary["min"], "max": summary["max"]}
+        bounds = {"min": _outward(summary["min"], -1), "max": _outward(summary["max"], 1)}
         return {"kind": "range", "columns": [name], "params": bounds, "source_mark": "file"}
     held = [x for x in found.get("values") or [] if not x.get("missing")]
     levels = listed_levels(found)

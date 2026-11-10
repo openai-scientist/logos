@@ -1510,3 +1510,14 @@ def test_a_range_that_reads_no_row_covers_nothing(state):
     assert "range:RemoteWork" in reason and "read no row" in reason
     assert "RemoteWork" in items._unexamined(ws, stored["checks"])[0]
     assert "no data check covers these question columns: RemoteWork" in reason
+
+
+@pytest.mark.parametrize(
+    ("low", "high"), [(1234567.4, 2345678.6), (-0.00123456789, 0.0987654321), (0, 7)]
+)
+def test_a_draft_range_is_never_narrower_than_the_values_of_the_file(low, high):
+    # the card keeps six significant digits: its min and max can lie inside the file's own
+    card = {"min": float(f"{low:.6g}"), "max": float(f"{high:.6g}")}
+    draft = items._draft_check({"name": "Pay", "summary": card}, numeric=True)
+    assert draft["params"]["min"] <= low and draft["params"]["max"] >= high
+    assert draft["params"]["min"] < card["min"] or low == 0
