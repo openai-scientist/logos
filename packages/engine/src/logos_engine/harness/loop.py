@@ -674,19 +674,23 @@ async def work(
                 # outcome reads its items from the contract state, not from a stored list.
                 key = pending.get("outcome") or pending["item"]
             else:
-                red = next(
-                    (
-                        s
-                        for s in status.values()
-                        if s.state is ItemState.red
-                        and s.key not in state.waiting
-                        and s.key not in state.limited
-                        and _ready(items[s.key], status)
-                    ),
-                    None,
-                )
-                if red is None:
+                ready = [
+                    s
+                    for s in status.values()
+                    if s.state is ItemState.red
+                    and s.key not in state.waiting
+                    and s.key not in state.limited
+                    and _ready(items[s.key], status)
+                ]
+                if not ready:
                     break
+                # an item whose call code can make now goes first: it costs no agent turn, and a
+                # question that call puts to the researcher comes before the agent's long work
+                red = ready[0]
+                if len(ready) > 1:
+                    red = next(
+                        (s for s in ready if _code_ready(items[s.key], ws, s.reason, coded)), red
+                    )
                 key = items[red.key].outcome or red.key
             outcome = outcomes.get(key)
             members = _members(spec, key)
