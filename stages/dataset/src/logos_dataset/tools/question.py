@@ -18,7 +18,7 @@ from logos_engine.harness import Actor, HarnessTool, answered_by, current_worksp
 from logos_tables.quality import names_small
 from pydantic import BaseModel, Field
 
-from logos_dataset import derived, population, propose, tables
+from logos_dataset import derived, population, propose, screen, tables
 from logos_dataset.card import listed_levels
 from logos_dataset.case import read_case
 from logos_dataset.data.recipe import UNPLACED_PREFIX, PlanRequirement
@@ -33,6 +33,7 @@ from logos_dataset.tools.common import (
 from logos_dataset.workspace import (
     PRIMARY,
     card_shown,
+    declared_outcomes,
     dictionary_of,
     is_exploring,
     limits_of,
@@ -379,6 +380,12 @@ class OutcomeArgs(BaseModel):
     column: str = Field(description="The outcome column of the dictionary.")
 
 
+_LEAKAGE_NOT_JUDGED = (
+    "leakage flags are not judged yet: they read the exploration rows only, and no split leaves "
+    "such rows"
+)
+
+
 def _define_outcome(ctx: RunContext, args: OutcomeArgs) -> dict[str, Any]:
     ws = current_workspace()
     if reason := outcome_refusal(ws, args.model_dump()):
@@ -390,16 +397,23 @@ def _define_outcome(ctx: RunContext, args: OutcomeArgs) -> dict[str, Any]:
     # found to be an identifier or one the researcher confirmed, never a role a model typed.
     keys = key_columns(ws)
     screened = [r["column"] for r in dictionary_of(ws) if r["column"] not in keys]
-    found = tables.ask_one(
-        ctx,
-        ws,
-        PRIMARY,
-        "leakage",
-        derived.recipe_of(ws),
-        outcome=args.column,
-        threshold=limits_of(ws).leakage_threshold,
-        columns=screened,
-    )
+    # a column is flagged from the exploration rows only, as the screening reads them; with no
+    # split yet, or none that leaves exploration rows, nothing is read and the flags are not judged
+    split = screen.exploration_split(ws, declared_outcomes(ws))
+    judged = split is not None and bool(split["fractions"].get("exploration"))
+    found: dict[str, Any] = {"flags": []}
+    if judged:
+        found = tables.ask_one(
+            ctx,
+            ws,
+            PRIMARY,
+            "leakage",
+            derived.recipe_of(ws),
+            outcome=args.column,
+            threshold=limits_of(ws).leakage_threshold,
+            columns=screened,
+            split=split,
+        )
     if "error" in found:
         return refuse(f"the cleaned table cannot be built: {found['error']}")
     put(
@@ -416,9 +430,12 @@ def _define_outcome(ctx: RunContext, args: OutcomeArgs) -> dict[str, Any]:
     ]
     put(ws, "dictionary", dictionary)
     flags = found["flags"]
-    put(ws, "leakage", {"outcome": args.column, "flags": flags}, Actor.code)
+    put(ws, "leakage", {"outcome": args.column, "flags": flags, "judged": judged}, Actor.code)
     derived.refresh_split_and_findings(ctx, ws, defer=True)
-    return {"ok": True, "outcome": args.column, "concerns": concerns, "leakage_flags": flags}
+    answer = {"ok": True, "outcome": args.column, "concerns": concerns}
+    if judged:
+        return {**answer, "leakage_flags": flags}
+    return {**answer, "leakage_flags": None, "leakage_note": _LEAKAGE_NOT_JUDGED}
 
 
 def _describe_outcome(args: OutcomeArgs) -> str:

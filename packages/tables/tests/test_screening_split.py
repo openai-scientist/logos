@@ -64,3 +64,19 @@ def test_a_split_by_a_column_the_table_lacks_is_refused():
     split = {"seed_sha256": SHA, "fractions": FRACTIONS, "unit_column": "nope"}
     answer = screening(frame, build(numeric=["x", "y"], outcomes=["y"], split=split))
     assert "error" in answer
+
+
+def test_the_leakage_operation_reads_the_exploration_rows_only():
+    from logos_contract import TableCall
+
+    from logos_tables import ops
+
+    frame, _ = table_related_only_in_confirmation()
+    split = {"seed_sha256": SHA, "fractions": FRACTIONS, "outcomes": ["y"]}
+
+    def flags(**more) -> list[str]:
+        call = TableCall(op="leakage", args={"outcome": "y", "threshold": 0.5, **more})
+        return [f["column"] for f in ops.answer_calls(frame, [call])[0]["flags"]]
+
+    assert flags() == ["x"]  # positive control: the rows that confirm carry the relation
+    assert flags(split=split) == []

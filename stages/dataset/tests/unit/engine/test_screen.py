@@ -900,7 +900,7 @@ def test_the_screening_of_a_question_reads_the_outcome_among_the_exploration_row
     stored = ws.get("split")
     call = screen.screening_call(ctx.settings, ["x", "y"], [], [], {}, ["y"], split=None)
     assert call.args["split"] is None
-    held = screen._exploration_split(ws, ["y"])
+    held = screen.exploration_split(ws, ["y"])
     assert held is not None
     assert held["fractions"] == stored["fractions"]
     assert held["unit_column"] == stored.get("unit_column")
@@ -909,7 +909,7 @@ def test_the_screening_of_a_question_reads_the_outcome_among_the_exploration_row
 
 def test_the_screening_has_no_split_to_read_while_none_is_stored(tmp_path):
     _, ws = _prepared(tmp_path, _table())
-    assert screen._exploration_split(ws, ["y"]) is None
+    assert screen.exploration_split(ws, ["y"]) is None
 
 
 def test_the_data_card_opens_with_the_findings_that_matter_most(tmp_path):

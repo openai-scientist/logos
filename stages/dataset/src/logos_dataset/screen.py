@@ -148,7 +148,7 @@ def screening_call(
     )
 
 
-def _exploration_split(ws: Workspace, outcomes: Sequence[str]) -> dict[str, Any] | None:
+def exploration_split(ws: Workspace, outcomes: Sequence[str]) -> dict[str, Any] | None:
     """The stored split as the screening reads it, so the checks that relate a column to an outcome
     see the exploration rows only; None while no split is stored."""
     split = ws.get("split")
@@ -405,7 +405,7 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
                 r["column"] for r in rows if r["column"] in present and r["kind"] != "population"
             )
         ),
-        _exploration_split(ws, outcomes),
+        exploration_split(ws, outcomes),
     )
     inputs = _inputs(call, ws)
     if _last_read(ws) == inputs:  # the same inputs give the same findings

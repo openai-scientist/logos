@@ -457,3 +457,40 @@ def test_a_column_described_now_loses_its_old_describe_gap(state, monkeypatch):
     put(ws, "data_card", {**card, "unit_of_observation": "one respondent", "gaps": [old]})
     call(ctx, ws, "describe_columns", columns=[column])
     assert old not in ws.get("data_card")["gaps"]
+
+
+def _serve_leakage(monkeypatch, seen: list) -> None:
+    """Every table question goes on as it is, but the leakage screen is recorded and answers none."""
+    real = question.tables.ask_one
+
+    def served(ctx, ws, source_id, op, *args, **more):
+        if op != "leakage":
+            return real(ctx, ws, source_id, op, *args, **more)
+        seen.append(more)
+        return {"flags": []}
+
+    monkeypatch.setattr(question.tables, "ask_one", served)
+
+
+def test_the_leakage_flags_of_an_outcome_read_the_exploration_rows_only(state, monkeypatch):
+    ctx, ws = state
+    _map(ctx, ws)
+    seen: list = []
+    _serve_leakage(monkeypatch, seen)
+    answer = call(ctx, ws, "define_outcome", column="JobSat")
+    [asked] = seen
+    stored = ws.get("split")
+    assert asked["split"]["fractions"] == stored["fractions"] and stored["fractions"]["exploration"]
+    assert answer["leakage_flags"] == [] and ws.get("leakage")["judged"] is True
+
+
+def test_with_no_split_the_leakage_flags_are_not_judged_and_the_model_gets_none(state, monkeypatch):
+    ctx, ws = state
+    _map(ctx, ws)
+    put(ws, "split", None)
+    seen: list = []
+    _serve_leakage(monkeypatch, seen)
+    answer = call(ctx, ws, "define_outcome", column="JobSat")
+    assert not seen  # nothing was read
+    assert answer["leakage_flags"] is None and "not judged" in answer["leakage_note"]
+    assert ws.get("leakage")["judged"] is False
