@@ -131,6 +131,8 @@ def test_the_lock_waits_for_the_question(tmp_path):
     asked(ctx, ws, "researcher", "approve")
     assert "record_premortem" in lock_refusal(ws)  # the next question of the lock
     assert call(ctx, ws, "record_premortem")["ok"]
+    assert "lock_covariates" in lock_refusal(ws)  # the tiers are the next open step
+    world.lock_tiers(ctx, ws)
     assert lock_refusal(ws) is None
     assert call(ctx, ws, "lock_plan")["ok"]
 

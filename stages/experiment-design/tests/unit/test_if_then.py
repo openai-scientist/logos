@@ -26,6 +26,7 @@ def test_the_tree_has_a_branch_for_every_signal_with_its_status():
         "non_linearity": DEFERRED,
         "row_count_drift": REGISTERED,
         "missing_data": DEFERRED,
+        "linear_with_covariates": REGISTERED,
     }
     assert all(e["reason"] for e in found.values() if e["status"] == DEFERRED)
 

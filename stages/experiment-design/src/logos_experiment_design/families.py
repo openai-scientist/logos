@@ -10,63 +10,55 @@ from __future__ import annotations
 from typing import Any
 
 from logos_analysis.registry import REGISTRY
+from logos_analysis.registry.contract import CONTRACTS, having
 from logos_contract.artifacts import AnalysisFamily
 
 _F = AnalysisFamily
+# Each set below is the families whose method contract has the fact, plus the families without a
+# contract that this module still names.
 _SCALE = frozenset({_F.mean_difference, _F.rank_difference, _F.anova, _F.kruskal})
 _BY_OUTCOME: dict[str, frozenset[AnalysisFamily]] = {
-    "scale": _SCALE | {_F.linear_regression, _F.pearson, _F.spearman},
-    "ordinal": frozenset(
-        {_F.rank_difference, _F.kruskal, _F.spearman, _F.ordinal_regression, _F.chi_square}
-    ),
-    "nominal": frozenset(
-        {
-            _F.chi_square,
-            _F.fisher_exact,
-            _F.logistic_regression,
-            _F.two_proportion,
-            _F.mcnemar,
-            _F.multinomial_regression,
-        }
-    ),
+    "scale": _SCALE | having(lambda c: "scale" in c.outcome_levels) | {_F.pearson, _F.spearman},
+    "ordinal": having(lambda c: "ordinal" in c.outcome_levels)
+    | {_F.rank_difference, _F.kruskal, _F.spearman, _F.ordinal_regression, _F.chi_square},
+    "nominal": having(lambda c: "nominal" in c.outcome_levels)
+    | {
+        _F.chi_square,
+        _F.fisher_exact,
+        _F.two_proportion,
+        _F.mcnemar,
+        _F.multinomial_regression,
+    },
 }
 #: The families that take a scale exposure; every other family compares groups.
-_SCALE_EXPOSURE = frozenset(
-    {
-        _F.pearson,
-        _F.spearman,
-        _F.linear_regression,
-        _F.logistic_regression,
-        _F.ordinal_regression,
-        _F.multinomial_regression,
-    }
-)
+_SCALE_EXPOSURE = having(lambda c: c.exposure.scale) | {
+    _F.pearson,
+    _F.spearman,
+    _F.ordinal_regression,
+    _F.multinomial_regression,
+}
 #: Families that can fail to converge or to separate: a program using one declares a fallback.
-CONVERGENCE_FAMILIES = frozenset(
-    {_F.logistic_regression, _F.ordinal_regression, _F.multinomial_regression}
-)
+CONVERGENCE_FAMILIES = having(lambda c: c.needs_fallback) | {
+    _F.ordinal_regression,
+    _F.multinomial_regression,
+}
 #: The families that adjust for the program's covariates; every other family ignores them.
-ADJUSTING = frozenset(
-    {_F.linear_regression, _F.logistic_regression, _F.ordinal_regression, _F.multinomial_regression}
-)
+ADJUSTING = having(lambda c: c.adjusts) | {_F.ordinal_regression, _F.multinomial_regression}
 #: The families that compare exactly two exposure levels (or a number); with more levels they do
 #: not compute.
-TWO_LEVEL_EXPOSURE = frozenset(
-    {
-        _F.mean_difference,
-        _F.rank_difference,
-        _F.linear_regression,
-        _F.logistic_regression,
-        _F.ordinal_regression,
-        _F.two_proportion,
-        _F.fisher_exact,
-    }
-)
+TWO_LEVEL_EXPOSURE = having(lambda c: c.exposure.two_level) | {
+    _F.mean_difference,
+    _F.rank_difference,
+    _F.ordinal_regression,
+    _F.two_proportion,
+    _F.fisher_exact,
+}
 #: The families that compare three or more exposure levels.
-MANY_LEVEL_EXPOSURE = frozenset({_F.anova, _F.kruskal})
+MANY_LEVEL_EXPOSURE = having(lambda c: c.exposure.many_level) | {_F.anova, _F.kruskal}
 #: The metric of each family's estimate and what it measures. The SESOI of a hypothesis is read on
 #: this scale; a metric that is not in the outcome's own units needs a SESOI in its own units.
 METRIC: dict[AnalysisFamily, tuple[str, str]] = {
+    **{name: (c.metric, c.metric_words) for name, c in CONTRACTS.items()},
     _F.mean_difference: ("mean_difference", "the difference of group means, in outcome units"),
     _F.rank_difference: (
         "a12_minus_half",
@@ -74,8 +66,6 @@ METRIC: dict[AnalysisFamily, tuple[str, str]] = {
     ),
     _F.anova: ("eta_squared", "the share of outcome variance the groups explain"),
     _F.kruskal: ("epsilon_squared", "the rank-based share of outcome variance the groups explain"),
-    _F.linear_regression: ("linear_coefficient", "the adjusted difference in outcome units"),
-    _F.logistic_regression: ("log_odds_ratio", "the log odds ratio of the event"),
     _F.ordinal_regression: (
         "log_odds_ratio",
         "the log odds ratio of a higher outcome level (not outcome points)",
@@ -96,6 +86,7 @@ METRIC: dict[AnalysisFamily, tuple[str, str]] = {
 #: The metrics whose estimate cannot leave an interval, as (lower, upper) bounds that no data
 #: reaches: a SESOI must lie strictly between them. A metric not listed is unbounded.
 BOUNDS: dict[str, tuple[float, float]] = {
+    **{c.metric: c.bounds for c in CONTRACTS.values() if c.bounds is not None},
     "a12_minus_half": (-0.5, 0.5),
     "pearson_r": (-1.0, 1.0),
     "spearman_rho": (-1.0, 1.0),

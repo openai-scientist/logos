@@ -1,21 +1,21 @@
 """Code builds the default adjustment set of each hypothesis before the agent starts: the columns
-measured before the exposure that are related to it. The relation with the outcome never picks a
-column, a change needs the researcher's typed reason, and a screen that cannot run leaves a
-limitation instead of stopping the run.
+the dictionary labels as measured before the exposure, no key and no near copy of the outcome. The
+relation with the exposure and the relation with the outcome never pick a column, a change needs
+the researcher's typed reason, and a screen that cannot run leaves a limitation instead of
+stopping the run.
 
 The table of ``world.make_frame`` is the reference: remote work is drawn first, and experience,
-company size, age, education and country are each drawn from it (so each is related to the
-exposure of H1 and H2 by construction); the use of AI tools is drawn on its own, so it is related
-to no other column."""
+company size, age, education and country are each drawn from it; the use of AI tools is drawn on
+its own, so it is related to no other column and is still a default covariate of H1 and H2."""
 
 import copy
 import json
 
 import numpy as np
+import pandas as pd
 import pytest
 from logos_contract import JobResult
 from logos_engine.harness.journal import HarnessState, Journal
-from scipy import stats
 
 from logos_experiment_design import covariates, items
 from logos_experiment_design.plan import assemble
@@ -27,6 +27,7 @@ from tests.support.world import call, refused_with
 
 OUTCOMES = {"JobSat", "ConvertedCompYearly"}
 EXTRA = {"AfterCol", "ConcurrentCol", "RowId", "PayCopy", "GoodCol"}
+DEFAULT = world.DEFAULT_H2  # the default of H1 and H2: every column labelled before
 
 
 def default_of(ws, hid):
@@ -36,57 +37,102 @@ def default_of(ws, hid):
 # -- what code chooses -------------------------------------------------------------------------
 
 
-def test_the_default_holds_each_measured_confounder_and_the_plan_adjusts_for_it(planned):
+def test_the_default_holds_each_column_labelled_before_and_the_plan_adjusts_for_it(planned):
     _, ws = planned
-    # the generator draws each of the five from the exposure of H1 and H2, and AISelect alone
-    assert default_of(ws, "H1") == world.COVARIATES == default_of(ws, "H2")
-    assert default_of(ws, "H3") == []
+    # the dictionary labels every covariate and both exposures as measured before
+    assert default_of(ws, "H1") == DEFAULT == default_of(ws, "H2")
     programs = mapping(ws, "programs")
-    assert programs["H1"]["covariates"] == programs["H2"]["covariates"] == world.COVARIATES
-    assert programs["H3"].get("covariates", []) == []
+    # H1 is causal: its diagram decides the set, and the default is only what it considers
+    assert programs["H1"]["covariates"] == world.COVARIATES
+    assert programs["H2"]["covariates"] == DEFAULT
     assert items.check_adjustment(ws).ok
     first = assemble(ws).hypotheses[0]
     assert first["program"]["covariates"] == world.COVARIATES
-    assert covariates.default_of(ws, "H1") == world.COVARIATES
+    assert covariates.default_of(ws, "H1") == DEFAULT
+
+
+def test_every_claim_gets_the_columns_labelled_before_its_own_exposure(tmp_path):
+    _, ws = world.world(tmp_path, keep_defaults=True)
+    assert default_of(ws, "H3") == ["RemoteWork", *world.COVARIATES]
+    assert default_of(ws, "H1") == default_of(ws, "H2") == DEFAULT
+
+
+def test_an_association_on_three_exposure_levels_locks_unadjusted_and_says_so(tmp_path):
+    ctx, ws = world.world(tmp_path, keep_defaults=True)
+    world.fill(ctx, ws, until="lock")
+    assert mapping(ws, "programs")["H3"]["covariates"] == []  # anova adjusts for nothing
+    assert items.check_adjustment(ws).ok
+    locked = call(ctx, ws, "lock_plan")
+    assert locked.get("ok"), locked
+    third = assemble(ws).hypotheses[2]
+    assert any("unadjusted association" in t for t in third["covariate_notes"])
+    supported = next(r for r in third["interpretation"] if r["verdict"] == "supported")
+    assert "unadjusted association" in supported["statement"]
+    assert "adjusted association, not the effect" not in supported["statement"]
+    # positive control: H2 adjusts, so neither its notes nor its rows say unadjusted
+    second = assemble(ws).hypotheses[1]
+    assert not any("unadjusted association" in t for t in second["covariate_notes"])
 
 
 def test_the_default_replaces_what_the_agent_named_and_the_plan_says_it_was_ignored(tmp_path):
     body = world.set_dict()
-    body["hypotheses"][1]["covariates"] = ["AISelect", "Age"]  # AISelect is related to nothing
+    body["hypotheses"][1]["covariates"] = ["ConvertedCompYearly", "Age"]  # the outcome of H2
     ctx, ws = world.world(tmp_path, hypothesis_set=body)
-    assert default_of(ws, "H2") == world.COVARIATES
-    assert covariates.record_of(ws, "H2")["ignored"] == ["AISelect"]
+    assert default_of(ws, "H2") == DEFAULT
+    assert covariates.record_of(ws, "H2")["ignored"] == ["ConvertedCompYearly"]
+    assert covariates.question_tag(ws, "H2") == " (code chose, 1 ignored)"
+    assert covariates.question_tag(ws, "H1") == ""  # nothing left out, nothing ignored
     texts = covariates.limitation_texts(ws, "H2")
-    assert any("named AISelect as covariates" in t and "ignores" in t for t in texts)
+    assert any("named ConvertedCompYearly as covariates" in t and "ignores" in t for t in texts)
     # a program that adjusts for the agent's own column is red
     world.fill(ctx, ws, until="programs")
     assert call(ctx, ws, "set_program", **world.PROGRAMS[0])["ok"]
-    program = {**world.PROGRAMS[1], "covariates": [*world.COVARIATES, "AISelect"]}
-    assert call(ctx, ws, "set_program", **program)["ok"]
-    assert "must equal the default covariates" in items.check_adjustment(ws).reason
+    program = {**world.PROGRAMS[1], "covariates": [*DEFAULT, "ConvertedCompYearly"]}
+    result = call(ctx, ws, "set_program", **program)
+    assert (
+        "error" in result
+        or "must equal the default covariates" in items.check_adjustment(ws).reason
+    )
 
 
-def test_a_column_related_only_to_the_outcome_does_not_enter_until_the_exposure_relates_it(
-    tmp_path,
-):
+def test_the_same_table_at_n_and_four_n_gives_the_same_default_and_a_key_stays_out(tmp_path):
     frame = world.make_frame()
-    # within each exposure group the top half of JobSat is "US": the column is strongly related to
-    # the outcome and exactly independent of the exposure
-    rank = frame.groupby("RemoteWork")["JobSat"].rank(pct=True, method="first")
-    only_outcome = frame.assign(Country=np.where(rank > 0.5, "US", "DE"))
-    high = only_outcome["JobSat"][only_outcome["Country"] == "US"]
-    low = only_outcome["JobSat"][only_outcome["Country"] == "DE"]
-    assert stats.ttest_ind(high, low).pvalue < 1e-12  # it tells the outcome
-    for name in ("outcome", "both"):
+    remote = (frame["RemoteWork"] == "Remote").to_numpy().astype(float)
+    noise = np.random.default_rng(9).normal(0, 0.5, len(frame))
+    frame = frame.assign(**{name: 3 * remote + noise for name in EXTRA})
+    wide = pd.concat([frame] * 4, ignore_index=True)
+    assert len(wide) == 4 * len(frame)
+    for name in ("n", "four_n"):
         (tmp_path / name).mkdir()
-    _, ws = world.world(tmp_path / "outcome", frame=only_outcome)
-    assert "Country" not in default_of(ws, "H1")
-    assert set(default_of(ws, "H1")) == set(world.COVARIATES) - {"Country"}
-    # positive control: the same column, now also drawn from the exposure, enters
-    remote = frame["RemoteWork"] == "Remote"
-    both = frame.assign(Country=np.where((rank > 0.5) | remote, "US", "DE"))
-    _, ws = world.world(tmp_path / "both", frame=both)
+    _, small = world.world(tmp_path / "n", frame=frame, snapshot=snapshot_with_extras())
+    _, large = world.world(tmp_path / "four_n", frame=wide, snapshot=snapshot_with_extras())
+    for hid in ("H1", "H2", "H3"):
+        assert default_of(small, hid) == default_of(large, hid)
+    # positive control: the bars still act at both sizes (a key; a near copy of the outcome of H2)
+    for ws in (small, large):
+        assert "RowId" not in default_of(ws, "H1")
+        assert "PayCopy" in default_of(ws, "H1") and "PayCopy" not in default_of(ws, "H2")
+        assert "GoodCol" in default_of(ws, "H2")
+
+
+def test_a_column_unrelated_to_the_exposure_enters_and_its_relation_is_only_recorded(tmp_path):
+    frame = world.make_frame()
+    shuffled = frame.assign(Country=frame["Country"].sample(frac=1, random_state=3).to_numpy())
+    _, ws = world.world(tmp_path, frame=shuffled)
     assert "Country" in default_of(ws, "H1")
+    assert covariates.record_of(ws, "H1")["tested"]["Country"] > 0.05  # the diagnostic reads it
+    # positive control: a column related to the exposure enters the same way
+    assert "Age" in default_of(ws, "H1") and covariates.record_of(ws, "H1")["tested"]["Age"] < 0.05
+
+
+def test_no_column_labelled_before_leaves_no_default_and_the_plan_says_so(tmp_path):
+    snapshot = world.snapshot_dict()
+    for row in snapshot["dictionary"]:
+        row["time_axis"] = "unknown"
+    _, ws = world.world(tmp_path, snapshot=snapshot)
+    assert all(default_of(ws, hid) == [] for hid in ("H1", "H2", "H3"))
+    text = " ".join(covariates.limitation_texts(ws, "H1"))
+    assert "found no column labelled as measured before RemoteWork" in text
 
 
 def test_the_data_host_is_never_asked_for_an_outcome(fresh):
@@ -112,19 +158,14 @@ def test_with_no_split_the_screen_reads_every_row(tmp_path):
     ctx, ws = world.world(tmp_path, split_kind="none")
     (job,) = ctx.screened
     assert all(item.args.get("rows") is None for item in job.table.calls)
-    assert default_of(ws, "H1") == world.COVARIATES
+    assert default_of(ws, "H1") == DEFAULT
 
 
-def test_a_column_another_hypothesis_uses_as_its_exposure_enters_when_related(tmp_path):
-    frame = world.make_frame()
-    remote = frame["RemoteWork"] == "Remote"
-    drawn = np.random.default_rng(5).random(len(frame))
-    related = frame.assign(AISelect=np.where(remote, np.where(drawn < 0.8, "Daily", "No"), "No"))
-    _, ws = world.world(tmp_path, frame=related)
+def test_a_column_another_hypothesis_uses_as_its_exposure_enters(tmp_path):
+    _, ws = world.world(tmp_path, keep_defaults=True)
     assert "AISelect" in default_of(ws, "H1") and "AISelect" in default_of(ws, "H2")
     assert "AISelect" not in default_of(ws, "H3")  # H3's exposure is never its own covariate
-    # RemoteWork is the exposure of H1 and H2, and it relates to the exposure of H3 now
-    assert "RemoteWork" in default_of(ws, "H3")
+    assert "RemoteWork" in default_of(ws, "H3")  # the exposure of H1 and H2
 
 
 def snapshot_with_extras():
@@ -169,7 +210,7 @@ def test_a_column_that_breaks_a_bar_never_enters_and_a_plain_one_does(tmp_path):
         assert barred not in chosen, barred
     # a near copy of the outcome of H2 is barred for H2 only; H1's outcome is another column
     assert "PayCopy" in chosen and "PayCopy" not in default_of(ws, "H2")
-    assert set(chosen) == {"GoodCol", "PayCopy", "OrgSize", "Age", "EdLevel", "Country"}
+    assert set(chosen) == {"GoodCol", "PayCopy", "OrgSize", "Age", "EdLevel", "Country", "AISelect"}
     why = {item["column"] for item in covariates.record_of(ws, "H1")["left_out"]}
     assert "WorkExp" not in why  # a flagged column is not even tested
 
@@ -183,6 +224,7 @@ def test_a_column_filled_in_less_than_half_of_the_rows_or_with_one_value_is_left
     left = {i["column"]: i["why"] for i in covariates.record_of(ws, "H1")["left_out"]}
     assert left["GoodCol"] == covariates.SKIPPED["mostly_missing"]
     assert left["PayCopy"] == covariates.SKIPPED["constant"] or "PayCopy" not in left
+    assert covariates.question_tag(ws, "H1") == f" (code chose, {len(left)} left out)"
 
 
 # -- what the researcher changes ---------------------------------------------------------------
@@ -201,7 +243,28 @@ def asked(tmp_path):
 
 
 DROP = "Leave the country out of the adjustment of the second hypothesis"
-ADD = "Also adjust the second hypothesis for the use of AI tools"
+ADD = "Also adjust the second hypothesis for the pay copy"
+
+
+def _extras_frame():
+    frame = world.make_frame()
+    for name in EXTRA:
+        frame[name] = np.arange(len(frame), dtype=float)
+    return frame
+
+
+@pytest.fixture
+def asked_extras(tmp_path):
+    """The ``asked`` world over a table that also holds the extra columns of the dictionary."""
+    journal = Journal(None, HarnessState(), persist=False)  # type: ignore[arg-type]
+    ctx, ws = world.world(
+        tmp_path, journal=journal, frame=_extras_frame(), snapshot=snapshot_with_extras()
+    )
+    call(ctx, ws, "show_levels", **world.LEVELS)
+    call(ctx, ws, "define_estimands", **world.ESTIMANDS)
+    call(ctx, ws, "set_dag", **world.DAG)
+    assert call(ctx, ws, "set_program", **world.PROGRAMS[0])["ok"]
+    return ctx, ws, journal
 
 
 def _h2(ctx, ws, **change):
@@ -210,7 +273,7 @@ def _h2(ctx, ws, **change):
 
 def test_a_drop_with_the_researchers_words_passes_and_without_them_is_refused(asked):
     ctx, ws, journal = asked
-    kept = [c for c in world.COVARIATES if c != "Country"]
+    kept = [c for c in DEFAULT if c != "Country"]
     waiver = [{"name": "Country", "reason": f'they wrote: "{DROP}"'}]
     refused = _h2(ctx, ws, covariates=kept, waived_covariates=waiver)
     assert "typed none" in refused["error"]
@@ -223,33 +286,34 @@ def test_a_drop_with_the_researchers_words_passes_and_without_them_is_refused(as
     assert "must quote" in _h2(ctx, ws, covariates=kept, waived_covariates=bad)["error"]
 
 
-def test_an_addition_with_the_researchers_words_passes_and_is_recorded(asked):
-    ctx, ws, journal = asked
-    added = [{"name": "AISelect", "reason": f'they wrote: "{ADD}"'}]
-    program = {"covariates": [*world.COVARIATES, "AISelect"], "added_covariates": added}
+def test_an_addition_with_the_researchers_words_passes_and_is_recorded(asked_extras):
+    ctx, ws, journal = asked_extras
+    # PayCopy is a near copy of the outcome of H2, so it is no default covariate of H2
+    wide = [*covariates.default_of(ws, "H2"), "PayCopy"]
+    added = [{"name": "PayCopy", "reason": f'they wrote: "{ADD}"'}]
+    program = {"covariates": wide, "added_covariates": added}
     assert "typed none" in _h2(ctx, ws, **program)["error"]
     refused_with(journal, LOCK_PLAN, ADD)
     # the column is no default covariate: without the entry the program is red
-    assert _h2(ctx, ws, covariates=[*world.COVARIATES, "AISelect"])["ok"]
+    assert _h2(ctx, ws, covariates=wide)["ok"]
     assert "must equal the default covariates" in items.check_adjustment(ws).reason
     assert _h2(ctx, ws, **program)["ok"]
     assert items.check_adjustment(ws).ok
-    assert covariates.added_of(ws, "H2") == {"AISelect": f'they wrote: "{ADD}"'}
+    assert covariates.added_of(ws, "H2") == {"PayCopy": f'they wrote: "{ADD}"'}
     item = assemble(ws).hypotheses[1]
-    assert item["added_covariates"] == {"AISelect": f'they wrote: "{ADD}"'}
-    assert "the researcher asked to add AISelect to the adjustment" in render_sap(assemble(ws))
-    assert "Added at your request: AISelect" in plan_words(ws)
-    bad = [{"name": "AISelect", "reason": "it seemed useful"}]
-    refusal = _h2(ctx, ws, covariates=[*world.COVARIATES, "AISelect"], added_covariates=bad)
+    assert item["added_covariates"] == {"PayCopy": f'they wrote: "{ADD}"'}
+    assert "the researcher asked to add PayCopy to the adjustment" in render_sap(assemble(ws))
+    assert "Added at your request: PayCopy" in plan_words(ws)
+    bad = [{"name": "PayCopy", "reason": "it seemed useful"}]
+    refusal = _h2(ctx, ws, covariates=wide, added_covariates=bad)
     assert "must quote the researcher's words" in refusal["error"]
 
 
 def test_an_addition_obeys_the_bars_of_time_and_key_and_the_claim(tmp_path):
-    frame = world.make_frame()
-    for name in EXTRA:
-        frame[name] = np.arange(len(frame), dtype=float)
     journal = Journal(None, HarnessState(), persist=False)  # type: ignore[arg-type]
-    ctx, ws = world.world(tmp_path, frame=frame, snapshot=snapshot_with_extras(), journal=journal)
+    ctx, ws = world.world(
+        tmp_path, frame=_extras_frame(), snapshot=snapshot_with_extras(), journal=journal
+    )
     refused_with(journal, LOCK_PLAN, ADD)
     reason = f'they wrote: "{ADD}"'
     for name, said in (
@@ -259,18 +323,19 @@ def test_an_addition_obeys_the_bars_of_time_and_key_and_the_claim(tmp_path):
         ("Nope", "is not a column of the dictionary"),
         ("RemoteWork", "is the exposure or the outcome"),
         ("WorkExp", "is already a default covariate"),
+        ("AISelect", "is already a default covariate"),
     ):
         found = covariates.addition_problems(ws, "H2", {name: reason})
         assert any(said in problem for problem in found), (name, found)
-    assert covariates.addition_problems(ws, "H2", {"AISelect": reason}) == []
-    causal = covariates.addition_problems(ws, "H1", {"AISelect": reason})
+    assert covariates.addition_problems(ws, "H2", {"PayCopy": reason}) == []
+    causal = covariates.addition_problems(ws, "H1", {"PayCopy": reason})
     assert "call set_dag" in causal[0]
 
 
 # -- the diagram -------------------------------------------------------------------------------
 
 
-def test_a_diagram_that_leaves_out_a_default_column_is_red_unless_waived_or_held_fixed(tmp_path):
+def test_a_diagram_that_leaves_out_a_default_column_is_accepted_and_the_plan_lists_it(tmp_path):
     body = world.set_dict()
     first = body["hypotheses"][0]
     first["confounders"] = [c for c in first["confounders"] if c["variable"] == "WorkExp"]
@@ -285,32 +350,34 @@ def test_a_diagram_that_leaves_out_a_default_column_is_red_unless_waived_or_held
     }
     assert call(ctx, ws, "set_dag", **dag)["ok"]  # the hypothesis names one confounder only
     assert call(ctx, ws, "set_program", **{**world.PROGRAMS[0], "covariates": ["WorkExp"]})["ok"]
-    reason = items.check_adjustment(ws).reason
-    assert "must hold the default covariates" in reason
-    assert "(Age, Country, EdLevel, OrgSize missing)" in reason
-    missing = {"OrgSize", "Age", "EdLevel", "Country"}
-    stored = mapping(ws, "dags")["H1"]
-    assert covariates.diagram_gap(ws, "H1", stored, missing) is None  # a filter holds them fixed
-    wide = {**dag, "adjustment_set": world.COVARIATES}
-    assert covariates.diagram_gap(ws, "H1", wide, set()) is None  # a diagram that holds them all
-    put(ws, "waivers", {"H1": {name: "they asked" for name in missing}})
-    assert covariates.diagram_gap(ws, "H1", stored, set()) is None  # the researcher dropped them
+    assert items.check_adjustment(ws).ok
+    dropped = ["AISelect", "Age", "Country", "EdLevel", "OrgSize"]
+    assert covariates.left_out_by_diagram(ws, "H1") == dropped
+    texts = " ".join(covariates.limitation_texts(ws, "H1"))
+    assert f"The diagram leaves {', '.join(dropped)} out of the adjustment set" in texts
+    # a column the researcher waived is not listed as left out by the diagram
+    put(ws, "waivers", {"H1": {name: "they asked" for name in dropped}})
+    assert covariates.left_out_by_diagram(ws, "H1") == []
 
 
-def test_a_column_the_diagram_adds_beyond_the_default_is_allowed_and_listed(asked):
-    ctx, ws, _ = asked
-    wide = [*world.COVARIATES, "AISelect"]
+def test_a_column_the_diagram_adds_beyond_the_default_is_allowed_and_listed(asked_extras):
+    ctx, ws, _ = asked_extras
+    wide = [*world.COVARIATES, "ConcurrentCol"]  # labelled concurrent: no default covariate
     dag = {
         **world.DAG,
         "nodes": [{"name": n, "measured": True} for n in ["RemoteWork", "JobSat", *wide]],
-        "edges": [*world.DAG["edges"], ["AISelect", "RemoteWork"], ["AISelect", "JobSat"]],
+        "edges": [
+            *world.DAG["edges"],
+            ["ConcurrentCol", "RemoteWork"],
+            ["ConcurrentCol", "JobSat"],
+        ],
         "adjustment_set": wide,
     }
     assert call(ctx, ws, "set_dag", **dag)["ok"]
     assert call(ctx, ws, "set_program", **{**world.PROGRAMS[0], "covariates": wide})["ok"]
     assert items.check_adjustment(ws).ok
-    assert covariates.extra_in_diagram(ws, "H1") == ["AISelect"]
-    assert any("diagram adds AISelect" in t for t in covariates.limitation_texts(ws, "H1"))
+    assert covariates.extra_in_diagram(ws, "H1") == ["ConcurrentCol"]
+    assert any("diagram adds ConcurrentCol" in t for t in covariates.limitation_texts(ws, "H1"))
 
 
 # -- the record --------------------------------------------------------------------------------
@@ -320,16 +387,25 @@ def test_the_plan_the_sap_and_the_lock_question_state_what_code_chose_and_left_o
     _, ws = planned
     item = assemble(ws).hypotheses[0]
     notes = " ".join(item["covariate_notes"])
-    assert "Code chose the covariates WorkExp, OrgSize, Age, EdLevel, Country" in notes
-    assert "relation with the outcome played no part" in notes
-    assert "AISelect (not related to the exposure (p = " in notes
+    assert "Code chose the covariates WorkExp, OrgSize, Age, EdLevel, Country, AISelect" in notes
+    assert "Neither the relation with RemoteWork nor the relation with the outcome" in notes
     assert "Covariates: Code chose the covariates" in render_sap(assemble(ws))
-    assert "Adjusts for: WorkExp, OrgSize, Age, EdLevel, Country (code chose, 1 left out)." in (
-        plan_words(ws)
-    )
-    # a hypothesis whose exposure relates to nothing says so and keeps no default
+    assert "Adjusts for: WorkExp, OrgSize, Age, EdLevel, Country." in (plan_words(ws))
     third = " ".join(assemble(ws).hypotheses[2]["covariate_notes"])
-    assert "found no column measured before AISelect that is related to it" in third
+    assert "Code found no column labelled as measured before AISelect" in third
+
+
+def test_a_default_column_related_to_the_exposure_gets_an_instrument_diagnosis(planned):
+    _, ws = planned
+    record = covariates.record_of(ws, "H1")
+    texts = covariates.limitation_texts(ws, "H1")
+    assert record["tested"]["Age"] < 0.05 and record["tested"]["AISelect"] > 0.05
+    (age,) = [t for t in texts if t.startswith("Age is related to RemoteWork (p = ")]
+    assert "it is an instrument, and adjusting for it can add bias" in age
+    assert "does not pick or drop a column" in age
+    # positive control: the column that is in the default but unrelated gets no such sentence
+    assert "AISelect" in covariates.default_of(ws, "H1")
+    assert not any(t.startswith("AISelect is related") for t in texts)
 
 
 # -- a screen that cannot run ------------------------------------------------------------------
@@ -396,7 +472,7 @@ def test_the_default_is_the_same_for_a_platform_file_and_a_runner_file(tmp_path)
     )  # the held file is answered in the engine
     for hid in ("H1", "H2", "H3"):
         assert default_of(held, hid) == default_of(remote, hid)
-    assert copy.deepcopy(default_of(held, "H1")) == world.COVARIATES
+    assert copy.deepcopy(default_of(held, "H1")) == DEFAULT
 
 
 # -- a related column the dictionary keeps out by time -------------------------------------------

@@ -6,7 +6,7 @@ import numpy as np
 from logos_engine.harness import Actor
 from scipy.stats import norm
 
-from logos_experiment_design import items, releases
+from logos_experiment_design import covariates, items, releases
 from logos_experiment_design.items import CONTRACT
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.workspace import put
@@ -48,10 +48,10 @@ def test_adjustment_and_external_validation_do_not_apply_when_nothing_calls_for_
     body = world.set_dict()
     for h in body["hypotheses"]:
         h["claim_type"] = "association"
-    frame = world.make_frame()
-    for name in world.COVARIATES:  # no column is related to any exposure, so code chooses none
-        frame[name] = frame[name].sample(frac=1, random_state=3).to_numpy()
-    _, ws = world.world(tmp_path, hypothesis_set=body, frame=frame, validation=False)
+    snapshot = world.snapshot_dict(validation=False)
+    for row in snapshot["dictionary"]:  # no column is labelled before the exposure: no default
+        row["time_axis"] = "unknown"
+    _, ws = world.world(tmp_path, hypothesis_set=body, snapshot=snapshot)
     assert all(h["covariates"] == [] for h in ws.get("hypotheses"))
     assert items.check_adjustment(ws).not_applicable
     assert items.check_external_validation(ws).not_applicable
@@ -86,6 +86,7 @@ def test_an_empty_harmonisation_does_not_hold_the_lock_but_a_missing_validation_
     assert call(ctx, ws, "confirm_timing")["ok"]
     assert call(ctx, ws, "record_prior_knowledge")["ok"]
     assert call(ctx, ws, "record_premortem")["ok"]
+    world.lock_tiers(ctx, ws)
     assert call(ctx, ws, "lock_plan").get("ok")
     assert assemble(ws).external_validation is None
     assert not items.check_external_validation(ws).ok  # still open: published as a gap
@@ -98,6 +99,13 @@ def test_a_finished_plan_has_every_item_green_but_the_lock(planned):
         k: True for k in result if k != "lock"
     }
     assert not result["lock"].ok and "lock_plan" in result["lock"].reason
+    assert items.build_problems(ws) == []
+
+
+def test_the_main_figure_floor_asks_no_more_slots_than_code_builds(planned):
+    _, ws = planned
+    # three hypotheses: code builds one flow diagram and three estimate slots, and no tool adds one
+    ws.put("limits", {**ws.get("limits"), "min_main_figures": 9}, Actor.code)
     assert items.build_problems(ws) == []
 
 
@@ -128,7 +136,7 @@ def _association_world(tmp_path):
     """A world whose H2, an association, has the default covariates code chose; H2 has no program
     yet."""
     ctx, ws = world.world(tmp_path)
-    assert ws.get("hypotheses")[1]["covariates"] == world.COVARIATES
+    assert ws.get("hypotheses")[1]["covariates"] == world.DEFAULT_H2
     call(ctx, ws, "show_levels", **world.LEVELS)
     call(ctx, ws, "define_estimands", **world.ESTIMANDS)
     call(ctx, ws, "set_dag", **world.DAG)
@@ -147,12 +155,15 @@ def test_an_association_program_without_the_named_covariates_is_red(tmp_path):
     _h2_program(ws, covariates=[])
     reason = items.check_adjustment(ws).reason
     assert reason.startswith("H2: the program's covariates () must equal the default covariates")
-    assert "(Age, Country, EdLevel, OrgSize, WorkExp)" in reason and "call set_program" in reason
+    assert (
+        "(AISelect, Age, Country, EdLevel, OrgSize, WorkExp)" in reason
+        and "call set_program" in reason
+    )
 
 
 def test_an_association_program_with_the_named_covariates_is_green(tmp_path):
     ws = _association_world(tmp_path)
-    _h2_program(ws, covariates=world.COVARIATES)
+    _h2_program(ws, covariates=world.DEFAULT_H2)
     assert items.check_adjustment(ws).ok
 
 
@@ -160,7 +171,7 @@ def test_a_covariate_held_fixed_by_a_population_filter_is_not_required(tmp_path)
     ws = _association_world(tmp_path)
     _h2_program(
         ws,
-        covariates=[c for c in world.COVARIATES if c != "Age"],
+        covariates=[c for c in world.DEFAULT_H2 if c != "Age"],
         population=[{"variable": "Age", "levels": ["25-34"]}],
     )
     assert items.check_adjustment(ws).ok
@@ -172,6 +183,65 @@ def test_an_association_that_names_covariates_needs_a_family_that_adjusts(tmp_pa
     assert "H2: the plan has default covariates but family mean_difference ignores" in (
         items.check_adjustment(ws).reason
     )
+
+
+def _h3_world(tmp_path, claim_type="association"):
+    """A world whose H3 keeps its default covariates and has an anova program on AISelect, an
+    exposure of three levels."""
+    body = world.set_dict()
+    body["hypotheses"][2]["claim_type"] = claim_type
+    ctx, ws = world.world(tmp_path, hypothesis_set=body, keep_defaults=True)
+    assert ws.get("hypotheses")[2]["covariates"] == ["RemoteWork", *world.COVARIATES]
+    call(ctx, ws, "show_levels", **world.LEVELS)
+    program = {
+        **world.PROGRAMS[2],
+        "exposure": ["AISelect"],
+        "outcome": ["JobSat"],
+        "covariates": [],
+        "population": [],
+    }
+    ws.put("programs", {"H3": program}, Actor.agent)
+    return ctx, ws
+
+
+def _h3_reason(ws):
+    reason = items.check_adjustment(ws).reason or ""
+    return next((part for part in reason.split("; ") if part.startswith("H3")), "")
+
+
+def test_an_association_with_three_exposure_levels_goes_unadjusted_and_the_plan_says_so(tmp_path):
+    _, ws = _h3_world(tmp_path)
+    assert _h3_reason(ws) == ""
+    texts = covariates.limitation_texts(ws, "H3")
+    assert any(
+        "not adjusted for Age, Country, EdLevel, OrgSize, RemoteWork, WorkExp" in t
+        and "unadjusted association" in t
+        for t in texts
+    )
+
+
+def test_an_association_whose_rows_keep_two_exposure_levels_still_needs_a_family_that_adjusts(
+    tmp_path,
+):
+    _, ws = _h3_world(tmp_path)
+    population = [{"variable": "AISelect", "levels": ["No", "Daily"]}]
+    ws.put("programs", {"H3": {**ws.get("programs")["H3"], "population": population}}, Actor.agent)
+    assert "H3: the plan has default covariates but family anova ignores" in _h3_reason(ws)
+    assert not any("unadjusted association" in t for t in covariates.limitation_texts(ws, "H3"))
+
+
+def test_a_causal_claim_with_three_exposure_levels_still_needs_a_family_that_adjusts(tmp_path):
+    ctx, ws = _h3_world(tmp_path, claim_type="causal")
+    names = ["RemoteWork", *world.COVARIATES]
+    dag = {
+        "hypothesis_id": "H3",
+        "nodes": [{"name": n, "measured": True} for n in ["AISelect", "JobSat", *names]],
+        "edges": [["AISelect", "JobSat"]] + [[c, t] for c in names for t in ("AISelect", "JobSat")],
+        "adjustment_set": names,
+    }
+    call(ctx, ws, "set_dag", **dag)
+    assert "H3: the adjustment set is not empty but family anova ignores" in _h3_reason(ws)
+    assert not any("unadjusted association" in t for t in covariates.limitation_texts(ws, "H3"))
 
 
 def test_a_program_reads_red_when_the_estimand_changes_under_it(fresh):

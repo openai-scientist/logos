@@ -18,9 +18,11 @@ from logos_experiment_design.preview import preview_words
 from logos_experiment_design.timing import UNCONFIRMED_NOTE, adjusting_ids, timing_of
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
+from logos_experiment_design.tools.comparison import comparison_pending
 from logos_experiment_design.tools.decision import margin_source_words
 from logos_experiment_design.tools.premortem import premortem_pending
 from logos_experiment_design.tools.prior import prior_pending
+from logos_experiment_design.tools.tiers import tiers_pending
 from logos_experiment_design.tools.timing import timing_pending
 from logos_experiment_design.workspace import (
     diagnosis_alpha,
@@ -43,16 +45,23 @@ class LockArgs(BaseModel):
 
 def lock_refusal(ws: Workspace) -> str | None:
     """Why the plan cannot be locked yet: another item is not met, code found a problem with the
-    figure slots, the renders or the rehearsal, or the researcher has not yet been asked which
+    figure slots, the renders or the rehearsal, the researcher has not yet been asked which
     columns the exposure could have changed, what they have already seen of the data and what
-    could explain a result opposite to the prediction."""
+    could explain a result opposite to the prediction, or a tier of the lock is open: the
+    covariate set, or the rehearsal of a current program."""
     if ws.get("lock") is not None:
         return "the plan is locked already"
     if others := items.unmet(ws):
         return "these items are not met: " + first(others)
     if found := items.build_problems(ws):
         return first(found)
-    return timing_pending(ws) or prior_pending(ws) or premortem_pending(ws)
+    return (
+        comparison_pending(ws)
+        or timing_pending(ws)
+        or prior_pending(ws)
+        or premortem_pending(ws)
+        or tiers_pending(ws)
+    )
 
 
 def claim_words(key: str) -> str:

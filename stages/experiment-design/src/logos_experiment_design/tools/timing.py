@@ -35,6 +35,7 @@ from logos_experiment_design.timing import (
     TIMING_FORK,
     Ranked,
     adjusting_ids,
+    after_related,
     candidates_of,
     default_in,
     impact_of,
@@ -247,6 +248,29 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
     return lines
 
 
+def _after_lines(ws: Workspace) -> list[dict[str, Any]]:
+    """One line per hypothesis for the columns a model labelled ``after`` the exposure that the
+    screen found related to it: code keeps them out of the planned set and adds a comparison fork
+    that holds each one in, because the label alone decides that they do not adjust."""
+    lines = []
+    for hid in adjusting_ids(ws):
+        names = after_related(ws, hid)
+        if names:
+            lines.append(
+                _line(
+                    "after_label",
+                    _listed(names),
+                    [hid],
+                    f"Kept out of the planned set as the dictionary labels them: {_listed(names)}. "
+                    f"Added one comparison fork for each, named {TIMING_FORK} and the column.",
+                    "The label says the column was measured after the exposure, and the data "
+                    "cannot confirm it. The column is related to the exposure, so a wrong label "
+                    "leaves a confounder out.",
+                )
+            )
+    return lines
+
+
 def _mismatch(ws: Workspace, column: str) -> dict[str, Any]:
     """The finding for a column the researcher labelled the other way from the agent's mark."""
     agent = "before" if default_in(ws, column) else "after"
@@ -279,7 +303,7 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
         return {"ok": True, "status": NOT_CONFIRMED}
     ranked = ranked_columns(ws)
     budget = limits_of(ws).max_questions
-    lines = _under_bar_lines(ws)
+    lines = [*_under_bar_lines(ws), *_after_lines(ws)]
     answers: dict[str, dict[str, str]] = {}
     confirmed: dict[str, list[str]] = {}
     unconfirmed: dict[str, list[str]] = {}

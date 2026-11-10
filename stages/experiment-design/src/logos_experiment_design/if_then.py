@@ -73,4 +73,15 @@ def build(limits: ExperimentDesignSettings) -> list[dict[str, Any]]:
             "status": DEFERRED,
             "reason": "The multiple imputation branch is deferred; the run records the signal.",
         },
+        {
+            "signal": BranchSignal.linear_with_covariates.value,
+            "measure": "the main program of a hypothesis is a linear regression with at least "
+            "one covariate (a fact of the plan; no row is read)",
+            "threshold": None,
+            "branch": "freedman_lane",
+            "rule": "The main analysis stays as it is; a Freedman-Lane permutation test of the "
+            "exposure coefficient (residuals of the model without the exposure permuted, the t of "
+            "the exposure compared) is computed as a robustness analysis. It changes no verdict.",
+            "status": REGISTERED,
+        },
     ]

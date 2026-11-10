@@ -13,6 +13,7 @@ from logos_experiment_design.guards import GUARDS
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.report.render import render_sap
 from logos_experiment_design.timing import (
+    COLUMN_KIND,
     UNCONFIRMED_FORK,
     UNCONFIRMED_KIND,
     ranked_columns,
@@ -164,7 +165,8 @@ def test_i_do_not_know_adds_the_one_column_fork_and_leaves_the_column_unconfirme
     fork = next(f for f in entry_of(ws, "H2")["forks"] if f["name"] == "timing_Country")
     main = mapping(ws, "programs")["H2"]["covariates"]
     assert fork["program"]["covariates"] == [c for c in main if c != "Country"]
-    assert fork["comparison"] == adjustment.COMPARISON_KIND
+    assert fork["comparison"] == COLUMN_KIND
+    assert fork["column"] == "Country"
     assert entry_of(ws)["timing_confirmed"] is False
     assert "Country" in main  # the default stays
 
@@ -291,6 +293,7 @@ def test_the_lock_question_lists_an_unconfirmed_timing_as_a_problem(at_timing):
     assert any("timing of the columns is not confirmed" in p for p in open_problems(ws))
     assert call(ctx, ws, "record_prior_knowledge")["ok"]
     assert call(ctx, ws, "record_premortem")["ok"]
+    world.lock_tiers(ctx, ws)
     assert call(ctx, ws, "lock_plan")["ok"]
 
 
@@ -302,12 +305,16 @@ def test_an_agent_fork_may_not_take_a_timing_name(at_timing):
     assert any("may not start with 'timing_'" in p for p in problems)
 
 
+# H1 is causal: its diagram decides the set, so a default column the diagram leaves out is a wide
+# column beyond the planned set. H2 adjusts for every default column, so nothing is beyond it.
+
+
 def test_unconfirmed_columns_are_the_wide_columns_beyond_the_planned_set(at_timing):
     _, ws = at_timing
     relate(ws, "AISelect")
-    planned = set(mapping(ws, "programs")["H2"]["covariates"])
-    wide = set(adjustment.wide_set(ws, mapping(ws, "programs")["H2"]))
-    found = unconfirmed_columns(ws, "H2")
+    planned = set(mapping(ws, "programs")["H1"]["covariates"])
+    wide = set(adjustment.wide_set(ws, mapping(ws, "programs")["H1"]))
+    found = unconfirmed_columns(ws, "H1")
     assert "AISelect" in found
     assert set(found) <= wide - planned
     assert set(found) <= {r.column for r in ranked_columns(ws)}
@@ -316,27 +323,93 @@ def test_unconfirmed_columns_are_the_wide_columns_beyond_the_planned_set(at_timi
 def test_every_unconfirmed_column_is_asked_even_over_the_budget_and_joins_one_fork(at_timing):
     ctx, ws = at_timing
     relate(ws, "AISelect")
-    owed = unconfirmed_columns(ws, "H2")
+    owed = unconfirmed_columns(ws, "H1")
     assert owed
     limit(ws, 0)
     asked(ctx, ws, ("researcher", "reject", ""))
     questions = " ".join(timing_questions(ctx))
     assert all(f"changed {column}" in questions for column in owed)
     assert len(timing_questions(ctx)) == len(owed)  # the budget of zero asks nothing else
-    entry = entry_of(ws, "H2")
+    entry = entry_of(ws, "H1")
     assert entry["timing_unconfirmed"] == owed
     fork = next(f for f in entry["forks"] if f["name"] == UNCONFIRMED_FORK)
     assert fork["comparison"] == UNCONFIRMED_KIND
-    main = mapping(ws, "programs")["H2"]["covariates"]
+    main = mapping(ws, "programs")["H1"]["covariates"]
     assert fork["program"]["covariates"] == [*main, *owed]
 
 
 def test_a_confirmed_column_is_not_unconfirmed_and_adds_no_fork(at_timing):
     ctx, ws = at_timing
     relate(ws, "AISelect")
-    assert unconfirmed_columns(ws, "H2")  # positive control: the column counts before the answer
+    assert unconfirmed_columns(ws, "H1")  # positive control: the column counts before the answer
     asked(ctx, ws)  # the researcher agrees with the dictionary on every column
-    assert unconfirmed_columns(ws, "H2") == []
-    entry = entry_of(ws, "H2")
+    assert unconfirmed_columns(ws, "H1") == []
+    entry = entry_of(ws, "H1")
     assert "timing_unconfirmed" not in entry
     assert UNCONFIRMED_FORK not in [f["name"] for f in entry["forks"]]
+
+
+def label_after(ws, column, related=True):
+    """Label ``column`` as measured after the exposure and, when ``related``, make the screen of
+    both adjusting hypotheses find it related to the exposure."""
+    rows = [
+        {**r, "time_axis": "after"} if r["column"] == column else r for r in ws.get("variables")
+    ]
+    put(ws, "variables", rows, Actor.code)
+    for hid in ("H1", "H2"):
+        record = covariates.record_of(ws, hid)
+        record["not_before"] = [column] if related else []
+        record["not_before_tested"] = {column: 1e-6 if related else 0.9}
+        put(ws, covariates.DEFAULTS, {**mapping(ws, covariates.DEFAULTS), hid: record})
+
+
+def left_out_column(ws):
+    """A wide-set column that the planned set of H1 does not hold: H1 is causal, so its diagram
+    decides the set and may leave a default column out; H2 adjusts for every default column."""
+    program = mapping(ws, "programs")["H1"]
+    planned = set(program["covariates"])
+    return next(c for c in adjustment.wide_set(ws, program) if c not in planned)
+
+
+def test_a_related_column_labelled_after_gets_a_fork_and_a_line_decided_by_code(at_timing):
+    ctx, ws = at_timing
+    column = left_out_column(ws)
+    label_after(ws, column)
+    assert column not in adjustment.wide_set(ws, mapping(ws, "programs")["H1"])
+    asked(ctx, ws)
+    entry = entry_of(ws, "H1")
+    fork = next(f for f in entry["forks"] if f["name"] == f"timing_{column}")
+    main = mapping(ws, "programs")["H1"]["covariates"]
+    assert fork["program"]["covariates"] == [*main, column]
+    assert fork["column"] == column
+    assert (
+        fork["comparison"] == "adjustment_set"
+    )  # a comparison; execution withholds nothing for it
+    assert "timing_unconfirmed" not in entry
+    line = next(x for x in entry["code_decided"] if x["kind"] == "after_label")
+    assert column in line["column"] and "confounder" in line["reason"]
+
+
+def test_a_column_labelled_after_that_the_screen_did_not_relate_gets_no_fork(at_timing):
+    # positive control: the same label with a related screen result gets the fork above
+    ctx, ws = at_timing
+    column = left_out_column(ws)
+    label_after(ws, column, related=False)
+    asked(ctx, ws)
+    assert f"timing_{column}" not in fork_names(ws, "H1")
+    assert all(x["kind"] != "after_label" for x in entry_of(ws, "H1").get("code_decided") or [])
+
+
+def test_a_column_that_a_file_or_a_codebook_dated_after_gets_no_fork(at_timing):
+    ctx, ws = at_timing
+    column = left_out_column(ws)
+    label_after(ws, column)
+    rows = [
+        {**r, "source_marks": {**r["source_marks"], "time_axis": "file"}}
+        if r["column"] == column
+        else r
+        for r in ws.get("variables")
+    ]
+    put(ws, "variables", rows, Actor.code)
+    asked(ctx, ws)
+    assert f"timing_{column}" not in fork_names(ws, "H1")

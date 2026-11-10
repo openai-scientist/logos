@@ -10,7 +10,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
-from logos_engine.harness import Actor, CheckResult, ContractItem, Workspace
+from logos_engine.harness import Actor, CheckResult, ContractItem, ContractOutcome, Workspace
 
 from logos_experiment_design import covariates, programs, releases
 from logos_experiment_design.families import ADJUSTING
@@ -22,6 +22,7 @@ from logos_experiment_design.report.render import render_hash, render_preregistr
 from logos_experiment_design.report.structure import structure_problems
 from logos_experiment_design.tiered_lock import problems as tier_problems
 from logos_experiment_design.tools.aside import FAILED_PROGRAMS, record_aside
+from logos_experiment_design.tools.comparison import comparison_pending
 from logos_experiment_design.tools.dag import dag_issues
 from logos_experiment_design.tools.decision import rule_problems
 from logos_experiment_design.tools.diagnosis import DiagnosisArgs
@@ -32,6 +33,7 @@ from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.program import constant_covariate_problems, fixed_variables
 from logos_experiment_design.tools.protocol import protocol_problems
 from logos_experiment_design.tools.robustness import entry_problems
+from logos_experiment_design.tools.tiers import tiers_pending
 from logos_experiment_design.tools.timing import timing_pending
 from logos_experiment_design.tools.validation import validation_problems
 from logos_experiment_design.workspace import (
@@ -115,8 +117,6 @@ def check_adjustment(ws: Workspace) -> CheckResult:
             # restriction, so it is not a covariate of the program
             waived = programs.waived_of(ws, h["id"])
             problems += programs.waiver_problems(ws, h["id"], waived)
-            if gap := covariates.diagram_gap(ws, h["id"], dag, fixed_variables(program)):
-                problems.append(gap)
             chosen = set(dag["adjustment_set"]) - fixed_variables(program) - set(waived)
             problem = _adjusting_problem(
                 h["id"], program, chosen, "the adjustment set is not empty", "the adjustment set"
@@ -133,13 +133,21 @@ def check_adjustment(ws: Workspace) -> CheckResult:
         added = covariates.added_of(ws, h["id"])
         found += covariates.addition_problems(ws, h["id"], added)
         chosen = covariates.chosen_for_claim(ws, h) - fixed_variables(program) - set(waived)
+        source = (
+            "the default covariates code chose and the columns the researcher added, less any a "
+            "population filter holds fixed"
+        )
+        if covariates.unadjusted_many_level(ws, h["id"]):
+            # no registry family adjusts an exposure with three or more levels; the plan states
+            # that the estimate is an unadjusted association
+            chosen = set()
+            source = "nothing, as no family adjusts an exposure with three or more levels"
         problem = _adjusting_problem(
             h["id"],
             program,
             chosen,
             "the plan has default covariates",
-            "the default covariates code chose and the columns the researcher added, less any a "
-            "population filter holds fixed",
+            source,
             "; call set_program with those covariates",
         )
         if problem:
@@ -449,7 +457,9 @@ def build_problems(ws: Workspace) -> list[str]:
     """What code finds wrong with what it builds from the plan: figure slots, renders, rehearsal
     and the lock tiers."""
     plan = assemble(ws)
-    min_main_figures = limits_of(ws).min_main_figures
+    # Code builds one flow diagram and one main slot per hypothesis, and no tool adds a slot, so the
+    # floor asks for no more main slots than code can build for this plan.
+    min_main_figures = min(limits_of(ws).min_main_figures, 1 + len(plan.hypotheses))
     found = figure_problems(plan.figure_slots, plan.hypotheses, min_main_figures)
     if render_hash(render_sap(plan)) != render_hash(render_sap(plan)):
         found.append("the statistical analysis plan does not render the same twice")
@@ -473,7 +483,13 @@ def check_lock(ws: Workspace) -> CheckResult:
             return CheckResult(False, "it waits for " + "; ".join(others[:_SHOWN]))
         if found := build_problems(ws):
             return _red(found)
-        if pending := timing_pending(ws) or prior_pending(ws) or premortem_pending(ws):
+        if pending := (
+            comparison_pending(ws)
+            or timing_pending(ws)
+            or prior_pending(ws)
+            or premortem_pending(ws)
+            or tiers_pending(ws)
+        ):
             return CheckResult(False, pending)
         return CheckResult(
             False, "the plan is ready; lock_plan locks it with the researcher's approval"
@@ -496,11 +512,23 @@ def check_lock(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
+ESTIMAND, ANALYSIS = "estimand", "analysis"
+#: Items one repair task owns together, each group with its goal. The lock and the external
+#: validation stay alone.
+OUTCOMES = (
+    ContractOutcome(
+        ESTIMAND, "each hypothesis has an estimand, a target trial protocol and an adjustment set"
+    ),
+    ContractOutcome(
+        ANALYSIS,
+        "a plan whose programs, diagnosis, robustness checks and decision rules all pass",
+    ),
+)
 CONTRACT = [
-    ContractItem("estimands", "estimands", check_estimands),
-    ContractItem("protocols", "protocols", check_protocols, ("estimands",)),
-    ContractItem("adjustment", "dags", check_adjustment, ("estimands",)),
-    ContractItem("programs", "programs", check_programs, ("estimands",)),
+    ContractItem("estimands", "estimands", check_estimands, outcome=ESTIMAND),
+    ContractItem("protocols", "protocols", check_protocols, ("estimands",), outcome=ESTIMAND),
+    ContractItem("adjustment", "dags", check_adjustment, ("estimands",), outcome=ESTIMAND),
+    ContractItem("programs", "programs", check_programs, ("estimands",), outcome=ANALYSIS),
     ContractItem(
         "unit_breaks",
         "programs",
@@ -508,9 +536,12 @@ CONTRACT = [
         ("programs",),
         label="the columns with a unit break",
         last_resort=keep_unit_breaks,
+        outcome=ANALYSIS,
     ),
-    ContractItem("decision_rules", "decision_rules", check_decision_rules, ("programs",)),
-    ContractItem("robustness", "robustness", check_robustness, ("programs",)),
+    ContractItem(
+        "decision_rules", "decision_rules", check_decision_rules, ("programs",), outcome=ANALYSIS
+    ),
+    ContractItem("robustness", "robustness", check_robustness, ("programs",), outcome=ANALYSIS),
     ContractItem(
         "design_diagnosis",
         "diagnosis",
@@ -522,11 +553,14 @@ CONTRACT = [
         "this stage back with fewer or simpler hypotheses; the log of the run holds the agent's "
         "full reason.",
         last_resort=set_aside_undiagnosed,
+        outcome=ANALYSIS,
     ),
     ContractItem(
         "external_validation", "external_validation", check_external_validation, ("programs",)
     ),
-    ContractItem("forecasts", "forecasts", check_forecasts, ("design_diagnosis",)),
+    ContractItem(
+        "forecasts", "forecasts", check_forecasts, ("design_diagnosis",), outcome=ANALYSIS
+    ),
     ContractItem(
         "lock",
         "lock",

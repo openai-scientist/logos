@@ -80,6 +80,8 @@ TIMING_FORK = "timing_"
 #: The fork that adds every unconfirmed impact column at once, and the kind execution reads it by.
 UNCONFIRMED_FORK = f"{TIMING_FORK}unconfirmed_set"
 UNCONFIRMED_KIND = "unconfirmed_timing"
+#: The kind of the fork that moves one column whose timing is not confirmed; it names the column.
+COLUMN_KIND = "unconfirmed_timing_column"
 #: What the researcher does to reopen a decision code kept; the answer is a typed reply to the lock
 #: question.
 REOPEN = (
@@ -124,6 +126,32 @@ def unconfirmed_columns(ws: Workspace, hid: str) -> list[str]:
     planned = set(planned_set(ws, hid))
     done = set(((ws.get(KEY) or {}).get("confirmed") or {}).get(hid) or [])
     return [name for name in impact_of(ws, hid) if name not in planned and name not in done]
+
+
+def after_related(ws: Workspace, hid: str) -> list[str]:
+    """The columns that a model labelled ``after`` the exposure of ``hid``, that the screen found
+    related to the exposure, and that no file or codebook dated: the wide set leaves them out and
+    the planned set does not hold them, so the label alone decides that the plan does not adjust
+    for them. A column that a population filter holds at one value, a key, a filter, a date or an
+    outcome is no candidate."""
+    program = mapping(ws, "programs").get(hid)
+    if program is None:
+        return []
+    keep_out = {
+        *planned_set(ws, hid),
+        *programs.fixed_variables(program),
+        *programs.outcome_names(ws, program),
+    }
+    rows = variables_of(ws)
+    return [
+        name
+        for name in covariates.record_of(ws, hid).get("not_before") or []
+        if name not in keep_out
+        and (rows.get(name) or {}).get("time_axis") == "after"
+        and (rows.get(name) or {}).get("role") not in ("key", "filter")
+        and (rows.get(name) or {}).get("type") != "date"
+        and not _given(ws, name)
+    ]
 
 
 class Ranked(NamedTuple):
@@ -199,10 +227,50 @@ def timing_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
                 "name": f"{TIMING_FORK}{name}",
                 "change": change,
                 "program": IndexedExperiment.model_validate(fork),
-                adjustment.COMPARISON: adjustment.COMPARISON_KIND,
+                adjustment.COMPARISON: COLUMN_KIND,
+                "column": name,
             }
         )
-    return [*found, *unconfirmed_fork(ws, hid)]
+    return [*found, *after_forks(ws, hid, seen), *unconfirmed_fork(ws, hid)]
+
+
+def after_forks(ws: Workspace, hid: str, seen: list[list[str]]) -> list[dict[str, Any]]:
+    """The comparison forks of ``hid`` that add back, one at a time, a column the dictionary labels
+    ``after`` the exposure and the screen found related to it (``after_related``). The label is a
+    model's reading and a wrong one leaves a confounder out, so the plan shows what the estimate
+    does with the column in. A set equal to one in ``seen`` is left out. Execution does not withhold
+    a verdict for these forks; they are a comparison."""
+    program = mapping(ws, "programs").get(hid)
+    if program is None or program.get("family") not in {f.value for f in ADJUSTING}:
+        return []
+    main = list(program.get("covariates") or [])
+    found: list[dict[str, Any]] = []
+    for name in after_related(ws, hid):
+        added = [*main, name]
+        if any(sorted(added) == sorted(other) for other in seen):
+            continue
+        seen.append(added)
+        row = {
+            **program,
+            "experiment_id": f"{hid}-fork-{TIMING_FORK}{name}",
+            "plan_section": f"Hypothesis {hid} robustness",
+            "role": "exploratory",
+            "covariates": added,
+        }
+        fork = programs.with_rule(row, mapping(ws, "decision_rules").get(hid))
+        found.append(
+            {
+                "name": f"{TIMING_FORK}{name}",
+                "change": (
+                    f"Comparison added by code: {name}, which the dictionary labels as measured "
+                    "after the exposure and which relates to it, added to the planned set."
+                ),
+                "program": IndexedExperiment.model_validate(fork),
+                adjustment.COMPARISON: adjustment.COMPARISON_KIND,
+                "column": name,
+            }
+        )
+    return found
 
 
 def unconfirmed_fork(ws: Workspace, hid: str) -> list[dict[str, Any]]:

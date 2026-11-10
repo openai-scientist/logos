@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 from logos_analysis.program import estimate_program, golden, prepare, program_sha256
 from logos_analysis.registry import Analysis
+from logos_analysis.registry.contract import differs_in_outcome_units, having
 from logos_analysis.verdict import verdict_at_alpha
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
 from logos_contract.jobs import Estimate
@@ -42,7 +43,9 @@ _NO_INTERVAL = "no interval: coverage and bias not diagnosed"
 _NO_SENSITIVITY = (
     "no closed form for this program: the power at half and double the SESOI is not shown"
 )
-_TWO_GROUP_FAMILIES = (AnalysisFamily.mean_difference, AnalysisFamily.linear_regression)
+#: The families whose closed-form power is that of two groups: the contract families whose
+#: estimate is a difference in outcome units, plus mean_difference.
+_TWO_GROUP_FAMILIES = having(differs_in_outcome_units) | {AnalysisFamily.mean_difference}
 # the streams of seeds a diagnosis derives from its golden seed
 _BIG, _REPLICATE, _NULL_TWIN, _PLANT, _PERMUTE = 1, 2, 3, 4, 5
 

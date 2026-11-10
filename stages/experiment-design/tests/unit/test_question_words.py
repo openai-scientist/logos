@@ -27,21 +27,19 @@ def test_a_claim_without_a_diagram_shows_the_covariates_of_its_program(tmp_path)
     text = plan_words(ws)
     assert "no diagram" not in text
     head = "H2: RemoteWork -> ConvertedCompYearly\n"
-    assert f"{head}  Adjusts for: WorkExp, Age (code chose, 1 left out)." in text
+    assert f"{head}  Adjusts for: WorkExp, Age." in text
 
 
 def test_a_program_with_no_covariates_adjusts_for_nothing(tmp_path):
     ctx, ws = world.world(tmp_path)
     world.fill(ctx, ws, until="lock")
-    assert "H3: AISelect -> JobSat\n  Adjusts for: nothing (code chose, 6 left out)." in plan_words(
-        ws
-    )
+    assert "H3: AISelect -> JobSat\n  Adjusts for: nothing." in plan_words(ws)
 
 
 def test_an_association_is_not_worded_as_an_effect(tmp_path):
     _, ws = world.world(tmp_path)
     lines = describe_estimands(DefineArgs.model_validate(world.ESTIMANDS), ws).splitlines()
-    assert lines[0].startswith("For every hypothesis: population employed professional developers")
+    assert lines[0].startswith("For every hypothesis: group employed professional developers")
     assert lines[1].startswith("H1: the effect of RemoteWork (Remote compared with In-person) on ")
     assert lines[2].startswith(
         "H2: the association between RemoteWork and log ConvertedCompYearly "
@@ -60,7 +58,7 @@ def test_an_association_is_not_worded_as_an_effect(tmp_path):
     )
     text = describe_estimands(per_unit, ws)
     assert "the association between x and JobSat (per one more unit of x)." in text
-    assert text.startswith("For this hypothesis: population employed professional developers")
+    assert text.startswith("For this hypothesis: group employed professional developers")
 
 
 PUBLISHED = {"measure": "correlation", "low": -0.76, "high": -0.76, "card_ids": ["card-7"]}

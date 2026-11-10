@@ -4,6 +4,7 @@ flow.
 
     snapshot + hypothesis set -> estimands -> protocols -> causal diagrams -> programs
          -> decision rules -> robustness -> design diagnosis on a twin -> external validation
+         -> covariate lock (tier 1) -> rehearsal on a shuffled exposure -> model form (tier 2)
          -> lock
 
 Code runs the prelude (``prelude.py``): it reads the dataset snapshot and the hypothesis set and
@@ -35,7 +36,7 @@ from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
 from logos_experiment_design import handoff, names, story
 from logos_experiment_design.checkpoints import CHECKPOINTS
 from logos_experiment_design.guards import GUARDS
-from logos_experiment_design.items import CONTRACT
+from logos_experiment_design.items import CONTRACT, OUTCOMES
 from logos_experiment_design.prelude import PRELUDE
 from logos_experiment_design.review import METHODOLOGIST, OBJECT, snapshot_guard
 from logos_experiment_design.settings import ExperimentDesignSettings
@@ -58,15 +59,23 @@ variables and the names of every other column; variable_rows gives the row of an
 that fit each hypothesis), "measures" (for each hypothesis, the effect measures a program can
 estimate, each with its families, whether they adjust for covariates and the outcome transform
 they need), "default_covariates" (what code chose for each hypothesis, with the p value of each
-candidate's relation with the exposure), "limits", "split", "plan_requirements",
-"population_requirements" and "validation_sources". The covariates of every hypothesis in
-"hypotheses" are the default code chose; you do not propose covariates. Read
+candidate's relation with the exposure, a diagnostic that picks nothing), "limits", "split",
+"plan_requirements", "population_requirements" and "validation_sources". The covariates of every
+hypothesis in "hypotheses" are the default code chose; you do not propose covariates. Read
 with read_object only the objects the item at hand needs; contract_status tells what is missing.
 
 - Estimands: call show_levels for the categorical exposures first; the contrast levels must be
-  labels it returned. define_estimands defines the estimand of every hypothesis in one call (the
-  researcher approves it): population, exposure variable with its contrast (a numeric scale
-  exposure takes "per unit"; a categorical exposure takes [reference, comparison], two different
+  labels it returned. Then call ask_comparison once,
+  before define_estimands: code asks the researcher, for each hypothesis with a categorical
+  exposure, whom they want to compare with whom (two orders of the two largest groups); you pass
+  no text, and a numeric exposure or a plan with no such hypothesis gets no question. lock_plan is
+  refused until ask_comparison has run. A comparison that code can read replaces the contrast of
+  your estimand; an I don't know, an auto answer and a reply code cannot read keep your proposal,
+  so write a proposal that stands on its own. The population stays as you write it: the
+  researcher reads it when approving. define_estimands defines the estimand of every
+  hypothesis in one call (the researcher approves it): population, exposure variable with its
+  contrast (a numeric scale exposure takes "per unit"; a categorical exposure takes [reference,
+  comparison], two different
   levels), outcome variable with its transform (log or none), the strategy for events after the
   exposure (intercurrent.strategy is one of treatment_policy, hypothetical, composite_variable,
   while_on_treatment, principal_stratum, or no_event_recorded when the table records no event after
@@ -98,39 +107,46 @@ with read_object only the objects the item at hand needs; contract_status tells 
   outcome; code checks it by d-separation. The covariates of the program are exactly the
   adjustment set. The diagram draws every confounder the hypothesis names, with an edge into the
   exposure and a path to the outcome that does not go through the exposure, and the outcome
-  descends from the exposure. The adjustment set holds every default covariate of the hypothesis
-  (a dictionary column measured before the exposure, no key, no near copy of the outcome, related
-  to the exposure by a test code ran), less a covariate the researcher waived and less one a
-  population filter holds at one value: code refuses a diagram whose set lacks one, so draw each as
-  a measured node and add it. The set may hold other columns too when it still blocks every
-  backdoor path; the plan lists them. A confounder the dataset lacks stays a node with measured
-  false: name it in residual_confounders and code states the residual confounding in the plan. Code
-  warns of an instrument in the adjustment set and states when the data cannot show time zero.
+  descends from the exposure. The diagram decides the adjustment set: the default covariates
+  of the hypothesis (a dictionary column labelled as measured before the exposure, no key, no near
+  copy of the outcome) are the columns you consider, and the set holds the ones that your diagram
+  shows block a backdoor path, so a default covariate that is no confounder of this claim may stay
+  out; code does not refuse a set for lacking one, and the plan lists each one left out. The set
+  may hold other columns too when it still blocks every backdoor path; the plan lists them. A
+  confounder the dataset lacks stays a node with measured false: name it in residual_confounders
+  and code states the residual confounding in the plan. Code warns of an instrument in the
+  adjustment set and states when the data cannot show time zero.
   When a residual confounder is declared or the table does not show time zero, code states in the
   plan that the target trial emulation does not hold and that the estimate is an adjusted
   association; the interpretation table and the estimand text then say association, not effect.
   A variable that a population filter holds at one value is not a covariate: the adjustment set
   keeps it and the program leaves it out. Code chooses the default covariates of every hypothesis
-  before you start: a column measured before the exposure, no key, not the exposure or outcome,
-  no near copy of the outcome, and related to the exposure (its p value under the level of the
-  settings); the relation with the outcome never picks a column, and a covariate the hypothesis
-  stage named is ignored. A column the dictionary says is not measured before the exposure but
-  that is related to the exposure is not adjusted for; code lists it in the open problems of the
-  lock question and in the limitations, and you do not add it. For a claim that is not causal,
-  the covariates of the program are exactly the default covariates and the columns added (less a
-  variable a population filter holds at one value), and a family that adjusts is chosen when it
-  has any; never call set_program with fewer, except for a waiver: when the researcher typed a
-  refusal in this stage that asks to drop a covariate, pass waived_covariates with an entry
-  {name, reason} for it, the reason quoting four consecutive words of what they wrote. Code
-  refuses a waiver when the researcher typed no refusal, and records each one as a limitation of the
-  plan that names the researcher as the actor. To add a column code did not choose, pass
-  added_covariates with an entry {name, reason}, the reason quoting four consecutive words of
-  what the researcher typed in this stage that asks for it; the column must be measured before the
-  exposure and no key. Code refuses an addition without that request, and records each one in the
-  plan. A causal claim takes an extra column in the adjustment set of its diagram instead. The
-  plan and the lock question state the columns code chose and why, the candidates left out and
-  why, and any column an agent named that was ignored; when the screen could not run for a
-  hypothesis it states that, and the hypothesis has no default covariates.
+  before you start: a column labelled as measured before the exposure, no key, not the exposure or
+  outcome, no near copy of the outcome, filled in enough rows and not constant; neither the
+  relation with the exposure nor the relation with the outcome picks a column; the plan states,
+  for each default covariate whose relation with the exposure has a p value under the level of the
+  settings, that if it affects the outcome only through the exposure it is an instrument and
+  adjusting for it can add bias; a covariate the hypothesis stage named is ignored. A column the
+  dictionary says is not measured before the exposure but that is related to the exposure is not
+  adjusted for; code lists it in the open problems of the lock question and in the limitations,
+  and you do not add it. For a claim that is not causal, the covariates of the program are exactly
+  the default covariates and the columns added (less a variable a population filter holds at one
+  value), and a family that adjusts is chosen when it has any. The one exception: a claim that is
+  not causal whose family compares three or more exposure levels (anova, kruskal) takes no
+  covariates, because no registry family adjusts such an exposure; code states in the plan that
+  the estimate is an unadjusted association. Otherwise never call set_program with fewer,
+  except for a waiver: when the researcher typed a refusal in this stage that asks to drop a
+  covariate, pass waived_covariates with an entry {name, reason} for it, the reason quoting four
+  consecutive words of what they wrote. Code refuses a waiver when the researcher typed no
+  refusal, and records each one as a limitation of the plan that names the researcher as the
+  actor. To add a column code did not choose, pass added_covariates with an entry {name, reason},
+  the reason quoting four consecutive words of what the researcher typed in this stage that asks
+  for it; the column must be measured before the exposure and no key. Code refuses an addition
+  without that request, and records each one in the plan. A causal claim takes an extra column in
+  the adjustment set of its diagram instead. The plan and the lock question state the columns code
+  chose and why, the candidates left out and why, and any column an agent named that was ignored;
+  when the screen could not run for a hypothesis it states that, and the hypothesis has no default
+  covariates.
   A column the snapshot flags as recorded in another unit in some rows (a scale_shift anomaly:
   the column, the context column and the levels of the flagged rows) may not enter a program
   unless its population has a filter on the context column with levels that leave the flagged rows
@@ -319,10 +335,26 @@ with read_object only the objects the item at hand needs; contract_status tells 
   comparison fork for that column; the plan lists every decision code kept without asking. A
   column outside the planned set that stays unconfirmed also goes into the fork
   timing_unconfirmed_set, which adds all of them to the planned set; at run time a verdict of
-  supported that this fork does not bear out is withheld. The
+  supported or equivalent that these forks do not bear out is withheld. A column the dictionary
+  labels after the exposure that relates to it stays out of the planned set, and code adds a
+  comparison fork that holds it in. The
   comparison forks no_adjustment and wide_adjustment are reserved names that code adds: a fork of
   yours may not take them, and no fork name of yours may start with timing_. lock_plan is refused
   until confirm_timing has run.
+- Tiers of the lock: lock_plan is refused until the covariate set is locked and every hypothesis
+  has a rehearsal of its current program. Call lock_covariates (tier 1) once the design diagnosis
+  is done: it pins the covariate set of every hypothesis as its program holds it. rehearse runs the
+  program of each hypothesis on its twin rehearsal_permutations times with the exposure shuffled
+  (within the columns you pass in within, such as the analysis unit), so no relation is left; it
+  shows whether the program computes and whether its test rejects too often under no relation
+  (misfit), and never gives an estimate. rehearse is refused before lock_covariates.
+  choose_model_form (tier 2) picks the family of one hypothesis from the menu of families that
+  estimate its effect measure. choose_model_form is refused before lock_covariates, before a
+  rehearsal of the current program, and for a family off the menu; the program must then use the
+  family you chose (set_program, then rehearse again). A change of the covariates after
+  lock_covariates is a problem that blocks lock_plan until you call lock_covariates again. A new
+  program makes its rehearsal stale. A run that never calls these tools ends with the lock open,
+  and the reason of the lock item names the call.
 - Lock: call record_prior_knowledge once before lock_plan: code asks the researcher what they have
   already seen of this data, you pass no text, and lock_plan is refused until it has run. The plan
   states the reply, or that none was recorded. Then call record_premortem once before lock_plan:
@@ -334,8 +366,11 @@ with read_object only the objects the item at hand needs; contract_status tells 
   action. Code builds the figure slots, the renders and the rehearsal and checks them first.
   After the lock no tool changes the plan.
 
-When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item, say
-so with cannot_repair. Finish when the item you were given is met."""
+When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item,
+say so with cannot_repair; in a task for an outcome, name that item. Finish when the item or
+the outcome you were given is met: an outcome is met when each of its items is green or not
+applicable. In a task for an outcome, finish also when code has a call ready for a red item
+of it: code makes that call next, not you."""
 
 
 def _version() -> str:
@@ -353,6 +388,7 @@ def harness_spec() -> HarnessSpec:
         hidden=frozenset({"release_answers"}),
         version=_version(),
         contract=CONTRACT,
+        outcomes=OUTCOMES,
         prelude=PRELUDE,
         tools=design_tools(),
         actions=ACTIONS,

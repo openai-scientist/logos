@@ -62,9 +62,9 @@ def test_two_near_copy_covariates_raise_the_signal_and_enter_the_plan(tmp_path):
 
 def test_independent_covariates_raise_no_signal_and_the_plan_has_no_field(tmp_path):
     ctx, ws = world.world(tmp_path)
-    assert covariates.default_of(ws, "H1") == world.COVARIATES
+    assert covariates.default_of(ws, "H1") == world.DEFAULT_H2
     record = ws.get("collinearity")["H1"]
-    assert set(record["vif"]) == {*world.COVARIATES, "RemoteWork"} and record["flagged"] == []
+    assert set(record["vif"]) == {*world.DEFAULT_H2, "RemoteWork"} and record["flagged"] == []
     assert max(record["vif"].values()) < 10
     assert signals_of(ws) == []
     assert all("collinearity" not in h for h in assemble(ws).hypotheses)

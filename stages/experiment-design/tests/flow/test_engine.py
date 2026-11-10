@@ -7,16 +7,15 @@ import asyncio
 import hashlib
 import json
 import re
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import pytest
 from logos_contract.handoff import AnalysisPlan, Lock
 from logos_engine.agent import Reply, ToolCall, Usage
-from logos_engine.testing import EngineHarness
+from logos_engine.testing import EngineHarness, RepairScript
 
-from logos_experiment_design import names
+from logos_experiment_design import engine, names
 from logos_experiment_design.engine import build_spec
 from logos_experiment_design.report.render import render_sap
 from tests.support import world
@@ -40,7 +39,15 @@ CONVENTION_RULES = [
 
 # contract item -> for each repair task of that item, the tool calls of each turn
 SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
-    "estimands": [[turn(("show_levels", world.LEVELS), ("define_estimands", world.ESTIMANDS))]],
+    "estimands": [
+        [
+            turn(
+                ("show_levels", world.LEVELS),
+                ("ask_comparison", {}),
+                ("define_estimands", world.ESTIMANDS),
+            )
+        ]
+    ],
     "protocols": [[turn(*(("set_protocol", p) for p in world.PROTOCOLS))]],
     "adjustment": [[turn(("set_dag", world.DAG))]],
     "programs": [[turn(*(("set_program", p) for p in world.PROGRAMS))]],
@@ -48,15 +55,18 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
     "robustness": [[turn(*(("set_robustness", r) for r in world.ROBUSTNESS))]],
     "design_diagnosis": [[turn(("run_diagnosis", {}))]],
     "external_validation": [[turn(*(("set_external_validation", v) for v in world.VALIDATION))]],
-    "forecasts": [[turn(("record_forecasts", world.FORECASTS))]],
+    # one turn holds at most eight calls, so the timing is confirmed before the lock turn
+    "forecasts": [[turn(("record_forecasts", world.FORECASTS), ("confirm_timing", {}))]],
     "lock": [
         [
             turn(
-                ("confirm_timing", {}),
                 ("record_prior_knowledge", {}),
                 ("record_premortem", {}),
+                ("lock_covariates", {}),
+                ("rehearse", {}),
+                *(("choose_model_form", f) for f in world.MODEL_FORMS),
                 ("lock_plan", {}),
-            )
+            ),
         ]
     ],
 }
@@ -66,10 +76,11 @@ class ScriptedModel:
     """One model for both roles. A repair task follows ``SCRIPT``."""
 
     max_tokens = 1
+    script: dict[str, Any] | None = None  # the SCRIPT of the module when None
 
     def __init__(self) -> None:
         self._ids = 0
-        self.tasks: Counter[str] = Counter()
+        self.repair: RepairScript | None = None
         self.seen: list[str] = []
         self.review: dict[str, Any] = {"findings": []}  # the answer of the independent review
         self.reviewed: list[str] = []
@@ -82,19 +93,9 @@ class ScriptedModel:
             if tools:  # a review that may read answers by calling finish
                 return Reply(tool_calls=[ToolCall("r", "finish", answer)], usage=Usage(10, 5))
             return Reply(content=answer, usage=Usage(10, 5))
-        task = messages[1]["content"]
-        item = re.match(r"Repair contract item (\w+)\.", task).group(1)
-        position = sum(1 for m in messages if m["role"] == "assistant")
-        if position == 0:
-            self.tasks[item] += 1
-        last = messages[-1]
-        if last["role"] == "tool" and any(w in last["content"] for w in ('"queued"', '"refused"')):
-            return self._reply(("cannot_repair", {"reason": "the researcher has to decide this"}))
-        tasks = SCRIPT.get(item, [])
-        steps = tasks[min(self.tasks[item], len(tasks)) - 1] if tasks else []
-        return self._reply(
-            *(steps[position] if position < len(steps) else [("finish", {"note": "done"})])
-        )
+        if self.repair is None:  # read at the first task: a test may replace SCRIPT before
+            self.repair = RepairScript(self.script or SCRIPT)
+        return self._reply(*self.repair.turn(messages))
 
     def _reply(self, *calls: tuple[str, dict[str, Any]]) -> Reply:
         built = []
@@ -104,16 +105,33 @@ class ScriptedModel:
         return Reply(tool_calls=tuple(built), usage=Usage(10, 5))
 
 
+def world_spec():
+    """The spec of the engine over the world: its prelude clears the default of H3 (see
+    ``world.world``)."""
+    saved = engine.PRELUDE
+    engine.PRELUDE = world.PRELUDE_WITHOUT_H3_DEFAULT
+    try:
+        return build_spec()
+    finally:
+        engine.PRELUDE = saved
+
+
 async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedModel]:
     model = ScriptedModel()
     h = EngineHarness(
-        build_spec(),
+        world_spec(),
         tmp_path / "runs",
         client_factory=lambda role, _config, _usage, _settings: model,
         settings=world.FAST,
     )
     h.platform.job_handler = world.host(world.make_frame())
     return await h.start(), model
+
+
+def answer_to(prompt: str) -> str:
+    """The option the researcher picks: approve, except that they do not know whom to compare."""
+    asking = "Whom do you want to compare" in prompt
+    return "unknown" if asking else "approve"
 
 
 def create_inputs(
@@ -165,7 +183,7 @@ async def drive(
                 run,
                 state["open_gate"]["gate_id"],
                 action="answer",
-                option_id="reject" if refusing else "approve",
+                option_id="reject" if refusing else answer_to(state["open_gate"]["prompt"]),
                 **({"text": refuse_lock} if refusing else {}),
             )
             assert answered.status_code == 200, answered.text
@@ -201,11 +219,12 @@ async def test_a_present_researcher_locks_a_plan_with_all_items_green(tmp_path):
     async with h:
         state, asked = await drive(h, PRESENT)
     assert state["phase"] == "published", state
-    # the estimands, the margin of the three hypotheses (the computed convention of two, the
+    # one question of each of the three hypotheses (whom to compare), the
+    # estimands, the margin of the three hypotheses (the computed convention of two, the
     # researcher's own value of the one with a transformed outcome), the one question of what the
     # researcher has seen, the one question of what could explain an opposite result, one question
     # for each of the five columns the exposure could have changed (the budget is five), the lock
-    assert asked == 12
+    assert asked == 15
     states = last_states(h)
     assert len(states) == 11, states
     _green_with_no_unit_break(states)
@@ -430,6 +449,8 @@ class Waiving(ScriptedModel):
                 ("set_program", waived),
                 ("confirm_timing", {}),
                 ("run_diagnosis", {}),
+                ("lock_covariates", {}),
+                ("rehearse", {}),
                 ("lock_plan", {}),
             )
         return super().complete(messages, tools, **kwargs)
@@ -438,7 +459,7 @@ class Waiving(ScriptedModel):
 async def test_the_researcher_overrides_an_adjustment_set_and_the_plan_records_it(tmp_path):
     model = Waiving()
     h = EngineHarness(
-        build_spec(),
+        world_spec(),
         tmp_path / "runs",
         client_factory=lambda role, _config, _usage, _settings: model,
         settings=world.FAST,
@@ -488,6 +509,20 @@ async def test_a_hypothesis_that_cannot_compute_is_set_aside_and_the_rest_locks(
         "forecasts": [
             [turn(("record_forecasts", {"forecasts": world.FORECASTS["forecasts"][:2]}))]
         ],
+        # the model form of the hypothesis set aside is no longer chosen
+        "lock": [
+            [
+                turn(
+                    ("confirm_timing", {}),
+                    ("record_prior_knowledge", {}),
+                    ("record_premortem", {}),
+                    ("lock_covariates", {}),
+                    ("rehearse", {}),
+                    *(("choose_model_form", f) for f in world.MODEL_FORMS[:2]),
+                    ("lock_plan", {}),
+                )
+            ]
+        ],
     }
     monkeypatch.setitem(globals(), "SCRIPT", script)
     h, _ = await start(tmp_path)
@@ -516,12 +551,20 @@ async def test_a_column_of_mixed_units_is_filtered_and_what_was_not_studied_reac
     those rows away, and the plan states it. The hypothesis stage's not_studied list rides along."""
     kept = {**world.PROGRAMS[0], "population": [{"variable": "Country", "levels": ["US", "DE"]}]}
     # code never defaults to the flagged column, so H2 adjusts for the others only
-    unflagged = {**world.PROGRAMS[1], "covariates": world.COVARIATES[1:]}
+    unflagged = {**world.PROGRAMS[1], "covariates": world.DEFAULT_H2[1:]}
     levels = {"variables": ["RemoteWork", "AISelect", "Country"]}
     monkeypatch.setitem(
         SCRIPT,
         "estimands",
-        [[turn(("show_levels", levels), ("define_estimands", world.ESTIMANDS))]],
+        [
+            [
+                turn(
+                    ("show_levels", levels),
+                    ("ask_comparison", {}),
+                    ("define_estimands", world.ESTIMANDS),
+                )
+            ]
+        ],
     )
     monkeypatch.setitem(
         SCRIPT,
@@ -565,3 +608,43 @@ async def test_an_away_researcher_leaves_the_plan_open_as_a_gap(tmp_path):
     assert any(
         a["action"].endswith("define_estimand") and a["outcome"] == "queued" for a in actions
     )
+
+
+class SkipsCovariateLock(ScriptedModel):
+    """A model that never calls lock_covariates, rehearse or choose_model_form."""
+
+    script = {
+        **SCRIPT,
+        "lock": [
+            [
+                turn(
+                    ("record_prior_knowledge", {}),
+                    ("record_premortem", {}),
+                    ("lock_plan", {}),
+                )
+            ]
+        ],
+    }
+
+
+async def test_a_run_that_never_calls_the_tier_tools_ends_with_the_lock_open_and_named(tmp_path):
+    model = SkipsCovariateLock()
+    h = EngineHarness(
+        world_spec(),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        settings=world.FAST,
+    )
+    h.platform.job_handler = world.host(world.make_frame())
+    async with h:
+        state, _ = await drive(h, PRESENT)
+    assert state["phase"] == "published", state
+    files = uploaded(h)
+    assert "lock.json" not in files
+    meta, _ = files["exp_plan.md"]
+    assert any(g.startswith("lock:") for g in meta.metadata["gaps"]), meta.metadata["gaps"]
+    actions = [e.payload for e in h.platform.of_type("experiment_design.action")]
+    refused = [
+        a for a in actions if a["action"].endswith("lock_plan") and a["outcome"] == "refused"
+    ]
+    assert refused and "lock_covariates" in refused[0]["reason"], actions

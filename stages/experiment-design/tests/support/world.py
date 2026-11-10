@@ -28,9 +28,11 @@ from logos_engine.harness.journal import Journal
 from logos_engine.store import encode
 from logos_tables.firewall import answer_gated
 
-from logos_experiment_design.prelude import PRELUDE
+from logos_experiment_design import covariates
+from logos_experiment_design.prelude import PRELUDE, prelude_covariates
 from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import design_tools
+from logos_experiment_design.workspace import mapping, put
 
 FIXTURE = Path(__file__).parents[4] / "eval" / "fixtures" / "so2025" / "hypothesis_set.json"
 SNAPSHOT_SCHEMA = HANDOFF_SCHEMAS[DatasetSnapshot]
@@ -378,10 +380,16 @@ def world(
     prior_unseals: list[PriorUnseal] | None = None,
     journal: Journal | None = None,
     jobs: Callable[[JobRequest], JobResult] | None = None,
+    keep_defaults: bool = False,
     **snapshot_options: Any,
 ) -> tuple[StubCtx, Workspace]:
     """A workspace after the prelude. With ``platform_frame`` the run holds that table as the
-    Platform's dataset file and no runner job may be sent; otherwise a data host answers jobs."""
+    Platform's dataset file and no runner job may be sent; otherwise a data host answers jobs.
+
+    Code gives every claim all the columns labelled before its exposure. H3 is an anova, which
+    ignores covariates, on an exposure of three levels; with a default its plan states that the
+    estimate is unadjusted. The world clears its default unless ``keep_defaults`` is set, as when
+    the dictionary labels no column before it, so the plan of the other tests keeps its text."""
     snapshot = snapshot or snapshot_dict(**snapshot_options)
     sha256 = FILE_SHA
     files = []
@@ -409,12 +417,39 @@ def world(
     )
     ws = Workspace(ctx, journal)  # type: ignore[arg-type]  # a stub of the parts the code reads
     with bound_workspace(ws):
-        for step in PRELUDE:
+        for step in PRELUDE if keep_defaults else PRELUDE_WITHOUT_H3_DEFAULT:
             step(ctx, ws)  # type: ignore[arg-type]
     ctx.screened = [j for j in ctx.sent if j.table.calls[0].op == "covariate_screen"]
     ctx.collinearity = [j for j in ctx.sent if j.table.calls[0].op == "collinearity"]
     ctx.sent = []
     return ctx, ws
+
+
+def clear_default(ws: Workspace, hid: str) -> None:
+    """Leave ``hid`` with no default covariate, as the record of a claim with no column to adjust
+    for."""
+    record = {**covariates.record_of(ws, hid), "chosen": []}
+    put(ws, covariates.DEFAULTS, {**mapping(ws, covariates.DEFAULTS), hid: record}, Actor.code)
+    put(
+        ws,
+        "hypotheses",
+        [
+            {**h, "covariates": [] if h["id"] == hid else h["covariates"]}
+            for h in ws.get("hypotheses")
+        ],
+        Actor.code,
+    )
+
+
+def _prelude_covariates_of_the_world(ctx: StubCtx, ws: Workspace) -> None:
+    prelude_covariates(ctx, ws)  # type: ignore[arg-type]
+    clear_default(ws, "H3")
+
+
+#: The prelude of the engine with the default of H3 cleared, for a flow over the world.
+PRELUDE_WITHOUT_H3_DEFAULT = [
+    _prelude_covariates_of_the_world if step is prelude_covariates else step for step in PRELUDE
+]
 
 
 def refused_with(journal: Journal, action: str, typed: str) -> None:
@@ -444,6 +479,10 @@ def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
 # -- the plan an agent would write -------------------------------------------------------------
 
 COVARIATES = ["WorkExp", "OrgSize", "Age", "EdLevel", "Country"]
+#: The default covariates code chooses for H1 and H2: every column the dictionary labels as measured
+#: before the exposure, no key, no near copy of the outcome, in dictionary order. The diagram of H1
+#: (a causal claim) decides its own set, ``COVARIATES``.
+DEFAULT_H2 = [*COVARIATES, "AISelect"]
 ESTIMANDS = {
     "estimands": [
         {
@@ -508,7 +547,7 @@ PROGRAMS = [
     {
         "hypothesis_id": "H2",
         "family": "linear_regression",
-        "covariates": COVARIATES,
+        "covariates": DEFAULT_H2,
         "reference_level": "In-person",
         "transforms": [{"kind": "log", "variables": ["ConvertedCompYearly"]}],
     },
@@ -567,8 +606,7 @@ ROBUSTNESS = [
                 "program": {"family": "rank_difference", "covariates": []},
             }
         ],
-        "negative_control_variable": "AISelect",
-        "negative_control_reason": "the use of AI tools does not follow from the work setting",
+        "none_reason": "every column is a default covariate of this claim, so none is left out",
         "missing_note": "answers are assumed to be missing independently of the outcome",
     },
     {
@@ -594,7 +632,8 @@ VALIDATION = [
         "hypothesis_id": "H2",
         "source_id": "validation",
         "column_map": {
-            c: f"{c}_v2" for c in ("RemoteWork", "ConvertedCompYearly", "WorkExp", "OrgSize", "Age")
+            c: f"{c}_v2"
+            for c in ("RemoteWork", "ConvertedCompYearly", "WorkExp", "OrgSize", "Age", "AISelect")
         },
     },
     {
@@ -617,6 +656,21 @@ FORECASTS = {
 }
 
 
+MODEL_FORMS = [{"hypothesis_id": p["hypothesis_id"], "family": p["family"]} for p in PROGRAMS]
+
+
+def lock_tiers(ctx: StubCtx, ws: Workspace) -> None:
+    """Pin the covariate set, rehearse every program and choose each model form."""
+    for tool, calls in (
+        ("lock_covariates", [{}]),
+        ("rehearse", [{}]),
+        ("choose_model_form", MODEL_FORMS),
+    ):
+        for args in calls:
+            result = call(ctx, ws, tool, **args)
+            assert "error" not in result, (tool, result)
+
+
 def decline_convention(ctx: StubCtx, ws: Workspace, hid: str) -> None:
     """The researcher declines the generic margin of ``hid``, as the kinds researcher and
     instrument need while code can compute it; the reply goes back to a yes after."""
@@ -636,6 +690,7 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
     item named by ``until``."""
     steps: list[tuple[str, list[dict[str, Any]]]] = [
         ("levels", [LEVELS]),
+        ("comparison", [{}]),
         ("estimands", [ESTIMANDS]),
         ("protocols", PROTOCOLS),
         ("adjustment", [DAG]),
@@ -648,12 +703,16 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         ("timing", [{}]),
         ("prior_knowledge", [{}]),
         ("premortem", [{}]),
+        ("covariate_lock", [{}]),
+        ("rehearsal", [{}]),
+        ("model_form", MODEL_FORMS),
     ]
     tool = {
         "estimands": "define_estimands",
         "protocols": "set_protocol",
         "adjustment": "set_dag",
         "levels": "show_levels",
+        "comparison": "ask_comparison",
         "programs": "set_program",
         "decision_rules": "set_decision_rule",
         "robustness": "set_robustness",
@@ -663,6 +722,9 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         "timing": "confirm_timing",
         "prior_knowledge": "record_prior_knowledge",
         "premortem": "record_premortem",
+        "covariate_lock": "lock_covariates",
+        "rehearsal": "rehearse",
+        "model_form": "choose_model_form",
     }
     for item, calls in steps:
         if item == until:
@@ -672,5 +734,8 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
                 decline_convention(ctx, ws, args["hypothesis_id"])
             if item in ("timing", "prior_knowledge", "premortem"):
                 ctx.reply = ("researcher", "approve", "")  # I have seen none of the data values
+            asked = len(ctx.asked)
             result = call(ctx, ws, tool[item], **args)
             assert "error" not in result, (item, result)
+            if item == "comparison":
+                del ctx.asked[asked:]  # the tests that follow count the questions of their own tool

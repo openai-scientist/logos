@@ -1,17 +1,22 @@
 """The default adjustment set of each hypothesis, built by code before the agent starts.
 
 The agent no longer proposes covariates. For each hypothesis code lists the dictionary columns that
-may adjust and keeps those whose relation with the hypothesis's exposure has a p value under the
-screen level. A column may adjust when it is measured before the exposure (``time_axis``
-``before``), is not a key, not the exposure or outcome of this hypothesis, not a near copy of its
-outcome, and not flagged as recorded in another unit (a ``scale_shift`` or a ``unit_break``). The
-table adds its own bars: filled in at least half the rows, numeric or with at most ``max_levels``
-levels, not constant. A column that another hypothesis uses as its exposure may adjust.
+may adjust and keeps the columns the dictionary labels as measured before the exposure
+(``time_axis`` ``before``) that are not a key, not the exposure or outcome of this hypothesis, not a
+near copy of its outcome, and not flagged as recorded in another unit (a ``scale_shift`` or a
+``unit_break``). The table adds its own bars: filled in at least half the rows, numeric or with at
+most ``max_levels`` levels, not constant. A column that another hypothesis uses as its exposure may
+adjust.
 
-The relation with the outcome never picks a column, and the data host is never asked for it: the
-call names the exposure and the candidates only. The relation is one ``covariate_screen`` call of
-``logos_tables.ops`` per distinct exposure, over the rows outside the confirmation part (every row
-when the run has no split), so a Platform file and a runner file give the same answer.
+The default is a function of the labels and of those bars, never of a p value: the same table at
+any number of rows gives the same default. A causal claim's diagram decides its adjustment set; the
+default is the starting point and the set of a claim that is not causal.
+
+The relation of each candidate with the exposure is a diagnostic. It is one ``covariate_screen``
+call of ``logos_tables.ops`` per distinct exposure, over the rows outside the confirmation part
+(every row when the run has no split), so a Platform file and a runner file give the same answer.
+It also applies the table's bars. The relation with the outcome never picks a column, and the data
+host is never asked for it: the call names the exposure and the candidates only.
 
 The default is written over the ``covariates`` of the hypothesis in the workspace. Every later
 check reads it there. A screen that cannot run leaves the hypothesis with no default and a
@@ -25,6 +30,7 @@ from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import adjustment, programs, releases
+from logos_experiment_design.families import MANY_LEVEL_EXPOSURE
 from logos_experiment_design.workspace import (
     hypothesis_of,
     limits_of,
@@ -127,20 +133,14 @@ def _record(
     }
     if answer is None:
         return record
-    alpha = limits_of(ws).covariate_alpha
     found = answer["covariate_screen"]
     tested = {t["column"]: t["p_value"] for t in found["tests"]}
     order = [name for name in variables_of(ws) if name in tested]
-    chosen = [name for name in order if tested[name] < alpha]
+    chosen = order
     record["chosen"] = chosen
     record["tested"] = {name: tested[name] for name in order}
     record["left_out"] = [
-        *(
-            {"column": n, "why": f"not related to the exposure (p = {tested[n]:.2g})"}
-            for n in order
-            if n not in chosen
-        ),
-        *({"column": s["column"], "why": SKIPPED[s["reason"]]} for s in found["skipped"]),
+        {"column": s["column"], "why": SKIPPED[s["reason"]]} for s in found["skipped"]
     ]
     record["ignored"] = [n for n in named if n not in chosen]
     return record
@@ -339,20 +339,22 @@ def chosen_for_claim(ws: Workspace, hypothesis: dict[str, Any]) -> set[str]:
     return set(hypothesis.get("covariates") or []) | set(added_of(ws, hypothesis["id"]))
 
 
-def diagram_gap(ws: Workspace, hid: str, dag: dict[str, Any], held: set[str]) -> str | None:
-    """The problem when the adjustment set of a causal claim's diagram lacks a default column.
-    ``held`` is what a population filter holds at one value. A column the researcher waived is not
-    owed."""
-    owed = set(default_of(ws, hid)) - held - set(programs.waived_of(ws, hid))
-    missing = sorted(owed - set(dag["adjustment_set"]))
-    if not missing:
-        return None
-    return (
-        f"{hid}: the adjustment set must hold the default covariates code chose "
-        f"({', '.join(missing)} missing): each is measured before the exposure and related to it. "
-        "Draw each as a measured node and add it to the adjustment set, or, when the researcher "
-        "typed a refusal that asks to drop one, waive it in set_program"
-    )
+def unadjusted_many_level(ws: Workspace, hid: str) -> list[str]:
+    """The covariates a claim that is not causal goes without because its program's family
+    compares three or more exposure levels, which no registry family does while adjusting: the
+    default and the columns added, less a waived one, when the program keeps three or more levels
+    of the exposure. Empty for any other claim or program."""
+    hypothesis = hypothesis_of(ws, hid)
+    program = mapping(ws, "programs").get(hid)
+    if (
+        hypothesis is None
+        or program is None
+        or hypothesis["claim_type"] == "causal"
+        or program.get("family") not in {f.value for f in MANY_LEVEL_EXPOSURE}
+        or releases.exposure_level_problems(ws, hid, program)
+    ):
+        return []
+    return sorted(chosen_for_claim(ws, hypothesis) - set(programs.waived_of(ws, hid)))
 
 
 def extra_in_diagram(ws: Workspace, hid: str) -> list[str]:
@@ -363,17 +365,31 @@ def extra_in_diagram(ws: Workspace, hid: str) -> list[str]:
     return sorted(set(dag["adjustment_set"]) - set(default_of(ws, hid)))
 
 
+def left_out_by_diagram(ws: Workspace, hid: str) -> list[str]:
+    """The default columns the diagram of a causal claim leaves out of its adjustment set. The
+    diagram decides the set; a column the researcher waived is not listed."""
+    dag = mapping(ws, "dags").get(hid)
+    if dag is None:
+        return []
+    return sorted(
+        set(default_of(ws, hid)) - set(dag["adjustment_set"]) - set(programs.waived_of(ws, hid))
+    )
+
+
 def question_tag(ws: Workspace, hid: str) -> str:
-    """The short note the lock question puts after what the estimate adjusts for: code chose the
-    covariates, how many candidates it left out and how many names an agent gave that it ignored.
-    The plan holds the full text (see ``limitation_texts``)."""
+    """The short note the lock question puts after what the estimate adjusts for: how many
+    candidates code left out and how many names an agent gave that it ignored; nothing when it left
+    out and ignored none. The plan holds the full text (see ``limitation_texts``)."""
     record = record_of(ws, hid)
     if not record:
         return ""
     if record.get("failed"):
         return " (the screen failed)"
     left, ignored = len(record.get("left_out") or []), len(record.get("ignored") or [])
-    parts = ["code chose", f"{left} left out"] + ([f"{ignored} ignored"] if ignored else [])
+    if not left and not ignored:
+        return ""
+    parts = ["code chose", *([f"{left} left out"] if left else [])]
+    parts += [f"{ignored} ignored"] if ignored else []
     return f" ({', '.join(parts)})"
 
 
@@ -386,7 +402,6 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
     if not record or hypothesis is None:
         return []
     exposure = record.get("exposure") or "the exposure"
-    alpha = limits_of(ws).covariate_alpha
     chosen = record.get("chosen") or []
     lines = []
     if record.get("failed"):
@@ -396,15 +411,30 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
         )
     elif chosen:
         lines.append(
-            f"Code chose the covariates {', '.join(chosen)}: each is measured before {exposure}, "
-            f"is not a key or a near copy of the outcome, and is related to {exposure} "
-            f"(p below {alpha:g}). The relation with the outcome played no part."
+            f"Code chose the covariates {', '.join(chosen)}: each is labelled as measured before "
+            f"{exposure} and is not a key or a near copy of the outcome. Neither the relation with "
+            f"{exposure} nor the relation with the outcome picked a column."
         )
     else:
         lines.append(
-            f"Code found no column measured before {exposure} that is related to it "
-            f"(p below {alpha:g}), so the plan has no default covariates."
+            f"Code found no column labelled as measured before {exposure} that the table can "
+            "use, so the plan has no default covariates."
         )
+    if unadjusted := unadjusted_many_level(ws, hid):
+        lines.append(
+            f"The estimate is not adjusted for {', '.join(unadjusted)}: no registry family adjusts "
+            f"an exposure with three or more levels, so the program compares the groups of "
+            f"{exposure} without covariates and the estimate is an unadjusted association."
+        )
+    alpha = limits_of(ws).covariate_alpha
+    tested = record.get("tested") or {}
+    lines += [
+        f"{name} is related to {exposure} (p = {tested[name]:.2g}). If {name} affects the "
+        f"outcome only through {exposure}, it is an instrument, and adjusting for it can add bias. "
+        "This relation does not pick or drop a column."
+        for name in chosen
+        if name in tested and tested[name] < alpha
+    ]
     left = record.get("left_out") or []
     if left:
         lines.append(
@@ -427,6 +457,11 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
         lines.append(
             f"The hypothesis stage named {', '.join(record['ignored'])} as covariates; the design "
             "stage ignores covariates an agent names and uses only the default."
+        )
+    if dropped := left_out_by_diagram(ws, hid):
+        lines.append(
+            f"The diagram leaves {', '.join(dropped)} out of the adjustment set: each is a default "
+            "covariate, and the diagram decides the set of a causal claim."
         )
     if extra := extra_in_diagram(ws, hid):
         lines.append(

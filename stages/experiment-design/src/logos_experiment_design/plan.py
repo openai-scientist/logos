@@ -196,7 +196,13 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "program": program.model_dump(mode="json") if program else {},
         "decision_rule": shown or {},
         "interpretation": (
-            interpretation(hid, shown, rule["label"], emulation_held(ws, hid))
+            interpretation(
+                hid,
+                shown,
+                rule["label"],
+                emulation_held(ws, hid),
+                bool(covariates.unadjusted_many_level(ws, hid)),
+            )
             if shown and rule
             else []
         ),

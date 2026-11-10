@@ -15,6 +15,7 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel, Field
 
+from logos_experiment_design import answer_findings
 from logos_experiment_design.families import EFFECT_MEASURES, measure_words
 from logos_experiment_design.releases import label_problems
 from logos_experiment_design.tools.common import first, refuse
@@ -23,6 +24,7 @@ from logos_experiment_design.workspace import (
     emulation_held,
     hypotheses_of,
     hypothesis_of,
+    mapping,
     put,
     variables_of,
     word_labels,
@@ -30,6 +32,8 @@ from logos_experiment_design.workspace import (
 
 DEFINE_ESTIMAND = "experiment_design.define_estimand"
 PER_UNIT = "per unit"
+#: The workspace object that holds the researcher's reply of ask_comparison.
+COMPARISON_KEY = "comparison"
 #: The five strategies of ICH E9 R1 for an event after the exposure, and the value for a table that
 #: records none (a single-wave table seldom does); its note gives the reason.
 STRATEGIES = (
@@ -92,13 +96,13 @@ def describe_estimands(args: DefineArgs, ws: Workspace | None = None) -> str:
     share (the population, the reported number, the events after the exposure) once at the top,
     then one short line for each hypothesis. A claim that is not causal reads as an association;
     without the workspace every claim reads as an effect."""
-    estimands = args.estimands
+    estimands = effective_estimands(ws, args.estimands)[0] if ws is not None else args.estimands
     population = _common([e.population.strip().rstrip(".") for e in estimands])
     meaning = _common([_measure_text(e.effect_measure) for e in estimands])
     event = _common([_event_text(e) for e in estimands])
     shared = []
     if population:
-        shared.append(f"population {population}")
+        shared.append(f"group {population}")
     if meaning:
         shared.append(
             f"reported as {meaning}, and the smallest effect that would matter is set in the "
@@ -111,7 +115,7 @@ def describe_estimands(args: DefineArgs, ws: Workspace | None = None) -> str:
     lines = [head] if head else []
     for e in estimands:
         contrast = (
-            f"per one more unit of {e.exposure.variable}"
+            f"per one more unit of {e.exposure.variable}{_unit_text(ws, e.exposure.variable)}"
             if e.exposure.contrast == "per unit"
             else " compared with ".join(reversed(e.exposure.contrast))
         )
@@ -125,7 +129,7 @@ def describe_estimands(args: DefineArgs, ws: Workspace | None = None) -> str:
             what = f"the effect of {e.exposure.variable} ({contrast}) on {outcome}"
         entry = f"{e.hypothesis_id}: {what}"
         if not population:
-            entry += f", in {e.population.strip().rstrip('.')}"
+            entry += f", in the group {e.population.strip().rstrip('.')}"
         if not meaning:
             entry += f". Reported as {_measure_text(e.effect_measure)}"
         entry += f". In words: {short_text(e.summary_measure.strip().rstrip('.'), _WORDS_LIMIT)}."
@@ -135,8 +139,60 @@ def describe_estimands(args: DefineArgs, ws: Workspace | None = None) -> str:
     return "\n".join(lines)
 
 
+def _body(e: EstimandArgs) -> dict[str, Any]:
+    return e.model_dump(mode="json", exclude={"hypothesis_id"})
+
+
+def reply_of(ws: Workspace, hid: str) -> dict[str, Any]:
+    """What the researcher's reply of ask_comparison gave for ``hid``: ``variable``, ``contrast``
+    (None when the reply gave none) and ``unread``, the parts of the reply that
+    code could not read."""
+    return (mapping(ws, COMPARISON_KEY).get("hypotheses") or {}).get(hid) or {}
+
+
+def effective_estimands(
+    ws: Workspace, estimands: list[EstimandArgs]
+) -> tuple[list[EstimandArgs], dict[str, list[str]]]:
+    """The estimands with the researcher's reply of ask_comparison applied: a comparison that code
+    could read replaces the contrast the agent proposed. A reply that
+    code could not read, or that breaks the estimand (another exposure, levels the table does not
+    have), keeps the agent's proposal and gives one finding text; the second item of the result
+    lists them by hypothesis."""
+    found: dict[str, list[str]] = {}
+    result: list[EstimandArgs] = []
+    for e in estimands:
+        reply = reply_of(ws, e.hypothesis_id)
+        notes = list(reply.get("unread") or [])
+        contrast = reply.get("contrast")
+        if contrast is not None:
+            candidate = e.model_copy(
+                update={"exposure": e.exposure.model_copy(update={"contrast": contrast})}
+            )
+            new = set(estimand_problems(ws, e.hypothesis_id, _body(candidate))) - set(
+                estimand_problems(ws, e.hypothesis_id, _body(e))
+            )
+            if e.exposure.variable != reply.get("variable"):
+                notes.append(
+                    f"the reply is about {reply.get('variable')} and the estimand about "
+                    f"{e.exposure.variable}"
+                )
+            elif new:
+                notes.append(f"the comparison does not fit the estimand: {first(sorted(new))}")
+            else:
+                e = candidate
+        if notes:
+            found[e.hypothesis_id] = notes
+        result.append(e)
+    return result, found
+
+
 #: Most characters of the model's "in words" text for one hypothesis in the question.
 _WORDS_LIMIT = 160
+
+
+def _unit_text(ws: Workspace | None, variable: str) -> str:
+    unit = str((variables_of(ws).get(variable) or {}).get("unit") or "").strip() if ws else ""
+    return f" ({unit})" if unit else ""
 
 
 def _measure_text(measure: str) -> str:
@@ -255,6 +311,36 @@ def estimand_problems(ws: Workspace, hid: str, estimand: dict[str, Any] | None) 
     return found
 
 
+def record_findings(ws: Workspace, hids: list[str], notes: dict[str, list[str]]) -> None:
+    """The reply texts that code could not use, one finding each; an earlier set goes."""
+    for hid in hids:
+        found = [
+            {
+                "kind": "comparison",
+                "text": f"The researcher's reply on whom to compare could not be used: {why}; "
+                "the agent's proposal stands.",
+            }
+            for why in notes.get(hid, [])
+        ]
+        answer_findings.replace(ws, hid, "comparison", found)
+
+
+def reapply_replies(ws: Workspace) -> None:
+    """Apply the reply of ask_comparison to estimands defined before it: the researcher's own words
+    replace the proposal, and an approval of the estimands as they stood carries over."""
+    stored = mapping(ws, "estimands")
+    if not stored:
+        return
+    old = [EstimandArgs(hypothesis_id=hid, **body) for hid, body in stored.items()]
+    effective, notes = effective_estimands(ws, old)
+    record_findings(ws, list(stored), notes)
+    changed = {e.hypothesis_id: _body(e) for e in effective}
+    approved = ws.get("estimand_approval") == digest(stored)
+    put(ws, "estimands", changed, Actor.code)
+    if approved:
+        put(ws, "estimand_approval", digest(changed), Actor.code)
+
+
 def _define(ctx: RunContext, args: DefineArgs) -> dict[str, Any]:
     ws = current_workspace()
     given = [e.hypothesis_id for e in args.estimands]
@@ -264,14 +350,13 @@ def _define(ctx: RunContext, args: DefineArgs) -> dict[str, Any]:
             "define the estimand of every hypothesis once, in this call; the hypotheses are "
             + ", ".join(wanted)
         )
-    stored = {
-        e.hypothesis_id: e.model_dump(mode="json", exclude={"hypothesis_id"})
-        for e in args.estimands
-    }
+    effective, notes = effective_estimands(ws, args.estimands)
+    stored = {e.hypothesis_id: _body(e) for e in effective}
     problems = [p for hid in wanted for p in estimand_problems(ws, hid, stored[hid])]
     if problems:
         return refuse(first(problems))
     # The call runs only after the researcher approved it, so the digest records that approval.
+    record_findings(ws, wanted, notes)
     put(ws, "estimands", stored, Actor.agent)
     put(ws, "estimand_approval", digest(stored), Actor.code)
     return {"ok": True, "estimands": wanted}

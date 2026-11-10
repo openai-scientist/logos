@@ -19,17 +19,10 @@ HEADER = (
     "Preview on fake data. The table shows what this plan gives on a stand-in built only from "
     "released summaries, so it reads none of your real outcomes."
 )
-COLUMNS = ("Case", "Typical estimate", "Test result", "Verdicts")
+COLUMNS = ("Case", "Typical estimate", "Test result")
 
 
-def _verdicts(found: dict[str, Any]) -> str:
-    shares = found.get("shares") or {}
-    if not shares:
-        return "not computed"
-    return ", ".join(f"{verdict} {share:.0%}" for verdict, share in shares.items() if share > 0)
-
-
-def _rows(entry: dict[str, Any]) -> list[tuple[str, str, str, str]]:
+def _rows(entry: dict[str, Any]) -> list[tuple[str, str, str]]:
     """The two rows of one diagnosis: the effect at the margin, then no effect."""
     sesoi, alpha = entry["sesoi"], entry["alpha"]
     planted = entry["planted"]
@@ -40,19 +33,16 @@ def _rows(entry: dict[str, Any]) -> list[tuple[str, str, str, str]]:
         meaning = "interval inside the band"
     else:
         meaning = f"rejects no effect at level {alpha:g}"
-    outcomes = entry.get("outcomes") or {}
     return [
         (
             f"Effect equal to the margin ({sesoi:g})",
             f"{planted['mean_estimate']:.3g}",
             f"{meaning} in {at_margin_rate:.0%} of runs",
-            _verdicts(outcomes.get("at_sesoi") or {}),
         ),
         (
             "No effect",
             "about 0",
             f"{meaning} in {at_null_rate:.1%} of runs",
-            _verdicts(outcomes.get("at_null") or {}),
         ),
     ]
 

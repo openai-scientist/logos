@@ -5,17 +5,24 @@ from logos_engine.harness import Checkpoint
 CHECKPOINTS: dict[str, Checkpoint] = {
     "experiment_design.define_estimand": Checkpoint(
         idea=(
-            "An estimand is the exact quantity the study wants to know. It links the "
-            "statistical result to your theory, so say it before you choose a method "
-            "(Lundberg, Johnson and Stewart, 2021)."
+            "A study answers one exact question: whom it compares with whom, in which group and "
+            "on which outcome. Saying it before you choose a method keeps the result tied to "
+            "your theory (Lundberg, Johnson and Stewart, 2021)."
         ),
-        decides="Say exactly what effect each hypothesis will measure.",
-        why="The estimand is the precise question the analysis answers: who, what is compared, "
-        "what outcome, and on which scale the effect is reported.",
-        if_approved="The definitions are saved. Programs, the rules for a decision and the lock "
+        decides="Say exactly whom each hypothesis compares with whom, and in which group.",
+        why="The comparison is the precise question the analysis answers: who is compared, on "
+        "what outcome, in which group, and on which scale the effect is reported.",
+        if_approved="The comparisons are saved. Programs, the rules for a decision and the lock "
         "are built on them.",
-        risk="If an estimand does not match the question you care about, the plan can be sound "
+        risk="If a comparison does not match the question you care about, the plan can be sound "
         "and still answer a different question.",
+    ),
+    "experiment_design.ask_comparison": Checkpoint(
+        decides="Say, for each hypothesis, whom you want to compare with whom.",
+        why="Only you know which comparison answers your question. Code turns your answer into "
+        "the exact question the analysis answers.",
+        if_approved="Your answer is saved. If you do not know, the agent's own proposal stays.",
+        risk="If you do not know, the proposal of the agent decides whom is compared with whom.",
     ),
     "experiment_design.set_protocol": Checkpoint(
         decides="Write the study protocol of one hypothesis.",
@@ -136,6 +143,30 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "in the preregistration.",
         risk="If you leave it out, the plan says the prior knowledge is not recorded, and a reader "
         "cannot rule out that the analysis followed what you had seen.",
+    ),
+    "experiment_design.lock_covariates": Checkpoint(
+        decides="Pin the set of variables each analysis adjusts for.",
+        why="The set is fixed before the plan is tried on shuffled data, so that no later look at "
+        "the data can steer which variables are adjusted for.",
+        if_approved="The sets are saved. A later change to a set blocks the lock until the sets "
+        "are pinned again.",
+        risk="A set that misses a variable that matters stays in every result.",
+    ),
+    "experiment_design.rehearse": Checkpoint(
+        decides="Try each analysis on stand-in data in which the exposure is shuffled.",
+        why="With the exposure shuffled no real relation is left, so the run shows whether the "
+        "analysis works on a table of this shape and whether it finds effects that are not there.",
+        if_approved="Code runs each analysis many times on the stand-in. It gives counts and "
+        "problems, never an estimate of your question.",
+        risk="A stand-in is only an approximation of your data.",
+    ),
+    "experiment_design.choose_model_form": Checkpoint(
+        decides="Choose the statistical method of one hypothesis from a short list of methods "
+        "that estimate the same effect.",
+        why="The method is chosen after the shuffled rehearsal, from methods that answer the same "
+        "question, so the choice does not depend on any real result.",
+        if_approved="The choice is saved. The program must use that method.",
+        risk="A method that fits the data worse than another one on the list can blur the result.",
     ),
     "experiment_design.record_student_forecasts": Checkpoint(
         decides="Say how likely you think it is that the data will support each hypothesis.",

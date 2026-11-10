@@ -1041,7 +1041,7 @@ def test_the_researcher_approves_the_estimands_in_plain_words():
 
     text = describe_estimands(DefineArgs.model_validate(world.ESTIMANDS))
     lines = text.splitlines()
-    assert lines[0].startswith("For every hypothesis: population employed professional developers")
+    assert lines[0].startswith("For every hypothesis: group employed professional developers")
     assert text.count("employed professional developers") == 1
     first = lines[1]
     assert first.startswith("H1: the effect of RemoteWork (Remote compared with In-person) on ")

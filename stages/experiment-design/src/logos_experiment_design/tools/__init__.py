@@ -3,6 +3,7 @@
 from logos_engine.harness import HarnessTool
 
 from logos_experiment_design.tools.aside import SET_ASIDE, aside_tools
+from logos_experiment_design.tools.comparison import ASK_COMPARISON, comparison_tools
 from logos_experiment_design.tools.dag import SET_DAG, dag_tools
 from logos_experiment_design.tools.decision import SET_DECISION_RULE, decision_tools
 from logos_experiment_design.tools.diagnosis import RUN_DIAGNOSIS, diagnosis_tools
@@ -18,6 +19,12 @@ from logos_experiment_design.tools.robustness import SET_ROBUSTNESS, robustness_
 from logos_experiment_design.tools.student_forecast import (
     RECORD_STUDENT_FORECASTS,
     student_forecast_tools,
+)
+from logos_experiment_design.tools.tiers import (
+    CHOOSE_MODEL_FORM,
+    LOCK_COVARIATES,
+    REHEARSE,
+    tier_tools,
 )
 from logos_experiment_design.tools.timing import CONFIRM_TIMING, timing_tools
 from logos_experiment_design.tools.validation import SET_EXTERNAL_VALIDATION, validation_tools
@@ -41,12 +48,17 @@ ACTIONS = {
         RECORD_STUDENT_FORECASTS,
         RECORD_PREMORTEM,
         CONFIRM_TIMING,
+        ASK_COMPARISON,
+        LOCK_COVARIATES,
+        REHEARSE,
+        CHOOSE_MODEL_FORM,
     )
 }
 
 
 def design_tools() -> list[HarnessTool]:
     return [
+        *comparison_tools(),
         *estimand_tools(),
         *protocol_tools(),
         *dag_tools(),
@@ -62,5 +74,6 @@ def design_tools() -> list[HarnessTool]:
         *prior_tools(),
         *student_forecast_tools(),
         *premortem_tools(),
+        *tier_tools(),
         *lock_tools(),
     ]

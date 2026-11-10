@@ -38,15 +38,15 @@ class ExperimentDesignSettings(BaseModel):
     min_cell: int = Field(5, ge=1)  # a count below it is never released
     covariate_alpha: float = Field(
         0.05, gt=0, lt=1
-    )  # a column is a default covariate when its relation with the exposure has a p value below
+    )  # a column related to the exposure (p value below this) is a known cause in the checks
     covariate_filled_min: float = Field(
         0.5, gt=0, le=1
     )  # least share of the rows a default covariate must fill in
     collinearity_vif: float = Field(
-        20.0, gt=1
+        10.0, gt=1
     )  # a covariate set whose variance inflation factor is above it is listed in the plan and
-    # raises a signal; calibrated 2026-11-05 on 200 planted and 200 null simulated tables (G1
-    # 8/200, recall 800/800; the verdicts do not depend on it, the pick is the fewest signals)
+    # raises a signal; not settled by simulation 2026-11-05: G1 8/200 and recall 800/800 at 5, 10
+    # and 20 alike, because no verdict depends on it, so the starting value stays
     max_questions: int = Field(
         5, ge=0
     )  # most timing questions on columns no verdict can flip on; the rest keep the code default

@@ -9,6 +9,7 @@ from logos_engine.context import Answer
 from logos_engine.harness import ActionPipeline, Actor, Outcome, effective_level
 
 from logos_experiment_design.tools import ACTIONS, design_tools
+from logos_experiment_design.tools.comparison import ASK_COMPARISON
 from logos_experiment_design.tools.prior import KEY
 from logos_experiment_design.tools.timing import CONFIRM_TIMING
 from tests.support import world
@@ -46,6 +47,7 @@ def test_the_tool_that_writes_as_the_researcher_puts_the_question_itself_and_ask
     assert found == {
         PRIOR,
         CONFIRM_TIMING.name,
+        ASK_COMPARISON.name,
         "experiment_design.record_premortem",
         "experiment_design.record_student_forecasts",
     }

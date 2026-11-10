@@ -9,6 +9,7 @@ from collections.abc import Collection
 from typing import Any
 
 from logos_analysis.program import program_sha256
+from logos_analysis.registry.contract import version_of
 from logos_analysis.registry.regression import CLUSTER_FAMILIES
 from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
 from logos_engine.harness import Workspace
@@ -74,7 +75,15 @@ def build(ws: Workspace, hid: str, choice: dict[str, Any]) -> dict[str, Any]:
         alpha=limits_of(ws).alpha,
         **choice,
     )
-    return row.model_dump(mode="json")
+    return versioned(row.model_dump(mode="json"))
+
+
+def versioned(program: dict[str, Any]) -> dict[str, Any]:
+    """``program`` with the method version of its family; a family without a method contract
+    records none, so its program and the plan that holds it hash as before."""
+    kept = {k: v for k, v in program.items() if k != "method_version"}
+    version = version_of(program.get("family"))
+    return kept if version is None else {**kept, "method_version": version}
 
 
 NUMERIC_OUTCOME_FAMILIES = frozenset({"mean_difference", "anova", "linear_regression", "pearson"})

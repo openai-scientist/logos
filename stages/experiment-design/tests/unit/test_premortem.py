@@ -114,4 +114,6 @@ def test_the_lock_waits_for_the_question_but_not_for_an_answer(fresh):
     world.fill(ctx, ws, until="premortem")
     assert "record_premortem" in lock_refusal(ws)  # positive control: the question is open
     asked(ctx, ws, "researcher", "reject")
-    assert lock_refusal(ws) is None  # a skip is an answer: the lock goes on
+    assert "record_premortem" not in (lock_refusal(ws) or "")  # a skip is an answer
+    world.lock_tiers(ctx, ws)
+    assert lock_refusal(ws) is None  # the lock goes on

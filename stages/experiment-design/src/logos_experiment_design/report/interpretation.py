@@ -106,18 +106,28 @@ def _not_computed(lead: str) -> dict[str, Any]:
 
 
 def interpretation(
-    hid: str, rule: dict[str, Any], label: str, emulation_held: bool = True
+    hid: str,
+    rule: dict[str, Any],
+    label: str,
+    emulation_held: bool = True,
+    unadjusted: bool = False,
 ) -> list[dict[str, Any]]:
     """One row per verdict. Statements name values only through ``{{ref:...}}`` placeholders. When
     the target trial emulation does not hold, the rows say association where they would say effect
     and a verdict that favours the hypothesis states that the estimate is an adjusted
-    association."""
-    thing = "effect" if emulation_held else "association"
+    association. When ``unadjusted`` (a claim that is not causal whose family cannot adjust for its
+    default covariates), they say association and that it is an unadjusted one."""
+    thing = "effect" if emulation_held and not unadjusted else "association"
     adjusted = (
         ""
         if emulation_held
         else " This is an adjusted association, not the effect a randomised trial would give."
     )
+    if unadjusted:
+        adjusted = (
+            " This is an unadjusted association: the estimate is not adjusted for the default "
+            "covariates."
+        )
     estimate, interval = _ref(hid, "estimate"), _ref(hid, "interval")
     interval90 = _ref(hid, "interval90")
     sesoi, p_value = _ref(hid, "sesoi"), _ref(hid, "p_value")

@@ -17,7 +17,7 @@ from tests.support import world
 def diagnosed(tmp_path):
     """A plan with every program diagnosed on its twin, nothing locked."""
     ctx, ws = world.world(tmp_path)
-    world.fill(ctx, ws, until="lock")
+    world.fill(ctx, ws, until="covariate_lock")
     return ws
 
 
@@ -39,7 +39,7 @@ def test_the_rehearsal_runs_the_set_number_of_times_and_gives_no_estimate(diagno
 
 def test_the_setting_changes_the_number_of_runs(tmp_path):
     ctx, ws = world.world(tmp_path, settings={"rehearsal_permutations": 7})
-    world.fill(ctx, ws, until="lock")
+    world.fill(ctx, ws, until="covariate_lock")
     locked_once(ws)
     found = tiered_lock.rehearse(ws, "H1")
     assert found["permutations"] == 7 and found["ran"] + found["failed"] == 7

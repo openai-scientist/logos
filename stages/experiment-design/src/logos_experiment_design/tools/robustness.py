@@ -91,7 +91,8 @@ def _fork_row(ws: Workspace, hid: str, index: int, name: str, change: Choice) ->
     made = {t.get("into") for t in row.get("transforms") or []}
     if not set(row["outcome"]) <= made | set(variables_of(ws)):
         row["outcome"] = [mapping(ws, "estimands")[hid]["outcome"]["variable"]]
-    return row
+    # a fork that changes the family records the method version of its own family
+    return programs.versioned(row)
 
 
 def _plain(program: dict[str, Any]) -> dict[str, Any]:
@@ -140,7 +141,6 @@ def control_problem(ws: Workspace, hid: str, variable: str) -> str | None:
     adjusted = {
         *(program.get("covariates") or []),
         *((mapping(ws, "dags").get(hid) or {}).get("adjustment_set") or []),
-        *covariates.default_of(ws, hid),
     }
     if row.get("role") == "key":
         return f"{variable} is a key"

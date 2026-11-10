@@ -24,6 +24,10 @@ ENGINE = (
         "releases:label_problems",
     ),
     Rule(
+        "lock_plan is refused until ask_comparison has run",
+        "tools.comparison:comparison_pending",
+    ),
+    Rule(
         "the effect_measure must be one it lists for the hypothesis",
         "tools.estimands:estimand_problems",
     ),
@@ -53,12 +57,17 @@ ENGINE = (
         "items:check_adjustment",
     ),
     Rule(
-        "code refuses a diagram whose set lacks one",
-        "covariates:diagram_gap",
+        "a claim that is not causal whose family compares three or more exposure levels (anova, "
+        "kruskal) takes no covariates",
+        "items:check_adjustment",
     ),
     Rule(
         "Code refuses an addition without that request",
         "covariates:addition_problems",
+    ),
+    Rule(
+        "it is an instrument and adjusting for it can add bias",
+        "covariates:limitation_texts",
     ),
     Rule(
         "a covariate the hypothesis stage named is ignored",
@@ -103,6 +112,24 @@ ENGINE = (
         "tools.timing:timing_pending",
     ),
     Rule(
+        "lock_plan is refused until the covariate set is locked and every hypothesis has a "
+        "rehearsal of its current program",
+        "tools.tiers:tiers_pending",
+    ),
+    Rule(
+        "rehearse is refused before lock_covariates",
+        "tiered_lock:rehearse",
+    ),
+    Rule(
+        "choose_model_form is refused before lock_covariates, before a rehearsal of the current "
+        "program, and for a family off the menu",
+        "tiered_lock:choose_model_form",
+    ),
+    Rule(
+        "A change of the covariates after lock_covariates is a problem that blocks lock_plan",
+        "tiered_lock:covariate_problems",
+    ),
+    Rule(
         "are reserved names that code adds: a fork of yours may not take them",
         "tools.robustness:entry_problems",
     ),
@@ -119,6 +146,11 @@ ENGINE = (
         "A column outside the planned set that stays unconfirmed also goes into the fork "
         "timing_unconfirmed_set",
         "timing:unconfirmed_fork",
+    ),
+    Rule(
+        "A column the dictionary labels after the exposure that relates to it stays out of the "
+        "planned set, and code adds a comparison fork that holds it in",
+        "timing:after_forks",
     ),
     Rule(
         "a smaller spread gap would, if the real spread were that much larger, take the power "
@@ -346,6 +378,10 @@ class MethodCard(NamedTuple):
     standard: str
     source: str  # DOI or URL
     requirements: tuple[Requirement, ...]
+    roadmap: str = ""  # the step of ROADMAP the contract item serves
+    #: Who reads the step's output: "module:function", "wire:<schema id>.<field>" that a later stage
+    #: reads, or "report:<section>" of a student report.
+    consumers: tuple[str, ...] = ()
 
 
 class Boundary(NamedTuple):
@@ -363,6 +399,26 @@ STATUSES = ("check", "guidance", "different", "missing")
 #: against evidence in the workspace. judge: only a reviewer reads it, and a finding is not a
 #: rejection.
 CONTROLS = ("derive", "bound", "check", "judge")
+
+#: The steps of the Causal Roadmap, in its order. Petersen and van der Laan 2014, "Causal models and
+#: learning from data" (Epidemiology 25(3):418-426, doi:10.1097/EDE.0000000000000078): specify the
+#: knowledge of the system as a causal model, the observed data and their link to it, and the target
+#: causal quantity; assess identifiability; commit to a statistical model and estimand; estimate;
+#: interpret. Dang et al. 2023, "A causal roadmap for generating high-quality real-world evidence"
+#: (J Clin Transl Sci 7, doi:10.1017/cts.2023.635): causal question, causal model and causal
+#: estimand; observed data; identifiability; statistical estimand; statistical model and estimator;
+#: sensitivity analysis. Their seventh step, comparing whole analytic designs, has no card here: a
+#: run plans one design. Each method card names the one step its contract item serves.
+ROADMAP = (
+    "question_and_causal_model",
+    "causal_estimand",
+    "observed_data",
+    "identifiability",
+    "statistical_estimand",
+    "estimation",
+    "sensitivity_analysis",
+    "interpretation",
+)
 
 # Levels. ICH E9 R1, TARGET, the Gamble guideline, STROBE and TARMOS word what they ask with
 # "should", or give a list of items to address: that is their own level and it is "should" here.
@@ -471,6 +527,12 @@ METHOD_CARDS = (
                 "tools.program:_set",
             ),
         ),
+        roadmap="causal_estimand",
+        consumers=(
+            "wire:experiment_design.plan/v1.hypotheses",
+            "logos_execution.report.judge:_claim_id",
+            "logos_execution.report.records:_scope",
+        ),
     ),
     # TARGET, items 6 and 7: the checklist covers observational studies that emulate a parallel
     # group, individually randomised trial with adjustment for baseline confounders. Its items
@@ -527,6 +589,11 @@ METHOD_CARDS = (
                 "assignment are not compared",
             ),
         ),
+        roadmap="causal_estimand",
+        consumers=(
+            "wire:experiment_design.plan/v1.hypotheses",
+            "logos_execution.report.result_package:_specification",
+        ),
     ),
     # Hernan and Robins 2016 write for observational analyses of existing data that emulate a
     # trial. The paper gives no modal verb for the protocol components; for time zero it says
@@ -554,6 +621,11 @@ METHOD_CARDS = (
                 "",
             ),
         ),
+        roadmap="causal_estimand",
+        consumers=(
+            "wire:experiment_design.plan/v1.hypotheses",
+            "logos_execution.report.result_package:_gates",
+        ),
     ),
     # VanderWeele 2019 proposes a practical approach and uses no modal verb. The summary
     # principle: control for each covariate that causes the exposure, the outcome or both;
@@ -574,9 +646,10 @@ METHOD_CARDS = (
                 "backdoor path (science.dag:backdoor_problems), which is a stronger demand than "
                 "the disjunctive cause criterion and needs more knowledge of the causes; a cause "
                 "of the outcome alone that blocks no path is not required. Code adds a default: "
-                "every column measured before the exposure that is related to it "
-                "(covariates:apply_defaults) must be in the set, a proxy for a cause of the "
-                "exposure; the relation with the outcome never picks a column",
+                "every column labelled as measured before the exposure, no key and no near copy "
+                "of the outcome (covariates:apply_defaults), is a candidate; the diagram decides "
+                "which of them enter the set, and neither the relation with the exposure nor the "
+                "relation with the outcome picks a column",
             ),
             # (level assigned)
             Requirement(
@@ -594,7 +667,9 @@ METHOD_CARDS = (
                 "different",
                 "code finds an adjustment node that causes the exposure and reaches the outcome "
                 "only through it and writes a warning into the plan "
-                "(science.dag:instrument_warnings); the set is not refused, because the "
+                "(science.dag:instrument_warnings), and for every default covariate "
+                "related to the exposure it writes the same caution without a diagram "
+                "(covariates:limitation_texts); the set is not refused, because the "
                 "diagram is the agent's and the researcher's reading and the standard excludes "
                 "only a variable known to be an instrument, so the plan states the warning and "
                 "leaves the call to the researcher",
@@ -617,6 +692,12 @@ METHOD_CARDS = (
                 "(tools.protocol:protocol_problems); no check looks at a covariate recorded at "
                 "the same time as the exposure",
             ),
+        ),
+        roadmap="identifiability",
+        consumers=(
+            "wire:experiment_design.plan/v1.hypotheses",
+            "logos_execution.report.figures:_dag",
+            "logos_execution.report.claims:failed_musts",
         ),
     ),
     # Hernan and Robins 2016: random assignment is emulated by adjusting for baseline
@@ -648,6 +729,11 @@ METHOD_CARDS = (
                 "tools.dag:limitations",
             ),
         ),
+        roadmap="identifiability",
+        consumers=(
+            "wire:experiment_design.plan/v1.hypotheses",
+            "logos_execution.report.claims:failed_musts",
+        ),
     ),
     # ICH E9 R1, A.5.1: an aligned estimator "should be implemented" and key assumptions
     # should be stated with the estimand.
@@ -670,6 +756,12 @@ METHOD_CARDS = (
                 "the plan names the family and its covariates; no assumption of the family "
                 "is rendered",
             ),
+        ),
+        roadmap="estimation",
+        consumers=(
+            "wire:experiment_design.plan/v1.hypotheses",
+            "logos_execution.programs:slots",
+            "logos_analysis.registry.contract:CONTRACTS",
         ),
     ),
     # Gamble: the guideline recommends "a minimum set of items that should be addressed and
@@ -729,6 +821,12 @@ METHOD_CARDS = (
                 "names the software or its version",
             ),
         ),
+        roadmap="statistical_estimand",
+        consumers=(
+            "wire:experiment_design.plan/v1.hypotheses",
+            "logos_execution.programs:slots",
+            "logos_experiment_design.report.render:render_sap",
+        ),
     ),
     # Van den Akker: the template asks 25 questions and lets the author use as many as needed.
     # Question 19 asks for the statistical model of each hypothesis; question 23 for the plan if
@@ -754,6 +852,8 @@ METHOD_CARDS = (
                 "(programs:problems); a violated assumption has no plan",
             ),
         ),
+        roadmap="estimation",
+        consumers=("wire:experiment_design.plan/v1.hypotheses", "logos_execution.programs:slots"),
     ),
     # Van den Akker question 19 asks for the statistical model; a column recorded in two units
     # across a cut gives one slope over two scales, so the plan filters it, leaves it out or
@@ -771,6 +871,11 @@ METHOD_CARDS = (
                 "check",
                 "items:check_unit_breaks",
             ),
+        ),
+        roadmap="statistical_estimand",
+        consumers=(
+            "logos_experiment_design.report.render:render_sap",
+            "logos_experiment_design.tools.lock:open_problems",
         ),
     ),
     # Van den Akker: question 20 asks for a predicted or minimum effect size of interest;
@@ -802,6 +907,12 @@ METHOD_CARDS = (
                 "check",
                 "items:check_decision_rules",
             ),
+        ),
+        roadmap="interpretation",
+        consumers=(
+            "wire:experiment_design.plan/v1.hypotheses",
+            "logos_execution.report.judge:judge",
+            "logos_execution.judging:judge_results",
         ),
     ),
     MethodCard(
@@ -839,6 +950,11 @@ METHOD_CARDS = (
                 "the plan prints the rule and the power level of every hypothesis (alpha divided "
                 "by the family size) but not why the Holm correction was chosen",
             ),
+        ),
+        roadmap="interpretation",
+        consumers=(
+            "wire:experiment_design.plan/v1.family_structure",
+            "logos_execution.report.judge:judge",
         ),
     ),
     # ICH E9 R1, A.5.2: the assumptions of the main estimator should be documented, one or more
@@ -889,6 +1005,12 @@ METHOD_CARDS = (
                 "assumption",
             ),
         ),
+        roadmap="sensitivity_analysis",
+        consumers=(
+            "wire:experiment_design.plan/v1.robustness",
+            "logos_execution.programs:slots",
+            "logos_execution.judging:judge_results",
+        ),
     ),
     # TARGET, items 7h and 14: for each causal estimand, describe the additional analyses that
     # assess the sensitivity of the results to the choices of operationalisation, assumptions and
@@ -907,6 +1029,8 @@ METHOD_CARDS = (
                 "items:check_robustness",
             ),
         ),
+        roadmap="sensitivity_analysis",
+        consumers=("wire:experiment_design.plan/v1.robustness", "logos_execution.programs:slots"),
     ),
     # TARMOS step 1b: say how the missing data will be addressed, informed by the most plausible
     # cause; its question 3: a sensitivity analysis on the missingness mechanism, because "it is
@@ -948,6 +1072,11 @@ METHOD_CARDS = (
                 "missing",
                 "no fork varies the missingness mechanism and no family imputes or weights",
             ),
+        ),
+        roadmap="sensitivity_analysis",
+        consumers=(
+            "wire:experiment_design.plan/v1.robustness",
+            "logos_execution.judging:judge_results",
         ),
     ),
     # ADEMP (Morris 2019) was written for simulation studies that evaluate statistical methods.
@@ -1046,6 +1175,12 @@ METHOD_CARDS = (
                 "",
             ),
         ),
+        roadmap="estimation",
+        consumers=(
+            "wire:experiment_design.plan/v1.design_diagnosis",
+            "logos_execution.report.judge:realised_power",
+            "logos_execution.data.rehearsal:_release",
+        ),
     ),
     # Van den Akker question 21: present the power at the smallest effect size of interest, using
     # the sample size left after missing data and outliers.
@@ -1062,6 +1197,11 @@ METHOD_CARDS = (
                 "items:check_design_diagnosis",
             ),
         ),
+        roadmap="estimation",
+        consumers=(
+            "wire:experiment_design.plan/v1.design_diagnosis",
+            "logos_execution.report.judge:realised_power",
+        ),
     ),
     MethodCard(
         "design_diagnosis",
@@ -1074,6 +1214,11 @@ METHOD_CARDS = (
                 "missing",
                 "the plan cites no source for the twin or for the planted effect",
             ),
+        ),
+        roadmap="estimation",
+        consumers=(
+            "wire:experiment_design.plan/v1.design_diagnosis",
+            "logos_execution.data.lockcheck:golden_hash",
         ),
     ),
     # Van den Akker question 24: decisions that evaluate the strength or reliability of the
@@ -1091,6 +1236,11 @@ METHOD_CARDS = (
                 "check",
                 "items:check_external_validation",
             ),
+        ),
+        roadmap="interpretation",
+        consumers=(
+            "wire:experiment_design.plan/v1.external_validation",
+            "logos_execution.judging:validate_externally",
         ),
     ),
     # Brier 1950 defined the mean squared difference between a stated probability and the outcome
@@ -1118,6 +1268,12 @@ METHOD_CARDS = (
                 "inconclusive or not computed is not scored",
             ),
         ),
+        roadmap="interpretation",
+        consumers=(
+            "wire:experiment_design.lock/v1.forecasts",
+            "logos_execution.report.student_loops:forecast_scores",
+            "logos_execution.report.render:_forecast_lines",
+        ),
     ),
     # ICH E9 R1, A.6: the protocol and the analysis plan should pre-specify the estimator
     # aligned with the primary estimand and a suitable sensitivity analysis; a change to the
@@ -1142,6 +1298,11 @@ METHOD_CARDS = (
                 "deviation that the execution stage records, not an amendment",
             ),
         ),
+        roadmap="estimation",
+        consumers=(
+            "wire:experiment_design.lock/v1.spec_hash",
+            "logos_execution.data.lockcheck:problems",
+        ),
     ),
     # TARGET item 18: state whether, when and where the protocol was registered.
     MethodCard(
@@ -1157,6 +1318,11 @@ METHOD_CARDS = (
                 "the time (plan:lock_for); no external registry holds it and the plan has no "
                 "registration number",
             ),
+        ),
+        roadmap="estimation",
+        consumers=(
+            "wire:experiment_design.lock/v1.spec_hash",
+            "logos_execution.data.lockcheck:problems",
         ),
     ),
     # Gamble items 1 to 6: the administrative information of the plan.
@@ -1194,6 +1360,11 @@ METHOD_CARDS = (
                 "researcher (tools.lock:LOCKED_BY); the person is not named and the plan does "
                 "not say that an agent drafted it",
             ),
+        ),
+        roadmap="estimation",
+        consumers=(
+            "wire:experiment_design.lock/v1.snapshot_version",
+            "logos_execution.data.lockcheck:problems",
         ),
     ),
     # Van den Akker question 18 asks what the authors know about the dataset that may bear on
@@ -1263,6 +1434,12 @@ METHOD_CARDS = (
                 "preregistration is silent on it",
             ),
         ),
+        roadmap="estimation",
+        consumers=(
+            "wire:experiment_design.plan/v1.hypotheses",
+            "logos_execution.report.render:_prior_knowledge_step",
+            "logos_execution.report.claims:failed_musts",
+        ),
     ),
     # STROBE: a "Checklist of items that should be included in reports". The stage builds the
     # paper rehearsal of the checklist from the plan.
@@ -1298,6 +1475,8 @@ METHOD_CARDS = (
                 "hypothesis",
             ),
         ),
+        roadmap="interpretation",
+        consumers=("logos_execution.report.strobe:strobe_coverage",),
     ),
 )
 
@@ -1359,8 +1538,8 @@ BOUNDARIES = (
     Boundary("hypotheses.program", "check", "items:check_programs"),
     Boundary("hypotheses.tail_choices", "check", "items:tail_problems"),
     Boundary("hypotheses.waived_covariates", "check", "programs:waiver_problems"),
-    # Code chooses the default covariates from the relation of each candidate with the exposure and
-    # states the choice, the candidates left out and the names an agent gave that were ignored. A
+    # Code chooses the default covariates from the dictionary labels and the table's bars and states
+    # the choice, the candidates left out and the names an agent gave that were ignored. A
     # column added at the researcher's request needs words they typed; it must be measured before
     # the exposure and no key.
     Boundary("hypotheses.added_covariates", "check", "covariates:addition_problems"),
