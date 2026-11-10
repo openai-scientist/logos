@@ -394,6 +394,22 @@ def test_a_new_direction_or_level_stales_the_diagnosis(planned):
         restore()
 
 
+def test_new_words_for_the_sesoi_source_keep_the_diagnosis_and_change_the_lock_hash(planned):
+    from logos_experiment_design.plan import current_diagnosis, program_hashes
+
+    _, ws = planned
+    before = program_hashes(ws)
+    restore = edited_diagnosis(
+        ws, "H1", lambda rule, entry: rule.update(sesoi_source="the same size, said in new words")
+    )
+    try:
+        assert current_diagnosis(ws, "H1") is not None
+        assert "H1" not in items.check_design_diagnosis(ws).reason
+        assert program_hashes(ws) != before
+    finally:
+        restore()
+
+
 def test_code_runs_the_diagnosis_only_for_a_plan_that_has_none_current(planned):
     _, ws = planned
     assert items.diagnosis_call(ws) is None  # every diagnosis matches the plan

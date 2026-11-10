@@ -1,11 +1,12 @@
 import copy
 
 import numpy as np
+from logos_analysis.program import program_sha256
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff import content_hash
 from logos_engine.harness import Actor
 
-from logos_experiment_design import adjustment, plan, programs, releases
+from logos_experiment_design import adjustment, plan, releases
 from logos_experiment_design.report.render import render_preregistration, render_sap
 from logos_experiment_design.workspace import mapping, put
 from tests.support import world
@@ -129,7 +130,7 @@ def test_the_plan_hash_and_the_lock_cover_the_comparison_forks(planned):
     ]
     assert content_hash(full) != content_hash(without)
     shas = {
-        programs.sha(IndexedExperiment.model_validate(f["program"]))
+        program_sha256(IndexedExperiment.model_validate(f["program"]))
         for f in full.robustness["H1"]["forks"]
         if f.get("comparison")
     }
@@ -184,7 +185,7 @@ def test_the_trim_fork_is_in_the_plan_and_the_lock_but_not_a_comparison(tmp_path
     releases.release_missing(ctx, ws, [releases.spread_args(ws, "WorkExp")])
     shown = _forks(ws, "H1")
     assert "trim_exposure" in shown and not shown["trim_exposure"].get("comparison")
-    sha = programs.sha(IndexedExperiment.model_validate(shown["trim_exposure"]["program"]))
+    sha = program_sha256(IndexedExperiment.model_validate(shown["trim_exposure"]["program"]))
     assert sha in plan.program_hashes(ws)
 
 

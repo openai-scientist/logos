@@ -47,7 +47,7 @@ class Choice(BaseModel):
     fallbacks: list[Fallback] = Field(
         default_factory=list,
         description="Logistic, ordinal and multinomial regression declare a not_converged "
-        "fallback.",
+        "fallback when another family fits. A fallback never names the program's own family.",
     )
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import DatasetSnapshot, HypothesisSet, content_hash
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
@@ -190,6 +191,8 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         (body["cleaning_recipe"] or {}).get("plan_requirements") or [],
         Actor.code,
     )
+    put(ws, "findings", body.get("findings") or [], Actor.code)
+    put(ws, "sensitivity_requests", body.get("sensitivity_requests") or [], Actor.code)
     # A scale_shift anomaly lists the column first, then the column whose levels mark the rows.
     put(
         ws,
@@ -223,7 +226,7 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     no_levels = {
         row["column"]
         for row in body["dictionary"] or []
-        if row.get("measure") == "scale" or row.get("role") == "key"
+        if row.get("measure") in NUMERIC_MEASURES or row.get("role") == "key"
     }
     population = [
         {"column": row["column"], "requirement": row["requirement"]}

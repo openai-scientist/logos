@@ -54,6 +54,11 @@ ALL_ROWS_TEXT = (
     "; this run has no split, so they come from every row, and the program's filters apply to "
     "the stand-in rows"
 )
+EXPOSURE_FILTER_TEXT = (
+    "; a filter on the exposure was not sent to the data host, because the outcome within the rows "
+    "it keeps relates the two, so the released values come from the rows without it and the "
+    "filter applies to the stand-in rows"
+)
 HINT = (
     "Change the program with set_program, then run the diagnosis again. 'levels' means one of: "
     "the program has no reference_level (a categorical exposure) or no event_level (logistic "
@@ -216,6 +221,15 @@ def _rows_to_draw(
     return max(1, round(kept * n / len(trial.frame)))
 
 
+def _exposure_share(program: Any, sent: Any, card: Any, frame: Any, seed: int) -> float:
+    """The share of the twin rows that the program's filters on an exposure keep, among the rows
+    its other filters (``sent``) keep; 1 when either does not build."""
+    full, rest = prepare(program, card, frame, seed), prepare(sent, card, frame, seed)
+    if isinstance(full, str) or isinstance(rest, str) or rest.frame.empty:
+        return 1.0  # the compile that follows reports why this program does not run
+    return len(full.frame) / len(rest.frame)
+
+
 def _diagnose_one(
     ctx: RunContext,
     ws: Workspace,
@@ -239,12 +253,21 @@ def _diagnose_one(
 
     status: dict[str, Any] = {"program_sha256": programs.sha(program), "forks": {}}
     release, card, answer, n = twin_of(rows[0][2])
-    # with no split the filters cut the twin, and the real analysis has the rows they keep
+    exposures = releases.exposures_of_all(ws)
+    sent = program.model_copy(
+        update={"population": [f for f in program.population if f.variable not in exposures]}
+    )
+    # with no split the filters the release carried cut the twin, and the real analysis has the
+    # rows they keep
     kept = answer.get("complete_within")
     if kept is not None:
-        n = _rows_to_draw(program, card, answer, n, int(kept), seed)
+        n = _rows_to_draw(sent, card, answer, n, int(kept), seed)
     analysed = n if kept is None else int(kept)
     frame = twin.draw_twin(answer, card, n, seed)
+    if sent.population != program.population:
+        # a filter on an exposure was not sent, so it cuts the twin as well: the real analysis
+        # keeps the share of the rows it keeps there
+        analysed = max(1, round(analysed * _exposure_share(program, sent, card, frame, seed)))
     result = compile_program(program, card, frame, seed)
     status["main"] = result if isinstance(result, str) else "ok"
     # every different program of this hypothesis that did not compute: set_aside needs two
@@ -296,6 +319,7 @@ def _diagnose_one(
     )
     if unit_note is not None:
         entry["notes"].append(unit_note)
+    entry["program_sha256"] = programs.sha(program)
     entry["power"]["n"] = analysed
     fit = rows[0][2].get("exposure_fit")
     if fit is not None and rule["direction"] != science.EQUIVALENCE:
@@ -324,7 +348,8 @@ def _diagnose_one(
             **science_label.spread_gap(big, answer, measured),
         },
         "relations": RELATIONS_TEXT
-        + (ALL_ROWS_TEXT if split_kind(ws) == "none" and program.population else ""),
+        + (ALL_ROWS_TEXT if split_kind(ws) == "none" and program.population else "")
+        + (EXPOSURE_FILTER_TEXT if sent.population != program.population else ""),
     }
     entry["label_limits"] = science_label.label_limits(
         power=entry["power"]["value"],

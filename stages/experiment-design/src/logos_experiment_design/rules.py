@@ -10,13 +10,7 @@ whether code enforces it (``check``), only advises it (``guidance``), does it di
 card and that every ``check`` resolves to a function.
 """
 
-from typing import NamedTuple
-
-
-class Rule(NamedTuple):
-    phrase: str
-    check: str
-
+from logos_engine.harness.rules import Boundary, MethodCard, Requirement, Rule
 
 ENGINE = (
     Rule(
@@ -81,6 +75,17 @@ ENGINE = (
     Rule(
         "name it in residual_confounders and code states the residual confounding in the plan",
         "science.dag:backdoor_problems",
+    ),
+    Rule("is refused with the findings", "engine:harness_spec"),
+    Rule(
+        "A node that is a column of the dictionary is marked measured.",
+        "science.dag:dag_problems",
+    ),
+    Rule("goes in barred_confounders: code", "tools.dag:barred_reason"),
+    Rule("code refuses set_dag and", "tools.dag:_unplaced_problem"),
+    Rule(
+        "A barred confounder is stated in the plan and the estimate then says association only.",
+        "tools.dag:limitations",
     ),
     Rule(
         "Code warns of an instrument in the adjustment set",
@@ -153,6 +158,15 @@ ENGINE = (
         "timing:after_forks",
     ),
     Rule(
+        "A not-knowing holds the claim at an association",
+        "timing:claim_ceiling",
+    ),
+    Rule("set_robustness refuses a note that leaves one out", "tools.robustness:_uncited_missing"),
+    Rule(
+        "A floor or ceiling finding on an outcome is a limitation code states in the plan",
+        "plan:floor_ceiling_limitations",
+    ),
+    Rule(
         "a smaller spread gap would, if the real spread were that much larger, take the power "
         "below min_power",
         "science.label:label_limits",
@@ -222,6 +236,7 @@ ENGINE = (
         "programs:problems",
     ),
     Rule("declare a not_converged fallback", "programs:problems"),
+    Rule("A fallback that names the program's own family is", "programs:problems"),
     Rule("A family that needs a number as the outcome refuses a column", "programs:problems"),
     Rule("needs a column whose labels are numbers", "programs:_word_scales"),
     Rule("The estimand's log outcome needs a log transform of the outcome.", "programs:problems"),
@@ -363,33 +378,6 @@ ENGINE = (
     Rule("After the lock no tool changes the plan.", "guards:locked_guard"),
     Rule("lock_plan is the researcher's action.", "guards:lock_guard"),
 )
-
-
-class Requirement(NamedTuple):
-    text: str  # what the standard asks, in our words
-    level: str  # "must" | "should"
-    status: str  # "check" | "guidance" | "different" | "missing"
-    detail: str  # "module:function" for check; the reason for different or missing; "" for guidance
-    proof: str = ""  # "path::test" from the repo root: a test with reference value and violation
-
-
-class MethodCard(NamedTuple):
-    step: str  # the contract item
-    standard: str
-    source: str  # DOI or URL
-    requirements: tuple[Requirement, ...]
-    roadmap: str = ""  # the step of ROADMAP the contract item serves
-    #: Who reads the step's output: "module:function", "wire:<schema id>.<field>" that a later stage
-    #: reads, or "report:<section>" of a student report.
-    consumers: tuple[str, ...] = ()
-
-
-class Boundary(NamedTuple):
-    """The control on one field of the hand-off object that a model can set or that code sets."""
-
-    field: str  # a field of AnalysisPlan; "hypotheses.<key>" for a key of an entry; "a.b" nested
-    control: str  # "derive" | "bound" | "check" | "judge"
-    detail: str  # "module:function"; for judge, "<reviewer name>: <category it reports>"
 
 
 LEVELS = ("must", "should")
@@ -1499,6 +1487,8 @@ BOUNDARIES = (
     Boundary("hypotheses.role", "derive", "plan:_hypothesis"),
     Boundary("hypotheses.origin", "derive", "plan:_hypothesis"),
     Boundary("hypotheses.outcome_requirements", "derive", "plan:_hypothesis"),
+    Boundary("hypotheses.floor_ceiling_limitations", "derive", "plan:floor_ceiling_limitations"),
+    Boundary("hypotheses.sensitivity_requests", "derive", "plan:sensitivity_requests_for"),
     Boundary("hypotheses.population_limitations", "derive", "prelude:prelude_inputs"),
     # Only the researcher's recorded reply enters; an agent's text is never a reply.
     Boundary("hypotheses.prior_knowledge", "derive", "workspace:prior_knowledge_of"),
@@ -1507,6 +1497,8 @@ BOUNDARIES = (
     Boundary("robustness.timing_confirmed", "derive", "timing:timing_of"),
     Boundary("robustness.timing_source", "derive", "timing:timing_of"),
     Boundary("robustness.timing_unconfirmed", "derive", "timing:unconfirmed_columns"),
+    # Code derives how far a claim can go from the pair and the confirmed order; no model sets it.
+    Boundary("robustness.claim_ceiling", "derive", "timing:claim_ceiling"),
     # Code requires every field, the intercurrent strategy from the five named ones, a contrast
     # that fits the exposure's type and released labels, and variables that are the hypothesis's.
     # The effect measure must be one a registry family fitting the variables can produce. The

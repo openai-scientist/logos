@@ -12,6 +12,7 @@ from typing import Any
 from logos_analysis.registry import REGISTRY
 from logos_analysis.registry.contract import CONTRACTS, having
 from logos_contract.artifacts import AnalysisFamily
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 
 _F = AnalysisFamily
 # Each set below is the families whose method contract has the fact, plus the families without a
@@ -30,6 +31,8 @@ _BY_OUTCOME: dict[str, frozenset[AnalysisFamily]] = {
         _F.multinomial_regression,
     },
 }
+# a count is a number: the families of a scale outcome fit it, and no family of its own exists
+_BY_OUTCOME["count"] = _BY_OUTCOME["scale"]
 #: The families that take a scale exposure; every other family compares groups.
 _SCALE_EXPOSURE = having(lambda c: c.exposure.scale) | {
     _F.pearson,
@@ -135,7 +138,7 @@ def fitting(outcome: dict[str, Any] | None, exposure: dict[str, Any] | None) -> 
     if outcome is not None and outcome.get("measure") in _BY_OUTCOME:
         fits = set(_BY_OUTCOME[outcome["measure"]])
     if exposure is not None and exposure.get("measure"):
-        if exposure["measure"] == "scale":
+        if exposure["measure"] in NUMERIC_MEASURES:
             fits &= _SCALE_EXPOSURE
         else:
             fits -= {_F.pearson, _F.spearman}

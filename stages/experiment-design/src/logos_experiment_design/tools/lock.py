@@ -116,8 +116,11 @@ def _adjustment_words(dag: dict[str, Any] | None, covariates: list[str]) -> str:
         return ", ".join(covariates) or "nothing"
     chosen = ", ".join(dag.get("adjustment_set") or []) or "nothing"
     left = dag.get("residual_confounders") or []
-    return chosen + (
-        f"; causes it cannot measure and does not block: {', '.join(left)}" if left else ""
+    barred = dag.get("barred_confounders") or []
+    return (
+        chosen
+        + (f"; causes it cannot measure and does not block: {', '.join(left)}" if left else "")
+        + (f"; measured causes code bars from adjustment: {', '.join(barred)}" if barred else "")
     )
 
 
@@ -263,6 +266,7 @@ def open_problems(ws: Workspace) -> list[str]:
                 f"not adjusted for it, so {name} can still bias the result."
             )
         lines += covariates.lock_not_before_lines(ws, hid)
+        lines += covariates.untested_problems(ws, hid)
         program = programs.current(ws, hid)
         if program is None:
             continue

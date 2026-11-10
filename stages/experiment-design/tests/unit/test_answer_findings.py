@@ -7,8 +7,7 @@ import pytest
 from logos_experiment_design import covariates
 from logos_experiment_design.answer_findings import findings_of
 from logos_experiment_design.plan import assemble
-from logos_experiment_design.timing import ranked_columns
-from logos_experiment_design.tools.timing import ALTERNATIVE
+from logos_experiment_design.timing import ranked_columns, settled
 from logos_experiment_design.workspace import mapping
 from tests.support import world
 from tests.support.world import call
@@ -88,9 +87,9 @@ def timing_findings(ws, hid):
 
 def test_the_timing_questions_are_sealed(at_timing):
     ctx, ws = at_timing
-    assert ask_timing(ctx, ws, ("researcher", "approve", ""))["ok"]
+    assert ask_timing(ctx, ws, world.timing_reply(ws))["ok"]
     timing = [q for q in ctx.asked if "Expert view:" in q]
-    assert len(timing) == 5 and all(q in ctx.sealed for q in timing)
+    assert len(timing) == 1 and timing[0] in ctx.sealed
 
 
 def test_a_timing_label_that_differs_from_the_mark_gives_one_finding_and_follows_the_answer(
@@ -98,7 +97,7 @@ def test_a_timing_label_that_differs_from_the_mark_gives_one_finding_and_follows
 ):
     ctx, ws = at_timing
     kept = "Country" in covariates.record_of(ws, "H1")["chosen"]
-    assert ask_timing(ctx, ws, ("researcher", ALTERNATIVE, ""))["ok"]
+    assert ask_timing(ctx, ws, world.timing_reply(ws, flip=True))["ok"]
     found = timing_findings(ws, "H1")
     assert [f["column"] for f in found] == ["Country", "WorkExp", "Age", "EdLevel", "OrgSize"]
     country = found[0]
@@ -111,7 +110,8 @@ def test_a_timing_label_that_differs_from_the_mark_gives_one_finding_and_follows
 
 def test_a_timing_label_that_agrees_with_the_mark_gives_none(at_timing):
     ctx, ws = at_timing
-    assert ask_timing(ctx, ws, ("researcher", "approve", ""))["ok"]
+    assert ask_timing(ctx, ws, world.timing_reply(ws))["ok"]
+    assert settled(ws, "H1")  # positive control: the answer was read
     assert timing_findings(ws, "H1") == []
 
 
@@ -123,20 +123,15 @@ def test_a_not_knowing_gives_no_finding(at_timing):
 
 def test_the_timing_question_and_options_do_not_depend_on_the_agents_mark(at_timing, monkeypatch):
     from logos_experiment_design.tools import timing
-    from logos_experiment_design.tools.timing import _options, question_words
+    from logos_experiment_design.tools.timing import OPTIONS, question_words
 
     ctx, ws = at_timing
     ranked = ranked_columns(ws)
+    marked = question_words(ws, ranked)
     # one column the code default keeps in the set and the others out of it
     monkeypatch.setattr(timing, "default_in", lambda _ws, column: column == "Country")
-    default_in = timing.default_in
-    for r in ranked:
-        question = question_words(ws, r)
-        assert "Code's default" not in question and "dictionary" not in question
-        options = _options(ws, r)
-        assert [o.label.split(":")[0] for o in options][2] == "I don't know"
-        assert options[0].label.startswith("Measured before")
-        assert options[1].label.startswith("Measured with or after")
-        # code still reads the mark from the ids: the id of "before" is the agree id only when
-        # the code default is in
-        assert (options[0].id == "approve") == default_in(ws, r.column)
+    question = question_words(ws, ranked)
+    assert question == marked
+    assert "Code's default" not in question and "dictionary" not in question
+    assert [o.label for o in OPTIONS][1] == "I don't know any of them"
+    assert not any(r.column in o.label for r in ranked for o in OPTIONS)

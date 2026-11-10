@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import (
@@ -275,7 +276,7 @@ def estimand_problems(ws: Workspace, hid: str, estimand: dict[str, Any] | None) 
     contrast = exposure.get("contrast")
     variable = exposure.get("variable")
     row = known.get(variable) or {}
-    scale = row.get("type") == "numeric" and row.get("measure") == "scale"
+    scale = row.get("type") == "numeric" and row.get("measure") in NUMERIC_MEASURES
     pair = (
         isinstance(contrast, list)
         and len(contrast) == 2

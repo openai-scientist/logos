@@ -147,18 +147,31 @@ def test_the_filter_of_a_program_cuts_the_stand_in_rows_as_a_release_over_it_wou
 
 
 @pytest.mark.parametrize("split_kind", ["two_way", "none"])
-def test_a_filter_on_the_exposure_of_another_hypothesis_gets_no_release(tmp_path, split_kind):
-    """H3 filtered by RemoteWork would release JobSat within a level of the exposure of H1: the
-    outcome by exposure group, before unseal. The data host refuses it, the refusal comes back to
-    the agent with its reason, and no diagnosis of H3 and no release over the filter is stored."""
+def test_a_filter_on_an_exposure_cuts_the_twin_and_is_never_sent(tmp_path, split_kind):
+    """H3 filtered by RemoteWork, the exposure of H1, would release JobSat within a level of an
+    exposure: the outcome by exposure group, which the data host refuses before unseal. The filter
+    is not sent, so the diagnosis runs; the program cuts the stand-in rows with it, and the rows
+    the analysis keeps are fewer than without it."""
     ctx, ws = world.world(tmp_path, split_kind=split_kind)
     world.fill(ctx, ws, until="design_diagnosis")
-    program = {**world.PROGRAMS[2], "population": population("Remote", "RemoteWork")}
+    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
+    whole = ws.get("diagnosis")["H3"]["power"]["n"]
+    filtered = population("Remote", "RemoteWork")
+    program = {**world.PROGRAMS[2], "population": filtered}
     assert "error" not in call(ctx, ws, "set_program", **program)
     result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
-    assert "outcome_before_unseal" in result["error"]
-    assert "H3" not in (ws.get("diagnosis") or {})
-    assert not [r for r in ws.get("releases") or [] if r["args"]["population"]]
+    assert "error" not in result, result
+    entry = ws.get("diagnosis")["H3"]
+    assert 0 < entry["power"]["n"] < whole
+    assert "a filter on the exposure was not sent" in entry["twin"]["relations"]
+    for logged in ws.get("releases"):
+        sent = [*logged["args"].get("population", []), *logged["args"].get("complete_within", [])]
+        assert "RemoteWork" not in [f["variable"] for f in sent]
+    # positive control: the same release with the filter is refused by the data host
+    key = "population" if split_kind != "none" else "complete_within"
+    args = {**releases.relations_args(ws, ws.get("programs")["H3"]), key: filtered}
+    _, (answer,) = releases.ask(ctx, ws, [args])
+    assert "outcome_before_unseal" in answer["error"]
 
 
 def test_with_a_split_the_recorded_rows_are_the_rows_drawn(tmp_path):

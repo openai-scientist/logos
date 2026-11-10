@@ -17,11 +17,12 @@ from __future__ import annotations
 from typing import Any
 
 from logos_contract.artifacts import IndexedExperiment
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import programs, releases
 from logos_experiment_design.families import ADJUSTING
-from logos_experiment_design.workspace import mapping, variables_of
+from logos_experiment_design.workspace import known_after, mapping, timeline_of, variables_of
 
 NO_ADJUSTMENT = "no_adjustment"
 WIDE_ADJUSTMENT = "wide_adjustment"
@@ -63,6 +64,8 @@ def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
     outcomes = programs.outcome_names(ws, program)
     held = programs.fixed_variables(program)
     copies = near_copies_of(ws, outcomes)
+    timeline = timeline_of(ws)
+    firsts = [*(program.get("exposure") or []), *outcomes]
     others = [
         name
         for name, row in variables_of(ws).items()
@@ -73,7 +76,7 @@ def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
         and name not in copies
         and row.get("role") not in ("key", "filter")
         and row.get("type") != "date"
-        and row.get("time_axis") != "after"
+        and not known_after(timeline, name, row, firsts)
     ]
     return [*own, *others]
 
@@ -88,7 +91,7 @@ def trim_fork(ws: Workspace, hid: str) -> dict[str, Any] | None:
         return None
     exposure = program.get("exposure") or []
     row = variables_of(ws).get(exposure[0]) if len(exposure) == 1 else None
-    if row is None or row.get("type") != "numeric" or row.get("measure") != "scale":
+    if row is None or row.get("type") != "numeric" or row.get("measure") not in NUMERIC_MEASURES:
         return None
     cut = releases.released_quantile(ws, exposure[0], TRIM_PERCENT)
     if cut is None:

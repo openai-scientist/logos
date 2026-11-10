@@ -7,6 +7,7 @@ import re
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import Answer, AskOption, Tool
 from logos_engine.context import OTHER_OPTION, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, frame
@@ -166,7 +167,7 @@ def instrument_problem(ws: Workspace, hid: str) -> str | None:
         )
     outcome = ((hypothesis_of(ws, hid) or {}).get("outcome") or [None])[0]
     row = variables_of(ws).get(outcome) or {}
-    if row.get("type") != "numeric" or row.get("measure") not in ("ordinal", "scale"):
+    if row.get("type") != "numeric" or row.get("measure") not in ("ordinal", *NUMERIC_MEASURES):
         return (
             f"{hid}: the kind instrument needs an outcome that is an ordered or bounded numeric "
             f"scale in the dictionary, and {outcome} is not"
@@ -184,7 +185,8 @@ def _numeric_exposure(ws: Workspace, hid: str) -> str | None:
     if len(exposure) != 1:
         return None
     row = variables_of(ws).get(exposure[0]) or {}
-    return exposure[0] if row.get("type") == "numeric" and row.get("measure") == "scale" else None
+    numeric = row.get("type") == "numeric" and row.get("measure") in NUMERIC_MEASURES
+    return exposure[0] if numeric else None
 
 
 def _exposure_changed(ws: Workspace, hid: str, exposure: str) -> bool:

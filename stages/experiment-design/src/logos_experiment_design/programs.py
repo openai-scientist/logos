@@ -12,6 +12,7 @@ from logos_analysis.program import program_sha256
 from logos_analysis.registry.contract import version_of
 from logos_analysis.registry.regression import CLUSTER_FAMILIES
 from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine.harness import Workspace
 
 from logos_experiment_design.families import (
@@ -139,7 +140,7 @@ def _level_fields(
     if (
         family in {f.value for f in TWO_LEVEL_EXPOSURE}
         and program.get("reference_level") is None
-        and not (row.get("type") == "numeric" and row.get("measure") == "scale")
+        and not (row.get("type") == "numeric" and row.get("measure") in NUMERIC_MEASURES)
     ):
         use = (
             f"set reference_level to {contrast[0]!r}, the estimand's reference level"
@@ -355,6 +356,16 @@ def cluster_problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[s
     ]
 
 
+def _other_families(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
+    """The families other than the program's own that fit its outcome and exposure and, when the
+    rows repeat a unit, cluster by it: what a fallback could use."""
+    others = [f for f in mapping(ws, "families").get(hid) or [] if f != program.get("family")]
+    if mapping(ws, "split").get("analysis_unit"):
+        clustering = {f.value for f in CLUSTER_FAMILIES}
+        others = [f for f in others if f in clustering]
+    return others
+
+
 def problems(
     ws: Workspace, hid: str, program: dict[str, Any], unit_waived: dict[str, str] | None = None
 ) -> list[str]:
@@ -444,10 +455,20 @@ def problems(
             )
     found += unit_problems(ws, hid, program, unit_waived)
     found += cluster_problems(ws, hid, program)
-    if family in {f.value for f in CONVERGENCE_FAMILIES} and not any(
-        f.get("when") == "not_converged" for f in program.get("fallbacks") or []
+    if any(f.get("use") == family for f in program.get("fallbacks") or []):
+        found.append(
+            f"{hid}: a fallback names the program's own family {family}, which would fit the same "
+            "model again; name another family or leave the fallback out"
+        )
+    if (
+        family in {f.value for f in CONVERGENCE_FAMILIES}
+        and not any(f.get("when") == "not_converged" for f in program.get("fallbacks") or [])
+        and (others := _other_families(ws, hid, program))
     ):
-        found.append(f"{hid}: {family} can fail to converge; declare a not_converged fallback")
+        found.append(
+            f"{hid}: {family} can fail to converge; declare a not_converged fallback using one of "
+            f"{', '.join(others)}"
+        )
     return found
 
 
@@ -509,7 +530,10 @@ def fork_programs(ws: Workspace, hid: str) -> list[tuple[str, IndexedExperiment]
 
 
 def sha(program: IndexedExperiment) -> str:
-    return program_sha256(program)
+    """The digest of what the program computes, which a diagnosis, a compile status or a rehearsal
+    was made for: the words that say where the SESOI came from change no number, so rewording them
+    keeps that work current. The lock hashes the whole program (``plan.program_hashes``)."""
+    return program_sha256(program.model_copy(update={"sesoi_source": None}))
 
 
 def repair_sha(program: IndexedExperiment) -> str:

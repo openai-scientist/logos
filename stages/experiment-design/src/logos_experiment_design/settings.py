@@ -49,7 +49,8 @@ class ExperimentDesignSettings(BaseModel):
     # and 20 alike, because no verdict depends on it, so the starting value stays
     max_questions: int = Field(
         5, ge=0
-    )  # most timing questions on columns no verdict can flip on; the rest keep the code default
+    )  # most columns the timing question lists besides those a verdict can flip on; the rest keep
+    # the code default
     margin_tolerance: float = Field(
         0.25, ge=0
     )  # relative gap of the researcher's margin from the agent's above which the plan lists it

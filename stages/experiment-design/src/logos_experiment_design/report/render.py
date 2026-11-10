@@ -7,7 +7,7 @@ from logos_contract.handoff import AnalysisPlan
 
 from logos_experiment_design import adjustment, collinearity
 from logos_experiment_design.families import EFFECT_MEASURES, measure_words
-from logos_experiment_design.timing import timing_words
+from logos_experiment_design.timing import ceiling_words, timing_words
 
 NOT_DIAGNOSED = "not diagnosed"
 LABEL_SCOPE = (
@@ -292,6 +292,8 @@ def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
             ]
     else:
         lines.append("No forks.")
+    if ceiling := entry.get("claim_ceiling"):
+        lines += [ceiling_words(str(ceiling)), ""]
     control = entry.get("negative_control") or {}
     if control.get("variable"):
         lines.append(f"- Negative control: {control['variable']}. {fmt(control.get('reason'))}")
@@ -583,6 +585,17 @@ def render_sap(plan: AnalysisPlan) -> str:
                 "A filter on an outcome selects rows by the outcome, so the plan applies no "
                 "filter for it."
                 for r in item.get("outcome_requirements") or []
+            ],
+            *[
+                f"- Limitation: a share of {fmt(r['share'])} of the values of the outcome "
+                f"{r['column']} sit at the {r['end']} of its scale, so a change past that end "
+                "cannot show and the effect may be understated."
+                for r in item.get("floor_ceiling_limitations") or []
+            ],
+            *[
+                f"- Sensitivity request {r['id']} ({r['kind']}) on {r['column']}: {r['reason']}. "
+                "Execution runs the analysis both ways and reports both."
+                for r in item.get("sensitivity_requests") or []
             ],
             *[
                 f"- Limitation: the question map sets the population ({r['requirement']}) through "

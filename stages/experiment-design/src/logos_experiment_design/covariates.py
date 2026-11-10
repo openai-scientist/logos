@@ -32,10 +32,13 @@ from logos_engine.harness import Actor, Workspace
 from logos_experiment_design import adjustment, programs, releases
 from logos_experiment_design.families import MANY_LEVEL_EXPOSURE
 from logos_experiment_design.workspace import (
+    dated_before,
     hypothesis_of,
+    known_after,
     limits_of,
     mapping,
     put,
+    timeline_of,
     variables_of,
 )
 
@@ -93,12 +96,16 @@ def _eligible(ws: Workspace, hypothesis: dict[str, Any], before: bool) -> list[s
         *adjustment.near_copies_of(ws, outcomes),
         *flagged_columns(ws),
     }
+    timeline = timeline_of(ws)
+    exposure = hypothesis["exposure"]
     return [
         name
         for name, row in variables_of(ws).items()
-        if (row.get("time_axis") == "before") is before
+        if dated_before(timeline, name, row, exposure) is before
         and row.get("role") != "key"
         and name not in barred
+        # a column the timeline confirms after the exposure can only be a mediator or a collider
+        and (before or timeline is None or not known_after(timeline, name, row, exposure))
     ]
 
 
@@ -174,6 +181,49 @@ def _late_p_values(asked: dict[str, str], answers: dict[str, dict[str, Any]]) ->
     return found
 
 
+def _late_skipped(asked: dict[str, str], answers: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """The not-before columns the screen answered on but skipped by a bar of the table, each with
+    why in plain words."""
+    found: dict[str, str] = {}
+    for name, key in asked.items():
+        answer = answers.get(key)
+        if answer is None or "error" in answer:
+            continue
+        for s in answer["covariate_screen"]["skipped"]:
+            if s["column"] == name:
+                found[name] = SKIPPED[s["reason"]]
+    return found
+
+
+def not_tested_reason(ws: Workspace, hid: str, name: str) -> str:
+    """Why no screen tested the column ``name`` of ``hid`` although none failed: a bar of the table
+    skipped it, it is flagged as recorded in another unit, or it is the outcome of another
+    hypothesis, which the screens do not take."""
+    record = record_of(ws, hid)
+    skipped = {item["column"]: item["why"] for item in record.get("left_out") or []}
+    skipped |= record.get("not_before_skipped") or {}
+    if name in skipped:
+        return skipped[name]
+    if name in flagged_columns(ws):
+        return "it is flagged as recorded in another unit"
+    return "it is the outcome of another hypothesis"
+
+
+def _unanswered(
+    asked: dict[str, str], answers: dict[str, dict[str, Any]], failure: str | None
+) -> dict[str, str]:
+    """The not-before columns whose screen gave no answer (the job failed, or the data host
+    answered with an error), each with why."""
+    found: dict[str, str] = {}
+    for name, key in asked.items():
+        answer = answers.get(key)
+        if answer is None:
+            found[name] = failure or _UNSEEN
+        elif "error" in answer:
+            found[name] = f"the data host answered: {answer['error']}"
+    return found
+
+
 def lock_not_before_lines(ws: Workspace, hid: str) -> list[str]:
     """``not_before_problems`` as the lock question shows them: the strongest few and a count, so
     that a table measured all at once does not bury the other problems."""
@@ -192,11 +242,38 @@ def not_before_problems(ws: Workspace, hid: str) -> list[str]:
     that is related to the exposure: the estimate is confounded by it if the dictionary is wrong.
     The default, the labels and the verdicts do not change."""
     exposure = record_of(ws, hid).get("exposure") or "the exposure"
+    program = mapping(ws, "programs").get(hid) or {}
+    dag = mapping(ws, "dags").get(hid) or {}
+    adjusted = {*(program.get("covariates") or []), *(dag.get("adjustment_set") or [])}
+    # a column the researcher placed before the exposure is adjusted for now: no note says it is not
+    names = [n for n in record_of(ws, hid).get("not_before") or [] if n not in adjusted]
+    if timeline_of(ws) is not None:
+        return [
+            f"{hid}: the timeline does not confirm that {name} came before {exposure}, and {name} "
+            f"is related to {exposure}, so the plan does not adjust for it unless the researcher "
+            f"places it. If it did come first, the estimate is confounded by it."
+            for name in names
+        ]
     return [
         f"{hid}: the dictionary says {name} is not measured before {exposure}, and {name} is "
         f"related to {exposure}, so the plan does not adjust for it. If the dictionary is wrong, "
         f"the estimate is confounded by it. Check when it was measured."
-        for name in record_of(ws, hid).get("not_before") or []
+        for name in names
+    ]
+
+
+def untested_problems(ws: Workspace, hid: str) -> list[str]:
+    """The one line for the columns the dictionary or the timeline dates late whose screen could
+    not run: nobody knows whether they relate to the exposure, so the plan cannot say they do not
+    confound the estimate. Empty when every late screen answered."""
+    record = record_of(ws, hid)
+    if not (untested := record.get("not_before_failed") or {}):
+        return []
+    exposure = record.get("exposure") or "the exposure"
+    return [
+        f"{hid}: whether {', '.join(untested)} relate to {exposure} was not tested "
+        f"({'; '.join(dict.fromkeys(untested.values()))}), so the plan cannot say that they do "
+        "not confound the estimate, and the claim stays an association."
     ]
 
 
@@ -231,16 +308,23 @@ def apply_defaults(ctx: RunContext, ws: Workspace) -> None:
     records: dict[str, Any] = {}
     for h in hypotheses:
         answer, why = answers.get(wanted.get(h["id"], "")), None
+        asked_late = late.get(h["id"], {})
+        unanswered = _unanswered(asked_late, answers, failure)
         if len(h["exposure"]) != 1 or len(h["outcome"]) != 1:
             why = _NOT_NAMED
         elif h["id"] in wanted and answer is None:
             why = failure or _UNSEEN
         elif answer is not None and "error" in answer:
             why, answer = f"the data host answered: {answer['error']}", None
+        elif h["id"] not in wanted and asked_late and len(unanswered) == len(asked_late):
+            # a timeline leaves no column to screen for the default, so only the late screens ran
+            why = next(iter(unanswered.values()))
         records[h["id"]] = {
             **_record(ws, h, answer, why),
-            "not_before": _related_late(ws, late.get(h["id"], {}), answers),
-            "not_before_tested": _late_p_values(late.get(h["id"], {}), answers),
+            "not_before": _related_late(ws, asked_late, answers),
+            "not_before_tested": _late_p_values(asked_late, answers),
+            "not_before_failed": unanswered,
+            "not_before_skipped": _late_skipped(asked_late, answers),
             "job_id": job_id,
         }
     put(ws, DEFAULTS, records, Actor.code)
@@ -309,6 +393,7 @@ def addition_problems(ws: Workspace, hid: str, added: dict[str, str]) -> list[st
         ]
     known = variables_of(ws)
     barred = {*hypothesis["exposure"], *hypothesis["outcome"]}
+    timeline = timeline_of(ws)
     found: list[str] = []
     for name, reason in added.items():
         row = known.get(name)
@@ -318,7 +403,7 @@ def addition_problems(ws: Workspace, hid: str, added: dict[str, str]) -> list[st
             found.append(f"{hid}: {name} is the exposure or the outcome of the claim")
         elif row.get("role") == "key":
             found.append(f"{hid}: {name} is a key, so it cannot adjust")
-        elif row.get("time_axis") != "before":
+        elif not dated_before(timeline, name, row, hypothesis["exposure"]):
             found.append(
                 f"{hid}: {name} is not measured before the exposure, so it cannot be added"
             )
@@ -339,20 +424,26 @@ def chosen_for_claim(ws: Workspace, hypothesis: dict[str, Any]) -> set[str]:
     return set(hypothesis.get("covariates") or []) | set(added_of(ws, hypothesis["id"]))
 
 
-def unadjusted_many_level(ws: Workspace, hid: str) -> list[str]:
-    """The covariates a claim that is not causal goes without because its program's family
-    compares three or more exposure levels, which no registry family does while adjusting: the
-    default and the columns added, less a waived one, when the program keeps three or more levels
-    of the exposure. Empty for any other claim or program."""
+def compares_many_levels(ws: Workspace, hid: str) -> bool:
+    """Whether ``hid`` is a claim that is not causal whose program's family compares three or more
+    exposure levels and keeps that many, which no registry family does while adjusting."""
     hypothesis = hypothesis_of(ws, hid)
     program = mapping(ws, "programs").get(hid)
-    if (
-        hypothesis is None
-        or program is None
-        or hypothesis["claim_type"] == "causal"
-        or program.get("family") not in {f.value for f in MANY_LEVEL_EXPOSURE}
-        or releases.exposure_level_problems(ws, hid, program)
-    ):
+    return (
+        hypothesis is not None
+        and program is not None
+        and hypothesis["claim_type"] != "causal"
+        and program.get("family") in {f.value for f in MANY_LEVEL_EXPOSURE}
+        and not releases.exposure_level_problems(ws, hid, program)
+    )
+
+
+def unadjusted_many_level(ws: Workspace, hid: str) -> list[str]:
+    """The covariates a claim that is not causal goes without because its program's family
+    compares three or more exposure levels (``compares_many_levels``): the default and the columns
+    added, less a waived one. Empty for any other claim or program."""
+    hypothesis = hypothesis_of(ws, hid)
+    if hypothesis is None or not compares_many_levels(ws, hid):
         return []
     return sorted(chosen_for_claim(ws, hypothesis) - set(programs.waived_of(ws, hid)))
 
@@ -403,6 +494,7 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
         return []
     exposure = record.get("exposure") or "the exposure"
     chosen = record.get("chosen") or []
+    labelled = "confirmed by the timeline" if timeline_of(ws) is not None else "labelled"
     lines = []
     if record.get("failed"):
         lines.append(
@@ -411,13 +503,13 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
         )
     elif chosen:
         lines.append(
-            f"Code chose the covariates {', '.join(chosen)}: each is labelled as measured before "
+            f"Code chose the covariates {', '.join(chosen)}: each is {labelled} as measured before "
             f"{exposure} and is not a key or a near copy of the outcome. Neither the relation with "
             f"{exposure} nor the relation with the outcome picked a column."
         )
     else:
         lines.append(
-            f"Code found no column labelled as measured before {exposure} that the table can "
+            f"Code found no column {labelled} as measured before {exposure} that the table can "
             "use, so the plan has no default covariates."
         )
     if unadjusted := unadjusted_many_level(ws, hid):
@@ -443,6 +535,7 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
             + "."
         )
     lines += not_before_problems(ws, hid)
+    lines += untested_problems(ws, hid)
     if record.get("removed_by_researcher"):
         lines.append(
             f"The researcher said {exposure} may have changed "

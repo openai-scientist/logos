@@ -21,6 +21,7 @@ import re
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType, Presence
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, frame
@@ -81,7 +82,7 @@ def _exposure_of(hypothesis: dict[str, Any]) -> str:
 
 def _is_scale(ws: Workspace, variable: str) -> bool:
     row = variables_of(ws).get(variable) or {}
-    return row.get("type") == "numeric" and row.get("measure") == "scale"
+    return row.get("type") == "numeric" and row.get("measure") in NUMERIC_MEASURES
 
 
 def _levels(ws: Workspace, variable: str) -> list[str]:

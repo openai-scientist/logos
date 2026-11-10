@@ -1,6 +1,7 @@
-"""confirm_timing: code asks the researcher about the few columns whose timing matters, one at a
-time, strongest relation with the exposure first; only the researcher's answer, or a time axis of
-file or codebook, confirms the timing; the rest keeps the code default and is listed in the plan."""
+"""confirm_timing: code asks the researcher about the few columns whose timing matters in one
+question, strongest relation with the exposure first; only the researcher's answer, or a time axis
+of file or codebook, confirms the timing; the rest keeps the code default and is listed in the
+plan."""
 
 import re
 
@@ -8,7 +9,7 @@ import pytest
 from logos_contract.actions import CATALOGUE
 from logos_engine.harness import Actor, bound_workspace
 
-from logos_experiment_design import adjustment, covariates, items
+from logos_experiment_design import adjustment, covariates, items, timing
 from logos_experiment_design.guards import GUARDS
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.report.render import render_sap
@@ -22,7 +23,7 @@ from logos_experiment_design.timing import (
 )
 from logos_experiment_design.tools.lock import lock_refusal, open_problems
 from logos_experiment_design.tools.robustness import entry_problems
-from logos_experiment_design.tools.timing import ALTERNATIVE, TimingArgs, _drop, timing_pending
+from logos_experiment_design.tools.timing import ANSWER, TimingArgs, _drop, timing_pending
 from logos_experiment_design.workspace import mapping, put, variables_of
 from tests.support import world
 from tests.support.world import call
@@ -58,7 +59,9 @@ def timing_questions(ctx):
 
 
 def asked(ctx, ws, *replies):
-    script(ctx, *(replies or [("researcher", "approve", "")]))
+    """Call confirm_timing; with no reply the researcher agrees with the dictionary on every
+    column."""
+    script(ctx, *(replies or [world.timing_reply(ws)]))
     return call(ctx, ws, "confirm_timing")
 
 
@@ -112,14 +115,12 @@ def test_six_columns_and_a_budget_of_two_ask_two_and_the_owed_one_and_list_three
     relate(ws, "AISelect")
     assert len(ranked_columns(ws)) == 6
     limit(ws, 2)
-    assert asked(ctx, ws)["status"] == "researcher"
-    # AISelect is outside the planned set, so a verdict can flip on it: it is asked past the budget
-    assert len(timing_questions(ctx)) == 3
-    assert (
-        "changed Country" in timing_questions(ctx)[0]
-        and "changed WorkExp" in timing_questions(ctx)[1]
-        and "changed AISelect" in timing_questions(ctx)[2]
-    )
+    reply = world.timing_reply(ws, columns=["Country", "WorkExp", "AISelect"])
+    assert asked(ctx, ws, reply)["status"] == "researcher"
+    # AISelect is outside the planned set, so a verdict can flip on it: it is listed past the budget
+    [question] = timing_questions(ctx)
+    listed = re.findall(r"^- (\w+)", question, re.MULTILINE)
+    assert listed == ["Country", "WorkExp", "AISelect"]
     section = render_sap(assemble(ws)).split("## Code decided for you")[1].split("\n## ")[0]
     h1 = [ln for ln in section.splitlines() if ln.startswith("- H1:")]
     kept = [m.group(1) for ln in h1 if (m := re.search(r"Kept (\w+) (?:in|out of) ", ln))]
@@ -133,7 +134,8 @@ def test_six_columns_and_a_budget_of_two_ask_two_and_the_owed_one_and_list_three
 def test_every_column_answered_confirms_the_timing_of_every_hypothesis(at_timing):
     ctx, ws = at_timing
     assert asked(ctx, ws)["status"] == "researcher"
-    assert len(timing_questions(ctx)) == 5
+    assert len(timing_questions(ctx)) == 1
+    assert ws.get("timing")["asked"] == RANK
     for hid in ("H1", "H2"):
         entry = entry_of(ws, hid)
         assert entry["timing_confirmed"] is True and entry["timing_source"] == "researcher"
@@ -146,7 +148,7 @@ def test_a_column_unrelated_to_the_exposure_is_not_asked_until_it_is_related(
     ctx, ws = at_timing
     assert "AISelect" not in [r.column for r in ranked_columns(ws)]
     asked(ctx, ws)
-    assert not any("changed AISelect" in q for q in timing_questions(ctx))
+    assert not any("- AISelect" in q for q in timing_questions(ctx))
     section = render_sap(assemble(ws)).split("## Code decided for you")[1].split("\n## ")[0]
     assert "AISelect" in section  # listed with its reason instead
     # positive control: the same column made related is asked
@@ -155,7 +157,7 @@ def test_a_column_unrelated_to_the_exposure_is_not_asked_until_it_is_related(
     relate(ws2, "AISelect")
     limit(ws2, 6)
     asked(ctx2, ws2)
-    assert any("changed AISelect" in q for q in timing_questions(ctx2))
+    assert any("- AISelect" in q for q in timing_questions(ctx2))
 
 
 def test_i_do_not_know_adds_the_one_column_fork_and_leaves_the_column_unconfirmed(at_timing):
@@ -187,14 +189,14 @@ def test_a_typed_reason_is_recorded_and_treated_as_not_knowing(at_timing):
 def test_the_alternative_takes_a_default_column_out_and_confirms_it(at_timing):
     ctx, ws = at_timing
     limit(ws, 1)
-    asked(ctx, ws, ("researcher", ALTERNATIVE, ""))
+    asked(ctx, ws, world.timing_reply(ws, flip=True, columns=["Country"]))
     for hid in ("H1", "H2"):
         assert "Country" not in mapping(ws, "programs")[hid]["covariates"]
     assert "Country" not in mapping(ws, "dags")["H1"]["adjustment_set"]
     assert "Country" in adjustment.wide_set(ws, mapping(ws, "programs")["H1"])
     assert ws.get("timing")["removed"] == {"H1": ["Country"], "H2": ["Country"]}
     assert "timing_Country" not in fork_names(ws)
-    assert "Country" in ws.get("timing")["confirmed"]["H2"]
+    assert "Country" in timing.settled(ws, "H2")
 
 
 def test_the_alternative_adds_a_left_out_column_where_a_diagram_allows_it(at_timing):
@@ -208,10 +210,10 @@ def test_the_alternative_adds_a_left_out_column_where_a_diagram_allows_it(at_tim
     for hid in ("H1", "H2"):
         _drop(ws, hid, ["Country"])
     assert variables_of(ws)["Country"]["time_axis"] == "unknown"
-    asked(ctx, ws, ("researcher", ALTERNATIVE, ""))
+    asked(ctx, ws, world.timing_reply(ws, flip=True, columns=["Country"]))
     # H2 is not causal: the column joins its set and is confirmed
     assert "Country" in mapping(ws, "programs")["H2"]["covariates"]
-    assert "Country" in ws.get("timing")["confirmed"]["H2"]
+    assert "Country" in timing.settled(ws, "H2")
     assert any("added them to the planned set" in t for t in covariates.limitation_texts(ws, "H2"))
     # H1 is causal with a diagram: code adds no node, so the column stays out and is unconfirmed
     assert "Country" not in mapping(ws, "programs")["H1"]["covariates"]
@@ -243,14 +245,14 @@ def test_the_skip_is_the_recommended_option_and_is_not_counted(at_timing):
 
     ctx.ask = ask
     call(ctx, ws, "confirm_timing")
-    assert seen[0] == ("reject", False, ["approve", ALTERNATIVE, "reject"])
+    assert seen == [("reject", False, [ANSWER, "reject"])]
 
 
 def test_a_question_has_the_frame_the_teaching_fields_and_no_estimate(at_timing):
     ctx, ws = at_timing
     asked(ctx, ws)
     question = timing_questions(ctx)[0]
-    assert question.startswith("Decision: Could RemoteWork have changed Country")
+    assert question.startswith("Decision: Could RemoteWork have changed each of these columns?")
     for label in ("Idea:", "Risk:", "Expert view:", "Why it matters:"):
         assert label in question
     for q in timing_questions(ctx):
@@ -327,9 +329,10 @@ def test_every_unconfirmed_column_is_asked_even_over_the_budget_and_joins_one_fo
     assert owed
     limit(ws, 0)
     asked(ctx, ws, ("researcher", "reject", ""))
-    questions = " ".join(timing_questions(ctx))
-    assert all(f"changed {column}" in questions for column in owed)
-    assert len(timing_questions(ctx)) == len(owed)  # the budget of zero asks nothing else
+    [question] = timing_questions(ctx)
+    # the budget of zero lists nothing else
+    assert re.findall(r"^- (\w+)", question, re.MULTILINE) == ws.get("timing")["asked"]
+    assert sorted(ws.get("timing")["asked"]) == sorted(owed)
     entry = entry_of(ws, "H1")
     assert entry["timing_unconfirmed"] == owed
     fork = next(f for f in entry["forks"] if f["name"] == UNCONFIRMED_FORK)
@@ -342,11 +345,23 @@ def test_a_confirmed_column_is_not_unconfirmed_and_adds_no_fork(at_timing):
     ctx, ws = at_timing
     relate(ws, "AISelect")
     assert unconfirmed_columns(ws, "H1")  # positive control: the column counts before the answer
-    asked(ctx, ws)  # the researcher agrees with the dictionary on every column
+    words = {**world.timing_reply(ws)[3], "AISelect": "changed"}  # out of the set of H1, as it is
+    asked(ctx, ws, ("researcher", ANSWER, "", words))
     assert unconfirmed_columns(ws, "H1") == []
     entry = entry_of(ws, "H1")
     assert "timing_unconfirmed" not in entry
     assert UNCONFIRMED_FORK not in [f["name"] for f in entry["forks"]]
+
+
+def test_a_before_answer_on_a_column_the_diagram_leaves_out_stays_unconfirmed(at_timing):
+    ctx, ws = at_timing
+    relate(ws, "AISelect")
+    asked(ctx, ws)  # the researcher agrees with the dictionary on every column
+    assert unconfirmed_columns(ws, "H1") == ["AISelect"]
+    assert entry_of(ws, "H1")["timing_confirmed"] is False
+    assert any(
+        "placed AISelect before" in x["decision"] for x in entry_of(ws, "H1")["code_decided"]
+    )
 
 
 def label_after(ws, column, related=True):

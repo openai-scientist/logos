@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from logos_analysis.program import program_sha256
 from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
 from logos_engine.harness import Workspace
 
@@ -26,19 +27,24 @@ from logos_experiment_design.report.figures import figure_slots
 from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.report.structure import family_structure
 from logos_experiment_design.science.noncentrality import detectable_effect
-from logos_experiment_design.timing import timing_entry, timing_forks
+from logos_experiment_design.timing import timing_entry, timing_forks, unadjusted_notes
 from logos_experiment_design.workspace import (
     aside_of,
     diagnosis_alpha,
     emulation_held,
+    findings_of,
     hypotheses_of,
     label_limits_of,
     limits_of,
     mapping,
     premortem_of,
     prior_knowledge_of,
+    sensitivity_requests_of,
     validation_sources_of,
+    variables_of,
 )
+
+FLOOR_CEILING = "floor_ceiling"
 
 PLAN_ID = "analysis-plan"
 LOCK_ID = "analysis-lock"
@@ -150,6 +156,29 @@ def label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
     return f"{reason}."
 
 
+#: The statistic of a floor or ceiling finding, by the end of the scale it names.
+_ENDS = {"floor_share": "floor", "ceiling_share": "ceiling"}
+
+
+def floor_ceiling_limitations(ws: Workspace, outcomes: list[str]) -> list[dict[str, Any]]:
+    """Each end of an outcome's scale that the snapshot's screening found many rows piled at: a
+    change past that end cannot show, so the plan states it as a limitation. The share is the
+    finding's own number."""
+    return [
+        {"column": column, "end": _ENDS[f.statistic.name], "share": f.statistic.value}
+        for f in findings_of(ws)
+        if f.check_id == FLOOR_CEILING and f.statistic is not None and f.statistic.name in _ENDS
+        for column in f.columns
+        if column in outcomes
+    ]
+
+
+def sensitivity_requests_for(ws: Workspace, program: dict[str, Any]) -> list[dict[str, Any]]:
+    """The snapshot's requests to analyse a column both ways, for the columns ``program`` reads."""
+    read = set(programs.read_columns(program, variables_of(ws)))
+    return [r.model_dump(mode="json") for r in sensitivity_requests_of(ws) if r.column in read]
+
+
 def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
     hid = h["id"]
     rule = mapping(ws, "decision_rules").get(hid)
@@ -157,6 +186,8 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
     program = programs.current(ws, hid)
     units = programs.unit_limitations(ws, hid, program.model_dump(mode="json")) if program else []
     breaks = programs.break_limitations(ws, hid, program.model_dump(mode="json")) if program else []
+    piled = floor_ceiling_limitations(ws, h["outcome"])
+    doubts = sensitivity_requests_for(ws, program.model_dump(mode="json")) if program else []
     return {
         "id": hid,
         "claim_key": h["claim_key"],
@@ -186,11 +217,14 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "tail_choices": mapping(ws, "tail_choices").get(hid) or {},
         "waived_covariates": programs.waived_of(ws, hid),
         "added_covariates": covariates.added_of(ws, hid),
-        "covariate_notes": covariates.limitation_texts(ws, hid),
+        "covariate_notes": [*covariates.limitation_texts(ws, hid), *unadjusted_notes(ws, hid)],
         **({"collinearity": found} if (found := collinearity.plan_entry(ws, hid)) else {}),
         # absent when no program reads a column of mixed units, so a plan without one is unchanged
         **({"unit_limitations": units} if units else {}),
         **({"break_limitations": breaks} if breaks else {}),
+        # both absent when the snapshot has none for this hypothesis, so such a plan keeps its hash
+        **({"floor_ceiling_limitations": piled} if piled else {}),
+        **({"sensitivity_requests": doubts} if doubts else {}),
         # absent when the researcher's answers matched the agent's, so such a plan keeps its hash
         **({"answer_findings": found} if (found := answer_findings.findings_of(ws, hid)) else {}),
         "program": program.model_dump(mode="json") if program else {},
@@ -278,10 +312,10 @@ def program_hashes(ws: Workspace) -> list[str]:
     for h in hypotheses_of(ws):
         main = programs.current(ws, h["id"])
         if main is not None:
-            found.append(programs.sha(main))
-        found += [programs.sha(p) for _, p in programs.fork_programs(ws, h["id"])]
+            found.append(program_sha256(main))
+        found += [program_sha256(p) for _, p in programs.fork_programs(ws, h["id"])]
         found += [
-            programs.sha(f["program"])
+            program_sha256(f["program"])
             for f in [*adjustment.code_forks(ws, h["id"]), *timing_forks(ws, h["id"])]
         ]
     return sorted(found)

@@ -12,7 +12,9 @@ read, so a release carries no population at all: two answers over two population
 the marginal, would subtract into the relation between the filter and the outcome. The program's
 filters then apply to the rows of the twin, as they apply to the real rows later. Such a release
 also counts the complete rows those filters keep: a count holds no value of the outcome, and the
-dry run of the execution stage reads the same count later."""
+dry run of the execution stage reads the same count later. A filter on an exposure is never sent,
+with or without a split: the outcome within the rows it keeps is the relation the plan leaves open.
+The program applies it to the rows of the twin."""
 
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_contract import PLATFORM_DATASET, JobRequest, JobResult, TableAsk, TableCall, TableRecipe
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.jobs import TableOp
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
@@ -74,6 +77,20 @@ _frames: OrderedDict[tuple[str, str], pd.DataFrame] = OrderedDict()
 def outcomes_of_all(ws: Workspace) -> set[str]:
     """The outcome variables of every hypothesis: no aggregate relates anything to them."""
     return {name for h in hypotheses_of(ws) for name in h["outcome"]}
+
+
+def exposures_of_all(ws: Workspace) -> set[str]:
+    """The exposure variables of every hypothesis."""
+    return {name for h in hypotheses_of(ws) for name in h["exposure"] or []}
+
+
+def sent_filters(ws: Workspace, program: dict[str, Any]) -> list[dict[str, Any]]:
+    """The population filters of ``program`` that a release may carry: every filter but one on an
+    exposure of a hypothesis. The outcome within the rows an exposure filter keeps is a relation
+    between the two, which the data host refuses before unseal; the program applies such a filter
+    to the rows of the twin instead, whose exposure follows its released distribution."""
+    exposures = exposures_of_all(ws)
+    return [f for f in program.get("population") or [] if f["variable"] not in exposures]
 
 
 def analysis_columns(program: dict[str, Any], known: Any) -> list[str]:
@@ -150,7 +167,7 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
     outcomes = outcomes_of_all(ws)
     filters = [
         {"variable": f["variable"], "levels": f["levels"], "min": f["min"], "max": f["max"]}
-        for f in program.get("population") or []
+        for f in sent_filters(ws, program)
     ]
     no_split = split_kind(ws) == "none"
     related = [n for n in columns if n in analysed and n not in outcomes]
@@ -524,7 +541,7 @@ def exposure_level_problems(ws: Workspace, hid: str, program: dict[str, Any]) ->
     many = family in {f.value for f in MANY_LEVEL_EXPOSURE}
     if (
         not (two or many)
-        or (row.get("type") == "numeric" and row.get("measure") == "scale")
+        or (row.get("type") == "numeric" and row.get("measure") in NUMERIC_MEASURES)
         or exposure in programs.produced_names(program, known)
     ):
         return []

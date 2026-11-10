@@ -102,6 +102,16 @@ def test_instrument_refuses_an_outcome_that_is_no_numeric_scale(tmp_path):
     assert "ordered or bounded numeric scale" in refused and "JobSat" in refused
 
 
+def test_instrument_takes_a_count_outcome_as_a_numeric_scale(tmp_path):
+    _, ws = planned_to_rules(tmp_path)
+    for measure, accepted in (("nominal", False), ("count", True), ("scale", True)):
+        rows = [
+            {**r, "measure": measure} if r["column"] == "JobSat" else r for r in ws.get("variables")
+        ]
+        put(ws, "variables", rows)
+        assert (decision.instrument_problem(ws, "H1") is None) is accepted, measure
+
+
 def test_researcher_needs_a_recorded_reply(tmp_path):
     ctx, ws = declined_rules(tmp_path, "H3")
     ctx.reply = ("agent", "approve", "")  # a run in auto mode applies the recommended option itself

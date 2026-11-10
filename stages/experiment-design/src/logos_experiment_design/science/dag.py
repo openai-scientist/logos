@@ -82,6 +82,11 @@ def dag_problems(dag: dict, exposure: str, outcome: str, measured: set[str]) -> 
     for name, is_measured in nodes.items():
         if is_measured and name not in measured:
             problems.append(f"node {name!r} is marked measured but is not a column of the dataset")
+        if not is_measured and name in measured:
+            problems.append(
+                f"node {name!r} is a column of the dictionary, so mark it measured; a confounder "
+                "that code bars from the adjustment set goes in barred_confounders"
+            )
     loop = _cycle(nodes, edges)
     if loop:
         problems.append(f"the diagram has a cycle through {', '.join(repr(n) for n in loop)}")
@@ -272,6 +277,7 @@ def backdoor_problems(
     *,
     confounders: Sequence[str] = (),
     residual: Sequence[str] = (),
+    barred: Sequence[str] = (),
 ) -> list[str]:
     """Why ``adjustment`` is not a valid backdoor adjustment set for the effect of the exposure on
     the outcome; an empty list when it is valid. Assumes ``dag_problems`` found nothing.
@@ -279,7 +285,8 @@ def backdoor_problems(
     The outcome must descend from the exposure, and each of ``confounders`` (the names the
     hypothesis gives) must be drawn as a common cause. ``residual`` names unmeasured nodes the
     researcher declares as confounding the set cannot block: the backdoor check runs without them,
-    and they must be what keeps a path open."""
+    and they must be what keeps a path open. ``barred`` names measured nodes code bars from the
+    adjustment set; the check treats them as it treats ``residual``."""
     nodes, edges, problems = _parse(dag)
     if problems or exposure not in nodes or outcome not in nodes:
         return problems or ["the exposure and the outcome must be nodes of the diagram"]
@@ -308,6 +315,17 @@ def backdoor_problems(
             problems.append(
                 f"residual confounder {name!r} is measured; put it in the adjustment set instead"
             )
+    for name in barred:
+        if name not in nodes:
+            problems.append(f"barred confounder {name!r} is not a node of the diagram")
+        elif name in (exposure, outcome) or name in chosen:
+            problems.append(
+                f"barred confounder {name!r} cannot be the exposure, the outcome or adjusted for"
+            )
+        elif not nodes[name]:
+            problems.append(
+                f"barred confounder {name!r} is not measured; name it in residual_confounders"
+            )
     if problems:
         return problems
     problems = effect_problems(dag, exposure, outcome)
@@ -317,14 +335,14 @@ def backdoor_problems(
     backdoor = [(s, t) for s, t in edges if s != exposure]
     keep = _ancestors(backdoor, {exposure, outcome, *chosen})
     if not _connected(backdoor, keep, chosen, exposure, outcome):
-        if residual:
+        if residual or barred:
             return [
                 "the adjustment set already blocks every backdoor path, so there is no residual "
-                f"confounding to declare ({', '.join(sorted(residual))}); leave "
-                "residual_confounders empty"
+                f"confounding to declare ({', '.join(sorted({*residual, *barred}))}); leave "
+                "residual_confounders and barred_confounders empty"
             ]
         return []
-    declared = set(residual)
+    declared = {*residual, *barred}
     if declared:
         # residual confounding is a fork the set cannot block; a path the adjustment itself opens
         # (through a collider) is not that, and neither is a path that avoids the declared nodes

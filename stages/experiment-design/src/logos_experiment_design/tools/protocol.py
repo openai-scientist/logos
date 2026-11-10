@@ -14,8 +14,10 @@ from logos_experiment_design.tools.common import first, refuse, unknown_hypothes
 from logos_experiment_design.workspace import (
     PROTOCOL_FIELDS,
     hypothesis_of,
+    known_after,
     mapping,
     put,
+    timeline_of,
     variables_of,
 )
 
@@ -53,10 +55,11 @@ def protocol_problems(ws: Workspace, hid: str, fields: dict[str, Any] | None) ->
     if claim == "causal":
         program = mapping(ws, "programs").get(hid) or {}
         covariates = program.get("covariates", hypothesis["covariates"])
+        timeline = timeline_of(ws)
         after = [
             v
             for v in (*hypothesis["exposure"], *covariates)
-            if (variables_of(ws).get(v) or {}).get("time_axis") == "after"
+            if known_after(timeline, v, variables_of(ws).get(v) or {}, hypothesis["outcome"])
         ]
         if after:
             found.append(

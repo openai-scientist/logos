@@ -1260,7 +1260,7 @@ def test_logistic_regression_and_fisher_exact_need_an_event_level(fresh):
     )
     found = " ".join(programs.problems(ws, "H1", row))
     assert "logistic_regression needs event_level" in found and "set event_level" in found
-    row["family"] = "fisher_exact"
+    row["family"], row["fallbacks"] = "fisher_exact", []  # a fallback names another family
     assert "fisher_exact needs event_level" in " ".join(programs.problems(ws, "H1", row))
     row["event_level"] = "Yes"
     assert not any("event_level" in p for p in programs.problems(ws, "H1", row))

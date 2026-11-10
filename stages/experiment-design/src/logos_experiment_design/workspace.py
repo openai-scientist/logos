@@ -1,8 +1,8 @@
 """Typed reads of the workspace objects of a run, and the one way to write them.
 
 Code writes (the prelude): ``inputs``, ``snapshot``, ``hypotheses``, ``variables``, ``families``,
-``limits``, ``prior_unseals``, ``split``, ``validation_sources`` and
-``plan_requirements``. The tools write
+``limits``, ``prior_unseals``, ``split``, ``validation_sources``, ``plan_requirements``,
+``findings`` and ``sensitivity_requests``. The tools write
 ``estimands`` (with ``estimand_approval``), ``protocols``, ``dags``, ``programs``,
 ``decision_rules``, ``robustness``, ``external_validation``, ``forecasts`` and, after a diagnosis,
 ``releases``, ``release_answers``, ``diagnosis`` and ``compile_status``; ``lock_plan`` writes
@@ -12,12 +12,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from logos_contract import Inputs
+from logos_contract.handoff_dataset import Finding, SensitivityRequest, Timeline
 from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design.settings import ExperimentDesignSettings
+
+#: The workspace object that holds the researcher's reply to the timing question.
+TIMING = "timing"
 
 CLAIM_TYPES = ("causal", "association", "prediction")
 DIRECTIONS = ("> 0", "< 0", "!= 0", "≈ 0")
@@ -115,6 +120,62 @@ def diagnosis_alpha(ws: Workspace, hid: str) -> float:
 def variables_of(ws: Workspace) -> dict[str, dict[str, Any]]:
     """The dictionary rows of the snapshot by column name."""
     return {row["column"]: row for row in ws.get("variables") or []}
+
+
+def findings_of(ws: Workspace) -> list[Finding]:
+    """The facts the dataset stage's code measured about the table."""
+    return [Finding.model_validate(f) for f in ws.get("findings") or []]
+
+
+def sensitivity_requests_of(ws: Workspace) -> list[SensitivityRequest]:
+    """The doubts about the values of a column that the dataset stage asks to analyse both ways."""
+    return [SensitivityRequest.model_validate(r) for r in ws.get("sensitivity_requests") or []]
+
+
+class _AnsweredTimeline(Timeline):
+    """A timeline with the orders the researcher's recorded reply settled."""
+
+    answered: frozenset[tuple[str, str]] = frozenset()
+
+    def precedes(self, first: str, second: str) -> bool:
+        return (first, second) in self.answered or super().precedes(first, second)
+
+
+def dataset_timeline(ws: Workspace) -> Timeline | None:
+    """The timeline as the dataset stage published it; None when the snapshot has none and the time
+    axis of its dictionary still answers."""
+    raw = (ws.get("snapshot") or {}).get("timeline")
+    return Timeline.model_validate(raw) if raw else None
+
+
+def timeline_of(ws: Workspace) -> Timeline | None:
+    """The timeline every reading of an order uses: what the dataset stage confirmed plus what the
+    researcher answered. Nothing else confirms an order, a model's proposed tier least of all."""
+    timeline = dataset_timeline(ws)
+    if timeline is None:
+        return None
+    placed = (ws.get(TIMING) or {}).get("placed") or []
+    return _AnsweredTimeline(**timeline.model_dump(), answered=frozenset((a, b) for a, b in placed))
+
+
+def dated_before(
+    timeline: Timeline | None, name: str, row: dict[str, Any], exposure: Sequence[str]
+) -> bool:
+    """Whether ``name`` came before every column of ``exposure``: only a confirmed order on the
+    timeline says so, or, without a timeline, the dictionary's mark ``before`` in ``row``."""
+    if timeline is None:
+        return row.get("time_axis") == "before"
+    return bool(exposure) and all(timeline.precedes(name, first) for first in exposure)
+
+
+def known_after(
+    timeline: Timeline | None, name: str, row: dict[str, Any], firsts: Iterable[str]
+) -> bool:
+    """Whether ``name`` came after one of ``firsts``: a confirmed order on the timeline, or, without
+    a timeline, the dictionary's mark ``after`` in ``row``."""
+    if timeline is None:
+        return row.get("time_axis") == "after"
+    return any(timeline.precedes(first, name) for first in firsts)
 
 
 def split_of(ws: Workspace) -> dict[str, Any]:

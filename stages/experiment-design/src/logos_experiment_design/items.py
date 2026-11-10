@@ -21,6 +21,7 @@ from logos_experiment_design.report.rehearsal import rehearsal, rehearsal_proble
 from logos_experiment_design.report.render import render_hash, render_preregistration, render_sap
 from logos_experiment_design.report.structure import structure_problems
 from logos_experiment_design.tiered_lock import problems as tier_problems
+from logos_experiment_design.timing import unplaced_problems
 from logos_experiment_design.tools.aside import FAILED_PROGRAMS, record_aside
 from logos_experiment_design.tools.comparison import comparison_pending
 from logos_experiment_design.tools.dag import dag_issues
@@ -106,6 +107,8 @@ def check_adjustment(ws: Workspace) -> CheckResult:
     if not causal and not any(
         h.get("covariates") or covariates.added_of(ws, h["id"]) for h in others
     ):
+        if unplaced := unplaced_problems(ws):
+            return _red(unplaced)
         return CheckResult(True, "no causal claim and no covariate", not_applicable=True)
     found: list[str] = []
     for h in causal:
@@ -152,7 +155,7 @@ def check_adjustment(ws: Workspace) -> CheckResult:
         )
         if problem:
             found.append(problem)
-    return _red(found)
+    return _red(found + unplaced_problems(ws))
 
 
 def check_programs(ws: Workspace) -> CheckResult:

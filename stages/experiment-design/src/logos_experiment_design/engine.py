@@ -60,7 +60,8 @@ that fit each hypothesis), "measures" (for each hypothesis, the effect measures 
 estimate, each with its families, whether they adjust for covariates and the outcome transform
 they need), "default_covariates" (what code chose for each hypothesis, with the p value of each
 candidate's relation with the exposure, a diagnostic that picks nothing), "limits", "split",
-"plan_requirements", "population_requirements" and "validation_sources". The covariates of every
+"plan_requirements", "population_requirements", "findings", "sensitivity_requests" and
+"validation_sources". The covariates of every
 hypothesis in "hypotheses" are the default code chose; you do not propose covariates. Read
 with read_object only the objects the item at hand needs; contract_status tells what is missing.
 
@@ -112,9 +113,22 @@ with read_object only the objects the item at hand needs; contract_status tells 
   copy of the outcome) are the columns you consider, and the set holds the ones that your diagram
   shows block a backdoor path, so a default covariate that is no confounder of this claim may stay
   out; code does not refuse a set for lacking one, and the plan lists each one left out. The set
-  may hold other columns too when it still blocks every backdoor path; the plan lists them. A
-  confounder the dataset lacks stays a node with measured false: name it in residual_confounders
-  and code states the residual confounding in the plan. Code warns of an instrument in the
+  may hold other columns too when it still blocks every backdoor path; the plan lists them. On a
+  snapshot with a timeline no label counts: the default covariates are the columns the timeline
+  orders before the exposure, and every column of the set must be ordered before the exposure of
+  that hypothesis by the timeline or by the researcher's recorded answer; code refuses set_dag and
+  names any other column. A recorded timing answer binds the diagram on every snapshot: a column
+  the researcher said the exposure could have changed has no edge into the exposure, and a column
+  the researcher placed before the exposure has no edge from the exposure into it; code refuses
+  set_dag, and the check before the lock, and names the column. A confounder the dataset lacks
+  stays a node with measured false: name
+  it in residual_confounders and code states the residual confounding in the plan. A node that is
+  a column of the dictionary is marked measured. A confounder code bars from the adjustment set
+  (not measured before the exposure, a key or a near copy of the outcome)
+  goes in barred_confounders: code derives the reason, and the backdoor check ignores it as it
+  ignores a residual confounder.
+  A barred confounder is stated in the plan and the estimate then says association only.
+  Code warns of an instrument in the
   adjustment set and states when the data cannot show time zero.
   When a residual confounder is declared or the table does not show time zero, code states in the
   plan that the target trial emulation does not hold and that the estimate is an adjusted
@@ -193,7 +207,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   ("population_requirements") becomes a population filter on its column in every program, with
   the levels the population names; one on a column with no levels is a limitation code states in
   the plan. Logistic, ordinal and multinomial regression, which may not
-  converge, declare a not_converged fallback. A family that needs a number as the outcome refuses a
+  converge, declare a not_converged fallback when code finds another family that fits (when the
+  rows repeat a unit, one that clusters by it). A fallback that names the program's own family is
+  refused. A family that needs a number as the outcome refuses a
   column whose measure is ordinal: add the transform {"kind": "scale_mean", "variables": ["X"],
   "into":
   "X_score"} and use X_score as the outcome. A scale_mean or scale_sum transform needs a column
@@ -274,17 +290,22 @@ with read_object only the objects the item at hand needs; contract_status tells 
   repair its program until it computes, or call cannot_repair and the researcher decides.
 - Robustness: at least one fork per hypothesis that computes on the twin, a negative control that
   is a dictionary column and no outcome of any hypothesis (or the reason there is none), the
-  confounding E-value sensitivity analysis for a causal claim, and a complete-case note. The
-  negative control is no key, no outcome, no near copy of an outcome, not the exposure, not in the
-  adjustment set, no known cause of the exposure (a column dated before it and related to it), and
-  the exposure screen must have tested it; give the mechanism reason (why it should show no
-  relation to the exposure) with it. When no column qualifies, give no variable: the plan then says
-  there is no negative control. Every
+  confounding E-value sensitivity analysis for a causal claim, and a complete-case note. The note
+  cites in anomaly_ids every snapshot finding of category completeness on a column the main
+  program reads, and says how dropping those rows may bias the analysis; set_robustness refuses a
+  note that leaves one out. A floor or ceiling finding on an outcome is a limitation code states in
+  the plan. The negative control is no key, no outcome, no near copy of an outcome, not the
+  exposure, not in the adjustment set, no known cause of the exposure (a column dated before it
+  and related to it), and the exposure screen must have tested it; give the mechanism reason (why
+  it should show no relation to the exposure) with it. When no column qualifies, give no variable:
+  the plan then says there is no negative control. Every
   fork is compiled on the main program's population (the twin holds only those rows), so a fork
   cannot widen the population: its filter on the exposure keeps no level the main program drops.
   Code adds two comparison forks, no_adjustment and wide_adjustment, to every hypothesis whose
   family adjusts for covariates: do not write them, and give your own forks other changes. They
-  show how the estimate moves under other adjustment sets and never decide the verdict. Code
+  show how the estimate moves under other adjustment sets and never decide the verdict; a fork
+  of yours with another set of covariates than its main program is read the same way and never
+  raises not_robust, so vary something else in a fork you want to test the result. Code
   adds a third fork, trim_exposure, to a hypothesis whose exposure is one numeric scale column:
   it keeps the rows at or below the 99th percentile of the exposure. Unlike a comparison fork it
   can raise not_robust, and you do not write it.
@@ -325,10 +346,10 @@ with read_object only the objects the item at hand needs; contract_status tells 
   lock keeps the researcher's number next to your forecast, and code scores both after the results
   are opened.
 - Timing: call confirm_timing once, after set_program for every hypothesis and before
-  run_diagnosis and lock_plan. Code asks the researcher, one column at a time, whether the exposure
-  could have changed the columns whose timing matters: every column outside the planned set that
-  relates to the exposure, and at most max_questions others, strongest relation with the exposure
-  first; you pass no text, and your own reading never confirms the timing. An
+  run_diagnosis and lock_plan. Code asks the researcher, in one question over the columns, whether
+  the exposure could have changed the columns whose timing matters: every column outside the
+  planned set that relates to the exposure, and at most max_questions others, strongest relation
+  with the exposure first; you pass no text, and your own reading never confirms the timing. An
   answer that the exposure could have changed a column takes it out of the planned set, and an
   answer that it did not adds a column that was left out. A not-knowing, an auto answer and a
   column over the limit keep the code default, leave the timing unconfirmed, and code adds one
@@ -340,7 +361,16 @@ with read_object only the objects the item at hand needs; contract_status tells 
   comparison fork that holds it in. The
   comparison forks no_adjustment and wide_adjustment are reserved names that code adds: a fork of
   yours may not take them, and no fork name of yours may start with timing_. lock_plan is refused
-  until confirm_timing has run.
+  until confirm_timing has run. On a snapshot with a timeline, only a confirmed order on the
+  timeline or the researcher's answer places a column; a tier a model proposed confirms nothing,
+  even with a quote. The default set holds only columns the timeline confirms before the exposure,
+  and the same question first asks the order of each exposure and outcome of every selected
+  hypothesis that the timeline leaves open. A not-knowing holds the claim at an association.
+- Review of the lock: the first lock_plan call on a version of the plan with a blocking problem
+  the independent review confirmed, while a review round is left, is refused with the findings,
+  and that refusal is not the researcher's. Repair them and call lock_plan again. A version that
+  did not change goes to the researcher with the findings as known risks. A changed covariate set
+  needs lock_covariates again; a changed program, margin, direction or alpha needs run_diagnosis.
 - Tiers of the lock: lock_plan is refused until the covariate set is locked and every hypothesis
   has a rehearsal of its current program. Call lock_covariates (tier 1) once the design diagnosis
   is done: it pins the covariate set of every hypothesis as its program holds it. rehearse runs the
@@ -405,6 +435,7 @@ def harness_spec() -> HarnessSpec:
         settings_model=ExperimentDesignSettings,
         review_object=OBJECT,
         reviewed_actions={LOCK_PLAN: OBJECT},
+        repair_before_ask=True,
         gaps=aside_gaps,
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
         outputs=[

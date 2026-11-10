@@ -22,6 +22,16 @@ MERGE_RULE = (
     "is recorded as a deviation."
 )
 
+#: The rule of the separation branch, stated in the plan so that it is fixed before any row is read.
+SEPARATION_RULE = (
+    "When a fit separates, every level of a categorical covariate with fewer rows than the "
+    "threshold is merged with the other such levels into one level, and the program's family is "
+    "fitted again. When one level is that small, it is merged with the smallest other level. The "
+    "first level is the reference of the model and is not merged. A merge that would leave fewer "
+    "than two levels is not applied. When the fit still does not compute, the declared fallback "
+    "family runs."
+)
+
 
 def build(limits: ExperimentDesignSettings) -> list[dict[str, Any]]:
     """The tree: one entry per signal, with its threshold, branch, rule and status."""
@@ -82,6 +92,14 @@ def build(limits: ExperimentDesignSettings) -> list[dict[str, Any]]:
             "rule": "The main analysis stays as it is; a Freedman-Lane permutation test of the "
             "exposure coefficient (residuals of the model without the exposure permuted, the t of "
             "the exposure compared) is computed as a robustness analysis. It changes no verdict.",
+            "status": REGISTERED,
+        },
+        {
+            "signal": BranchSignal.separation.value,
+            "measure": "a fit separates on the levels of a categorical covariate",
+            "threshold": limits.branch_sparse_rows,
+            "branch": "merge_covariate_levels_refit",
+            "rule": SEPARATION_RULE,
             "status": REGISTERED,
         },
     ]

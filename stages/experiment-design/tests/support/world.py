@@ -295,8 +295,9 @@ class StubCtx:
         self.assumed: list[tuple[str, list[str], str, str]] = []
         #: The questions asked with the agent's recommendation kept sealed.
         self.sealed: list[str] = []
-        #: What the researcher answers a question with: ``by`` and the chosen option id.
-        self.reply: tuple[str, str, str] = ("researcher", "approve", "")
+        #: What the researcher answers a question with: ``by``, the chosen option id, the typed
+        #: text and, as an optional fourth item, the params sent with the answer.
+        self.reply: tuple[Any, ...] = ("researcher", "approve", "")
 
     def ask(
         self,
@@ -311,9 +312,10 @@ class StubCtx:
         self.asked.append(question)
         if sealed:
             self.sealed.append(question)
-        by, option_id, text = self.reply
+        by, option_id, text, *rest = self.reply
         label = next((o.label for o in options if o.id == option_id), "other")
-        return Answer(option_id=option_id, label=label, text=text, by=by)  # type: ignore[arg-type]
+        params = rest[0] if rest else {}
+        return Answer(option_id=option_id, label=label, text=text, by=by, params=params)  # type: ignore[arg-type]
 
     def assume(self, question: str, options: list[str], default: str, reason: str) -> str:
         self.assumed.append((question, options, default, reason))
@@ -685,6 +687,20 @@ def decline_convention(ctx: StubCtx, ws: Workspace, hid: str) -> None:
         assert "did not accept" in result["error"], result
 
 
+def timing_reply(
+    ws: Workspace, flip: bool = False, columns: list[str] | None = None
+) -> tuple[Any, ...]:
+    """The researcher's answer to the timing question that agrees with the dictionary on each of
+    ``columns`` (every ranked column by default), or, with ``flip``, that places each on the
+    other side."""
+    from logos_experiment_design.timing import default_in, ranked_columns
+    from logos_experiment_design.tools.timing import ANSWER
+
+    names = columns if columns is not None else [r.column for r in ranked_columns(ws)]
+    words = {c: "before" if default_in(ws, c) != flip else "changed" for c in names}
+    return ("researcher", ANSWER, "", words)
+
+
 def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
     """Write every part of the plan, in the order of the contract, with the tools; stop before the
     item named by ``until``."""
@@ -732,8 +748,10 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         for args in calls:
             if item == "decision_rules":
                 decline_convention(ctx, ws, args["hypothesis_id"])
-            if item in ("timing", "prior_knowledge", "premortem"):
+            if item in ("prior_knowledge", "premortem"):
                 ctx.reply = ("researcher", "approve", "")  # I have seen none of the data values
+            if item == "timing":
+                ctx.reply = timing_reply(ws)
             asked = len(ctx.asked)
             result = call(ctx, ws, tool[item], **args)
             assert "error" not in result, (item, result)

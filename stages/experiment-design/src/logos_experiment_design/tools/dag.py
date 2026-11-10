@@ -10,13 +10,22 @@ from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
+from logos_experiment_design import adjustment
 from logos_experiment_design.science.dag import (
     backdoor_problems,
     dag_problems,
     instrument_warnings,
 )
+from logos_experiment_design.timing import BEFORE, CHANGED, words_of
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
-from logos_experiment_design.workspace import hypothesis_of, mapping, put, variables_of
+from logos_experiment_design.workspace import (
+    dated_before,
+    hypothesis_of,
+    mapping,
+    put,
+    timeline_of,
+    variables_of,
+)
 
 SET_DAG = ActionType(name="experiment_design.set_dag", group=ActionGroup.content_judgment)
 
@@ -40,6 +49,12 @@ class DagArgs(BaseModel):
         "adjustment set cannot block. Name them to lock a partial adjustment; the plan then "
         "states the residual confounding. Leave empty when the set blocks every path.",
     )
+    barred_confounders: list[str] = Field(
+        default_factory=list,
+        description="Dictionary columns that confound but that code bars from the adjustment set: "
+        "not measured before the exposure, a key, or a near copy of the outcome. Code derives "
+        "the reason, and the plan states it and says association only.",
+    )
 
 
 def _variables_of_claim(ws: Workspace, hid: str, hypothesis: dict[str, Any]) -> tuple[str, str]:
@@ -54,6 +69,46 @@ def _confounders_of(hypothesis: dict[str, Any]) -> list[str]:
     """The names of the confounders the hypothesis gives (a ``name``, or a dataset ``variable``)."""
     named = (c.get("name") or c.get("variable") for c in hypothesis.get("confounders") or [])
     return [str(n) for n in named if n]
+
+
+def _placed_before(ws: Workspace, hid: str, name: str) -> bool:
+    """Whether the timeline, with the researcher's recorded answers, orders ``name`` before the
+    exposure of the hypothesis ``hid``. A snapshot without a timeline does not come here."""
+    exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    return dated_before(timeline_of(ws), name, {}, exposure)
+
+
+def _unplaced_problem(ws: Workspace, hid: str, dag: dict[str, Any]) -> list[str]:
+    """The adjustment set may hold only columns ordered before the exposure, on a snapshot with a
+    timeline; a label in the dictionary orders nothing there."""
+    if timeline_of(ws) is None:
+        return []
+    late = [n for n in dag.get("adjustment_set") or [] if not _placed_before(ws, hid, n)]
+    if not late:
+        return []
+    return [
+        f"the timeline does not confirm that {', '.join(late)} came before the exposure: take "
+        "them out of the adjustment set, and name a confounder among them in barred_confounders"
+    ]
+
+
+def barred_reason(ws: Workspace, hid: str, name: str, outcome: str) -> str | None:
+    """Why code bars the dictionary column ``name`` from the adjustment set of ``hid``, in words;
+    None when it may adjust, or is no column of the dictionary."""
+    row = variables_of(ws).get(name)
+    if row is None:
+        return None
+    if row.get("role") == "key":
+        return "it is a key"
+    if name in adjustment.near_copies_of(ws, {outcome}):
+        return "it is a near copy of the outcome"
+    if timeline_of(ws) is not None:
+        if not _placed_before(ws, hid, name):
+            return "the timeline does not confirm that it came before the exposure"
+        return None
+    if row.get("time_axis") != "before":
+        return "the dictionary does not place it before the exposure"
+    return None
 
 
 #: How the dictionary's time axis of the exposure reads when it does not mark it ``before``.
@@ -81,12 +136,28 @@ def limitations(
                 "it is an association adjusted for the measured nodes only.",
             }
         )
+    reasons_of = {
+        n: barred_reason(ws, hid, n, outcome) for n in dag.get("barred_confounders") or []
+    }
+    barred = [name for name, why in reasons_of.items() if why]  # a column no longer barred is out
+    if barred:
+        words = "; ".join(f"{name} ({reasons_of[name]})" for name in barred)
+        found.append(
+            {
+                "kind": "barred_confounding",
+                "text": f"The adjustment set leaves out measured confounders that code bars from "
+                f"it: {words}. The estimate of {exposure} on {outcome} may carry their bias, so "
+                "it is an association adjusted for the other nodes only.",
+            }
+        )
     found += [
         {"kind": "instrument_adjusted", "text": text}
         for text in instrument_warnings(dag, exposure, outcome, dag.get("adjustment_set") or [])
     ]
+    timeline = timeline_of(ws)
     axis = (variables_of(ws).get(exposure) or {}).get("time_axis")
-    unshown = axis != "before"
+    unshown = not timeline.precedes(exposure, outcome) if timeline else axis != "before"
+    axis = "unknown" if timeline else axis
     if unshown:
         found.append(
             {
@@ -97,9 +168,10 @@ def limitations(
                 "is an assumption.",
             }
         )
-    if residual or unshown:
+    if residual or barred or unshown:
         reasons = [
             *([f"the confounding by {', '.join(residual)} stays open"] if residual else []),
+            *([f"the confounding by {', '.join(barred)} stays open"] if barred else []),
             *(["the table does not show time zero"] if unshown else []),
         ]
         found.append(
@@ -113,6 +185,26 @@ def limitations(
     return found
 
 
+def _answer_problems(ws: Workspace, hid: str, dag: dict[str, Any], exposure: str) -> list[str]:
+    """A diagram may not contradict the researcher's recorded words: a column the exposure could
+    have changed is no cause of the exposure, and a column placed before the exposure is not caused
+    by it. Read at every set_dag and at the check before the lock."""
+    edges = {tuple(edge) for edge in dag.get("edges") or []}
+    found = []
+    for name, word in words_of(ws, hid).items():
+        if word == CHANGED and (name, exposure) in edges:
+            found.append(
+                f"the researcher said {exposure} could have changed {name}, so the diagram may not "
+                f"draw {name} as a cause of {exposure}: take that edge out and call set_dag again"
+            )
+        elif word == BEFORE and (exposure, name) in edges:
+            found.append(
+                f"the researcher placed {name} before {exposure}, so the diagram may not draw "
+                f"{exposure} as a cause of {name}: take that edge out and call set_dag again"
+            )
+    return found
+
+
 def dag_issues(ws: Workspace, hid: str, dag: dict[str, Any] | None) -> list[str]:
     """What is wrong with the diagram of a causal claim, by d-separation in code."""
     hypothesis = hypothesis_of(ws, hid)
@@ -122,7 +214,18 @@ def dag_issues(ws: Workspace, hid: str, dag: dict[str, Any] | None) -> list[str]
         return [f"{hid}: it has no causal diagram"]
     # the diagram is about the variables the program uses: the estimand's exposure and outcome
     exposure, outcome = _variables_of_claim(ws, hid, hypothesis)
-    found = dag_problems(dag, exposure, outcome, set(variables_of(ws)))
+    found = _answer_problems(ws, hid, dag, exposure)
+    if not found:
+        found = dag_problems(dag, exposure, outcome, set(variables_of(ws)))
+    barred = list(dag.get("barred_confounders") or [])
+    if not found:
+        found = [
+            f"{name} may adjust, so code does not bar it: put it in the adjustment set"
+            for name in barred
+            if barred_reason(ws, hid, name, outcome) is None
+        ]
+    if not found:
+        found = _unplaced_problem(ws, hid, dag)
     if not found:
         found = backdoor_problems(
             dag,
@@ -131,6 +234,7 @@ def dag_issues(ws: Workspace, hid: str, dag: dict[str, Any] | None) -> list[str]
             list(dag.get("adjustment_set") or []),
             confounders=_confounders_of(hypothesis),
             residual=list(dag.get("residual_confounders") or []),
+            barred=barred,
         )
     if (
         not found
@@ -157,6 +261,8 @@ def _set(ctx: RunContext, args: DagArgs) -> dict[str, Any]:
         "adjustment_set": list(args.adjustment_set),
         "residual_confounders": list(args.residual_confounders),
     }
+    if args.barred_confounders:  # absent when empty: a plan locked before stays the same bytes
+        dag["barred_confounders"] = list(args.barred_confounders)
     if problems := dag_issues(ws, args.hypothesis_id, dag):
         return refuse(first(problems))
     exposure, outcome = _variables_of_claim(ws, args.hypothesis_id, hypothesis)
@@ -167,6 +273,9 @@ def _set(ctx: RunContext, args: DagArgs) -> dict[str, Any]:
         "hypothesis_id": args.hypothesis_id,
         "adjustment_set": dag["adjustment_set"],
         "residual_confounders": dag["residual_confounders"],
+        **(
+            {"barred_confounders": dag["barred_confounders"]} if "barred_confounders" in dag else {}
+        ),
         "limitations": [item["text"] for item in dag["limitations"]],
     }
 
@@ -183,9 +292,12 @@ def dag_tools() -> list[HarnessTool]:
                 "columns, and that the adjustment set is measured, has no descendant of the "
                 "exposure and blocks every backdoor path. An unmeasured common cause the set "
                 "cannot block goes in residual_confounders: the plan then states the residual "
-                "confounding. Code also writes a warning for an instrument in the set and when "
-                "the data cannot show time zero. The program's covariates must then equal the "
-                "adjustment set.",
+                "confounding. A measured confounder that code bars from adjustment goes in "
+                "barred_confounders. Code also writes a warning for an instrument in the set and "
+                "when the data cannot show time zero. The program's covariates must then equal the "
+                "adjustment set. A recorded timing answer binds the diagram: no edge from a column "
+                "the exposure could have changed into the exposure, and no edge from the exposure "
+                "into a column placed before it.",
                 DagArgs,
                 _set,
                 mutates=True,

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, Workspace, current_workspace
@@ -20,11 +21,14 @@ from logos_experiment_design.timing import TIMING_FORK
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.tools.program import Choice
 from logos_experiment_design.workspace import (
+    dated_before,
+    findings_of,
     hypotheses_of,
     hypothesis_of,
     limits_of,
     mapping,
     put,
+    timeline_of,
     variables_of,
 )
 
@@ -72,7 +76,11 @@ class RobustnessArgs(BaseModel):
     )
     missing_note: str = Field(description="How the complete-case analysis may be biased.")
     anomaly_ids: list[str] = Field(
-        default_factory=list, description="Anomalies of the snapshot the note relies on."
+        default_factory=list,
+        description=(
+            "Ids of the snapshot's anomalies and findings the note relies on. Code refuses a note "
+            "that leaves out a completeness finding on a column the main program reads."
+        ),
     )
 
 
@@ -153,7 +161,7 @@ def control_problem(ws: Workspace, hid: str, variable: str) -> str | None:
     if variable in adjusted:
         return f"{variable} is in the adjustment set"
     related = tested.get(variable, 1.0) < limits_of(ws).covariate_alpha
-    if row.get("time_axis") == "before" and related:
+    if dated_before(timeline_of(ws), variable, row, hypothesis["exposure"]) and related:
         return f"{variable} is a known cause of the exposure: it is dated before and related to it"
     if variable not in tested:
         why = next(
@@ -221,7 +229,25 @@ def entry_problems(ws: Workspace, hid: str, entry: dict[str, Any] | None) -> lis
         or not str(missing.get("mechanism_note") or "").strip()
     ):
         found.append(f"{hid}: robustness.missing_data needs a complete_case note")
-    return found
+    return found + _uncited_missing(ws, hid, missing)
+
+
+def _uncited_missing(ws: Workspace, hid: str, missing: dict[str, Any]) -> list[str]:
+    """Each completeness finding of the snapshot on a column the main program reads that the
+    missing-data note does not cite: the complete-case analysis drops those rows, and how that may
+    bias it is the note's job."""
+    main = mapping(ws, "programs").get(hid)
+    if main is None:
+        return []
+    read = set(programs.read_columns(main, variables_of(ws)))
+    cited = set(missing.get("anomaly_ids") or [])
+    return [
+        f"{hid}: the main program reads {', '.join(c for c in f.columns if c in read)}, and the "
+        f"snapshot's finding {f.id} ({f.check_id}) is about its missing cells; cite the finding "
+        "in anomaly_ids and say in missing_note how dropping those rows may bias the analysis"
+        for f in findings_of(ws)
+        if f.category == "completeness" and read & set(f.columns) and f.id not in cited
+    ]
 
 
 def _release_exposure_spread(ctx: RunContext, ws: Workspace, hid: str) -> None:
@@ -230,7 +256,7 @@ def _release_exposure_spread(ctx: RunContext, ws: Workspace, hid: str) -> None:
     depends on it."""
     exposure = mapping(ws, "programs")[hid].get("exposure") or []
     row = variables_of(ws).get(exposure[0]) if len(exposure) == 1 else None
-    if row and row.get("type") == "numeric" and row.get("measure") == "scale":
+    if row and row.get("type") == "numeric" and row.get("measure") in NUMERIC_MEASURES:
         releases.release_missing(ctx, ws, [releases.spread_args(ws, exposure[0])])
 
 
@@ -242,8 +268,9 @@ def _set(ctx: RunContext, args: RobustnessArgs) -> dict[str, Any]:
     if hid not in mapping(ws, "programs"):
         return refuse("set the program first; a fork changes it")
     known = {a["id"] for a in (ws.get("snapshot") or {}).get("profile", {}).get("anomalies", [])}
+    known |= {f.id for f in findings_of(ws)}
     if unknown := [a for a in args.anomaly_ids if a not in known]:
-        return refuse(f"these anomalies are not in the snapshot: {', '.join(unknown)}")
+        return refuse(f"these anomalies or findings are not in the snapshot: {', '.join(unknown)}")
     forks = [
         {
             "name": f.name,

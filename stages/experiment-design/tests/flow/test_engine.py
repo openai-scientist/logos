@@ -129,9 +129,13 @@ async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedModel]:
 
 
 def answer_to(prompt: str) -> str:
-    """The option the researcher picks: approve, except that they do not know whom to compare."""
-    asking = "Whom do you want to compare" in prompt
-    return "unknown" if asking else "approve"
+    """The option the researcher picks: approve, except that they do not know whom to compare nor
+    whether the exposure could have changed a column."""
+    if "Whom do you want to compare" in prompt:
+        return "unknown"
+    if "have changed each of these columns" in prompt:
+        return "reject"
+    return "approve"
 
 
 def create_inputs(
@@ -223,8 +227,8 @@ async def test_a_present_researcher_locks_a_plan_with_all_items_green(tmp_path):
     # estimands, the margin of the three hypotheses (the computed convention of two, the
     # researcher's own value of the one with a transformed outcome), the one question of what the
     # researcher has seen, the one question of what could explain an opposite result, one question
-    # for each of the five columns the exposure could have changed (the budget is five), the lock
-    assert asked == 15
+    # over every column the exposure could have changed, the lock
+    assert asked == 11
     states = last_states(h)
     assert len(states) == 11, states
     _green_with_no_unit_break(states)
@@ -338,6 +342,8 @@ async def test_the_plan_is_reviewed_before_the_lock_question_and_a_blocking_find
     tmp_path,
 ):
     h, model = await start(tmp_path)
+    # the finding goes back to the agent once; a second call on the same version is asked
+    model.script = {**SCRIPT, "lock": [[*SCRIPT["lock"][0], turn(("lock_plan", {}))]]}
     statement = world.set_dict()["hypotheses"][0]["statement"]
     model.review = {
         "findings": [
