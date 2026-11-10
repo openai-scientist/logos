@@ -1,0 +1,311 @@
+"""The verdict of each hypothesis, by the locked interpretation table and fixed rules.
+
+Every function is pure: it reads the plan and the result dicts and computes no statistic except
+the Holm adjustment. The wording and the next step of a verdict come from the table row that
+holds; code only decides which row that is.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from logos_analysis.multiplicity import holm
+from logos_contract.handoff import AnalysisPlan
+
+_PLACEHOLDER = re.compile(r"\{\{ref:([^}]*)\}\}")
+# Rows that are never matched by their conditions: the first two are fallbacks, the third is the
+# row of a result without an estimate.
+_UNMATCHED_KEYS = ("never", "otherwise", "estimate_available")
+GATE_CLOSED = (
+    "gate closed: the primary hypothesis is not supported, so this hypothesis is not adjusted "
+    "and cannot be called significant"
+)
+GATE_OPEN = "gate open: the primary hypothesis is supported, so Holm adjusts this p value"
+PRIMARY = "primary hypothesis, tested at its own alpha"
+NO_GATE = "judged by its own p value, with no gate"
+
+
+def _direction(rule: Mapping[str, Any]) -> str:
+    return "".join(str(rule.get("direction") or "").split()).replace("≠", "!=")
+
+
+def _sign_fact(value: float, direction: str) -> str:
+    sign = (value > 0) - (value < 0)
+    if direction == ">0":
+        return "predicted" if sign > 0 else "opposite" if sign < 0 else "none"
+    if direction == "<0":
+        return "predicted" if sign < 0 else "opposite" if sign > 0 else "none"
+    if direction == "!=0":
+        return "predicted" if sign != 0 else "none"
+    return "none"
+
+
+def _facts(estimate: Mapping[str, Any], rule: Mapping[str, Any], p_below: bool) -> dict[str, Any]:
+    low, high = estimate["ci_low"], estimate["ci_high"]
+    low90, high90 = estimate["ci90_low"], estimate["ci90_high"]
+    sesoi = rule.get("sesoi")
+    has_margin = sesoi is not None
+    return {
+        "p_below_adjusted_alpha": p_below,
+        "sign": _sign_fact(estimate["value"], _direction(rule)),
+        "interval_within_sesoi": has_margin and -sesoi < low and high < sesoi,
+        "equivalence_interval_within_sesoi": has_margin and -sesoi < low90 and high90 < sesoi,
+        "interval_outside_sesoi": has_margin and (low > sesoi or high < -sesoi),
+    }
+
+
+def _row_index(table: Sequence[Mapping[str, Any]], facts: Mapping[str, Any]) -> int | None:
+    """The first row, in table order, whose every condition holds; else the ``otherwise`` row."""
+    for index, row in enumerate(table):
+        condition = row.get("condition") or {}
+        if any(key in condition for key in _UNMATCHED_KEYS):
+            continue
+        if condition and all(facts.get(key) == want for key, want in condition.items()):
+            return index
+    for index, row in enumerate(table):
+        if (row.get("condition") or {}).get("otherwise"):
+            return index
+    return None
+
+
+def _not_computed_index(table: Sequence[Mapping[str, Any]]) -> int | None:
+    for index, row in enumerate(table):
+        if (row.get("condition") or {}).get("estimate_available") is False:
+            return index
+    return None
+
+
+def _fill(
+    text: str, hypothesis_id: str, estimate: Mapping[str, Any] | None, rule: Mapping[str, Any]
+) -> tuple[str, list[str]]:
+    """The statement with each ``{{ref:<id>.<field>}}`` replaced by its number from the result;
+    a reference with no number stays as written and is listed."""
+    unresolved: list[str] = []
+
+    def number(field: str) -> str | None:
+        if field == "sesoi":
+            return None if rule.get("sesoi") is None else f"{rule['sesoi']:.3g}"
+        if estimate is None:
+            return None
+        if field == "estimate":
+            return f"{estimate['value']:.3g}"
+        if field == "interval":
+            return f"[{estimate['ci_low']:.3g}, {estimate['ci_high']:.3g}]"
+        if field == "p_value":
+            return f"{estimate['p_value']:.3g}"
+        return None
+
+    def replace(match: re.Match[str]) -> str:
+        owner, _, field = match.group(1).partition(".")
+        filled = number(field) if owner == hypothesis_id else None
+        if filled is None:
+            unresolved.append(match.group(1))
+            return match.group(0)
+        return filled
+
+    return _PLACEHOLDER.sub(replace, text), unresolved
+
+
+def _hypotheses(plan: AnalysisPlan) -> dict[str, dict[str, Any]]:
+    return {h["id"]: h for h in plan.hypotheses}
+
+
+def _verdict(
+    hypothesis: Mapping[str, Any],
+    experiment_id: str,
+    result: Mapping[str, Any] | None,
+    *,
+    p_adjusted: float | None,
+    p_below: bool,
+    gate: str,
+    reason: str,
+) -> dict[str, Any]:
+    rule = hypothesis["decision_rule"]
+    table = hypothesis.get("interpretation") or []
+    estimate = (result or {}).get("estimate")
+    if estimate is None:
+        index = _not_computed_index(table)
+        verdict = "not_computed"
+        why = (result or {}).get("not_computed") or "no result was posted for this program"
+        reason = f"no estimate: {why}"
+    else:
+        index = _row_index(table, _facts(estimate, rule, p_below))
+        verdict = table[index]["verdict"] if index is not None else "inconclusive"
+        if index is None:
+            reason = f"{reason}; no row of the interpretation table holds"
+    row = table[index] if index is not None else {}
+    if row.get("statement"):
+        statement, unresolved = _fill(row["statement"], hypothesis["id"], estimate, rule)
+    else:
+        statement, unresolved = reason, []
+    return {
+        "hypothesis_id": hypothesis["id"],
+        "experiment_id": experiment_id,
+        "verdict": verdict,
+        "statement": statement,
+        "unresolved": unresolved,
+        "next_step": row.get("next_step"),
+        "row": index,
+        "p": estimate["p_value"] if estimate is not None else None,
+        "p_adjusted": p_adjusted if estimate is not None else None,
+        "alpha": rule["alpha"],
+        "gate": gate,
+        "reason": reason,
+    }
+
+
+def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One verdict per hypothesis of the family, in family order.
+
+    The primary is tested at its own alpha with its own p. The secondaries are adjusted by Holm
+    only when the primary is supported; otherwise each is judged as not below alpha, with the
+    reason "gate closed". A secondary without a p keeps its place in the Holm family with p = 1.
+    """
+    structure = plan.family_structure
+    order = list(structure["order"])
+    primary = structure["primary"]
+    hypotheses = _hypotheses(plan)
+
+    def result_of(hid: str) -> Mapping[str, Any] | None:
+        return results.get(hypotheses[hid]["program"]["experiment_id"])
+
+    def own_p(hid: str) -> float | None:
+        estimate = (result_of(hid) or {}).get("estimate")
+        return None if estimate is None else estimate["p_value"]
+
+    verdicts: dict[str, dict[str, Any]] = {}
+    p_primary = own_p(primary)
+    verdicts[primary] = _verdict(
+        hypotheses[primary],
+        hypotheses[primary]["program"]["experiment_id"],
+        result_of(primary),
+        p_adjusted=p_primary,
+        p_below=p_primary is not None and p_primary < hypotheses[primary]["decision_rule"]["alpha"],
+        gate="primary",
+        reason=PRIMARY,
+    )
+    gate_open = verdicts[primary]["verdict"] == "supported"
+    secondaries = [hid for hid in order if hid != primary]
+    adjusted: dict[str, float] = {}
+    if gate_open and secondaries:
+        raw = [own_p(hid) if own_p(hid) is not None else 1.0 for hid in secondaries]
+        adjusted = dict(zip(secondaries, holm(raw), strict=True))
+    for hid in secondaries:
+        alpha = hypotheses[hid]["decision_rule"]["alpha"]
+        p_adj = adjusted.get(hid) if own_p(hid) is not None else None
+        verdicts[hid] = _verdict(
+            hypotheses[hid],
+            hypotheses[hid]["program"]["experiment_id"],
+            result_of(hid),
+            p_adjusted=p_adj,
+            p_below=gate_open and p_adj is not None and p_adj < alpha,
+            gate="open" if gate_open else "closed",
+            reason=GATE_OPEN if gate_open else GATE_CLOSED,
+        )
+    return [verdicts[hid] for hid in order]
+
+
+def fork_verdict(
+    plan: AnalysisPlan,
+    result: Mapping[str, Any],
+    *,
+    gate: str = "none",
+    adjustment: float = 1.0,
+) -> dict[str, Any]:
+    """The verdict of a fork or a replication result: the table of its hypothesis, applied with
+    the result's own p against the hypothesis's alpha.
+
+    A fork is judged by the same decision as its main program, so that it differs from it only
+    through the analysis choice it varies. ``gate`` is the gate state of its main program
+    ("primary", "open", "closed" or "none"). When it is closed, the fork's p is not below alpha
+    either. The fork's p is multiplied by ``adjustment`` (the main program's adjusted p over its
+    own p, from ``main_adjustment``), capped at 1, before the comparison with alpha; the label and
+    the reason follow the gate, not the factor."""
+    hypothesis = _hypotheses(plan)[result["hypothesis_id"]]
+    estimate = result.get("estimate")
+    alpha = hypothesis["decision_rule"]["alpha"]
+    p = None if estimate is None else estimate["p_value"]
+    adjusted = None if p is None else min(1.0, p * adjustment)
+    closed = gate == "closed"
+    label = gate if gate in ("open", "closed") else "none"
+    return _verdict(
+        hypothesis,
+        result["experiment_id"],
+        result,
+        p_adjusted=None if closed else adjusted,
+        p_below=not closed and adjusted is not None and adjusted < alpha,
+        gate=label,
+        reason={"closed": GATE_CLOSED, "open": GATE_OPEN}.get(label, NO_GATE),
+    )
+
+
+def main_adjustment(verdict: Mapping[str, Any]) -> float:
+    """The factor that took a main program's p to its adjusted p: 1 for a primary, a closed gate
+    or a program without a p."""
+    p, adjusted = verdict.get("p"), verdict.get("p_adjusted")
+    if verdict["gate"] != "open" or not p or adjusted is None:
+        return 1.0
+    return max(1.0, adjusted / p)
+
+
+#: Diagnostics the estimate already allows for: the linear families use HC3 standard errors, so
+#: unequal variance does not bias the interval. They are reported and cost no grade point.
+REPORTED_ONLY = frozenset({"heteroscedasticity"})
+
+
+def bad_diagnostics(result: Mapping[str, Any] | None) -> list[str]:
+    """The checks of a result that are bad and that its estimate does not already allow for."""
+    return [
+        d["check"]
+        for d in (result or {}).get("diagnostics") or []
+        if d.get("bad") and d.get("check") not in REPORTED_ONLY
+    ]
+
+
+def flags(
+    hypothesis_id: str,
+    main_verdict: str,
+    main_result: Mapping[str, Any] | None,
+    forks: Sequence[Mapping[str, Any]],
+    negative_control: Mapping[str, Any] | None,
+    alpha: float,
+) -> list[str]:
+    """The flags of one hypothesis. ``forks`` are verdicts from ``fork_verdict`` and
+    ``negative_control`` is the control program's result; entries of another hypothesis are
+    ignored. A flag never changes the verdict. A fork that was not computed is no evidence either
+    way, so it does not raise ``not_robust``. The permutation p cannot be below the result's
+    ``permutation_floor``; when that is not below alpha, the two p values cannot be compared and
+    ``permutation_disagrees`` is not raised."""
+    raised: list[str] = []
+    if any(
+        f["hypothesis_id"] == hypothesis_id
+        and f["verdict"] != "not_computed"
+        and f["verdict"] != main_verdict
+        for f in forks
+    ):
+        raised.append("not_robust")
+    if bad_diagnostics(main_result):
+        raised.append("bad_diagnostic")
+    control = (negative_control or {}).get("estimate")
+    if (
+        negative_control is not None
+        and negative_control.get("hypothesis_id") == hypothesis_id
+        and control is not None
+        and control["p_value"] < alpha
+    ):
+        raised.append("negative_control_associated")
+    main_estimate = (main_result or {}).get("estimate")
+    permutation_p = (main_result or {}).get("permutation_p")
+    floor = (main_result or {}).get("permutation_floor")
+    if (
+        main_estimate is not None
+        and permutation_p is not None
+        and (floor is None or floor < alpha)
+        and (permutation_p < alpha) != (main_estimate["p_value"] < alpha)
+    ):
+        raised.append("permutation_disagrees")
+    if (main_result or {}).get("fallback") is not None:
+        raised.append("fallback_used")
+    return raised

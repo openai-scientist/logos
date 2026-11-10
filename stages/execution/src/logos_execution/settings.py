@@ -1,0 +1,15 @@
+"""Run settings of the execution engine. The Platform sends them with each run (admin API)."""
+
+from pydantic import BaseModel, Field
+
+
+class ExecutionSettings(BaseModel):
+    min_cell: int = Field(5, ge=1)  # a count below it is never shown
+    permutation_k: int = Field(100, ge=1)  # permutations behind the permutation p of a program
+    drift_tolerance: float = Field(0.2, ge=0)  # share by which the rows may differ from the plan
+    explore_min_procedures: int = Field(3, ge=0)  # procedures that make the exploration complete
+    explore_max_procedures: int = Field(12, ge=1)  # most procedures of the exploration
+    explore_permutations: int = Field(100, ge=1)  # outcome permutations behind a noise bar
+    explore_noise_streak: int = Field(3, ge=1)  # procedures in a row under their bar end it
+    explore_max_candidates: int = Field(5, ge=0)  # most candidate cards of a run
+    explore_max_modifiers: int = Field(8, ge=1)  # most modifiers of one procedure

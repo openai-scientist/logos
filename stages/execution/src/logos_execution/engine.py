@@ -1,0 +1,122 @@
+"""The execution engine: run the locked plan on the data and judge each result by code, on the
+common stage harness. Read this file to know the whole flow.
+
+    lock check -> rehearsal -> dry runs -> confirmatory and robustness results posted to the
+    envelope -> unseal -> judge, validate, rerun -> exploration -> candidates -> bundle
+
+Code runs the prelude (``prelude.py``): it reads the snapshot, the plan and the lock, checks that
+the plan is the locked plan on the data it was planned for, asks the data again what the design
+asked, and computes every program on the confirmation part. Each result goes to the Platform's
+envelope; the workspace keeps only its receipt, so the agent (the Engineer) never sees a
+confirmatory estimate before the unseal. An agent repairs one contract item at a time with the
+tools of ``tools/``; every item is a check on the workspace (``items.py``). The run ends when no
+item is red or the budget is spent; what is still open is published as a gap.
+
+``request_unseal`` opens the results. Code then judges each hypothesis by the locked
+interpretation table, flags and grades it, runs the external validation and reruns every program
+to compare hashes (``judging.py``). After the unseal the Engineer explores subgroups against noise
+bars, proposes candidates, and code confirms them on the reserve rows. ``handoff.py`` builds the
+published files: the evidence bundle, ``records.json`` and ``results.md``.
+"""
+
+from __future__ import annotations
+
+from importlib import metadata
+
+from logos_engine import EngineSpec
+from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
+
+from logos_execution import handoff, names
+from logos_execution.guards import GUARDS
+from logos_execution.items import CONTRACT
+from logos_execution.prelude import PRELUDE
+from logos_execution.review import OBJECT, SKEPTIC
+from logos_execution.settings import ExecutionSettings
+from logos_execution.tools import ACTIONS, engineer_tools
+
+ENGINE_KEY = names.ENGINE_KEY
+
+SYSTEM_PROMPT = """\
+You are the Engineer. You run a locked analysis plan on the data and you never change it. Code
+checks the lock, rehearses the design, computes every program and posts each result to the
+Platform's envelope; you see only the receipts until the results are unsealed. Numbers, verdicts,
+flags, grades, E-values, the replication package and every file come from code, never from your
+text. You never see a data row.
+
+The objects are "snapshot", "plan", "lock", "files", "lock_check", "rehearsal", "skipped",
+"dry_runs" (how each program runs: row counts, variable kinds, diagnostics flags, never an
+estimate), "drift" (programs whose rows differ from the plan by more than the tolerance),
+"envelope" (one receipt per posted program, or an error), "deviations", and after the unseal
+"unseal", "results", "verdicts", "flags", "grades", "evalues", "replication", "replicator",
+"ledger", "candidates" and "post_hoc". Read with read_object only what the item at hand needs;
+contract_status tells what is missing.
+
+Order of work:
+- Before the unseal, an entry of the envelope with an error is repaired with rerun_program; a
+  posted result is final. A lock or rehearsal problem is for the researcher: call
+  cannot_repair with the reason contract_status gives.
+- request_unseal opens the results once the lock, the rehearsal and every posted program are in
+  order. Code then judges, validates and reruns. A flag never changes a verdict; it lowers the
+  grade. Do not argue with a verdict: report it.
+- After the unseal, explore. Scan each hypothesis once without modifiers first: code then scans
+  up to explore_max_modifiers categorical covariates of its main program (not its exposure,
+  outcome or population filters), and the streak rule below does not end the exploration before
+  every hypothesis has a scan. Then name other modifiers where the plan or the
+  first scans give a reason. Each explore call scans one hypothesis for subgroups: the signal is
+  the largest interaction of the exposure with a level of the modifiers, and the noise bar is
+  what the same scan finds when the outcome carries no signal. Only a scan whose signal passes its
+  bar is a surprise. Modifiers are categorical columns that are not the exposure, the outcome or a
+  population filter of the program; only linear families are scanned. Stop when the tool says to
+  stop: the settings cap the procedures and end the exploration after a streak of procedures
+  under their bar.
+- Propose every surprising ledger entry as a candidate: the reserve rows decide, not you. Code
+  takes the modifier, level and direction from the entry; your sentence may hold no number that is
+  not in the entry, and it may state a caution (a best cell that merges many small levels, a
+  modifier the exposure itself changes). Only once the run has as many candidates as the settings
+  allow, set a further surprise aside with a reason, under the same number rule; the reason is
+  published in the tried ledger. Then call confirm_candidates: code tests each candidate on the
+  reserve rows, then on the validation source, and sets its tier.
+  The adjusted p of a candidate is its one-sided p times explore_max_candidates (Bonferroni over
+  the most candidates a run may have), in whatever round it is confirmed. Without reserve rows
+  the tier says the rows were already unsealed.
+- post_hoc runs a variant of a main program after the unseal. It is labelled post hoc and is never
+  a verdict or a record. Its reason may hold no number except in a plan identifier such as H1.
+- Record every departure from the plan with deviate; the researcher approves it. Its text may
+  hold no number except in a plan identifier such as H1: numbers come from code. The tools record
+  a rerun for you.
+
+When a tool refuses with a reason, act on that reason. When no tool of yours can repair an item,
+say so with cannot_repair. Finish when the item you were given is met."""
+
+
+def _version() -> str:
+    try:
+        return metadata.version("logos-execution")
+    except metadata.PackageNotFoundError:
+        return "0+unknown"
+
+
+def build_spec() -> EngineSpec:
+    harness = HarnessSpec(
+        engine_key=ENGINE_KEY,
+        repair_turns=12,
+        version=_version(),
+        contract=CONTRACT,
+        prelude=PRELUDE,
+        tools=engineer_tools(),
+        actions=ACTIONS,
+        guards=GUARDS,
+        reviewers=[SKEPTIC],
+        system_prompt=SYSTEM_PROMPT,
+        handoff=(names.BUNDLE_FILE, names.BUNDLE),
+        build_handoff=handoff.build_bundle,
+        input_schemas=[names.SNAPSHOT, names.PLAN, names.LOCK, names.DATASET_FILE],
+        settings_model=ExecutionSettings,
+        review_object=OBJECT,
+        fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
+        outputs=[
+            (names.RECORDS_FILE, names.RECORDS, handoff.build_records),
+            (names.RESULTS_FILE, names.RESULTS, handoff.build_results_md),
+        ],
+    )
+    return to_engine_spec(harness)

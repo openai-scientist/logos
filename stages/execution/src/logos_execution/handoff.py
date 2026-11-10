@@ -1,0 +1,248 @@
+"""The artifacts the stage publishes, built from the workspace.
+
+The bundle is the primary artifact. It is built even when contract items are open: a run that
+ended before the unseal publishes the plan's pins, the dry runs, the receipts and the deviations,
+and the run's gaps say what is missing. Every number in a published file is a number of the
+workspace."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_contract.artifacts.evidence import claim_key
+from logos_contract.handoff import (
+    ConfirmationTier,
+    DatasetSnapshot,
+    EvidenceBundle,
+    LaneCandidate,
+    content_hash,
+)
+from logos_engine.harness import Workspace
+
+from logos_execution import names, programs
+from logos_execution.data import tables
+from logos_execution.report.bundle import build_bundle as assemble_bundle
+from logos_execution.report.figures import figure_data
+from logos_execution.report.grade import grade
+from logos_execution.report.package import replication_package, replicator_report
+from logos_execution.report.records import Unconfirmed, evidence_records
+from logos_execution.report.render import results_md
+from logos_execution.workspace import (
+    base_seed,
+    limits_of,
+    listing,
+    lock_of,
+    mapping,
+    plan_of,
+    snapshot_of,
+)
+
+BUNDLE_ID = "evidence-bundle"
+_FRESH = (ConfirmationTier.reserve.value, ConfirmationTier.replicated.value)
+#: The offsets from the base seed of the steps that are not a program or an exploration procedure.
+RESERVE_OFFSET, VALIDATION_OFFSET, POST_HOC_OFFSET = 2000, 3000, 4000
+
+
+def seeds_of(ws: Workspace) -> dict[str, Any]:
+    """Every seed the run used, for the replication package."""
+    base = base_seed(lock_of(ws))
+    return {
+        "base": base,
+        "programs": {s.entry_id: base + s.index for s in programs.slots(plan_of(ws))},
+        "exploration": {
+            str(e.get("index", i)): e["arguments"]["seed"]
+            for i, e in enumerate(listing(ws, "ledger"))
+        },
+        "candidate_reserve": base + RESERVE_OFFSET,
+        "validation": base + VALIDATION_OFFSET,
+        "post_hoc": {e["experiment_id"]: e["seed"] for e in listing(ws, "post_hoc") if "seed" in e},
+    }
+
+
+def package_of(ws: Workspace) -> dict[str, Any]:
+    """The replication package: what a third party needs to rerun the confirmatory analysis."""
+    lock = lock_of(ws)
+    files = {source: found["sha256"] for source, found in mapping(ws, "files").items()}
+    entries = [
+        {"entry_id": entry_id, "result_sha256": receipt["result_sha256"]}
+        for entry_id, receipt in programs.receipts(ws).items()
+    ]
+    return replication_package(
+        plan_of(ws), lock, snapshot_of(ws), files, lock.split_digest, entries, seeds_of(ws)
+    )
+
+
+def all_results(ws: Workspace) -> dict[str, dict[str, Any]]:
+    """The unsealed results and the results of the external validations."""
+    found = dict(mapping(ws, "results"))
+    for entry in mapping(ws, "replication").values():
+        if entry.get("result"):
+            found[entry["result"]["experiment_id"]] = entry["result"]
+    return found
+
+
+def candidate_result(card: dict[str, Any]) -> dict[str, Any]:
+    """The program-result shape of a candidate's confirming test, for its record."""
+    test = (card.get("confirmation") or {}).get("test") or {}
+    estimate = None
+    if test.get("computed"):
+        estimate = {
+            "metric": "interaction_coefficient",
+            "value": test["estimate"],
+            "ci_low": None,
+            "ci_high": None,
+            "p_value": test["p_one_sided"],
+            "n_used": test["n"],
+        }
+    return {
+        "experiment_id": card["id"],
+        "hypothesis_id": card["hypothesis_id"],
+        "kind": "candidate",
+        "estimate": estimate,
+        "not_computed": None if estimate else (test.get("reason") or "not tested"),
+        "fallback": None,
+        "diagnostics": [],
+        "permutation_p": None,
+        "outcome_sd": None,
+        "n_used": test.get("n") or 0,
+    }
+
+
+def _lane(ws: Workspace, card: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The claim key and the details of a candidate card."""
+    plan, most = plan_of(ws), limits_of(ws).explore_max_candidates
+    hypothesis = next(h for h in plan.hypotheses if h["id"] == card["hypothesis_id"])
+    program = hypothesis["program"]
+    direction = ">0" if card["direction"] == "positive" else "<0"
+    key = claim_key(
+        [f"{e}*{card['modifier']}" for e in program["exposure"]], program["outcome"], direction
+    )
+    details = {
+        "experiment_id": card["id"],
+        "hypothesis_id": card["hypothesis_id"],
+        "result": candidate_result(card),
+        "p_adjusted": ((card.get("confirmation") or {}).get("test") or {}).get("p_adjusted"),
+        "card": card,
+        "adjustment": "bonferroni over explore_max_candidates = " + str(most),
+    }
+    return key, details
+
+
+def _grade_of(card: dict[str, Any], estimate: Any) -> dict[str, Any]:
+    name = (
+        "not_computed"
+        if estimate is None
+        else ("supported" if card.get("tier") in _FRESH else "inconclusive")
+    )
+    return grade(name, [], True, True)
+
+
+def candidates_of(ws: Workspace) -> tuple[list[LaneCandidate], dict[str, dict[str, Any]]]:
+    """The candidates that have a tier, and their grades by candidate id."""
+    found: list[LaneCandidate] = []
+    grades: dict[str, dict[str, Any]] = {}
+    for card in mapping(ws, "candidates").get("cards", []):
+        if card.get("tier") is None:
+            continue
+        key, details = _lane(ws, card)
+        found.append(
+            LaneCandidate(
+                claim_key=key,
+                confirmation_tier=ConfirmationTier(card["tier"]),
+                details=details,
+            )
+        )
+        grades[card["id"]] = _grade_of(card, details["result"]["estimate"])
+    return found, grades
+
+
+def unconfirmed_of(ws: Workspace) -> tuple[list[Unconfirmed], dict[str, dict[str, Any]]]:
+    """The candidates tested on the reserve rows that earned no tier, and their grades by id. The
+    records need them: a failed test is evidence too, and a product that leaves it out is
+    inflated."""
+    found: list[Unconfirmed] = []
+    grades: dict[str, dict[str, Any]] = {}
+    for card in mapping(ws, "candidates").get("cards", []):
+        confirmation = card.get("confirmation") or {}
+        if card.get("tier") is not None or confirmation.get("part") != names.RESERVE:
+            continue
+        key, details = _lane(ws, card)
+        found.append(Unconfirmed(claim_key=key, details=details))
+        grades[card["id"]] = _grade_of(card, details["result"]["estimate"])
+    return found, grades
+
+
+def build_bundle(ws: Workspace) -> EvidenceBundle:
+    plan, snapshot, lock = plan_of(ws), snapshot_of(ws), lock_of(ws)
+    results, dry_runs = all_results(ws), mapping(ws, "dry_runs")
+    found, _ = candidates_of(ws)
+    package = package_of(ws)
+    return assemble_bundle(
+        bundle_id=BUNDLE_ID,
+        version=ws.ctx.request.round,
+        plan=plan,
+        snapshot=snapshot,
+        lock=lock,
+        verdicts=listing(ws, "verdicts"),
+        results=results,
+        grades=mapping(ws, "grades"),
+        evalues=mapping(ws, "evalues"),
+        dry_runs=dry_runs,
+        figures=figure_data(plan, results, dry_runs),
+        package=package,
+        replicator=ws.get("replicator") or {**replicator_report(package, {}), "ran": False},
+        envelope_log=listing(ws, "envelope_log"),
+        deviation_log=listing(ws, "deviations"),
+        tried_ledger=listing(ws, "ledger"),
+        candidates=found,
+        post_hoc=listing(ws, "post_hoc"),
+    )
+
+
+def validation_digests(ws: Workspace) -> dict[str, str]:
+    """The sha256 of the validation source of each hypothesis that names one."""
+    digests = {s.get("id"): s.get("sha256") for s in snapshot_of(ws).sources}
+    return {
+        hid: digests[entry["source_id"]]
+        for hid, entry in (plan_of(ws).external_validation or {}).items()
+        if digests.get(entry["source_id"])
+    }
+
+
+def primary_digest(snapshot: DatasetSnapshot) -> str | None:
+    """The sha256 of the primary file of the snapshot; None when it names no primary source."""
+    try:
+        return tables.primary_source(snapshot).get("sha256") or None
+    except ValueError:
+        return None
+
+
+def build_records(ws: Workspace) -> dict[str, Any]:
+    """``records.json``: the wire records the Platform and the PI read."""
+    plan, snapshot, lock = plan_of(ws), snapshot_of(ws), lock_of(ws)
+    found, candidate_grades = candidates_of(ws)
+    failed, failed_grades = unconfirmed_of(ws)
+    built = evidence_records(
+        ws.ctx.run_id,
+        plan,
+        listing(ws, "verdicts"),
+        all_results(ws),
+        {**mapping(ws, "grades"), **candidate_grades, **failed_grades},
+        lock,
+        found,
+        content_hash(snapshot),
+        validation_digests(ws),
+        limits_of(ws).explore_max_candidates,
+        primary_digest(snapshot),
+        failed,
+    )
+    rounded = built.model_copy(
+        update={
+            "records": [r.model_copy(update={"round": ws.ctx.request.round}) for r in built.records]
+        }
+    )
+    return rounded.model_dump(mode="json", by_alias=True)
+
+
+def build_results_md(ws: Workspace) -> str:
+    return results_md(build_bundle(ws), plan_of(ws))

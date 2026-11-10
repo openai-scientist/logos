@@ -1,0 +1,368 @@
+"""The execution engine end to end on the harness: the three inputs and the two data files in, a
+scripted model as the Engineer, the Platform's envelope behind it."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import pytest
+from logos_contract.artifacts.evidence import EvidenceRecords
+from logos_contract.handoff import EvidenceBundle
+from logos_engine.agent import Reply, ToolCall, Usage
+from logos_engine.testing import EngineHarness
+
+from logos_execution import names
+from logos_execution.engine import build_spec
+from tests.support import world
+
+POLICY = {"presets": {"execution": "autopilot"}, "presence": "present"}
+ESTIMATE_KEYS = {"value", "ci_low", "ci_high", "p_value", "estimate"}
+#: The objects that exist only after the unseal, or that hold the design's own twin estimates.
+AFTER_THE_UNSEAL = {
+    "plan",
+    "unseal",
+    "results",
+    "verdicts",
+    "flags",
+    "grades",
+    "evalues",
+    "replication",
+    "replicator",
+    "ledger",
+    "candidates",
+    "post_hoc",
+}
+
+
+def turn(*calls: tuple[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
+    return list(calls)
+
+
+# contract item -> for each repair task of that item, the tool calls of each turn
+SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
+    "unseal": [[turn(("request_unseal", {}))]],
+    "exploration": [
+        [
+            turn(("explore", {"hypothesis_id": "H1", "modifiers": ["site"]})),
+            turn(("propose_candidate", {"ledger_index": 0, "statement": "Site s differs."})),
+            turn(("confirm_candidates", {})),
+            turn(("explore", {"hypothesis_id": "H2", "modifiers": ["site"]})),
+        ]
+    ],
+}
+GIVE_UP = [[turn(("cannot_repair", {"reason": "only the researcher can repair this"}))]]
+
+
+class ScriptedModel:
+    """One model for both roles. A repair task follows ``script``; ``before`` runs when a task of
+    an item starts."""
+
+    max_tokens = 1
+
+    def __init__(self, script=None, before=None) -> None:
+        self._ids = 0
+        self.script = SCRIPT if script is None else script
+        self.before = before or {}
+        self.tasks: Counter[str] = Counter()
+        self.seen: list[str] = []
+        #: The answer of the independent review, or a function of the text it is shown.
+        self.review: Any = {"findings": []}
+        self.reviewed: list[str] = []
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
+        self.seen.append(json.dumps(messages))
+        if "an independent reviewer" in messages[0]["content"]:
+            shown = messages[1]["content"]
+            self.reviewed.append(shown)
+            answer = self.review(shown) if callable(self.review) else self.review
+            return Reply(content=json.dumps(answer), usage=Usage(10, 5))
+        item = re.match(r"Repair contract item (\w+)\.", messages[1]["content"]).group(1)
+        position = sum(1 for m in messages if m["role"] == "assistant")
+        if position == 0:
+            self.tasks[item] += 1
+            if item in self.before:
+                self.before[item]()
+        tasks = self.script.get(item, [])
+        steps = tasks[min(self.tasks[item], len(tasks)) - 1] if tasks else []
+        calls = steps[position] if position < len(steps) else [("finish", {"note": "done"})]
+        built = []
+        for name, args in calls:
+            self._ids += 1
+            built.append(ToolCall(f"call-{self._ids}", name, json.dumps(args)))
+        return Reply(tool_calls=tuple(built), usage=Usage(10, 5))
+
+
+async def start(
+    tmp_path: Path, model: ScriptedModel | None = None, *, tampered: bool = False
+) -> tuple[EngineHarness, ScriptedModel, world.World]:
+    made = world.build(tmp_path / "world")
+    if tampered:
+        made = world.tampered(made)
+    model = model or ScriptedModel()
+    h = EngineHarness(
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        settings=world.FAST,
+    )
+    return await h.start(), model, made
+
+
+def create_inputs(h: EngineHarness, made: world.World) -> dict[str, Any]:
+    add = h.platform.add_input
+    refs = [
+        add(names.SNAPSHOT, json.dumps(made.snapshot).encode(), "in-snapshot"),
+        add(names.PLAN, json.dumps(made.plan).encode(), "in-plan"),
+        add(names.LOCK, json.dumps(made.lock).encode(), "in-lock"),
+        add(names.DATASET_FILE, made.primary_csv, "in-primary"),
+        add(names.DATASET_FILE, made.validation_csv, "in-validation"),
+    ]
+    return {"params": {}, "artifacts": refs}
+
+
+async def drive(h: EngineHarness, made: world.World) -> dict[str, Any]:
+    run = await h.create("light", inputs=create_inputs(h, made), permission_policy=POLICY)
+    for _ in range(900):
+        state = await h.state(run)
+        if state["phase"] in ("published", "failed", "cancelled"):
+            break
+        await asyncio.sleep(0.02)
+    else:
+        pytest.fail("the run did not end")
+    if state["phase"] == "published":
+        await h.wait_delivered(run)
+    return state
+
+
+def uploaded(h: EngineHarness) -> dict[str, tuple[Any, bytes]]:
+    return {m.filename: (m, c) for m, c in h.platform.artifacts.values()}
+
+
+def last_states(h: EngineHarness) -> dict[str, str]:
+    return {e.payload["key"]: e.payload["state"] for e in h.platform.of_type("execution.item")}
+
+
+async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
+    h, model, made = await start(tmp_path)
+    async with h:
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+        # five programs reached the envelope before the agent did anything
+        assert set(h.platform.envelope) == {
+            "H1-main",
+            "H2-main",
+            "H1-fork-1",
+            "H1-negative-control",
+            "H2-fork-1",
+        }
+        assert {e.kind for e in h.platform.envelope.values()} == {"confirmatory", "robustness"}
+        assert len(h.platform.unseal_log) == 1
+        assert h.platform.unseal_log[0].approved_by == "auto"
+        states = last_states(h)
+        assert len(states) == 11 and set(states.values()) == {"green"}, states
+        files = uploaded(h)
+        assert set(files) == {"evidence_bundle.json", "records.json", "results.md"}
+        meta, body = files["evidence_bundle.json"]
+        assert meta.primary and meta.schema_id == names.BUNDLE and meta.metadata["gaps"] == []
+        bundle = EvidenceBundle.model_validate(json.loads(body))
+        assert {
+            v["hypothesis_id"] for v in bundle.verdicts if v["gate"] in ("primary", "open")
+        } == {
+            "H1",
+            "H2",
+        }
+        (candidate,) = bundle.candidates
+        assert candidate.confirmation_tier.value == "replicated"
+        assert bundle.tried_ledger[0]["surprise"] is True
+        assert bundle.replicator_report["all_equal"] is True
+        envelope_hashes = {k: v.result_sha256 for k, v in h.platform.envelope.items()}
+        assert bundle.replication_package["envelope_result_sha256"] == envelope_hashes
+        records = EvidenceRecords.model_validate(json.loads(files["records.json"][1]))
+        assert files["records.json"][0].schema_id == names.RECORDS
+        assert {r.analysis_id for r in records.records} >= {"H1-main", "H1-validation", "C1"}
+        assert files["results.md"][0].schema_id == names.RESULTS
+        assert "H1" in files["results.md"][1].decode()
+        # the Engineer saw a receipt, never an estimate, before it opened the results
+        sealed_task = next(m for m in model.seen if "Repair contract item unseal" in m)
+        assert not any(f'"{k}":' in sealed_task for k in ESTIMATE_KEYS)
+
+
+def _quote_the_first_statement(shown: str) -> dict[str, Any]:
+    statement = next(
+        line.removeprefix("[verdicts.0.statement] ")
+        for line in shown.splitlines()
+        if line.startswith("[verdicts.0.statement] ")
+    )
+    return {
+        "findings": [
+            {
+                "category": "overclaim",
+                "severity": "blocking",
+                "anchor": "[verdicts.0.statement]",
+                "evidence": statement,
+                "failure_scenario": "a reader takes the statement as stronger than its verdict",
+                "fix": "use the words of the verdict",
+            }
+        ]
+    }
+
+
+async def test_the_skeptic_reviews_the_bundle_after_the_unseal_and_a_blocking_finding_is_a_risk(
+    tmp_path,
+):
+    model = ScriptedModel()
+    model.review = _quote_the_first_statement
+    h, _, made = await start(tmp_path, model)
+    async with h:
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+        gaps = uploaded(h)["evidence_bundle.json"][0].metadata["gaps"]
+    [path] = list(h.runs_root.rglob("review.json"))
+    review = json.loads(path.read_text(encoding="utf-8"))
+    [finding] = review["findings"]
+    assert finding["anchor"] == "bundle.verdicts.0.statement"
+    assert finding["verification"] == "confirmed"
+    assert [r["anchor"] for r in review["known_risks"]] == ["bundle.verdicts.0.statement"]
+    assert any(g.startswith("known risk at bundle.verdicts.0.statement: ") for g in gaps), gaps
+    # the review read the unsealed bundle, and the locked results were not repaired
+    assert model.reviewed
+    assert all(r.startswith("OBJECT bundle" + chr(10) + "[verdicts.0.") for r in model.reviewed)
+
+
+async def test_a_run_that_ends_before_the_unseal_calls_no_reviewer(tmp_path):
+    model = ScriptedModel({"lock": GIVE_UP})
+    h, _, made = await start(tmp_path, model, tampered=True)
+    async with h:
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+    assert model.reviewed == []
+    assert not any("an independent reviewer" in m for m in model.seen)
+
+
+async def test_no_workspace_object_before_the_unseal_holds_an_estimate(tmp_path):
+    h, _, made = await start(tmp_path)
+    async with h:
+        await drive(h, made)
+    saved = list((tmp_path / "runs").rglob("*.v*.json"))
+    objects = {re.match(r"(.+)\.v\d+\.json", p.name).group(1) for p in saved}
+    assert {"envelope", "dry_runs", "rehearsal", "lock_check"} <= objects
+    for path in saved:
+        name = re.match(r"(.+)\.v\d+\.json", path.name).group(1)
+        if name in AFTER_THE_UNSEAL:
+            continue
+        found = set(world.keys(json.loads(path.read_text(encoding="utf-8"))))
+        assert not found & ESTIMATE_KEYS, (path.name, found & ESTIMATE_KEYS)
+
+
+async def test_a_plan_that_does_not_match_its_lock_posts_nothing_and_ends_with_the_gap(tmp_path):
+    model = ScriptedModel({"lock": GIVE_UP})
+    h, _, made = await start(tmp_path, model, tampered=True)
+    async with h:
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+        assert h.platform.envelope == {} and h.platform.unseal_log == []
+        assert len(h.platform.jobs) == 0
+        files = uploaded(h)
+        meta, body = files["evidence_bundle.json"]
+        gaps = meta.metadata["gaps"]
+        assert any(g.startswith("lock: ") for g in gaps), gaps
+        checked = (tmp_path / "runs").rglob("lock_check.v*.json")
+        assert any("hashes to" in p.read_text(encoding="utf-8") for p in checked)
+        bundle = EvidenceBundle.model_validate(json.loads(body))
+        assert bundle.verdicts == [] and bundle.confirmatory_results == []
+        assert "lock" in {k for k, v in last_states(h).items() if v == "needs_you"}
+
+
+async def test_a_refused_unseal_reaches_the_agent_as_an_observation(tmp_path):
+    holder: dict[str, EngineHarness] = {}
+
+    def delete_an_entry() -> None:
+        del holder["h"].platform.envelope["H2-main"]
+
+    script = {"unseal": [[turn(("request_unseal", {}))]]}
+    model = ScriptedModel(script, before={"unseal": delete_an_entry})
+    # after the refusal the scripted Engineer has nothing left to try
+    script["unseal"][0].append(turn(("cannot_repair", {"reason": "the envelope lost an entry"})))
+    h, _, made = await start(tmp_path, model)
+    holder["h"] = h
+    async with h:
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+        assert h.platform.unseal_log == []
+        refusal = (
+            "the Platform refused the unseal (ENTRIES_MISSING): No confirmatory result for: H2-main"
+        )
+        assert any(refusal in m for m in model.seen)
+        meta, _ = uploaded(h)["evidence_bundle.json"]
+        assert any(g.startswith("unseal: ") for g in meta.metadata["gaps"])
+
+
+#: Every object an Engineer might read before the unseal; a name the run lacks is refused.
+BEFORE_THE_UNSEAL = [
+    "envelope",
+    "dry_runs",
+    "rehearsal",
+    "lock_check",
+    "deviations",
+    "envelope_log",
+]
+
+
+def _estimate_texts(envelope: dict[str, Any]) -> set[str]:
+    """Each posted estimate number as a model could see it: in full and at 3 and 4 digits."""
+    texts: set[str] = set()
+    for entry in envelope.values():
+        estimate = (entry.result or {}).get("estimate") or {}
+        for key in ("value", "ci_low", "ci_high", "p_value"):
+            number = estimate.get(key)
+            if isinstance(number, float):
+                texts |= {
+                    t for t in (repr(number), f"{number:.4g}", f"{number:.3g}") if len(t) >= 5
+                }
+    return texts
+
+
+def _has_key(text: str, key: str) -> bool:
+    """Whether ``text`` holds ``key`` as a JSON key, however many times the JSON was encoded
+    into a string (each level adds a backslash before the quotes)."""
+    return re.search(rf'{key}\\*":', text) is not None
+
+
+async def test_nothing_the_model_sees_before_the_unseal_holds_an_estimate(tmp_path):
+    reads = [("read_object", {"name": name}) for name in BEFORE_THE_UNSEAL]
+    script = {
+        **SCRIPT,
+        "unseal": [
+            [
+                turn(*reads),
+                turn(("contract_status", {})),
+                turn(("request_unseal", {})),
+                turn(("read_object", {"name": "results"})),
+            ]
+        ],
+    }
+    h, model, made = await start(tmp_path, ScriptedModel(script))
+    async with h:
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+        numbers = _estimate_texts(h.platform.envelope)
+    assert numbers
+    before, after = [], []
+    for seen in model.seen:
+        messages = json.loads(seen)
+        if "Repair contract item unseal" in messages[1]["content"]:
+            turns = sum(m["role"] == "assistant" for m in messages)
+            (before if turns <= 2 else after).append(seen)
+    # the same check finds the estimates once the Engineer reads the opened results
+    assert any(n in seen for seen in after for n in numbers)
+    # and the key pattern of the check below matches the encoding the opened results arrive in
+    assert any(_has_key(seen, k) for seen in after for k in ("ci_low", "p_value", "estimate"))
+    assert len(before) == 3 and "lock_check" in before[-1] and "rehearsal" in before[-1]
+    for seen in before:
+        assert not any(_has_key(seen, k) for k in ("ci_low", "ci_high", "p_value", "estimate"))
+        assert not [n for n in numbers if n in seen]
