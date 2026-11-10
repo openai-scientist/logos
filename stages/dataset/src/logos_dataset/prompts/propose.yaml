@@ -7,12 +7,8 @@ system: |
 
   Rules:
   - Write at most {{max_questions}} questions.
-  - ids are Q1, Q2, ... each used once.
-  - Each text has at least 12 characters.
-  - Use exact variable names from the list in variables: every variable the question is about.
   - Write text in plain words with the variables' concepts, never their names: a name in text is
     replaced by its concept.
-  - Never use identifier, free-text or possible-PII variables.
   - Prefer variables with few missing values.
   - Ask questions the data can answer without new data collection.
   - In rationale, say how the question serves the researcher's intent.

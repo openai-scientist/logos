@@ -41,6 +41,7 @@ from logos_engine.harness import (
 
 from logos_dataset import (
     consequences,
+    describe,
     documents,
     gaps,
     handoff,
@@ -51,6 +52,7 @@ from logos_dataset import (
     names,
     plain,
     progress,
+    propose,
     story,
     variants,
 )
@@ -444,10 +446,17 @@ def _version() -> str:
 
 #: The calls of the stage that are one model call: each declares the rules of its answer and the
 #: words of code that stand when no answer passes.
-CALLS = (plain.CALL, consequences.CALL, mapping.CALL)
+CALLS = (
+    describe.CALL,
+    describe.DATASET_CALL,
+    propose.CALL,
+    plain.CALL,
+    consequences.CALL,
+    mapping.CALL,
+)
 #: The time limits of the stage, in seconds. The limit of a call is enforced by the call itself
 #: (``CallSpec.timeout_s``); the others are read from the events of a run.
-BUDGETS = Budgets(stage_s=600, first_question_s=90, after_answer_s=60, call_s=90, task_s=180)
+BUDGETS = Budgets(stage_s=600, first_question_s=90, after_answer_s=30, call_s=90, task_s=180)
 
 
 def harness_spec() -> HarnessSpec:

@@ -32,7 +32,7 @@ STAGES = {
 #: The model calls of the Dataset stage that are not yet declared ``calls`` (file: call sites), and
 #: its tools that carry no ``ToolRule``. Each is a violation the stage has yet to put right; a fix
 #: removes its line here.
-DATASET_OPEN_CALLS = {"describe.py": 2, "propose.py": 1}
+DATASET_OPEN_CALLS: dict[str, int] = {}
 DATASET_TOOLS_WITHOUT_RULES = 26
 
 
@@ -101,7 +101,7 @@ def test_the_dataset_stage_uses_the_harness_as_it_is_meant_to_be_used(monkeypatc
     assert spec is not None, "the Dataset stage must load"
     found = [v for v in violations_of(spec) if not v.startswith("tools without declared rules")]
     assert found == []
-    assert len(spec.calls) == 3 and all(c.rules and c.fallback for c in spec.calls)
+    assert len(spec.calls) == 6 and all(c.rules and c.fallback for c in spec.calls)
     missing = [t.tool.name for t in spec.tools if "Hard rules" not in t.tool.description]
     assert len(missing) == DATASET_TOOLS_WITHOUT_RULES, missing
     assert _call_sites(ROOT / "stages" / "dataset" / "src") == DATASET_OPEN_CALLS

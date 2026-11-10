@@ -3,6 +3,7 @@
 import importlib
 
 import pytest
+from logos_engine.harness import system_of
 
 from logos_dataset import rules
 from logos_dataset.prompts import load
@@ -14,9 +15,23 @@ CASES = [
 ]
 
 
+#: The declared call of each prompt: its hard rules are printed after the prompt's own words.
+CALL_OF = {
+    ("describe", "system"): "describe.CALL",
+    ("describe", "dataset_system"): "describe.DATASET_CALL",
+    ("propose", "system"): "propose.CALL",
+}
+
+
+def _system(step: str, key: str) -> str:
+    module, name = CALL_OF[(step, key)].split(".")
+    spec = getattr(importlib.import_module(f"logos_dataset.{module}"), name)
+    return system_of(spec, load(step)[key])
+
+
 @pytest.mark.parametrize(("step", "key", "rule_list"), CASES)
 def test_each_rule_phrase_is_in_its_prompt(step, key, rule_list):
-    prompt = " ".join(load(step)[key].split())
+    prompt = " ".join(_system(step, key).split())
     for rule in rule_list:
         assert " ".join(rule.phrase.split()) in prompt, rule.phrase
 
