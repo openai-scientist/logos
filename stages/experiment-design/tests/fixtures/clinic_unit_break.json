@@ -1,0 +1,98 @@
+{
+ "anomaly": {
+  "columns": [
+   "baseline_weight_kg",
+   "enrol_month"
+  ],
+  "cut": 19.0,
+  "id": "break:baseline_weight_kg:by:enrol_month",
+  "kind": "unit_break",
+  "source": "code",
+  "text": "baseline_weight_kg changes sharply where enrol_month reaches 19, and its spread changes with it: this looks like a unit change, so values on the two sides are not comparable until you know the unit of each"
+ },
+ "programs": {
+  "H1": {
+   "alpha": 0.05,
+   "baselines": [],
+   "compute_budget": null,
+   "controls": [],
+   "covariates": [
+    "sex",
+    "baseline_sbp",
+    "site"
+   ],
+   "datasets": [
+    "primary"
+   ],
+   "event_level": null,
+   "experiment_id": "H1-main",
+   "exposure": [
+    "age_years"
+   ],
+   "fallbacks": [],
+   "family": "linear_regression",
+   "hypothesis_ids": [
+    "H1"
+   ],
+   "method": null,
+   "metric": null,
+   "metrics": [],
+   "missing_data": "complete_case",
+   "outcome": [
+    "sbp_change_mmhg"
+   ],
+   "plan_section": "Hypothesis H1",
+   "population": [],
+   "reference_level": null,
+   "role": "primary",
+   "rows": "confirmation",
+   "seeds": null,
+   "sesoi": 0.08481,
+   "sesoi_source": "Generic small effect convention for an adjusted regression slope: 0.1 times outcome spread per exposure spread; this is a design threshold, not six-month age-specific literature evidence.",
+   "transforms": [],
+   "type": "analysis"
+  },
+  "H3": {
+   "alpha": 0.05,
+   "baselines": [],
+   "compute_budget": null,
+   "controls": [],
+   "covariates": [
+    "age_years",
+    "sex",
+    "baseline_weight_kg",
+    "site"
+   ],
+   "datasets": [
+    "primary"
+   ],
+   "event_level": null,
+   "experiment_id": "H3-main",
+   "exposure": [
+    "alcohol_units_week"
+   ],
+   "fallbacks": [],
+   "family": "linear_regression",
+   "hypothesis_ids": [
+    "H3"
+   ],
+   "method": null,
+   "metric": null,
+   "metrics": [],
+   "missing_data": "complete_case",
+   "outcome": [
+    "weight_change_kg"
+   ],
+   "plan_section": "Hypothesis H3",
+   "population": [],
+   "reference_level": null,
+   "role": "secondary",
+   "rows": "confirmation",
+   "seeds": null,
+   "sesoi": 0.1271,
+   "sesoi_source": "Generic small effect convention for an adjusted regression slope: 0.1 times outcome spread per exposure spread; published directions conflict.",
+   "transforms": [],
+   "type": "analysis"
+  }
+ }
+}

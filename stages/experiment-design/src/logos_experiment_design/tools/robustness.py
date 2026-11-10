@@ -116,7 +116,10 @@ def entry_problems(ws: Workspace, hid: str, entry: dict[str, Any] | None) -> lis
     if len(set(names)) != len(names):
         found.append(f"{hid}: robustness fork names must be distinct")
     if reserved := sorted(set(names) & {NO_ADJUSTMENT, WIDE_ADJUSTMENT, TRIM_EXPOSURE}):
-        found.append(f"{hid}: code adds the forks named {reserved}; use another name")
+        found.append(
+            f"{hid}: code adds the forks named {reserved}; a fork of yours may not take such a "
+            "name, because it would remove a comparison from the verdict. Use another name"
+        )
     main = mapping(ws, "programs").get(hid)
     for fork in forks:
         if main is not None and _plain(fork["program"]) == _plain(main):

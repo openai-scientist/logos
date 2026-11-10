@@ -7,6 +7,7 @@ from logos_contract.handoff import AnalysisPlan
 
 from logos_experiment_design import adjustment
 from logos_experiment_design.families import EFFECT_MEASURES, measure_words
+from logos_experiment_design.timing import timing_words
 
 NOT_DIAGNOSED = "not diagnosed"
 LABEL_SCOPE = (
@@ -121,6 +122,12 @@ def _condition_words(condition: dict[str, Any]) -> str:
         )
     if condition.get("interval_outside_sesoi"):
         parts.append("interval entirely outside the SESOI margin")
+    if "tost_p_below_adjusted_alpha" in condition:
+        parts.append(
+            "equivalence shown inside the SESOI margin (two one-sided tests, adjusted)"
+            if condition["tost_p_below_adjusted_alpha"]
+            else "equivalence not shown inside the SESOI margin"
+        )
     if condition.get("equivalence_interval_within_sesoi"):
         parts.append("equivalence interval inside the SESOI margin")
     if condition.get("equivalence_interval_outside_sesoi"):
@@ -216,6 +223,21 @@ def _decision_lines(item: dict[str, Any]) -> list[str]:
     return [
         f"- Alpha: {fmt(rule.get('alpha'))}",
         f"- SESOI: {fmt(rule.get('sesoi'))} ({fmt(rule.get('sesoi_source'))})",
+        *([f"- SESOI unit: {rule['sesoi_unit']}"] if rule.get("sesoi_unit") else []),
+        *(
+            [
+                f"- Smallest effect the design detects with power {fmt(rule.get('mde_power'))}: "
+                f"{fmt(rule['mde'])}, in the same unit as the SESOI"
+                + (
+                    "; the SESOI is smaller than it, so the design is not sure to find an effect "
+                    "as small as the SESOI."
+                    if rule["mde"] > rule["sesoi"]
+                    else "."
+                )
+            ]
+            if rule.get("mde") is not None
+            else []
+        ),
         f"- SESOI source kind: {fmt(rule.get('sesoi_source_kind'))}"
         + (f" (card {rule['sesoi_card_id']})" if rule.get("sesoi_card_id") else ""),
         f"- Direction: {fmt(rule.get('direction'))}",
@@ -260,7 +282,14 @@ def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
             ],
         )
         if any(fork.get(adjustment.COMPARISON) for fork in forks):
-            lines += ["", adjustment.SENTENCE, ""]
+            lines += [
+                "",
+                adjustment.SENTENCE,
+                timing_words(
+                    bool(entry.get("timing_confirmed")), str(entry.get("timing_source") or "")
+                ),
+                "",
+            ]
     else:
         lines.append("No forks.")
     control = entry.get("negative_control") or {}
@@ -509,6 +538,12 @@ def render_sap(plan: AnalysisPlan) -> str:
                 for name, reason in sorted((item.get("waived_covariates") or {}).items())
             ],
             *[
+                f"- Limitation: the researcher asked to add {name} to the adjustment ({reason}); "
+                "code did not choose it, so the estimate is adjusted for it at their request."
+                for name, reason in sorted((item.get("added_covariates") or {}).items())
+            ],
+            *[f"- Covariates: {text}" for text in item.get("covariate_notes") or []],
+            *[
                 f"- Limitation: {u['column']} looks recorded in another unit where {u['by']} is "
                 f"{', '.join(u['levels'])}; "
                 + (
@@ -520,6 +555,17 @@ def render_sap(plan: AnalysisPlan) -> str:
                     else "nothing in the program handles it."
                 )
                 for u in item.get("unit_limitations") or []
+            ],
+            *[
+                f"- Limitation: {b['column']} changes sharply where {b['by']} reaches "
+                f"{b['cut']:.0f}, which looks like a unit change; "
+                + (
+                    f"the population filters on {b['by']}."
+                    if b["how"] == "handled"
+                    else "the program keeps it, so values on the two sides may be in "
+                    "different units."
+                )
+                for b in item.get("break_limitations") or []
             ],
             *[
                 f"- Limitation: the snapshot requires for the outcome {r['column']}: {r['what']}. "

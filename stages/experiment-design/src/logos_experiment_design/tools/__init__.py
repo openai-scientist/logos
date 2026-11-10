@@ -14,6 +14,7 @@ from logos_experiment_design.tools.prior import RECORD_PRIOR_KNOWLEDGE, prior_to
 from logos_experiment_design.tools.program import SET_PROGRAM, program_tools
 from logos_experiment_design.tools.protocol import SET_PROTOCOL, protocol_tools
 from logos_experiment_design.tools.robustness import SET_ROBUSTNESS, robustness_tools
+from logos_experiment_design.tools.timing import CONFIRM_TIMING, timing_tools
 from logos_experiment_design.tools.validation import SET_EXTERNAL_VALIDATION, validation_tools
 
 #: The actions the engine declares; define_estimand and lock_plan are pinned in the catalogue.
@@ -32,6 +33,7 @@ ACTIONS = {
         RUN_DIAGNOSIS,
         RECORD_FORECASTS,
         RECORD_PRIOR_KNOWLEDGE,
+        CONFIRM_TIMING,
     )
 }
 
@@ -49,6 +51,7 @@ def design_tools() -> list[HarnessTool]:
         *validation_tools(),
         *diagnosis_tools(),
         *forecast_tools(),
+        *timing_tools(),
         *prior_tools(),
         *lock_tools(),
     ]

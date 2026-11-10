@@ -12,15 +12,20 @@ from typing import Any
 from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
 from logos_engine.harness import Workspace
 
-from logos_experiment_design import adjustment, programs
+from logos_experiment_design import adjustment, covariates, programs
+from logos_experiment_design.families import metric_of
 from logos_experiment_design.pairing import unpaired
 from logos_experiment_design.report.figures import figure_slots
 from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.report.structure import family_structure
+from logos_experiment_design.science.noncentrality import detectable_effect
+from logos_experiment_design.timing import timing_entry
 from logos_experiment_design.workspace import (
     aside_of,
     diagnosis_alpha,
+    emulation_held,
     hypotheses_of,
+    label_limits_of,
     limits_of,
     mapping,
     prior_knowledge_of,
@@ -58,6 +63,30 @@ def current_diagnosis(ws: Workspace, hid: str) -> dict[str, Any] | None:
     return entry
 
 
+def margin_unit(ws: Workspace, hid: str) -> str:
+    """The unit the margin of ``hid`` is stated in, in words: the outcome's units for a difference
+    of groups or a slope (a slope per one unit of the exposure as recorded), a log odds ratio per
+    one unit of a numeric exposure, else the metric itself, which has no units."""
+    estimand = mapping(ws, "estimands").get(hid) or {}
+    program = mapping(ws, "programs").get(hid)
+    metric = estimand.get("effect_measure") or (metric_of(program["family"]) if program else None)
+    if not metric:
+        return ""
+    exposure = estimand.get("exposure") or {}
+    outcome = (estimand.get("outcome") or {}).get("variable")
+    contrast = exposure.get("contrast")
+    per_unit = (
+        f" per one unit of {exposure['variable']}"
+        if exposure.get("variable") and not isinstance(contrast, list)
+        else ""
+    )
+    if metric in ("mean_difference", "linear_coefficient") and outcome:
+        return f"{outcome} units" + (per_unit or ", between the two groups")
+    if metric == "log_odds_ratio":
+        return f"log odds ratio{per_unit}"
+    return f"{metric}, which has no units"
+
+
 def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
     rule = mapping(ws, "decision_rules").get(hid)
     if rule is None:
@@ -71,6 +100,17 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
         "direction": rule["direction"],
         "metric": (diagnosis or {}).get("metric", ""),
     }
+    if unit := margin_unit(ws, hid):
+        shown["sesoi_unit"] = unit
+    if diagnosis is not None and rule["direction"] != "≈ 0":
+        needed = limits_of(ws).min_power
+        power = diagnosis["power"]
+        mde = detectable_effect(
+            rule["sesoi"], power["value"], diagnosis["alpha"], needed, int(power["reps"])
+        )
+        if mde is not None:
+            shown["mde"] = float(f"{mde:.4g}")
+            shown["mde_power"] = needed
     if rule.get("sesoi_card_id") is not None:
         shown["sesoi_card_id"] = rule["sesoi_card_id"]
     if rule.get("sesoi_revisions"):
@@ -96,7 +136,7 @@ def label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
     while digits < 8 and power != needed and float(f"{power:.{digits}f}") == needed:
         digits += 1
     reason = f"The diagnosed power at the SESOI is {power:.{digits}f}, {side} min_power {needed}"
-    limits = diagnosis.get("label_limits") or []
+    limits = label_limits_of(ws, hid, diagnosis)
     if limits:
         return f"{reason}, but a limit keeps the label exploratory: {'; '.join(limits)}."
     return f"{reason}."
@@ -108,12 +148,15 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
     shown = _rule(ws, hid)
     program = programs.current(ws, hid)
     units = programs.unit_limitations(ws, hid, program.model_dump(mode="json")) if program else []
+    breaks = programs.break_limitations(ws, hid, program.model_dump(mode="json")) if program else []
     return {
         "id": hid,
         "claim_key": h["claim_key"],
         "statement": h["statement"],
         "claim_type": h["claim_type"],
         "role": "primary" if h["primary"] else "secondary",
+        # left out unless the student stated the claim, so every other plan keeps its hash
+        **({"origin": h["origin"]} if h.get("origin") == "student" else {}),
         "label": rule["label"] if rule else None,
         "label_reason": label_reason(ws, hid, rule),
         # a requirement on the outcome is never a filter; the plan states it as a limitation
@@ -129,11 +172,18 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "dag": mapping(ws, "dags").get(hid),
         "tail_choices": mapping(ws, "tail_choices").get(hid) or {},
         "waived_covariates": programs.waived_of(ws, hid),
+        "added_covariates": covariates.added_of(ws, hid),
+        "covariate_notes": covariates.limitation_texts(ws, hid),
         # absent when no program reads a column of mixed units, so a plan without one is unchanged
         **({"unit_limitations": units} if units else {}),
+        **({"break_limitations": breaks} if breaks else {}),
         "program": program.model_dump(mode="json") if program else {},
         "decision_rule": shown or {},
-        "interpretation": interpretation(hid, shown, rule["label"]) if shown and rule else [],
+        "interpretation": (
+            interpretation(hid, shown, rule["label"], emulation_held(ws, hid))
+            if shown and rule
+            else []
+        ),
     }
 
 
@@ -146,6 +196,7 @@ def _robustness(ws: Workspace) -> dict[str, Any]:
         forks = {name: p for name, p in programs.fork_programs(ws, hid)}
         result[hid] = {
             **entry,
+            **timing_entry(ws, hid),
             "forks": [
                 {
                     "name": f["name"],

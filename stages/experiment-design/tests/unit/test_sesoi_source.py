@@ -1,6 +1,8 @@
 """The origin of the SESOI is typed and checked: a card the hypothesis cites, the scale of the
 instrument, a recorded reply of the researcher, or a convention that code computes."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from logos_engine import AskLimitReached
@@ -64,9 +66,9 @@ def test_literature_names_a_card_the_hypothesis_cites(tmp_path):
     assert "card-9" in unknown and "card-7" in unknown
     missing = call(ctx, ws, "set_decision_rule", **asked)["error"]
     assert "sesoi_card_id None is not a card" in missing
-    assert call(ctx, ws, "set_decision_rule", **asked, sesoi_card_id="card-7")["ok"]
-    stored = ws.get("decision_rules")["H1"]
-    assert stored["sesoi_source_kind"] == "literature" and stored["sesoi_card_id"] == "card-7"
+    # the card is cited, but no quote of it gives the number: a typed value is refused
+    typed = call(ctx, ws, "set_decision_rule", **asked, sesoi_card_id="card-7")["error"]
+    assert "is not in any quote" in typed and ws.get("decision_rules") is None
 
 
 def test_literature_is_refused_when_the_hypothesis_cites_no_card(tmp_path):
@@ -167,7 +169,9 @@ def _slope_world(monkeypatch, spreads, *, measure="scale", transforms=()):
     monkeypatch.setattr(
         decision, "mapping", lambda _ws, key: {"H1": program} if key == "programs" else {}
     )
+    monkeypatch.setattr(decision, "limits_of", lambda _ws: SimpleNamespace(tail_ratio_limit=6.0))
     monkeypatch.setattr(releases, "released_sd", lambda _ws, column: spreads.get(column))
+    monkeypatch.setattr(releases, "released_tail_ratio", lambda _ws, _column: None)
 
 
 def test_the_convention_of_a_slope_does_not_depend_on_the_unit_of_the_exposure(monkeypatch):
@@ -259,19 +263,23 @@ def test_a_typed_convention_value_fails_the_check(tmp_path):
     assert any("which code computes" in p for p in found)
 
 
-def test_the_plan_states_the_kind_and_the_card(tmp_path):
+def test_the_plan_states_the_kind_and_the_card(tmp_path, monkeypatch):
     hypothesis_set = world.set_dict()
     hypothesis_set["hypotheses"][0]["evidence_trail"] = [
         {"cell": {"exposure": "x", "outcome": "y"}, "card_ids": ["card-7"]}
     ]
+    hypothesis_set["hypotheses"][0]["prior_effect_range"] = {
+        "measure": "correlation",
+        "low": 0.06,
+        "high": 0.2,
+        "card_ids": ["card-7"],
+    }
     ctx, ws = planned_to_rules(tmp_path, hypothesis_set=hypothesis_set)
-    call(
-        ctx,
-        ws,
-        "set_decision_rule",
-        **{**rule(0, "literature"), "sesoi": 0.5},
-        sesoi_card_id="card-7",
+    read = decision._metric
+    monkeypatch.setattr(
+        decision, "_metric", lambda w, hid: "pearson_r" if hid == "H1" else read(w, hid)
     )
+    assert call(ctx, ws, "set_decision_rule", **rule(0, "literature"), sesoi_card_id="card-7")["ok"]
     call(ctx, ws, "set_decision_rule", **world.RULES[1])
     shown = {h["id"]: h["decision_rule"] for h in assemble(ws).hypotheses}
     assert (
@@ -322,7 +330,8 @@ def test_the_question_for_a_margin_says_what_changes_and_how_big_it_is(tmp_path)
     spread = releases.released_sd(ws, "JobSat")
     assert spread is not None
     assert question.startswith(
-        "For H1: a difference of 0.5 in JobSat between Remote and In-person on RemoteWork. "
+        "Decision: For H1: a difference of 0.5 in JobSat between Remote and In-person on "
+        "RemoteWork. "
         "Is this the smallest change worth acting on?"
     )
     # positive control: the printed share is the sesoi over the released spread
@@ -352,7 +361,7 @@ def test_a_transformed_outcome_has_no_scale_line(tmp_path):
     ctx, ws = planned_to_rules(tmp_path)
     assert call(ctx, ws, "set_decision_rule", **world.RULES[1])["ok"]
     question = ctx.asked[-1]
-    assert question.startswith("For H2: a difference of 0.1 in ")
+    assert question.startswith("Decision: For H2: a difference of 0.1 in ")
     assert "For scale" not in question and "standard deviation" not in question
 
 
@@ -385,9 +394,12 @@ def test_a_slope_of_a_numeric_exposure_also_gives_the_change_per_standard_deviat
     monkeypatch.setattr(releases, "released_sd", lambda _ws, column: spreads[column])
     question = decision.margin_question(ctx, ws, "H1", 0.5)
     assert question.startswith(
-        "For H1: a change of 0.5 in JobSat for each extra unit of WorkExp. "
+        "Decision: For H1: a change of 0.5 in JobSat for each extra unit of WorkExp (one unit is "
+        "years). "
         "Is this the smallest change worth acting on?"
     )
+    assert "\nSuggested: " in question and "no knowledge of the field" in question
+    assert "\nIf you choose otherwise: " in question and "\nWhy it matters: " in question
     assert "JobSat has a standard deviation of 2, so 0.5 is about 0.25 of one standard" in question
     assert "One standard deviation of WorkExp is 8, a change of 4 in JobSat" in question
 
@@ -396,7 +408,7 @@ def test_a_metric_without_units_is_asked_in_the_words_of_its_own_metric(tmp_path
     ctx, ws = declined_rules(tmp_path, "H3")
     call(ctx, ws, "set_decision_rule", **world.RULES[2])
     question = ctx.asked[-1]
-    assert question.startswith("For H3: a value of 0.3 on eta_squared (")
+    assert question.startswith("Decision: For H3: a value of 0.3 on eta_squared (")
     assert (
         "has no units" in question
         and "For scale: a generic small effect on eta_squared is 0.01" in question
@@ -599,3 +611,27 @@ def test_without_a_published_correlation_on_a_readable_scale_there_is_no_literat
     assert decision.literature_value(None, "H1") == (None, None)
     _literature_world(monkeypatch, {**PUBLISHED, "low": 0.0, "high": 0.4})
     assert decision.literature_value(None, "H1") == (None, None)
+
+
+def test_a_margin_per_unit_names_the_unit_the_dictionary_states(tmp_path, monkeypatch):
+    ctx, ws = planned_to_rules(tmp_path)
+    put(
+        ws,
+        "variables",
+        [
+            {**row, "unit": "thousand steps"} if row["column"] == "WorkExp" else row
+            for row in ws.get("variables")
+        ],
+    )
+    estimand = mapping(ws, "estimands")["H1"]
+    exposure = {"variable": "WorkExp", "contrast": "per unit"}
+    put(ws, "estimands", {**mapping(ws, "estimands"), "H1": {**estimand, "exposure": exposure}})
+    monkeypatch.setattr(releases, "release_missing", lambda *_a: None)
+    monkeypatch.setattr(releases, "released_sd", lambda *_a: None)
+    question = decision.margin_question(ctx, ws, "H1", 0.5)
+    assert "each extra unit of WorkExp (one unit is thousand steps)" in question
+    put(ws, "variables", [{**row, "unit": ""} for row in ws.get("variables")])
+    question = decision.margin_question(ctx, ws, "H1", 0.5)
+    assert "(one unit is not stated in the dictionary, so check how the column is recorded)" in (
+        question
+    )

@@ -2,7 +2,10 @@
 on it by simulation.
 
 The releases come from the data host through one table job. The twin holds no relation between the
-outcome and any other variable; the diagnosis plants the effect. Every number is computed here."""
+outcome and any other variable; the diagnosis plants the effect. When the exposure is numeric and
+the program has covariates, the data host also releases the R squared of the exposure on them, and
+the power the twin measures is taken down by the variance the twin lacks. Every number is computed
+here."""
 
 from __future__ import annotations
 
@@ -13,7 +16,7 @@ from logos_analysis import twin
 from logos_analysis.program import compile_program, prepare
 from logos_analysis.registry.regression import constant_covariates
 from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import Tool
+from logos_engine import StepError, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
@@ -23,6 +26,7 @@ from logos_experiment_design.plan import current_diagnosis
 from logos_experiment_design.plan import label_reason as plan_label_reason
 from logos_experiment_design.science import diagnosis as science
 from logos_experiment_design.science import label as science_label
+from logos_experiment_design.science import noncentrality
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.tools.decision import label_for
 from logos_experiment_design.workspace import (
@@ -33,10 +37,13 @@ from logos_experiment_design.workspace import (
     put,
     split_kind,
     split_of,
+    variables_of,
 )
 
 #: The share of the time cap after which the remaining robustness forks are not compiled.
 FORK_SHARE = 0.2
+#: The fewest rows of the twin whose R squared of the exposure is compared with the release's.
+FIT_ROWS = 20_000
 RUN_DIAGNOSIS = ActionType(name="experiment_design.run_diagnosis", group=ActionGroup.read_compute)
 RELATIONS_TEXT = (
     "rank correlations among the variables other than the outcome; the outcome is independent of "
@@ -98,6 +105,57 @@ def _release_for(ws: Workspace, args: dict[str, Any]) -> dict[str, Any]:
     found = releases.find_release(ws, args)
     assert found is not None  # the caller released every call first
     return found
+
+
+def repeated_units(
+    ctx: RunContext, ws: Workspace, program: Any, n: int
+) -> tuple[science.RepeatedUnits | None, str | None]:
+    """How the ``n`` rows of the analysis repeat the unit the snapshot names: the units they hold
+    and the share of the exposure and of the outcome that lies between units, from the data host.
+    ``(None, None)`` when the snapshot names no analysis unit. When the data host cannot say, the
+    units are ``None`` (the power stays unadjusted) and the second item states why."""
+    column = split_of(ws).get("analysis_unit")
+    if not column:
+        return None, None
+    names = [program.exposure[0], program.outcome[0]]
+    known = variables_of(ws)
+    if any(name not in known for name in names):
+        return None, (
+            f"the rows repeat the units of {column}, but the exposure or the outcome is a column "
+            "the program creates, so the share of it between units was not measured and the "
+            "power is not adjusted for the repeated units"
+        )
+    try:
+        _, answers = releases.ask(
+            ctx,
+            ws,
+            [releases.unit_icc_args(ws, name, column) for name in names],
+            op="unit_icc",
+        )
+    except StepError as exc:
+        return None, (
+            f"the rows repeat the units of {column}, but the share of the exposure and of the "
+            f"outcome between units could not be released ({exc}), so the power is not adjusted "
+            "for the repeated units"
+        )
+    found = [a.get("unit_icc") or {} for a in answers]
+    if any("icc" not in f for f in found):
+        why = next(f.get("reason") or "an error" for f in found if "icc" not in f)
+        return None, (
+            f"the rows repeat the units of {column}, but the share of the exposure or of the "
+            f"outcome between units is not defined ({why}), so the power is not adjusted for the "
+            "repeated units"
+        )
+    exposure, outcome = found
+    per_unit = exposure["n_rows"] / exposure["n_units"]
+    return (
+        science.RepeatedUnits(
+            n_units=max(2, round(n / per_unit)),
+            icc_exposure=float(exposure["icc"]),
+            icc_outcome=float(outcome["icc"]),
+        ),
+        None,
+    )
 
 
 def _compile_error(hid: str, name: str, reason: str, constant: list[str] | None = None) -> str:
@@ -223,6 +281,7 @@ def _diagnose_one(
         seconds=max(0.0, settings.diagnosis_seconds - (time.monotonic() - started)),
         golden_seed=settings.golden_seed,
     )
+    units, unit_note = repeated_units(ctx, ws, program, n)
     entry = science.diagnose(
         program,
         card,
@@ -231,15 +290,32 @@ def _diagnose_one(
         rule["sesoi"],
         rule["direction"],
         diagnosis_settings,
+        units,
     )
+    if unit_note is not None:
+        entry["notes"].append(unit_note)
     entry["power"]["n"] = analysed
+    fit = rows[0][2].get("exposure_fit")
+    if fit is not None and rule["direction"] != science.EQUIVALENCE:
+        # the twin holds a categorical covariate only through the rank of its level codes, so the
+        # real standard error of the exposure is larger than the twin's when the two are related
+        wide = twin.draw_twin(answer, card, max(n, FIT_ROWS), seed)
+        noncentrality.collinearity_entry(
+            entry,
+            diagnosis_settings.alpha,
+            fit,
+            answer.get("exposure_r2"),
+            noncentrality.twin_r2(wide, answer, fit),
+        )
     big = twin.draw_twin(answer, card, entry["big_n"], seed)
     # a log transform tames the tails, so a logged column is not held to the raw spread
     logged = {v for t in program.transforms if t.kind == "log" for v in t.variables}
     measured = [v for v in dict.fromkeys([*program.exposure, *program.outcome]) if v not in logged]
     entry["twin"] = {
         "releases": [release["id"]],
-        "n": n,
+        # the rows the golden twin has: repeated units shrink it to the rows that carry as much
+        # information as the clustered ones, and the rehearsal draws the twin again at this size
+        "n": (entry.get("repeated_units") or {}).get("n_effective", n),
         "seed": seed,
         "fidelity": {
             **twin.fidelity(big, answer),
@@ -256,18 +332,19 @@ def _diagnose_one(
         mcse_factor=settings.power_mcse_factor,
         fidelity=entry["twin"]["fidelity"],
         sd_max=settings.twin_sd_max,
+        alpha=None if rule["direction"] == science.EQUIVALENCE else diagnosis_settings.alpha,
     )
     entry["split"] = split_entry(ws, analysed, entry["power"]["value"])
     return entry
 
 
-def _settle_label(ws: Workspace, hid: str, entry: dict[str, Any]) -> bool:
+def settle_label(ws: Workspace, hid: str, entry: dict[str, Any]) -> bool:
     """Give the decision rule of ``hid`` the label its diagnosis allows, with the reason code
     states for it: the label follows from the diagnosed power and the limits, whatever the agent
     wrote before the diagnosis existed. True when the label changed."""
     rules = mapping(ws, "decision_rules")
     rule = rules.get(hid)
-    must = label_for(ws, entry)
+    must = label_for(ws, hid, entry)
     if rule is None or rule.get("label") == must:
         return False
     settled = {**rule, "label": must}
@@ -308,7 +385,7 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
     for hid in stored:
         entry = current_diagnosis(ws, hid)
         assert entry is not None
-        done[hid] = _summary(entry, label_for(ws, entry))
+        done[hid] = _summary(entry, label_for(ws, hid, entry))
     ids = [hid for hid in ids if hid not in stored]
     plan = _needed(ws, ids)
     if reason := _release_all(ctx, ws, plan):
@@ -321,9 +398,9 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
             failed.append(str(exc) if str(exc).startswith(hid) else f"{hid}: {exc}")
             continue
         put(ws, "diagnosis", {**mapping(ws, "diagnosis"), hid: entry}, Actor.code)
-        done[hid] = _summary(entry, label_for(ws, entry))
-        if _settle_label(ws, hid, entry):
-            done[hid]["label_set_by_code"] = label_for(ws, entry)
+        done[hid] = _summary(entry, label_for(ws, hid, entry))
+        if settle_label(ws, hid, entry):
+            done[hid]["label_set_by_code"] = label_for(ws, hid, entry)
     result: dict[str, Any] = {"diagnosed": done}
     if stored:
         result["stored"] = (

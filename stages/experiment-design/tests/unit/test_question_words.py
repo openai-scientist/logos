@@ -26,13 +26,16 @@ def test_a_claim_without_a_diagram_shows_the_covariates_of_its_program(tmp_path)
     put(ws, "programs", {**programs, "H2": {**programs["H2"], "covariates": ["WorkExp", "Age"]}})
     text = plan_words(ws)
     assert "no diagram" not in text
-    assert "H2: RemoteWork -> ConvertedCompYearly\n  Adjusts for: WorkExp, Age." in text
+    head = "H2: RemoteWork -> ConvertedCompYearly\n"
+    assert f"{head}  Adjusts for: WorkExp, Age (code chose, 1 left out)." in text
 
 
 def test_a_program_with_no_covariates_adjusts_for_nothing(tmp_path):
     ctx, ws = world.world(tmp_path)
     world.fill(ctx, ws, until="lock")
-    assert "H3: AISelect -> JobSat\n  Adjusts for: nothing." in plan_words(ws)
+    assert "H3: AISelect -> JobSat\n  Adjusts for: nothing (code chose, 6 left out)." in plan_words(
+        ws
+    )
 
 
 def test_an_association_is_not_worded_as_an_effect(tmp_path):
@@ -115,14 +118,11 @@ def test_a_published_margin_below_the_small_effect_stays_literature_and_shows_th
     assert not ctx.asked
 
 
-def test_a_literature_margin_the_cards_do_not_give_says_code_did_not_compute_it(
-    tmp_path, monkeypatch
-):
+def test_a_literature_margin_the_cards_do_not_give_is_refused(tmp_path, monkeypatch):
     ctx, ws = _correlation_world(tmp_path, monkeypatch, None)
     rule = {**_literature(), "sesoi": 0.5}
-    assert call(ctx, ws, "set_decision_rule", **rule)["ok"]
-    shown = margin_source_words(ws, "H1", mapping(ws, "decision_rules")["H1"])
-    assert "code did not compute it" in shown
+    refused = call(ctx, ws, "set_decision_rule", **rule)["error"]
+    assert "is not in any quote" in refused and mapping(ws, "decision_rules") == {}
 
 
 def test_every_hypothesis_is_listed_with_its_margin_and_source(tmp_path, monkeypatch):

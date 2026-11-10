@@ -20,6 +20,7 @@ from logos_experiment_design.releases import label_problems
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.workspace import (
     digest,
+    emulation_held,
     hypotheses_of,
     hypothesis_of,
     put,
@@ -116,7 +117,9 @@ def describe_estimands(args: DefineArgs, ws: Workspace | None = None) -> str:
         )
         outcome = f"log {e.outcome.variable}" if e.outcome.transform else e.outcome.variable
         claim = hypothesis_of(ws, e.hypothesis_id) if ws is not None else None
-        if claim is not None and claim["claim_type"] != "causal":
+        if claim is not None and (
+            claim["claim_type"] != "causal" or not emulation_held(ws, e.hypothesis_id)
+        ):
             what = f"the association between {e.exposure.variable} and {outcome} ({contrast})"
         else:
             what = f"the effect of {e.exposure.variable} ({contrast}) on {outcome}"

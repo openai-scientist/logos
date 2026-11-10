@@ -82,7 +82,7 @@ def test_with_every_forecast_recorded_the_item_is_met_and_the_lock_waits_for_not
     assert result == {"ok": True, "recorded": ["H1", "H2", "H3"]}
     assert items.check_forecasts(ws).ok
     assert items.unmet(ws) == []
-    assert "record_prior_knowledge" in lock_refusal(ws)  # the one open step, as before
+    assert "confirm_timing" in lock_refusal(ws)  # the first open step
 
 
 def test_a_later_call_replaces_the_forecast_of_a_hypothesis_only(ready):

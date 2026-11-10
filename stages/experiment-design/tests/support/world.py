@@ -71,12 +71,14 @@ REQUIREMENT = {
 }
 
 
-def make_frame(n: int = N_ROWS, seed: int = 7) -> pd.DataFrame:
+def make_frame(n: int = N_ROWS, seed: int = 11) -> pd.DataFrame:
     """A table with the Stack Overflow column names. Remote work adds a little satisfaction; pay
-    is log-normal with a few implausible values."""
+    is log-normal with a few implausible values. Experience, company size, age, education and
+    country all differ between remote and in-person workers (so each is related to the exposure
+    of the first two hypotheses); the use of AI tools is unrelated to every other column."""
     rng = np.random.default_rng(seed)
     remote = rng.random(n) < 0.45
-    experience = rng.gamma(4.0, 3.0, n).round(1)
+    experience = (rng.gamma(4.0, 3.0, n) + 4.0 * remote).round(1)
     satisfaction = np.clip(
         np.round(6 + 0.6 * remote + 0.02 * experience + rng.normal(0, 1.8, n)), 0, 10
     )
@@ -84,15 +86,25 @@ def make_frame(n: int = N_ROWS, seed: int = 7) -> pd.DataFrame:
     pay[rng.random(n) < 0.01] = 5.0
     pay[rng.random(n) < 0.01] = 5e7
     pick = lambda options, weights: rng.choice(options, n, p=weights)  # noqa: E731
+
+    def by_remote(options, remote_weights, other_weights):
+        return np.where(remote, pick(options, remote_weights), pick(options, other_weights))
+
     return pd.DataFrame(
         {
             "RemoteWork": np.where(remote, "Remote", "In-person"),
             "JobSat": satisfaction,
             "WorkExp": experience,
-            "OrgSize": pick(["Small", "Medium", "Large"], [0.3, 0.4, 0.3]),
-            "Age": pick(["18-24", "25-34", "35-44", "45+"], [0.15, 0.4, 0.3, 0.15]),
-            "EdLevel": pick(["Secondary", "Bachelor", "Master"], [0.2, 0.5, 0.3]),
-            "Country": pick(["US", "DE", "IN", "BR"], [0.4, 0.2, 0.25, 0.15]),
+            "OrgSize": by_remote(["Small", "Medium", "Large"], [0.5, 0.3, 0.2], [0.2, 0.4, 0.4]),
+            "Age": by_remote(
+                ["18-24", "25-34", "35-44", "45+"], [0.1, 0.3, 0.35, 0.25], [0.2, 0.5, 0.25, 0.05]
+            ),
+            "EdLevel": by_remote(
+                ["Secondary", "Bachelor", "Master"], [0.1, 0.4, 0.5], [0.3, 0.5, 0.2]
+            ),
+            "Country": by_remote(
+                ["US", "DE", "IN", "BR"], [0.55, 0.2, 0.1, 0.15], [0.25, 0.2, 0.4, 0.15]
+            ),
             "ConvertedCompYearly": pay.round(0),
             "AISelect": pick(["Daily", "Sometimes", "No"], [0.4, 0.3, 0.3]),
         }
@@ -106,6 +118,7 @@ def snapshot_dict(
     split_kind: str = "two_way",
     requirements: bool = True,
     unit_shift: bool = False,
+    unit_break: bool = False,
 ) -> dict[str, Any]:
     """The snapshot of the dataset stage for ``make_frame``'s table."""
     dictionary = [
@@ -183,6 +196,19 @@ def snapshot_dict(
                     if unit_shift
                     else []
                 ),
+                *(
+                    [
+                        {
+                            "id": "break:WorkExp:by:Country",
+                            "kind": "unit_break",
+                            "columns": ["WorkExp", "Country"],
+                            "cut": 19.0,
+                            "text": "WorkExp changes sharply where Country reaches 19",
+                        }
+                    ]
+                    if unit_break
+                    else []
+                ),
             ],
         },
         "dictionary": dictionary,
@@ -252,6 +278,8 @@ class StubCtx:
         self.files: dict[str, bytes] = {}
         self.jobs: Callable[[JobRequest], JobResult] | None = None
         self.sent: list[JobRequest] = []
+        #: The jobs the prelude sent for the default covariates, kept apart from ``sent``.
+        self.screened: list[JobRequest] = []
         self.asked: list[str] = []
         #: What the researcher answers a question with: ``by`` and the chosen option id.
         self.reply: tuple[str, str, str] = ("researcher", "approve", "")
@@ -324,6 +352,7 @@ def world(
     platform_frame: pd.DataFrame | None = None,
     prior_unseals: list[PriorUnseal] | None = None,
     journal: Journal | None = None,
+    jobs: Callable[[JobRequest], JobResult] | None = None,
     **snapshot_options: Any,
 ) -> tuple[StubCtx, Workspace]:
     """A workspace after the prelude. With ``platform_frame`` the run holds that table as the
@@ -348,7 +377,7 @@ def world(
     ctx = StubCtx(
         ExperimentDesignSettings(**{**FAST, **(settings or {})}), params, files, prior_unseals
     )
-    ctx.jobs = (
+    ctx.jobs = jobs or (
         no_data_host
         if platform_frame is not None
         else host(frame if frame is not None else make_frame())
@@ -357,6 +386,7 @@ def world(
     with bound_workspace(ws):
         for step in PRELUDE:
             step(ctx, ws)  # type: ignore[arg-type]
+    ctx.screened, ctx.sent = ctx.sent, []
     return ctx, ws
 
 
@@ -400,12 +430,12 @@ ESTIMANDS = {
         },
         {
             "hypothesis_id": "H2",
-            "effect_measure": "mean_difference",
+            "effect_measure": "linear_coefficient",
             "population": "employed professional developers",
             "exposure": {"variable": "RemoteWork", "contrast": ["In-person", "Remote"]},
             "outcome": {"variable": "ConvertedCompYearly", "transform": "log"},
             "intercurrent": {"strategy": "while_on_treatment", "note": "no change of setting"},
-            "summary_measure": "difference in mean log yearly pay",
+            "summary_measure": "adjusted difference in mean log yearly pay",
         },
         {
             "hypothesis_id": "H3",
@@ -450,7 +480,8 @@ PROGRAMS = [
     },
     {
         "hypothesis_id": "H2",
-        "family": "mean_difference",
+        "family": "linear_regression",
+        "covariates": COVARIATES,
         "reference_level": "In-person",
         "transforms": [{"kind": "log", "variables": ["ConvertedCompYearly"]}],
     },
@@ -506,7 +537,7 @@ ROBUSTNESS = [
             {
                 "name": "rank test",
                 "change": "compare ranks",
-                "program": {"family": "rank_difference"},
+                "program": {"family": "rank_difference", "covariates": []},
             }
         ],
         "negative_control_variable": "EdLevel",
@@ -535,7 +566,9 @@ VALIDATION = [
     {
         "hypothesis_id": "H2",
         "source_id": "validation",
-        "column_map": {c: f"{c}_v2" for c in ("RemoteWork", "ConvertedCompYearly")},
+        "column_map": {
+            c: f"{c}_v2" for c in ("RemoteWork", "ConvertedCompYearly", "WorkExp", "OrgSize", "Age")
+        },
     },
     {
         "hypothesis_id": "H3",
@@ -585,6 +618,7 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         ("design_diagnosis", [{}]),
         ("external_validation", VALIDATION),
         ("forecasts", [FORECASTS]),
+        ("timing", [{}]),
         ("prior_knowledge", [{}]),
     ]
     tool = {
@@ -598,6 +632,7 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         "design_diagnosis": "run_diagnosis",
         "external_validation": "set_external_validation",
         "forecasts": "record_forecasts",
+        "timing": "confirm_timing",
         "prior_knowledge": "record_prior_knowledge",
     }
     for item, calls in steps:
@@ -606,7 +641,7 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         for args in calls:
             if item == "decision_rules":
                 decline_convention(ctx, ws, args["hypothesis_id"])
-            if item == "prior_knowledge":
+            if item in ("timing", "prior_knowledge"):
                 ctx.reply = ("researcher", "approve", "")  # I have seen none of the data values
             result = call(ctx, ws, tool[item], **args)
             assert "error" not in result, (item, result)

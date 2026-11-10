@@ -14,7 +14,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import programs, releases
+from logos_experiment_design import covariates, programs, releases
 from logos_experiment_design.programs import fixed_variables
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.workspace import mapping, put
@@ -29,8 +29,8 @@ class Choice(BaseModel):
     covariates: list[str] = Field(
         default_factory=list,
         description="Adjustment variables. For a causal claim they equal the adjustment set; for "
-        "any other claim they equal the covariates the hypothesis names; less the "
-        "waived_covariates.",
+        "any other claim they equal the default covariates code chose (the hypothesis's "
+        "covariates in the workspace) and the added_covariates; less the waived_covariates.",
     )
     reference_level: str | None = Field(
         None, description="The exposure level the effect is measured against."
@@ -87,6 +87,13 @@ class ProgramArgs(Choice):
         "an entry only when the researcher typed a refusal in this stage and the reason quotes "
         "it. The plan records each one as a limitation, and the actor is the researcher.",
     )
+    added_covariates: list[Waiver] = Field(
+        default_factory=list,
+        description="Columns the program adds to the default covariates of a claim that is not "
+        "causal. Code accepts an entry only when the researcher typed a request in this stage, the "
+        "reason quotes it and the column is measured before the exposure and is no key. The plan "
+        "records each one as a limitation, and the actor is the researcher.",
+    )
     waived_units: list[Waiver] = Field(
         default_factory=list,
         description="Columns the snapshot flags as recorded in another unit in some rows that the "
@@ -123,10 +130,19 @@ def _set(ctx: RunContext, args: ProgramArgs) -> dict[str, Any]:
         return refuse("define the estimands first; the program takes its variables from them")
     choice = args.model_dump(
         mode="json",
-        exclude={"hypothesis_id", "tail_choices", "waived_covariates", "waived_units"},
+        exclude={
+            "hypothesis_id",
+            "tail_choices",
+            "waived_covariates",
+            "added_covariates",
+            "waived_units",
+        },
     )
     waived = {w.name: w.reason for w in args.waived_covariates}
     if found := programs.waiver_problems(ws, hid, waived):
+        return refuse(first(found))
+    added = {w.name: w.reason for w in args.added_covariates}
+    if found := covariates.addition_problems(ws, hid, added):
         return refuse(first(found))
     unit_waived = {w.name: w.reason for w in args.waived_units}
     if found := programs.unit_waiver_problems(ws, hid, unit_waived):
@@ -143,6 +159,9 @@ def _set(ctx: RunContext, args: ProgramArgs) -> dict[str, Any]:
     if waived != programs.waived_of(ws, hid):
         kept = {k: v for k, v in mapping(ws, "waivers").items() if k != hid}
         put(ws, "waivers", {**kept, **({hid: waived} if waived else {})})
+    if added != covariates.added_of(ws, hid):
+        kept = {k: v for k, v in mapping(ws, covariates.ADDITIONS).items() if k != hid}
+        put(ws, covariates.ADDITIONS, {**kept, **({hid: added} if added else {})})
     if unit_waived != programs.unit_waived_of(ws, hid):
         kept = {k: v for k, v in mapping(ws, "unit_waivers").items() if k != hid}
         put(ws, "unit_waivers", {**kept, **({hid: unit_waived} if unit_waived else {})})
@@ -166,6 +185,9 @@ def program_tools() -> list[HarnessTool]:
                 "A covariate the claim adjusts for stays in the program unless the researcher "
                 "typed a refusal in this stage that asks to drop it: then pass "
                 "waived_covariates with {name, reason} quoting their words. "
+                "A column code did not choose joins a claim that is not causal only when the "
+                "researcher typed a request in this stage that asks for it: then pass "
+                "added_covariates with {name, reason} quoting their words. "
                 "A column the snapshot flags as recorded in another unit in some rows needs a "
                 "population filter on its context column that leaves those rows out, or a "
                 "typed refusal of the researcher passed in waived_units. "

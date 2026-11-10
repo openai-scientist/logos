@@ -15,6 +15,7 @@ from logos_engine.harness import Actor, Workspace
 from pydantic import ValidationError
 
 from logos_experiment_design import families, names
+from logos_experiment_design.covariates import prelude_covariates
 from logos_experiment_design.workspace import CLAIM_TYPES, LIMIT_FIELDS, put
 
 INVALID_PARAMS = "INVALID_PARAMS"
@@ -33,6 +34,7 @@ _HYPOTHESIS_FIELDS = (
     "evidence_trail",
     "prior_effect_range",
     "falsification",
+    "origin",
 )
 
 
@@ -162,7 +164,11 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
             k: split.get(k)
             for k in ("kind", "fractions", "sizes", "n_complete", "mask_digest", "method")
         }
-        | {"required_n": split.get("required_n"), "unit_column": split.get("unit_column")},
+        | {
+            "required_n": split.get("required_n"),
+            "unit_column": split.get("unit_column"),
+            "analysis_unit": split.get("analysis_unit"),
+        },
         Actor.code,
     )
     put(
@@ -192,6 +198,19 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         ],
         Actor.code,
     )
+    # A unit_break anomaly lists the column first, then the column whose value marks the cut.
+    put(
+        ws,
+        "unit_breaks",
+        [
+            {"column": a["columns"][0], "by": a["columns"][1], "cut": a.get("cut")}
+            for a in (body.get("profile") or {}).get("anomalies") or []
+            if a.get("kind") == "unit_break"
+            and len(a.get("columns") or []) == 2
+            and a.get("cut") is not None
+        ],
+        Actor.code,
+    )
     # A column with no levels (an identifier, a measured number) cannot name a population by a
     # filter: the requirement becomes a limitation that the plan states.
     no_levels = {
@@ -218,4 +237,4 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
 
 
-PRELUDE = [prelude_inputs]
+PRELUDE = [prelude_inputs, prelude_covariates]

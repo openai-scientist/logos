@@ -21,27 +21,37 @@ _NEXT_STEP = {
 }
 
 
+#: Closes the statement of the inconclusive row, which also holds for a result that the other
+#: adjustment sets of the plan do not bear out (the execution stage applies the limit).
+LIMIT_SENTENCE = (
+    " This verdict also holds when a supported, equivalent or trivial result is not borne out by "
+    "the other adjustment sets of the plan; the reason then names each set."
+)
+
+
 def _ref(hid: str, field: str) -> str:
     return "{{ref:" + f"{hid}.{field}" + "}}"
 
 
 def _equivalence_rows(
-    hid: str, lead: str, exploratory: bool, margin_kind: str
+    hid: str, lead: str, exploratory: bool, margin_kind: str, thing: str
 ) -> list[dict[str, Any]]:
     """The table of a hypothesis that predicts no effect beyond the SESOI (direction "≈ 0"). The
     six verdicts keep their names: ``supported`` is equivalence, ``contradicted`` is an effect
-    beyond the margin, ``trivial`` and ``equivalent`` have no separate meaning. Every row reads
-    the interval of level 1 - 2 alpha, the one two one-sided tests at alpha use."""
+    beyond the margin, ``trivial`` and ``equivalent`` have no separate meaning. Equivalence is the
+    p value of the two one-sided tests, Holm-adjusted over the family, below alpha; the interval
+    of level 1 - 2 alpha is the one those tests use at alpha, and it is the one the rows print."""
     estimate, interval, sesoi = _ref(hid, "estimate"), _ref(hid, "interval90"), _ref(hid, "sesoi")
     never = {"never": True}
     return [
         {
             "verdict": "supported",
-            "condition": {"equivalence_interval_within_sesoi": True},
+            "condition": {"tost_p_below_adjusted_alpha": True},
             "statement": (
                 f"{lead}The data support the hypothesis: the estimate is {estimate} with "
-                f"equivalence interval {interval}, and the whole interval lies inside the margin "
-                f"of {sesoi} around zero, so the estimate is within the margin the plan set. "
+                f"equivalence interval {interval}, and the equivalence test, adjusted for the "
+                f"family, shows the {thing} inside the margin of {sesoi} around zero, so the "
+                "estimate is within the margin the plan set. "
                 "This is an association not adjusted for unmeasured causes, not proof of no "
                 f"effect.{margin_kind}"
             ),
@@ -63,7 +73,7 @@ def _equivalence_rows(
                 f"{lead}The data contradict the hypothesis: the estimate is {estimate} with "
                 f"equivalence interval {interval}, and the whole interval lies outside the margin "
                 f"of {sesoi} "
-                "around zero, so the effect is beyond the margin."
+                f"around zero, so the {thing} is beyond the margin."
             ),
             "next_step": _NEXT_STEP["contradicted"].value,
         },
@@ -83,7 +93,7 @@ def _equivalence_rows(
                 f"{lead}The data do not settle the question: the estimate is {estimate} with "
                 f"equivalence interval {interval}, and the interval is neither inside nor outside "
                 "the margin "
-                f"of {sesoi} around zero."
+                f"of {sesoi} around zero.{LIMIT_SENTENCE}"
             ),
             "next_step": _NEXT_STEP["inconclusive"].value,
         },
@@ -103,8 +113,19 @@ def _not_computed(lead: str) -> dict[str, Any]:
     }
 
 
-def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str, Any]]:
-    """One row per verdict. Statements name values only through ``{{ref:...}}`` placeholders."""
+def interpretation(
+    hid: str, rule: dict[str, Any], label: str, emulation_held: bool = True
+) -> list[dict[str, Any]]:
+    """One row per verdict. Statements name values only through ``{{ref:...}}`` placeholders. When
+    the target trial emulation does not hold, the rows say association where they would say effect
+    and a verdict that favours the hypothesis states that the estimate is an adjusted
+    association."""
+    thing = "effect" if emulation_held else "association"
+    adjusted = (
+        ""
+        if emulation_held
+        else " This is an adjusted association, not the effect a randomised trial would give."
+    )
     estimate, interval = _ref(hid, "estimate"), _ref(hid, "interval")
     interval90 = _ref(hid, "interval90")
     sesoi, p_value = _ref(hid, "sesoi"), _ref(hid, "p_value")
@@ -117,7 +138,7 @@ def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str,
         else ""
     )
     if direction == "≈ 0":
-        return _equivalence_rows(hid, lead, exploratory, margin_kind)
+        return _equivalence_rows(hid, lead, exploratory, margin_kind, thing)
     predicted = {"> 0": "positive", "< 0": "negative"}.get(direction, "either")
     opposite = {"positive": "negative", "negative": "positive"}.get(predicted)
 
@@ -133,22 +154,24 @@ def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str,
             "condition": {
                 "p_below_adjusted_alpha": True,
                 "sign": "predicted",
-                "interval_within_sesoi": False,
+                "tost_p_below_adjusted_alpha": False,
             },
             "statement": (
                 f"{lead}The data support the hypothesis: the estimate is {estimate} with interval "
                 f"{interval}, the p value is {p_value}, below the adjusted level, {sign_clause}, "
-                f"and the interval is not inside the margin of {sesoi} around zero."
+                f"and the equivalence test does not show the {thing} inside the margin of {sesoi} "
+                f"around zero.{adjusted}"
             ),
             "next_step": supported_step.value,
         },
         {
             "verdict": "trivial",
-            "condition": {"p_below_adjusted_alpha": True, "interval_within_sesoi": True},
+            "condition": {"p_below_adjusted_alpha": True, "tost_p_below_adjusted_alpha": True},
             "statement": (
                 f"{lead}The estimate is {estimate} with interval {interval}. It differs from "
-                f"zero, but the whole interval lies inside the margin of {sesoi} around zero, so "
-                "the difference is too small to matter."
+                f"zero, but the equivalence test, adjusted for the family, shows the {thing} "
+                f"inside the margin of {sesoi} around zero (equivalence interval {interval90}), "
+                f"so the difference is smaller than the margin the plan set.{adjusted}{margin_kind}"
             ),
             "next_step": _NEXT_STEP["trivial"].value,
         },
@@ -169,7 +192,7 @@ def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str,
             "statement": (
                 f"{lead}The data contradict the hypothesis: the estimate is {estimate} with "
                 f"interval {interval}, the p value is {p_value}, below the adjusted level, and the "
-                f"sign is {opposite} while the hypothesis predicted a {predicted} sign."
+                f"sign is {opposite} while the hypothesis predicted a {predicted} sign.{adjusted}"
             ),
         }
     contradicted["next_step"] = _NEXT_STEP["contradicted"].value
@@ -179,13 +202,14 @@ def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str,
             "verdict": "equivalent",
             "condition": {
                 "p_below_adjusted_alpha": False,
-                "equivalence_interval_within_sesoi": True,
+                "tost_p_below_adjusted_alpha": True,
             },
             "statement": (
                 f"{lead}The estimate lies within the margin the plan set: the p value is "
-                f"{p_value}, not below the adjusted level, and the equivalence interval lies "
-                f"inside the margin of {sesoi} around zero (estimate {estimate}, equivalence "
-                f"interval {interval90}). This is an association not adjusted for unmeasured "
+                f"{p_value}, not below the adjusted level, and the equivalence test, adjusted "
+                f"for the family, shows the {thing} inside the margin of {sesoi} around zero "
+                f"(estimate {estimate}, equivalence interval {interval90}). This is an "
+                "association not adjusted for unmeasured "
                 f"causes, not proof of no effect.{margin_kind}"
             ),
             "next_step": _NEXT_STEP["equivalent"].value,
@@ -196,7 +220,7 @@ def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str,
             "statement": (
                 f"{lead}The data do not settle the question: the estimate is {estimate} with "
                 f"interval {interval} and the p value is {p_value}, and none of the other "
-                "verdicts holds."
+                f"verdicts holds.{LIMIT_SENTENCE}"
             ),
             "next_step": _NEXT_STEP["inconclusive"].value,
         },

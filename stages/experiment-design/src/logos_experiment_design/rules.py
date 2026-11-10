@@ -48,9 +48,21 @@ ENGINE = (
         "items:check_adjustment",
     ),
     Rule(
-        "For a claim that is not causal, the covariates of the program are exactly the covariates "
-        "the hypothesis names",
+        "For a claim that is not causal, the covariates of the program are exactly the default "
+        "covariates and the columns added",
         "items:check_adjustment",
+    ),
+    Rule(
+        "code refuses a diagram whose set lacks one",
+        "covariates:diagram_gap",
+    ),
+    Rule(
+        "Code refuses an addition without that request",
+        "covariates:addition_problems",
+    ),
+    Rule(
+        "a covariate the hypothesis stage named is ignored",
+        "covariates:apply_defaults",
     ),
     Rule(
         "The diagram draws every confounder the hypothesis names",
@@ -83,6 +95,23 @@ ENGINE = (
         "tools.prior:prior_pending",
     ),
     Rule(
+        "lock_plan is refused until confirm_timing has run",
+        "tools.timing:timing_pending",
+    ),
+    Rule(
+        "are reserved names that code adds: a fork of yours may not take them",
+        "tools.robustness:entry_problems",
+    ),
+    Rule(
+        "a smaller spread gap would, if the real spread were that much larger, take the power "
+        "below min_power",
+        "science.label:label_limits",
+    ),
+    Rule(
+        "the diagnosed power is the twin's power scaled down by the variance",
+        "science.noncentrality:collinearity_entry",
+    ),
+    Rule(
         "Code refuses a waiver when the researcher typed no refusal",
         "programs:waiver_problems",
     ),
@@ -91,8 +120,20 @@ ENGINE = (
         "programs:unit_problems",
     ),
     Rule(
+        "The unit_breaks item is red until then, and its reason names the column and the break",
+        "programs:break_problems",
+    ),
+    Rule(
+        "code keeps it and the plan states it as a limitation",
+        "items:keep_unit_breaks",
+    ),
+    Rule(
         "pass waived_units with an entry {name, reason} for the column",
         "programs:unit_waiver_problems",
+    ),
+    Rule(
+        "must be one that clusters its standard errors by that unit",
+        "programs:cluster_problems",
     ),
     Rule(
         "A variable that a population filter holds at one value is not a covariate",
@@ -158,6 +199,15 @@ ENGINE = (
         "tools.decision:_confirm_margin",
     ),
     Rule("the kind literature takes no typed sesoi", "tools.decision:literature_value"),
+    Rule("the kind literature is refused", "tools.decision:_kind_problems"),
+    Rule(
+        "The convention is refused on a raw column whose tails are heavy",
+        "tools.decision:_tail_reason",
+    ),
+    Rule(
+        "divided by the released spread of the exposure",
+        "tools.decision:_log_odds_convention",
+    ),
     Rule("the margin is the convention itself", "tools.decision:capped_correlation"),
     Rule("the kind instrument is kept with a limitation", "plan:_rule"),
     Rule(
@@ -179,6 +229,11 @@ ENGINE = (
         "tools.decision:rule_problems",
     ),
     Rule(
+        "the researcher has said they already looked at the data or an earlier run on this file "
+        "unsealed the same claim",
+        "workspace:seen_limits",
+    ),
+    Rule(
         "it clears min_power by less than power_mcse_factor Monte Carlo errors",
         "science.label:label_limits",
     ),
@@ -188,7 +243,7 @@ ENGINE = (
     ),
     Rule(
         "gives the decision rule of each hypothesis it diagnoses the label the diagnosis allows",
-        "tools.diagnosis:_settle_label",
+        "tools.diagnosis:settle_label",
     ),
     Rule(
         "Code allows it only when two different programs of that hypothesis failed on the twin",
@@ -228,6 +283,10 @@ ENGINE = (
         "effect each hypothesis whose current program is the second one that does not compute",
         "items:set_aside_undiagnosed",
     ),
+    Rule(
+        "set_aside refuses it and code never sets it aside",
+        "tools.aside:aside_problem",
+    ),
     Rule("is not met; make the program cheaper", "items:check_design_diagnosis"),
     Rule(
         "each hypothesis maps the variables of its program to the validation columns",
@@ -256,6 +315,7 @@ class Requirement(NamedTuple):
     level: str  # "must" | "should"
     status: str  # "check" | "guidance" | "different" | "missing"
     detail: str  # "module:function" for check; the reason for different or missing; "" for guidance
+    proof: str = ""  # "path::test" from the repo root: a test with reference value and violation
 
 
 class MethodCard(NamedTuple):
@@ -490,7 +550,10 @@ METHOD_CARDS = (
                 "the stage asks for a causal diagram and an adjustment set that blocks every "
                 "backdoor path (science.dag:backdoor_problems), which is a stronger demand than "
                 "the disjunctive cause criterion and needs more knowledge of the causes; a cause "
-                "of the outcome alone that blocks no path is not required",
+                "of the outcome alone that blocks no path is not required. Code adds a default: "
+                "every column measured before the exposure that is related to it "
+                "(covariates:apply_defaults) must be in the set, a proxy for a cause of the "
+                "exposure; the relation with the outcome never picks a column",
             ),
             # (level assigned)
             Requirement(
@@ -499,6 +562,7 @@ METHOD_CARDS = (
                 "must",
                 "check",
                 "science.dag:backdoor_problems",
+                "stages/experiment-design/tests/unit/science/test_dag.py::test_mediator_is_refused",
             ),
             # (level assigned)
             Requirement(
@@ -548,6 +612,8 @@ METHOD_CARDS = (
                 "must",
                 "check",
                 "science.dag:backdoor_problems",
+                "stages/experiment-design/tests/unit/science/test_dag.py"
+                "::test_an_unmeasured_confounder_locks_only_when_it_is_declared_as_residual",
             ),
             # (level assigned)
             Requirement(
@@ -663,6 +729,24 @@ METHOD_CARDS = (
                 "different",
                 "a declared fallback switches when the main program does not converge "
                 "(programs:problems); a violated assumption has no plan",
+            ),
+        ),
+    ),
+    # Van den Akker question 19 asks for the statistical model; a column recorded in two units
+    # across a cut gives one slope over two scales, so the plan filters it, leaves it out or
+    # states the break as a limitation.
+    MethodCard(
+        "unit_breaks",
+        _VDA,
+        _VDA_SOURCE,
+        (
+            Requirement(
+                "Specify the model so that no column enters on two units of measurement: filter "
+                "the population on the context column of a unit break, or leave the column out "
+                "(question 19).",
+                "should",
+                "check",
+                "items:check_unit_breaks",
             ),
         ),
     ),
@@ -1207,10 +1291,15 @@ BOUNDARIES = (
     Boundary("set_aside", "check", "tools.aside:aside_problem"),
     Boundary("hypotheses.claim_type", "derive", "plan:_hypothesis"),
     Boundary("hypotheses.role", "derive", "plan:_hypothesis"),
+    Boundary("hypotheses.origin", "derive", "plan:_hypothesis"),
     Boundary("hypotheses.outcome_requirements", "derive", "plan:_hypothesis"),
     Boundary("hypotheses.population_limitations", "derive", "prelude:prelude_inputs"),
     # Only the researcher's recorded reply enters; an agent's text is never a reply.
     Boundary("hypotheses.prior_knowledge", "derive", "workspace:prior_knowledge_of"),
+    # Only the researcher's recorded reply, or a time axis of file or codebook on every column of
+    # the planned set, confirms the timing; the status is stored beside the forks of the plan.
+    Boundary("robustness.timing_confirmed", "derive", "timing:timing_of"),
+    Boundary("robustness.timing_source", "derive", "timing:timing_of"),
     # Code requires every field, the intercurrent strategy from the five named ones, a contrast
     # that fits the exposure's type and released labels, and variables that are the hypothesis's.
     # The effect measure must be one a registry family fitting the variables can produce. The
@@ -1242,6 +1331,12 @@ BOUNDARIES = (
     Boundary("hypotheses.program", "check", "items:check_programs"),
     Boundary("hypotheses.tail_choices", "check", "items:tail_problems"),
     Boundary("hypotheses.waived_covariates", "check", "programs:waiver_problems"),
+    # Code chooses the default covariates from the relation of each candidate with the exposure and
+    # states the choice, the candidates left out and the names an agent gave that were ignored. A
+    # column added at the researcher's request needs words they typed; it must be measured before
+    # the exposure and no key.
+    Boundary("hypotheses.added_covariates", "check", "covariates:addition_problems"),
+    Boundary("hypotheses.covariate_notes", "derive", "covariates:limitation_texts"),
     # The label must equal what the current diagnosis allows (power against min_power and its
     # recorded limits). Before a diagnosis exists the label is not tested.
     Boundary("hypotheses.label", "check", "tools.decision:rule_problems"),
@@ -1256,10 +1351,15 @@ BOUNDARIES = (
     Boundary(
         "hypotheses.decision_rule.sesoi_source_kind", "check", "tools.decision:_kind_problems"
     ),
-    # The number must be above zero and inside the bounds of its metric. For a literature source
-    # nothing tests that the number is the one the card gives. An instrument source is asked of the
-    # researcher like a researcher source; with nobody present the plan states a limitation.
+    # The number must be above zero and inside the bounds of its metric. A literature source is
+    # accepted only when code reads a published correlation of a cited card and computes the number
+    # from it; a typed number is refused, as the hand-off holds no card text to find it in. An
+    # instrument source is asked of the researcher like a researcher source; with nobody present
+    # the plan states a limitation.
     Boundary("hypotheses.decision_rule.sesoi", "check", "tools.decision:rule_problems"),
+    # The unit of the margin and the smallest effect the diagnosed power detects come from code.
+    Boundary("hypotheses.decision_rule.sesoi_unit", "derive", "plan:margin_unit"),
+    Boundary("hypotheses.decision_rule.mde", "derive", "plan:_rule"),
     # The words are only tested for presence; the Methodologist checks that the rule matches
     # its source.
     Boundary("hypotheses.decision_rule.sesoi_source", "bound", "tools.decision:rule_problems"),

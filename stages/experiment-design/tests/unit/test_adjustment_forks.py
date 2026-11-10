@@ -43,8 +43,9 @@ def test_the_agents_own_forks_stay_and_the_floor_counts_only_them(planned):
 
 def test_a_family_without_covariates_gets_no_comparison_fork(planned):
     _, ws = planned
-    for hid in ("H2", "H3"):
-        assert not any(f.get("comparison") for f in _forks(ws, hid).values())
+    # H3 has no default covariate (its exposure is unrelated to every column), H2 adjusts
+    assert not any(f.get("comparison") for f in _forks(ws, "H3").values())
+    assert any(f.get("comparison") for f in _forks(ws, "H2").values())
 
 
 def _own_world(tmp_path):
@@ -89,6 +90,19 @@ def test_a_column_after_the_outcome_an_identifier_and_a_date_are_not_in_the_wide
     assert {"Age", "OrgSize", "EdLevel"}.isdisjoint(wide) and "AISelect" in wide
 
 
+def test_a_column_with_the_role_filter_is_not_in_the_wide_set_and_a_real_covariate_is(tmp_path):
+    ws = _own_world(tmp_path)
+    _with_programs(ws, covariates=[])
+    assert {"OrgSize", "AISelect"} <= set(adjustment.wide_set(ws, mapping(ws, "programs")["H1"]))
+    rows = copy.deepcopy(ws.get("variables"))
+    for row in rows:
+        if row["column"] == "OrgSize":
+            row["role"] = "filter"
+    put(ws, "variables", rows, Actor.code)
+    wide = adjustment.wide_set(ws, mapping(ws, "programs")["H1"])
+    assert "OrgSize" not in wide and "AISelect" in wide
+
+
 def test_a_near_copy_of_an_outcome_is_not_in_the_wide_set_and_another_column_is(tmp_path):
     ws = _own_world(tmp_path)
     _with_programs(ws, covariates=[])
@@ -126,7 +140,7 @@ def test_the_sap_and_the_preregistration_state_that_a_wide_set_is_a_comparison(p
     _, ws = planned
     for text in (render_sap(plan.assemble(ws)), render_preregistration(plan.assemble(ws))):
         assert "wide_adjustment" in text
-        assert "only a comparison and may hold a mediator or a collider" in text
+        assert "limit its verdict" in text
 
 
 def test_the_comparison_forks_stay_out_of_the_design_diagnosis(planned):

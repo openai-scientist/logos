@@ -9,6 +9,7 @@ from collections.abc import Collection
 from typing import Any
 
 from logos_analysis.program import program_sha256
+from logos_analysis.registry.regression import CLUSTER_FAMILIES
 from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
 from logos_engine.harness import Workspace
 
@@ -253,6 +254,50 @@ def unit_problems(
     ]
 
 
+def _keeps_one_side(row_filter: dict[str, Any], item: dict[str, Any]) -> bool:
+    """Whether a population filter keeps only rows on one side of a unit break: a numeric range on
+    the context column that ends below the cut, or starts at or above it (the break is where the
+    context column reaches the cut). A filter by levels cannot be placed against a numeric cut, so
+    it does not count."""
+    if row_filter["variable"] != item["by"] or item.get("cut") is None:
+        return False
+    low, high = row_filter.get("min"), row_filter.get("max")
+    return (high is not None and high < item["cut"]) or (low is not None and low >= item["cut"])
+
+
+def break_limitations(ws: Workspace, hid: str, program: dict[str, Any]) -> list[dict[str, Any]]:
+    """The columns with a unit break that the program reads, each with how the plan treats it: a
+    population filter on the context column is ``handled``, the break is ``kept`` after the repair
+    ended, or it is ``open``. A column the program leaves out is not listed."""
+    reads = set(read_columns(program, variables_of(ws)))
+    kept = set(mapping(ws, "unit_breaks_kept").get(hid) or [])
+    found = []
+    for item in ws.get("unit_breaks") or []:
+        if item["column"] not in reads:
+            continue
+        if any(_keeps_one_side(f, item) for f in program.get("population") or []):
+            how = "handled"
+        else:
+            how = "kept" if item["column"] in kept else "open"
+        found.append({**item, "how": how})
+    return found
+
+
+def break_problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
+    """A column with a unit break that the snapshot records may not stay in a program unless its
+    population has a filter on the context column of the break, or the program leaves it out."""
+    return [
+        f"{hid}: {b['column']} changes sharply where {b['by']} reaches {b['cut']:.0f} (a unit "
+        f"break of the snapshot), so its values on the two sides of the cut may be in different "
+        "units. "
+        f"Add a population filter on {b['by']} that keeps one side of the cut, or leave "
+        f"{b['column']} out of the program (outcome, exposure or covariate); if neither is "
+        "possible, the plan states the break as a limitation"
+        for b in break_limitations(ws, hid, program)
+        if b["how"] == "open"
+    ]
+
+
 def unit_waiver_problems(ws: Workspace, hid: str, waived: dict[str, str]) -> list[str]:
     """Why a column of mixed units may not be kept: the researcher typed no refusal in this stage,
     the column is not flagged, or its reason does not quote them."""
@@ -279,6 +324,26 @@ def unit_waiver_problems(ws: Workspace, hid: str, waived: dict[str, str]) -> lis
                 f"({QUOTE_WORDS} consecutive words of them); they wrote: {shown}"
             )
     return found
+
+
+def cluster_problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
+    """When the snapshot names an analysis unit (a column whose units the rows repeat), the family
+    and every fallback of a program must be one that clusters its standard errors by that unit; the
+    others treat the rows as independent and report a precision the data do not have."""
+    column = mapping(ws, "split").get("analysis_unit")
+    if not column:
+        return []
+    clustering = sorted(f.value for f in CLUSTER_FAMILIES)
+    used = [
+        ("family", program.get("family")),
+        *(("fallback", f.get("use")) for f in program.get("fallbacks") or []),
+    ]
+    return [
+        f"{hid}: the rows repeat the units of {column}, and the {role} {name} does not cluster its "
+        f"standard errors by them; use one of {', '.join(clustering)}"
+        for role, name in used
+        if name not in clustering
+    ]
 
 
 def problems(
@@ -369,6 +434,7 @@ def problems(
                 f"{column} that keeps the levels the population names (show_levels lists them)"
             )
     found += unit_problems(ws, hid, program, unit_waived)
+    found += cluster_problems(ws, hid, program)
     if family in {f.value for f in CONVERGENCE_FAMILIES} and not any(
         f.get("when") == "not_converged" for f in program.get("fallbacks") or []
     ):

@@ -56,7 +56,7 @@ def _confounders_of(hypothesis: dict[str, Any]) -> list[str]:
     return [str(n) for n in named if n]
 
 
-#: How the dictionary's time axis of the exposure reads when it does not put the exposure first.
+#: How the dictionary's time axis of the exposure reads when it does not mark it ``before``.
 _UNORDERED = {
     "concurrent": "is recorded at the same time as",
     "unknown": "has no known time order with",

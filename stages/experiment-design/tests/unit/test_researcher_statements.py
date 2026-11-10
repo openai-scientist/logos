@@ -10,6 +10,7 @@ from logos_engine.harness import ActionPipeline, Actor, Outcome, effective_level
 
 from logos_experiment_design.tools import ACTIONS, design_tools
 from logos_experiment_design.tools.prior import KEY
+from logos_experiment_design.tools.timing import CONFIRM_TIMING
 from tests.support import world
 
 PRIOR = "experiment_design.record_prior_knowledge"
@@ -42,7 +43,7 @@ def test_the_tool_that_writes_as_the_researcher_puts_the_question_itself_and_ask
         presets={"experiment_design": Preset.milestones}, presence=Presence.present
     )
     found = {ht.action for ht in design_tools() if "Actor.user" in inspect.getsource(ht.tool.run)}
-    assert found == {PRIOR}
+    assert found == {PRIOR, CONFIRM_TIMING.name}
     # the pipeline asks nothing for it, because the tool's own question is the one that records
     # the reply; a rule of the pipeline here would put the same question twice
     assert effective_level(ACTIONS[PRIOR], policy, "experiment_design") is Level.auto

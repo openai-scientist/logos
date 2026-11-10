@@ -8,7 +8,7 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Answer, AskOption, Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
+from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, frame
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import releases
@@ -19,6 +19,7 @@ from logos_experiment_design.workspace import (
     DIRECTIONS,
     LABELS,
     hypothesis_of,
+    label_limits_of,
     limits_of,
     mapping,
     put,
@@ -44,9 +45,12 @@ SMALL_STANDARDIZED = 0.2
 #: depend on the unit the exposure is recorded in and equals the margin of the same relation read
 #: as a correlation.
 SMALL_R = 0.1
+#: The metric of logistic and ordinal regression: with a numeric exposure it is per unit of it.
+LOG_ODDS = "log_odds_ratio"
 #: The conventional small effect of the metrics that carry no units: Cohen's small r, V and
 #: eta-squared, the small A of Vargha and Delaney (0.56) minus one half, and Cohen's small d turned
-#: into a log odds ratio (d times pi over the square root of three).
+#: into a log odds ratio (d times pi over the square root of three). The log odds ratio is that
+#: value for a contrast of two groups or for one standard deviation of a numeric exposure.
 SMALL_BY_METRIC: dict[str, float] = {
     "pearson_r": SMALL_R,
     "spearman_rho": SMALL_R,
@@ -54,8 +58,15 @@ SMALL_BY_METRIC: dict[str, float] = {
     "a12_minus_half": 0.06,
     "eta_squared": 0.01,
     "epsilon_squared": 0.01,
-    "log_odds_ratio": round(SMALL_STANDARDIZED * math.pi / math.sqrt(3), 3),
+    LOG_ODDS: round(SMALL_STANDARDIZED * math.pi / math.sqrt(3), 3),
 }
+#: The metric whose estimate is a test statistic, not an effect size: it has no interval.
+NO_INTERVAL_METRIC = "likelihood_ratio"
+#: The metrics that never take a negative value, so a sign cannot be predicted on them.
+NON_NEGATIVE = frozenset(
+    {metric for metric, (low, _) in BOUNDS.items() if low >= 0} | {NO_INTERVAL_METRIC}
+)
+SIGNED_DIRECTIONS = ("> 0", "< 0")
 #: The option ids of the question to the researcher; they are the ids every approval gate uses.
 ACCEPT, DECLINE = "approve", "reject"
 CONVENTION_NOTE = (
@@ -90,7 +101,8 @@ class RuleArgs(BaseModel):
     )
     direction: Literal["> 0", "< 0", "!= 0", "≈ 0"] = Field(
         description="The prediction of the hypothesis (a sign, a difference of either sign, or "
-        "no effect beyond the SESOI); it must equal the prediction."
+        "no effect beyond the SESOI); it must equal the prediction. A metric that is never "
+        "negative (cramers_v, eta_squared, epsilon_squared) takes != 0 or ≈ 0 only."
     )
     label: Literal["confirmatory", "exploratory"] = Field(
         description="exploratory exactly when run_diagnosis names a label limit for the "
@@ -99,12 +111,12 @@ class RuleArgs(BaseModel):
     label_reason: str
 
 
-def label_for(ws: Workspace, entry: dict[str, Any]) -> str:
-    """The label a diagnosis allows: exploratory when its power is below min_power or when the
-    diagnosis recorded a limit (power within its Monte Carlo error of min_power, a twin whose
-    spread falls short of the release)."""
+def label_for(ws: Workspace, hid: str, entry: dict[str, Any]) -> str:
+    """The label a diagnosis allows: exploratory when its power is below min_power, or when a limit
+    of the diagnosis applies, or when the result may be seen (the researcher looked at the data, or
+    the claim is not fresh)."""
     below = entry["power"]["value"] < limits_of(ws).min_power
-    return "exploratory" if below or entry.get("label_limits") else "confirmatory"
+    return "exploratory" if below or label_limits_of(ws, hid, entry) else "confirmatory"
 
 
 def _metric(ws: Workspace, hid: str) -> str | None:
@@ -188,6 +200,8 @@ def convention_value(ws: Workspace, hid: str, small_r: float = SMALL_R) -> tuple
     others = "literature, instrument or researcher"
     if metric in ("pearson_r", "spearman_rho"):
         return small_r, ""
+    if metric == LOG_ODDS:
+        return _log_odds_convention(ws, hid)
     if metric in SMALL_BY_METRIC:
         return SMALL_BY_METRIC[metric], ""
     if metric not in OUTCOME_UNITS:
@@ -202,6 +216,8 @@ def convention_value(ws: Workspace, hid: str, small_r: float = SMALL_R) -> tuple
     if spread is None:
         return None, f"{hid}: the data host has released no spread of {outcome} yet"
     exposure = _numeric_exposure(ws, hid) if metric == "linear_coefficient" else None
+    if heavy := _tail_reason(ws, hid, [outcome] + ([exposure] if exposure else [])):
+        return None, heavy
     if exposure is None:
         return float(f"{SMALL_STANDARDIZED * spread:.4g}"), ""
     if _exposure_changed(ws, hid, exposure):
@@ -213,6 +229,47 @@ def convention_value(ws: Workspace, hid: str, small_r: float = SMALL_R) -> tuple
     if not per:
         return None, f"{hid}: the data host has released no spread of {exposure} yet"
     return float(f"{small_r * spread / per:.4g}"), ""
+
+
+def _tail_reason(ws: Workspace, hid: str, columns: list[str]) -> str | None:
+    """Why the convention cannot scale by the spread of a column in ``columns``: its tails are
+    heavy, so its standard deviation grows with the tail and not with the bulk of the rows, and a
+    margin built on it would call a large difference small. None when no column is heavy-tailed or
+    the release holds no quantiles to tell."""
+    limit = limits_of(ws).tail_ratio_limit
+    for name in columns:
+        ratio = releases.released_tail_ratio(ws, name)
+        if ratio is not None and ratio > limit:
+            return (
+                f"{hid}: {name} has heavy tails (its 1st-to-99th percentile range is {ratio:.1f} "
+                f"interquartile ranges, above {limit:g}), so a margin that is a share of its "
+                "standard deviation would grow with the tail; no generic convention fits it. Use "
+                "the kind literature, instrument or researcher instead"
+            )
+    return None
+
+
+def _log_odds_convention(ws: Workspace, hid: str) -> tuple[float | None, str]:
+    """The convention on a log odds ratio. A binary exposure is a contrast, so the small effect is
+    the metric's own value. A numeric exposure enters per unit, so the value is per released
+    standard deviation of the exposure and is divided by that spread: the margin does not depend
+    on the unit the exposure is recorded in."""
+    small = SMALL_BY_METRIC[LOG_ODDS]
+    exposure = _numeric_exposure(ws, hid)
+    if exposure is None:
+        return small, ""
+    others = "literature, instrument or researcher"
+    if _exposure_changed(ws, hid, exposure):
+        return None, (
+            f"{hid}: the convention divides by the spread of the exposure as the dictionary lists "
+            f"it, and {exposure} is transformed; use the kind {others} instead"
+        )
+    per = releases.released_sd(ws, exposure)
+    if not per:
+        return None, f"{hid}: the data host has released no spread of {exposure} yet"
+    if heavy := _tail_reason(ws, hid, [exposure]):
+        return None, heavy
+    return float(f"{small / per:.4g}"), ""
 
 
 def _published(ws: Workspace, hid: str) -> tuple[float, str] | None:
@@ -302,7 +359,14 @@ def _kind_problems(ws: Workspace, hid: str, rule: dict[str, Any]) -> list[str]:
                 + ("" if cited else " (use the kind instrument, researcher or convention)")
             ]
         published, _ = literature_value(ws, hid)
-        if published is not None and rule.get("sesoi") != published:
+        if published is None:
+            return [
+                f"{hid}: no card the hypothesis cites reports a correlation for this pair on a "
+                f"scale the metric reads, so the number {rule.get('sesoi')} is not in any quote "
+                "that supports it; use the kind researcher, instrument or convention, which the "
+                "researcher confirms"
+            ]
+        if rule.get("sesoi") != published:
             return [
                 f"{hid}: the margin of the kind literature is {published}, which code computes "
                 "from the published correlation; it is not typed"
@@ -335,6 +399,17 @@ def rule_problems(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> list[
         found.append(f"{hid}: decision_rule.sesoi must be above zero")
     metric = _metric(ws, hid)
     sesoi = rule.get("sesoi")
+    if metric == NO_INTERVAL_METRIC:
+        found.append(
+            f"{hid}: {metric} grows with the sample size and has no interval, so no margin can be "
+            "held against it; use a family whose estimate is an effect size with an interval "
+            "(for a categorical outcome, logistic regression or chi-square)"
+        )
+    if metric in NON_NEGATIVE and rule.get("direction") in SIGNED_DIRECTIONS:
+        found.append(
+            f"{hid}: decision_rule.direction {rule['direction']} cannot hold on {metric}, which is "
+            "never negative; use != 0 or ≈ 0"
+        )
     if metric in BOUNDS and isinstance(sesoi, int | float) and sesoi > 0:
         low, high = BOUNDS[metric]
         if not low < sesoi < high:
@@ -361,7 +436,7 @@ def rule_problems(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> list[
     diagnosis = current_diagnosis(ws, hid)
     if diagnosis is not None and rule.get("label") in LABELS:
         power = diagnosis["power"]["value"]
-        must = label_for(ws, diagnosis)
+        must = label_for(ws, hid, diagnosis)
         if rule["label"] != must:
             min_power = limits_of(ws).min_power
             if must == "confirmatory":
@@ -374,7 +449,7 @@ def rule_problems(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> list[
                     f"the diagnosed power {power:.3f} at the SESOI is below min_power {min_power}"
                 ]
                 why = "; ".join(
-                    (below if power < min_power else []) + (diagnosis.get("label_limits") or [])
+                    (below if power < min_power else []) + label_limits_of(ws, hid, diagnosis)
                 )
             found.append(f"{hid}: the label must be {must}: {why}")
     return found
@@ -475,9 +550,12 @@ def _revisions(ws: Workspace, hid: str, sesoi: float) -> list[dict[str, Any]]:
 
 def _spread_columns(ws: Workspace, hid: str) -> list[str]:
     """The columns whose spread gives the margin of ``hid`` its scale: the outcome, and for a slope
-    the numeric exposure the model enters untransformed. None when the outcome is not in the
-    units of the dictionary."""
+    the numeric exposure the model enters untransformed; for a log odds ratio, the numeric exposure
+    alone. Empty when the outcome is not in the units of the dictionary."""
     metric = _metric(ws, hid)
+    if metric == LOG_ODDS:
+        exposure = _numeric_exposure(ws, hid)
+        return [exposure] if exposure and not _exposure_changed(ws, hid, exposure) else []
     outcome = ((hypothesis_of(ws, hid) or {}).get("outcome") or [None])[0]
     if (
         metric not in OUTCOME_UNITS
@@ -512,6 +590,15 @@ def _scale_lines(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> list
     columns = _spread_columns(ws, hid)
     if not columns:
         return []
+    if _metric(ws, hid) == LOG_ODDS:
+        _release_spread(ctx, ws, hid)
+        per = releases.released_sd(ws, columns[0])
+        if not per:
+            return []
+        return [
+            f"One standard deviation of {columns[0]} is {per:.3g}, so {sesoi} per unit is an odds "
+            f"ratio of {math.exp(sesoi * per):.2f} per standard deviation."
+        ]
     outcome, exposure = columns[0], (columns[1] if len(columns) > 1 else None)
     _release_spread(ctx, ws, hid)
     spread = releases.released_sd(ws, outcome)
@@ -530,9 +617,40 @@ def _scale_lines(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> list
     return lines
 
 
+MARGIN_SUGGESTED = (
+    "Yes, if you can say why a change of this size would matter to a reader. With no knowledge "
+    "of the field, keep the generic small effect named above when one is shown. The plan then "
+    "says the value is a generic one that code computed, not your judgment. Do not pick a "
+    "number to get a result."
+)
+MARGIN_OTHERWISE = (
+    "Choose No and give another value. A larger value makes it easier to conclude that no "
+    "effect matters and harder to conclude that one does; a smaller value does the reverse."
+)
+MARGIN_MATTERS = (
+    "The smallest effect of interest decides every verdict of this hypothesis, and only you can "
+    "judge it (Lakens, 2017)."
+)
+
+
+def _per_unit(ws: Workspace, column: str) -> str:
+    """'each extra unit of <column>' with the unit the dictionary states, or the plain note that
+    it states none, so a margin per unit is not read in a unit the student assumed."""
+    unit = str(variables_of(ws).get(column, {}).get("unit") or "").strip()
+    stated = unit or "not stated in the dictionary, so check how the column is recorded"
+    return f"each extra unit of {column} (one unit is {stated})"
+
+
 def margin_question(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> str:
-    """The question about the margin in plain words, written by code from the estimand: what
-    changes, by how much, per how much of the exposure, and what that is on the scale of the
+    """The question about the margin in the frame of a decision: the sentence that states the
+    margin, the scale lines as the data, the suggestion, the other choice and why it matters."""
+    decision, *data = _margin_lines(ctx, ws, hid, sesoi)
+    return frame(decision, " ".join(data), MARGIN_SUGGESTED, MARGIN_OTHERWISE, MARGIN_MATTERS)
+
+
+def _margin_lines(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> list[str]:
+    """The sentence that states the margin in plain words, written by code from the estimand: what
+    changes, by how much, per how much of the exposure; then the lines that give it a scale on the
     outcome."""
     metric = _metric(ws, hid) or "the metric of the program"
     estimand = mapping(ws, "estimands").get(hid) or {}
@@ -546,23 +664,31 @@ def margin_question(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> s
                 f"on {exposure['variable']}"
             )
         else:
-            change = (
-                f"a change of {sesoi} in {outcome} for each extra unit of {exposure['variable']}"
-            )
+            change = f"a change of {sesoi} in {outcome} for {_per_unit(ws, exposure['variable'])}"
         lines = [f"For {hid}: {change}. Is this the smallest change worth acting on?"]
         lines += _scale_lines(ctx, ws, hid, sesoi)
         small, _ = convention_value(ws, hid)
         if len(lines) > 1 and small is not None:
             lines.append(f"A generic small effect here would be {small}.")
-        return " ".join(lines)
+        return lines
     words = measure_words(metric)
+    per_unit = metric == LOG_ODDS and bool(_spread_columns(ws, hid))
+    each = (
+        _per_unit(ws, exposure["variable"])
+        if exposure.get("variable")
+        else "each extra unit of the exposure"
+    )
     lines = [
-        f"For {hid}: a value of {sesoi} on {metric} ({words}), which has no units. "
-        "Is this the smallest effect worth acting on?"
+        f"For {hid}: a value of {sesoi} on {metric} ({words}), "
+        + (f"for {each}. " if per_unit else "which has no units. ")
+        + "Is this the smallest effect worth acting on?"
     ]
-    if metric in SMALL_BY_METRIC:
-        lines.append(f"For scale: a generic small effect on {metric} is {SMALL_BY_METRIC[metric]}.")
-    return " ".join(lines)
+    if per_unit:
+        lines += _scale_lines(ctx, ws, hid, sesoi)
+    small, _ = convention_value(ws, hid)
+    if metric in SMALL_BY_METRIC and small is not None:
+        lines.append(f"For scale: a generic small effect on {metric} is {small}.")
+    return lines
 
 
 def _ask_margin(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> Answer:

@@ -26,7 +26,7 @@ class ExperimentDesignSettings(BaseModel):
         0.25, gt=0
     )  # largest relative gap of a twin column's spread from the release; above it: exploratory
     power_mcse_factor: float = Field(
-        1.0, ge=0
+        2.0, ge=0
     )  # Monte Carlo errors by which power must clear min_power for the label confirmatory, and by
     # which a bias must pass bias_tolerance to count against the plan
     tail_ratio_limit: float = Field(
@@ -36,4 +36,10 @@ class ExperimentDesignSettings(BaseModel):
     min_main_figures: int = Field(3, ge=1)  # main figure slots the plan names before the lock
     max_levels: int = Field(30, ge=2)  # levels of a categorical column a release shows
     min_cell: int = Field(5, ge=1)  # a count below it is never released
+    covariate_alpha: float = Field(
+        0.05, gt=0, lt=1
+    )  # a column is a default covariate when its relation with the exposure has a p value below
+    covariate_filled_min: float = Field(
+        0.5, gt=0, le=1
+    )  # least share of the rows a default covariate must fill in
     table_job_timeout_seconds: int = Field(1800, ge=1)  # the data host may take this long to answer

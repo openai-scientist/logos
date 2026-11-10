@@ -110,6 +110,15 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="None beyond a forecast that turns out wrong. The model has seen no result, and the "
         "forecast decides nothing.",
     ),
+    "experiment_design.confirm_timing": Checkpoint(
+        decides="Say whether the exposure could have changed any column the plan adjusts for.",
+        why="The data cannot tell a column that came first from one the exposure changed. Only "
+        "you, the data file or a codebook can say which came first.",
+        if_approved="The plan records that you confirmed the timing of the listed columns. A "
+        "column you name is taken out of the adjustment.",
+        risk="If you skip, the plan says the timing is not confirmed, and a verdict that another "
+        "choice of columns does not bear out becomes inconclusive.",
+    ),
     "experiment_design.record_prior_knowledge": Checkpoint(
         idea=(
             "Making up or tuning a hypothesis after seeing the results is called HARKing. It "
@@ -135,5 +144,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="The plan, the programs and the expected outputs are pinned. A later change "
         "is a recorded departure from the plan.",
         risk="A flaw in the plan stays in every result. Read the plan before you lock it.",
+        otherwise="Nothing is locked. Answer no and type what to change; the agent revises the "
+        "plan and asks again.",
     ),
 }

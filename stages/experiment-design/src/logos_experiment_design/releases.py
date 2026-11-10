@@ -23,14 +23,17 @@ from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from logos_contract import PLATFORM_DATASET, JobRequest, JobResult, TableAsk, TableCall, TableRecipe
+from logos_contract.jobs import TableOp
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 from logos_tables.firewall import answer_screened
 from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
+from logos_tables.recipe import kept_words
 
 from logos_experiment_design import programs
 from logos_experiment_design.families import MANY_LEVEL_EXPOSURE, RECODING, TWO_LEVEL_EXPOSURE
@@ -55,6 +58,10 @@ _START_RUNNER = (
 _REGISTER_AGAIN = (
     "The file changed after it was registered. Register it again with logos-runner add, then "
     "start a new run with it."
+)
+_PLATFORM_FILE_CHANGED = (
+    "The dataset file of this run is not the file the snapshot was built from, or the run holds no "
+    "file. Register the dataset again, then start a new run with it."
 )
 #: The keys of a data check that the table operations read.
 _CHECK_KEYS = ("id", "kind", "columns", "params", "source_mark")
@@ -118,6 +125,21 @@ def with_rows(ws: Workspace, args: dict[str, Any]) -> dict[str, Any]:
     return args if rows is None else {**args, "rows": rows}
 
 
+def exposure_fit(
+    program: dict[str, Any], related: list[str], known: dict[str, Any]
+) -> dict[str, Any]:
+    """The ``exposure_fit`` argument that has the data host state how much of the exposure its
+    covariates explain: the fit of a numeric exposure on the covariates of the program, all of them
+    among ``related``, so no outcome is read. Empty when the program has no such fit."""
+    exposure = program.get("exposure") or []
+    covariates = [c for c in program.get("covariates") or [] if c in related and c not in exposure]
+    if len(exposure) != 1 or exposure[0] not in related or not covariates:
+        return {}
+    if known[exposure[0]].get("type") != "numeric":
+        return {}
+    return {"exposure_fit": {"exposure": exposure[0], "covariates": covariates}}
+
+
 def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
     """The arguments of the ``relations`` call that releases what a twin of ``program`` needs."""
     known = variables_of(ws)
@@ -130,6 +152,7 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
         for f in program.get("population") or []
     ]
     no_split = split_kind(ws) == "none"
+    related = [n for n in columns if n in analysed and n not in outcomes]
     args = {
         "columns": [
             {
@@ -140,7 +163,8 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
             }
             for name in columns
         ],
-        "related": [n for n in columns if n in analysed and n not in outcomes],
+        "related": related,
+        **exposure_fit(program, related, known),
         "population": [] if no_split else filters,
         **({"complete_within": filters} if no_split and filters else {}),
         "min_cell": limits.min_cell,
@@ -166,6 +190,23 @@ def levels_args(ws: Workspace, name: str) -> dict[str, Any]:
         "related": [],
         "population": [],
         "min_cell": limits_of(ws).min_cell,
+        "max_levels": limits_of(ws).max_levels,
+    }
+    return with_rows(ws, args)
+
+
+def unit_icc_args(ws: Workspace, name: str, unit: str) -> dict[str, Any]:
+    """The arguments of the ``unit_icc`` call for the column ``name`` and the column ``unit`` that
+    names the units, over the rows a release may read. It names no other column."""
+    row = variables_of(ws)[name]
+    args = {
+        "column": {
+            "name": name,
+            "kind": "numeric" if row.get("type") == "numeric" else "categorical",
+            "levels": [],
+            "missing": list(row.get("missing_values") or []),
+        },
+        "unit": unit,
         "max_levels": limits_of(ws).max_levels,
     }
     return with_rows(ws, args)
@@ -201,6 +242,28 @@ def released_sd(ws: Workspace, name: str) -> float | None:
     column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {}).get(name)
     spread = (column or {}).get("sd")
     return float(spread) if spread is not None and spread > 0 else None
+
+
+def tail_ratio(column: dict[str, Any]) -> float | None:
+    """The 1st-to-99th percentile range over the interquartile range of a released numeric
+    column; None when the release holds no spread to compare."""
+    quantiles = column.get("quantiles") or {}
+    if column.get("kind") != "numeric" or not quantiles.get("levels"):
+        return None
+    low, q1, q3, high = np.interp(
+        [0.01, 0.25, 0.75, 0.99], quantiles["levels"], quantiles["values"]
+    )
+    return float((high - low) / (q3 - q1)) if q3 > q1 else None
+
+
+def released_tail_ratio(ws: Workspace, name: str) -> float | None:
+    """The tail ratio of ``name`` that the marginal release of its spread holds; None when that
+    release was not made or holds no quantiles."""
+    entry = find_release(ws, spread_args(ws, name))
+    if entry is None:
+        return None
+    column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {}).get(name)
+    return tail_ratio(column or {})
 
 
 def released_quantile(ws: Workspace, name: str, level: int) -> float | None:
@@ -303,19 +366,29 @@ def _platform_frame(ctx: RunContext, ws: Workspace, ask: TableAsk) -> pd.DataFra
     return frame
 
 
+def _platform_stored(ctx: RunContext) -> bool:
+    """Whether the Platform stores the dataset: the run names that storage or, when it names none,
+    it holds a file the Platform sent. A local dataset may hold a validation file of the Platform,
+    so a named storage decides."""
+    storage = (ctx.params.get("dataset") or {}).get("storage")
+    if storage:
+        return storage == "platform"
+    return any(i.ref.schema_id == PLATFORM_DATASET for i in ctx.inputs)
+
+
 def ask(
-    ctx: RunContext, ws: Workspace, calls: list[dict[str, Any]]
+    ctx: RunContext, ws: Workspace, calls: list[dict[str, Any]], op: TableOp = RELATIONS
 ) -> tuple[str, list[dict[str, Any]]]:
-    """One table job with a ``relations`` call per element of ``calls``: the job's id and the
-    answers, in order. A file the Platform sent is answered in the engine, any other as a runner
-    job. Raises ``StepError`` when the job did not finish."""
+    """One table job with a call of ``op`` (``relations`` unless named) per element of ``calls``:
+    the job's id and the answers, in order. A file the Platform sent is answered in the engine, any
+    other as a runner job. Raises ``StepError`` when the job did not finish."""
     info = dataset_info(ctx, ws)
     if not info["dataset_version_id"] or not info["sha256"]:
         raise StepError("DATASET_MISSING", "The run names no dataset to release aggregates from.")
     table = TableAsk(
         filename=info["filename"] or "dataset",
         recipe=cleaning_recipe(ws),
-        calls=[TableCall(op=RELATIONS, args=args) for args in calls],
+        calls=[TableCall(op=op, args=args) for args in calls],
     )
     request = JobRequest(
         kind="table",
@@ -327,7 +400,14 @@ def ask(
     frame = _platform_frame(ctx, ws, table)
     if frame is not None:
         # the answers pass the output firewall of the runner before any model sees them
-        return job_id, answer_screened(as_missing(stored(frame)), table)
+        return job_id, answer_screened(
+            as_missing(stored(frame), kept_words(table.recipe.steps) if table.recipe else None),
+            table,
+        )
+    if _platform_stored(ctx):
+        # a Platform-stored file has no runner: a file that is not the source's will not change
+        # by waiting
+        raise StepError("DATASET_CHANGED", _PLATFORM_FILE_CHANGED)
     result = _run(ctx, request, int(ctx.settings.table_job_timeout_seconds))
     if result.table is None or len(result.table) != len(calls):
         raise StepError("RUNNER_FAILED", f"The data host sent no complete answer. {_START_RUNNER}")

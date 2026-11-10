@@ -6,7 +6,7 @@ import numpy as np
 from logos_engine.harness import Actor
 from scipy.stats import norm
 
-from logos_experiment_design import items
+from logos_experiment_design import items, releases
 from logos_experiment_design.items import CONTRACT
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.workspace import put
@@ -48,8 +48,11 @@ def test_adjustment_and_external_validation_do_not_apply_when_nothing_calls_for_
     body = world.set_dict()
     for h in body["hypotheses"]:
         h["claim_type"] = "association"
-        h["covariates"] = []
-    _, ws = world.world(tmp_path, hypothesis_set=body, validation=False)
+    frame = world.make_frame()
+    for name in world.COVARIATES:  # no column is related to any exposure, so code chooses none
+        frame[name] = frame[name].sample(frac=1, random_state=3).to_numpy()
+    _, ws = world.world(tmp_path, hypothesis_set=body, frame=frame, validation=False)
+    assert all(h["covariates"] == [] for h in ws.get("hypotheses"))
     assert items.check_adjustment(ws).not_applicable
     assert items.check_external_validation(ws).not_applicable
 
@@ -80,6 +83,7 @@ def test_an_empty_harmonisation_does_not_hold_the_lock_but_a_missing_validation_
     assert not items.check_external_validation(ws).ok
     assert not any(r.startswith("external_validation:") for r in items.unmet(ws))
     assert call(ctx, ws, "record_forecasts", **world.FORECASTS)["ok"]
+    assert call(ctx, ws, "confirm_timing")["ok"]
     assert call(ctx, ws, "record_prior_knowledge")["ok"]
     assert call(ctx, ws, "lock_plan").get("ok")
     assert assemble(ws).external_validation is None
@@ -120,10 +124,10 @@ def test_the_program_covariates_must_equal_the_adjustment_set(fresh):
 
 
 def _association_world(tmp_path):
-    """A world whose H2, an association, names three covariates; H2 has no program yet."""
-    body = world.set_dict()
-    body["hypotheses"][1]["covariates"] = world.COVARIATES[:3]
-    ctx, ws = world.world(tmp_path, hypothesis_set=body)
+    """A world whose H2, an association, has the default covariates code chose; H2 has no program
+    yet."""
+    ctx, ws = world.world(tmp_path)
+    assert ws.get("hypotheses")[1]["covariates"] == world.COVARIATES
     call(ctx, ws, "show_levels", **world.LEVELS)
     call(ctx, ws, "define_estimands", **world.ESTIMANDS)
     call(ctx, ws, "set_dag", **world.DAG)
@@ -141,13 +145,13 @@ def test_an_association_program_without_the_named_covariates_is_red(tmp_path):
     ws = _association_world(tmp_path)
     _h2_program(ws, covariates=[])
     reason = items.check_adjustment(ws).reason
-    assert reason.startswith("H2: the program's covariates () must equal the covariates")
-    assert "(Age, OrgSize, WorkExp)" in reason and "call set_program" in reason
+    assert reason.startswith("H2: the program's covariates () must equal the default covariates")
+    assert "(Age, Country, EdLevel, OrgSize, WorkExp)" in reason and "call set_program" in reason
 
 
 def test_an_association_program_with_the_named_covariates_is_green(tmp_path):
     ws = _association_world(tmp_path)
-    _h2_program(ws, covariates=world.COVARIATES[:3])
+    _h2_program(ws, covariates=world.COVARIATES)
     assert items.check_adjustment(ws).ok
 
 
@@ -155,7 +159,7 @@ def test_a_covariate_held_fixed_by_a_population_filter_is_not_required(tmp_path)
     ws = _association_world(tmp_path)
     _h2_program(
         ws,
-        covariates=world.COVARIATES[:2],
+        covariates=[c for c in world.COVARIATES if c != "Age"],
         population=[{"variable": "Age", "levels": ["25-34"]}],
     )
     assert items.check_adjustment(ws).ok
@@ -164,7 +168,7 @@ def test_a_covariate_held_fixed_by_a_population_filter_is_not_required(tmp_path)
 def test_an_association_that_names_covariates_needs_a_family_that_adjusts(tmp_path):
     ws = _association_world(tmp_path)
     _h2_program(ws, family="mean_difference", covariates=[])
-    assert "H2: the hypothesis names covariates but family mean_difference ignores" in (
+    assert "H2: the plan has default covariates but family mean_difference ignores" in (
         items.check_adjustment(ws).reason
     )
 
@@ -531,7 +535,7 @@ def test_a_heavy_tailed_outcome_needs_a_recorded_choice_and_no_forced_transform(
     # a normal variable needs nothing: the matcher is silent when the tail is light
     quiet = _released_numeric(ws, "JobSat", sigma=None)
     assert items.tail_problems(ws, "H1", quiet, current) == []
-    assert items.tail_ratio({"kind": "categorical"}) is None
+    assert releases.tail_ratio({"kind": "categorical"}) is None
     # the choice to keep the raw scale is recorded with a reason, and nothing transforms it
     kept = {"variable": "JobSat", "reason": "the mean is the quantity the claim is about"}
     result = call(ctx, ws, "set_program", **program, tail_choices=[kept])

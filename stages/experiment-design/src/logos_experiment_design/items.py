@@ -1,4 +1,4 @@
-"""The ten contract items: one check per item, each over the workspace only.
+"""The eleven contract items: one check per item, each over the workspace only.
 
 A check never reads a table or a setting. It compares what the tools stored with what the rest of
 the workspace implies, so a value that went stale after another change reads as red. A reason names
@@ -10,10 +10,9 @@ import math
 from collections.abc import Callable
 from typing import Any
 
-import numpy as np
-from logos_engine.harness import CheckResult, ContractItem, Workspace
+from logos_engine.harness import Actor, CheckResult, ContractItem, Workspace
 
-from logos_experiment_design import programs, releases
+from logos_experiment_design import covariates, programs, releases
 from logos_experiment_design.families import ADJUSTING
 from logos_experiment_design.plan import assemble, current_diagnosis, lock_for
 from logos_experiment_design.report.figures import figure_problems
@@ -31,6 +30,7 @@ from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.program import constant_covariate_problems, fixed_variables
 from logos_experiment_design.tools.protocol import protocol_problems
 from logos_experiment_design.tools.robustness import entry_problems
+from logos_experiment_design.tools.timing import timing_pending
 from logos_experiment_design.tools.validation import validation_problems
 from logos_experiment_design.workspace import (
     digest,
@@ -38,6 +38,7 @@ from logos_experiment_design.workspace import (
     hypothesis_of,
     limits_of,
     mapping,
+    put,
     validation_sources_of,
 )
 
@@ -98,7 +99,9 @@ def _adjusting_problem(
 def check_adjustment(ws: Workspace) -> CheckResult:
     causal = _causal(ws)
     others = [h for h in hypotheses_of(ws) if h["claim_type"] != "causal"]
-    if not causal and not any(h.get("covariates") for h in others):
+    if not causal and not any(
+        h.get("covariates") or covariates.added_of(ws, h["id"]) for h in others
+    ):
         return CheckResult(True, "no causal claim and no covariate", not_applicable=True)
     found: list[str] = []
     for h in causal:
@@ -110,6 +113,8 @@ def check_adjustment(ws: Workspace) -> CheckResult:
             # restriction, so it is not a covariate of the program
             waived = programs.waived_of(ws, h["id"])
             problems += programs.waiver_problems(ws, h["id"], waived)
+            if gap := covariates.diagram_gap(ws, h["id"], dag, fixed_variables(program)):
+                problems.append(gap)
             chosen = set(dag["adjustment_set"]) - fixed_variables(program) - set(waived)
             problem = _adjusting_problem(
                 h["id"], program, chosen, "the adjustment set is not empty", "the adjustment set"
@@ -123,13 +128,16 @@ def check_adjustment(ws: Workspace) -> CheckResult:
             continue
         waived = programs.waived_of(ws, h["id"])
         found += programs.waiver_problems(ws, h["id"], waived)
-        chosen = set(h.get("covariates") or []) - fixed_variables(program) - set(waived)
+        added = covariates.added_of(ws, h["id"])
+        found += covariates.addition_problems(ws, h["id"], added)
+        chosen = covariates.chosen_for_claim(ws, h) - fixed_variables(program) - set(waived)
         problem = _adjusting_problem(
             h["id"],
             program,
             chosen,
-            "the hypothesis names covariates",
-            "the covariates the hypothesis names, less any a population filter holds fixed",
+            "the plan has default covariates",
+            "the default covariates code chose and the columns the researcher added, less any a "
+            "population filter holds fixed",
             "; call set_program with those covariates",
         )
         if problem:
@@ -156,6 +164,35 @@ def check_programs(ws: Workspace) -> CheckResult:
         if not stale and seen["main"] != "ok":
             found.append(f"{hid}: the program does not compute on the twin ({seen['main']})")
     return _red(found)
+
+
+def check_unit_breaks(ws: Workspace) -> CheckResult:
+    if not ws.get("unit_breaks"):
+        return CheckResult(True, "the snapshot records no unit break", not_applicable=True)
+    found: list[str] = []
+    for h in hypotheses_of(ws):
+        program = programs.current(ws, h["id"])
+        if program is not None:
+            found += programs.break_problems(ws, h["id"], program.model_dump(mode="json"))
+    return _red(found)
+
+
+def keep_unit_breaks(ws: Workspace) -> bool:
+    """The repair ended and a unit break is still in a program: keep it, so the plan states it as
+    a limitation and the lock does not wait. False when nothing is open."""
+    kept = {hid: list(cols) for hid, cols in mapping(ws, "unit_breaks_kept").items()}
+    changed = False
+    for h in hypotheses_of(ws):
+        program = programs.current(ws, h["id"])
+        if program is None:
+            continue
+        for b in programs.break_limitations(ws, h["id"], program.model_dump(mode="json")):
+            if b["how"] == "open":
+                kept.setdefault(h["id"], []).append(b["column"])
+                changed = True
+    if changed:
+        put(ws, "unit_breaks_kept", kept, Actor.code)
+    return changed
 
 
 def check_decision_rules(ws: Workspace) -> CheckResult:
@@ -194,18 +231,6 @@ def null_count(entry: dict[str, Any]) -> int:
     return int(entry["null"]["permutations"])
 
 
-def tail_ratio(column: dict[str, Any]) -> float | None:
-    """The 1st-to-99th percentile range over the interquartile range of a released numeric
-    column; None when the release holds no spread to compare."""
-    quantiles = column.get("quantiles") or {}
-    if column.get("kind") != "numeric" or not quantiles.get("levels"):
-        return None
-    low, q1, q3, high = np.interp(
-        [0.01, 0.25, 0.75, 0.99], quantiles["levels"], quantiles["values"]
-    )
-    return float((high - low) / (q3 - q1)) if q3 > q1 else None
-
-
 def tail_problems(ws: Workspace, hid: str, entry: dict[str, Any], program: Any) -> list[str]:
     """A heavy-tailed numeric exposure or outcome needs a recorded choice: a log transform of it
     in the program, or a tail choice saying why it stays on its raw scale. Code does not force
@@ -218,7 +243,7 @@ def tail_problems(ws: Workspace, hid: str, entry: dict[str, Any], program: Any) 
     limit = limits_of(ws).tail_ratio_limit
     found: list[str] = []
     for name in dict.fromkeys([*program.exposure, *program.outcome]):
-        ratio = tail_ratio(columns.get(name) or {})
+        ratio = releases.tail_ratio(columns.get(name) or {})
         if ratio is None or ratio <= limit or name in logged or name in recorded:
             continue
         found.append(
@@ -363,7 +388,11 @@ def set_aside_undiagnosed(ws: Workspace) -> bool:
     finish, so the plan locks with the others and states the gap. False when there is none, or when
     no hypothesis would stay: the researcher then has to say what to do. The primary leaves last,
     so the primary that takes its place is one that stays."""
-    found = {h["id"]: _cannot_be_diagnosed(ws, h["id"]) for h in hypotheses_of(ws)}
+    # the claim the student stated is never left out by code: it stays red for the researcher
+    found = {
+        h["id"]: None if h.get("origin") == "student" else _cannot_be_diagnosed(ws, h["id"])
+        for h in hypotheses_of(ws)
+    }
     leaving = {hid: reason for hid, reason in found.items() if reason}
     if not leaving or len(leaving) == len(found):
         return False
@@ -441,7 +470,7 @@ def check_lock(ws: Workspace) -> CheckResult:
             return CheckResult(False, "it waits for " + "; ".join(others[:_SHOWN]))
         if found := build_problems(ws):
             return _red(found)
-        if pending := prior_pending(ws):
+        if pending := timing_pending(ws) or prior_pending(ws):
             return CheckResult(False, pending)
         return CheckResult(
             False, "the plan is ready; lock_plan locks it with the researcher's approval"
@@ -469,6 +498,14 @@ CONTRACT = [
     ContractItem("protocols", "protocols", check_protocols, ("estimands",)),
     ContractItem("adjustment", "dags", check_adjustment, ("estimands",)),
     ContractItem("programs", "programs", check_programs, ("estimands",)),
+    ContractItem(
+        "unit_breaks",
+        "programs",
+        check_unit_breaks,
+        ("programs",),
+        label="the columns with a unit break",
+        last_resort=keep_unit_breaks,
+    ),
     ContractItem("decision_rules", "decision_rules", check_decision_rules, ("programs",)),
     ContractItem("robustness", "robustness", check_robustness, ("programs",)),
     ContractItem(
@@ -496,6 +533,7 @@ CONTRACT = [
             "protocols",
             "adjustment",
             "programs",
+            "unit_breaks",
             "decision_rules",
             "robustness",
             "design_diagnosis",

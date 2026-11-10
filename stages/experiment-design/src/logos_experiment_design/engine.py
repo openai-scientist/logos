@@ -57,8 +57,10 @@ variables and the names of every other column; variable_rows gives the row of an
 "families" (the registry families
 that fit each hypothesis), "measures" (for each hypothesis, the effect measures a program can
 estimate, each with its families, whether they adjust for covariates and the outcome transform
-they need), "limits", "split", "plan_requirements", "population_requirements" and
-"validation_sources". Read
+they need), "default_covariates" (what code chose for each hypothesis, with the p value of each
+candidate's relation with the exposure), "limits", "split", "plan_requirements",
+"population_requirements" and "validation_sources". The covariates of every hypothesis in
+"hypotheses" are the default code chose; you do not propose covariates. Read
 with read_object only the objects the item at hand needs; contract_status tells what is missing.
 
 - Estimands: call show_levels for the categorical exposures first; the contrast levels must be
@@ -73,7 +75,8 @@ with read_object only the objects the item at hand needs; contract_status tells 
   effect_measure is the metric of the effect and the scale of the SESOI. Each family produces
   one metric: mean_difference (mean difference), a12_minus_half (rank difference), eta_squared
   (anova), epsilon_squared (kruskal), linear_coefficient (linear regression), log_odds_ratio
-  (logistic, ordinal regression, Fisher exact), likelihood_ratio (multinomial regression),
+  (logistic, ordinal regression, Fisher exact), likelihood_ratio (multinomial regression: a test
+  statistic with no interval, so no decision rule can hold on it; choose another family),
   cramers_v (chi-square), difference_of_proportions (two proportion), log_discordant_ratio
   (McNemar), pearson_r and spearman_rho. An ordinal regression gives a log odds ratio, never
   points of the outcome: choose the effect_measure of the family you will use, and write the
@@ -95,21 +98,39 @@ with read_object only the objects the item at hand needs; contract_status tells 
   outcome; code checks it by d-separation. The covariates of the program are exactly the
   adjustment set. The diagram draws every confounder the hypothesis names, with an edge into the
   exposure and a path to the outcome that does not go through the exposure, and the outcome
-  descends from the exposure. A confounder the dataset lacks stays a node with measured false:
-  name it in residual_confounders and code states the residual confounding in the plan. Code
+  descends from the exposure. The adjustment set holds every default covariate of the hypothesis
+  (a dictionary column measured before the exposure, no key, no near copy of the outcome, related
+  to the exposure by a test code ran), less a covariate the researcher waived and less one a
+  population filter holds at one value: code refuses a diagram whose set lacks one, so draw each as
+  a measured node and add it. The set may hold other columns too when it still blocks every
+  backdoor path; the plan lists them. A confounder the dataset lacks stays a node with measured
+  false: name it in residual_confounders and code states the residual confounding in the plan. Code
   warns of an instrument in the adjustment set and states when the data cannot show time zero.
   When a residual confounder is declared or the table does not show time zero, code states in the
   plan that the target trial emulation does not hold and that the estimate is an adjusted
-  association. A
-  variable that a population filter holds at one value is not a covariate: the adjustment set
-  keeps it and the program leaves it out. For a claim that is not causal, the covariates of the
-  program are exactly the covariates the hypothesis names (less a variable a population filter
-  holds at one value), and a family that adjusts is chosen when it names any; never call
-  set_program with fewer, except for a waiver: when the researcher typed a refusal in this stage
-  that asks to drop a covariate, pass waived_covariates with an entry {name, reason} for it, the
-  reason quoting four consecutive words of what they wrote. Code refuses a waiver when the
-  researcher typed no refusal, and records each one as a limitation of the plan that names the
-  researcher as the actor.
+  association; the interpretation table and the estimand text then say association, not effect.
+  A variable that a population filter holds at one value is not a covariate: the adjustment set
+  keeps it and the program leaves it out. Code chooses the default covariates of every hypothesis
+  before you start: a column measured before the exposure, no key, not the exposure or outcome,
+  no near copy of the outcome, and related to the exposure (its p value under the level of the
+  settings); the relation with the outcome never picks a column, and a covariate the hypothesis
+  stage named is ignored. A column the dictionary says is not measured before the exposure but
+  that is related to the exposure is not adjusted for; code lists it in the open problems of the
+  lock question and in the limitations, and you do not add it. For a claim that is not causal,
+  the covariates of the program are exactly the default covariates and the columns added (less a
+  variable a population filter holds at one value), and a family that adjusts is chosen when it
+  has any; never call set_program with fewer, except for a waiver: when the researcher typed a
+  refusal in this stage that asks to drop a covariate, pass waived_covariates with an entry
+  {name, reason} for it, the reason quoting four consecutive words of what they wrote. Code
+  refuses a waiver when the researcher typed no refusal, and records each one as a limitation of the
+  plan that names the researcher as the actor. To add a column code did not choose, pass
+  added_covariates with an entry {name, reason}, the reason quoting four consecutive words of
+  what the researcher typed in this stage that asks for it; the column must be measured before the
+  exposure and no key. Code refuses an addition without that request, and records each one in the
+  plan. A causal claim takes an extra column in the adjustment set of its diagram instead. The
+  plan and the lock question state the columns code chose and why, the candidates left out and
+  why, and any column an agent named that was ignored; when the screen could not run for a
+  hypothesis it states that, and the hypothesis has no default covariates.
   A column the snapshot flags as recorded in another unit in some rows (a scale_shift anomaly:
   the column, the context column and the levels of the flagged rows) may not enter a program
   unless its population has a filter on the context column with levels that leave the flagged rows
@@ -118,6 +139,18 @@ with read_object only the objects the item at hand needs; contract_status tells 
   {name, reason} for the column, the reason quoting four consecutive words of what they wrote.
   Code refuses a program that does neither, and records the filter or the waiver as a limitation
   of the plan and of the lock question.
+  A column the snapshot flags as a unit_break (the column, the context column and the cut) may not
+  stay in a program as outcome, exposure or covariate unless the program's population has a filter
+  on the context column that keeps one side of the cut (a numeric range whose max is below the cut,
+  or whose min is at or above it; a filter by levels or one that spans the cut does not count), or
+  the program leaves the column out. The
+  unit_breaks item is red until then, and its reason names the column and the break. When the
+  repair ends with the break still in a program, code keeps it and the plan states it as a
+  limitation; the lock is not refused for it.
+  When the split of the snapshot names an analysis_unit (a column whose units the rows repeat), the
+  family and every fallback of a program must be one that clusters its standard errors by that
+  unit: linear_regression, logistic_regression or mean_difference. Code refuses any other family or
+  fallback, and its reason names the column and these families.
 - Programs: set_program picks a registry family from "families" for each hypothesis; only registry
   families exist, and Analyst code is not available. When no family fits, call cannot_repair. The
   dictionary lists no levels: call show_levels for a categorical variable before you name a
@@ -163,7 +196,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   difference_of_proportions in (-1, 1), cramers_v, eta_squared and epsilon_squared in (0, 1). The
   SESOI is above zero and states its source. sesoi_source_kind is one of literature, instrument,
   researcher or convention; sesoi_source says why in words. The kind literature needs a
-  sesoi_card_id of a card the hypothesis cites (the hypothesis stage's card ids). When the
+  sesoi_card_id of a card the hypothesis cites (the hypothesis stage's card ids), and a card whose
+  published correlation code reads for the pair: with none, the number you type is in no quote and
+  the kind literature is refused. When the
   hypothesis carries a prior_effect_range with a published correlation, code computes the margin
   from the smallest published r, the kind literature takes no typed sesoi, and the kind convention
   is refused. When that r is above the conventional small r (0.1), the margin is the convention
@@ -181,7 +216,12 @@ with read_object only the objects the item at hand needs; contract_status tells 
   released spread of the outcome in outcome units for a difference of two groups; 0.1 times it,
   over the released spread of a numeric exposure, for a slope, the same relation as a small
   correlation; or the conventional small effect of the metric), refuses a number you pass, and
-  refuses a metric without a defensible convention; it says nothing about the field. Code asks the
+  refuses a metric without a defensible convention; it says nothing about the field. For a log odds
+  ratio of a numeric exposure the convention is the small value of the metric divided by the
+  released spread of the exposure (the value is per unit of the exposure, so it does not depend on
+  the unit it is recorded in). The convention is refused on a raw column whose tails are heavy (its
+  1st-to-99th percentile range over its interquartile range is above tail_ratio_limit), because a
+  share of its spread grows with the tail; a tail choice does not lift that refusal. Code asks the
   researcher once per value and hypothesis to keep it. A yes keeps it. A no is refused; then
   propose the researcher's own value with the kind researcher. With no researcher present the
   value is kept and the plan states that nobody confirmed it. While code can compute the
@@ -192,8 +232,15 @@ with read_object only the objects the item at hand needs; contract_status tells 
   hypothesis's prediction ("> 0", "< 0", "!= 0", or "≈ 0" for no effect beyond the SESOI). The
   label is exploratory exactly when run_diagnosis names a label limit: the diagnosed power at the
   SESOI is below min_power, it clears min_power by less than power_mcse_factor Monte Carlo errors,
-  or a numeric column of the twin has a spread that differs from the release by more than
-  twin_sd_max. The label speaks of power only: the twin holds no confounding. run_diagnosis
+  a numeric column of the twin has a spread that differs from the release by more than
+  twin_sd_max, or a smaller spread gap would, if the real spread were that much larger, take the
+  power below min_power; it is also exploratory when the researcher has said they already looked at
+  the data or an earlier run on this file unsealed the same claim, and code applies that limit
+  when it settles the label. When the exposure is numeric and the program has covariates, the data
+  host releases the R squared of the exposure on them, and the diagnosed power is the twin's power
+  scaled down by the variance those covariates add to the real coefficient (the twin's power stays
+  beside it in the diagnosis). The label speaks of power only: the twin holds no confounding and
+  no relation of the outcome to any covariate, so that correction is conservative. run_diagnosis
   gives the decision rule of each hypothesis it diagnoses the label the diagnosis allows, with the
   reason, and tells which label that is; it shows the power at half and double the SESOI
   for a two-group comparison. A new SESOI, a new direction or a new
@@ -206,7 +253,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   hypothesis left becomes the primary and the lock question names it. When your repair of the
   design diagnosis ends, code itself sets aside with the same effect each hypothesis whose
   current program is the second one that does not compute, or whose finished diagnosis of the
-  current program fails a check, as long as another hypothesis stays.
+  current program fails a check, as long as another hypothesis stays. A hypothesis with origin
+  student is the claim the student stated: set_aside refuses it and code never sets it aside, so
+  repair its program until it computes, or call cannot_repair and the researcher decides.
 - Robustness: at least one fork per hypothesis that computes on the twin, a negative control that
   is a dictionary column and no outcome of any hypothesis (or the reason there is none), the
   confounding E-value sensitivity analysis for a causal claim, and a complete-case note. Every
@@ -249,6 +298,13 @@ with read_object only the objects the item at hand needs; contract_status tells 
   design and the literature. A forecast is a model forecast and decides nothing: no verdict, grade,
   gate or next step reads it. Code scores it after the results are opened. lock_plan is refused
   while a hypothesis has no forecast.
+- Timing: call confirm_timing once, after set_program for every hypothesis and before
+  run_diagnosis and lock_plan. Code asks the researcher whether the exposure could have changed
+  any column of the plan; you pass no text, and your own reading never confirms the timing. A
+  typed reply takes the columns it names out of the planned set. A skip leaves the timing
+  unconfirmed, and the plan says so. The comparison forks no_adjustment and wide_adjustment are
+  reserved names that code adds: a fork of yours may not take them. lock_plan is refused until
+  confirm_timing has run.
 - Lock: call record_prior_knowledge once before lock_plan: code asks the researcher what they have
   already seen of this data, you pass no text, and lock_plan is refused until it has run. The plan
   states the reply, or that none was recorded. lock_plan is the researcher's action. Code builds the

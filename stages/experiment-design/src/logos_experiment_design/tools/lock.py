@@ -12,17 +12,20 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel
 
-from logos_experiment_design import items, programs
+from logos_experiment_design import covariates, items, programs
 from logos_experiment_design.plan import assemble, lock_for
+from logos_experiment_design.timing import UNCONFIRMED_NOTE, adjusting_ids, timing_of
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.decision import margin_source_words
 from logos_experiment_design.tools.prior import prior_pending
+from logos_experiment_design.tools.timing import timing_pending
 from logos_experiment_design.workspace import (
     diagnosis_alpha,
     hypotheses_of,
     limits_of,
     mapping,
+    prior_knowledge_of,
     put,
     split_of,
 )
@@ -38,15 +41,15 @@ class LockArgs(BaseModel):
 
 def lock_refusal(ws: Workspace) -> str | None:
     """Why the plan cannot be locked yet: another item is not met, code found a problem with the
-    figure slots, the renders or the rehearsal, or the researcher has not yet been asked what they
-    have already seen of the data."""
+    figure slots, the renders or the rehearsal, or the researcher has not yet been asked which
+    columns the exposure could have changed and what they have already seen of the data."""
     if ws.get("lock") is not None:
         return "the plan is locked already"
     if others := items.unmet(ws):
         return "these items are not met: " + first(others)
     if found := items.build_problems(ws):
         return first(found)
-    return prior_pending(ws)
+    return timing_pending(ws) or prior_pending(ws)
 
 
 def claim_words(key: str) -> str:
@@ -145,6 +148,20 @@ def _unit_lines(ws: Workspace, hid: str) -> list[str]:
     return lines
 
 
+def _break_lines(ws: Workspace, hid: str) -> list[str]:
+    """What the plan does about a column with a unit break that the program reads."""
+    program = programs.current(ws, hid)
+    if program is None:
+        return []
+    return [
+        f"  Limit: {b['column']} changes sharply where {b['by']} reaches {b['cut']:.0f}, which "
+        "looks like a unit change; the program keeps it, so values on the two sides may be in "
+        "different units."
+        for b in programs.break_limitations(ws, hid, program.model_dump(mode="json"))
+        if b["how"] != "handled"
+    ]
+
+
 def plan_words(ws: Workspace) -> str:
     """The plan the researcher is asked to lock, in plain words: for each hypothesis its exposure
     and outcome, the variables adjusted for, the smallest effect that matters with where it comes
@@ -162,13 +179,20 @@ def plan_words(ws: Workspace) -> str:
         margin = f"{rule['sesoi']} ({margin_source_words(ws, hid, rule)})" if rule else "not set"
         lines += [
             f"{hid}{' (primary)' if h['primary'] else ''}: {exposure} -> {outcome}",
-            f"  Adjusts for: {_adjustment_words(dags.get(hid), _covariates(ws, hid))}.",
+            f"  Adjusts for: {_adjustment_words(dags.get(hid), _covariates(ws, hid))}"
+            f"{covariates.question_tag(ws, hid)}.",
+            *[
+                f"  Added at your request: {name} (you wrote: {_clip(reason, _SOURCE_SHOWN)}); "
+                "code did not choose it."
+                for name, reason in sorted(covariates.added_of(ws, hid).items())
+            ],
             *[
                 f"  Left out at your request: {name} (you wrote: {_clip(reason, _SOURCE_SHOWN)}); "
                 "the estimate is not adjusted for it."
                 for name, reason in sorted(programs.waived_of(ws, hid).items())
             ],
             *_unit_lines(ws, hid),
+            *_break_lines(ws, hid),
             f"  Smallest effect that matters: {margin}.",
             f"  Tested at level {diagnosis_alpha(ws, hid):.4g}.",
         ]
@@ -184,11 +208,78 @@ def plan_words(ws: Workspace) -> str:
     return "\n".join(lines)
 
 
+def open_problems(ws: Workspace) -> list[str]:
+    """Each problem the plan still carries, in a sentence with what follows from it, in plain
+    words and from state that code holds: a column left out of an adjustment at the researcher's
+    request, units kept mixed, a hypothesis set aside, results already seen in an earlier run,
+    and prior sight of the data that was not recorded."""
+    lines = []
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        for name in sorted(programs.waived_of(ws, hid)):
+            lines.append(
+                f"{hid}: {name} is left out of the adjustment at your request. The estimate is "
+                f"not adjusted for it, so {name} can still bias the result."
+            )
+        lines += covariates.lock_not_before_lines(ws, hid)
+        program = programs.current(ws, hid)
+        if program is None:
+            continue
+        dumped = program.model_dump(mode="json")
+        for u in programs.unit_limitations(ws, hid, dumped):
+            if u["how"] != "excludes":
+                lines.append(
+                    f"{hid}: {u['column']} is recorded in more than one unit and the plan keeps "
+                    "it. The estimate mixes the units, so its size is hard to read."
+                )
+        for b in programs.break_limitations(ws, hid, dumped):
+            if b["how"] != "handled":
+                lines.append(
+                    f"{hid}: {b['column']} changes sharply where {b['by']} reaches "
+                    f"{b['cut']:.0f}, which looks like a change of unit. Values on the two sides "
+                    "may not be comparable."
+                )
+    lines += [
+        f"{hid}: {UNCONFIRMED_NOTE}" for hid in adjusting_ids(ws) if not timing_of(ws, hid)[0]
+    ]
+    lines += [
+        f"{line} It is not in the plan, so its question stays unanswered."
+        for line in set_aside_words(ws)
+    ]
+    if not_fresh_note(ws):
+        lines.append(
+            "Earlier runs on this file already saw a result for a claim of this plan. The result "
+            "is not a fresh test of that claim."
+        )
+    if prior_knowledge_of(ws).get("status") == "not_recorded":
+        lines.append(
+            "You did not say what you had already seen of the data. A reader cannot rule out "
+            "that what you saw steered the plan."
+        )
+    return lines
+
+
+LOCK_NOTE = (
+    "Locking records the plan before any result. It does not make the plan correct: a flaw in "
+    "the plan stays in every result."
+)
+
+
 def lock_question_words(ws: Workspace) -> str:
-    """The plan in words, the hypotheses it leaves out, then the earlier-runs note when there is
-    one."""
+    """The plan in words, the hypotheses it leaves out, the earlier-runs note when there is one,
+    each open problem with what follows from it, and one recommendation."""
     aside = [f"Set aside: {line}" for line in set_aside_words(ws)]
-    return "\n".join(part for part in (plan_words(ws), *aside, not_fresh_note(ws)) if part)
+    plan = "\n".join(part for part in (plan_words(ws), *aside, not_fresh_note(ws)) if part)
+    problems = open_problems(ws)
+    if problems:
+        advice = (
+            "Lock only if you accept each problem above. To fix one first, answer no and type "
+            "which."
+        )
+        listed = "\n".join(["Open problems:", *[f"- {p}" for p in problems], advice])
+    else:
+        listed = "Open problems: none found by the checks of this stage."
+    return "\n".join(part for part in (plan, listed, LOCK_NOTE) if part)
 
 
 def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:

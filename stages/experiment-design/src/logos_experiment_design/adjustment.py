@@ -3,9 +3,11 @@ covariates, and one fork that trims the top of a numeric exposure.
 
 A model's choice of adjustment varies from run to run, and a result that depends on it must say
 so. ``no_adjustment`` takes every covariate out of the main program; ``wide_adjustment`` adds every
-column of the dictionary that may adjust. They show how the estimate moves under other
-adjustment sets and are never the verdict: a wide set is only a comparison and may hold a mediator
-or a collider. The agent writes neither, and its own forks stay.
+column of the dictionary that may adjust. The planned set is the main program's. A wide set may
+hold a mediator or a collider and the data cannot tell, so the execution stage limits a verdict
+that the other sets do not bear out (``judge.limit_by_adjustment_sets``); a comparison never
+replaces the planned set. The agent writes neither, and a fork of the agent may not take their
+names (``tools.robustness.entry_problems`` refuses it).
 
 ``trim_exposure`` is not a comparison: it reruns the main program on the rows below the 99th
 percentile of a numeric exposure, so a slope that a few extreme exposure values drive changes its
@@ -33,8 +35,12 @@ SENTENCE = (
     "Code adds two comparison forks to every hypothesis whose family adjusts for covariates: "
     "no_adjustment takes every covariate out, and wide_adjustment adds every column of the "
     "dictionary that may adjust, except a near copy of an outcome. They show how the estimate "
-    "moves under other adjustment sets and are never the verdict; a wide set is only a comparison "
-    "and may hold a mediator or a collider."
+    "moves under other adjustment sets. They never replace the planned set, but they limit its "
+    "verdict: a supported verdict stays only if each other set gives the same sign with an "
+    "adjusted p value below alpha, an equivalent or trivial verdict stays only if each other set "
+    "is flat, and any other verdict becomes inconclusive. A wide set may hold a mediator or a "
+    "collider, and when the researcher, the file or a codebook confirms which columns came first "
+    "the no_adjustment comparison drops out of this limit."
 )
 
 
@@ -53,8 +59,9 @@ def near_copies_of(ws: Workspace, outcomes: set[str]) -> set[str]:
 def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
     """The covariates of ``program``, then every other dictionary column that may adjust: not the
     exposure, an outcome of the plan or a source of its score, a near copy of one of them (a wide
-    set that holds the outcome's copy measures nothing), a row identifier, a date, a column
-    measured after the outcome, or a column a population filter holds at one value. The
+    set that holds the outcome's copy measures nothing), a row identifier or a column whose role is
+    a filter, a date, a column measured after the outcome, or a column a population filter holds
+    at one value. The
     dictionary holds no count of levels or of non-missing rows, so no column is left out for
     either."""
     own = list(program.get("covariates") or [])
@@ -69,7 +76,7 @@ def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
         and name not in (program.get("exposure") or [])
         and name not in held
         and name not in copies
-        and row.get("role") != "key"
+        and row.get("role") not in ("key", "filter")
         and row.get("type") != "date"
         and row.get("time_axis") != "after"
     ]
@@ -123,7 +130,8 @@ def comparison_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     """The comparison forks of ``hid`` as plan entries (name, change, program, comparison); none
     before the agent has written the robustness entry, when the program is missing or when its
     family ignores covariates. A set equal to the main
-    program's is left out, and so is a fork named like one the agent wrote."""
+    program's is left out; it is no comparison and no gap. The agent cannot write a fork under the
+    name of a comparison fork, so no comparison is ever missing for that reason."""
     program = mapping(ws, "programs").get(hid)
     entry = mapping(ws, "robustness").get(hid)
     if (
@@ -132,7 +140,6 @@ def comparison_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
         or program.get("family") not in {f.value for f in ADJUSTING}
     ):
         return []
-    taken = {f["name"] for f in entry.get("forks") or []}
     main = list(program.get("covariates") or [])
     wanted = {NO_ADJUSTMENT: [], WIDE_ADJUSTMENT: wide_set(ws, program)}
     changes = {
@@ -145,7 +152,7 @@ def comparison_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     seen = [main]
     for name, covariates in wanted.items():
-        if name in taken or any(sorted(covariates) == sorted(other) for other in seen):
+        if any(sorted(covariates) == sorted(other) for other in seen):
             continue
         seen.append(covariates)
         row = {

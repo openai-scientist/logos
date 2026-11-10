@@ -88,6 +88,13 @@ def test_set_protocol_refuses_a_covariate_measured_after_the_outcome(tmp_path):
         if row["column"] == "WorkExp":
             row["time_axis"] = "after"
     ctx, ws = world.world(tmp_path, snapshot=snapshot)
+    assert "WorkExp" not in ws.get("hypotheses")[0]["covariates"]  # code never defaults to it
+    # a covariate of the program that the dictionary places after the outcome is still refused
+    ws.put(
+        "hypotheses",
+        [{**h, "covariates": [*h["covariates"], "WorkExp"]} for h in ws.get("hypotheses")],
+        Actor.code,
+    )
     result = call(ctx, ws, "set_protocol", hypothesis_id="H1", fields=world.TARGET_TRIAL)
     assert "WorkExp is measured after the outcome" in result["error"]
 
@@ -418,6 +425,58 @@ def test_a_family_that_may_not_converge_declares_a_fallback(fresh):
     assert not any("fallback" in p for p in programs.problems(ws, "H1", ok))
 
 
+def test_repeated_units_refuse_a_family_and_a_fallback_that_do_not_cluster(fresh):
+    from logos_experiment_design import programs
+
+    _, ws = fresh
+    row = {"family": "logistic_regression", "outcome": ["JobSat"], "exposure": ["RemoteWork"]}
+    fallback = {"when": "not_converged", "use": "chi_square"}
+    unclustered = {**row, "fallbacks": [fallback]}
+    assert not any("repeat the units" in p for p in programs.problems(ws, "H1", unclustered))
+    ws.put("split", {**ws.get("split"), "analysis_unit": "subject"}, Actor.code)
+    found = [p for p in programs.problems(ws, "H1", unclustered) if "subject" in p]
+    assert len(found) == 1 and "fallback chi_square" in found[0]
+    assert "linear_regression, logistic_regression, mean_difference" in found[0]
+    rank = {**unclustered, "family": "rank_difference"}
+    assert sum("subject" in p for p in programs.problems(ws, "H1", rank)) == 2
+    clustered = {**row, "fallbacks": [{"when": "not_converged", "use": "linear_regression"}]}
+    assert not any("subject" in p for p in programs.problems(ws, "H1", clustered))
+
+
+def test_the_diagnosis_asks_the_data_host_for_the_shares_between_units(fresh, monkeypatch):
+    from types import SimpleNamespace
+
+    from logos_engine import StepError
+
+    from logos_experiment_design import releases
+    from logos_experiment_design.tools import diagnosis as tool
+
+    ctx, ws = fresh
+    program = SimpleNamespace(exposure=["RemoteWork"], outcome=["JobSat"])
+    assert tool.repeated_units(ctx, ws, program, 600) == (None, None)  # no analysis unit
+    ws.put("split", {**ws.get("split"), "analysis_unit": "subject"}, Actor.code)
+    asked = []
+
+    def answer(_ctx, _ws, calls, op):
+        asked.append((op, [c["column"]["name"] for c in calls], {c["unit"] for c in calls}))
+        return "job", [
+            {"unit_icc": {"n_units": 100, "n_rows": 300, "icc": 1.0}},
+            {"unit_icc": {"n_units": 100, "n_rows": 300, "icc": 0.6}},
+        ]
+
+    monkeypatch.setattr(releases, "ask", answer)
+    units, note = tool.repeated_units(ctx, ws, program, 600)
+    assert asked == [("unit_icc", [program.exposure[0], program.outcome[0]], {"subject"})]
+    assert (units.n_units, units.icc_exposure, units.icc_outcome, note) == (200, 1.0, 0.6, None)
+
+    def refuse(*_args, **_kwargs):
+        raise StepError("RUNNER_OFFLINE", "no runner")
+
+    monkeypatch.setattr(releases, "ask", refuse)
+    units, note = tool.repeated_units(ctx, ws, program, 600)
+    assert units is None and "not adjusted" in note and "subject" in note
+
+
 def test_set_decision_rule_refuses_a_direction_against_the_prediction(fresh):
     ctx, ws = fresh
     rule = {**world.RULES[0], "direction": "< 0"}
@@ -618,6 +677,33 @@ def test_run_diagnosis_reuses_a_release_with_identical_arguments(tmp_path):
     call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
     call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
     assert len(ctx.sent) == 2 and len(ws.get("releases")) == 3  # the levels job and one diagnosis
+
+
+def test_the_recorded_twin_size_redraws_the_golden_twin_when_units_repeat(tmp_path, monkeypatch):
+    from logos_analysis import twin
+    from logos_analysis.program import golden
+
+    from logos_experiment_design import programs
+    from logos_experiment_design.science.diagnosis import RepeatedUnits
+    from logos_experiment_design.tools import diagnosis as tool
+    from logos_experiment_design.workspace import limits_of
+
+    ctx, ws = small_world(tmp_path)
+    # every unit holds four rows, so the twin shrinks to a quarter of the rows of the analysis
+    monkeypatch.setattr(
+        tool,
+        "repeated_units",
+        lambda _ctx, _ws, _program, n: (RepeatedUnits(max(2, n // 4), 1.0, 1.0), None),
+    )
+    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
+    entry = ws.get("diagnosis")["H3"]
+    rows = entry["repeated_units"]["n_rows"]
+    assert entry["twin"]["n"] == entry["repeated_units"]["n_effective"] < rows
+    answer = ws.get("release_answers")[entry["twin"]["releases"][0]]
+    card = twin.twin_card(answer, ws.get("variables"), limits_of(ws).min_cell)
+    drawn = twin.draw_twin(answer, card, entry["twin"]["n"], entry["twin"]["seed"])
+    again = golden(programs.current(ws, "H3"), card, drawn, entry["twin"]["seed"])
+    assert again["sha256"] == entry["golden"]["sha256"]
 
 
 def test_run_diagnosis_asks_for_nothing_on_the_outcome_of_another_hypothesis(planned):
@@ -1272,3 +1358,22 @@ def test_the_prompt_lists_the_families_by_the_number_of_exposure_levels_they_com
     }
     assert {f.value for f in MANY_LEVEL_EXPOSURE} == {"anova", "kruskal"}
     assert "anova and kruskal need three or more" in text
+
+
+def test_set_decision_rule_refuses_a_sign_on_a_metric_that_is_never_negative(fresh):
+    ctx, ws = fresh
+    estimated(ctx, ws)
+    world.decline_convention(ctx, ws, "H3")
+    for direction in ("> 0", "< 0"):
+        refused = call(ctx, ws, "set_decision_rule", **{**world.RULES[2], "direction": direction})
+        assert "never negative" in refused["error"] and "eta_squared" in refused["error"]
+    assert call(ctx, ws, "set_decision_rule", **world.RULES[2])["ok"]  # != 0 stays allowed
+
+
+def test_a_decision_rule_has_no_margin_on_a_likelihood_ratio(fresh, monkeypatch):
+    from logos_experiment_design.tools import decision
+
+    _, ws = fresh
+    monkeypatch.setattr(decision, "_metric", lambda _ws, _hid: "likelihood_ratio")
+    found = decision.rule_problems(ws, "H3", {**world.RULES[2], "sesoi": 3.0})
+    assert any("likelihood_ratio" in p and "no interval" in p for p in found)

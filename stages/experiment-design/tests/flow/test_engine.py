@@ -49,7 +49,7 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
     "design_diagnosis": [[turn(("run_diagnosis", {}))]],
     "external_validation": [[turn(*(("set_external_validation", v) for v in world.VALIDATION))]],
     "forecasts": [[turn(("record_forecasts", world.FORECASTS))]],
-    "lock": [[turn(("record_prior_knowledge", {}), ("lock_plan", {}))]],
+    "lock": [[turn(("confirm_timing", {}), ("record_prior_knowledge", {}), ("lock_plan", {}))]],
 }
 
 
@@ -174,6 +174,13 @@ def uploaded(h: EngineHarness) -> dict[str, tuple[Any, bytes]]:
     return {m.filename: (m, c) for m, c in h.platform.artifacts.values()}
 
 
+def _green_with_no_unit_break(states):
+    """Every item is green, and the snapshot has no unit break for its own item to check."""
+    rest = dict(states)
+    assert rest.pop("unit_breaks") == "not_applicable", states
+    assert set(rest.values()) == {"green"}, states
+
+
 def last_states(h: EngineHarness) -> dict[str, str]:
     return {
         e.payload["key"]: e.payload["state"] for e in h.platform.of_type("experiment_design.item")
@@ -187,10 +194,11 @@ async def test_a_present_researcher_locks_a_plan_with_all_items_green(tmp_path):
     assert state["phase"] == "published", state
     # the estimands, the margin of the three hypotheses (the computed convention of two, the
     # researcher's own value of the one with a transformed outcome), the one question of what the
-    # researcher has seen, the lock
-    assert asked == 6
+    # researcher has seen, the question of which columns the exposure could have changed, the lock
+    assert asked == 7
     states = last_states(h)
-    assert len(states) == 10 and set(states.values()) == {"green"}, states
+    assert len(states) == 11, states
+    _green_with_no_unit_break(states)
     files = uploaded(h)
     assert set(files) == {
         "exp_plan.md",
@@ -258,6 +266,24 @@ async def test_a_hypothesis_keeps_the_id_it_had_at_the_hypothesis_gate(tmp_path,
     assert "H3" not in files["sap.md"][1].decode()
 
 
+async def test_the_claim_the_student_stated_stays_in_the_plan_up_to_the_lock(tmp_path):
+    body = world.set_dict()
+    body["hypotheses"][1]["origin"] = "student"
+    stated = body["hypotheses"][1]
+    h, _ = await start(tmp_path)
+    async with h:
+        state, _ = await drive(h, PRESENT, hypothesis_set=body)
+    assert state["phase"] == "published", state
+    files = uploaded(h)
+    assert "lock.json" in files
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    assert [x.get("origin") for x in plan.hypotheses] == [None, "student", None]
+    claim = plan.hypotheses[1]
+    assert (claim["statement"], claim["claim_key"]) == (stated["statement"], stated["claim_key"])
+    assert plan.set_aside == []
+    assert stated["statement"] in files["sap.md"][1].decode()
+
+
 async def test_an_empty_harmonisation_leaves_a_gap_and_does_not_hold_the_lock(tmp_path):
     snapshot = world.snapshot_dict()
     (validation,) = [s for s in snapshot["sources"] if s["role"] == "validation"]
@@ -268,7 +294,7 @@ async def test_an_empty_harmonisation_leaves_a_gap_and_does_not_hold_the_lock(tm
     assert state["phase"] == "published", state
     states = last_states(h)
     assert states.pop("external_validation") == "needs_you"
-    assert set(states.values()) == {"green"}, states
+    _green_with_no_unit_break(states)
     files = uploaded(h)
     assert "lock.json" in files
     plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
@@ -320,10 +346,15 @@ async def test_the_twin_is_outcome_blind_and_the_releases_are_logged(tmp_path):
     h, _ = await start(tmp_path)
     async with h:
         await drive(h, PRESENT)
-    # one table job releases the level labels, one the spread of the outcome the margin question
+    # the first table job screens the covariates (it names the exposures and the candidates, no
+    # outcome), one releases the level labels, one the spread of the outcome the margin question
     # shows, one asks for every release of the diagnosis
-    assert len(h.platform.jobs) == 3
-    for job in h.platform.jobs:
+    screen, *rest = h.platform.jobs
+    assert len(rest) == 3
+    assert {c.op for c in screen.table.calls} == {"covariate_screen"}
+    asked = screen.model_dump_json()
+    assert "JobSat" not in asked and "ConvertedCompYearly" not in asked
+    for job in rest:
         for call in job.table.calls:
             assert call.op == "relations"
             assert not set(call.args["related"]) & {"JobSat", "ConvertedCompYearly"}
@@ -370,7 +401,12 @@ class Waiving(ScriptedModel):
                     {"name": world.COVARIATES[-1], "reason": f'The researcher wrote: "{WORDS}"'}
                 ],
             }
-            return self._reply(("set_program", waived), ("run_diagnosis", {}), ("lock_plan", {}))
+            return self._reply(
+                ("set_program", waived),
+                ("confirm_timing", {}),
+                ("run_diagnosis", {}),
+                ("lock_plan", {}),
+            )
         return super().complete(messages, tools, **kwargs)
 
 
@@ -399,7 +435,7 @@ async def test_the_researcher_overrides_an_adjustment_set_and_the_plan_records_i
     assert first["program"]["covariates"] == world.COVARIATES[:-1]
     assert list(first["waived_covariates"]) == [world.COVARIATES[-1]]
     assert "Limitation: the researcher asked to leave" in files["sap.md"][1].decode()
-    assert set(last_states(h).values()) == {"green"}
+    _green_with_no_unit_break(last_states(h))
 
 
 async def test_a_hypothesis_that_cannot_compute_is_set_aside_and_the_rest_locks(
@@ -445,7 +481,7 @@ async def test_a_hypothesis_that_cannot_compute_is_set_aside_and_the_rest_locks(
     assert "Limitation: H3 is set aside" in sap
     gaps = files["exp_plan.md"][0].metadata["gaps"]
     assert any(g.startswith("hypothesis H3") and "too few rows" in g for g in gaps)
-    assert set(last_states(h).values()) == {"green"}
+    _green_with_no_unit_break(last_states(h))
 
 
 async def test_a_column_of_mixed_units_is_filtered_and_what_was_not_studied_reaches_the_plan(
@@ -454,6 +490,8 @@ async def test_a_column_of_mixed_units_is_filtered_and_what_was_not_studied_reac
     """WorkExp is recorded in another unit where Country is IN: H1 reads it, so its program filters
     those rows away, and the plan states it. The hypothesis stage's not_studied list rides along."""
     kept = {**world.PROGRAMS[0], "population": [{"variable": "Country", "levels": ["US", "DE"]}]}
+    # code never defaults to the flagged column, so H2 adjusts for the others only
+    unflagged = {**world.PROGRAMS[1], "covariates": world.COVARIATES[1:]}
     levels = {"variables": ["RemoteWork", "AISelect", "Country"]}
     monkeypatch.setitem(
         SCRIPT,
@@ -463,7 +501,7 @@ async def test_a_column_of_mixed_units_is_filtered_and_what_was_not_studied_reac
     monkeypatch.setitem(
         SCRIPT,
         "programs",
-        [[turn(*(("set_program", p) for p in [kept, *world.PROGRAMS[1:]]))]],
+        [[turn(*(("set_program", p) for p in [kept, unflagged, world.PROGRAMS[2]]))]],
     )
     left = [{"target": "Remote work x Pay", "reason": "no card links them"}]
     h, _ = await start(tmp_path)
@@ -483,7 +521,7 @@ async def test_a_column_of_mixed_units_is_filtered_and_what_was_not_studied_reac
         "WorkExp looks recorded in another unit where Country is IN" in files["sap.md"][1].decode()
     )
     assert plan.not_studied == left
-    assert set(last_states(h).values()) == {"green"}
+    _green_with_no_unit_break(last_states(h))
 
 
 async def test_an_away_researcher_leaves_the_plan_open_as_a_gap(tmp_path):
