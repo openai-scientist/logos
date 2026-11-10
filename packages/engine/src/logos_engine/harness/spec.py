@@ -12,7 +12,7 @@ from logos_contract.base import ContractModel, Severity
 from pydantic import BaseModel, Field, create_model
 
 from ..budget import StageCapReached
-from ..context import RunContext
+from ..context import AskOption, RunContext
 from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
 from .actions import NOT_APPROVED, ActionPipeline, DecisionEntry, Guard, Outcome, answer_logger
 from .checkpoint import Checkpoint
@@ -145,6 +145,13 @@ class HarnessSpec:
     #: What that question shows besides the agent's work: the lines of what the stage's own code
     #: decided, which the researcher then answers for. An empty list shows nothing.
     stage_review_summary: Callable[[Workspace], list[str]] | None = None
+    #: The topic label (at most 12 characters) of that question. Set, the question carries the
+    #: full frame: a label, a description for each option and the recommended option marked.
+    stage_review_header: str = ""
+    #: Rewrites the question about an action that has a topic label in plainer words for a
+    #: beginner, given the question, its options and the label; it returns them unchanged when it
+    #: cannot. The pipeline records the words of code beside the rewritten ones.
+    reword_question: Callable[[RunContext, str, list[AskOption], str], Awaitable[Any]] | None = None
     #: What code records when the researcher accepts the stage at that question.
     on_stage_accepted: Callable[[Workspace], None] | None = None
     #: Gaps the stage states from its workspace even when every contract item is met, such as a
@@ -156,6 +163,18 @@ class HarnessSpec:
 
 
 _SENTENCE_END = re.compile(r"[.!?](\s|$)")
+
+
+def _reworder(h: HarnessSpec, ctx: RunContext) -> Any:
+    """The stage's rewrite of a question bound to this run, or None when the stage has none."""
+    if h.reword_question is None:
+        return None
+    reword = h.reword_question
+
+    async def bound(question: str, options: list[AskOption], header: str) -> Any:
+        return await reword(ctx, question, options, header)
+
+    return bound
 
 
 def outcome_problems(
@@ -386,6 +405,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             note_limit=ctx.settings.note_limit,
             content_limit=ctx.settings.content_limit,
             policy_chosen=ctx.request.permission_policy is not None,
+            reword=_reworder(h, ctx),
         )
         result = StepResult()
         try:
@@ -479,6 +499,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     max_rounds=ctx.settings.stage_review_max_rounds,
                     policy_chosen=ctx.request.permission_policy is not None,
                     summary=h.stage_review_summary,
+                    header=h.stage_review_header,
                     on_accepted=h.on_stage_accepted,
                 )
         return await close(ctx, journal, ws)

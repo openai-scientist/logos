@@ -90,3 +90,49 @@ async def test_the_question_the_stage_puts_about_the_audience_follows_the_frame(
         await held.tool.run(ctx, held.tool.args())
     assert seen, "the audience question was not put"
     assert framing.frame_problems(seen["header"], seen["question"], seen["options"]) == []
+
+
+def test_every_checkpoint_has_a_topic_label_within_the_limit():
+    from logos_dataset.checkpoints import CHECKPOINTS, HEADERS
+
+    assert set(HEADERS) == set(CHECKPOINTS)
+    assert all(0 < len(c.header) <= framing.HEADER_MAX for c in CHECKPOINTS.values())
+
+
+async def test_every_question_about_an_action_follows_the_frame(tmp_path):
+    from logos_contract.actions import ActionGroup, ActionType, Level, PermissionPolicy, Presence
+    from logos_engine.harness import ActionPipeline, Actor
+
+    from logos_dataset.checkpoints import CHECKPOINTS
+
+    ctx, ws = prepared(tmp_path)
+    asked: list[tuple[str, str, list[AskOption]]] = []
+
+    async def ask_async(question, options, recommended, why, **more) -> Answer:
+        asked.append((more.get("header", ""), question, options))
+        return Answer(option_id=recommended, label=recommended, text="", by="researcher")
+
+    async def run():
+        return None
+
+    ctx.ask_async = ask_async
+    policy = PermissionPolicy(presets={"dataset": "co_work"}, presence=Presence.present)
+    pipeline = ActionPipeline(ctx, ws, policy, "dataset", [], lambda: None, checkpoints=CHECKPOINTS)
+    for name in CHECKPOINTS:
+        action = ActionType(name=name, group=ActionGroup.content_judgment, floor=Level.must_ask)
+        await pipeline.submit(action, {"object_ref": "x"}, Actor.agent, run)
+    assert len(asked) == len(CHECKPOINTS)
+    for header, question, options in asked:
+        assert framing.frame_problems(header, question, options) == [], header
+
+
+def test_the_question_at_the_end_of_the_stage_follows_the_frame():
+    from logos_engine.harness.stage_review import _options
+
+    from logos_dataset.checkpoints import STAGE_REVIEW_HEADER
+
+    for last in (False, True):
+        problems = framing.frame_problems(
+            STAGE_REVIEW_HEADER, "Accept the stage?", _options(last, True)
+        )
+        assert problems == []

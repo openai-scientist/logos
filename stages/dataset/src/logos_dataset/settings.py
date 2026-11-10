@@ -8,6 +8,9 @@ from pydantic import BaseModel, Field, model_validator
 class DatasetSettings(BaseModel):
     min_cell: int = Field(5, ge=1)  # a category with fewer rows shows no count
     high_missing: float = Field(0.5, gt=0, le=1)  # missing share above which a column is flagged
+    # a model rewrites each question of a gate in plain words for a beginner; code keeps the rewrite
+    # only when it says the same thing (numbers, column names, option ids), else the words of code
+    plain_questions: bool = True
     top_findings: int = Field(5, ge=1)  # findings the data card puts first, ranked by their impact
     max_levels: int = Field(30, ge=2)  # values listed per variable
     text_codes_max: int = Field(5, ge=0)  # text codes allowed in an otherwise numeric column

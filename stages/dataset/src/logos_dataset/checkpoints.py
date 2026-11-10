@@ -1,8 +1,10 @@
 """The words of each question the researcher meets in the dataset stage."""
 
+from dataclasses import replace
+
 from logos_engine.harness import Checkpoint
 
-CHECKPOINTS: dict[str, Checkpoint] = {
+_WORDS: dict[str, Checkpoint] = {
     "dataset.describe_columns": Checkpoint(
         decides="Let a model write what the columns of your data mean.",
         why="A clear meaning for each column keeps later steps from misreading the data.",
@@ -238,4 +240,41 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A dataset you did not collect may not match your population or may use a licence you "
         "cannot use.",
     ),
+}
+
+#: The topic label of each question, at most 12 characters: with it the question has the full frame
+#: (a label, a description for each option, the approval first and marked).
+HEADERS: dict[str, str] = {
+    "dataset.describe_columns": "Meanings",
+    "dataset.set_dictionary_row": "Column",
+    "dataset.confirm_key_meaning": "Key column",
+    "dataset.set_source_attributes": "Source",
+    "dataset.confirm_source_attributes": "Source",
+    "dataset.set_survey_design": "Survey",
+    "dataset.set_provenance": "Provenance",
+    "dataset.state_blank_meaning": "Blank cells",
+    "dataset.confirm_sensitive": "Sensitive",
+    "dataset.propose_check": "Data check",
+    "dataset.replace_check": "Data check",
+    "dataset.record_no_rule": "No rule",
+    "dataset.write_recipe_step": "Cleaning",
+    "dataset.record_requirement": "Requirement",
+    "dataset.answer_word": "Word",
+    "dataset.confirm_rule": "Rule",
+    "dataset.propose_questions": "Questions",
+    "dataset.map_question": "Question",
+    "dataset.ask_population": "Audience",
+    "dataset.define_outcome": "Outcome",
+    "dataset.join_public_data": "Join",
+    "dataset.harmonise_pair": "Pairing",
+    "dataset.accept_fitness": "Verdict",
+    "dataset.read_document": "Document",
+    "dataset.search_public_data": "Search",
+    "dataset.import_public_data": "Import",
+}
+#: The topic label of the question at the end of the stage.
+STAGE_REVIEW_HEADER = "Stage review"
+
+CHECKPOINTS: dict[str, Checkpoint] = {
+    name: replace(words, header=HEADERS[name]) for name, words in _WORDS.items()
 }

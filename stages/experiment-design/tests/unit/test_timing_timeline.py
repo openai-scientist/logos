@@ -559,7 +559,7 @@ def test_a_diagram_that_draws_the_exposure_as_a_cause_of_a_before_column_is_refu
 def test_a_recorded_answer_binds_the_diagram_on_a_column_the_timeline_leaves_open(filled):
     ctx, ws = filled
     world.open_timeline(ws, "Country")
-    ctx.reply =("researcher", ANSWER, "", {"Country": "changed"})
+    ctx.reply = ("researcher", ANSWER, "", {"Country": "changed"})
     call(ctx, ws, "confirm_timing")
     problems = dag_issues(ws, "H1", mapping(ws, "dags")["H1"])
     assert problems and "could have changed Country" in problems[0]

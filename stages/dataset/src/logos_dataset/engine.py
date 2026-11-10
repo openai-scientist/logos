@@ -38,8 +38,8 @@ from logos_engine.harness import (
     to_engine_spec,
 )
 
-from logos_dataset import documents, handoff, items, names, progress, screen, story
-from logos_dataset.checkpoints import CHECKPOINTS
+from logos_dataset import documents, handoff, items, names, plain, progress, screen, story
+from logos_dataset.checkpoints import CHECKPOINTS, STAGE_REVIEW_HEADER
 from logos_dataset.guards import GUARDS
 from logos_dataset.prelude import PRELUDE
 from logos_dataset.review import AUDITOR, OBJECT, reviewed
@@ -424,6 +424,8 @@ def build_spec() -> EngineSpec:
         checkpoints=CHECKPOINTS,
         stage_review=True,
         stage_review_summary=end_of_stage_lines,
+        stage_review_header=STAGE_REVIEW_HEADER,
+        reword_question=plain.reword,
         on_stage_accepted=accepted_at_the_end,
         guards=GUARDS,
         hidden=frozenset({documents.DOCUMENTS}),  # read through read_document, which cuts it

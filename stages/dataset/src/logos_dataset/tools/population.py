@@ -17,7 +17,7 @@ from logos_engine.harness.permissions import policy_for
 from pydantic import BaseModel
 
 from logos_dataset import framing, population
-from logos_dataset.checkpoints import CHECKPOINTS
+from logos_dataset.checkpoints import CHECKPOINTS, HEADERS
 from logos_dataset.tools.common import refuse
 from logos_dataset.tools.question import record_population
 from logos_dataset.workspace import question_rows
@@ -29,7 +29,7 @@ _WHY = (
 )
 
 
-HEADER = "Audience"
+HEADER = HEADERS["dataset.ask_population"]
 _ABOUT_THEM = "The result speaks only for the rows with this label; every row stays in the table."
 _ABOUT_ALL = "No limit on who the result speaks for is recorded."
 
