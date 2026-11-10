@@ -778,6 +778,23 @@
           "exclusiveMinimum": 0,
           "title": "Llm Timeout Seconds",
           "type": "number"
+        },
+        "pi_proposal_steps": {
+          "default": 24,
+          "minimum": 2,
+          "title": "Pi Proposal Steps",
+          "type": "integer"
+        },
+        "pi_steps_by_kind": {
+          "additionalProperties": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ConsultationKind"
+          },
+          "title": "Pi Steps By Kind",
+          "type": "object"
         }
       },
       "title": "OversightSettings",
@@ -1052,6 +1069,35 @@
       "title": "ResearchProfile",
       "type": "object"
     },
+    "ResearchProposal": {
+      "description": "One proposed next research question, built by code at the run close from a main verdict's\nnext step, an exploration candidate or a signal the run left unresolved. The PI may reorder\nthe list and give each item one reason line; it adds and removes none. The researcher picks:\na proposal is never the researcher's question.",
+      "properties": {
+        "proposal_id": {
+          "title": "Proposal Id",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposal_id",
+        "text",
+        "source"
+      ],
+      "title": "ResearchProposal",
+      "type": "object"
+    },
     "Situation": {
       "properties": {
         "budget": {
@@ -1176,6 +1222,13 @@
     },
     "models": {
       "$ref": "#/$defs/PIModels"
+    },
+    "next_research": {
+      "items": {
+        "$ref": "#/$defs/ResearchProposal"
+      },
+      "title": "Next Research",
+      "type": "array"
     },
     "notebook": {
       "items": {

@@ -6,6 +6,15 @@ from typing import Any, Literal, Self
 from pydantic import ConfigDict, Field, model_validator
 
 from .base import ContractModel
+from .handoff_dataset import (
+    Disposition,
+    Finding,
+    PairFitness,
+    Provenance,
+    SensitivityRequest,
+    SkippedCheck,
+    Timeline,
+)
 
 
 class Coverage(StrEnum):
@@ -46,6 +55,30 @@ class Origin(StrEnum):
     student = "student"
 
 
+class HypothesisBasis(StrEnum):
+    """Why a hypothesis may be tested: it sits on a gap the researcher chose, it reads an exposure
+    or an outcome the question or the researcher named, or it states a mechanism and a test that
+    would refute it."""
+
+    gap = "gap"
+    question = "question"
+    theory = "theory"
+
+
+class MapLabel(StrEnum):
+    """Where a hypothesis sits on the evidence map, computed by code. A label, never a reason to
+    drop the hypothesis."""
+
+    #: Studies of the cell exist and agree on the direction.
+    supported_prior = "supported_prior"
+    #: Studies of the cell disagree on the direction.
+    contested = "contested"
+    #: The cell holds no study.
+    no_prior = "no_prior"
+    #: The pair is not a cell of the map.
+    unmapped = "unmapped"
+
+
 class ConfirmationTier(StrEnum):
     replicated = "replicated"
     reserve = "reserve"
@@ -67,6 +100,9 @@ def content_hash(obj: ContractModel) -> str:
     if isinstance(obj, AnalysisPlan) and not obj.set_aside:
         # a plan that set nothing aside keeps the hash it had before the field existed
         data.pop("set_aside")
+    if isinstance(obj, DatasetSnapshot) and not obj.sensitive_columns:
+        # a snapshot with no sensitive column keeps the hash it had before the field existed
+        data.pop("sensitive_columns")
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -96,6 +132,25 @@ class DatasetSnapshot(HandoffObject):
     fitness_reasons: list[str] = Field(default_factory=list)
     fitness_rules: list[str] = Field(default_factory=list)
     data_checks: list[dict[str, Any]] = Field(default_factory=list)
+    #: Columns the researcher or code marked as sensitive attributes, by column name to kind.
+    sensitive_columns: dict[str, str] = Field(default_factory=dict)
+    # The six below are left out when empty, so a snapshot saved before they existed keeps the
+    # hash its lock pinned.
+    timeline: Timeline | None = Field(default=None, exclude_if=lambda value: value is None)
+    findings: list[Finding] = Field(default_factory=list, exclude_if=lambda value: not value)
+    dispositions: list[Disposition] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    pair_fitness: list[PairFitness] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    provenance: Provenance | None = Field(default=None, exclude_if=lambda value: value is None)
+    sensitivity_requests: list[SensitivityRequest] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    skipped_checks: list[SkippedCheck] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 class LiteratureBase(HandoffObject):
@@ -146,6 +201,12 @@ class HypothesisEntry(ContractModel):
     prior_art_summary: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # The three below are left out when unset, so a set saved before they existed keeps the hash
+    # its lock pinned.
+    basis: HypothesisBasis | None = Field(default=None, exclude_if=lambda value: value is None)
+    map_label: MapLabel | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: The mechanism a theory hypothesis states, in one sentence.
+    mechanism: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class HypothesisSet(HandoffObject):
@@ -159,8 +220,8 @@ class HypothesisSet(HandoffObject):
 
     @model_validator(mode="after")
     def validate_set(self) -> Self:
-        if len(self.hypotheses) < 2:
-            raise ValueError("a hypothesis set needs at least two hypotheses")
+        if not self.hypotheses:
+            raise ValueError("a hypothesis set needs at least one hypothesis")
         keys = [item.claim_key for item in self.hypotheses]
         if len(set(keys)) != len(keys):
             raise ValueError("claim keys must be distinct")
@@ -172,6 +233,19 @@ class HypothesisSet(HandoffObject):
         if sum(item.primary for item in self.hypotheses) != 1:
             raise ValueError("exactly one hypothesis must be primary")
         return self
+
+
+class BranchSignal(StrEnum):
+    """A fact that code measures about the data before the unseal, without any estimate, and that
+    the plan answers with a branch registered before the lock."""
+
+    non_convergence = "non_convergence"
+    sparse_level = "sparse_level"
+    non_linearity = "non_linearity"
+    row_count_drift = "row_count_drift"
+    missing_data = "missing_data"
+    linear_with_covariates = "linear_with_covariates"
+    separation = "separation"
 
 
 class AnalysisPlan(HandoffObject):
@@ -194,6 +268,10 @@ class AnalysisPlan(HandoffObject):
     premortem: list[dict[str, Any]] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
+    #: The if-then tree registered before the lock: one entry per signal (``BranchSignal``) with
+    #: its threshold, the branch that answers it, the rule of that branch and its status
+    #: (``registered`` or ``deferred``). Left out when empty, so a plan without it keeps its hash.
+    if_then: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class Forecast(ContractModel):
@@ -205,6 +283,11 @@ class Forecast(ContractModel):
     hypothesis_id: str
     probability: float = Field(ge=0.01, le=0.99)
     reason: str = Field(min_length=1)
+    #: The student's own probability for the same event, given at the lock. Left out when the
+    #: student gave none, so a lock saved without it keeps the hash it had.
+    student_probability: float | None = Field(
+        default=None, ge=0.01, le=0.99, exclude_if=lambda value: value is None
+    )
 
 
 class Lock(HandoffObject):

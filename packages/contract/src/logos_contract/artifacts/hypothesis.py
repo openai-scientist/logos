@@ -11,6 +11,7 @@ from pydantic import ConfigDict, Field, model_validator
 
 from logos_contract.artifacts.discovery import NextRunDirection
 from logos_contract.base import HYPOTHESIS_HYPOTHESES, ContractModel
+from logos_contract.handoff import HypothesisBasis, MapLabel
 
 HYPOTHESIS_EVIDENCE = "hypothesis.evidence/v1"
 
@@ -115,6 +116,10 @@ class Hypothesis(_Open):
     novelty_log: NoveltyLog | None = None
     rank: int | None = None
     rank_keys: dict[str, Any] = Field(default_factory=dict)  # the computed facts the rank rests on
+    # Left out when unset, so an artifact saved before these fields existed reads the same.
+    basis: HypothesisBasis | None = Field(default=None, exclude_if=lambda value: value is None)
+    map_label: MapLabel | None = Field(default=None, exclude_if=lambda value: value is None)
+    mechanism: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class HypothesesArtifact(_Open):

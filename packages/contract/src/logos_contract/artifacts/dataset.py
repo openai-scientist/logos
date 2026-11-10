@@ -26,6 +26,7 @@ Disclosure = Literal["standard", "strict"]
 __all__ = [
     "DATASET_BRIEF",
     "DATASET_DATA_CARD",
+    "NUMERIC_MEASURES",
     "AccessRecord",
     "AttributeSource",
     "Chosen",
@@ -36,6 +37,7 @@ __all__ = [
     "DatasetBrief",
     "Measure",
     "Question",
+    "SensitiveMark",
     "Split",
     "Summary",
     "SurveyDesign",
@@ -46,8 +48,10 @@ __all__ = [
 #: Where an attribute comes from: the data file itself (for example SPSS metadata), a codebook the
 #: researcher supplied, a rule in code, a model, or the researcher at a gate.
 AttributeSource = Literal["file", "codebook", "code", "llm", "researcher"]
-#: SPSS measurement level.
-Measure = Literal["nominal", "ordinal", "scale"]
+#: SPSS measurement level, and ``count`` for a whole number of events.
+Measure = Literal["nominal", "ordinal", "scale", "count"]
+#: The measures a program reads as numbers: a count is a number, not a set of groups.
+NUMERIC_MEASURES: tuple[Measure, ...] = ("scale", "count")
 
 
 class _Open(ContractModel):
@@ -171,6 +175,16 @@ class SurveyDesign(ContractModel):
     strata: str | None = None
 
 
+class SensitiveMark(ContractModel):
+    """A column that may hold a sensitive attribute of a person. Code marks it from the column's
+    name and values; ``confirmed`` is True once the researcher said yes. A column the researcher
+    said no to has no mark."""
+
+    column: str = Field(min_length=1)
+    kind: Literal["sex_gender", "ethnicity_race", "income", "health", "religion"]
+    confirmed: bool = False
+
+
 class DataCard(_Open):
     dataset_id: str = Field(default="D1", min_length=1)
     title: str = Field(min_length=1)
@@ -189,6 +203,7 @@ class DataCard(_Open):
     decisions: list[Decision] = Field(default_factory=list)  # questions asked during describe
     design: SurveyDesign | None = None  # None: a simple random sample is assumed
     disclosure: Disclosure | None = None  # None for a file the Platform holds
+    sensitive: list[SensitiveMark] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _names_are_unique(self) -> "DataCard":
@@ -201,6 +216,8 @@ class DataCard(_Open):
             named = [self.design.weight, self.design.cluster, self.design.strata]
             if any(n is not None and n not in names for n in named):
                 raise ValueError("the survey design must name variables of the card")
+        if any(m.column not in names for m in self.sensitive):
+            raise ValueError("a sensitive mark must name a variable of the card")
         return self
 
     def variable(self, name: str) -> Variable | None:

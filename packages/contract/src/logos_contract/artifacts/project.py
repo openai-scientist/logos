@@ -21,7 +21,9 @@ __all__ = [
     "TriedCount",
 ]
 
-RecordKind = Literal["stage_outcome", "test", "decision", "answer", "assumption", "finding", "note"]
+RecordKind = Literal[
+    "stage_outcome", "test", "decision", "answer", "assumption", "finding", "note", "proposal"
+]
 ClaimStatus = Literal["contested", "supported", "not_supported", "unresolved"]
 
 

@@ -1,7 +1,7 @@
 {
   "$id": "urn:research-contract:ExtraSource",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "A source of a dataset run besides the primary one. It arrives as another\n``platform.dataset/v1`` input with this ``artifact_id``.",
+  "description": "A source of a dataset run besides the primary one. It arrives as another\n``platform.dataset/v1`` input with this ``artifact_id``. A ``documentation`` source is a text\nabout the data, never read as a table.",
   "properties": {
     "artifact_id": {
       "title": "Artifact Id",
@@ -26,7 +26,8 @@
     "role": {
       "enum": [
         "enrichment",
-        "validation"
+        "validation",
+        "documentation"
       ],
       "title": "Role",
       "type": "string"

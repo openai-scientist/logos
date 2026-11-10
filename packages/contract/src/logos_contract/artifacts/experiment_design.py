@@ -5,9 +5,16 @@ uses these models as a strict schema.
 """
 
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from logos_contract.base import EXPERIMENT_DESIGN_EXPERIMENT_INDEX
 
@@ -121,6 +128,18 @@ class IndexedExperiment(_Strict):
     # For a row no registry family fits: the analysis in words and what its estimate measures.
     method: str | None = None
     metric: str | None = None
+    # The version of the family's method contract the program was planned on; None for a family
+    # without a contract.
+    method_version: int | None = Field(default=None, ge=1)
+
+    @model_serializer(mode="wrap")
+    def _drop_absent_method_version(self, handler: SerializerFunctionWrapHandler) -> Any:
+        # a program without a method version dumps as it did before the field existed, so its
+        # digest and the hash of a plan that holds it stay the same
+        data = handler(self)
+        if isinstance(data, dict) and data.get("method_version") is None:
+            data.pop("method_version", None)
+        return data
 
 
 class ExperimentIndex(_Strict):

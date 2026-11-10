@@ -29,6 +29,7 @@
   ],
   "failed_job_attempts": 0,
   "job_attempts": 1,
+  "next_research": [],
   "platform_run_id": "run-1",
   "records": [
     {

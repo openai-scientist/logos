@@ -1,4 +1,16 @@
 {
+  "$defs": {
+    "ConsultationKind": {
+      "enum": [
+        "charter",
+        "stage_outcome",
+        "failure",
+        "close"
+      ],
+      "title": "ConsultationKind",
+      "type": "string"
+    }
+  },
   "$id": "urn:research-contract:OversightSettings",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
@@ -28,6 +40,23 @@
       "exclusiveMinimum": 0,
       "title": "Llm Timeout Seconds",
       "type": "number"
+    },
+    "pi_proposal_steps": {
+      "default": 24,
+      "minimum": 2,
+      "title": "Pi Proposal Steps",
+      "type": "integer"
+    },
+    "pi_steps_by_kind": {
+      "additionalProperties": {
+        "minimum": 1,
+        "type": "integer"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/ConsultationKind"
+      },
+      "title": "Pi Steps By Kind",
+      "type": "object"
     }
   },
   "title": "OversightSettings",

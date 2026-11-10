@@ -38,9 +38,10 @@ class DatasetImport(ContractModel):
 
 class ExtraSource(ContractModel):
     """A source of a dataset run besides the primary one. It arrives as another
-    ``platform.dataset/v1`` input with this ``artifact_id``."""
+    ``platform.dataset/v1`` input with this ``artifact_id``. A ``documentation`` source is a text
+    about the data, never read as a table."""
 
     artifact_id: str
-    role: Literal["enrichment", "validation"]
+    role: Literal["enrichment", "validation", "documentation"]
     filename: str
     licence: str | None = None

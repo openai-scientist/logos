@@ -190,7 +190,8 @@
         "enum": [
           "nominal",
           "ordinal",
-          "scale"
+          "scale",
+          "count"
         ],
         "type": "string"
       },

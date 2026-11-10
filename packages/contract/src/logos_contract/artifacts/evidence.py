@@ -14,6 +14,8 @@ from .execution import Flag, Verdict
 from .experiment_design import AnalysisFamily
 
 __all__ = [
+    "CERTAINTY",
+    "CERTAINTY_OF_GRADE",
     "EVIDENCE_RECORDS",
     "Attempt",
     "EvidenceRecord",
@@ -27,6 +29,11 @@ __all__ = [
 ]
 
 Grade = Literal["A", "B", "C", "D"]
+#: The certainty of evidence in the four words of GRADE, from the most to the least certain. Every
+#: stage that rates certainty uses these words.
+CERTAINTY = ("high", "moderate", "low", "very_low")
+#: The certainty word of each grade letter of a result.
+CERTAINTY_OF_GRADE: dict[str, str] = {"A": "high", "B": "moderate", "C": "low", "D": "very_low"}
 Suggestion = Literal["rerun", "refine", "pivot", "underpowered", "proceed"]
 
 

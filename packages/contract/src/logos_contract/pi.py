@@ -4,7 +4,7 @@ import re
 from collections.abc import Iterable
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
@@ -49,6 +49,17 @@ class ConsultationKind(StrEnum):
     stage_outcome = "stage_outcome"
     failure = "failure"
     close = "close"
+
+
+#: The default of `OversightSettings.pi_steps_by_kind`. The charter writes the charter, a failure
+#: chooses between a rerun and a stop, and the close ranks the next research list: each owns a
+#: choice and keeps its loop. A stage outcome only accepts.
+PI_STEPS_BY_KIND: dict[ConsultationKind, int] = {
+    ConsultationKind.charter: 24,
+    ConsultationKind.stage_outcome: 1,
+    ConsultationKind.failure: 24,
+    ConsultationKind.close: 24,
+}
 
 
 class Authority(StrEnum):
@@ -169,6 +180,20 @@ class PIModels(ContractModel):
     lead: ModelConfig
 
 
+class ResearchProposal(ContractModel):
+    """One proposed next research question, built by code at the run close from a main verdict's
+    next step, an exploration candidate or a signal the run left unresolved. The PI may reorder
+    the list and give each item one reason line; it adds and removes none. The researcher picks:
+    a proposal is never the researcher's question."""
+
+    proposal_id: str
+    text: str
+    #: What code built it from: ``claim <claim key>``, ``candidate <id>`` or ``signal <id>``.
+    source: str
+    #: The PI's one reason line; empty until the PI ranks the list.
+    reason: str = ""
+
+
 class OversightSettings(ContractModel):
     """Per-request tuning the Platform sends; the service keeps no copy in its environment."""
 
@@ -178,6 +203,20 @@ class OversightSettings(ContractModel):
     contact_email: str | None = None
     #: The level of the e-value ledger: a claim is promoted when its product reaches 1 / alpha.
     evalue_alpha: float = Field(0.05, gt=0, lt=1)
+    #: Model calls the PI may make per consultation kind. A kind with one action and no choice
+    #: of its own (a stage outcome) answers in one call from a briefing that holds what it needs.
+    #: A kind left out takes its default.
+    pi_steps_by_kind: dict[ConsultationKind, Annotated[int, Field(ge=1)]] = Field(
+        default_factory=lambda: dict(PI_STEPS_BY_KIND)
+    )
+    #: Model calls of a stage outcome that must propose the next step: the proposal is a choice
+    #: the PI owns, made with its own tool before the decision.
+    pi_proposal_steps: int = Field(24, ge=2)
+
+    @field_validator("pi_steps_by_kind")
+    @classmethod
+    def every_kind(cls, value: dict[ConsultationKind, int]) -> dict[ConsultationKind, int]:
+        return {**PI_STEPS_BY_KIND, **value}
 
 
 class ConsultationRequest(ContractModel):
@@ -197,6 +236,8 @@ class ConsultationRequest(ContractModel):
     artifacts: list[ConsultArtifact] = Field(default_factory=list)
     notebook: list[NotebookEntry] = Field(default_factory=list)
     obligations: list[Obligation] = Field(default_factory=list)
+    #: For kind `close`: the next research list code built, in code order, for the PI to rank.
+    next_research: list[ResearchProposal] = Field(default_factory=list)
     models: PIModels
     settings: OversightSettings = Field(default_factory=OversightSettings)
     #: Tokens the run still has for this consultation (input + output).
@@ -362,6 +403,8 @@ class PIReport(ContractModel):
     attempts: list[AttemptCount] = Field(default_factory=list)
     job_attempts: int = Field(0, ge=0)
     failed_job_attempts: int = Field(0, ge=0)
+    #: The next research list code built, in the PI's order with its reason lines.
+    next_research: list[ResearchProposal] = Field(default_factory=list)
 
 
 class ConsultationResult(ContractModel):

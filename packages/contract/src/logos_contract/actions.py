@@ -88,6 +88,7 @@ CATALOGUE: Mapping[str, ActionType] = {
         "experiment_design.lock_plan",
         "execution.deviate",
         "execution.use_validation_source",
+        "execution.redesign",
         "paper.export",
     ),
     **_catalogue(ActionGroup.technical_fix, "execution.rerun"),

@@ -36,12 +36,17 @@ __all__ = [
     "Deviation",
     "ExperimentResultPackage",
     "FigureData",
+    "ForecastScore",
     "HypothesisPlan",
     "HypothesisVerdict",
+    "Identification",
     "Interpretation",
     "MetricDefinition",
+    "NextStudy",
+    "NextStudyPower",
     "Observation",
     "Specification",
+    "StrobeCoverage",
     "check_result_package",
 ]
 
@@ -361,6 +366,25 @@ class Exclusion(_Open):
     rule: str | None  # the protocol rule that allows it; None makes it a deviation
 
 
+class MarginalEffect(_Open):
+    """The average marginal effect of the exposure of a non-linear model (a logistic regression),
+    on the scale of the probability of the event, with a delta-method interval.
+
+    ``kind`` is ``derivative`` for a numeric exposure (the average over the rows of the change of
+    the probability per one unit of the exposure) and ``difference`` for an exposure with two values
+    (the average over the rows of the probability at the exposed value minus the probability at the
+    reference value)."""
+
+    kind: Literal["derivative", "difference"]
+    value: float
+    se: float
+    ci_low: float
+    ci_high: float
+    ci_level: float
+    p_value: float
+    n_used: int
+
+
 class Comparison(_Open):
     """One estimate of an analysis, traceable to the runs behind it.
 
@@ -384,6 +408,10 @@ class Comparison(_Open):
     method: str
     per_seed: list[float] | None
     note: str | None
+    #: Set only for the primary estimate of a non-linear model; left out for any other comparison.
+    marginal_effect: MarginalEffect | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class Check(_Open):
@@ -417,16 +445,32 @@ class AddedAnalysis(AnalysisPlan):
     reason: str
 
 
+class Identification(_Open):
+    """Whether an unmeasured confounder as strong as the strongest measured covariate could
+    explain the main estimate away (Cinelli and Hazlett 2020). ``robust`` when the robustness
+    value at the test level is larger than the partial R2 bound of that covariate
+    (``benchmark_r2``, the larger of its bounds with the exposure and with the outcome),
+    ``fragile`` when it is not, ``not_assessed`` when no robustness value or bound was computed.
+    ``reason`` names the covariate."""
+
+    status: Literal["robust", "fragile", "not_assessed"]
+    reason: str = Field(min_length=1)
+    covariate: str | None = None
+    robustness_value: float | None = None
+    benchmark_r2: float | None = None
+
+
 class HypothesisVerdict(_Open):
     """The verdict a producer decided for one hypothesis under the rule it locked before the
     outcome was seen. ``reason`` says why in the producer's words; the ids name the analyses and
-    comparisons it rests on."""
+    comparisons it rests on. ``identification`` is absent when the producer did not assess it."""
 
     hypothesis_id: str = Field(min_length=1)
     verdict: Literal["supported", "not_shown", "contradicted", "equivalent", "trivial"]
     reason: str
     analysis_ids: list[str]
     comparison_ids: list[str]
+    identification: Identification | None = None
 
 
 class ConfoundingSensitivity(_Open):
@@ -450,6 +494,48 @@ class ConfoundingSensitivity(_Open):
     evalue_limit: float | None = None
     conversion: str | None = None
     reason: str | None = None
+
+
+class ForecastScore(_Open):
+    """The Brier score of one forecast of one hypothesis. ``probability`` is the forecast that the
+    verdict is supported; ``brier`` is its squared gap to the outcome (1 for supported, 0 for a
+    verdict that settles the question against it), so 0 is perfect and 1 the worst. A verdict
+    that settles nothing, or no verdict, gives no ``brier`` and a ``reason``."""
+
+    forecaster: Literal["model", "student"]
+    hypothesis_id: str = Field(min_length=1)
+    probability: float = Field(ge=0, le=1)
+    verdict: str = Field(min_length=1)
+    brier: float | None = None
+    reason: str | None = None
+
+
+class NextStudyPower(_Open):
+    """The power, from the estimate of the candidate, of the test of the next study on the
+    validation source. When it is ``not_computed``, ``reason`` says why and no number is given."""
+
+    status: Literal["computed", "not_computed"]
+    source_id: str | None = None
+    rows: int | None = None
+    power: float | None = None
+    alpha: float | None = None
+    #: How the number was made, so a reader can tell it is an approximation.
+    basis: str | None = None
+    reason: str | None = None
+
+
+class NextStudy(_Open):
+    """A draft of the next run, built by code from the strongest candidate of the exploration: the
+    candidate as a hypothesis with its estimand, its power on the validation source and the label
+    ``data_suggested``. No model wrote it, and no verdict reads it."""
+
+    label: Literal["data_suggested"]
+    candidate_id: str = Field(min_length=1)
+    hypothesis_id: str = Field(min_length=1)
+    confirmation_tier: str = Field(min_length=1)
+    statement: str = Field(min_length=1)
+    estimand: str = Field(min_length=1)
+    power: NextStudyPower
 
 
 class Explanation(_Open):
@@ -502,6 +588,10 @@ class Results(_Open):
     verdicts: list[HypothesisVerdict] = Field(default_factory=list)
     #: One entry per confirmatory comparison the producer read for unmeasured confounding.
     confounding_sensitivity: list[ConfoundingSensitivity] = Field(default_factory=list)
+    #: The Brier score of each forecast of the lock, by forecaster. Empty when the lock has none.
+    forecast_scores: list[ForecastScore] = Field(default_factory=list)
+    #: The draft of the next study. None when the exploration found no candidate with a tier.
+    next_study: NextStudy | None = None
     #: Left out when the producer wrote none.
     interpretation: Interpretation | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -614,10 +704,38 @@ class Validation(_Open):
     warnings: list[str]
 
 
+class StrobeCovered(_Open):
+    """A reporting item for which the producer holds a stored record: ``record`` is the path of
+    that record in the package (or in the plan or the dataset snapshot it was built from)."""
+
+    checklist: Literal["STROBE", "RECORD"]
+    item: str = Field(min_length=1)
+    label: str
+    record: str = Field(min_length=1)
+
+
+class StrobeMissing(_Open):
+    checklist: Literal["STROBE", "RECORD"]
+    item: str = Field(min_length=1)
+    label: str
+    reason: str
+
+
+class StrobeCoverage(_Open):
+    """Which items of the STROBE checklist (and of its RECORD extension for routinely collected
+    data) the producer's records cover. An item is covered only when it points at a stored
+    record."""
+
+    covered: list[StrobeCovered]
+    missing: list[StrobeMissing]
+
+
 class Quality(_Open):
     gates: list[GateResult]
     assurance: Assurance
     validation: Validation
+    #: None when the producer did not build the coverage.
+    strobe: StrobeCoverage | None = None
 
 
 class Conventions(_Open):

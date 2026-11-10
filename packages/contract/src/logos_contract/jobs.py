@@ -112,6 +112,7 @@ TableOp = Literal[
     "collinearity",
     "unit_icc",
     "dominance",
+    "screening",
 ]
 
 
@@ -141,6 +142,12 @@ class TableAsk(ContractModel):
     unsealed: bool = False
     outcome: str | None = None
     exposure: str | None = None
+    # The exposure is shuffled among the rows of each group of ``scramble_within`` (all rows when
+    # empty) before the calls, so that a read of the outcome with other columns, which is allowed
+    # before unseal only for such a table, holds no relation with the real exposure.
+    scramble_exposure: bool = False
+    scramble_within: list[str] = []
+    scramble_seed: int = 0
 
 
 class JobRequest(ContractModel):

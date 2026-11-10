@@ -323,7 +323,8 @@
           "enum": [
             "nominal",
             "ordinal",
-            "scale"
+            "scale",
+            "count"
           ],
           "title": "Measure",
           "type": "string"

@@ -25,7 +25,8 @@
         "covariate_screen",
         "collinearity",
         "unit_icc",
-        "dominance"
+        "dominance",
+        "screening"
       ],
       "title": "Op",
       "type": "string"

@@ -11,6 +11,7 @@ from pydantic import Field, model_validator
 from logos_contract.base import ContractModel
 
 __all__ = [
+    "BLIND_END_ACCEPTED_PARAM",
     "SIGNALS_FILE",
     "HandledBy",
     "InfoTier",
@@ -24,6 +25,10 @@ __all__ = [
 
 #: The step output that holds a run's signals as a JSON list.
 SIGNALS_FILE = "signals.json"
+
+#: The run parameter that carries the reason the student gave for accepting a run that ends before
+#: the results are opened; the stage reads it and then ends with the descriptive results.
+BLIND_END_ACCEPTED_PARAM = "blind_end_accepted"
 
 
 class SignalKind(StrEnum):
@@ -39,6 +44,9 @@ class SignalKind(StrEnum):
     adjustment_dependent = "adjustment_dependent"
     negative_control_associated = "negative_control_associated"
     replicate = "replicate"
+    #: A contract item the stage left unmet: its agent said its tools cannot repair it, or the
+    #: stage ended without an input the next stage needs.
+    stage_gap = "stage_gap"
 
 
 class SignalSeverity(StrEnum):

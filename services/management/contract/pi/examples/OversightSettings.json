@@ -1,5 +1,12 @@
 {
   "contact_email": "lab@example.org",
   "evalue_alpha": 0.05,
-  "llm_timeout_seconds": 180.0
+  "llm_timeout_seconds": 180.0,
+  "pi_proposal_steps": 24,
+  "pi_steps_by_kind": {
+    "charter": 24,
+    "close": 24,
+    "failure": 24,
+    "stage_outcome": 1
+  }
 }

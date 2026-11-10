@@ -236,6 +236,35 @@
       ],
       "title": "ReportRecord",
       "type": "object"
+    },
+    "ResearchProposal": {
+      "description": "One proposed next research question, built by code at the run close from a main verdict's\nnext step, an exploration candidate or a signal the run left unresolved. The PI may reorder\nthe list and give each item one reason line; it adds and removes none. The researcher picks:\na proposal is never the researcher's question.",
+      "properties": {
+        "proposal_id": {
+          "title": "Proposal Id",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposal_id",
+        "text",
+        "source"
+      ],
+      "title": "ResearchProposal",
+      "type": "object"
     }
   },
   "$id": "urn:research-contract:PIReport",
@@ -267,6 +296,13 @@
       "minimum": 0,
       "title": "Job Attempts",
       "type": "integer"
+    },
+    "next_research": {
+      "items": {
+        "$ref": "#/$defs/ResearchProposal"
+      },
+      "title": "Next Research",
+      "type": "array"
     },
     "platform_run_id": {
       "title": "Platform Run Id",

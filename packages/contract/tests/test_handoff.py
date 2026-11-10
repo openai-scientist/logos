@@ -49,9 +49,10 @@ def _snapshot(order="ab"):
     )
 
 
-def test_hypothesis_set_needs_two_distinct_claims_and_one_primary():
+def test_hypothesis_set_needs_one_hypothesis_distinct_claims_and_one_primary():
     with pytest.raises(ValidationError):
-        HypothesisSet.model_validate(_set(claim_keys=["a"]))
+        HypothesisSet.model_validate(_set(claim_keys=[]))
+    assert len(HypothesisSet.model_validate(_set(claim_keys=["a"])).hypotheses) == 1
     with pytest.raises(ValidationError):
         HypothesisSet.model_validate(_set(claim_keys=["a", "a"]))
     with pytest.raises(ValidationError):

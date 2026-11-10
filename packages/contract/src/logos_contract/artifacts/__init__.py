@@ -9,6 +9,7 @@ from .dataset import (
     Decision,
     Disclosure,
     Question,
+    SensitiveMark,
     Split,
     Summary,
     SurveyDesign,
@@ -85,6 +86,7 @@ from .project import (
     TriedCount,
 )
 from .signals import (
+    BLIND_END_ACCEPTED_PARAM,
     SIGNALS_FILE,
     HandledBy,
     InfoTier,
@@ -131,6 +133,7 @@ __all__ = [
     "Disclosure",
     "Decision",
     "Question",
+    "SensitiveMark",
     "Split",
     "Summary",
     "SurveyDesign",
@@ -185,6 +188,7 @@ __all__ = [
     "PLATFORM_EXPERIMENT_RESULT",
     "ExperimentResultPackage",
     "check_result_package",
+    "BLIND_END_ACCEPTED_PARAM",
     "SIGNALS_FILE",
     "HandledBy",
     "InfoTier",
