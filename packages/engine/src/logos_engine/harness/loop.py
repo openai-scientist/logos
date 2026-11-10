@@ -440,9 +440,18 @@ def _task(
         f"Reason it is not met: {status.reason or 'no reason given'}\n"
         f"Field it covers: {item.covers}\n"
         f"Current value of {obj}: {_shown(spec, ws, obj, nonce)}\n"
+        f"{_draft(item, ws)}"
         f"Contract status:\n{_rows(spec, ws)}\n"
         f"{_earlier_attempts(notes)}"
     )
+
+
+def _draft(item: ContractItem, ws: Workspace) -> str:
+    """The draft code built for a red ``item``, as lines of a task; nothing when it has none."""
+    text = item.draft(ws).strip() if item.draft is not None else ""
+    if not text:
+        return ""
+    return f"Draft of {item.key} that code built (edit only what needs judgment):\n{text}\n"
 
 
 def _outcome_task(
@@ -472,12 +481,14 @@ def _outcome_task(
     red = [m for m in scope if rows[m.key]["state"] == "red"]
     objects = list(dict.fromkeys(m.covers.partition(".")[0] for m in red))
     values = "".join(f"Current value of {obj}: {_shown(spec, ws, obj, nonce)}\n" for obj in objects)
+    drafts = "".join(_draft(m, ws) for m in red)
     return (
         f"Reach outcome {outcome.key}: {outcome.goal}.\n"
         f"{_OUTCOME_RULES}"
         f"{_shared(spec, ws, guidance, standing)}"
         f"Items of the outcome:\n" + "\n".join(lines) + "\n"
         f"{values}"
+        f"{drafts}"
         f"Contract status:\n{_rows(spec, ws)}\n"
         f"{_earlier_attempts(notes, 'outcome')}"
     )

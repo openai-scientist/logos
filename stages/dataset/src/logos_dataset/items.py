@@ -6,10 +6,12 @@ does not apply to the run passes on its own."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from typing import Any
 
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import Fitness
 from logos_engine.harness import CheckResult, Workspace
 from logos_tables.checks import compile_dictionary
@@ -17,6 +19,7 @@ from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
 from logos_dataset import describe, population
+from logos_dataset.card import listed_levels
 from logos_dataset.data.recipe import recipe_refusal
 from logos_dataset.derived import (
     CODE_ORIGIN,
@@ -510,6 +513,44 @@ def check_data_checks(ws: Workspace) -> CheckResult:
     if outcome and (ws.get("leakage") or {}).get("outcome") != outcome:
         problems.append("leakage flags are not computed for the outcome: call define_outcome")
     return _red([p for p in problems if p])
+
+
+def data_check_draft(ws: Workspace) -> str:
+    """One draft check, as JSON, for each question column that no stated check covers, built from
+    the data card: the levels as the file spells them (only when the card lists every value, so the
+    rule marked file holds), or the range the file holds. Nothing in it is a guess, so the agent
+    keeps the spelling and changes only the bounds or the mark where its judgment differs."""
+    stored = ws.get("data_checks") or {}
+    entries = [e for e in stored.get("checks", []) if e.get("origin") != CODE_ORIGIN]
+    covered = {c for e in entries if not _reads_no_row(ws, e) for c in e["columns"]}
+    variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}
+    numeric = numeric_columns(ws)
+    lines = []
+    for column in question_columns(ws):
+        found = variables.get(column)
+        if column in covered or found is None:
+            continue
+        draft = _draft_check(found, column in numeric)
+        if draft is not None:
+            lines.append(json.dumps(draft, ensure_ascii=False))
+    return "\n".join(lines)
+
+
+def _draft_check(found: dict[str, Any], numeric: bool) -> dict[str, Any] | None:
+    name, summary = found["name"], found.get("summary") or {}
+    if (numeric or found.get("measure") in NUMERIC_MEASURES) and summary.get("min") is not None:
+        bounds = {"min": summary["min"], "max": summary["max"]}
+        return {"kind": "range", "columns": [name], "params": bounds, "source_mark": "file"}
+    held = [x for x in found.get("values") or [] if not x.get("missing")]
+    levels = listed_levels(found)
+    if levels and len(levels) == len(held):
+        return {
+            "kind": "levels",
+            "columns": [name],
+            "params": {"allowed": levels},
+            "source_mark": "file",
+        }
+    return None
 
 
 def _attribute_problems(ws: Workspace) -> list[str]:

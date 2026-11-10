@@ -4,6 +4,7 @@ that breaks it."""
 from __future__ import annotations
 
 import copy
+import json
 from contextlib import nullcontext
 
 import numpy as np
@@ -537,6 +538,22 @@ def test_every_question_column_needs_a_check_and_the_outcome_needs_leakage_flags
         source_mark="model",
     )
     assert items.check_data_checks(ws).ok
+
+
+def test_the_draft_checks_hold_the_levels_as_the_file_spells_them_and_the_tool_takes_them(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    drafts = [json.loads(line) for line in items.data_check_draft(ws).splitlines()]
+    assert {d["columns"][0] for d in drafts} == {"RemoteWork", "JobSat"}
+    by_column = {d["columns"][0]: d for d in drafts}
+    assert by_column["RemoteWork"]["kind"] == "levels"
+    assert by_column["RemoteWork"]["params"]["allowed"] == held_values(ws, "RemoteWork")
+    assert by_column["JobSat"]["kind"] in ("levels", "range")
+    for draft in drafts:  # the tool keeps every draft: no label typed wrong, no bound refused
+        one_check(ctx, ws, **draft)
+    put(ws, "leakage", {"outcome": "JobSat", "flags": []})
+    assert items.check_data_checks(ws).ok
+    assert items.data_check_draft(ws) == ""  # nothing is left to draft once the columns are covered
 
 
 def _one_failing_check(ws, failing: int, checked: int, mark: str = "model") -> None:

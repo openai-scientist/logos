@@ -694,3 +694,19 @@ async def test_a_call_by_code_keeps_the_permission_level_of_its_action():
         ("toy.select_set", Outcome.queued)
     ]
     assert journal.state.waiting == {"greeting": ["toy.select_set"]}
+
+
+def test_a_repair_task_carries_the_draft_code_built_for_its_item(toy_ctx):
+    from logos_engine.harness.contract import ItemStatus
+    from logos_engine.harness.loop import _task
+
+    item = TOY.contract[0]
+    ws = Workspace(toy_ctx)
+    status = ItemStatus(key=item.key, state=ItemState.red, reason="x")
+    assert "Draft of" not in _task(TOY, item, status, ws)  # an item with no draft adds no lines
+    drafted = replace(item, draft=lambda _ws: "levels of a column: Hybrid (some remote)")
+    spec = replace(TOY, contract=[drafted, *TOY.contract[1:]])
+    task = _task(spec, drafted, status, ws)
+    assert f"Draft of {item.key}" in task and "Hybrid (some remote)" in task
+    empty = replace(item, draft=lambda _ws: "  ")
+    assert "Draft of" not in _task(spec, empty, status, ws)

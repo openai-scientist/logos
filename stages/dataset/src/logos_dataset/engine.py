@@ -66,7 +66,9 @@ Write in batches. set_dictionary_row (rows), propose_check (checks) and record_n
 take a list: send every column or check of the item in one call, and read the columns left from
 contract_status. Each entry is checked on its own: the accepted ones are stored and each refused
 one comes back with its reason, so correct only those and send them again. A repair task has few
-turns: read what you need, write once, then finish.
+turns: read what you need, write once, then finish. When the task carries a draft, code built it
+from the data card: send it as it is, and change only what your judgment of the column differs on,
+never the spelling of a level.
 
 Read the objects "intent" (the research question or the aim), "limits" (thresholds), "dictionary",
 "anomalies" and "table_model" with read_object before you change anything. A count between 1 and
@@ -341,6 +343,8 @@ _BY_CODE = {
     "question_map": items.population_call,
     "fitness": items.fitness_call,
 }
+#: The draft of a red item that code builds from the data card, for the agent to edit.
+_DRAFTS = {"data_checks": items.data_check_draft}
 #: What code does when the repair of a red item has ended: a word nobody answered stays empty.
 _LAST_RESORT = {"cleaning_recipe": leave_open_words}
 #: What code tells the researcher is missing from an item the run could not finish.
@@ -393,6 +397,7 @@ CONTRACT = [
             last_resort=_LAST_RESORT.get(key),
             outcome=_OUTCOME_OF.get(key, ""),
             plain_gap=_PLAIN_GAP.get(key),
+            draft=_DRAFTS.get(key),
         )
         for key, covers, check in _ON_SOURCES
     ),
