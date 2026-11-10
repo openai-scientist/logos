@@ -99,6 +99,25 @@ def test_a_copy_under_a_fresh_row_number_is_counted():
     assert profile_quality(frame, 5)["duplicate_rows"] == 0
 
 
+def _with_near_empty_rows() -> pd.DataFrame:
+    rng = np.random.default_rng(11)
+    frame = pd.DataFrame(rng.normal(size=(3000, 8)), columns=list("abcdefgh"))
+    near_empty = pd.DataFrame(np.nan, index=range(200), columns=list("abcdefgh"))
+    near_empty["a"] = 1.0
+    return pd.concat([frame, near_empty], ignore_index=True)
+
+
+def test_rows_that_repeat_with_almost_nothing_filled_are_not_copies():
+    assert profile_quality(_with_near_empty_rows(), 5)["duplicate_rows"] == 0
+
+
+def test_a_lower_share_reads_the_near_empty_rows_again():
+    # positive control: those rows are repeats, and the share is what leaves them out
+    table = _with_near_empty_rows()
+    assert int(table.duplicated().sum()) == 199
+    assert profile_quality(table, 5, min_filled_share=0.1)["duplicate_rows"] > 150
+
+
 def test_a_table_of_only_identifiers_has_no_repeated_rows():
     assert repeated_rows_above_chance(pd.DataFrame({"id": range(10)})) == 0
     assert repeated_rows_above_chance(pd.DataFrame({"id": []})) == 0

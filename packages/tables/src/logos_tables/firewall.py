@@ -39,14 +39,16 @@ from logos_tables.tiers import (
 )
 
 DEFAULT_MIN_CELL = 5
-# only ``missingness`` and ``relations`` name levels; the other operations need no label
-_LEVEL_OPS = ("missingness", "relations", "table_one")
+# ``screening`` and ``cross_rules`` name levels too, each at least ``min_cell`` rows; the other
+# operations not listed need no label
+_LEVEL_OPS = ("missingness", "relations", "table_one", "screening", "cross_rules")
 #: What a cloud answer says in place of an answer the firewall stopped. It names no cell.
 WITHHELD = "the answer was withheld because it broke a rule of the output firewall"
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 #: The keys and words that the operations of ``logos_tables.ops`` write into an answer on their
 #: own: the keys of ``ops.py``, ``quality.py`` (``profile_quality``, ``text_variants``),
+#: ``cross_rules.py`` (the families of a rule between columns and their parameters),
 #: ``numeric_anomalies.py``, ``imputation.py`` (the sensitivity answer, whose
 #: signed numbers are a size and a ``negative`` flag), ``keys.py``, ``checks.py`` (``CheckRun``,
 #: ``order_candidates``), ``blind.py``, ``association.py`` (the ``exposure_scan`` answer) and
@@ -65,11 +67,12 @@ TABLE_WORDS = frozenset(
         "n_missing", "column", "by", "kind", "levels", "variants", "id", "counts",
         "n_changed", "source", "runs", "check_id", "rows_checked", "failing", "below",
         "above", "status", "candidates", "lo", "hi", "violations", "complete", "flags",
-        "complete_within", "per_level", "distinct", "filled",
+        "complete_within", "per_level", "distinct", "filled", "within",
         "statistics", "min", "p1", "p25", "median", "p75", "p99", "max",
         "level_rows", "unlisted",
         "flag", "overlap", "error",
         "suspect_codes", "near_copies", "scale_shifts", "unit_breaks", "cut",
+        "mixed_units", "ratio",
         "negative", "n_rows", "pairs",
         "compared", "limited", "power", "extremes", "n_beyond", "skew", "lopsided",
         "structured_missingness", "text_variants", "code", "pass", "fail", "no check yet",
@@ -89,10 +92,14 @@ TABLE_WORDS = frozenset(
         OUTCOME_BEFORE_UNSEAL,
         "screening", "findings", "not_applicable", "category", "severity", "statistic",
         "major", "minor", "plausibility", "value_completeness", "leakage", "missing_share",
+        "order_unconfirmed",
         "missing_pattern", "co_missing", "little_mcar", "missing_model", "pattern_share",
         "jaccard", "little_d2", "missing_auc", "n_pattern", "n_patterns", "n_both", "n_either",
         "not_estimable", "no_missing_pattern", "too_few_columns", "too_many_columns",
         "no_predictors",
+        "gated_missing", "gated_share", "n_closed", "break_off", "stopped_share", "n_stopped",
+        "blank_kinds", "n_not_asked", "n_left_blank", "completers", "completers_effect",
+        "n_filled",
         "shapes", "continuous", "bounded", "zero_inflated", "zero_inflation", "floor_ceiling",
         "rounding", "rare_event", "sparse_levels", "zero_share", "floor_share", "ceiling_share",
         "whipple", "minor_share", "sparse_share", "n_zero", "n_at_end", "n_on_five", "n_minor",
@@ -102,6 +109,9 @@ TABLE_WORDS = frozenset(
         "conformance", "infinite_values", "mixed_types", "unusual_text", "n_infinite",
         "n_minority", "n_control", "n_long", "infinite_share", "minority_share", "unusual_share",
         "token_words", "may_be_answer", TOKEN_ANOMALY, *MISSING_TOKENS,
+        "family", "params", "tolerance", "when", "allowed", "start_age",
+        "not_greater", "date_order", "sum_equals", "not_asked", "conditional_levels",
+        "conditional_max", "limits",
     }
 )  # fmt: skip
 # "fewer than <n> non-missing rows" is a reason of ``profile_quality``.
@@ -274,14 +284,22 @@ def level_labels(frame: pd.DataFrame, min_cell: int) -> set[str]:
     """Labels that at least ``min_cell`` rows of one column have: the cell text, its normalised
     text, and the normalised text of each ``;``-separated part."""
     labels: set[str] = set()
+    # the same few words stand in many columns, and many cells split into the same parts
+    normalised: dict[str, str] = {}
+
+    def normal(text: str) -> str:
+        if text not in normalised:
+            normalised[text] = normalise_text(text)
+        return normalised[text]
+
     for column in frame.columns:
         cells = frame[column].dropna().astype(str).value_counts()
         parts: dict[str, int] = {}
         for cell, n in cells.items():
             if n >= min_cell:
-                labels.update((cell, normalise_text(cell)))
+                labels.update((cell, normal(cell)))
             for part in cell.split(";"):
-                text = normalise_text(part)
+                text = normal(part)
                 if text:
                     parts[text] = parts.get(text, 0) + int(n)
         labels.update(text for text, n in parts.items() if n >= min_cell)

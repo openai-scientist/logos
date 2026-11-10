@@ -10,6 +10,8 @@ from typing import Any, Protocol
 import numpy as np
 import pandas as pd
 
+from logos_tables.harmonise import numbers_of
+
 #: Strings that mean "no answer" in a text table. Only those present in a column are listed.
 MISSING_TOKENS = ("NA", "N/A", "n/a", "NaN", "nan", "null", "NULL", "None", "#N/A")
 #: ``DataFrame.attrs`` key of the tokens ``as_missing`` made missing, and the anomaly they raise.
@@ -91,7 +93,7 @@ def _token_counts(
         rest = cells[~cells.isin(["", *MISSING_TOKENS])].dropna()
         if (
             rest.empty
-            or pd.to_numeric(rest, errors="coerce").notna().mean() >= NUMERIC_COLUMN_SHARE
+            or numbers_of(rest).notna().mean() >= NUMERIC_COLUMN_SHARE
         ):
             continue
         found[str(column)] = {str(w): int(n) for w, n in counts.items()}

@@ -4,10 +4,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import chi2_contingency
 
 from logos_tables.firewall import screened_call
 from logos_tables.screening import screening
-from logos_tables.screening.completeness import _read, _score, _scored_all, little_statistic
+from logos_tables.screening.completeness import _read, _scored_all, little_statistic
 from tests.screening_args import build
 
 REFERENCE = json.loads(
@@ -133,6 +134,17 @@ def test_a_missing_mask_with_no_column_to_test_it_against_is_named(screening_arg
     assert skipped(full, screening_args(numeric=["a", "k"]), "missing_model") == []
 
 
+def test_the_models_of_several_columns_answer_the_same_with_threads(screening_args):
+    rng = np.random.default_rng(23)
+    frame = pd.DataFrame({c: rng.normal(size=600) for c in "abcd"})
+    for column in "abc":
+        frame.loc[frame["d"] + 0.3 * rng.normal(size=600) > 0.3, column] = np.nan
+    numeric = list("abcd")
+    alone = hits(frame, screening_args(numeric=numeric, threads=1), "missing_model")
+    assert len(alone) == 3  # control: each column has a model that finds its missing rows
+    assert hits(frame, screening_args(numeric=numeric, threads=4), "missing_model") == alone
+
+
 def test_a_mask_with_too_few_filled_rows_and_the_predictors_past_the_limit_are_named(
     screening_args,
 ):
@@ -197,20 +209,47 @@ def test_two_blocks_of_columns_are_two_findings(screening_args):
     assert [f["columns"] for f in found] == [["a", "b"], ["c", "d"]]
 
 
-def test_a_group_states_all_its_rows_and_its_weakest_link(screening_args):
-    # a shares 40 rows with b and b shares 40 with c, but a and c share only 20: the chain is one
-    # group whose weakest link is what its statistic says
+def test_a_block_states_all_its_rows_and_its_weakest_link(screening_args):
+    # every two columns overlap by at least 0.6, and the first and last by the least of them
+    frame = _blocks(("a", range(80)), ("b", range(10, 90)), ("c", range(20, 100)))
+    [group] = hits(frame, _co_missing_call(screening_args, frame, jaccard=0.6), "co_missing")
+    assert group["columns"] == ["a", "b", "c"]
+    assert group["counts"] == {"n_both": 60, "n_either": 100}
+    assert group["statistic"]["value"] == pytest.approx(60 / 100, abs=1e-6)
+    above = _co_missing_call(screening_args, frame, jaccard=0.75)
+    assert len(hits(frame, above, "co_missing")) == 1  # positive control: the weakest pair leaves
+    assert hits(frame, above, "co_missing")[0]["columns"] != ["a", "b", "c"]
+
+
+def test_a_chain_whose_ends_share_few_rows_is_not_one_block(screening_args):
+    # a shares 40 rows with b and b shares 40 with c, but a and c share only 20
     frame = _blocks(("a", range(60)), ("b", range(20, 80)), ("c", range(40, 100)))
     [group] = hits(frame, _co_missing_call(screening_args, frame), "co_missing")
-    assert group["columns"] == ["a", "b", "c"]
-    assert group["counts"] == {"n_both": 20, "n_either": 100}
+    assert len(group["columns"]) == 2
     assert group["statistic"]["value"] == pytest.approx(40 / 80, abs=1e-6)
-    above = _co_missing_call(screening_args, frame, jaccard=0.51)
-    assert hits(frame, above, "co_missing") == []  # positive control: the links are what joins
+
+
+def test_a_column_that_bridges_two_blocks_does_not_merge_them(screening_args):
+    # e overlaps each block by exactly the limit, and the two blocks share no row: a chain of links
+    # would make one group of five columns
+    frame = _blocks(
+        ("a", range(60)), ("b", range(60)), ("c", range(60, 120)), ("d", range(60, 120)),
+        ("e", range(120)),
+    )  # fmt: skip
+    found = hits(frame, _co_missing_call(screening_args, frame), "co_missing")
+    assert len(found) == 2
+    together = [set(f["columns"]) for f in found]
+    assert not any({"a", "c"} <= group for group in together)
+    assert any({"a", "b"} <= group for group in together)  # positive control: a block stays whole
+    assert any({"c", "d"} <= group for group in together)
 
 
 def _model_call(screening_args, **more):
     return screening_args(numeric=["y", "x", "noise"], **more)
+
+
+def _score(missing, cells):
+    return _scored_all(missing.reshape(-1, 1), *_read(cells))[0]
 
 
 def test_the_score_tests_match_rao_of_r():
@@ -226,7 +265,10 @@ def test_scoring_many_masks_at_once_gives_what_scoring_each_gives():
     rng = np.random.default_rng(2)
     masks = rng.random((60, 3)) < [0.2, 0.5, 0.9]
     masks[:, 2] = False  # a mask with no missing cell has no test
-    for cells in (MODEL_TABLE[["x"]].head(60), pd.get_dummies(MODEL_TABLE["g"].head(60), dtype=float).iloc[:, 1:]):
+    for cells in (
+        MODEL_TABLE[["x"]].head(60),
+        pd.get_dummies(MODEL_TABLE["g"].head(60), dtype=float).iloc[:, 1:],
+    ):
         keep, held = _read(cells)
         together = _scored_all(masks, keep, held)
         assert together[2] is None
@@ -234,6 +276,47 @@ def test_scoring_many_masks_at_once_gives_what_scoring_each_gives():
         assert [t[1] for t in together[:2]] == [t[1] for t in alone]
         assert [t[0] for t in together[:2]] == pytest.approx([t[0] for t in alone], rel=1e-12)
         assert all(t is not None for t in together[:2])  # positive control: the masks do score
+
+
+def test_the_score_is_taken_over_the_rows_the_predictor_fills():
+    rng = np.random.default_rng(5)
+    masks = rng.random((200, 2)) < [0.3, 0.6]
+    number = pd.DataFrame({"x": rng.normal(size=200)})
+    number.loc[::4, "x"] = np.nan
+    groups = pd.Series(rng.choice(list("abc"), 200))
+    dummies = pd.get_dummies(groups, dtype=float).iloc[:, 1:].copy()
+    dummies.loc[::5] = np.nan
+    for cells in (number, dummies):
+        keep, held = _read(cells)
+        assert 0 < keep.sum() < 200  # control: some rows are not filled in the predictor
+        scored = _scored_all(masks, keep, held)
+        for k in (0, 1):
+            seen = masks[keep, k]
+            if held.shape[1] == 1:
+                expected = keep.sum() * np.corrcoef(held[:, 0], seen)[0, 1] ** 2
+            else:
+                level = held @ np.arange(1, held.shape[1] + 1)
+                expected = chi2_contingency(pd.crosstab(level, seen), correction=False)[0]
+            assert scored[k][0] == pytest.approx(expected, rel=1e-9)
+            assert scored[k][1] == held.shape[1]
+
+
+def test_a_mask_or_a_predictor_with_nothing_to_compare_has_no_test():
+    rng = np.random.default_rng(6)
+    rows = np.arange(60)
+    # the predictor fills the first thirty rows, where the last mask is missing everywhere
+    keep = rows < 30
+    masks = np.column_stack(
+        [rng.random(60) < 0.5, np.ones(60, bool), np.zeros(60, bool), rows < 40]
+    )
+    number = np.arange(60.0).reshape(-1, 1)[keep]
+    assert [s is None for s in _scored_all(masks, keep, number)] == [False, True, True, True]
+    constant = np.full((30, 1), 3.0)
+    assert _scored_all(masks, keep, constant) == [None] * 4
+    two = pd.get_dummies(pd.Series(np.tile(["a", "b"], 15)), dtype=float).to_numpy()
+    assert _scored_all(masks, keep, two) == [None] * 4  # a level that no row holds
+    three = pd.get_dummies(pd.Series(np.tile(list("abc"), 10)), dtype=float).iloc[:, 1:]
+    assert _scored_all(masks, keep, three.to_numpy())[0] is not None  # control: every level held
 
 
 def test_the_model_of_the_missing_indicator_matches_glm_of_r(screening_args):

@@ -6,6 +6,7 @@ import pytest
 from logos_contract.jobs import TableAsk, TableCall, TableRecipe
 
 from logos_tables.masks import as_missing
+from logos_tables.numeric_anomalies import _group_stats
 from logos_tables.ops import OPS, answer, answer_calls, stored
 from logos_tables.recipe import frame_hash
 from logos_tables.relations import UNKNOWN_COLUMN
@@ -120,6 +121,14 @@ def _calls() -> list[TableCall]:
             "draws": 5,
         },
         "screening": build(numeric=["pay", "years", "exp", "sat"], identifiers=["id"]),
+        "cross_rules": {
+            "anchors": ["years"],
+            "numeric": ["pay", "years", "exp"],
+            "categorical": ["setting"],
+            "unit_groups": {"years": ["years", "exp"]},
+            "min_cell": 5,
+            "min_rows": 5,
+        },
     }
     assert set(args) == set(OPS)  # every operation is exercised
     return [TableCall(op=op, args=a) for op, a in args.items()]
@@ -165,6 +174,60 @@ def test_the_rows_per_level_keep_the_order_of_the_values_and_hide_a_rare_level()
     )
     assert found["per_level"] == {"code": [None, 20, 6], "word": [30]}
     assert "per_level" not in OPS["complete"](frame, {"groups": [["code"]]})
+
+
+def _people():
+    return pd.DataFrame(
+        {
+            "role": ["dev"] * 20 + ["student"] * 10 + [None] * 10,
+            "langs": ["py;go"] * 8 + ["go"] * 22 + [None] * 10,
+            "y": [1.0] * 12 + [None] * 8 + [2.0] * 10 + [3.0] * 10,
+        }
+    )
+
+
+def test_the_rows_within_levels_count_the_group_and_those_complete_on_the_first_group():
+    asked = {"groups": [["y"]], "within": {"role": {"levels": ["dev"]}}}
+    assert OPS["complete"](_people(), asked)["within"] == {"role": {"rows": 20, "complete": 12}}
+    assert "within" not in OPS["complete"](_people(), {"groups": [["y"]]})  # control
+
+
+def test_the_rows_within_levels_read_each_answer_of_a_multi_response_column():
+    within = {"langs": {"levels": ["py"], "delimiter": ";"}}
+    found = OPS["complete"](_people(), {"groups": [["y"]], "within": within})
+    assert found["within"]["langs"]["rows"] == 8
+    plain = OPS["complete"](_people(), {"groups": [["y"]], "within": {"langs": {"levels": ["py"]}}})
+    assert plain["within"]["langs"]["rows"] == 0  # without the delimiter no cell is that answer
+
+
+def test_the_rows_within_levels_read_only_whether_the_first_group_is_filled():
+    other = _people().assign(y=lambda f: f["y"].map({1.0: 3.0, 2.0: 1.0, 3.0: 2.0}))
+    asked = {"groups": [["y"]], "within": {"role": {"levels": ["dev"]}}}
+    assert OPS["complete"](_people(), asked)["within"] == OPS["complete"](other, asked)["within"]
+
+
+def test_the_rows_within_levels_do_not_depend_on_the_order_of_rows_or_columns():
+    asked = {"groups": [["y", "role"]], "within": {"role": {"levels": ["dev"]}}, "min_cell": 3}
+    base = OPS["complete"](_people(), asked)
+    assert OPS["complete"](_people(), asked) == base  # the same input, the same answer
+    assert OPS["complete"](_people().sample(frac=1, random_state=3), asked) == base
+    assert OPS["complete"](_people()[["y", "langs", "role"]], asked) == base
+    assert base["within"]["role"] == {"rows": 20, "complete": 12}  # control: a real count
+
+
+@pytest.mark.parametrize(
+    ("levels", "n_rows", "min_cell", "shown"),
+    [
+        (["student"], 40, 11, {"rows": None, "complete": None}),
+        (["dev", "student"], 37, 8, {"rows": None, "complete": None}),
+        (["dev"], 40, 11, {"rows": 20, "complete": None}),
+        (["dev"], 40, 8, {"rows": 20, "complete": 12}),
+    ],
+    ids=["few rows", "few rows left out", "few of them not complete", "control: enough rows"],
+)
+def test_the_rows_within_levels_never_name_a_small_count(levels, n_rows, min_cell, shown):
+    asked = {"groups": [["y"]], "within": {"role": {"levels": levels}}, "min_cell": min_cell}
+    assert OPS["complete"](_people().iloc[:n_rows], asked)["within"]["role"] == shown
 
 
 def test_a_declared_missing_code_is_no_filled_cell_and_no_level():
@@ -432,9 +495,10 @@ def test_a_column_ten_times_smaller_in_one_group_is_a_scale_shift():
 def test_a_scale_shift_is_the_same_in_any_row_order_and_ignores_rows_with_no_group():
     frame = _scales(10)
     shuffled = frame.sample(frac=1, random_state=3).reset_index(drop=True)
-    assert _oddities(shuffled, numeric=["mid"])["scale_shifts"] == _oddities(
-        frame, numeric=["mid"]
-    )["scale_shifts"]
+    assert (
+        _oddities(shuffled, numeric=["mid"])["scale_shifts"]
+        == _oddities(frame, numeric=["mid"])["scale_shifts"]
+    )
     frame.loc[:4, "batch"] = np.nan  # five rows of the "old" group have no group at all
     (found,) = _oddities(frame, numeric=["mid"])["scale_shifts"]
     assert found["levels"] == ["new"]
@@ -444,7 +508,9 @@ def test_the_oddities_read_side_by_side_are_those_read_one_after_the_other():
     frame = _scales(10)
     frame["copy"] = frame["mid"] * 1.0001  # a near copy
     one = _oddities(frame, numeric=["mid", "copy"], threads=1)
-    assert one["scale_shifts"] and one["near_copies"]["pairs"]  # positive control: there is something
+    assert (
+        one["scale_shifts"] and one["near_copies"]["pairs"]
+    )  # positive control: there is something
     assert _oddities(frame, numeric=["mid", "copy"], threads=4) == one
 
 
@@ -460,7 +526,60 @@ def test_an_honest_group_difference_in_location_is_not_a_scale_shift():
 
 
 def test_a_group_under_thirty_rows_is_not_compared_for_scale():
-    assert _oddities(_scales(10, n=25), numeric=["mid"])["scale_shifts"] == []
+    assert _oddities(_scales(10, n=29), numeric=["mid"])["scale_shifts"] == []
+    assert _oddities(_scales(10, n=30), numeric=["mid"])["scale_shifts"]  # thirty rows are enough
+
+
+def _in_units(factors, rows=40, seed=5):
+    """One level per factor; each holds the same values times its factor: another unit."""
+    base = np.random.default_rng(seed).normal(70, 10, rows).clip(1)
+    return pd.DataFrame(
+        {
+            "mid": np.concatenate([base * f for f in factors]),
+            "batch": np.repeat([f"l{k:02d}" for k in range(len(factors))], rows),
+        }
+    )
+
+
+def test_the_levels_on_the_side_with_fewer_levels_are_the_ones_in_another_unit():
+    for factors in ([1, 1, 1, 0.1], [1, 1, 1, 10]):
+        (found,) = _oddities(_in_units(factors), numeric=["mid"])["scale_shifts"]
+        assert (found["levels"], found["power"]) == (["l03"], 10)
+
+
+def test_a_text_column_of_two_to_twenty_levels_groups_the_rows_for_scale_and_no_other_does():
+    shifted = [1] * 19 + [0.1]
+    (found,) = _oddities(_in_units(shifted, rows=30), numeric=["mid"])["scale_shifts"]
+    assert found["levels"] == ["l19"]
+    assert _oddities(_in_units([*shifted, 1], rows=30), numeric=["mid"])["scale_shifts"] == []
+    coded = _in_units([1, 0.1])
+    assert _oddities(coded, numeric=["mid"])["scale_shifts"]  # positive control: text levels
+    coded["batch"] = (coded["batch"] == "l01").astype(int)
+    assert _oddities(coded, numeric=["mid"])["scale_shifts"] == []
+
+
+def test_the_median_and_the_spread_of_each_group_are_those_of_pandas():
+    rng = np.random.default_rng(12)
+    codes = rng.permutation(np.repeat(np.arange(6), [31, 40, 45, 50, 61, 70]))  # odd and even sizes
+    values = rng.lognormal(3, 1, len(codes)).round(1)  # rounded: values repeat
+    names = [f"g{k}" for k in range(6)]
+    found = _group_stats(values, codes, names)
+    assert list(found) == names
+    for k, name in enumerate(names):
+        group = pd.Series(values[codes == k])
+        spread = (group - group.median()).abs().median()
+        assert found[name] == pytest.approx((group.median(), spread), rel=1e-12)
+
+
+def test_scale_shifts_are_read_only_in_the_columns_up_to_the_cap():
+    frame = _scales(10)
+    frame["other"] = frame["mid"] * 3
+    frame["third"] = frame["mid"] * 7
+    numeric = ["mid", "other", "third"]
+    every = _oddities(frame, numeric=numeric)["scale_shifts"]
+    assert [f["column"] for f in every] == numeric
+    capped = _oddities(frame, numeric=numeric, max_columns=2)["scale_shifts"]
+    assert [f["column"] for f in capped] == ["mid", "other"]
 
 
 def _months(factor, trend=0.0, shift=0.0, seed=7, rows=40, months=24):
@@ -733,3 +852,71 @@ def test_two_number_columns_overlap_by_how_much_of_each_range_the_other_covers()
     # an age against an income: the ages sit inside the incomes' range, the incomes do not
     assert _numeric_overlap(ages, [str(n) for n in range(0, 200_000, 1000)]) < 0.01
     assert _numeric_overlap(ages, []) == 0.0
+
+
+def _partial_ranking(seed, rows=4000, items=14):
+    """One ranking question: each respondent ranks only some of the items, from 1 on."""
+    rng = np.random.default_rng(seed)
+    table = np.full((rows, items), np.nan)
+    for row in range(rows):
+        kept = int(rng.choice([2, 3, 4, 6, 14], p=[0.25, 0.2, 0.2, 0.15, 0.2]))
+        table[row, rng.choice(items, kept, replace=False)] = rng.permutation(kept) + 1
+    return pd.DataFrame(table, columns=[f"Endorse_{i + 1}" for i in range(items)])
+
+
+def test_the_items_of_one_ranking_question_are_not_a_unit_break():
+    frame = _partial_ranking(0)
+    assert _oddities(frame)["unit_breaks"] == []
+
+
+def test_a_unit_change_in_columns_that_share_a_name_stem_is_still_a_unit_break():
+    frame = _months(2.2)
+    for name in ("pay_1", "pay_2", "pay_3"):
+        frame[name] = frame["weight"] * 1000
+    answer = _oddities(frame)
+    assert {item["column"] for item in answer["unit_breaks"]} >= {"pay_1", "pay_2", "pay_3"}
+
+
+def _prices(*, same_unit=False, seed=3, rows=2400):
+    """Amounts paid in 12 currencies; each currency has its own typical amount unless the unit is
+    shared. ``converted`` is the same amounts in one currency."""
+    rng = np.random.default_rng(seed)
+    codes = ["USD", "EUR", "GBP", "INR", "JPY", "KRW", "IDR", "VND", "BRL", "PLN", "CAD", "CHF"]
+    typical = [60, 55, 50, 4000, 8000, 80000, 900000, 1500000, 300, 250, 80, 70]
+    currency = rng.choice(codes, rows)
+    base = np.array([dict(zip(codes, typical, strict=True))[c] for c in currency], dtype=float)
+    spent = base * rng.lognormal(0, 0.4, rows)
+    return pd.DataFrame(
+        {
+            "amount": spent / base * 60 if same_unit else spent,
+            "converted": spent / base * 60,
+            "Currency": currency,
+        }
+    )
+
+
+def _mixed(frame, **args):
+    return _oddities(frame, numeric=["amount", "converted"], **args)["mixed_units"]
+
+
+def test_an_amount_whose_typical_value_follows_a_currency_column_may_not_share_one_unit():
+    found = _mixed(_prices())
+    assert [(f["column"], f["by"]) for f in found] == [("amount", "Currency")]
+    assert found[0]["ratio"] >= 100
+
+
+def test_the_same_amount_in_one_unit_is_not_reported_for_its_currency_column():
+    assert _mixed(_prices(same_unit=True)) == []
+    assert [f["column"] for f in _mixed(_prices())] == ["amount"]  # `converted` stays quiet
+
+
+def test_a_group_column_without_currency_names_or_codes_is_not_read_as_currency():
+    frame = _prices().rename(columns={"Currency": "Team"})
+    frame["Team"] = frame["Team"].map(lambda c: f"team {c.lower()}")
+    assert _mixed(frame) == []
+
+
+def test_a_currency_column_named_in_words_is_read_by_its_leading_code():
+    frame = _prices()
+    frame["Currency"] = frame["Currency"] + "\tsome local money"
+    assert [f["column"] for f in _mixed(frame)] == ["amount"]

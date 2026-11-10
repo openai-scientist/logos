@@ -41,6 +41,17 @@ def test_levels_unique_not_missing():
     assert run_check(frame.dropna(), missing).status == "pass"
 
 
+def test_a_levels_check_with_a_delimiter_reads_each_answer_of_a_cell():
+    frame = pd.DataFrame({"tools": ["A;B", "B", "A;C", " A ; B ", None]})
+    params = {"allowed": ["A", "B"], "delimiter": ";"}
+    each = DataCheck(id="e", kind="levels", columns=["tools"], params=params)
+    run = run_check(frame, each)
+    assert (run.rows_checked, run.failing) == (4, 1)  # only A;C holds an answer not allowed
+    # control: without the delimiter the whole cell is one level, and every combination fails
+    whole = DataCheck(id="w", kind="levels", columns=["tools"], params={"allowed": ["A", "B"]})
+    assert run_check(frame, whole).failing == 3
+
+
 def test_compile_dictionary_one_check_per_rule():
     checks = compile_dictionary(
         [

@@ -10,6 +10,7 @@ no coefficient."""
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -42,6 +43,12 @@ BREAK_LEVEL_ROWS = 5  # fewest filled rows of a level of the ordered column
 BREAK_MIN_LEVELS = 8  # fewest values of a column that orders the rows
 BREAK_MAX_LEVELS = 120  # most values of a column that orders the rows
 BREAK_MAX_ORDERS = 20  # most columns tried as the one that orders the rows
+MONEY_POSITIVE_SHARE = 0.95  # least share of the filled rows of an amount that are above zero
+MONEY_SPREAD_MIN = 10.0  # least ratio of the 90th to the 10th percentile of an amount
+MONEY_MIN_GROUPS = 3  # fewest currencies compared
+MONEY_CODED_SHARE = 0.8  # share of the levels of a column that start with a code to be a currency
+RANK_MIN_ITEMS = 3  # fewest columns of one name stem that make a ranking question
+RANK_MAX = 20  # highest rank of an item of a ranking question
 
 
 def _numbers(series: pd.Series) -> pd.Series:
@@ -311,9 +318,19 @@ def scale_shifts(
         numbers = _numbers(frame[column])
         rows = frame.index.get_indexer(numbers.index)
         values = numbers.to_numpy(dtype=float)
+        by_value = np.argsort(values, kind="stable")  # once per column, not per grouper
         for by in groupers:
             codes, names = levels[by]
-            held = codes[rows]  # a row with no level (-1) is in no group
+            held = codes[rows].astype(np.int16)  # a row with no level (-1) is in no group
+            centres, counts = _centres(values, held, by_value, len(names))
+            compared = centres[counts >= SCALE_GROUP_ROWS]
+            # the spreads cost a sort each: read them only when the medians can make a finding
+            if (
+                len(compared) < 2
+                or compared.min() <= 0
+                or _power(float(compared.max() / compared.min())) is None
+            ):
+                continue
             stats = _group_stats(values[held >= 0], held[held >= 0], [str(n) for n in names])
             if len(stats) < 2 or any(m <= 0 or d == 0 for m, d in stats.values()):
                 continue
@@ -378,6 +395,28 @@ def _unit_break(numbers: pd.Series, order: pd.Series) -> tuple[float, float] | N
     return ratio, float(cut)
 
 
+def ranking_items(numbers: Mapping[str, pd.Series]) -> set[str]:
+    """The columns that are the items of one ranking question: at least ``RANK_MIN_ITEMS`` columns
+    that share a name before a trailing number and hold only whole numbers from 1 to ``RANK_MAX``.
+    The ranks of a respondent who ranks only some items lean on each other by construction, which
+    looks like a jump but is no unit."""
+    stems: dict[str, list[str]] = {}
+    for name, values in numbers.items():
+        if (
+            not values.empty
+            and bool((values == values.round()).all())
+            and values.min() >= 1
+            and (values.max() <= RANK_MAX)
+        ):
+            stems.setdefault(re.sub(r"[\s_.-]*\d+$", "", name), []).append(name)
+    return {
+        name
+        for stem, names in stems.items()
+        if stem and len(names) >= RANK_MIN_ITEMS
+        for name in names
+    }
+
+
 def unit_breaks(
     frame: pd.DataFrame,
     numeric: Sequence[str],
@@ -407,7 +446,10 @@ def unit_breaks(
     ][:BREAK_MAX_ORDERS]
     ordered = {by: numbers[by].reindex(frame.index) for by in orders}  # once, not per column
     found: list[dict[str, Any]] = []
+    ranks = ranking_items(numbers)
     for column, values in numbers.items():
+        if column in ranks:
+            continue
         hits = [
             (*hit, by)
             for by in orders
@@ -422,10 +464,24 @@ def unit_breaks(
 def _medians(values: np.ndarray, codes: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
     """The median and the row count of ``values`` in each of the ``size`` groups of ``codes``, in
     one sort: the middle value of a group, or the mean of its two middle values."""
-    order = np.lexsort((values, codes))
-    counts = np.bincount(codes, minlength=size)
+    return _middles(values[np.lexsort((values, codes))], np.bincount(codes, minlength=size), size)
+
+
+def _centres(
+    values: np.ndarray, held: np.ndarray, by_value: np.ndarray, size: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """``_medians`` of the rows with a level (``held`` >= 0), from ``by_value``, the positions of
+    ``values`` in increasing order: a stable sort of small integers keeps that order in each group
+    and takes one pass."""
+    kept = by_value[held[by_value] >= 0]
+    codes = held[kept]
+    ranked = values[kept[np.argsort(codes, kind="stable")]]
+    return _middles(ranked, np.bincount(codes, minlength=size), size)
+
+
+def _middles(ranked: np.ndarray, counts: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
+    """The middle of each group of ``ranked``, which holds the groups in turn, each increasing."""
     starts = np.cumsum(counts) - counts
-    ranked = values[order]
     last = np.maximum(counts, 1) - 1
     low = ranked[np.minimum(starts + last // 2, len(ranked) - 1)] if len(ranked) else np.zeros(size)
     high = ranked[np.minimum(starts + (last + 1) // 2, len(ranked) - 1)] if len(ranked) else low
@@ -444,3 +500,49 @@ def _group_stats(
         for k in range(len(names))
         if counts[k] >= SCALE_GROUP_ROWS
     }
+
+
+def _is_currency_column(name: str, column: pd.Series) -> bool:
+    """A column of text that names a currency: its name says so, or most of its levels start with
+    a three-letter capital code ("USD", "EUR United States dollar")."""
+    if "currenc" in name.lower():
+        return True
+    levels = column.dropna().astype(str).unique()
+    coded = sum(bool(re.match(r"[A-Z]{3}\b", level)) for level in levels)
+    return len(levels) >= MONEY_MIN_GROUPS and coded >= MONEY_CODED_SHARE * len(levels)
+
+
+def mixed_units(
+    frame: pd.DataFrame, numeric: Sequence[str], ratio_min: float, max_columns: int
+) -> list[dict[str, Any]]:
+    """An amount of money that may be recorded in many units: a numeric column that is positive and
+    spread over a wide range, read together with a column that names a currency
+    (``_is_currency_column``). The median of each currency with at least ``SCALE_GROUP_ROWS`` filled
+    rows is taken; when at least ``MONEY_MIN_GROUPS`` currencies are compared and the 90th
+    percentile of those medians is at least ``ratio_min`` times their 10th percentile, the column is
+    reported with that ratio. The table suggests it: the column may not hold one unit, and which
+    column to read or which currency to keep is the researcher's choice."""
+    currencies = [
+        c for c in frame.columns if c not in numeric and _is_currency_column(str(c), frame[c])
+    ]
+    found: list[dict[str, Any]] = []
+    for column in list(numeric)[:max_columns]:
+        if column not in frame.columns or pd.api.types.is_bool_dtype(frame[column]):
+            continue
+        numbers = _numbers(frame[column])
+        if len(numbers) < NEAR_COPY_ROWS or (numbers > 0).mean() < MONEY_POSITIVE_SHARE:
+            continue
+        positive = numbers[numbers > 0]
+        low, high = (float(q) for q in positive.quantile([0.1, 0.9]))
+        if high < MONEY_SPREAD_MIN * low:
+            continue
+        for by in currencies:
+            groups = positive.groupby(frame[by].loc[positive.index].astype(str))
+            medians = groups.median()[groups.size() >= SCALE_GROUP_ROWS].to_numpy()
+            if len(medians) < MONEY_MIN_GROUPS or (medians <= 0).any():
+                continue
+            ratio = float(np.quantile(medians, 0.9) / np.quantile(medians, 0.1))
+            if ratio >= ratio_min:
+                found.append({"column": str(column), "by": str(by), "ratio": round(ratio, 0)})
+                break
+    return found

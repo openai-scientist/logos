@@ -11,8 +11,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from threading import Lock
 from typing import Any, Literal
 
+import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
@@ -52,8 +54,24 @@ class ScreeningArgs(BaseModel):
     max_columns: int = Field(ge=2)  # most columns of a check whose cost grows with their square
     missing_share_max: float = Field(ge=0, le=1)  # share of a column missing that is reported
     leakage_association: float = Field(gt=0, le=1)  # association with an outcome that is reported
+    # association with an outcome from which a column is named as of unknown order, below the level
+    # of leakage_association
+    order_unconfirmed_association: float = Field(gt=0, le=1)
     missing_pattern_share: float = Field(gt=0, le=1)  # share of the rows in one pattern reported
     co_missing_jaccard: float = Field(gt=0, le=1)  # overlap of two missing masks that is reported
+    no_value_names: list[str] = []  # columns whose values may not leave, so they never gate
+    gated_open_min: float = Field(gt=0, le=1)  # filled share of the open levels of a gate
+    gated_share_min: float = Field(gt=0, le=1)  # share of the rows the closed levels must hold
+    # chance that a level is empty only because the column is often empty; a level above it stays
+    # outside the gate
+    gated_chance_max: float = Field(gt=0, lt=1)
+    completers_min_effect: float = Field(gt=0, lt=1)  # correlation-scale gap between who answered
+    completers_max_columns: int = Field(ge=1)  # most columns kept per outcome, strongest first
+    question_columns: list[str] = []  # the columns of the question: their empty cells are split
+    break_off_core_fill: float = Field(gt=0, le=1)  # answered share that makes a column core
+    break_off_tail_share: float = Field(gt=0, le=1)  # empty core columns at the end, for a stop
+    break_off_min_columns: int = Field(ge=2)  # fewest core columns read for stopping
+    break_off_share_min: float = Field(gt=0, le=1)  # share of the rows that stop to be reported
     mcar_alpha: float = Field(gt=0, lt=1)  # p-value of Little's test below which it is reported
     little_max_columns: int = Field(ge=2)  # most numeric columns of Little's test
     missing_model_alpha: float = Field(gt=0, lt=1)  # false discovery rate of the predictor screen
@@ -93,6 +111,17 @@ class ScreeningArgs(BaseModel):
 
 
 @dataclass(frozen=True)
+class Gate:
+    """The levels of the column ``by`` at which no row has a value of one other column, and which
+    rows hold them. Code sees only this absence; whether those rows were not asked is for the
+    researcher to say."""
+
+    by: str
+    levels: list[str]
+    closed: np.ndarray
+
+
+@dataclass(frozen=True)
 class Table:
     """One table prepared for the checks. ``numeric`` and ``categorical`` are the measured columns:
     no identifier and no outcome is in them."""
@@ -104,15 +133,22 @@ class Table:
     shapes: dict[str, str] = field(default_factory=dict)  # measured numeric column -> its shape
     # the cells as the file gave them, for a check that reads each column alone
     raw: pd.DataFrame = field(default_factory=pd.DataFrame)
+    gates: dict[str, Gate] = field(default_factory=dict)  # column with empty cells -> its gate
+    # what two checks both need of the same columns, read once: (outcome, columns) -> association
+    # of each column with the outcome. The views cut from one table share it, under the lock.
+    scans: dict[Any, Any] = field(default_factory=dict)
+    scans_lock: Lock = field(default_factory=Lock)
 
 
 @dataclass(frozen=True)
 class Hit:
-    """What a check found about ``columns``: raw counts, and the number it rests on."""
+    """What a check found about ``columns``: raw counts, the number it rests on, and the levels of
+    a column it names."""
 
     columns: list[str]
-    counts: dict[str, int]
+    counts: dict[str, int | None]
     statistic: dict[str, Any] | None = None
+    levels: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

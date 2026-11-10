@@ -7,6 +7,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from logos_tables.harmonise import numbers_of
 from logos_tables.masks import MISSING_TOKENS, coded_cells
 from logos_tables.screening.model import Found, Hit, Table, shown_share
 
@@ -30,7 +31,7 @@ def infinite_values(table: Table) -> list[Found]:
     from every count without a word."""
     found: list[Found] = []
     for column in table.numeric:
-        numbers = pd.to_numeric(_cells(table, column), errors="coerce").to_numpy(dtype=float)
+        numbers = numbers_of(_cells(table, column)).to_numpy(dtype=float)
         infinite = int(np.isinf(numbers).sum())
         if infinite:
             share = shown_share(infinite, len(numbers), table.args.min_cell)
@@ -47,7 +48,7 @@ def mixed_types(table: Table) -> list[Found]:
     found: list[Found] = []
     for column in [*table.numeric, *table.categorical]:
         text = _cells(table, column)
-        numbers = int(pd.to_numeric(text, errors="coerce").notna().sum())
+        numbers = int(numbers_of(text).notna().sum())
         words = len(text) - numbers
         if words > numbers and text.nunique() > a.max_levels:
             continue  # free text: a number is one more thing someone typed

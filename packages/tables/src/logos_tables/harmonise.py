@@ -28,12 +28,27 @@ def level_set(series: pd.Series, value_map: Mapping[str, str] | None = None) -> 
     return levels
 
 
+def numbers_of(series: pd.Series) -> pd.Series:
+    """``pd.to_numeric(series, errors="coerce")`` with each distinct text read once: a survey
+    column holds a few hundred distinct texts over tens of thousands of rows, and a text reads the
+    same whatever the cells around it are."""
+    if not pd.api.types.is_string_dtype(series):
+        return pd.to_numeric(series, errors="coerce")
+    codes, texts = pd.factorize(series)
+    if len(texts) == 0:
+        return pd.to_numeric(series, errors="coerce")
+    parsed = pd.to_numeric(pd.Series(texts), errors="coerce")
+    return pd.Series(
+        parsed.array.take(codes, allow_fill=True), index=series.index, name=series.name
+    )
+
+
 def is_numeric(series: pd.Series) -> bool:
     """Numbers, or text in which every present cell is a number (a table keeps cells as text)."""
     if pd.api.types.is_numeric_dtype(series):
         return True
     present = series.dropna()
-    return len(present) > 0 and bool(pd.to_numeric(present, errors="coerce").notna().all())
+    return len(present) > 0 and bool(numbers_of(present).notna().all())
 
 
 def overlap_share(mine: set[str], theirs: set[str]) -> float:

@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 from logos_contract.handoff_dataset import FLOOR_CEILING
 
-from logos_tables.blind import leakage_screen
+from logos_tables.blind import Scan, associations, leakage_screen, unconfirmed_screen
 from logos_tables.masks import coded_cells
 from logos_tables.quality import suppress_together
 from logos_tables.relations import UNKNOWN_COLUMN
@@ -43,6 +43,7 @@ from logos_tables.screening.model import (
 
 _SHAPES = "shapes"  # the name under ``not_applicable`` of a failed reading of the shapes
 MANY_LEVELS = "many_levels"  # a column of more levels than a check can read
+GATED_MISSING = "gated_missing"  # the check of the levels of a column at which another is empty
 
 
 def _value_completeness(table: Table) -> list[Found]:
@@ -61,6 +62,17 @@ def _value_completeness(table: Table) -> list[Found]:
     return found
 
 
+def _scan(table: Table, outcome: str, others: list[str]) -> Scan:
+    """The association of each of ``others`` with ``outcome``, measured once for the checks that
+    read it: it takes most of the time of both. A scan that raises is not kept, so each check
+    meets the error itself."""
+    key = (outcome, tuple(others), id(table.frame))
+    with table.scans_lock:
+        if key not in table.scans:
+            table.scans[key] = associations(table.frame, outcome, others)
+        return table.scans[key]
+
+
 def _leakage(table: Table) -> list[Found]:
     """Each column whose association with an outcome reaches ``leakage_association``. The
     association stays here: only the pair of names leaves. The columns of too many levels to be
@@ -71,7 +83,8 @@ def _leakage(table: Table) -> list[Found]:
     aside = [c for c in [*a.dates, *a.identifiers] if c not in a.outcomes]
     found: list[Found] = []
     for outcome in a.outcomes:
-        flags, unread = leakage_screen(frame, outcome, others, a.leakage_association)
+        scan = _scan(table, outcome, others)
+        flags, unread = leakage_screen(frame, outcome, others, a.leakage_association, scan)
         found += [Hit([outcome, flag["column"]], {}) for flag in flags]
         if unread:
             found.append(Skip([outcome, *unread], MANY_LEVELS))
@@ -80,13 +93,35 @@ def _leakage(table: Table) -> list[Found]:
     return found
 
 
+def _order_unconfirmed(table: Table) -> list[Found]:
+    """Each column whose association with an outcome reaches ``order_unconfirmed_association``
+    and is below the level at which ``leakage`` flags it. Nothing in the table says whether such a
+    column was fixed before the outcome or recorded after it; the researcher says. It reads the
+    outcome as ``leakage`` does and returns only the pair of names."""
+    frame, a = table.frame, table.args
+    others = [c for c in [*table.numeric, *table.categorical] if c not in a.outcomes]
+    low, high = a.order_unconfirmed_association, a.leakage_association
+    return [
+        Hit([outcome, column], {})
+        for outcome in a.outcomes
+        for column in unconfirmed_screen(
+            frame, outcome, others, low, high, _scan(table, outcome, others)
+        )
+    ]
+
+
 CHECKS: tuple[Check, ...] = (
     Check("value_completeness", COMPLETENESS, MINOR, _value_completeness, own_column=True),
     Check("leakage", PLAUSIBILITY, MAJOR, _leakage, reads_outcome=True),
+    Check("order_unconfirmed", PLAUSIBILITY, MINOR, _order_unconfirmed, reads_outcome=True),
     Check("missing_pattern", COMPLETENESS, MINOR, completeness.missing_patterns),
     Check("co_missing", COMPLETENESS, MINOR, completeness.co_missing),
     Check("little_mcar", COMPLETENESS, MAJOR, completeness.little_mcar),
     Check("missing_model", COMPLETENESS, MAJOR, completeness.missing_model),
+    Check(GATED_MISSING, COMPLETENESS, MINOR, completeness.gated_missing),
+    Check("break_off", COMPLETENESS, MINOR, completeness.break_off),
+    Check("blank_kinds", COMPLETENESS, MINOR, completeness.blank_kinds),
+    Check("completers", COMPLETENESS, MINOR, completeness.completers),
     Check(
         "zero_inflation",
         PLAUSIBILITY,
@@ -161,6 +196,14 @@ def _shapes_of(single: Table) -> tuple[Table, list[Answer]]:
         return single, [{"check_id": _SHAPES, "columns": [], "reason": CHECK_FAILED}]
 
 
+def _gated(table: Table) -> tuple[Table, list[Answer]]:
+    """``table`` with its gates; none, and a skipped check, when reading them failed."""
+    try:
+        return replace(table, gates=completeness.gates(table)), []
+    except Exception:
+        return table, [{"check_id": GATED_MISSING, "columns": [], "reason": CHECK_FAILED}]
+
+
 def _results(check: Check, view: Table) -> list[Found]:
     """What ``check`` found over ``view``. A check that raises, or a number that is not finite and
     that the output firewall would refuse with the whole answer, leaves a reason in place of that
@@ -184,7 +227,7 @@ def _all_finite(statistic: Answer | None) -> bool:
 
 def _entry(check: Check, hit: Hit, min_cell: int) -> Answer:
     rows = {k: v for k, v in hit.counts.items() if k not in NOT_ROWS}
-    return {
+    entry = {
         "check_id": check.id,
         "category": check.category,
         "severity": check.severity,
@@ -192,6 +235,7 @@ def _entry(check: Check, hit: Hit, min_cell: int) -> Answer:
         "counts": {**hit.counts, **suppress_together(rows, min_cell)},
         "statistic": hit.statistic,
     }
+    return {**entry, "levels": hit.levels} if hit.levels else entry
 
 
 def screening(frame: pd.DataFrame, args: Answer) -> Answer:
@@ -204,8 +248,9 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
     if not named <= {str(c) for c in frame.columns}:
         return {"error": UNKNOWN_COLUMN}
     typed = _typed(frame, a.numeric, a.missing_codes)
-    table = _prepared(typed, a)
+    table, gate_skips = _gated(_prepared(typed, a))
     single, skipped = _shapes_of(_single_columns(typed, frame, table))
+    skipped += gate_skips
     shapes_failed = bool(skipped)
     findings: list[Answer] = []
     running = [c for c in CHECKS if not (shapes_failed and c.needs_shapes)]

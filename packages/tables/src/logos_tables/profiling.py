@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 from logos_contract.artifacts import Summary, ValueLabel, Variable
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
-from logos_contract.handoff_dataset import MEASURE_ASSUMED, OUTSIDE_SCOPE
+from logos_contract.handoff_dataset import MEASURE_ASSUMED, OUTSIDE_SCOPE, SCALE_OUTSIDE
 
 from logos_tables.masks import (
     Cells,
@@ -24,6 +24,7 @@ from logos_tables.masks import (
 )
 from logos_tables.options import ProfileOptions
 from logos_tables.reading import Loaded
+from logos_tables.scales import Scale, read_scale
 
 # id, uuid or key as a whole token: "ID", "user_id", "ResponseId"; not "Paid", "valid", "Android".
 _ID_NAME = re.compile(r"(?i:(?:^|_)(?:id|uuid|key))$|[a-z](?:Id|ID)$")
@@ -44,6 +45,7 @@ _FLAG_ORDER = (
     "possible_pii",
     OUTSIDE_SCOPE,
     MEASURE_ASSUMED,
+    SCALE_OUTSIDE,
     "numeric_with_text_codes",
     "possible_missing_code",
     "possible_weight",
@@ -322,6 +324,12 @@ def _variable(
     ):
         flags.append(MEASURE_ASSUMED)  # whole-number levels may be codes of a nominal scale
 
+    scale = _label_scale(cells, kind, measure, measure_source)
+    if scale is not None:
+        measure, measure_source = "ordinal", "code"
+        if scale.outside:
+            flags.append(SCALE_OUTSIDE)
+
     if kind == "single" and cells.vtype != "date":
         if cells.text_codes:
             values = _value_labels(_ranked(cells.text.value_counts()), labels, settings, False)
@@ -337,10 +345,18 @@ def _variable(
                 values_listed = True
         elif cells.vtype == "string":
             counts = _ranked(cells.text.value_counts())
+            if scale is not None:
+                # an ordered scale lists its levels lowest first, the answers outside it last
+                counts = counts.reindex([x for x in (*scale.order, *scale.outside) if x in counts])
             if len(counts) > settings.max_levels:
                 flags.append("many_levels")
             else:
                 values = _value_labels(counts, labels, settings, numeric=False)
+                if scale is not None:
+                    values = [
+                        v.model_copy(update={"missing": True}) if v.value in scale.outside else v
+                        for v in values
+                    ]
                 values_listed = True
     if kind in ("single", "multi_response") and cells.user_codes:
         values = [*values, *_missing_values(cells, labels, settings)]
@@ -400,6 +416,19 @@ def _variable(
         summary=summary,
         flags=flags,
     )
+
+
+def _label_scale(cells: Cells, kind: str, measure: str, measure_source: str) -> Scale | None:
+    """The order the labels of a text column name by themselves, for a single-answer text column
+    that is nominal by code. A measure the file states, and a column of numbers, are left alone."""
+    if (
+        kind != "single"
+        or cells.vtype != "string"
+        or cells.text_codes
+        or (measure, measure_source) != ("nominal", "code")
+    ):
+        return None
+    return read_scale(list(cells.text.value_counts().index))
 
 
 def _numbers_the_file(numbers: pd.Series) -> bool:

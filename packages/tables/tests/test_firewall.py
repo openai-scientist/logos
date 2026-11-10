@@ -67,6 +67,12 @@ def test_the_rows_per_level_pass_the_firewall(frame):
     assert "per_level" in answer_screened(frame, ask)[0]
 
 
+def test_the_rows_within_levels_pass_the_firewall(frame):
+    within = {"setting": {"levels": ["Remote"]}}
+    ask = _ask(TableCall(op="complete", args={"groups": [["pay"]], "within": within}))
+    assert answer_screened(frame, ask)[0]["within"] == {"setting": {"rows": 20, "complete": 20}}
+
+
 def test_a_cell_in_a_raw_answer_is_stopped(frame, monkeypatch):
     leaking = {"rows": 40, "first": TOKEN}
     monkeypatch.setitem(ops.OPS, "hash", lambda _frame, _args: leaking)

@@ -119,6 +119,20 @@ def _screening(args: dict[str, Any]) -> list[list[str]]:
     return [[str(outcome)] for outcome in args.get("outcomes", [])]
 
 
+def _cross_rules(args: dict[str, Any]) -> list[list[str]]:
+    """One group of every column whose values are read. A column in ``mask_only`` is read only
+    through its empty cells (tier I1), so it is no part of the group; an outcome that the caller
+    forgot to put there makes the group hold it, and the call is refused before unseal."""
+    blind = {str(c) for c in args.get("mask_only", [])}
+    read = {
+        str(c)
+        for key in ("dates", "numeric", "categorical", "years")
+        for c in args.get(key, [])
+        if str(c) not in blind
+    } | {str(c) for group in args.get("unit_groups", {}).values() for c in group}
+    return [sorted(read - blind)]
+
+
 #: The groups of columns each operation of ``OPS`` reads jointly. The operations that give counts,
 #: rates of missing cells, hashes or the table as a whole read no group.
 OP_READS: dict[str, Reads] = {
@@ -139,6 +153,7 @@ OP_READS: dict[str, Reads] = {
     "unit_icc": _unit_icc,
     "dominance": _dominance,
     "screening": _screening,
+    "cross_rules": _cross_rules,
 }
 
 

@@ -24,6 +24,7 @@ from logos_tables.blind import leakage_flags
 from logos_tables.checks import DataCheck, order_candidates, run_check
 from logos_tables.collinearity import collinearity
 from logos_tables.covariate_screen import covariate_screen
+from logos_tables.cross_rules import cross_rule_candidates
 from logos_tables.dominance import dominance
 from logos_tables.harmonise import is_numeric, level_set, overlap_share, range_overlap
 from logos_tables.imputation import ImputationError, sensitivity
@@ -37,13 +38,19 @@ from logos_tables.masks import (
 )
 from logos_tables.numeric_anomalies import (
     extreme_values,
+    mixed_units,
     near_copies,
     scale_shifts,
     suspect_codes,
     unit_breaks,
 )
 from logos_tables.profiling import number_statistics, number_tails, summary_floor
-from logos_tables.quality import profile_quality, text_variants
+from logos_tables.quality import (
+    DEFAULT_MIN_FILLED_SHARE,
+    names_small,
+    profile_quality,
+    text_variants,
+)
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash, kept_words
 from logos_tables.relations import UNKNOWN_COLUMN, relations
 from logos_tables.screening import screening
@@ -80,6 +87,7 @@ def cleaned(frame: pd.DataFrame, recipe: TableRecipe) -> pd.DataFrame:
 class _Quality(BaseModel):
     min_cell: int = Field(ge=1)
     identifiers: list[str] = []  # columns that take no part in the count of repeated rows
+    min_filled_share: float = Field(DEFAULT_MIN_FILLED_SHARE, gt=0, le=1)  # of a row, to be a copy
 
 
 class _Keys(BaseModel):
@@ -95,10 +103,32 @@ class _Missingness(BaseModel):
     outlier_distance: float = Field(10.0, gt=0)  # robust spreads from the median
     skew_max: float = Field(0.5, gt=0, le=1)  # quartile skewness that counts as lopsided
     threads: int = Field(1, ge=1)  # oddities read side by side; the answer does not depend on it
+    mixed_unit_ratio: float = Field(100.0, gt=1)  # spread of the medians of an amount by currency
 
 
 class _Checks(BaseModel):
     checks: list[dict[str, Any]]
+
+
+class _CrossRules(BaseModel):
+    anchors: list[str]  # the columns of the question: a rule must touch one
+    mask_only: list[str] = []  # columns read only through their empty cells (the outcome)
+    dates: list[str] = []
+    numeric: list[str] = []
+    categorical: list[str] = []
+    years: list[str] = []  # numbers of years that an age band can bound
+    unit_groups: dict[str, list[str]] = {}  # unit -> numeric columns of that unit
+    min_cell: int = Field(ge=1)
+    min_rows: int = Field(30, ge=1)  # fewest rows a rule is read on
+    violation_max: float = Field(0.15, gt=0, lt=0.5)
+    gate_violation_max: float = Field(0.02, gt=0, lt=0.5)
+    conditional_violation_max: float = Field(0.02, gt=0, lt=0.5)
+    conditional_outside_max: float = Field(0.5, gt=0, le=1)
+    sum_tolerance: float = Field(0.01, ge=0, lt=1)
+    start_age: int = Field(14, ge=0)
+    max_per_family: int = Field(10, ge=1)
+    ordinal_max_levels: int = Field(11, ge=2)
+    order_min_rank_r: float = Field(0.3, ge=0, le=1)
 
 
 class _Order(BaseModel):
@@ -120,6 +150,11 @@ class _SplitBy(BaseModel):
     outcomes: list[str] = []  # their values take no part in telling which rows are copies
 
 
+class _Within(BaseModel):
+    levels: list[str]
+    delimiter: str | None = None  # the cells hold several answers joined by this
+
+
 class _Complete(BaseModel):
     groups: list[list[str]]
     split: _SplitBy | None = None  # also count the rows of each part of a split by unit
@@ -128,6 +163,7 @@ class _Complete(BaseModel):
     distinct: list[str] = []  # also count the levels of these columns
     statistics: list[str] = []  # also the statistics of the numbers of these columns
     level_rows: dict[str, list[str]] = {}  # also the rows of these levels, named as given here
+    within: dict[str, _Within] = {}  # also the rows holding one of these levels, per column
     min_cell: int = Field(1, ge=1)  # a level of fewer rows answers None
     missing_codes: dict[str, list[str]] = {}  # the codes a file declares as no answer, per column
 
@@ -194,7 +230,8 @@ def _quality(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
         for word, n in found.items()
         if n >= a.min_cell
     ]
-    return {"quality": profile_quality(frame, a.min_cell, a.identifiers), "token_words": words}
+    quality = profile_quality(frame, a.min_cell, a.identifiers, a.min_filled_share)
+    return {"quality": quality, "token_words": words}
 
 
 def _keys(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
@@ -221,6 +258,7 @@ def _missingness(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
         "unit_breaks": lambda: unit_breaks(
             typed, a.numeric, a.identifiers, a.missing_codes, a.max_columns
         ),
+        "mixed_units": lambda: mixed_units(typed, a.numeric, a.mixed_unit_ratio, a.max_columns),
         "extremes": lambda: extreme_values(
             typed,
             a.numeric,
@@ -231,7 +269,7 @@ def _missingness(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             a.max_columns,
         ),
     }
-    # the five only read the table: with threads they run side by side, and the answer is the same
+    # they only read the table: with threads they run side by side, and the answer is the same
     with ThreadPoolExecutor(max_workers=max(1, min(a.threads, len(reads)))) as pool:
         running = {name: pool.submit(read) for name, read in reads.items()}
         return {name: future.result() for name, future in running.items()}
@@ -254,6 +292,11 @@ def _order(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     a = _Order.model_validate(args)
     found = order_candidates(frame, a.groups, a.min_cell, a.violation_max, a.ordinal_max_levels)
     return {"candidates": found}
+
+
+def _cross_rules(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    a = _CrossRules.model_validate(args)
+    return {"candidates": cross_rule_candidates(frame, **a.model_dump())}
 
 
 def _recipe(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
@@ -341,6 +384,43 @@ def _rows_of_levels(cells: pd.Series, listed: list[str], min_cell: int) -> Answe
     }
 
 
+def _holds_levels(cells: pd.Series, within: _Within) -> pd.Series:
+    """Which rows hold one of the levels: a filled cell that is one of them, or, with a delimiter,
+    one that names it among its answers."""
+    if within.delimiter:
+        wanted = {level.strip() for level in within.levels}
+        answers = cells.dropna().astype("string").str.split(within.delimiter, regex=False)
+        found = answers.map(lambda parts: any(part.strip() in wanted for part in parts))
+    else:
+        held, keys = _cells_and_keys(cells, within.levels)
+        found = held.isin(list(keys.values()))
+    return found.astype(bool).reindex(cells.index, fill_value=False)
+
+
+def _rows_within(cells: pd.DataFrame, a: _Complete) -> Answer:
+    """For each column of ``within``, the rows that hold one of its levels and how many of those
+    are complete on the first group. Whether a cell of that group is filled is all that is read of
+    it. A count that names fewer than ``min_cell`` rows, by itself or by what it leaves out of the
+    table or of the rows complete on the group, answers None."""
+    named = [c for c in (a.groups[0] if a.groups else []) if c in cells.columns]
+    complete = cells[named].notna().all(axis=1)
+    found: Answer = {}
+    for column, within in a.within.items():
+        if column not in cells:
+            continue
+        holds = _holds_levels(cells[column], within)
+        rows, kept = int(holds.sum()), int((holds & complete).sum())
+        few_rows = names_small(rows, len(cells), a.min_cell)
+        few_kept = names_small(kept, rows, a.min_cell) or names_small(
+            kept, int(complete.sum()), a.min_cell
+        )
+        found[column] = {
+            "rows": None if few_rows else rows,
+            "complete": None if few_rows or few_kept else kept,
+        }
+    return found
+
+
 def _without_declared_codes(frame: pd.DataFrame, codes: dict[str, list[str]]) -> pd.DataFrame:
     """``frame`` with the cells that hold a code the file declares as no answer empty: a code is
     neither a filled cell nor a level."""
@@ -357,7 +437,8 @@ def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     With ``per_level`` the answer also holds the rows of each level of those columns, of each
     column of ``two_level`` only when it holds two levels; with ``distinct``, the levels and the
     filled cells of those columns; with ``statistics`` and ``level_rows``, what a card shows of
-    those columns. With ``split``
+    those columns; with ``within``, the rows that hold given levels (see ``_rows_within``). With
+    ``split``
     it also holds the rows of each part of the split, the digest of its part labels and how many
     units and sets of copies (``overlap``) have rows in more than one part; the split keeps each
     unit and each set of copies whole, so both are 0, and the codes take no part in it."""
@@ -387,6 +468,8 @@ def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             for c, listed in a.level_rows.items()
             if c in cells
         }
+    if a.within:
+        answer["within"] = _rows_within(cells, a)
     if a.split is not None:
         unit = a.split.unit_column
         if unit is not None and unit not in frame.columns:
@@ -600,6 +683,7 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "unit_icc": unit_icc,
     "dominance": dominance,
     "screening": screening,
+    "cross_rules": _cross_rules,
 }
 
 
