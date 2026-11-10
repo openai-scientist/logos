@@ -19,7 +19,7 @@ from logos_tables.checks import compile_dictionary
 from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
-from logos_dataset import describe, population
+from logos_dataset import describe, population, sample
 from logos_dataset.card import listed_levels
 from logos_dataset.data.recipe import recipe_refusal
 from logos_dataset.derived import (
@@ -31,7 +31,7 @@ from logos_dataset.derived import (
     verdict,
     wide_failures,
 )
-from logos_dataset.handoff import build_data_card, build_snapshot
+from logos_dataset.handoff import build_data_card, build_data_card_markdown, build_snapshot
 from logos_dataset.tools.cleaning import AnswerWordArgs, RequirementArgs
 from logos_dataset.tools.common import numeric_columns
 from logos_dataset.tools.dictionary import DescribeArgs, undescribed
@@ -659,6 +659,13 @@ def check_disclosure(ws: Workspace) -> CheckResult:
     min_cell = limits_of(ws).min_cell
     found = disclosure_violations(build_snapshot(ws).model_dump(mode="json"), min_cell)
     found += disclosure_violations(build_data_card(ws), min_cell)
+    copied = sample.leaks(ws, json.dumps(build_data_card(ws), ensure_ascii=False, default=str))
+    copied += sample.leaks(ws, build_data_card_markdown(ws))
+    copied += sample.leaks(ws, json.dumps(build_snapshot(ws).model_dump(mode="json")))
+    if copied:
+        return CheckResult(
+            False, f"{copied} rows shown to a model are copied into a published file"
+        )
     if found:
         return CheckResult(False, f"counts below {min_cell} appear at: {short_list(found)}")
     return CheckResult(True)

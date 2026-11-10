@@ -31,6 +31,7 @@ from logos_dataset.tools.provenance import SET_PROVENANCE, provenance_tools
 from logos_dataset.tools.public import IMPORT_PUBLIC_DATA, SEARCH_PUBLIC_DATA, public_tools
 from logos_dataset.tools.question import MAP_QUESTION, PROPOSE_QUESTIONS, question_tools
 from logos_dataset.tools.reading import READ_DOCUMENT, reading_tools
+from logos_dataset.tools.sample import READ_SAMPLE, sample_tools
 from logos_dataset.tools.sensitive import CONFIRM_SENSITIVE, sensitive_tools
 from logos_dataset.tools.sources import HARMONISE_PAIR, source_tools
 from logos_dataset.tools.variants import PROPOSE_VARIANT, variant_tools
@@ -64,6 +65,7 @@ ACTIONS = {
         SEARCH_PUBLIC_DATA,
         IMPORT_PUBLIC_DATA,
         READ_DOCUMENT,
+        READ_SAMPLE,
         STATE_BLANK_MEANING,
     )
 }
@@ -86,5 +88,6 @@ def dataset_tools() -> list[HarnessTool]:
         *label_group_tools(),
         *variant_tools(),
         *reading_tools(),
+        *sample_tools(),
         *blank_meaning_tools(),
     ]

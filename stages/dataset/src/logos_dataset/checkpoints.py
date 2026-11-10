@@ -198,6 +198,14 @@ _WORDS: dict[str, Checkpoint] = {
         "changed and nothing is applied.",
         risk="A stand-in column can measure something other than what your question means.",
     ),
+    "dataset.read_sample": Checkpoint(
+        decides="Look at a few rows of public data to see how the cells are written.",
+        why="Only public data that are already on the platform may be read this way; any "
+        "other data stay aggregate only.",
+        if_approved="The rows are read for this run and never copied into a published file.",
+        risk="A row can hold something personal even in public data, so identifiers and "
+        "free text are never read.",
+    ),
     "dataset.ask_population": Checkpoint(
         decides="Say who your question is about.",
         why="The result speaks only for the people you choose, so this choice sets whom every "
@@ -298,6 +306,7 @@ HEADERS: dict[str, str] = {
     "dataset.quote_method": "Method",
     "dataset.group_labels": "Groups",
     "dataset.propose_variant": "Variants",
+    "dataset.read_sample": "Sample",
     "dataset.ask_population": "Audience",
     "dataset.define_outcome": "Outcome",
     "dataset.join_public_data": "Join",
