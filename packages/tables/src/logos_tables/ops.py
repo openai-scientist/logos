@@ -52,9 +52,9 @@ from logos_tables.quality import (
     text_variants,
 )
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash, kept_words
-from logos_tables.relations import UNKNOWN_COLUMN, relations
+from logos_tables.relations import UNKNOWN_COLUMN, Rows, _part_rows, relations
 from logos_tables.screening import screening
-from logos_tables.split import EXPLORATION, PART_NAMES, mask_digest, parts_shared, split_labels
+from logos_tables.split import PART_NAMES, mask_digest, parts_shared, split_labels
 from logos_tables.unit_icc import unit_icc
 
 Answer = dict[str, Any]
@@ -172,8 +172,7 @@ class _Leakage(BaseModel):
     outcome: str
     threshold: float
     columns: list[str] | None = None  # the columns to screen; none screens every other column
-    # when set, only the exploration rows of the split are read
-    split: _SplitBy | None = None
+    rows: Rows | None = None  # when set, only the rows of these parts are read
 
 
 class _Impute(BaseModel):
@@ -493,19 +492,10 @@ def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
 
 def _leakage(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     a = _Leakage.model_validate(args)
-    if a.split is not None:
-        unit = a.split.unit_column
-        if unit is not None and unit not in frame.columns:
-            return {"error": UNKNOWN_COLUMN}
-        labels = split_labels(
-            len(frame),
-            a.split.seed_sha256,
-            a.split.fractions,
-            None if unit is None else frame[unit],
-            frame,
-            a.split.outcomes,
-        )
-        frame = frame.loc[labels == EXPLORATION]
+    try:
+        frame = _part_rows(frame, a.rows)
+    except ValueError:  # the split is by a unit column the table lacks
+        return {"error": UNKNOWN_COLUMN}
     wanted = a.columns if a.columns is not None else [str(c) for c in frame.columns]
     others = [c for c in wanted if c != a.outcome and c in frame.columns]
     return {"flags": leakage_flags(frame, a.outcome, others, a.threshold)}

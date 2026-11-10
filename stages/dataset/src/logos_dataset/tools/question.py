@@ -16,6 +16,7 @@ from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, answered_by, current_workspace
 from logos_tables.quality import names_small
+from logos_tables.split import EXPLORATION, PART_NAMES
 from pydantic import BaseModel, Field
 
 from logos_dataset import derived, population, propose, screen, tables
@@ -399,8 +400,8 @@ def _define_outcome(ctx: RunContext, args: OutcomeArgs) -> dict[str, Any]:
     screened = [r["column"] for r in dictionary_of(ws) if r["column"] not in keys]
     # a column is flagged from the exploration rows only, as the screening reads them; with no
     # split yet, or none that leaves exploration rows, nothing is read and the flags are not judged
-    split = screen.exploration_split(ws, declared_outcomes(ws))
-    judged = split is not None and bool(split["fractions"].get("exploration"))
+    rows = screen.exploration_rows(ws, declared_outcomes(ws))
+    judged = rows is not None and bool(rows["fractions"].get(PART_NAMES[EXPLORATION]))
     found: dict[str, Any] = {"flags": []}
     if judged:
         found = tables.ask_one(
@@ -412,7 +413,7 @@ def _define_outcome(ctx: RunContext, args: OutcomeArgs) -> dict[str, Any]:
             outcome=args.column,
             threshold=limits_of(ws).leakage_threshold,
             columns=screened,
-            split=split,
+            rows=rows,
         )
     if "error" in found:
         return refuse(f"the cleaned table cannot be built: {found['error']}")

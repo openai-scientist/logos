@@ -19,7 +19,7 @@ from logos_contract.handoff_dataset import FLOOR_CEILING
 from logos_tables.blind import Scan, associations, leakage_screen, unconfirmed_screen
 from logos_tables.masks import coded_cells
 from logos_tables.quality import suppress_together
-from logos_tables.relations import UNKNOWN_COLUMN
+from logos_tables.relations import UNKNOWN_COLUMN, _part_rows
 from logos_tables.screening import cells, completeness, distribution, structure
 from logos_tables.screening.model import (
     CHECK_FAILED,
@@ -41,7 +41,6 @@ from logos_tables.screening.model import (
     Table,
     shown_share,
 )
-from logos_tables.split import EXPLORATION, split_labels
 
 _SHAPES = "shapes"  # the name under ``not_applicable`` of a failed reading of the shapes
 MANY_LEVELS = "many_levels"  # a column of more levels than a check can read
@@ -240,16 +239,11 @@ def _entry(check: Check, hit: Hit, min_cell: int) -> Answer:
     return {**entry, "levels": hit.levels} if hit.levels else entry
 
 
-def _exploration_rows(typed: pd.DataFrame, raw: pd.DataFrame, a: ScreeningArgs) -> pd.DataFrame:
-    """The rows a check that reads an outcome may see: the exploration rows of the split, or every
-    row when no split is given. The labels are drawn from the cells as the file gave them, as the
-    operation ``complete`` draws them, so the parts are the same parts."""
-    if a.split is None:
-        return typed
-    s = a.split
-    units = None if s.unit_column is None else raw[s.unit_column]
-    labels = split_labels(len(raw), s.seed_sha256, s.fractions, units, raw, s.outcomes)
-    return typed.loc[labels == EXPLORATION]
+def _readable_rows(typed: pd.DataFrame, raw: pd.DataFrame, a: ScreeningArgs) -> pd.DataFrame:
+    """The rows a check that reads an outcome may see: those of the parts ``a.rows`` names, or every
+    row when none are named. The parts are drawn from the cells as the file gave them, as every
+    other operation draws them, so the parts are the same parts."""
+    return typed if a.rows is None else typed.loc[_part_rows(raw, a.rows).index]
 
 
 def screening(frame: pd.DataFrame, args: Answer) -> Answer:
@@ -261,7 +255,7 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
     named = {*a.numeric, *a.outcomes, *a.identifiers, *a.dates, *paired}
     if not named <= {str(c) for c in frame.columns}:
         return {"error": UNKNOWN_COLUMN}
-    if a.split is not None and a.split.unit_column not in (None, *map(str, frame.columns)):
+    if a.rows is not None and a.rows.unit_column not in (None, *map(str, frame.columns)):
         return {"error": UNKNOWN_COLUMN}
     typed = _typed(frame, a.numeric, a.missing_codes)
     table, gate_skips = _gated(_prepared(typed, a))
@@ -271,13 +265,13 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
     findings: list[Answer] = []
     running = [c for c in CHECKS if not (shapes_failed and c.needs_shapes)]
 
-    readable = _exploration_rows(typed, frame, a)
+    readable = _readable_rows(typed, frame, a)
 
     def views(check: Check) -> Table:
         view = single if check.own_column else table
         return replace(view, frame=readable) if check.reads_outcome else view
 
-    unreadable = a.split is not None and readable.empty
+    unreadable = a.rows is not None and readable.empty
 
     def run(check: Check) -> list[Found]:
         if unreadable and check.reads_outcome:

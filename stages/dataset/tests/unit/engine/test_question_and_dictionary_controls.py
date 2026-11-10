@@ -480,7 +480,8 @@ def test_the_leakage_flags_of_an_outcome_read_the_exploration_rows_only(state, m
     answer = call(ctx, ws, "define_outcome", column="JobSat")
     [asked] = seen
     stored = ws.get("split")
-    assert asked["split"]["fractions"] == stored["fractions"] and stored["fractions"]["exploration"]
+    assert asked["rows"]["fractions"] == stored["fractions"] and stored["fractions"]["exploration"]
+    assert asked["rows"]["parts"] == ["exploration"]
     assert answer["leakage_flags"] == [] and ws.get("leakage")["judged"] is True
 
 

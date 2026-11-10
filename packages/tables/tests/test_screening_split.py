@@ -32,8 +32,8 @@ def flagged(frame: pd.DataFrame, **more) -> set[str]:
 def test_a_relation_that_only_the_rows_that_confirm_hold_is_not_seen():
     frame, labels = table_related_only_in_confirmation()
     assert (labels == EXPLORATION).any() and (labels == CONFIRMATION).any()
-    split = {"seed_sha256": SHA, "fractions": FRACTIONS, "outcomes": ["y"]}
-    assert flagged(frame, split=split) == set()
+    rows = {"seed_sha256": SHA, "fractions": FRACTIONS, "outcomes": ["y"], "parts": ["exploration"]}
+    assert flagged(frame, rows=rows) == set()
 
 
 def test_without_the_mask_the_same_relation_is_seen():
@@ -49,14 +49,19 @@ def test_a_relation_among_the_exploration_rows_is_seen_with_the_mask():
     y = rng.normal(size=n)
     x = y.copy()
     x[labels == CONFIRMATION] = rng.normal(size=int((labels == CONFIRMATION).sum()))
-    split = {"seed_sha256": SHA, "fractions": FRACTIONS, "outcomes": ["y"]}
-    assert flagged(pd.DataFrame({"x": x, "y": y}), split=split) != set()
+    rows = {"seed_sha256": SHA, "fractions": FRACTIONS, "outcomes": ["y"], "parts": ["exploration"]}
+    assert flagged(pd.DataFrame({"x": x, "y": y}), rows=rows) != set()
 
 
 def test_a_split_with_no_exploration_rows_leaves_the_two_checks_not_judged():
     frame, _ = table_related_only_in_confirmation()
-    split = {"seed_sha256": SHA, "fractions": {"confirmation": 1.0}, "outcomes": ["y"]}
-    answer = screening(frame, build(numeric=["x", "y"], outcomes=["y"], split=split))["screening"]
+    rows = {
+        "seed_sha256": SHA,
+        "fractions": {"confirmation": 1.0},
+        "outcomes": ["y"],
+        "parts": ["exploration"],
+    }
+    answer = screening(frame, build(numeric=["x", "y"], outcomes=["y"], rows=rows))["screening"]
     assert not [f for f in answer["findings"] if f["check_id"] in READ_OUTCOME]
     skipped = {s["check_id"]: s for s in answer["not_applicable"] if s["check_id"] in READ_OUTCOME}
     assert set(skipped) == set(READ_OUTCOME)  # looked at nothing: said so, not "found nothing"
@@ -67,8 +72,13 @@ def test_a_split_with_no_exploration_rows_leaves_the_two_checks_not_judged():
 
 def test_a_split_by_a_column_the_table_lacks_is_refused():
     frame, _ = table_related_only_in_confirmation()
-    split = {"seed_sha256": SHA, "fractions": FRACTIONS, "unit_column": "nope"}
-    answer = screening(frame, build(numeric=["x", "y"], outcomes=["y"], split=split))
+    rows = {
+        "seed_sha256": SHA,
+        "fractions": FRACTIONS,
+        "unit_column": "nope",
+        "parts": ["exploration"],
+    }
+    answer = screening(frame, build(numeric=["x", "y"], outcomes=["y"], rows=rows))
     assert "error" in answer
 
 
@@ -78,11 +88,11 @@ def test_the_leakage_operation_reads_the_exploration_rows_only():
     from logos_tables import ops
 
     frame, _ = table_related_only_in_confirmation()
-    split = {"seed_sha256": SHA, "fractions": FRACTIONS, "outcomes": ["y"]}
+    rows = {"seed_sha256": SHA, "fractions": FRACTIONS, "outcomes": ["y"], "parts": ["exploration"]}
 
     def flags(**more) -> list[str]:
         call = TableCall(op="leakage", args={"outcome": "y", "threshold": 0.5, **more})
         return [f["column"] for f in ops.answer_calls(frame, [call])[0]["flags"]]
 
     assert flags() == ["x"]  # positive control: the rows that confirm carry the relation
-    assert flags(split=split) == []
+    assert flags(rows=rows) == []

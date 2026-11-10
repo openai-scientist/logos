@@ -16,8 +16,9 @@ from logos_contract import TableCall, TableRecipe
 from logos_contract.handoff_dataset import MIXED_UNIT, NEAR_COPY, SCALE_SHIFT, UNIT_BREAK, Finding
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
+from logos_tables.split import EXPLORATION, PART_NAMES
 
-from logos_dataset import gates, tables
+from logos_dataset import gaps, tables
 from logos_dataset.card import after_recipe
 from logos_dataset.finding_text import sentence
 from logos_dataset.settings import DatasetSettings
@@ -121,11 +122,11 @@ def screening_call(
     not_groups: Sequence[str] = (),
     no_value_names: Sequence[str] = (),
     question_columns: Sequence[str] = (),
-    split: Mapping[str, Any] | None = None,
+    rows: Mapping[str, Any] | None = None,
 ) -> TableCall:
     """The call of the operation, with its thresholds from ``settings``. ``no_value_names`` are the
-    columns whose values may not leave: no check names one of their levels. With ``split`` the
-    checks that read an outcome beside other columns read the exploration rows only."""
+    columns whose values may not leave: no check names one of their levels. With ``rows`` the
+    checks that read an outcome beside other columns read those rows only."""
     return tables.call(
         "screening",
         numeric=numeric,
@@ -138,7 +139,7 @@ def screening_call(
         bounds=dict(bounds or {}),
         no_value_names=list(no_value_names),
         question_columns=list(question_columns),
-        split=None if split is None else dict(split),
+        rows=None if rows is None else dict(rows),
         missing_share_max=settings.high_missing,
         leakage_association=settings.leakage_threshold,
         order_unconfirmed_association=settings.order_unconfirmed_threshold,
@@ -148,9 +149,9 @@ def screening_call(
     )
 
 
-def exploration_split(ws: Workspace, outcomes: Sequence[str]) -> dict[str, Any] | None:
-    """The stored split as the screening reads it, so the checks that relate a column to an outcome
-    see the exploration rows only; None while no split is stored."""
+def exploration_rows(ws: Workspace, outcomes: Sequence[str]) -> dict[str, Any] | None:
+    """The exploration part of the stored split as the ``Rows`` of an operation, so the checks that
+    relate a column to an outcome see the exploration rows only; None while no split is stored."""
     split = ws.get("split")
     if not split or not split.get("fractions"):
         return None
@@ -162,6 +163,7 @@ def exploration_split(ws: Workspace, outcomes: Sequence[str]) -> dict[str, Any] 
         "fractions": split["fractions"],
         "unit_column": split.get("unit_column"),
         "outcomes": list(outcomes),
+        "parts": [PART_NAMES[EXPLORATION]],
     }
 
 
@@ -235,7 +237,7 @@ def record(ws: Workspace, answer: dict[str, Any]) -> None:
     reason = not_run_reason(answer)
     screened = answer["screening"] if reason is None else {}
     found = screened.get("findings", [])
-    put_findings(ws, [_finding(e) for e in found], drop_prefix=PREFIX)
+    put_findings(ws, [gaps.with_reading(ws, _finding(e)) for e in found], drop_prefix=PREFIX)
     put_anomalies(
         ws,
         [_missing_anomaly(e) for e in found if e["check_id"] == _MISSING_MODEL],
@@ -405,7 +407,7 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
                 r["column"] for r in rows if r["column"] in present and r["kind"] != "population"
             )
         ),
-        exploration_split(ws, outcomes),
+        exploration_rows(ws, outcomes),
     )
     inputs = _inputs(call, ws)
     if _last_read(ws) == inputs:  # the same inputs give the same findings
@@ -425,8 +427,6 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
             raise
         return
     record(ws, answer)
-    if not_run_reason(answer) is None:
-        gates.explain(ctx, ws)
     put(ws, SCREENED_INPUTS, inputs if not_run_reason(answer) is None else None, Actor.code)
 
 

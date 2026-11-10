@@ -898,18 +898,18 @@ def test_the_screening_of_a_question_reads_the_outcome_among_the_exploration_row
     _with_question(ws)
     derived.refresh_split_and_findings(ctx, ws)
     stored = ws.get("split")
-    call = screen.screening_call(ctx.settings, ["x", "y"], [], [], {}, ["y"], split=None)
-    assert call.args["split"] is None
-    held = screen.exploration_split(ws, ["y"])
+    call = screen.screening_call(ctx.settings, ["x", "y"], [], [], {}, ["y"], rows=None)
+    assert call.args["rows"] is None
+    held = screen.exploration_rows(ws, ["y"])
     assert held is not None
     assert held["fractions"] == stored["fractions"]
     assert held["unit_column"] == stored.get("unit_column")
-    assert held["outcomes"] == ["y"]
+    assert held["outcomes"] == ["y"] and held["parts"] == ["exploration"]
 
 
 def test_the_screening_has_no_split_to_read_while_none_is_stored(tmp_path):
     _, ws = _prepared(tmp_path, _table())
-    assert screen.exploration_split(ws, ["y"]) is None
+    assert screen.exploration_rows(ws, ["y"]) is None
 
 
 def test_the_data_card_opens_with_the_findings_that_matter_most(tmp_path):

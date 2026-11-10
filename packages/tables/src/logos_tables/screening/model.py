@@ -18,6 +18,8 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
+from logos_tables.relations import Rows
+
 Answer = dict[str, Any]
 Category = Literal["conformance", "completeness", "plausibility"]
 Severity = Literal["major", "minor"]
@@ -42,23 +44,13 @@ class PositivityPair(BaseModel):
     covariates: list[str]
 
 
-class ScreeningSplit(BaseModel):
-    """The exploration split of the table. A check that reads an outcome beside other columns
-    reads only the exploration rows of it, so the rows that confirm never shape which columns are
-    named."""
-
-    seed_sha256: str
-    fractions: dict[str, float]
-    unit_column: str | None = None  # the split draws once per unit of this column; absent: per row
-    outcomes: list[str] = []  # their values take no part in telling which rows are copies
-
-
 class ScreeningArgs(BaseModel):
     numeric: list[str]  # columns the profile reads as numbers
     missing_codes: dict[str, list[str]] = {}  # declared missing codes per column: no value
     outcomes: list[str] = []  # their values are read only by a check that declares it
-    # when set, a check that reads an outcome beside other columns reads the exploration rows only
-    split: ScreeningSplit | None = None
+    # when set, a check that reads an outcome beside other columns reads only these rows: the
+    # exploration part of the split, so the rows that confirm never shape which columns are named
+    rows: Rows | None = None
     identifiers: list[str] = []  # columns that name a row or a unit and are no measurement
     # columns whose values hold several answers or free text: their values name no group of rows
     not_groups: list[str] = []
