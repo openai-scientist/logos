@@ -1,0 +1,481 @@
+"""The writing engine: a research paper from an experiment result package, in twenty-four steps.
+
+    Data    intake -> data_report -> evidence
+    Argue   axis -> debate -> toulmin -> graph -> evaluate        (gate: lock the claims)
+    Write   journal -> outline -> contracts -> one step per section -> draft -> readback
+    Verify  journal_fit -> review -> revision -> signoff           (gate: sign the manuscript)
+    Export  export
+
+The data stages check the package, lay it into the standard report frame, set the claim ceiling and
+index the evidence. The argue stages label every statement, argue every claim, draw it in six
+parts, build the argument graph and evaluate it; the researcher locks the claims. The write
+stages merge the claims with the journal profile, plan the paper down to each sentence, draft it
+and read it back against the frozen graph. The verify stages align the style; an editor then screens
+the draft and sends it back to the stage that made a fault, holds it for a person, or sends it to
+three independent reviewers; the revision patches what they found and the draft is built; the
+researcher signs. The
+export stage runs the shared gates once more with the signature and writes the final package:
+``ready`` only when every gate passed, nothing blocks and the researcher signed, else a draft that
+lists its open items.
+
+The researcher is also asked, inside a stage and only when it matters: whether to start from the
+record, how strongly to word the findings, and whatever the record cannot settle (an analysis
+outside the plan, an inconclusive result, a deadlocked claim, a widened claim, reviewers who
+disagree). In auto mode the recommended answer is taken and recorded.
+
+Read this file to know what the engine does; each stage is in ``steps/``.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from functools import partial
+from importlib import metadata
+from pathlib import Path
+
+from logos_contract import (
+    PLATFORM_EXPERIMENT_RESULT,
+    REVIEW_FINDINGS,
+    REVISION_DIFF,
+    REVISION_RESPONSE,
+    GateAnswer,
+    GateKind,
+    InteractionMode,
+    Phase,
+)
+from logos_contract.artifacts.hypothesis import HYPOTHESIS_EVIDENCE, HYPOTHESIS_HYPOTHESES
+from logos_engine import (
+    REVIEW_FINDINGS_FILE,
+    REVISION_DIFF_FILE,
+    REVISION_RESPONSE_FILE,
+    EngineSpec,
+    GateSpec,
+    RunContext,
+    Step,
+)
+
+from logos_writing import checkpoints, decisions
+from logos_writing import desk as editor
+from logos_writing.feedback import Feedback
+from logos_writing.settings import WritingSettings
+from logos_writing.steps import (
+    axis,
+    contracts,
+    data_report,
+    debate,
+    draft,
+    evaluate,
+    evidence,
+    export,
+    graph,
+    intake,
+    journal_fit,
+    journal_merge,
+    outline,
+    readback,
+    review,
+    revision,
+    signoff,
+    toulmin,
+)
+from logos_writing.steps import common as c
+from logos_writing.steps.intake import FetchFactory, live_fetch
+from logos_writing.synthesis import SYNTHESIS_PLAN
+
+ENGINE_KEY = "writing"
+#: Where the editor may send a draft back: the claims, the plan, a section, the front matter.
+DESK_BACK = ("evaluate", "contracts", *(draft.step_of(s) for s in draft.SECTION_ORDER), "draft")
+DESK_PASSES = WritingSettings.model_fields["desk_returns"].metadata[-1].le
+LIGHT = frozenset({InteractionMode.light})
+LOCK, SIGN = "lock_claims", "sign_manuscript"
+
+OUTPUTS = {
+    checkpoints.GATE_STATE: "gate_state",
+    **{f"Scorecard_{k}.json": "scorecard" for k in checkpoints.FILE_KEYS},
+    **{f"Options_{k}.json": "options" for k in checkpoints.FILE_KEYS},
+    c.INTAKE_CHECKS: "intake_checks",
+    c.INTAKE_ISSUES: "intake_issues",
+    c.DATA_REPORT: "data_report",
+    c.CLAIM_CEILING: "claim_ceiling",
+    c.LINK_CHAIN: "link_chain",
+    c.EVIDENCE_LEDGER: "evidence_ledger",
+    c.READINESS: "readiness_report",
+    c.STATEMENTS: "statement_registry",
+    c.LIFECYCLE: "lifecycle_links",
+    c.DEBATE: "debate_record",
+    c.DEBATE_DRAFT: "debate_record_draft",
+    c.RULINGS: "rulings",
+    c.TOULMIN: "toulmin_cards",
+    c.GRAPH: "argument_graph",
+    c.GRAPH_EVIDENCE: "graph_evidence_map",
+    c.LABELS: "evaluation_labels",
+    c.FROZEN: "frozen_graph",
+    c.CLAIMS_VIEW: "claims_to_lock",
+    c.ARGUMENT_PLAN: "argument_plan",
+    c.JOURNAL_CONTRACT: "journal_contract",
+    c.PLACEMENT_MAP: "placement_map",
+    c.BLUEPRINT: "blueprint",
+    c.SECTION_CONTRACTS: "section_contracts",
+    c.STORY_PLAN: "story_plan",
+    c.STORY_PLAN_DRAFT: "story_plan_draft",
+    c.MANUSCRIPT_TREE: "manuscript_tree",
+    c.MANUSCRIPT_TREE_DRAFT: "manuscript_tree_draft",
+    SYNTHESIS_PLAN: "synthesis_plan",
+    draft.SECTION_JSON: "section",
+    c.DRAFT_1: "draft",
+    c.PROVENANCE: "sentence_provenance",
+    c.GRAPH_DELTA: "graph_delta",
+    c.VERIFIED_DRAFT: "draft",
+    c.FIT_REPORT: "journal_fit",
+    c.ADAPTED_DRAFT: "draft",
+    editor.LETTER_JSON: "desk_letter",
+    editor.LETTER_MD: "desk_letter_view",
+    c.REVIEWER_REPORTS: "reviewer_reports",
+    review.SCORECARD: "review_scorecard",
+    revision.RESPONSE_LETTER: "response_letter",
+    c.ISSUES: "issue_backlog",
+    c.DRAFT_2: "draft",
+    c.CHANGE_LOG: "change_log",
+    c.PACKAGE_ZIP: "submission_package",
+    c.APPROVALS: "approval_ledger",
+    c.DISCLOSURE: "disclosure",
+    c.PAPER: "paper",
+    c.PDF: "pdf",
+    c.VERIFICATION: "verification",
+    c.OPEN_ISSUES: "open_issues",
+    c.SHEET: "verification_sheet",
+    c.VERIFIER: "verifier_report",
+}
+
+ACTIVITY_TYPES = [
+    f"{ENGINE_KEY}.{name}"
+    for name in (
+        "package_read",
+        "data_report_ready",
+        "ledger_ready",
+        "statements_labelled",
+        "debate_closed",
+        "cards_drawn",
+        "graph_built",
+        "claims_evaluated",
+        "contract_merged",
+        "story_planned",
+        "outline_ready",
+        "contracts_ready",
+        "outline_published",
+        "checkpoint_opened",
+        "gate_evaluated",
+        "gate_reopened",
+        "step_progress",
+        "section_brief",
+        "section_written",
+        "section_checked",
+        "readback_done",
+        "journal_fit",
+        "desk_decided",
+        "reviewed",
+        "revised",
+        "revision_change",
+        "signoff_ready",
+        "exported",
+        "assumption",
+        "step_retry",
+        "usage.assumed",
+        "agent.usage_assumed",
+        "ask_user",
+        "ask_user_answered",
+        "provider_unavailable",
+        "run_reused",
+        "run_not_reused",
+        "run_revising",
+    )
+]
+
+
+def _version() -> str:
+    try:
+        return metadata.version("logos-writing")
+    except metadata.PackageNotFoundError:
+        return "0+unknown"
+
+
+def _comments(answer: GateAnswer) -> list[dict]:
+    """The researcher's comment: the text, then each finding as given."""
+    out = []
+    if answer.text and answer.text.strip():
+        out.append({"locator": "paper", "issue": answer.text.strip(), "suggestion": None})
+    out += [
+        {"locator": f.anchor.locator, "issue": f.issue, "suggestion": f.suggestion}
+        for f in answer.findings
+    ]
+    return out
+
+
+def _who(answer: GateAnswer) -> str:
+    return answer.decided_by or answer.actor
+
+
+def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> EngineSpec:
+    """``runs_root`` is the engine's runs root: gate answers are kept beside each run.
+    ``fetch_factory`` builds the HTTP lookup of references (tests pass a fake one)."""
+    feedback = Feedback(runs_root)
+
+    def record(ctx: RunContext, gate: str, answer: GateAnswer) -> None:
+        feedback.save(
+            ctx,
+            "approvals",
+            (feedback.load(ctx, "approvals") or [])
+            + [
+                {
+                    "gate": gate,
+                    "action": answer.action,
+                    "by": _who(answer),
+                    "actor": answer.actor,
+                    "at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+                }
+            ],
+        )
+
+    def lock_payload(ctx: RunContext):
+        return (
+            "Lock the claims and freeze the graph? Once frozen, any sentence that says more than "
+            "these claims is caught by the read-back and sent back.",
+            [c.CLAIMS_VIEW, c.ARGUMENT_PLAN, c.LABELS],
+        )
+
+    def lock_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
+        record(ctx, "G1", answer)
+        # Decisions on parts of the argument plan: the plan is built again with them and shown
+        # before it is locked.
+        decided = answer.params.get("plan") if answer.action == "approve" else None
+        if decided and ctx.passes_left("evaluate"):
+            rounds = feedback.load(ctx, evaluate.PLAN_GATE) or []
+            feedback.save(
+                ctx, evaluate.PLAN_GATE, rounds + [{"by": _who(answer), "decisions": decided}]
+            )
+            return "evaluate"
+        if answer.action == "approve":
+            checkpoints.answered(ctx, feedback, "P1", "researcher")
+        if answer.action != "comment" or not ctx.passes_left("axis"):
+            return None
+        feedback.save(ctx, axis.GATE, (feedback.load(ctx, axis.GATE) or []) + _comments(answer))
+        return "axis"
+
+    def sign_payload(ctx: RunContext):
+        report = ctx.read_json("signoff", c.VERIFICATION)
+        todo = [r["message"] for r in report["reasons"] if r["gate"] != "signature"]
+        prompt = (
+            "Sign the manuscript? It becomes submission-ready only when nothing else is open; "
+            "it is never submitted for you."
+        )
+        if todo:
+            prompt += "\nStill open besides your signature:\n- " + "\n- ".join(todo)
+        if ctx.exists("review", c.ISSUES):
+            backlog = ctx.read_json("review", c.ISSUES)["issues"]
+            open_ = decisions.undecided(
+                decisions.apply(backlog, decisions.entries(feedback, ctx)), []
+            )
+            if open_:
+                prompt += (
+                    "\nDecide each open major review issue (params.issues: {id: {decision, "
+                    "reason}}), even to leave it open; the paper is not signed while one is "
+                    "undecided:"
+                )
+                for kind, choices in decisions.CHOICES.items():
+                    mine = [i for i in open_ if i.get("decision_class", "other") == kind]
+                    if mine:
+                        prompt += f"\n{kind} ({' / '.join(choices)}):\n- " + "\n- ".join(
+                            f"{i['comment_id']} at {i['locator']}: {i['issue']}" for i in mine
+                        )
+        concerns = editor.open_items(feedback.load(ctx, editor.STATE))["concerns"]
+        if concerns:
+            prompt += "\nThe editor raised, not verified (confirm or dismiss in a comment):\n- "
+            prompt += "\n- ".join(concerns)
+        names = [c.PAPER, c.VERIFICATION, c.OPEN_ISSUES, c.DISCLOSURE]
+        return prompt, names + ([c.PDF] if ctx.exists("signoff", c.PDF) else [])
+
+    def sign_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
+        record(ctx, "G3", answer)
+        given = answer.params.get("issues")
+        accepted, contests = [], []
+        if isinstance(given, dict) and given and ctx.exists("review", c.ISSUES):
+            backlog = ctx.read_json("review", c.ISSUES)["issues"]
+            by_id = {i["comment_id"]: i for i in backlog}
+            for e in decisions.record(feedback, ctx, given, backlog, _who(answer)):
+                if not e["valid"]:
+                    continue
+                if e["decision"] == "accept":
+                    accepted.append({**by_id[e["issue_id"]], "route": "revision"})
+                elif e["decision"] in ("contest", "override") and (
+                    e["decision_class"] == "scientific"
+                ):
+                    contests.append(e["issue_id"])
+        if answer.action != "comment" and not accepted and not contests:
+            return None
+        if not ctx.passes_left("revision"):
+            return None
+        issues = accepted + [
+            {
+                "comment_id": f"researcher-{n}",
+                "reviewer": "researcher",
+                "locator": x["locator"],
+                "severity": "blocking",
+                "category": "other",
+                "issue": x["issue"],
+                "suggestion": x["suggestion"] or "",
+                "needs_analysis": "",
+                "route": "revision",
+                "settled": False,
+            }
+            for n, x in enumerate(_comments(answer) if answer.action == "comment" else [], start=1)
+        ]
+        feedback.save(ctx, "signoff", {"issues": issues, "contests": contests, "consumed": False})
+        return "revision"
+
+    def step(key: str, label: str, phase: Phase, fn, **kw) -> Step:
+        return Step(key, label, phase, fn, **kw)
+
+    return EngineSpec(
+        engine_key=ENGINE_KEY,
+        version=_version(),
+        settings_model=WritingSettings,
+        steps=[
+            step(
+                "intake",
+                "Run Output Intake",
+                Phase.drafting,
+                partial(intake.run, fetch_factory=fetch_factory),
+                retryable=True,
+            ),
+            step("data_report", "Standard Data Report", Phase.drafting, data_report.run),
+            step("evidence", "Evidence Ledger & Research Readiness", Phase.drafting, evidence.run),
+            step(
+                "axis",
+                "Scientific Axis-4 Labelling",
+                Phase.drafting,
+                partial(axis.run, feedback=feedback),
+            ),
+            step("debate", "Multi-Agent Argumentation", Phase.drafting, debate.run),
+            step("toulmin", "Toulmin Decomposition", Phase.drafting, toulmin.run),
+            step("graph", "AIF Argument Graph Construction", Phase.drafting, graph.run),
+            step(
+                "evaluate",
+                "Argument Evaluation (ASPIC+) & Validation",
+                Phase.drafting,
+                partial(evaluate.run, feedback=feedback),
+            ),
+            step("journal", "Journal Merge", Phase.drafting, journal_merge.run),
+            step(
+                "outline",
+                "IMRaD Outline & Section Blueprint",
+                Phase.drafting,
+                partial(outline.run, feedback=feedback),
+            ),
+            step(
+                "contracts",
+                "Paragraph & Sentence Contracts",
+                Phase.drafting,
+                partial(contracts.run, feedback=feedback),
+            ),
+            *[
+                step(
+                    draft.step_of(sid),
+                    f"Section Drafting: {sid.capitalize()}",
+                    Phase.drafting,
+                    partial(draft.section_run, feedback=feedback, section_id=sid),
+                )
+                for sid in draft.SECTION_ORDER
+            ],
+            step(
+                "draft",
+                "Front Matter & Draft Assembly",
+                Phase.drafting,
+                partial(draft.run, feedback=feedback),
+            ),
+            step("readback", "Reverse AIF Verification", Phase.reviewing, readback.run),
+            step(
+                "journal_fit", "Journal Fit & Language Alignment", Phase.reviewing, journal_fit.run
+            ),
+            step(
+                "review",
+                "Multi-Agent Peer Review",
+                Phase.reviewing,
+                partial(review.run, feedback=feedback),
+            ),
+            step(
+                "revision",
+                "Issue-Guided Revision & Reverification",
+                Phase.revising,
+                partial(revision.run, feedback=feedback),
+            ),
+            step(
+                "signoff",
+                "Final Approval & Export",
+                Phase.reviewing,
+                partial(signoff.run, feedback=feedback),
+            ),
+            step(
+                "export",
+                "Readiness & Export",
+                Phase.reviewing,
+                partial(export.run, feedback=feedback),
+            ),
+        ],
+        edges={
+            "evaluate": ["axis", "evaluate"],
+            # The editor sends the draft back to where its fault was made, or past the reviewers
+            # to sign-off when it holds the paper.
+            "review": [*DESK_BACK, "signoff"],
+            "revision": ["review"],
+            "signoff": ["revision"],
+        },
+        max_loops={
+            ("evaluate", "axis"): 2,
+            ("evaluate", "evaluate"): 3,
+            # As many passes as the editor may send back, so a second send back to the same
+            # stage is never cut short (an exhausted edge would skip the reviewers unseen).
+            **{("review", target): DESK_PASSES for target in DESK_BACK},
+            ("revision", "review"): 2,
+            ("signoff", "revision"): 1,
+        },
+        gates=[
+            GateSpec(
+                key=LOCK,
+                kind=GateKind.artifact_review,
+                after_step="evaluate",
+                modes=LIGHT,
+                payload=lock_payload,
+                apply=lock_apply,
+            ),
+            GateSpec(
+                key=SIGN,
+                kind=GateKind.artifact_review,
+                after_step="signoff",
+                modes=LIGHT,
+                payload=sign_payload,
+                apply=sign_apply,
+            ),
+        ],
+        primary_artifact=c.PAPER,
+        output_schemas={
+            **{name: f"{ENGINE_KEY}.{schema}/v1" for name, schema in OUTPUTS.items()},
+            review.REVIEWED: f"{ENGINE_KEY}.paper/v1",
+            revision.BEFORE: f"{ENGINE_KEY}.paper/v1",
+            revision.AFTER: f"{ENGINE_KEY}.paper/v1",
+            REVIEW_FINDINGS_FILE: REVIEW_FINDINGS,
+            REVISION_DIFF_FILE: REVISION_DIFF,
+            REVISION_RESPONSE_FILE: REVISION_RESPONSE,
+        },
+        # The hypothesis stage's artifacts are optional: without them the paper is written from
+        # the experiment result alone, and the run says the cards are missing.
+        input_schemas=[PLATFORM_EXPERIMENT_RESULT, HYPOTHESIS_HYPOTHESES, HYPOTHESIS_EVIDENCE],
+        required_input_schemas=[PLATFORM_EXPERIMENT_RESULT],
+        activity_types=ACTIVITY_TYPES,
+        # A run set to stop after the contracts publishes the manuscript tree.
+        early_end=lambda ctx: (
+            ("contracts", c.MANUSCRIPT_TREE) if ctx.settings.stop_after == "contracts" else None
+        ),
+        auto_revision=True,
+        # The researcher follows the paper being built: each output goes up when its step is done.
+        deliver_each_step=True,
+    )

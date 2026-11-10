@@ -1,0 +1,294 @@
+"""S01 Standard Data Report: lay the record into the standard frame, link each hypothesis to its
+analysis, results and runs, compare the runs with the plan, and set the claim ceiling. The Data
+Steward writes the field values; code derives the profile, applies the frame's rules and sets
+the ceiling, so nobody types a status or a ceiling by hand."""
+
+from __future__ import annotations
+
+from logos_engine import AskOption, RunContext, StepResult
+from pydantic import BaseModel, Field
+
+from logos_writing.desk import essentials
+from logos_writing.frame import (
+    FIELD,
+    FIELDS,
+    StudyProfile,
+    check_record,
+    derive_profile,
+    present_and_partial,
+    spans_years,
+)
+from logos_writing.paper import typed_verdict_problems
+from logos_writing.prompts import DATA_REPORT
+from logos_writing.sources import verified
+from logos_writing.steps.common import (
+    CLAIM_CEILING,
+    DECISIONS,
+    LINK_CHAIN,
+    all_sources,
+    ask,
+    brief,
+    case_of,
+    frame_of,
+    ledger_lines,
+    sources_brief,
+    stage_event,
+)
+from logos_writing.steps.common import (
+    DATA_REPORT as REPORT,
+)
+from logos_writing.steps.draft import neutralize
+
+NOT_STATED = "Not stated in the record"
+
+
+class FieldValue(BaseModel):
+    field_id: str
+    value: str = Field(min_length=1)
+
+
+class NotApplicable(BaseModel):
+    field_id: str
+    reason: str = Field(min_length=1)
+
+
+class ReportOut(BaseModel):
+    values: list[FieldValue]
+    na: list[NotApplicable] = Field(default_factory=list)
+    time: bool = Field(description="The data carry an order in time a model could exploit")
+    time_reason: str = Field(min_length=1)
+
+
+def link_chain(pkg, evidence) -> list[dict]:
+    """Each hypothesis to its analyses, comparisons, runs and traces, read from the package."""
+    jobs = {j.job_id: j for j in pkg.design.jobs}
+    runs = {r.run_id: r for r in pkg.execution.runs}
+    traces = {a.run_id: a.artifact_id for a in pkg.artifacts if a.run_id and a.kind == "trace"}
+    verdicts = {j.hypothesis_id: j for j in evidence.judgements}
+    chain = []
+    for h in pkg.protocol.specification.hypotheses:
+        analyses = [a for a in pkg.analyses() if h.hypothesis_id in a.hypothesis_ids]
+        comparisons = [
+            c for c in pkg.results.comparisons if c.analysis_id in {a.analysis_id for a in analyses}
+        ]
+        run_ids = sorted({r for c in comparisons for r in c.run_ids})
+        chain.append(
+            {
+                "hypothesis_id": h.hypothesis_id,
+                "status": h.status,
+                "verdict": verdicts[h.hypothesis_id].verdict
+                if h.hypothesis_id in verdicts
+                else None,
+                "analyses": [a.analysis_id for a in analyses],
+                "comparisons": [c.comparison_id for c in comparisons],
+                "runs": [
+                    {
+                        "run_id": r,
+                        "treatment": jobs[runs[r].job_id].treatment_id,
+                        "seed": jobs[runs[r].job_id].seed,
+                        "trace": traces.get(r),
+                    }
+                    for r in run_ids
+                    if r in runs and runs[r].job_id in jobs
+                ],
+                "linked": bool(analyses and comparisons and run_ids) or h.status == "deferred",
+            }
+        )
+    for a in pkg.analyses():
+        if not a.hypothesis_ids:
+            chain.append(
+                {
+                    "analysis_id": a.analysis_id,
+                    "class": a.analysis_class,
+                    "added_after_lock": a in pkg.results.added_analyses,
+                    "comparisons": [
+                        c.comparison_id
+                        for c in pkg.results.comparisons
+                        if c.analysis_id == a.analysis_id
+                    ],
+                    "descriptives": [
+                        d.descriptive_id
+                        for d in pkg.results.descriptives
+                        if d.analysis_id == a.analysis_id
+                    ],
+                }
+            )
+    return chain
+
+
+def run(ctx: RunContext) -> StepResult:
+    frame = frame_of(ctx, frozen=False)
+    pkg = frame.evidence.pkg
+    case = case_of(ctx)
+    sources = all_sources(ctx)
+    cite_only = sum(1 for s in verified(sources) if not s.abstract)
+    derived = derive_profile(pkg, cite_only)
+    ids = [f.id for f in FIELDS]
+    # The fields whose fact code reads from the record: the report never calls it unstated.
+    facts = {e.item: e.value for e in essentials(pkg)}
+    stated = {
+        field: facts.get(item)
+        for field, item in (
+            ("D.3", "how the hyperparameters were chosen"),
+            ("E.1", "on which data each preprocessing step was fitted"),
+        )
+        if facts.get(item) and facts.get(item) != "none"
+    }
+
+    def check(out: ReportOut, final: bool) -> list[str]:
+        given = [v.field_id for v in out.values] + [n.field_id for n in out.na]
+        problems = []
+        unknown = sorted(set(given) - set(ids))
+        if unknown:
+            problems.append(f"unknown field ids {unknown}")
+        missing = [i for i in ids if i not in given]
+        if missing:
+            problems.append(f"give a value or a not-applicable reason for {missing}")
+        twice = sorted({i for i in given if given.count(i) > 1})
+        if twice:
+            problems.append(f"fields given twice: {twice}")
+        for v in out.values:
+            problems += frame.text_problems(f"field {v.field_id}", v.value, reader=False)
+            problems += [
+                f"field {v.field_id}: {p}" for p in typed_verdict_problems(v.value, frame.ledger)
+            ]
+            if v.field_id in stated and NOT_STATED in v.value:
+                problems.append(
+                    f"field {v.field_id}: the record states it ({stated[v.field_id]}): say it, "
+                    f'never "{NOT_STATED}"'
+                )
+        return problems
+
+    out, left = ask(
+        ctx,
+        "data-report",
+        role="stage",
+        system=DATA_REPORT,
+        task={
+            "kind": "data_report",
+            "frame": [
+                {
+                    "field_id": f.id,
+                    "label": f.label,
+                    "level": f.level,
+                    "asked_by": list(f.std),
+                    "becomes": f.to,
+                }
+                for f in FIELDS
+            ],
+            "study": brief(frame.evidence, case),
+            "ledger": ledger_lines(frame.evidence),
+            "provenance": pkg.provenance.model_dump(mode="json"),
+            "artifacts": [
+                a.model_dump(mode="json", include={"artifact_id", "kind", "uri", "included"})
+                for a in pkg.artifacts
+            ],
+            "figures": [
+                {"figure_id": f.figure_id, "title": f.title, "rows": len(f.rows)}
+                for f in pkg.figures
+            ],
+            "sources": sources_brief(verified(sources)),
+            "quarantined": [s.citation for s in sources if s.status != "verified"],
+        },
+        schema=ReportOut,
+        check=check,
+    )
+    # A mark that still points nowhere after the last try is shown as untraced, never kept as if
+    # it printed a value of the record; the field then counts as partial.
+    values = {v.field_id: neutralize(v.value, frame) for v in out.values if v.field_id in FIELD}
+    na = {n.field_id: n.reason for n in out.na if n.field_id in FIELD}
+    # A population stated over several years has an order in time, whatever the judgement says:
+    # the same package always gives the same profile.
+    years = spans_years(pkg.protocol.specification.population)
+    profile = StudyProfile(**derived.facts, time=out.time or years)  # type: ignore[arg-type]
+    why = {
+        **derived.why,
+        "time": out.time_reason
+        + (" The population is stated over several years." if years and not out.time else ""),
+    }
+    result = check_record(values, na, profile)
+
+    decisions = []
+    left_out: list[str] = []
+    added = [a.analysis_id for a in pkg.results.added_analyses]
+    if added:
+        names = ", ".join(added)
+        answer = ctx.ask(
+            f"{names} {'was' if len(added) == 1 else 'were'} not in the plan. Keep "
+            f"{'it' if len(added) == 1 else 'them'} exploratory?",
+            [
+                AskOption(id="keep", label=f"Keep {names} as exploratory: a note, never a finding"),
+                AskOption(id="leave", label=f"Leave {names} out of the paper"),
+            ],
+            "keep",
+            "An analysis added after the lock may only be an exploratory note; leaving it out "
+            "hides a result the package reports.",
+        )
+        decisions.append(
+            {
+                "stop": "K01",
+                "question": f"Keep {names} exploratory?",
+                "answer": answer.option_id,
+                "by": answer.by,
+            }
+        )
+        if answer.option_id == "leave":
+            left_out = added
+
+    gaps = [f"data report: {p}" for p in left]
+    if result.blocked:
+        gaps.append(
+            "the data report is blocked, so no finding may be claimed: "
+            + "; ".join(f"{r.field} {r.text}" for r in result.findings if r.status == "bad")
+        )
+    counts = {
+        s: sum(v == s for v in result.status.values())
+        for s in ("ok", "partial", "warn", "bad", "na")
+    }
+    fields = [
+        {
+            "field_id": f.id,
+            "label": f.label,
+            "level": f.level,
+            "asked_by": list(f.std),
+            "becomes": f.to,
+            "value": values.get(f.id, ""),
+            "na": na.get(f.id),
+            "status": result.status.get(f.id, "na"),
+        }
+        for f in FIELDS
+    ]
+    present, partial = present_and_partial(fields)
+    stage_event(
+        ctx,
+        "data_report_ready",
+        {"fields": counts, "ceiling": result.ceiling.strength, "blocked": result.blocked},
+        summary=f"Data report: {present} of {len(fields)} fields present, {partial} partial, "
+        f"{counts['bad']} blocking; findings may at most “{result.ceiling.strength}”",
+    )
+    lock = pkg.protocol.lock
+    return StepResult(
+        outputs={
+            REPORT: {
+                "profile": profile.model_dump(mode="json"),
+                "profile_reasons": why,
+                "fields": fields,
+                "rules": [r.model_dump(mode="json") for r in result.findings],
+                "plan_vs_runs": {
+                    "locked_at": lock.frozen_at.isoformat() if lock else None,
+                    "first_run_at": pkg.execution.started_at.isoformat(),
+                    "deviations": [
+                        {"deviation_id": d.deviation_id, "planned": d.planned, "ran": d.ran}
+                        for d in pkg.protocol.deviations
+                    ],
+                },
+            },
+            CLAIM_CEILING: {
+                "ceiling": result.ceiling.model_dump(mode="json"),
+                "blocked": result.blocked,
+            },
+            LINK_CHAIN: {"chain": link_chain(pkg, frame.evidence)},
+            DECISIONS: {"decisions": decisions, "left_out_analyses": left_out},
+        },
+        gaps=gaps,
+    )
