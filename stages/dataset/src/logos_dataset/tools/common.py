@@ -13,7 +13,7 @@ from logos_tables.screening.registry import CHECKS as SCREENING_CHECKS
 
 from logos_dataset.data.recipe import VALUE_CUTS
 from logos_dataset.documents import documents_of
-from logos_dataset.workspace import dictionary_of, limits_of, variable_shown
+from logos_dataset.workspace import CROSS_PREFIX, dictionary_of, limits_of, variable_shown
 
 _SHOWN_VALUES = 5  # values named in a refusal of a rule marked file
 #: The names under which code publishes a finding, besides the screening checks: a finding of a
@@ -28,6 +28,7 @@ _CODE_FINDINGS = (
     "scale_shift",
     "unit_break",
     "measure_assumed",
+    "scale_outside",
     "outside_scope",
     "possible_pii",
     "duplicate_rows",
@@ -47,7 +48,7 @@ CODE_CHECK_IDS = frozenset({c.id for c in SCREENING_CHECKS} | set(_CODE_FINDINGS
 def check_name_refusal(check_id: str | None) -> str | None:
     """Why a rule of the model cannot carry this name: the finding of a failing rule is published
     under it, and a name that code uses for its own checks would let a rule stand in for one."""
-    if check_id in CODE_CHECK_IDS:
+    if check_id in CODE_CHECK_IDS or str(check_id).startswith(CROSS_PREFIX):
         return (
             f"{check_id} is the name of a check of code, whose findings a later stage reads under "
             "that name: use another id"

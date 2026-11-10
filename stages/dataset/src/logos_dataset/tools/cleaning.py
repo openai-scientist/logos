@@ -862,6 +862,14 @@ def _describe_confirm_rule(args: ConfirmRuleArgs) -> str:
     entry = _stored_check(ws, args.check_id)
     if entry is None:
         return f"The check {args.check_id}, which does not exist."
+    if entry["origin"] == derived.CODE_ORIGIN:
+        counts = "".join(
+            f" {w['text']}" for w in derived.wide_failures(ws) if w["id"] == entry["id"]
+        )
+        return (
+            "The table itself suggests this rule, and nobody has stated it. Is it true of your "
+            f"data? {derived.rule_sentence(entry)}.{counts}"
+        )
     shown = [entry]
     if entry["origin"] == "dictionary":
         shown = [
@@ -891,7 +899,15 @@ def _confirm_rule(ctx: RunContext, args: ConfirmRuleArgs) -> dict[str, Any]:
             "confirmed": False,
             "note": "the researcher did not answer, so the rule stays a finding",
         }
-    if entry["origin"] == "dictionary":
+    if entry["origin"] == derived.CODE_ORIGIN:
+        stored = ws.get("cross_rules") or {}
+        rules = [
+            {**r, "confirmed": True} if r["id"] == args.check_id else r
+            for r in stored.get("rules", [])
+        ]
+        put(ws, "cross_rules", {**stored, "rules": rules}, Actor.user)
+        derived.run_checks(ctx, ws)
+    elif entry["origin"] == "dictionary":
         rows = [
             {**r, "source_mark": "researcher"} if r["column"] == entry["columns"][0] else r
             for r in dictionary_of(ws)

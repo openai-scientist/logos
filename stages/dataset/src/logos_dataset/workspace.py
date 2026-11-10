@@ -28,6 +28,8 @@ MARKS = ("file", "codebook", "code", "model", "researcher")
 TIME_AXES = ("before", "concurrent", "after", "unknown")
 REQUIREMENT_KINDS = ("population", "exposure", "outcome", "covariate")
 COVERAGES = ("exact", "proxy", "derived", "gap")
+#: The start of the id of a rule between columns that code found in the table.
+CROSS_PREFIX = "cross:"
 #: The statements of the source attributes; each has a source mark.
 ATTRIBUTE_KEYS = ("measurement", "design", "sampling", "larger_set", "represents")
 LIMIT_FIELDS = tuple(DatasetSettings.model_fields)
@@ -38,6 +40,7 @@ _ANOMALY_CATEGORY = {
     "text_variants": "conformance",
     "outside_scope": "conformance",
     "measure_assumed": "conformance",
+    "scale_outside": "conformance",
     "possible_pii": "conformance",
     "token_as_missing": "conformance",
     "duplicate_keys": "conformance",

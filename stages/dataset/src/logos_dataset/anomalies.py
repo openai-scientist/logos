@@ -12,6 +12,7 @@ from logos_contract.handoff_dataset import (
     MEASURE_ASSUMED,
     NEAR_COPY,
     OUTSIDE_SCOPE,
+    SCALE_OUTSIDE,
     SCALE_SHIFT,
     UNIT_BREAK,
 )
@@ -26,6 +27,9 @@ _COLUMN_REASONS = {
     MEASURE_ASSUMED: "{name} holds whole numbers, read as an ordered scale: the file alone cannot "
     "show that they are ordered and not codes of a nominal scale, so confirm the measure before "
     "you use it",
+    SCALE_OUTSIDE: "{name} reads as an ordered scale from its labels, and some answers (a refusal "
+    "or a don't know) stand outside that order: an analysis that uses the order leaves their "
+    "rows out, so say whether any of them belongs in it",
     "possible_pii": "{name} may identify a person (its name or values look like personal data), "
     "so check that you may use it and leave it out of the analysis unless you need it",
 }

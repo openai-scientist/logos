@@ -648,9 +648,8 @@ METHOD_CARDS = (
             Requirement(
                 "Check contradictions: impossible combinations of several variables.",
                 "should",
-                "different",
-                "the not_greater check can state one order between two columns when the agent "
-                "writes it; no check requires any check across columns",
+                "check",
+                "derived:refresh_cross_rules",
             ),
             Requirement(
                 "Check unexpected distributions of one numeric column: values far from its "

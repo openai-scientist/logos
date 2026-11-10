@@ -301,12 +301,7 @@ def _survey(
     with a gap."""
     s = ctx.settings
     calls = [
-        tables.call(
-            "quality",
-            min_cell=s.min_cell,
-            identifiers=identifiers,
-            min_filled_share=s.duplicate_min_filled_share,
-        ),
+        tables.call("quality", min_cell=s.min_cell, identifiers=identifiers),
         tables.call("keys", columns=identifiers),
     ]
     optional: list[TableCall] = []

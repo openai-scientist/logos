@@ -23,7 +23,7 @@ from logos_contract.handoff_dataset import (
 )
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
-from logos_tables.checks import DataCheck, compile_dictionary, level_text
+from logos_tables.checks import CROSS_KINDS, DataCheck, compile_dictionary, level_text
 from logos_tables.quality import names_small, suppress_counts
 from logos_tables.recipe import KEEP_WORD, RecipeStep, kept_words
 from logos_tables.split import PART_NAMES, coarsest_unit
@@ -40,6 +40,7 @@ from logos_dataset.data.pair_fitness import (
 from logos_dataset.data.recipe import CUT_BY, PLAUSIBILITY, SUSPICION_KINDS, UNCONFIRMED_RULE
 from logos_dataset.data.split import SplitDecision, decide_split
 from logos_dataset.workspace import (
+    CROSS_PREFIX,
     MARKS,
     PRIMARY,
     anomalies_of,
@@ -63,14 +64,22 @@ ANOMALY_KIND = {
     "not_greater": "consistency",
     "unique": "duplicate_keys",
     "not_missing": "missing",
+    **dict.fromkeys(CROSS_KINDS, "consistency"),
 }
+#: Where a check of the table's own suggestion lives in ``data_checks``; its rule stays a candidate
+#: (source mark ``data``) until the researcher confirms it.
+CODE_ORIGIN = "code"
+DATA_MARK = "data"
 #: The sources whose rule may change a value. A rule only a model states is a reading; a rule marked
 #: file describes the values the file holds, so a value that fails it contradicts the mark; a rule
 #: marked codebook is a model's reading of a document, a proposal until the researcher confirms it.
 CUT_SOURCES = ("researcher",)
 PART_LABELS = {name: code for code, name in PART_NAMES.items()}
 _RULE_KEYS = ("id", "kind", "columns", "params", "source_mark")
-_QUALITY_KINDS = {"validity": ("range", "levels"), "consistency": ("not_greater", "unique")}
+_QUALITY_KINDS = {
+    "validity": ("range", "levels"),
+    "consistency": ("not_greater", "unique", *CROSS_KINDS),
+}
 
 
 def digest(value: Any) -> str:
@@ -129,6 +138,7 @@ def run_checks(
     compiled = [check_entry(c, "dictionary") for c in compile_dictionary(dictionary_of(ws))]
     taken = {c["id"] for c in compiled}
     entries = compiled + [c for c in keep if c["id"] not in taken]
+    entries += [c for c in cross_entries(ws) if c["id"] not in {e["id"] for e in entries}]
     before = ws.get("data_checks") or {}
     old = {c["id"]: c for c in before.get("checks", [])}
     runs: dict[str, Any] = {}
@@ -299,6 +309,94 @@ def refresh_order_candidates(ctx: RunContext, ws: Workspace) -> None:
         ],
         drop_prefix="order:",
     )
+    refresh_cross_rules(ctx, ws)
+
+
+def cross_entries(ws: Workspace) -> list[dict[str, Any]]:
+    """The data checks of the rules the table suggests. A rule is a candidate (source mark ``data``)
+    until the researcher confirms it with ``confirm_rule``; a model never makes one effective."""
+    return [
+        {
+            "id": rule["id"],
+            "kind": rule["family"],
+            "columns": rule["columns"],
+            "params": rule["params"],
+            "source_mark": "researcher" if rule.get("confirmed") else DATA_MARK,
+            "origin": CODE_ORIGIN,
+        }
+        for rule in (ws.get("cross_rules") or {}).get("rules", [])
+    ]
+
+
+def _rule_id(rule: dict[str, Any]) -> str:
+    base = f"{CROSS_PREFIX}{rule['family']}:{'+'.join(rule['columns'])}"
+    if rule["family"] == "conditional_levels":  # one rule per level of the gate column
+        return f"{base}:{rule['params']['when'][0]}"
+    return base
+
+
+def refresh_cross_rules(ctx: RunContext, ws: Workspace) -> None:
+    """Find the rules between columns that the table suggests for the columns of the question, and
+    run them as data checks. The outcome is read only through its empty cells. Nothing changes when
+    the question, the columns and their kinds are as the last search left them."""
+    anchors = question_columns(ws)
+    if not anchors:
+        return
+    limits, rows = limits_of(ws), dictionary_of(ws)
+    variables = {v["name"]: v for v in cleaned_card(ws).get("variables", [])}
+    units: dict[str, list[str]] = {}
+    for row in rows:
+        unit = str(row.get("unit") or "").strip().lower()
+        if unit and row.get("type") == "numeric" and row.get("role") != "key":
+            units.setdefault(unit, []).append(row["column"])
+    numeric = [r["column"] for r in rows if r.get("type") == "numeric" and r.get("role") != "key"]
+    args = {
+        "anchors": anchors,
+        "mask_only": declared_outcomes(ws),
+        "dates": [r["column"] for r in rows if r.get("type") == "date"],
+        "numeric": numeric,
+        "categorical": [
+            name
+            for name, v in variables.items()
+            if v.get("type") == "string"
+            and v.get("kind") == "single"
+            and "many_levels" not in (v.get("flags") or [])
+        ],
+        "years": [
+            r["column"]
+            for r in rows
+            if r["column"] in numeric and "year" in str(r.get("unit") or "").lower()
+        ],
+        "unit_groups": {u: c for u, c in units.items() if len(c) > 1},
+        "min_cell": limits.min_cell,
+        "min_rows": limits.cross_rule_min_rows,
+        "violation_max": limits.cross_rule_violation_max,
+        "gate_violation_max": limits.cross_gate_violation_max,
+        "conditional_violation_max": limits.cross_conditional_violation_max,
+        "conditional_outside_max": limits.cross_conditional_outside_max,
+        "sum_tolerance": limits.cross_sum_tolerance,
+        "start_age": limits.cross_start_age,
+        "order_min_rank_r": limits.cross_order_min_rank_r,
+        "max_per_family": limits.cross_rules_per_family,
+        "ordinal_max_levels": limits.ordinal_max_levels,
+    }
+    steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
+    inputs = digest([args, [s for s in steps if s["kind"] == KEEP_WORD]])
+    stored = ws.get("cross_rules") or {}
+    if stored.get("inputs") == inputs:
+        return
+    answer = tables.ask_one(ctx, ws, PRIMARY, "cross_rules", kept_words_only(steps), **args)
+    if "candidates" not in answer:  # the table could not answer: the last rules stand
+        return
+    earlier = {r["id"]: r for r in stored.get("rules", [])}
+    rules = []
+    for found in answer["candidates"]:
+        rule_id = _rule_id(found)
+        rules.append(
+            {**found, "id": rule_id, "confirmed": bool(earlier.get(rule_id, {}).get("confirmed"))}
+        )
+    put(ws, "cross_rules", {"inputs": inputs, "rules": rules}, Actor.code)
+    run_checks(ctx, ws)
 
 
 def _held(failing: int, checked: int, min_cell: int) -> str:
@@ -341,10 +439,46 @@ def _number(value: Any) -> str:
     return str(int(value)) if float(value).is_integer() else str(value)
 
 
+def _said(names: Any) -> str:
+    return ", ".join(str(n) for n in names)
+
+
+def rule_sentence(check: dict[str, Any]) -> str:
+    """A rule between columns in plain words, from its columns and parameters."""
+    cols, params, kind = check["columns"], check.get("params") or {}, check["kind"]
+    if kind == "not_greater":
+        return f"{cols[0]} must not exceed {cols[1]}"
+    if kind == "date_order":
+        return f"{cols[0]} must not be later than {cols[1]}"
+    if kind == "sum_equals":
+        return f"{cols[0]} must equal {' + '.join(cols[1:])}"
+    if kind == "not_asked":
+        return f"{cols[1]} must be empty when {cols[0]} is {_said(params.get('levels', []))}"
+    if kind == "conditional_levels":
+        return (
+            f"{cols[1]} must be {_said(params.get('allowed', []))} when {cols[0]} is "
+            f"{_said(params.get('when', []))}"
+        )
+    start = params.get("start_age")
+    return (
+        f"{cols[0]} must not exceed what the age band in {cols[1]} allows, counting from age "
+        f"{start}"
+    )
+
+
 def _check_text(check: dict[str, Any], run: dict[str, Any], min_cell: int) -> str:
     """What the failing check means, from its own rule and counts."""
     cols, params, kind = check["columns"], check.get("params") or {}, check["kind"]
     held = _held(run["failing"], run["rows_checked"], min_cell)
+    if kind in CROSS_KINDS or (kind == "not_greater" and check.get("source_mark") == DATA_MARK):
+        basis = {
+            DATA_MARK: "the table itself suggests this rule (almost every row obeys it), nobody "
+            "stated it: the values stay and this is a finding until the researcher confirms "
+            "the rule",
+            "researcher": "the researcher confirmed this rule, so a cleaning recipe step or a "
+            "plan requirement must handle these rows",
+        }.get(check.get("source_mark"), "no codebook states this rule, so the values stay")
+        return f"{rule_sentence(check)}, and {held} break that rule: {basis}"
     if check.get("source_mark") in CUT_SOURCES:
         handled = "a cleaning recipe step or a plan requirement must handle them"
     elif check.get("source_mark") == "codebook":
@@ -780,6 +914,7 @@ def refresh_split_and_findings(ctx: RunContext, ws: Workspace) -> str | None:
     """Decide the split again and screen the cleaned table again; the reason when the table could
     not answer for the split. The findings of the last screening read a table or a question that
     no longer stands, so they are replaced whatever happens to the split."""
+    refresh_cross_rules(ctx, ws)  # the rules that touch the columns of the question
     try:
         return refresh_split(ctx, ws)
     finally:

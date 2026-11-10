@@ -18,6 +18,7 @@ from logos_tables.recipe import RecipeStep
 from logos_dataset import describe
 from logos_dataset.data.recipe import recipe_refusal
 from logos_dataset.derived import (
+    CODE_ORIGIN,
     decide,
     digest,
     split_inputs,
@@ -479,7 +480,9 @@ def check_data_checks(ws: Workspace) -> CheckResult:
             [e["id"] for e in entries if _reads_no_row(ws, e)],
         )
     )
-    covered = {c for e in entries if not _reads_no_row(ws, e) for c in e["columns"]}
+    # a rule the table suggested, which nobody stated, covers nothing: the agent writes a check
+    stated = [e for e in entries if e.get("origin") != CODE_ORIGIN]
+    covered = {c for e in stated if not _reads_no_row(ws, e) for c in e["columns"]}
     uncovered = [c for c in question_columns(ws) if c not in covered]
     problems.append(_named("no data check covers these question columns", uncovered))
     outcome = outcome_column(ws)

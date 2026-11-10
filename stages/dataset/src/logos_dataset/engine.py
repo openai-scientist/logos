@@ -131,7 +131,11 @@ withheld too.
   entry with a reason. Record these entries with record_no_rule, only when no bound makes sense
   for the data. Code also reports order candidates, pairs of numeric columns with the same unit
   that are almost always in one order (anomaly kind order_candidate; the first column is usually
-  the smaller); you may add a not_greater check for one. A question variable (exposure or
+  the smaller); you may add a not_greater check for one. Code also proposes rules between columns
+  that the table itself suggests (check ids start with cross:, source mark data): a total that
+  two parts make, a date that comes first, a column empty at a gate column, years that an age
+  band bounds. Each is a finding until the researcher confirms it with confirm_rule; do not write
+  one yourself, and a rule of this kind covers no question column. A question variable (exposure or
   outcome) needs a plausible range: it has no no_bound entry, and values outside the range stay
   in the table.
 - Who may change a value: only a rule the researcher confirmed with confirm_rule can cut a value,

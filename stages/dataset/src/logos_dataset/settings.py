@@ -69,6 +69,24 @@ class DatasetSettings(BaseModel):
     # a pair of numeric columns with one unit is a consistency candidate when the rarer order holds
     # for more than none and at most this share of the rows where both are present
     order_violation_max: float = Field(0.15, gt=0, lt=0.5)
+    # rules between columns that code proposes from the table (cross_rules); every value below is a
+    # starting value, tried on a table with planted contradictions and on real tables
+    cross_rule_min_rows: int = Field(30, ge=1)  # fewest rows a rule is read on
+    # share of the rows a rule may break and still be a candidate; the pair order uses
+    # order_violation_max
+    cross_rule_violation_max: float = Field(0.15, gt=0, lt=0.5)
+    # a column empty at a level of a gate column: most share of that level that is filled
+    cross_gate_violation_max: float = Field(0.02, gt=0, lt=0.5)
+    # a column holding one value at a level: most share of that level that holds another value, and
+    # most share of the rows outside the level that may hold the value too
+    cross_conditional_violation_max: float = Field(0.02, gt=0, lt=0.5)
+    cross_conditional_outside_max: float = Field(0.5, gt=0, le=1)
+    cross_sum_tolerance: float = Field(0.01, ge=0, lt=1)  # relative gap of a total and its parts
+    # age at which a count of years of work or study is assumed to start: the band of an age column
+    # bounds the years its holders can have. An assumption the researcher confirms with the rule
+    cross_start_age: int = Field(14, ge=0)
+    cross_order_min_rank_r: float = Field(0.3, ge=0, le=1)  # rank correlation of an ordered pair
+    cross_rules_per_family: int = Field(10, ge=1)  # rules kept of each family
     # numeric columns compared for near-copies and for a unit that changes between groups of rows;
     # with more, the first ones in file order are compared and the data card records the limit
     numeric_compare_max: int = Field(200, ge=2)
@@ -80,9 +98,6 @@ class DatasetSettings(BaseModel):
     numeric_cut_share_max: float = Field(0.25, gt=0, le=1)
     # share of identical rows above which the table gets a duplicate_rows anomaly
     duplicate_share_max: float = Field(0.01, ge=0, lt=1)
-    # filled share of a row's columns from which it can count as a copy of an earlier row; people
-    # who stopped after a few answers match each other without any record being entered twice
-    duplicate_min_filled_share: float = Field(0.5, gt=0, le=1)
     # a numeric column has extreme values when one lies this many robust spreads from its median
     # (outlier_distance) or when its quartile skewness reaches skew_max (0 to 1)
     outlier_distance: float = Field(10.0, gt=0)
