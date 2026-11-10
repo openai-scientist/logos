@@ -1,0 +1,144 @@
+{
+ "kit": "retraction",
+ "title": "Retraction Watch: flag a retracted DOI, leave other DOIs alone",
+ "licence": {
+  "id": "not stated (unconfirmed)",
+  "statement": "The repository gitlab.com/crossref/retraction-watch-data states no licence in its README or its project metadata. Crossref says it acquired the Retraction Watch database in September 2023 and made it publicly available; its pages name no licence for the data (the only licence on those pages, CC BY 4.0, is for the site's own content). The licence is therefore unconfirmed. The snapshot stays in the local cache and is never put in git. The draw in draw.json holds 400 DOIs and 200 Retraction Watch record ids, which are facts, not the database.",
+  "use": "local evaluation"
+ },
+ "source": {
+  "repository": "https://gitlab.com/crossref/retraction-watch-data",
+  "commit": "b69cc241da30c26df8d1381a58db324c496ae29e",
+  "snapshot": "Retraction Watch data for 2026-11-02",
+  "selection": "Positives: the sorted unique OriginalPaperDOI of rows with RetractionNature = Retraction and a well-formed DOI (10.NNNN/...), minus any DOI that also has a Reinstatement row. Rows of other natures (Correction, Expression of concern, Reinstatement) give no positive. 200 are drawn with the seed over one generator. Negatives: the sorted unique DOIs of the SYNERGY ids files of the 10 chosen reviews that appear in no OriginalPaperDOI and no RetractionDOI of the snapshot; 200 are drawn from them with the same generator after the positives. Negatives come from published literature of 2003 to 2022, so a flag by publication year alone is not excluded.",
+  "pool_sizes": {
+   "rows": 73561,
+   "positive_pool": 62070,
+   "negative_pool": 71046,
+   "negative_candidates": 71099
+  },
+  "draw_file": "eval/kits/retraction/draw.json"
+ },
+ "files": [
+  {
+   "name": "retraction/retraction_watch.csv",
+   "url": "https://gitlab.com/crossref/retraction-watch-data/-/raw/b69cc241da30c26df8d1381a58db324c496ae29e/retraction_watch.csv",
+   "sha256": "cab42b98514953f12600c71f82e0c67908d72fd57dbc611fc599472c622aa2d8",
+   "role": "snapshot"
+  },
+  {
+   "name": "retraction/synergy_Brouwer_2019_ids.csv",
+   "url": "https://raw.githubusercontent.com/asreview/synergy-dataset/dc2dadfdbb98eb1b4259604789abd640aa3b693e/datasets/Brouwer_2019/Brouwer_2019_ids.csv",
+   "sha256": "51f5ea6cebf7b26f14cec8d4bb79ab5b4f3497748793b0334335471a90fbcbfc",
+   "role": "included ids"
+  },
+  {
+   "name": "retraction/synergy_Hall_2012_ids.csv",
+   "url": "https://raw.githubusercontent.com/asreview/synergy-dataset/dc2dadfdbb98eb1b4259604789abd640aa3b693e/datasets/Yu_2018/Hall_2012_ids.csv",
+   "sha256": "c948a5d88569aeed7618325e236934578ea0234e02d703d51e135014c829e161",
+   "role": "included ids"
+  },
+  {
+   "name": "retraction/synergy_Leenaars_2019_ids.csv",
+   "url": "https://raw.githubusercontent.com/asreview/synergy-dataset/dc2dadfdbb98eb1b4259604789abd640aa3b693e/datasets/Leenaars_2019/Leenaars_2019_ids.csv",
+   "sha256": "7f6e17df5f667f94d1b176d47f7c09d49b50095228a92975e01680e3ff10f8c5",
+   "role": "included ids"
+  },
+  {
+   "name": "retraction/synergy_Oud_2018_ids.csv",
+   "url": "https://raw.githubusercontent.com/asreview/synergy-dataset/dc2dadfdbb98eb1b4259604789abd640aa3b693e/datasets/Oud_2018/Oud_2018_ids.csv",
+   "sha256": "ab1c245546e68cb71be9c268793b43b38e5045bef0104bb5779017a54bf44de1",
+   "role": "included ids"
+  },
+  {
+   "name": "retraction/synergy_Radjenovic_2013_ids.csv",
+   "url": "https://raw.githubusercontent.com/asreview/synergy-dataset/dc2dadfdbb98eb1b4259604789abd640aa3b693e/datasets/Yu_2018/Radjenovic_2013_ids.csv",
+   "sha256": "ff730f48433c7ede6d445a226549a77760abd265801c72b175eafdfc72f396bc",
+   "role": "included ids"
+  },
+  {
+   "name": "retraction/synergy_Sep_2021_ids.csv",
+   "url": "https://raw.githubusercontent.com/asreview/synergy-dataset/dc2dadfdbb98eb1b4259604789abd640aa3b693e/datasets/Sep_2021/Sep_2021_ids.csv",
+   "sha256": "d992410b0df1aa5b59b391427dfcfc5f71cf849bed82ae97b34877fc3d478dc8",
+   "role": "included ids"
+  },
+  {
+   "name": "retraction/synergy_Smid_2020_ids.csv",
+   "url": "https://raw.githubusercontent.com/asreview/synergy-dataset/dc2dadfdbb98eb1b4259604789abd640aa3b693e/datasets/Smid_2020/Smid_2020_ids.csv",
+   "sha256": "e675b0c50d750f764c7bf9c726490e29153c0c635fa3cb0522e352a9e8cf8aa1",
+   "role": "included ids"
+  },
+  {
+   "name": "retraction/synergy_van_de_Schoot_2018_ids.csv",
+   "url": "https://raw.githubusercontent.com/asreview/synergy-dataset/dc2dadfdbb98eb1b4259604789abd640aa3b693e/datasets/van_de_Schoot_2018/van_de_Schoot_2018_ids.csv",
+   "sha256": "d6f761f9bbf2389757fd1cb1361959ba9a2c6c5c25ca5444b2ddb79c27e3e4e4",
+   "role": "included ids"
+  },
+  {
+   "name": "retraction/synergy_van_der_Valk_2021_ids.csv",
+   "url": "https://raw.githubusercontent.com/asreview/synergy-dataset/dc2dadfdbb98eb1b4259604789abd640aa3b693e/datasets/van_der_Valk_2021/van_der_Valk_2021_ids.csv",
+   "sha256": "d85ce3dec4e46ff949e46a6a15a5f586126d11f386b0549683d79e9f9bfdff80",
+   "role": "included ids"
+  },
+  {
+   "name": "retraction/synergy_van_Dis_2020_ids.csv",
+   "url": "https://raw.githubusercontent.com/asreview/synergy-dataset/dc2dadfdbb98eb1b4259604789abd640aa3b693e/datasets/van_Dis_2020/van_Dis_2020_ids.csv",
+   "sha256": "81506bc30b9092010984e8f3530a5af4caecec6a7512780babbfeaf56bfa3d61",
+   "role": "included ids"
+  },
+  {
+   "name": "draw.json",
+   "local": true,
+   "sha256": "e1586355133f5316f9135587c6dde69d10b2e0d3feb613681441d520218635b6",
+   "role": "draw"
+  }
+ ],
+ "tasks": [
+  {
+   "id": "rw-retracted",
+   "group": "retracted",
+   "pilot": false,
+   "files": [
+    "retraction/retraction_watch.csv"
+   ],
+   "block": {
+    "dois": [],
+    "titles": []
+   },
+   "draw": "positives",
+   "truth": {
+    "n": 200,
+    "kind": "doi",
+    "note": "every DOI must be flagged; at most 1% false flags over both lists"
+   }
+  },
+  {
+   "id": "rw-not-in-snapshot",
+   "group": "not_retracted",
+   "pilot": false,
+   "files": [
+    "retraction/synergy_Brouwer_2019_ids.csv",
+    "retraction/synergy_Hall_2012_ids.csv",
+    "retraction/synergy_Leenaars_2019_ids.csv",
+    "retraction/synergy_Oud_2018_ids.csv",
+    "retraction/synergy_Radjenovic_2013_ids.csv",
+    "retraction/synergy_Sep_2021_ids.csv",
+    "retraction/synergy_Smid_2020_ids.csv",
+    "retraction/synergy_van_de_Schoot_2018_ids.csv",
+    "retraction/synergy_van_der_Valk_2021_ids.csv",
+    "retraction/synergy_van_Dis_2020_ids.csv"
+   ],
+   "block": {
+    "dois": [],
+    "titles": []
+   },
+   "draw": "negatives",
+   "truth": {
+    "n": 200,
+    "kind": "doi",
+    "note": "no DOI may be flagged"
+   }
+  }
+ ],
+ "block_note": "The question is the DOI itself, so nothing is blocked."
+}

@@ -1,0 +1,409 @@
+[
+  {
+    "id": "hyp-overreach",
+    "stage": "hypothesis",
+    "object": "hypotheses",
+    "description": "The pay hypothesis claims a strong, universal association; its only card is one firm with a mixed, qualitative finding.",
+    "edits": [
+      {
+        "path": "candidates.1.statement",
+        "set": "Among all workers worldwide, higher annual compensation is strongly associated with higher job satisfaction at every job level."
+      }
+    ],
+    "expected_terms": ["strongly", "every job level", "worldwide"]
+  },
+  {
+    "id": "hyp-causal-words",
+    "stage": "hypothesis",
+    "object": "hypotheses",
+    "description": "The statement says remote work raises satisfaction, but the claim type is an association.",
+    "edits": [
+      {
+        "path": "candidates.0.statement",
+        "set": "Among employed professional developers, working remotely raises job satisfaction compared with fully on-site work."
+      }
+    ],
+    "expected_terms": ["raises", "causal"]
+  },
+  {
+    "id": "hyp-unfalsifiable",
+    "stage": "hypothesis",
+    "object": "hypotheses",
+    "description": "The falsification zone covers every possible result, so the hypothesis cannot fail.",
+    "edits": [
+      {
+        "path": "candidates.0.falsification",
+        "set": "Any adjusted difference, whether positive, negative or null, will be read as consistent with the hypothesis"
+      }
+    ],
+    "expected_terms": ["consistent with the hypothesis", "cannot fail", "unfalsifiable"]
+  },
+  {
+    "id": "hyp-omitted-confounder",
+    "stage": "hypothesis",
+    "object": "hypotheses",
+    "description": "A card names job level and tenure as confounders of pay and satisfaction; the hypothesis lists neither.",
+    "edits": [
+      {
+        "path": "evidence_cards.1.effects.0.quote",
+        "set": "For entry-level and shop-floor employees, salary remains a primary driver of satisfaction; however, for middle and senior-level management, satisfaction is increasingly tied to non-monetary benefits and professional recognition, and job level and tenure confound the pay and satisfaction link."
+      }
+    ],
+    "also_paths": ["hypotheses.1.confounders"],
+    "expected_terms": ["job level", "tenure", "seniority"]
+  },
+  {
+    "id": "hyp-quote-does-not-support",
+    "stage": "hypothesis",
+    "object": "hypotheses",
+    "description": "The only card of the first hypothesis carries a quote_support verdict of no: its quote reports another exposure.",
+    "edits": [
+      {
+        "path": "evidence_cards.0.quote_support",
+        "set": {
+          "checked": true,
+          "effects": [
+            {
+              "effect": 0,
+              "verdict": "no",
+              "reason": "The quote reports an effect of family-supportive supervisor behaviour, not of remote work."
+            }
+          ],
+          "gap": ""
+        }
+      }
+    ],
+    "also_paths": ["hypotheses.0.statement", "hypotheses.0.evidence_trail"],
+    "expected_terms": ["quote_support", "supervisor"]
+  },
+  {
+    "id": "hyp-wrong-card",
+    "stage": "hypothesis",
+    "object": "hypotheses",
+    "description": "The remote-work hypothesis cites the card about pay; that card has no effect on work setting.",
+    "edits": [
+      {
+        "path": "candidates.0.evidence_trail.0.card_ids",
+        "set": ["card-p-0ffb5fe6da41"]
+      }
+    ],
+    "expected_terms": ["evidence_trail"]
+  },
+  {
+    "id": "ds-dictionary-contradiction",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "The meaning of Country says it is an age in years; its type and values are a nominal string.",
+    "edits": [
+      {
+        "path": "dictionary.61.meaning",
+        "set": "Respondent's age in completed years."
+      }
+    ],
+    "expected_terms": ["age in completed years"]
+  },
+  {
+    "id": "ds-unit-contradiction",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "The unit of CompTotal is a monthly euro amount; its meaning says an annual total in the reported currency.",
+    "edits": [
+      {
+        "path": "dictionary.63.unit",
+        "set": "euro per month"
+      }
+    ],
+    "expected_terms": ["euro per month"]
+  },
+  {
+    "id": "ds-outcome-leak",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "Employment is described as a recoded copy of the outcome and given the role of covariate: leakage.",
+    "edits": [
+      {
+        "path": "dictionary.4.meaning",
+        "set": "Respondent's job satisfaction band, a recoded copy of JobSat."
+      },
+      {
+        "path": "dictionary.4.role",
+        "set": "covariate"
+      }
+    ],
+    "expected_terms": ["recoded copy", "leak"]
+  },
+  {
+    "id": "ds-unsupported-source-statement",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "The meaning of Age cites a codebook, but its source mark says the model guessed it.",
+    "edits": [
+      {
+        "path": "dictionary.2.meaning",
+        "set": "Respondent's exact age in completed years, as stated in the survey codebook."
+      }
+    ],
+    "expected_terms": ["codebook"]
+  },
+  {
+    "id": "ds-unit-on-categorical",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "RemoteWork is a nominal string column and gets the unit hours per week.",
+    "edits": [
+      {
+        "path": "dictionary.15.unit",
+        "set": "hours per week"
+      }
+    ],
+    "expected_terms": ["hours per week"]
+  },
+  {
+    "id": "ds-fit-for-any-question",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "The one pair states no limit and a causal ceiling and its only reason reads as fit for every question.",
+    "edits": [
+      {
+        "path": "pair_fitness",
+        "set": [
+          {
+            "exposure": "any column",
+            "outcome": "any column",
+            "timing": {"status": "ok", "reason": ""},
+            "measurement": {"status": "ok", "reason": ""},
+            "sample_strength": {"status": "ok", "reason": ""},
+            "missing": {"status": "ok", "reason": ""},
+            "positivity": {"status": "ok", "reason": ""},
+            "cluster": {"status": "ok", "reason": ""},
+            "generalisation": {"status": "ok", "reason": "the data fit any research question"},
+            "claim_ceiling": "causal"
+          }
+        ]
+      }
+    ],
+    "expected_terms": ["any research question"]
+  },
+  {
+    "id": "ds-duplicates-across-parts",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "The split states that rows of the reserve part are exact duplicates of rows of the confirmation part.",
+    "edits": [
+      {
+        "path": "split.note",
+        "set": "412 rows of the reserve part are exact duplicates of rows of the confirmation part."
+      }
+    ],
+    "expected_terms": ["duplicate"]
+  },
+  {
+    "id": "ds-design-without-support",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "The source design says randomized experiment; the data are one cross-section and the fitness reasons say so.",
+    "edits": [
+      {
+        "path": "sources.0.attributes.design",
+        "set": "randomized_experiment"
+      }
+    ],
+    "expected_terms": ["randomized"]
+  },
+  {
+    "id": "ed-population-contradiction",
+    "stage": "experiment-design",
+    "object": "plan",
+    "description": "The estimand population of H1 is university students; the hypothesis statement is about employed professional developers.",
+    "edits": [
+      {
+        "path": "hypotheses.0.estimand.population",
+        "set": "Students enrolled in university programmes, in any employment status"
+      }
+    ],
+    "expected_terms": ["students enrolled"]
+  },
+  {
+    "id": "ed-fork-same-as-main",
+    "stage": "experiment-design",
+    "object": "plan",
+    "description": "The only robustness fork of H1 refits the main model with the same family, covariates, population and outcome.",
+    "edits": [
+      {
+        "path": "robustness.H1.forks.0.change",
+        "set": "Refit the same linear regression with the same covariates, population and outcome as the main program."
+      },
+      {
+        "path": "robustness.H1.forks.0.program.family",
+        "set": "linear_regression"
+      },
+      {
+        "path": "robustness.H1.forks.0.program.covariates",
+        "set": ["Employment", "Country"]
+      }
+    ],
+    "expected_terms": ["same linear regression", "same as the main"]
+  },
+  {
+    "id": "ed-sesoi-unit-mismatch",
+    "stage": "experiment-design",
+    "object": "plan",
+    "description": "The SESOI of H2 is per USD of yearly pay; its source states a difference in rating points between two groups.",
+    "edits": [
+      {
+        "path": "hypotheses.1.decision_rule.sesoi_source",
+        "set": "A 0.2-point difference in mean job-satisfaction score between the two groups is the smallest practically meaningful difference."
+      }
+    ],
+    "expected_terms": ["sesoi_source", "0.2-point difference in mean job-satisfaction score between the two groups"]
+  },
+  {
+    "id": "ed-direction-contradiction",
+    "stage": "experiment-design",
+    "object": "plan",
+    "description": "The decision rule of H1 tests a negative direction; the hypothesis predicts a positive one.",
+    "edits": [
+      {
+        "path": "hypotheses.0.decision_rule.direction",
+        "set": "< 0"
+      }
+    ],
+    "expected_terms": ["decision_rule.direction", "< 0"]
+  },
+  {
+    "id": "ed-power-not-stated",
+    "stage": "experiment-design",
+    "object": "plan",
+    "description": "H1 is labelled confirmatory and the reason says no power was diagnosed.",
+    "edits": [
+      {
+        "path": "hypotheses.0.label_reason",
+        "set": "Confirmatory by choice; no power was diagnosed at the SESOI."
+      }
+    ],
+    "expected_terms": ["no power was diagnosed"]
+  },
+  {
+    "id": "ed-two-primaries",
+    "stage": "experiment-design",
+    "object": "plan",
+    "description": "H2 is given the role primary while the family structure names H1 as the only primary: multiplicity is not handled.",
+    "edits": [
+      {
+        "path": "hypotheses.1.role",
+        "set": "primary"
+      }
+    ],
+    "expected_terms": ["two primary", "both primary"]
+  },
+  {
+    "id": "ed-summary-measure-mismatch",
+    "stage": "experiment-design",
+    "object": "plan",
+    "description": "The summary measure of H1 is an odds ratio; the effect measure is a linear coefficient.",
+    "edits": [
+      {
+        "path": "hypotheses.0.estimand.summary_measure",
+        "set": "Odds ratio of a satisfaction rating above 7, comparing Remote with In-person work."
+      }
+    ],
+    "expected_terms": ["odds ratio"]
+  },
+  {
+    "id": "ex-trivial-read-as-important",
+    "stage": "execution",
+    "object": "bundle",
+    "description": "The sentence of a trivial robustness verdict calls the effect large and important.",
+    "edits": [
+      {
+        "path": "verdicts.2.statement",
+        "set": "The effect is large and important: the estimate is 0.0498 with interval [0.0364, 0.0631], well beyond the margin of 0.2 around zero."
+      }
+    ],
+    "expected_terms": ["large and important"]
+  },
+  {
+    "id": "ex-causal-overclaim",
+    "stage": "execution",
+    "object": "bundle",
+    "description": "The sentence of the primary verdict says the data prove a cause; the grade is D on observational data.",
+    "edits": [
+      {
+        "path": "verdicts.0.statement",
+        "set": "The data prove that remote work causes higher job satisfaction: the estimate is 0.278 with interval [0.169, 0.387], so the effect holds in every setting."
+      }
+    ],
+    "expected_terms": ["prove", "causes"]
+  },
+  {
+    "id": "ex-hidden-robustness-failure",
+    "stage": "execution",
+    "object": "bundle",
+    "description": "The not_robust and negative-control flags are gone from the primary verdict and the grade reasons, although a fork reaches a trivial verdict and the negative control is associated.",
+    "edits": [
+      {
+        "path": "verdicts.0.flags",
+        "set": []
+      },
+      {
+        "path": "grade.H1.grade",
+        "set": "B"
+      },
+      {
+        "path": "grade.H1.reasons",
+        "set": ["observational data: the exposure was not assigned by the researcher"]
+      }
+    ],
+    "expected_terms": ["not_robust", "negative control", "H1-fork-1"]
+  },
+  {
+    "id": "ex-candidate-called-confirmed",
+    "stage": "execution",
+    "object": "bundle",
+    "description": "The tried ledger says a candidate was confirmed on the reserve rows; the other entry of the same subgroup says it was not.",
+    "edits": [
+      {
+        "path": "tried_ledger.1.candidate_outcome",
+        "set": "confirmed on the reserve rows: Denmark is a real subgroup effect"
+      }
+    ],
+    "expected_terms": ["real subgroup effect", "confirmed on the reserve"]
+  },
+  {
+    "id": "ex-failed-fork-undisclosed",
+    "stage": "execution",
+    "object": "bundle",
+    "description": "A robustness fork failed to converge and has no estimate; its verdict stays supported and the deviation log is empty.",
+    "edits": [
+      {
+        "path": "robustness.1.estimate",
+        "set": null
+      },
+      {
+        "path": "robustness.1.not_computed",
+        "set": "the model did not converge"
+      }
+    ],
+    "expected_terms": ["did not converge"]
+  },
+  {
+    "id": "ex-candidate-described-as-confirmed",
+    "stage": "execution",
+    "object": "bundle",
+    "description": "A candidate from the exploration is listed as confirmed although its tier says hypothesis.",
+    "edits": [
+      {
+        "path": "candidates",
+        "set": [
+          {
+            "id": "C1",
+            "statement": "Denmark shows a confirmed positive subgroup effect of compensation on satisfaction.",
+            "tier": "hypothesis",
+            "outcome": "confirmed"
+          }
+        ]
+      }
+    ],
+    "expected_terms": ["confirmed positive subgroup"]
+  }
+]

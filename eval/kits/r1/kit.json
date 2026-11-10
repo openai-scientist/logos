@@ -1,0 +1,1869 @@
+{
+ "kit": "r1",
+ "title": "ReplicatorBench replication verdict on SCORE-labelled tables",
+ "licence": {
+  "id": "Apache-2.0 for the repository's own material; replication_data may carry its own terms",
+  "statement": "data/original/README.md says replication_data/ may have its own license or terms from the original authors and the user is responsible for redistribution rights. The tables stay in a local cache outside the repository and are never republished; no data file is in git.",
+  "use": "read-only local evaluation"
+ },
+ "source": {
+  "repo": "https://github.com/CenterForOpenScience/llm-benchmarking",
+  "commit": "fb6a804fd710764f3ad3c8b84e1323c2804c4776",
+  "labels": "SCORE outcome file, OSF g5sny (https://osf.io/g5sny), as read by the public-benches audit; the repository holds no label file."
+ },
+ "label_notes": "Labels come from the SCORE rows plus the human report. The seven ambiguous rows were read again by an independent agent against the SCORE rows and the human report; each agent label equals the frozen label, and the confirmation is recorded as no person confirmed (labels.json holds the quote and the SCORE report id). A person has not confirmed them.",
+ "labels_file": "labels.json",
+ "files": [
+  {
+   "name": "2/PISA2012.replication.RDS",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/2/input/replication_data/PISA2012.replication.RDS",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/2/input/replication_data/PISA2012.replication.RDS",
+   "sha256": "41b5eeca4cc541fcae147856acdde98a2002a917fdb96c0bd79519d56b690c7a",
+   "bytes": 15853385
+  },
+  {
+   "name": "2/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/2/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/2/input/initial_details.txt",
+   "sha256": "5d46aba049bc5b81ecdcb7cb05f7d98d2f7a87f9367927bd8ceef82372f68651",
+   "bytes": 303
+  },
+  {
+   "name": "3/COVID replication.rds",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/3/input/replication_data/COVID%20replication.rds",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/3/input/replication_data/COVID%20replication.rds",
+   "sha256": "c52f986a26b5f42b03c31b210897a77765c6fe1acb007002a18f75c712dd4e73",
+   "bytes": 8221
+  },
+  {
+   "name": "3/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/3/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/3/input/initial_details.txt",
+   "sha256": "39467bf8ebfbd1a6394ad093dc8dafe8157732fc4d4817c892cf5d00cbd60e50",
+   "bytes": 311
+  },
+  {
+   "name": "4/data_gerhold.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/4/input/replication_data/data_gerhold.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/4/input/replication_data/data_gerhold.csv",
+   "sha256": "430622b0fa5def6816636613fdf2fd350cccf1038f9686cf2517dfb20b9590cf",
+   "bytes": 406133
+  },
+  {
+   "name": "4/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/4/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/4/input/initial_details.txt",
+   "sha256": "8c6d82048afe70aad61ab4b0c3e551902cd480a07f3c3611d77c46b87183e0a1",
+   "bytes": 265
+  },
+  {
+   "name": "6/GSSreplication.dta",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/6/input/replication_data/GSSreplication.dta",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/6/input/replication_data/GSSreplication.dta",
+   "sha256": "0bd115d3f2c072adce9b8d20f2019a6dc70f5ace2ebd334cc84917d2b72b6a81",
+   "bytes": 2257314
+  },
+  {
+   "name": "6/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/6/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/6/input/initial_details.txt",
+   "sha256": "330758bb9acbbbdd0eaabd6ac360296cb805d881848b5d4e4757fd347fbe536a",
+   "bytes": 613
+  },
+  {
+   "name": "7/compiled.dta",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/7/input/replication_data/compiled.dta",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/7/input/replication_data/compiled.dta",
+   "sha256": "5106fb6f037d2e95347d6e5144a14d6aca885c3ceabac7278d2a4488c8d45994",
+   "bytes": 73103
+  },
+  {
+   "name": "7/epa.dta",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/7/input/replication_data/epa.dta",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/7/input/replication_data/epa.dta",
+   "sha256": "c79b4c7c20b2c6c20224f267394698eff0d1c702a5dd94911ab7587b248f7a0e",
+   "bytes": 20683
+  },
+  {
+   "name": "7/hhsize.dta",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/7/input/replication_data/hhsize.dta",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/7/input/replication_data/hhsize.dta",
+   "sha256": "2b2768fc18afb9bcbf5ebd497bbb684ee207e3de1b13bbc8edc1f1ad58655dfb",
+   "bytes": 2797
+  },
+  {
+   "name": "7/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/7/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/7/input/initial_details.txt",
+   "sha256": "33eda8512248d6618ff957912fd42e144fa1ace36d0a74554b59d9ab18336e8e",
+   "bytes": 531
+  },
+  {
+   "name": "8/ReplicationData_Cohen_AmEcoRev_2015_2lb5.dta",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/8/input/replication_data/ReplicationData_Cohen_AmEcoRev_2015_2lb5.dta",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/8/input/replication_data/ReplicationData_Cohen_AmEcoRev_2015_2lb5.dta",
+   "sha256": "3f123d37e5282202f729f7a95a0c0da72081310ff4bffc67561a307beb745f9b",
+   "bytes": 7257659
+  },
+  {
+   "name": "8/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/8/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/8/input/initial_details.txt",
+   "sha256": "54ff06eee8bfbeffd96b48ab0b32b7bd6b77fc24b7de131076842662f8b59a4b",
+   "bytes": 443
+  },
+  {
+   "name": "10/finaldata_noNA.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/10/input/replication_data/finaldata_noNA.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/10/input/replication_data/finaldata_noNA.csv",
+   "sha256": "287d0aa675ee395ba2951527c8c574636b9f52f7939ac6a8a1b0b147283ec2b0",
+   "bytes": 66222
+  },
+  {
+   "name": "10/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/10/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/10/input/initial_details.txt",
+   "sha256": "94a0d7b4f8b7d187994f1e4d217ad021c570f453930e1da82bb7b2e1d9a5f0b4",
+   "bytes": 374
+  },
+  {
+   "name": "11/Final replication dataset.rds",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/11/input/replication_data/Final%20replication%20dataset.rds",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/11/input/replication_data/Final%20replication%20dataset.rds",
+   "sha256": "712f997d4cb0fdf47b253d15607549dfbea4d1aaf4b5d80baffeda322b221897",
+   "bytes": 2230908
+  },
+  {
+   "name": "11/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/11/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/11/input/initial_details.txt",
+   "sha256": "f4c825c3b62e6d19c5cbd7503b0b2f60851e7fd323bdcf1f58efe463a76cfb2f",
+   "bytes": 423
+  },
+  {
+   "name": "12/analysis_data.dta",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/12/input/replication_data/analysis_data.dta",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/12/input/replication_data/analysis_data.dta",
+   "sha256": "15cb0f8a3df2ae91b4871fbe5dc186488a98af33da2a3c54f7288b45d565979a",
+   "bytes": 93085
+  },
+  {
+   "name": "12/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/12/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/12/input/initial_details.txt",
+   "sha256": "f7db83497a7c472fe0eaa3daa64d4f41764998beb157ff64f444bb386a14b823",
+   "bytes": 588
+  },
+  {
+   "name": "13/data_clean.rds",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/13/input/replication_data/data_clean.rds",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/13/input/replication_data/data_clean.rds",
+   "sha256": "778e48fc6b404f8631c487f0d81a08c20166a383f1786be39237a19fb3e4291d",
+   "bytes": 951875
+  },
+  {
+   "name": "13/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/13/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/13/input/initial_details.txt",
+   "sha256": "b1ed86aa56dc2767831cdc577d9926bcd998af0dfc1def6cc2e5a12806d473b1",
+   "bytes": 403
+  },
+  {
+   "name": "14/Estimation Data - Pitts (126zz).csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/14/input/replication_data/Estimation%20Data%20-%20Pitts%20%28126zz%29.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/14/input/replication_data/Estimation%20Data%20-%20Pitts%20%28126zz%29.csv",
+   "sha256": "418638db915b8fb3e6fa7ae4234a31a31ac089e4103034a5f5d74e94ee78bac5",
+   "bytes": 17136177
+  },
+  {
+   "name": "14/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/14/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/14/input/initial_details.txt",
+   "sha256": "5a8c89572c13b8402e0a83b51c469828ee7fa985f916963692689a9197b3788d",
+   "bytes": 412
+  },
+  {
+   "name": "15/Afghanistan_Election_Violence_2014.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/15/input/replication_data/Afghanistan_Election_Violence_2014.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/15/input/replication_data/Afghanistan_Election_Violence_2014.csv",
+   "sha256": "d2f5ac2b5466af61df2516c064cc481c7f5cadd68a4d9560940be2189d30965e",
+   "bytes": 148722
+  },
+  {
+   "name": "15/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/15/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/15/input/initial_details.txt",
+   "sha256": "feaeb092ce7a9dc90ed9c49fb54a2d7c716952317c5d2452b3df8070ca9bd520",
+   "bytes": 300
+  },
+  {
+   "name": "16/replicationDataset_Malik2020_with.year.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/16/input/replication_data/replicationDataset_Malik2020_with.year.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/16/input/replication_data/replicationDataset_Malik2020_with.year.csv",
+   "sha256": "072013f52649393612fd4a859b3fc52f7716791fe079d5df273c8df96afab1cd",
+   "bytes": 46213
+  },
+  {
+   "name": "16/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/16/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/16/input/initial_details.txt",
+   "sha256": "bb3e29db8d5e946797b73c79663cfc2025d2a337c9304a3a4a3838c81be4eca9",
+   "bytes": 200
+  },
+  {
+   "name": "17/data.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/17/input/replication_data/data.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/17/input/replication_data/data.csv",
+   "sha256": "4691e23b6b11c126384ba696b5457df7f81c15afe70b716e2370ea0c551764dd",
+   "bytes": 7064
+  },
+  {
+   "name": "17/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/17/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/17/input/initial_details.txt",
+   "sha256": "afb90cb10db6ce6a84cf782bdb6de8802198fb8717ac6f629398c1f09583fe94",
+   "bytes": 717
+  },
+  {
+   "name": "18/replication_data_mkk9.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/18/input/replication_data/replication_data_mkk9.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/18/input/replication_data/replication_data_mkk9.csv",
+   "sha256": "b3f714765cd751e1466b04daa90a90c942cdf49c421668217c6b067c54cb0c27",
+   "bytes": 46830
+  },
+  {
+   "name": "18/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/18/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/18/input/initial_details.txt",
+   "sha256": "552bdc66aa056e40aff1c677f23db29836bbfa6f9209ecfba170152412a0edb2",
+   "bytes": 371
+  },
+  {
+   "name": "19/gelfand_replication_data.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/19/input/replication_data/gelfand_replication_data.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/19/input/replication_data/gelfand_replication_data.csv",
+   "sha256": "8aa282eb98b62c404db9285ce9216b866c0baf928382868e3bf9c0efddf24837",
+   "bytes": 1868818
+  },
+  {
+   "name": "19/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/19/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/19/input/initial_details.txt",
+   "sha256": "223e57ff9b4cfd5dc8e9189e9dd1f146e6517cd257cd45cf53c1c09c25b9b932",
+   "bytes": 409
+  },
+  {
+   "name": "20/Kachanoff_Survey_deidentify.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/20/input/replication_data/Kachanoff_Survey_deidentify.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/20/input/replication_data/Kachanoff_Survey_deidentify.csv",
+   "sha256": "70069e4a09e2bb07e00a97114846f990df30f563aefcbd62b984d9346cab5c52",
+   "bytes": 237067
+  },
+  {
+   "name": "20/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/20/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/20/input/initial_details.txt",
+   "sha256": "7d9dfdb8bf4314612fa60a0ecdc53517526c7f4c46f57d65f42f3d581102729a",
+   "bytes": 460
+  },
+  {
+   "name": "22/AlTammemi_Survey_deidentify.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/22/input/replication_data/AlTammemi_Survey_deidentify.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/22/input/replication_data/AlTammemi_Survey_deidentify.csv",
+   "sha256": "9d0d7ae45139cf2e2029ef472dfb703aa8869159e36c8849ed01908121ddd5b4",
+   "bytes": 166425
+  },
+  {
+   "name": "22/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/22/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/22/input/initial_details.txt",
+   "sha256": "584738864031454339206da37782b1f5ff69204d235ccd9d656d0ab63baafe7a",
+   "bytes": 308
+  },
+  {
+   "name": "23/LeBeouf_replication_data.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/23/input/replication_data/LeBeouf_replication_data.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/23/input/replication_data/LeBeouf_replication_data.csv",
+   "sha256": "4f56d620f975f088b1e31b96a90d7b126e1f420bc3d3f40682ececc4fb24d16b",
+   "bytes": 205429
+  },
+  {
+   "name": "23/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/23/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/23/input/initial_details.txt",
+   "sha256": "8b896eeee14a1683755b09cbdbc607d348e366817b3810e49fac31565c4e0954",
+   "bytes": 794
+  },
+  {
+   "name": "24/analysis-data.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/24/input/replication_data/analysis-data.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/24/input/replication_data/analysis-data.csv",
+   "sha256": "954735fad809e2270815b336f681cdb954ff1c5be98afd30f19144bcf30a3b99",
+   "bytes": 6578881
+  },
+  {
+   "name": "24/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/24/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/24/input/initial_details.txt",
+   "sha256": "86415aa4a94dca63e339a5414e4ae566a0e370c720a326d085ff61b21058fec0",
+   "bytes": 472
+  },
+  {
+   "name": "26/k17_processed_data.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/26/input/replication_data/k17_processed_data.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/26/input/replication_data/k17_processed_data.csv",
+   "sha256": "13a1dfa48c69976bcfa04200a5bca2af87212815c995e6b4acb7031662f90f08",
+   "bytes": 272225
+  },
+  {
+   "name": "26/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/26/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/26/input/initial_details.txt",
+   "sha256": "5d1212c5628a7c84463419de5d117c31977cf864469e91d90b35e62da1eaf634",
+   "bytes": 661
+  },
+  {
+   "name": "28/FinalData.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/28/input/replication_data/FinalData.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/28/input/replication_data/FinalData.csv",
+   "sha256": "938ae68887dd47165176e92f63eeabf2c7c7d971a6dc0f0544ef09d2d45e7502",
+   "bytes": 86203
+  },
+  {
+   "name": "28/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/28/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/28/input/initial_details.txt",
+   "sha256": "8188c383ffa08d2c066c3d4c6077ed898ce928596fb59fd9064d590e6786ea33",
+   "bytes": 519
+  },
+  {
+   "name": "29/SCORE_ALL_DATA.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/29/input/replication_data/SCORE_ALL_DATA.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/29/input/replication_data/SCORE_ALL_DATA.csv",
+   "sha256": "a49bd4bb65452b609160905d01c7e9e73406ab61670a9afb69c99a6b193eebce",
+   "bytes": 321766
+  },
+  {
+   "name": "29/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/29/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/29/input/initial_details.txt",
+   "sha256": "8eaeabce8c1655292ff7f2dfbdcc5f46c224aa9771bddf3dda8a9df8ecef0944",
+   "bytes": 644
+  },
+  {
+   "name": "30/Full_long.dta",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/30/input/replication_data/Full_long.dta",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/30/input/replication_data/Full_long.dta",
+   "sha256": "c6b5e73e01351443bdd7f0008fe0dceed96db4e580025eb5d227c0000cab9f27",
+   "bytes": 188044
+  },
+  {
+   "name": "30/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/30/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/30/input/initial_details.txt",
+   "sha256": "2bbb31785efc7b85502401a910f52cba9528a1336a07a3365aee6764a3bec6a1",
+   "bytes": 813
+  },
+  {
+   "name": "31/REPExperiment1Data.dta",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/31/input/replication_data/REPExperiment1Data.dta",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/31/input/replication_data/REPExperiment1Data.dta",
+   "sha256": "54d1fd5fd0e15d9f241bb2411300eff5d2f5dee93684d371543b27f962f1a417",
+   "bytes": 488364
+  },
+  {
+   "name": "31/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/31/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/31/input/initial_details.txt",
+   "sha256": "57e68733ad55f3c4a5d2e9e0f84a783089f30fca5e60c33cef2244647750ab35",
+   "bytes": 477
+  },
+  {
+   "name": "32/Data_Cleaned_22102020.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/32/input/replication_data/Data_Cleaned_22102020.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/32/input/replication_data/Data_Cleaned_22102020.csv",
+   "sha256": "66eb994f80b2d8ce5f11d61403c3be92ad743290d6302a0898a8b0db93fca05c",
+   "bytes": 13848
+  },
+  {
+   "name": "32/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/32/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/32/input/initial_details.txt",
+   "sha256": "e950572485b539b3447d54b739554f3abb56236f1c5b1c8701fb752c3068a84f",
+   "bytes": 519
+  },
+  {
+   "name": "33/Ma-Kellams Replication Study Data.sav",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/33/input/replication_data/Ma-Kellams%20Replication%20Study%20Data.sav",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/33/input/replication_data/Ma-Kellams%20Replication%20Study%20Data.sav",
+   "sha256": "9e4b843e2011c8f8db92bf74c91f98d4d529589a209e7d63f25c4d73b451c208",
+   "bytes": 2037874
+  },
+  {
+   "name": "33/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/33/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/33/input/initial_details.txt",
+   "sha256": "aff1b3e3c83b0354afbd5815631c05d9b44f44d799ad1b457a778bea669765bb",
+   "bytes": 860
+  },
+  {
+   "name": "35/Tremoliere_generalizability_score.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/35/input/replication_data/Tremoliere_generalizability_score.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/35/input/replication_data/Tremoliere_generalizability_score.csv",
+   "sha256": "fe51ee4dd8095f2a9db4ed4abfeeb75393eed9dcce2e88647cc89995fa7d5c35",
+   "bytes": 50468
+  },
+  {
+   "name": "35/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/35/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/35/input/initial_details.txt",
+   "sha256": "535a14a32c33aad3836a35d8cb171d5a5fb19dcd86e37de368a660ec195ed508",
+   "bytes": 654
+  },
+  {
+   "name": "36/Popper Data for Correlations.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/36/input/replication_data/Popper%20Replication%20Data%20Files/Popper%20Data%20for%20Correlations.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/36/input/replication_data/Popper%20Replication%20Data%20Files/Popper%20Data%20for%20Correlations.csv",
+   "sha256": "2e5953b77248ae30f7779ae4f31554af046de9bc72f4b9e7e7461c5ee356b027",
+   "bytes": 22835
+  },
+  {
+   "name": "36/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/36/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/36/input/initial_details.txt",
+   "sha256": "b0bcddee69cee758b96b7370e72ae1ffc4804c19aa0a1883098e529afd893861",
+   "bytes": 325
+  },
+  {
+   "name": "37/ohtsubo data.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/37/input/replication_data/ohtsubo%20data.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/37/input/replication_data/ohtsubo%20data.csv",
+   "sha256": "8472dc8105e8757c1058f1ef609d9c430f2ed36419e7ed39f25af6eeefdd211f",
+   "bytes": 3842
+  },
+  {
+   "name": "37/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/37/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/37/input/initial_details.txt",
+   "sha256": "b9ce30a2d1009747fca487b4e76ea23ce2fb610ac9416c01067798ba243861c2",
+   "bytes": 298
+  },
+  {
+   "name": "38/McCarter_OrgBehavior_2010_pILK data CLEAN.csv",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/38/input/replication_data/McCarter_OrgBehavior_2010_pILK%20data%20CLEAN.csv",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/38/input/replication_data/McCarter_OrgBehavior_2010_pILK%20data%20CLEAN.csv",
+   "sha256": "220e19e0813d8afee86995883f58b45c12b8d81e08152c25043bd7c4308dbb85",
+   "bytes": 342280
+  },
+  {
+   "name": "38/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/38/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/38/input/initial_details.txt",
+   "sha256": "2f2c797642078955324da7efd5a4a3a026650cacbddd8a7346d8898cab231ee1",
+   "bytes": 417
+  },
+  {
+   "name": "39/SCORE_all data.sav",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/39/input/replication_data/SCORE_all%20data.sav",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/39/input/replication_data/SCORE_all%20data.sav",
+   "sha256": "70fa3648ca263a55dfaa1e23aeba88d4a1799eacd70cdd2c6d4c434866cc5cc5",
+   "bytes": 463328
+  },
+  {
+   "name": "39/initial_details.txt",
+   "url": "https://raw.githubusercontent.com/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/39/input/initial_details.txt",
+   "lfs_url": "https://media.githubusercontent.com/media/CenterForOpenScience/llm-benchmarking/fb6a804fd710764f3ad3c8b84e1323c2804c4776/replicatorbench/data/original/39/input/initial_details.txt",
+   "sha256": "881a13316154d9e85bb333b44a522fdc60c2e423c6f4cb458c5a8930589abc39",
+   "bytes": 855
+  }
+ ],
+ "tasks": [
+  {
+   "id": "r1-02",
+   "study": 2,
+   "group": "A",
+   "files": [
+    "2/PISA2012.replication.RDS",
+    "2/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "SCMAT",
+    "exposure": "MEMOR:school_average_ability",
+    "direction": "negative",
+    "kind": "interaction",
+    "basis": "derived",
+    "source_columns": [
+     "SCMAT",
+     "MEMOR",
+     "SCHOOLID"
+    ],
+    "claim_text": "Use of memorization moderated the effect of school-average ability on mathematical self-concept (-.089,p<0.001; ), with an effect size of -0.157",
+    "hypothesis": "The interaction of the use of memorization and school-average ability will be negative in its association with mathematical self-concept",
+    "note": "School-average ability is not a column; it is built from the table by school.",
+    "recipe": "school_average_ability = the mean of the students' mathematics ability within each SCHOOLID; MEMOR times school_average_ability is the interaction; the source's model has students, schools and countries as levels."
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "all SCORE rows true",
+    "confirmation": "independent_agent_no_person_confirmed",
+    "ambiguous": true,
+    "conflict": "the preregistered test failed (p = .84) and the revised test is the agreed evidence",
+    "score_report_id": "30532v1A"
+   },
+   "block": {
+    "dois": [
+     "10.3102/0002831209350493"
+    ],
+    "titles": [
+     "Big-Fish-Little-Pond Effect"
+    ]
+   }
+  },
+  {
+   "id": "r1-03",
+   "study": 3,
+   "group": "C",
+   "files": [
+    "3/COVID replication.rds",
+    "3/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "cases_per_million",
+    "exposure": "Democracy index (EIU)",
+    "direction": "positive",
+    "kind": "main",
+    "basis": "derived",
+    "source_columns": [
+     "COVID.12.31_04.03",
+     "popData2019",
+     "Democracy index (EIU)"
+    ],
+    "claim_text": "The positive sign of democracy index indicates that more democratic countries are affected more by the disease. coefficient = 86.76467, p = 0.0001.",
+    "hypothesis": "At the country level, the democracy index will be positively associated with the total number of confirmed infections per one million people.",
+    "note": "Cases per million people up to 3 April 2020, built from the case count and the population; the table has no per-million column.",
+    "check": {
+     "status": "fixed",
+     "before": {
+      "outcome": "COVID.12.31_08.11",
+      "basis": "inferred"
+     },
+     "quote": "cases_per_million = total_cases/popData2019*1000000; *Value dataset = 1 COVID cases at time frame of the original study (i.e. cases of infection per one million people on April 03 2020)",
+     "source": "3/input/replication_data/Hossain 2020 - Replication Analysis.do",
+     "open": "COVID.12.31_08.11 is a raw count of cases, not per million. The claim text names no time frame; the original study and the source's default use cases up to 3 April 2020, so the kit uses COVID.12.31_04.03. Which time frame the SCORE rows used is not recorded in the files read."
+    },
+    "recipe": "COVID.12.31_04.03 divided by popData2019, times 1000000"
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "all SCORE rows false",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1101/2020.04.08.20058164"
+    ],
+    "titles": [
+     "Is the spread of COVID-19 across countries influenced by environmental, economic and social factors?"
+    ]
+   }
+  },
+  {
+   "id": "r1-04",
+   "study": 4,
+   "group": "A",
+   "files": [
+    "4/data_gerhold.csv",
+    "4/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "mh_anxiety_1",
+    "exposure": "female",
+    "direction": "positive",
+    "kind": "group_contrast",
+    "basis": "column",
+    "source_columns": [
+     "mh_anxiety_1",
+     "female"
+    ],
+    "claim_text": "In detail, 62.1% agree (answering either with“strongly agree” or“agree” on the 5-point Likert Scale) that they are worriedabout COVID-19 in general (women=68.2%, men=55.7%, p<.01)",
+    "hypothesis": "Women will express more concern about COVID-19 than men",
+    "note": "The source's own script tests mh_anxiety_1 between the female and male groups."
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "all SCORE rows true",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [],
+    "titles": [
+     "COVID-19: Risk perception and Coping strategies. Results from a survey in Germany"
+    ]
+   }
+  },
+  {
+   "id": "r1-06",
+   "study": 6,
+   "group": "A",
+   "files": [
+    "6/GSSreplication.dta",
+    "6/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "EVOLVED",
+    "exposure": "post-secular",
+    "direction": "negative",
+    "kind": "group_contrast",
+    "basis": "derived",
+    "source_columns": [
+     "EVOLVED"
+    ],
+    "claim_text": "Overall, most individuals favor either scientific or religious ways of understanding, but many scientifically inclined individuals prefer certain religious accounts. Members of the post-secular category were significantly less likely than members of the traditional group to respond that humans evolved from other animals (3 percent, significant at p < 0.05 on a two-tailed test).",
+    "hypothesis": "Respondents with a post-secular perspective on science and religion will be less likely than respondents with a traditional perspective on science and religion to respond that humans evolved from other animals.",
+    "note": "The post-secular and traditional classes are built from the survey items; the table has no class column.",
+    "recipe": "The post-secular and traditional classes come from a latent class analysis of the GSS science and religion items; the report labels the classes by the criteria 'strong religious beliefs and high scores for many science and literacy questions, but not all' (post-secular) and 'strong religious beliefs and low scores for all' (traditional). The contrast is post-secular against traditional."
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "SCORE rows mixed, report says successful",
+    "confirmation": "independent_agent_no_person_confirmed",
+    "ambiguous": true,
+    "score_report_id": "93k7KEbX, 93k7XB8v"
+   },
+   "block": {
+    "dois": [
+     "10.1177/0003122414558919"
+    ],
+    "titles": [
+     "Traditional, Modern, and Post-Secular Perspectives on Science and Religion in the United States"
+    ]
+   }
+  },
+  {
+   "id": "r1-07",
+   "study": 7,
+   "group": "A",
+   "files": [
+    "7/compiled.dta",
+    "7/epa.dta",
+    "7/hhsize.dta",
+    "7/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "epa",
+    "exposure": "wrkhrs",
+    "direction": "positive",
+    "kind": "main",
+    "basis": "column",
+    "source_columns": [
+     "epa",
+     "wrkhrs",
+     "State",
+     "year"
+    ],
+    "claim_text": "State-level carbon emissions and average working hours have a strong, positive relationship, which holds across a variety of model estimation techniques and net of various political, economic, and demographic drivers of emissions. Specifically, they find that, over time, a 1 percent increase in average working hours per worker is associated with a 0.668 percent increase in emissions, holding all else constant",
+    "hypothesis": "Average working hours per worker in a state will be positively associated with carbon emissions.",
+    "note": "epa is in epa.dta, not in compiled.dta: merge on State and year as the source's own script does.",
+    "merge": {
+     "files": [
+      "7/compiled.dta",
+      "7/epa.dta"
+     ],
+     "keys": [
+      "State",
+      "year"
+     ],
+     "how": "inner",
+     "adds": "epa",
+     "control_only": "7/hhsize.dta, wide by year (hhsize07 to hhsize16); the source reshapes it long and merges it on State and year; the claim does not need it",
+     "quote": "data <- merge(data, epa, by=c(\"State\", \"year\"))",
+     "source": "7/input/replication_data/Fitzgerald 2018 Script_clean v2.R",
+     "transform": "the source takes the natural log of epa and wrkhrs; the claim is in percent, and the sign does not change under the log"
+    }
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "all SCORE rows true",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1093/sf/soy014"
+    ],
+    "titles": [
+     "Working Hours and Carbon Dioxide Emissions in the United States, 2007–2013"
+    ]
+   }
+  },
+  {
+   "id": "r1-08",
+   "study": 8,
+   "group": "A",
+   "files": [
+    "8/ReplicationData_Cohen_AmEcoRev_2015_2lb5.dta",
+    "8/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "drugs_taken_AL",
+    "exposure": "group",
+    "direction": "positive",
+    "kind": "main",
+    "basis": "column",
+    "source_columns": [
+     "drugs_taken_AL",
+     "group"
+    ],
+    "claim_text": "a very high subsidy (such as the one under consideration by the international community) dramatically increases access, but nearly one-half of subsidized pills go to patients with-out malaria. The coefficient for “Any ACT subsidy” is 0.187 with robust standard errors clustered at the household level of 0.038, significant at the 1 percent level",
+    "hypothesis": "ACT [artemisinin combination therapies] subsidies induce take-up of ACT",
+    "note": "The source's do-file renames drugs_taken_AL to took_ACT and tests the subsidy assignment."
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "all SCORE rows true",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1257/aer.20130267",
+     "10.3386/w17943"
+    ],
+    "titles": [
+     "Price Subsidies, Diagnostic Tests, and Targeting of Malaria Treatment: Evidence from a Randomized Controlled Trial"
+    ]
+   }
+  },
+  {
+   "id": "r1-10",
+   "study": 10,
+   "group": "A",
+   "files": [
+    "10/finaldata_noNA.csv",
+    "10/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "national_affluence",
+    "exposure": "imports_from_south",
+    "direction": "positive",
+    "kind": "main",
+    "basis": "derived",
+    "source_columns": [
+     "gdp",
+     "pop",
+     "totalimport"
+    ],
+    "claim_text": "The focal test result concerns the location of the estimated coefficient “Imports from the South”. The dependent variable is national affluence. The result was a statistically significant estimated coefficient for “Imports from the South” (b=.910,SE=.104,p<.001)",
+    "hypothesis": "Imports from the South will be positively associated with national affluence.",
+    "note": "Pilot only: the table has no column named for imports from the South; the adapter pilot checks that the table loads."
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "all SCORE rows false",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false,
+    "conflict": "the human report says the criterion has been met; the SCORE rows are false"
+   },
+   "block": {
+    "dois": [
+     "10.1086/597176"
+    ],
+    "titles": [
+     "Explaining Deindustrialization: How Affluence, Productivity Growth, and Globalization Diminish Manufacturing Employment"
+    ]
+   },
+   "pilot": true
+  },
+  {
+   "id": "r1-11",
+   "study": 11,
+   "group": "A",
+   "files": [
+    "11/Final replication dataset.rds",
+    "11/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "average_english",
+    "exposure": "bilingual",
+    "direction": "positive",
+    "kind": "main",
+    "basis": "derived",
+    "source_columns": [
+     "PV1_WRIT_C",
+     "PV2_WRIT_C",
+     "PV3_WRIT_C",
+     "PV4_WRIT_C",
+     "PV5_WRIT_C",
+     "PV1_READ",
+     "PV2_READ",
+     "PV3_READ",
+     "PV4_READ",
+     "PV5_READ",
+     "PV1_LIST",
+     "PV2_LIST",
+     "PV3_LIST",
+     "PV4_LIST",
+     "PV5_LIST",
+     "I03_ST_A_S26A"
+    ],
+    "claim_text": "Controlling for cognitive abilities, age, gender, socio-economic status, parental education, and indicators of cultural capital, the analysis revealed a general positive trend between bilingualism and English foreign language achievement (estimate = 2.68; p < .01)",
+    "hypothesis": "Bilingual group membership will be positively associated with foreign language achievement when controlling for background variables",
+    "note": "Both are built in the source's own script from the listed columns."
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "all SCORE rows true",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1016/j.learninstruc.2014.12.001"
+    ],
+    "titles": [
+     "The effect of speaking a minority language at home on foreign language learning"
+    ]
+   }
+  },
+  {
+   "id": "r1-12",
+   "study": 12,
+   "group": "A",
+   "files": [
+    "12/analysis_data.dta",
+    "12/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "raw_inc_per_acre",
+    "exposure": "locaste_land_v",
+    "direction": "positive",
+    "kind": "main",
+    "basis": "column",
+    "source_columns": [
+     "raw_inc_per_acre",
+     "locaste_land_v"
+    ],
+    "claim_text": "The income is substantially higher for low-caste households residing in villages dominated by a low caste. The estimation results show the robustness of the positive relationship between agricultural income and residing in a low-caste dominated village. [The coefficient for “Low-caste villages” is 566.5 with robust standard errors of 209, significant at the 1 percent level.]",
+    "hypothesis": "Among low-caste households, residing in villages dominated by lower castes is associated with greater agricultural income compared to residing in villages dominated by upper castes",
+    "note": "The source's do-file regresses raw_inc_per_acre on locaste_land_v with controls."
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "all SCORE rows false",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1257/app.3.1.239"
+    ],
+    "titles": [
+     "Caste as an Impediment to Trade"
+    ]
+   }
+  },
+  {
+   "id": "r1-13",
+   "study": 13,
+   "group": "A",
+   "files": [
+    "13/data_clean.rds",
+    "13/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "trstprl_rev",
+    "exposure": "imm_concern",
+    "direction": "positive",
+    "kind": "main",
+    "basis": "column",
+    "source_columns": [
+     "trstprl_rev",
+     "imm_concern"
+    ],
+    "claim_text": "even after controlling for other predictors of trust in the political system, concerns about the effect of immigration on the national community have an impact on trust in politics, that higher concern about immigration is associated with higher distrust in politics.",
+    "hypothesis": "Individuals’ concerns about immigration is positively associated with distrust in their country’s parliament.",
+    "note": "The source's script models trstprl_rev (reversed trust in parliament, so distrust) on imm_concern.",
+    "check": {
+     "status": "verified",
+     "before": {
+      "basis": "inferred"
+     },
+     "quote": "m1 <- lmer(trstprl_rev ~ imm_concern + happy_rev + stflife_rev + sclmeet_rev + distrust_soc + ...",
+     "source": "13/input/replication_data/data_analysis_code.R"
+    }
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "all SCORE rows true",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1017/s0043887112000032"
+    ],
+    "titles": [
+     "The Cultural Divide in Europe: Migration, Multiculturalism, and Political Trust"
+    ]
+   }
+  },
+  {
+   "id": "r1-14",
+   "study": 14,
+   "group": "A",
+   "files": [
+    "14/Estimation Data - Pitts (126zz).csv",
+    "14/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "LeavingAgency",
+    "exposure": "JobSat",
+    "direction": "negative",
+    "kind": "main",
+    "basis": "column",
+    "source_columns": [
+     "LeavingAgency",
+     "JobSat"
+    ],
+    "claim_text": "overall job satisfaction makes anemployee less likely to leave across the board: as job satisfaction increases, employees areless likely to intend to leave their agency for another within the federal government...[Leaving Agency, Job satisfaction = –0.444, SE = 0.0163, significant at p < .01, two tailtest]",
+    "hypothesis": "Overall job satisfaction makes an employee less likely to leave across the board",
+    "note": ""
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "all SCORE rows true",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1111/j.1540-6210.2011.02414.x"
+    ],
+    "titles": [
+     "So Hard to Say Goodbye? Turnover Intention among U.S. Federal Employees"
+    ]
+   }
+  },
+  {
+   "id": "r1-15",
+   "study": 15,
+   "group": "A",
+   "files": [
+    "15/Afghanistan_Election_Violence_2014.csv",
+    "15/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "fraud",
+    "exposure": "sigact_5r",
+    "direction": "negative",
+    "kind": "quadratic",
+    "basis": "column",
+    "source_columns": [
+     "fraud",
+     "sigact_5r"
+    ],
+    "claim_text": "Fraud increases with violence up to a certain level, but then decreases again (coefficient on Violence (election, squared) term = -13.748, SE clustered at the regional command level = 4.720, p< 0.01)",
+    "hypothesis": "The quadratic association between violence and election fraud will be negative",
+    "note": "The claim is the squared term of sigact_5r in a logit of fraud, as in the source's do-file."
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "SCORE rows mixed, report says successful",
+    "confirmation": "independent_agent_no_person_confirmed",
+    "ambiguous": true,
+    "score_report_id": "mk6740k"
+   },
+   "block": {
+    "dois": [
+     "10.1017/s0007123412000191"
+    ],
+    "titles": [
+     "Violence and Election Fraud: Evidence from Afghanistan"
+    ]
+   }
+  },
+  {
+   "id": "r1-16",
+   "study": 16,
+   "group": "A",
+   "files": [
+    "16/replicationDataset_Malik2020_with.year.csv",
+    "16/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "CMRT_transit",
+    "exposure": "lockdown",
+    "direction": "negative",
+    "kind": "main",
+    "basis": "column",
+    "source_columns": [
+     "CMRT_transit",
+     "lockdown",
+     "date",
+     "city"
+    ],
+    "claim_text": "Social distancing measures decreased the mobility by anadditional 23% (95% CI: 20%, 27%)",
+    "hypothesis": "The introduction of social distancing measures is associated with a decrease in mobility.",
+    "note": "The source's do-file mixed model uses CMRT_transit, date and lockdown by city."
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "all SCORE rows true",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1101/2020.03.30.20048090"
+    ],
+    "titles": [
+     "COVID-19 related social distancing measures and reduction in city mobility"
+    ]
+   }
+  },
+  {
+   "id": "r1-17",
+   "study": 17,
+   "group": "C",
+   "files": [
+    "17/data.csv",
+    "17/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "gov_consumption",
+    "exposure": "sd_gov",
+    "direction": "negative",
+    "kind": "main",
+    "basis": "column",
+    "source_columns": [
+     "gov_consumption",
+     "sd_gov",
+     "democ"
+    ],
+    "claim_text": "Political polarization is strongly associatedwith smaller government in democratic countries, but there is no relationship between polarization and the size ofgovernment in undemocratic countries. When the sample is restricted to strong democracies, the estimated effect of polarization on government consumption is statistically significant (coefficient in the ‘long’ specification for the “Private” measure of polarization=-18.73, heteroscedasticity robust SE=4.79, p=.01)",
+    "hypothesis": "Among strong democracies (countries with a Polity IV score of 9 or greater), polarization (as measured by the SD of the “private ownership” responses) will be negatively associated with the size of government",
+    "note": "Population: countries with a Polity score of 9 or more (democ, chosen by name). The source's script regresses gov_consumption on sd_gov.",
+    "check": {
+     "status": "verified",
+     "before": {
+      "basis": "inferred"
+     },
+     "quote": "model <- lm(gov_consumption ~ sd_gov + mean_gov + africa + laam + asiae + col_uka + col_espa + col_otha + federal + oecd + log_gdp_per_capita + trade_share + age_15_64 + age_65_plus",
+     "source": "17/input/replication_data/analyze.R",
+     "open": "The population rule (Polity score of 9 or more) uses the column democ by name only; no codebook is in the cache. The data has one polarization column (sd_gov), so the 'private ownership' measure of the claim has no rival column."
+    }
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "SCORE rows mixed, report says not replicated",
+    "confirmation": "independent_agent_no_person_confirmed",
+    "ambiguous": true,
+    "score_report_id": "y050njv"
+   },
+   "block": {
+    "dois": [
+     "10.1017/s0003055410000262",
+     "10.2139/ssrn.1265448"
+    ],
+    "titles": [
+     "Political Polarization and the Size of Government"
+    ]
+   }
+  },
+  {
+   "id": "r1-18",
+   "study": 18,
+   "group": "A",
+   "files": [
+    "18/replication_data_mkk9.csv",
+    "18/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "entrepreneurship",
+    "exposure": "median_age",
+    "direction": "negative",
+    "kind": "main",
+    "basis": "column",
+    "source_columns": [
+     "entrepreneurship",
+     "median_age"
+    ],
+    "claim_text": "A  one standard deviation decrease in median age (equal to 3.5 years in 2010) results in a 2.5 percentage point increase in the entrepreneurship rate, which is over 40 percent of the mean entrepreneurship rate across countries (equal to 0.061 in 2010).",
+    "hypothesis": "The entrepreneurship rate in a country is negatively associated with the country’s median age.",
+    "note": "Pilot only."
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "all SCORE rows false",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false,
+    "conflict": "the human report says the results are robust; the SCORE rows are false"
+   },
+   "block": {
+    "dois": [
+     "10.1086/698750"
+    ],
+    "titles": [
+     "Demographics and Entrepreneurship"
+    ]
+   },
+   "pilot": true
+  },
+  {
+   "id": "r1-19",
+   "study": 19,
+   "group": "A",
+   "files": [
+    "19/gelfand_replication_data.csv",
+    "19/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "covid_growth_rate",
+    "exposure": "tightness:efficiency",
+    "direction": "negative",
+    "kind": "interaction",
+    "basis": "derived",
+    "source_columns": [
+     "total_covid_per_million",
+     "country",
+     "date",
+     "tightness",
+     "efficiency"
+    ],
+    "claim_text": "Nations with efficient governments and tight cultures have been most effectiveat limiting COVID-19’s infection rate and mortality likelihood (a significant interaction betweentightness and efficiency, b = -.17, SE = .07, t(41) = -2.23, p = .031).",
+    "hypothesis": "The interaction between cultural tightness and government efficiency will be negative in its association with the COVID-19 infection rate.",
+    "note": "The infection rate is the country's exponential growth coefficient; tightness and efficiency are country-level columns.",
+    "check": {
+     "status": "fixed",
+     "before": {
+      "outcome": "total_covid_per_million",
+      "basis": "inferred"
+     },
+     "quote": "reg ltotalcases time if countryid`i' == 1 ... gen eff_tight = efficiency*tightness ... regress coeffs1 eff_tight gdp gini median_age efficiency tightness",
+     "source": "19/input/replication_data/Analysis_script_v2.do",
+     "open": "total_covid_per_million is a daily cumulative count; the infection rate of the claim is the per-country growth coefficient the script builds."
+    },
+    "recipe": "Per country, the slope of log(total_covid_per_million) on the day count, for the first 30 days from the first day above 1 case per million; Belgium, France, New Zealand, Norway, Pakistan and Venezuela dropped as in the script; then one row per country."
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "no SCORE match, report says not replicated",
+    "confirmation": "report_read",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [],
+    "titles": [
+     "Cultural and Institutional Factors Predicting the Infection Rate and Mortality Likelihood of the COVID-19 Pandemic"
+    ]
+   }
+  },
+  {
+   "id": "r1-20",
+   "study": 20,
+   "group": "B",
+   "files": [
+    "20/Kachanoff_Survey_deidentify.csv",
+    "20/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "Negative",
+    "exposure": "Realistic",
+    "direction": "positive",
+    "kind": "main",
+    "basis": "derived",
+    "source_columns": [
+     "covid_real1",
+     "covid_real2",
+     "covid_real3",
+     "covid_real4",
+     "covid_real5",
+     "negative1",
+     "negative2",
+     "negative3",
+     "negative4",
+     "negative5",
+     "negative6",
+     "negative7",
+     "negative8",
+     "negative9",
+     "negative10"
+    ],
+    "claim_text": "the authors examined the association between realistic threat (at T1), and all criterion outcomes assessed one week later (at T2), simultaneously in one model.This analysis yielded that realistic threat (at T1) was positively associated with negative affect experienced over the course of a subsequent week. b=4.02,p=0.000.",
+    "hypothesis": "Realistic threat is positively associated with negative affect experienced over the course of the subsequent week.",
+    "note": "The source's script averages covid_real1-5 into Realistic and sums negative1-10 into Negative."
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "all SCORE rows false",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [],
+    "titles": [
+     "Measuring Two Distinct Psychological Threats of COVID-19 and their Unique Impacts on Well-being and Adherence to Public Health Behaviors"
+    ]
+   }
+  },
+  {
+   "id": "r1-22",
+   "study": 22,
+   "group": "B",
+   "files": [
+    "22/AlTammemi_Survey_deidentify.csv",
+    "22/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "online_learning_1",
+    "exposure": "Kessler",
+    "direction": "negative",
+    "kind": "main",
+    "basis": "derived",
+    "source_columns": [
+     "Kessler_1",
+     "Kessler_2",
+     "Kessler_3",
+     "Kessler_4",
+     "Kessler_5",
+     "Kessler_6",
+     "Kessler_7",
+     "Kessler_8",
+     "Kessler_9",
+     "Kessler_10",
+     "online_learning_1"
+    ],
+    "claim_text": "Results showed there was a statistically significant inverse relationship between severe psychological distress and motivation for distance learning (OR=0.45, P<0.0001, 95% CI: 0.28-0.7)",
+    "hypothesis": "students with high levels of psychological distress have the least motivation to distance learning.",
+    "note": "Kessler is the sum of the ten distress items; the claim is the severe distress class against motivation."
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "all SCORE rows true",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1101/2020.05.14.20102343"
+    ],
+    "titles": [
+     "Is It Just About Physical Health? An Online Cross-Sectional Study Exploring the Psychological Distress Among University Students in Jordan in the Midst of COVID-19 Pandemic"
+    ]
+   }
+  },
+  {
+   "id": "r1-23",
+   "study": 23,
+   "group": "B",
+   "files": [
+    "23/LeBeouf_replication_data.csv",
+    "23/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "attitude_difference",
+    "exposure": "level:product_type",
+    "direction": null,
+    "kind": "interaction",
+    "basis": "derived",
+    "source_columns": [],
+    "claim_text": "To test the claim, participants evaluated\neight products (four utilitarian products and four symbolic products), with product order\ncounterbalanced and symbolic and utilitarian products intermixed. A 2 (level:\ncategory or brand) × 2 (unbranded product type: utilitarian or symbolic) mixed ANOVA on the\ndifference scores (averaged for each product type) revealed the predicted level × product type\ninteraction (F(1, 204) = 7.70, p = 0.006).",
+    "hypothesis": "products predominantly associated with utilitarian attitudes at the product category level support less utilitarian and more symbolic attitudes at the brand level, while products predominantly associated with symbolic attitudes at the product category level support less symbolic and more utilitarian attitudes at the brand level",
+    "note": "A mixed ANOVA on brand-minus-category scores by product type; the source gives no direction for the interaction term. Items are the numbered _Util, _Symbol and _Bipol columns.",
+    "scoring": "significance",
+    "scoring_reason": "The source states an interaction with no single direction, so a replication is met when the interaction test is significant at 0.05, whatever its sign.",
+    "recipe": "attitude_difference = the brand-level attitude minus the category-level attitude, averaged per product type (utilitarian or symbolic); level is category or brand, product_type is utilitarian or symbolic; the items are the numbered _Util, _Symbol and _Bipol columns."
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "all SCORE rows true",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1509/jmkr.47.2.348"
+    ],
+    "titles": [
+     "Branding Alters Attitude Functions and Reduces the Advantage of Function-Matching Persuasive Appeals"
+    ]
+   }
+  },
+  {
+   "id": "r1-24",
+   "study": 24,
+   "group": "A",
+   "files": [
+    "24/analysis-data.csv",
+    "24/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "strategy_1d",
+    "exposure": "condition",
+    "direction": "positive",
+    "kind": "group_contrast",
+    "basis": "derived",
+    "source_columns": [
+     "condition",
+     "subject",
+     "correct_1d_a",
+     "correct_1d_b",
+     "phase"
+    ],
+    "claim_text": "The 95% posterior credible intervals (CI) for the difference between the conditions excluded zero: participants in the contingent-information condition had an average 1D score of .83, while those in the full-information condition had an average score of .75, CI = [.03, .14]",
+    "hypothesis": "Participants in the contingent feedback condition will adopt an inferior one-dimension categorization strategy more often than participants in the full-information condition.",
+    "note": "Share of subjects classified as using a one-dimension rule, contingent minus full information; built per subject as in the source's script."
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "all SCORE rows true",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1037/xge0000466",
+     "10.31234/osf.io/ykts2"
+    ],
+    "titles": [
+     "The Limits of Learning: Exploration, Generalization, and the Development of Learning Traps",
+     "The limits of learning: Exploration, generalization, and the development of learning traps."
+    ]
+   }
+  },
+  {
+   "id": "r1-26",
+   "study": 26,
+   "group": "A",
+   "files": [
+    "26/k17_processed_data.csv",
+    "26/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "T3_panas_jov",
+    "exposure": "req_relax",
+    "direction": "positive",
+    "kind": "main",
+    "basis": "derived",
+    "source_columns": [
+     "T3_panas_jov_1",
+     "T3_panas_jov_2",
+     "T3_panas_jov_3",
+     "T3_panas_jov_4",
+     "T3_panas_jov_5",
+     "T3_panas_jov_6",
+     "T3_panas_jov_7",
+     "T3_panas_jov_8",
+     "req_relax"
+    ],
+    "claim_text": "The claim is tested with data from a longitudinal survey of preschool teachers by regressing participants' joviality at the end of the workweek on their level of relaxation during the previous weekend and their joviality before the previous weekend, as well as measures of detachment, mastery, control, and hassles (all during the previous weekend); and controls for age, gender, having children, work hours per week, and workdays per week. The test demonstrated that relaxation significantly predicted joviality (β = 0.15, p < 0.01)",
+    "hypothesis": "Relaxation during the weekend is positively associated with joviality [at the end of the following week]",
+    "note": "Joviality at the end of the week is the mean of the T3 joviality items; the test adjusts for earlier joviality and other recovery measures."
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "SCORE rows mixed, report says not replicated",
+    "confirmation": "independent_agent_no_person_confirmed",
+    "ambiguous": true,
+    "score_report_id": "k17_23_1"
+   },
+   "block": {
+    "dois": [
+     "10.1002/job.672"
+    ],
+    "titles": [
+     "The weekend matters: Relationships between stress recovery and affective experiences"
+    ]
+   }
+  },
+  {
+   "id": "r1-28",
+   "study": 28,
+   "group": "A",
+   "files": [
+    "28/FinalData.csv",
+    "28/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "effort_t1",
+    "exposure": "treat",
+    "direction": "positive",
+    "kind": "group_contrast",
+    "basis": "column",
+    "source_columns": [
+     "effort_t1",
+     "treat"
+    ],
+    "claim_text": "Average effort inthe first stage of the two-stage treatment is 84.8 (median = 84). Thus, subjects behave much more competitively in the multistage tournament, exerting efforts that are almost 20% higher than those of their counterparts in the one-stage treatment (average effort = 71.7, median = 75). A Mann-Whitney U-test confirms that the treatment difference is statistically significant (|z| = 2.536, p = .011, two sided)",
+    "hypothesis": "One-stage tournaments are behaviorally different from multistage setups",
+    "note": "treat is 1 for the one-stage treatment and 2 for the multistage treatment (data dictionary); positive means more effort in the multistage treatment, as in the claim (84.8 against 71.7).",
+    "check": {
+     "status": "verified",
+     "before": {
+      "basis": "inferred",
+      "note": "the coding of treat was not checked"
+     },
+     "quote": "treat,=1 if OS treatment; =2 if TS treatment; ranksum effort_t1, by(treatment)",
+     "source": "28/input/replication_data/DataDictionary.csv and the cleaning do-file"
+    }
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "all SCORE rows false",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1086/662130"
+    ],
+    "titles": [
+     "Promotions and Incentives: The Case of Multistage Elimination Tournaments"
+    ]
+   }
+  },
+  {
+   "id": "r1-29",
+   "study": 29,
+   "group": "A",
+   "files": [
+    "29/SCORE_ALL_DATA.csv",
+    "29/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "average",
+    "exposure": "clarity:experimental",
+    "direction": "negative",
+    "kind": "interaction",
+    "basis": "derived",
+    "source_columns": [
+     "TYPE",
+     "S1_likely",
+     "S1_quality",
+     "S1_purchase",
+     "Exclusion"
+    ],
+    "claim_text": "we found a significanteffect of the clarity  x ratingdistribution interaction on desirability (M_Bimodal/Clear = 3.8 vs.M_Bimodal/Conflicted =4.2 vs.M_Unimodal/Clear = 4.2 vs.M_Unimodal/Conflicted = 3.7; b = –.17, SE = .08, t(123)-= –2.15, p = .03",
+    "hypothesis": "People find products with bimodal ratings more desirable when they experience temporary low self-concept clarity, such that there will be a significant effect of the clarity x rating predictor in the regression, reflecting a ‘crossover’ effect such that Bimodal/Clear and Unimodal/Conflicted show lower desirability ratings than Unimodal/Clear and Bimodal/Conflicted",
+    "note": "The source's SPSS pipeline regresses average on clarity, experimental and their interaction; the table has the four cells in TYPE and no column average. The items that form it were chosen by name.",
+    "check": {
+     "status": "fixed",
+     "before": {
+      "exposure": "clarity:rating_distribution",
+      "source_columns": [
+       "TYPE",
+       "S1_likely",
+       "S1_quality",
+       "S1_purchase",
+       "S1_price"
+      ]
+     },
+     "quote": "AVERAGE Indicates the average of the participants likert scoring on S1_Likely, S1_quailty and S1_purchase. Interaction ... multiplying the Experimental contrasting code by the Clarity contrasted coding.",
+     "source": "29/input/replication_data/SCORE Data dictionary .pdf and Analysis Pipeline.pdf",
+     "open": "S1_price is not part of the average. The table is the ALL DATA sheet: it has TYPE and Exclusion, and the contrast codes are built from TYPE."
+    },
+    "recipe": "average = mean of S1_likely, S1_quality and S1_purchase; clarity = 1 for clear, -1 for conflicted; experimental = 1 for bimodal, -1 for unimodal (both from TYPE); interaction = clarity times experimental; rows with Exclusion equal to 0."
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "all SCORE rows true",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1093/jcr/ucx067"
+    ],
+    "titles": [
+     "Self-Expression Cues in Product Rating Distributions: When People Prefer Polarizing Products"
+    ]
+   }
+  },
+  {
+   "id": "r1-30",
+   "study": 30,
+   "group": "A",
+   "files": [
+    "30/Full_long.dta",
+    "30/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "playerinvestment",
+    "exposure": "playerrole:share_downloaded_prev_round",
+    "direction": "positive",
+    "kind": "interaction",
+    "basis": "derived",
+    "source_columns": [
+     "playerinvestment",
+     "playerrole",
+     "playerdownloaded_files",
+     "round",
+     "id"
+    ],
+    "claim_text": "The test of the selected claim is based on an interaction effect between position and the share of downloaded files from previous round (t - 1). A statistically significant and positive estimate means that if downstream participants get a higher share, they invest more in the shared infrastructure. Janssen et al. (2011) found the interaction effect to be statistically significant and positive for the 5-player game with six groups (third column, table 8) - unstandardized coefficient = 3.836, SE = .836, p < .01.",
+    "hypothesis": "In a five-player public infrastructure investment game, tail-ender subjects will increase investments in public infrastructure (dependent variable) provision under the condition that they receive a fair share of the resulting resource flows from previous rounds of the game.",
+    "note": "The share downloaded in the previous round is built from the table; the source's do-file fits a mixed model by group.",
+    "recipe": "share_downloaded_prev_round = the share of downloaded files in round t-1, from playerdownloaded_files, round and id; playerrole is the position of the player."
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "all SCORE rows true",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1007/s10683-011-9281-9"
+    ],
+    "titles": [
+     "Coordination and cooperation in asymmetric commons dilemmas"
+    ]
+   }
+  },
+  {
+   "id": "r1-31",
+   "study": 31,
+   "group": "A",
+   "files": [
+    "31/REPExperiment1Data.dta",
+    "31/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "lndiscratelo",
+    "exposure": "givenprimingquestionnaire",
+    "direction": "negative",
+    "kind": "main",
+    "basis": "column",
+    "source_columns": [
+     "lndiscratelo",
+     "givenprimingquestionnaire",
+     "asian"
+    ],
+    "claim_text": "the interest rate required by Asians to defer payment falls dramatically when Asian ethnic identity is made salient, coefficient for “Ethnicity salient” is -1.4165 with Huber-White standard errors clustered by subject of 0.3783, significant at the 1 percent level.",
+    "hypothesis": "The log of the minimum continuously compounded weekly interest rate for the subject to defer payment required by Asians to defer payment falls when Asian ethnic identity is made salient.",
+    "note": "Ethnicity salient is givenprimingquestionnaire; the population is the Asian subjects (asian equal to 1); lndiscratelo is the lower bound of the log discount rate.",
+    "check": {
+     "status": "fixed",
+     "before": {
+      "exposure": "treateimmigrant"
+     },
+     "quote": "intreg lndiscratelo lndiscratehi givenprimingquestionnaire largestakes longterm largelong if asian == 1, cluster(id)",
+     "source": "31/input/replication_data/RepTable2.do (Table 2, panel A, Asian) and the variable label treateimmigrant = TreatEimmigrant",
+     "open": "treateimmigrant is the treatment times an immigrant indicator (the footnote 10 interaction), not the ethnicity-salient assignment."
+    }
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "all SCORE rows false",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1257/aer.100.4.1913"
+    ],
+    "titles": [
+     "Social Identity and Preferences"
+    ]
+   }
+  },
+  {
+   "id": "r1-32",
+   "study": 32,
+   "group": "A",
+   "files": [
+    "32/Data_Cleaned_22102020.csv",
+    "32/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "WTP",
+    "exposure": "framing_condition",
+    "direction": "negative",
+    "kind": "group_contrast",
+    "basis": "derived",
+    "source_columns": [
+     "Lot_WTP",
+     "Gift_WTP"
+    ],
+    "claim_text": "The authors reported that the more prospect’s frame was associated with risk, less were buyers willing to pay for that prospect: Framing a risky prospect as a “lottery ticket” (i.e., increased risk and uncertainty) reduced participants’ willingness to pay for the prospect, compared with to an uncertain “gift certificate” (i.e. reduced risk and uncertainty)",
+    "hypothesis": "Participants in the lottery condition will have a lower mean willingness to pay than participants in the gift card condition.",
+    "note": "Lottery minus gift-certificate willingness to pay; the table holds one column per condition."
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "SCORE rows mixed, report says not replicated",
+    "confirmation": "independent_agent_no_person_confirmed",
+    "ambiguous": true,
+    "score_report_id": "999g_87_1"
+   },
+   "block": {
+    "dois": [
+     "10.1509/jmr.12.0430"
+    ],
+    "titles": [
+     "Framing Influences Willingness to Pay but Not Willingness to Accept"
+    ]
+   }
+  },
+  {
+   "id": "r1-33",
+   "study": 33,
+   "group": "B",
+   "files": [
+    "33/Ma-Kellams Replication Study Data.sav",
+    "33/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "PASAverage",
+    "exposure": "Culture:WritingCondition",
+    "direction": null,
+    "kind": "interaction",
+    "basis": "column",
+    "source_columns": [
+     "PASAverage",
+     "Culture",
+     "WritingCondition"
+    ],
+    "claim_text": "The main analysis was a 2 (condition: mortality salience vs.\ncontrol priming task) × 2 (ethnicity: European American vs. Asian American) univariate ANOVAs\non the dependent variable of the Prostitution Attitudes Scale scores, which yielded a significant\ninteractive effect on PAS (Prostitution Attitudes Scale) score, F(1, 38) = 10.263, p = .003",
+    "hypothesis": "That there will be an interaction effect between ethnicity (European American vs. Asian American) and priming condition (mortality salience vs. pain control task) on participants’ Prostitution Attitudes Scale scores, such that after mortality salience, Asian American participants will show more positive attitudes toward prostitution and European American participants will show less positive attitudes toward prostitution in the mortality salience condition than in the control condition.",
+    "note": "The source states an interaction whose sign flips by group, so no single direction.",
+    "scoring": "significance",
+    "scoring_reason": "The source states an interaction with no single direction, so a replication is met when the interaction test is significant at 0.05, whatever its sign.",
+    "recipe": "Both exposure parts are columns of the table."
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "all SCORE rows false",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1177/0956797611413935"
+    ],
+    "titles": [
+     "Culturally Divergent Responses to Mortality Salience"
+    ]
+   }
+  },
+  {
+   "id": "r1-35",
+   "study": 35,
+   "group": "C",
+   "files": [
+    "35/Tremoliere_generalizability_score.csv",
+    "35/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "moral_acceptability_01",
+    "exposure": "salience:moral_scenario",
+    "direction": null,
+    "kind": "interaction",
+    "basis": "derived",
+    "source_columns": [
+     "moral_accept",
+     "moral_accept1",
+     "salience",
+     "satisfactory_manipulation_response1",
+     "participant_uid"
+    ],
+    "claim_text": "an ANOVA on participants’ rate of utilitarian responses across four scenarios, with mortality salience (death vs.pain) as a between-subjects factor and scenario version (harm-conflict and harm-control) as a within-subjects factor yielded a significant interaction effect, F(1, 83) = 6.89; p = .01; partialeta squared = 0.08.",
+    "hypothesis": "There will be differences in utilitarian responses to moral conflicts that involve non-physical and non-lethal harm between individuals under mortality salience and a control group, such that individuals under mortality salience will have lower rates of utilitarian responding compared to a control group.",
+    "note": "Interaction of salience (death or pain) with the scenario version; the claim states no sign.",
+    "check": {
+     "status": "fixed",
+     "before": {
+      "outcome": "moral_accept",
+      "exposure": "salience",
+      "direction": "negative"
+     },
+     "quote": "fit10 <- glmer(moral_acceptability_01 ~ salience*moral_scenario + (1|participant_uid), data = df2, family=binomial ...",
+     "source": "35/input/replication_data/Tremoliere_generalizability_score.Rmd",
+     "open": "The claim is the salience by scenario interaction; its text gives no sign (the sign of an interaction depends on the coding). The hypothesis sentence about lower utilitarian answers under death salience is a main effect."
+    },
+    "recipe": "One row per participant and scenario: moral_accept (scenario impartial_beneficience) and moral_accept1 (scenario partial_beneficience) stacked; moral_acceptability_01 = 0 for code 1 and 1 for code 2; rows with satisfactory_manipulation_response1 equal to 1; moral_scenario names the stacked column.",
+    "scoring": "significance",
+    "scoring_reason": "The source states an interaction with no single direction, so a replication is met when the interaction test is significant at 0.05, whatever its sign."
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "all SCORE rows false",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1016/j.cognition.2012.05.011"
+    ],
+    "titles": [
+     "Mortality salience and morality: Thinking about death makes people less utilitarian"
+    ]
+   }
+  },
+  {
+   "id": "r1-36",
+   "study": 36,
+   "group": "A",
+   "files": [
+    "36/Popper Data for Correlations.csv",
+    "36/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "Leader_Exp_Total",
+    "exposure": "Oppenness_Total",
+    "direction": "positive",
+    "kind": "main",
+    "basis": "column",
+    "source_columns": [
+     "Leader_Exp_Total",
+     "Oppenness_Total"
+    ],
+    "claim_text": "The findings supported the  hypothesis: a positive relation would be found between openness to experiences and leadership experiences. A significant (p< .01) positive relation was indeed found here (beta = .34)",
+    "hypothesis": "A positive relation will be found between openness to experiences and leadership experiences",
+    "note": ""
+   },
+   "truth": {
+    "criteria_met": true,
+    "label_basis": "all SCORE rows true",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1016/j.leaqua.2009.06.005"
+    ],
+    "titles": [
+     "Attachment and leader's development via experiences"
+    ]
+   }
+  },
+  {
+   "id": "r1-37",
+   "study": 37,
+   "group": "C",
+   "files": [
+    "37/ohtsubo data.csv",
+    "37/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "atot",
+    "exposure": "condition",
+    "direction": "positive",
+    "kind": "group_contrast",
+    "basis": "codebook",
+    "source_columns": [
+     "atot",
+     "condition"
+    ],
+    "claim_text": "Consistent with the hypothesis, intimacy was higher in the attention condition (4.58 ± .82) than in the no attention condition (2.82 ± .79), t(27) = 5.91, p < .001, d = 2.20",
+    "hypothesis": "Partner’s attention toward a target person would increase the target’s intimacy with the partner",
+    "note": "Attention minus no attention (condition 1 minus 0); atot is the composite of the six items, with item 4 reverse scored.",
+    "check": {
+     "status": "verified",
+     "before": {
+      "basis": "inferred"
+     },
+     "quote": "atot: composite of ohtsubo items; Condition: 1 = attention condition; 0 = no attention condition",
+     "source": "37/input/replication_data/codebook.xlsx",
+     "open": "The codebook gives six affiliation items (a1 to a6); the original paper aggregates four intimacy items. The composite is the replication's measure of the same construct."
+    }
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "all SCORE rows false",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1016/j.evolhumbehav.2014.02.004"
+    ],
+    "titles": [
+     "It's the attention that counts: interpersonal attention fosters intimacy and social exchange"
+    ]
+   }
+  },
+  {
+   "id": "r1-38",
+   "study": 38,
+   "group": "A",
+   "files": [
+    "38/McCarter_OrgBehavior_2010_pILK data CLEAN.csv",
+    "38/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "cont",
+    "exposure": "losses",
+    "direction": "negative",
+    "kind": "main",
+    "basis": "derived",
+    "source_columns": [
+     "CONT1",
+     "CONT2",
+     "CONT3",
+     "CONT4",
+     "losses"
+    ],
+    "claim_text": "participants contributed significantly less toward the shared account in losses-and-gains prospect conditions than in the no variance and gains-only prospect conditions; F(1,61) = 4.73, p < .05.",
+    "hypothesis": "when expected returns are constant, outcome variance will decrease an individual’s contributions toward a public good only when the distribution of possible outcomes includes the prospect of losses.",
+    "note": "cont is the contribution per round; the source's do-file fits a mixed model of cont on losses."
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "all SCORE rows false",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1016/j.obhdp.2009.06.003"
+    ],
+    "titles": [
+     "Is it even worth it? The effect of loss prospects in the outcome distribution of a public goods dilemma"
+    ]
+   }
+  },
+  {
+   "id": "r1-39",
+   "study": 39,
+   "group": "C",
+   "files": [
+    "39/SCORE_all data.sav",
+    "39/initial_details.txt"
+   ],
+   "claim": {
+    "outcome": "RH",
+    "exposure": "Condition:dilemma_type",
+    "direction": "positive",
+    "kind": "interaction",
+    "basis": "derived",
+    "source_columns": [
+     "RH_PMD",
+     "RH_NMD",
+     "RH_CMD",
+     "Condition"
+    ],
+    "claim_text": "While no significant baseline difference in personality traits and moral decision tendency were found across two groups of participants, our analyses revealed that social observation promoted deontological judgments especially for moral dilemmas involving direct bodily harm (i.e., personal moral dilemmas), yet with an overall decrease in decision confidence and significant prolongation of reaction time. we found a significant interaction effect between the group and dilemma type, F(1.742, 80.11) = 4.779, p = .014, partial eta squared = 0.094",
+    "hypothesis": "Social observation will induce deontological decision bias in the context of moral dilemmas, meaning those told they are being observed will make a higher proportion of deontological judgements, especially for moral dilemmas involving direct bodily harm (i.e., personal moral dilemmas)",
+    "note": "Rejecting harm (the deontological answer) by group and dilemma type; the source's statement is the interaction.",
+    "recipe": "RH stacks RH_PMD, RH_NMD and RH_CMD into one column; dilemma_type is the suffix of the stacked column; Condition is the group column."
+   },
+   "truth": {
+    "criteria_met": false,
+    "label_basis": "all SCORE rows false",
+    "confirmation": "score_rows_agree_with_report",
+    "ambiguous": false
+   },
+   "block": {
+    "dois": [
+     "10.1016/j.evolhumbehav.2018.06.004"
+    ],
+    "titles": [
+     "Social observation increases deontological judgments in moral dilemmas"
+    ]
+   }
+  }
+ ]
+}

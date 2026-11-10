@@ -1,0 +1,25 @@
+{
+ "kit": "quotes",
+ "title": "Quote support: 45 pairs of a claim and an abstract quote, new since the development set",
+ "licence": {
+  "id": "CC0 1.0 Universal (OpenAlex metadata)",
+  "statement": "The quotes are sentences of abstracts of works in the SYNERGY included lists. SYNERGY and the OpenAlex works it holds are CC0 1.0 (SYNERGY README; OpenAlex FAQ cited there). The claims are written for this kit.",
+  "use": "local evaluation"
+ },
+ "source": {
+  "origin": "Works with label_included = 1 in the SYNERGY ids files of van_Dis_2020, Oud_2018, Sep_2021, Brouwer_2019, van_der_Valk_2021 and Leenaars_2019, taken with a seeded draw (seed 20261103, 260 ids). Their abstracts were read from the OpenAlex API (abstract_inverted_index) on 2026-11-03 with no key. 17 distinct works give the 45 pairs; a work gives pairs of different verdicts.",
+  "author": "Written by an agent that had not opened eval/fixtures/quote_support/gold.jsonl. The existing 45 pairs stay development pairs. No overlap check against them was made, so none is claimed.",
+  "labels": "The author applied the rules of the stage prompt (evidence/support.py): supports, partial or no. 15 of each. No second reader has confirmed any label.",
+  "kinds": "same (supports); causal_word, number_not_given, narrower_population, wider_population, wider_scope, comparison_not_made, different_measure, different_adjustment, half_contradicted (partial); contradicted, opposite, unrelated, not_in_quote (no).",
+  "fields": "id, label, kind, claim, quote, openalex_id, doi"
+ },
+ "files": [
+  {
+   "name": "pairs.jsonl",
+   "local": true,
+   "sha256": "a735637cb3ee79811d4d3a3842a94c5ba838b2a106710eee06b942f109d6e363",
+   "role": "pairs"
+  }
+ ],
+ "tasks": []
+}

@@ -1,0 +1,1827 @@
+{
+  "design_diagnosis": {
+    "hypotheses": {
+      "H1": {
+        "alpha": 0.05,
+        "big_n": 58780,
+        "closed_form": {
+          "calculator": "power_two_groups",
+          "power": 0.9999999999996814
+        },
+        "direction": "> 0",
+        "fit_seconds": 0.34399999998277053,
+        "golden": {
+          "estimate": {
+            "ci90_high": 0.1621585897,
+            "ci90_low": -0.02850920295,
+            "ci_high": 0.1804275774,
+            "ci_low": -0.0467781907,
+            "metric": "linear_coefficient",
+            "min_cell": 2087,
+            "n_used": 5878,
+            "p_value": 0.2488959598,
+            "residual_df": 5824,
+            "value": 0.06682469335
+          },
+          "sha256": "8bd378c05a26981737838be0d6c96b773f736d0854fd1d1f4f219317265ca68e"
+        },
+        "metric": "linear_coefficient",
+        "notes": [],
+        "null": {
+          "false_positive_rate": 0.07,
+          "permutations": 200
+        },
+        "planted": {
+          "bias": -0.0009045156724865056,
+          "coverage": 0.94,
+          "gamma": 0.12451171875,
+          "interval": true,
+          "mcse_bias": 0.004354707287453891,
+          "mean_estimate": 0.501488566353252,
+          "reps": 200,
+          "theta": 0.5023930820257385
+        },
+        "power": {
+          "mcse": 0.0,
+          "n": 5878,
+          "reps": 200,
+          "value": 1.0
+        },
+        "program_sha256": "c43183149a01dc33df5df8c2cbb765869a35d391a694e441343a548eff417f1f",
+        "seconds": 105.32799999997951,
+        "sesoi": 0.5,
+        "split": {
+          "agrees": true,
+          "kind": "two_way",
+          "n_confirmation": 5878,
+          "reason": "power 1.000 at the SESOI with 5878 rows (the confirmation part); the plan needs 0.8",
+          "required_n": 786
+        },
+        "stopped_by_time_cap": false,
+        "twin": {
+          "fidelity": {
+            "correlation_max_abs_diff": 0.012738,
+            "marginal_max_tv": 0.008695
+          },
+          "n": 5878,
+          "relations": "rank correlations among the variables other than the outcome; the outcome is independent of all of them",
+          "releases": [
+            "release-5"
+          ],
+          "seed": 20251027
+        }
+      },
+      "H2": {
+        "alpha": 0.025,
+        "big_n": 49500,
+        "closed_form": {
+          "calculator": "power_two_groups",
+          "power": 0.143021255611619
+        },
+        "direction": "> 0",
+        "fit_seconds": 0.28200000000651926,
+        "golden": {
+          "estimate": {
+            "ci90_high": 0.09762881271,
+            "ci90_low": -0.05476662832,
+            "ci_high": 0.1122315438,
+            "ci_low": -0.06936935943,
+            "metric": "linear_coefficient",
+            "min_cell": 1779,
+            "n_used": 4950,
+            "p_value": 0.6435906146,
+            "residual_df": 4896,
+            "value": 0.0214310922
+          },
+          "sha256": "bb34ef6b942ba5c871b6266a96947fd1d5987a1dbac2a0a741f5781ccaa27f19"
+        },
+        "metric": "linear_coefficient",
+        "notes": [],
+        "null": {
+          "false_positive_rate": 0.025,
+          "permutations": 200
+        },
+        "planted": {
+          "bias": -0.0038831318869523776,
+          "coverage": 0.97,
+          "gamma": 0.0177001953125,
+          "interval": true,
+          "mcse_bias": 0.003151682055187196,
+          "mean_estimate": 0.04592757079420482,
+          "reps": 200,
+          "theta": 0.0498107026811572
+        },
+        "power": {
+          "mcse": 0.020733427116615334,
+          "n": 4950,
+          "reps": 200,
+          "value": 0.095
+        },
+        "program_sha256": "6e64a70e46d81b5420959660a477829de59caee00a17b364c536597e4b035530",
+        "seconds": 91.98500000004424,
+        "sesoi": 0.05,
+        "split": {
+          "agrees": false,
+          "kind": "two_way",
+          "n_confirmation": 4950,
+          "reason": "power 0.095 at the SESOI with 4950 rows (the confirmation part); the plan needs 0.8",
+          "required_n": 786
+        },
+        "stopped_by_time_cap": false,
+        "twin": {
+          "fidelity": {
+            "correlation_max_abs_diff": 0.01317,
+            "marginal_max_tv": 0.009321
+          },
+          "n": 4950,
+          "relations": "rank correlations among the variables other than the outcome; the outcome is independent of all of them",
+          "releases": [
+            "release-6"
+          ],
+          "seed": 20251027
+        }
+      },
+      "H3": {
+        "alpha": 0.025,
+        "big_n": 77550,
+        "closed_form": {
+          "calculator": "power_two_groups",
+          "power": 1.0
+        },
+        "direction": "!= 0",
+        "fit_seconds": 0.15700000000651926,
+        "golden": {
+          "estimate": {
+            "ci90_high": 0.02113659209,
+            "ci90_low": -0.1324232727,
+            "ci_high": 0.03584895011,
+            "ci_low": -0.1471356307,
+            "metric": "linear_coefficient",
+            "min_cell": 2053,
+            "n_used": 7755,
+            "p_value": 0.233224124,
+            "residual_df": 7738,
+            "value": -0.05564334031
+          },
+          "sha256": "c5360fcf6d16b3417731a96dc46cab0b68113f73b88ed4ecccbf63ae696c1d58"
+        },
+        "metric": "linear_coefficient",
+        "notes": [],
+        "null": {
+          "false_positive_rate": 0.015,
+          "permutations": 200
+        },
+        "planted": {
+          "bias": -0.00013118181779026017,
+          "coverage": 0.95,
+          "gamma": 0.12451171875,
+          "interval": true,
+          "mcse_bias": 0.0034256931505663854,
+          "mean_estimate": 0.49791280631094925,
+          "reps": 200,
+          "theta": 0.4980439881287395
+        },
+        "power": {
+          "mcse": 0.0,
+          "n": 7755,
+          "reps": 200,
+          "value": 1.0
+        },
+        "program_sha256": "92db1a72e1f22011baf7bc0ae320b39a09a53d628bf2895939e061e6fb12c4d4",
+        "seconds": 55.81300000002375,
+        "sesoi": 0.5,
+        "split": {
+          "agrees": true,
+          "kind": "two_way",
+          "n_confirmation": 7755,
+          "reason": "power 1.000 at the SESOI with 7755 rows (the confirmation part); the plan needs 0.8",
+          "required_n": 786
+        },
+        "stopped_by_time_cap": false,
+        "twin": {
+          "fidelity": {
+            "correlation_max_abs_diff": 0.009016,
+            "marginal_max_tv": 0.004772
+          },
+          "n": 7755,
+          "relations": "rank correlations among the variables other than the outcome; the outcome is independent of all of them",
+          "releases": [
+            "release-7"
+          ],
+          "seed": 20251027
+        }
+      }
+    },
+    "releases": [
+      {
+        "answer_sha256": "98d0e14618dca478be46bb23505a0a634d43daa336d28b926708adc43b7f8a8f",
+        "args": {
+          "columns": [
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "RemoteWork"
+            }
+          ],
+          "max_levels": 30,
+          "min_cell": 5,
+          "population": [],
+          "related": []
+        },
+        "args_sha256": "2499a075d5b1a67b8cb4fbd97679b069546d61a4bbf0b050191219d7ed3f48e1",
+        "at": "2026-10-28T06:50:21Z",
+        "columns": [
+          "RemoteWork"
+        ],
+        "id": "release-1",
+        "job_id": "job-62db0ec5a2396767",
+        "op": "relations",
+        "population": [],
+        "related": []
+      },
+      {
+        "answer_sha256": "913d7dd346af36fccc32497f157265c624de6330fb60ed9959e092ff53696057",
+        "args": {
+          "columns": [
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "AISelect"
+            }
+          ],
+          "max_levels": 30,
+          "min_cell": 5,
+          "population": [],
+          "related": []
+        },
+        "args_sha256": "8218094aeda49846d4672eb4aec4f911afcc033700542274c748ddbb2b95359f",
+        "at": "2026-10-28T06:50:21Z",
+        "columns": [
+          "AISelect"
+        ],
+        "id": "release-2",
+        "job_id": "job-62db0ec5a2396767",
+        "op": "relations",
+        "population": [],
+        "related": []
+      },
+      {
+        "answer_sha256": "355129f35c78a5ee943d6b15a6a75ea1a76c6ed28ac86d54163cfc52abec664d",
+        "args": {
+          "columns": [
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "Employment"
+            }
+          ],
+          "max_levels": 30,
+          "min_cell": 5,
+          "population": [],
+          "related": []
+        },
+        "args_sha256": "3c9f89a678ea05c055c596194058674dde5d226233332560dacf20d185732158",
+        "at": "2026-10-28T06:52:20Z",
+        "columns": [
+          "Employment"
+        ],
+        "id": "release-3",
+        "job_id": "job-2997a8c3955428b4",
+        "op": "relations",
+        "population": [],
+        "related": []
+      },
+      {
+        "answer_sha256": "82e85ecec58af7fd0ff3c39d2ad201993e44e1c1292f4b91b57141f1ccba8f4a",
+        "args": {
+          "columns": [
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "DevType"
+            }
+          ],
+          "max_levels": 30,
+          "min_cell": 5,
+          "population": [],
+          "related": []
+        },
+        "args_sha256": "2d4b5ff8fe51c8e60bbd728020eff1a8e60eda24e98584e41883840041ea2691",
+        "at": "2026-10-28T06:52:20Z",
+        "columns": [
+          "DevType"
+        ],
+        "id": "release-4",
+        "job_id": "job-2997a8c3955428b4",
+        "op": "relations",
+        "population": [],
+        "related": []
+      },
+      {
+        "answer_sha256": "7653591eef9b2107b7a4eeb44d871f3631a57ace159e549b18aee5cc24d40ad3",
+        "args": {
+          "columns": [
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "RemoteWork"
+            },
+            {
+              "kind": "numeric",
+              "levels": [],
+              "missing": [],
+              "name": "WorkExp"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "OrgSize"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "Age"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "EdLevel"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "Country"
+            },
+            {
+              "kind": "numeric",
+              "levels": [],
+              "missing": [],
+              "name": "JobSat"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "Employment"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "DevType"
+            }
+          ],
+          "max_levels": 30,
+          "min_cell": 5,
+          "population": [
+            {
+              "levels": [
+                "Remote",
+                "In-person"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "RemoteWork"
+            },
+            {
+              "levels": [
+                "Employed"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "Employment"
+            },
+            {
+              "levels": [
+                "Developer, full-stack",
+                "Developer, back-end",
+                "Developer, front-end",
+                "Developer, desktop or enterprise applications",
+                "Developer, mobile",
+                "Developer, embedded applications or devices"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "DevType"
+            }
+          ],
+          "related": [
+            "RemoteWork",
+            "WorkExp",
+            "OrgSize",
+            "Age",
+            "EdLevel",
+            "Country"
+          ]
+        },
+        "args_sha256": "c239eaa9e11349640dfe4ab93c27f8cf42c44689fe0b866a11330a757a264a4a",
+        "at": "2026-10-28T06:54:42Z",
+        "columns": [
+          "RemoteWork",
+          "WorkExp",
+          "OrgSize",
+          "Age",
+          "EdLevel",
+          "Country",
+          "JobSat",
+          "Employment",
+          "DevType"
+        ],
+        "id": "release-5",
+        "job_id": "job-41d5e051abc53c48",
+        "op": "relations",
+        "population": [
+          {
+            "levels": [
+              "Remote",
+              "In-person"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "RemoteWork"
+          },
+          {
+            "levels": [
+              "Employed"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "Employment"
+          },
+          {
+            "levels": [
+              "Developer, full-stack",
+              "Developer, back-end",
+              "Developer, front-end",
+              "Developer, desktop or enterprise applications",
+              "Developer, mobile",
+              "Developer, embedded applications or devices"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "DevType"
+          }
+        ],
+        "related": [
+          "RemoteWork",
+          "WorkExp",
+          "OrgSize",
+          "Age",
+          "EdLevel",
+          "Country"
+        ]
+      },
+      {
+        "answer_sha256": "a0e84e9c9e6ba93a2c033be15d5a804508f0d0399bcc372bd70e917c9a52f385",
+        "args": {
+          "columns": [
+            {
+              "kind": "numeric",
+              "levels": [],
+              "missing": [],
+              "name": "ConvertedCompYearly"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "RemoteWork"
+            },
+            {
+              "kind": "numeric",
+              "levels": [],
+              "missing": [],
+              "name": "WorkExp"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "OrgSize"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "Age"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "EdLevel"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "Country"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "Employment"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "DevType"
+            }
+          ],
+          "max_levels": 30,
+          "min_cell": 5,
+          "population": [
+            {
+              "levels": [
+                "Remote",
+                "In-person"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "RemoteWork"
+            },
+            {
+              "levels": [
+                "Employed"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "Employment"
+            },
+            {
+              "levels": [
+                "Developer, full-stack",
+                "Developer, back-end",
+                "Developer, front-end",
+                "Developer, desktop or enterprise applications",
+                "Developer, mobile",
+                "Developer, embedded applications or devices"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "DevType"
+            }
+          ],
+          "related": [
+            "RemoteWork",
+            "WorkExp",
+            "OrgSize",
+            "Age",
+            "EdLevel",
+            "Country"
+          ]
+        },
+        "args_sha256": "cb2405df7f9e1c8e95b5dfb394854714d8365488457435df3cef756b5147978b",
+        "at": "2026-10-28T06:54:42Z",
+        "columns": [
+          "ConvertedCompYearly",
+          "RemoteWork",
+          "WorkExp",
+          "OrgSize",
+          "Age",
+          "EdLevel",
+          "Country",
+          "Employment",
+          "DevType"
+        ],
+        "id": "release-6",
+        "job_id": "job-41d5e051abc53c48",
+        "op": "relations",
+        "population": [
+          {
+            "levels": [
+              "Remote",
+              "In-person"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "RemoteWork"
+          },
+          {
+            "levels": [
+              "Employed"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "Employment"
+          },
+          {
+            "levels": [
+              "Developer, full-stack",
+              "Developer, back-end",
+              "Developer, front-end",
+              "Developer, desktop or enterprise applications",
+              "Developer, mobile",
+              "Developer, embedded applications or devices"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "DevType"
+          }
+        ],
+        "related": [
+          "RemoteWork",
+          "WorkExp",
+          "OrgSize",
+          "Age",
+          "EdLevel",
+          "Country"
+        ]
+      },
+      {
+        "answer_sha256": "e5f9c9e558d553cf0521331e77f6e6a9b1bdf2c9674ea2d576b7425d11ded944",
+        "args": {
+          "columns": [
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "AISelect"
+            },
+            {
+              "kind": "numeric",
+              "levels": [],
+              "missing": [],
+              "name": "WorkExp"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "Age"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "OrgSize"
+            },
+            {
+              "kind": "numeric",
+              "levels": [],
+              "missing": [],
+              "name": "JobSat"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "Employment"
+            },
+            {
+              "kind": "categorical",
+              "levels": [],
+              "missing": [],
+              "name": "DevType"
+            }
+          ],
+          "max_levels": 30,
+          "min_cell": 5,
+          "population": [
+            {
+              "levels": [
+                "Yes, I use AI tools daily",
+                "Yes, I use AI tools weekly"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "AISelect"
+            },
+            {
+              "levels": [
+                "Employed"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "Employment"
+            },
+            {
+              "levels": [
+                "Developer, full-stack",
+                "Developer, back-end",
+                "Developer, front-end",
+                "Developer, desktop or enterprise applications",
+                "Developer, mobile",
+                "Developer, embedded applications or devices"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "DevType"
+            }
+          ],
+          "related": [
+            "AISelect",
+            "WorkExp",
+            "Age",
+            "OrgSize"
+          ]
+        },
+        "args_sha256": "d9ec33109a85a73059c209d865ae42c96288e189016761874f3b8fb16a3df2ab",
+        "at": "2026-10-28T06:54:42Z",
+        "columns": [
+          "AISelect",
+          "WorkExp",
+          "Age",
+          "OrgSize",
+          "JobSat",
+          "Employment",
+          "DevType"
+        ],
+        "id": "release-7",
+        "job_id": "job-41d5e051abc53c48",
+        "op": "relations",
+        "population": [
+          {
+            "levels": [
+              "Yes, I use AI tools daily",
+              "Yes, I use AI tools weekly"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "AISelect"
+          },
+          {
+            "levels": [
+              "Employed"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "Employment"
+          },
+          {
+            "levels": [
+              "Developer, full-stack",
+              "Developer, back-end",
+              "Developer, front-end",
+              "Developer, desktop or enterprise applications",
+              "Developer, mobile",
+              "Developer, embedded applications or devices"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "DevType"
+          }
+        ],
+        "related": [
+          "AISelect",
+          "WorkExp",
+          "Age",
+          "OrgSize"
+        ]
+      }
+    ]
+  },
+  "external_validation": {
+    "H1": {
+      "column_map": {
+        "DevType": "Role",
+        "Employment": "Employment",
+        "JobSat": "JobSat",
+        "RemoteWork": "WorkSetting"
+      },
+      "source_id": "validation",
+      "unadjusted_for": [
+        "WorkExp",
+        "OrgSize",
+        "Age",
+        "EdLevel",
+        "Country"
+      ],
+      "when": "after_primary_result"
+    },
+    "H2": {
+      "column_map": {
+        "ConvertedCompYearly": "Compensation",
+        "DevType": "Role",
+        "Employment": "Employment",
+        "RemoteWork": "WorkSetting"
+      },
+      "source_id": "validation",
+      "unadjusted_for": [
+        "WorkExp",
+        "OrgSize",
+        "Age",
+        "EdLevel",
+        "Country"
+      ],
+      "when": "after_primary_result"
+    }
+  },
+  "family_structure": {
+    "alpha": 0.05,
+    "gatekeeping": "fixed_sequence",
+    "order": [
+      "H1",
+      "H2",
+      "H3"
+    ],
+    "primary": "H1",
+    "rule": "The primary hypothesis is tested first at the full alpha; the secondary hypotheses are tested with the Holm correction at the same alpha, and only when the primary hypothesis is supported. The design diagnosis measures the power of the primary at alpha and the power of each secondary at alpha divided by the number of secondary hypotheses, the conservative Bonferroni bound of the Holm level.",
+    "secondary_correction": "holm",
+    "secondary_power_alpha": 0.025
+  },
+  "figure_slots": [
+    {
+      "chart_key": "flow_diagram",
+      "data_source": "population counts at each filter of the programs",
+      "hypothesis_id": null,
+      "id": "F1",
+      "placement": "main",
+      "question": "How many rows remain after each filter of the programs?",
+      "standard": "STROBE statement, item 13 (von Elm et al., Lancet 2007)",
+      "strobe_item": "13"
+    },
+    {
+      "chart_key": "estimate_interval",
+      "data_source": "bundle:H1-main",
+      "hypothesis_id": "H1",
+      "id": "F2",
+      "placement": "main",
+      "question": "What is the estimated difference in JobSat for Remote compared with In-person in RemoteWork, with its interval?",
+      "standard": "Krzywinski and Altman, Error bars, Nature Methods 2013",
+      "strobe_item": null
+    },
+    {
+      "chart_key": "estimate_interval",
+      "data_source": "bundle:H2-main",
+      "hypothesis_id": "H2",
+      "id": "F3",
+      "placement": "main",
+      "question": "What is the estimated difference in ConvertedCompYearly for Remote compared with In-person in RemoteWork, with its interval?",
+      "standard": "Krzywinski and Altman, Error bars, Nature Methods 2013",
+      "strobe_item": null
+    },
+    {
+      "chart_key": "estimate_interval",
+      "data_source": "bundle:H3-main",
+      "hypothesis_id": "H3",
+      "id": "F4",
+      "placement": "main",
+      "question": "What is the estimated difference in JobSat for Yes, I use AI tools daily compared with Yes, I use AI tools weekly in AISelect, with its interval?",
+      "standard": "Krzywinski and Altman, Error bars, Nature Methods 2013",
+      "strobe_item": null
+    },
+    {
+      "chart_key": "dag",
+      "data_source": "plan:H1.dag",
+      "hypothesis_id": "H1",
+      "id": "F5",
+      "placement": "supplement",
+      "question": "Which causal assumptions does the adjustment set of H1 rest on?",
+      "standard": "Greenland, Pearl and Robins, Causal diagrams for epidemiologic research, Epidemiology 1999",
+      "strobe_item": null
+    },
+    {
+      "chart_key": "design_diagnosis",
+      "data_source": "plan:design_diagnosis",
+      "hypothesis_id": null,
+      "id": "F6",
+      "placement": "supplement",
+      "question": "How much power and calibration does each program have on the twin?",
+      "standard": "Morris, White and Crowther, Using simulation studies to evaluate statistical methods, Statistics in Medicine 2019",
+      "strobe_item": null
+    }
+  ],
+  "hypotheses": [
+    {
+      "claim_key": "remote_work->job_satisfaction",
+      "claim_type": "causal",
+      "dag": {
+        "adjustment_set": [
+          "WorkExp",
+          "OrgSize",
+          "Age",
+          "EdLevel",
+          "Country"
+        ],
+        "edges": [
+          [
+            "WorkExp",
+            "RemoteWork"
+          ],
+          [
+            "WorkExp",
+            "JobSat"
+          ],
+          [
+            "OrgSize",
+            "RemoteWork"
+          ],
+          [
+            "OrgSize",
+            "JobSat"
+          ],
+          [
+            "Age",
+            "RemoteWork"
+          ],
+          [
+            "Age",
+            "JobSat"
+          ],
+          [
+            "EdLevel",
+            "RemoteWork"
+          ],
+          [
+            "EdLevel",
+            "JobSat"
+          ],
+          [
+            "Country",
+            "RemoteWork"
+          ],
+          [
+            "Country",
+            "JobSat"
+          ],
+          [
+            "RemoteWork",
+            "JobSat"
+          ]
+        ],
+        "nodes": [
+          {
+            "measured": true,
+            "name": "RemoteWork"
+          },
+          {
+            "measured": true,
+            "name": "JobSat"
+          },
+          {
+            "measured": true,
+            "name": "WorkExp"
+          },
+          {
+            "measured": true,
+            "name": "OrgSize"
+          },
+          {
+            "measured": true,
+            "name": "Age"
+          },
+          {
+            "measured": true,
+            "name": "EdLevel"
+          },
+          {
+            "measured": true,
+            "name": "Country"
+          }
+        ]
+      },
+      "decision_rule": {
+        "alpha": 0.05,
+        "direction": "> 0",
+        "metric": "linear_coefficient",
+        "sesoi": 0.5,
+        "sesoi_source": "Half a point on the 0–10 job-satisfaction scale, prespecified in the hypothesis."
+      },
+      "estimand": {
+        "effect_measure": "linear_coefficient",
+        "exposure": {
+          "contrast": [
+            "In-person",
+            "Remote"
+          ],
+          "variable": "RemoteWork"
+        },
+        "intercurrent": {
+          "note": "No intercurrent event data are available.",
+          "strategy": "Use the reported survey responses as observed; no post-exposure events are censored or adjusted for."
+        },
+        "outcome": {
+          "transform": null,
+          "variable": "JobSat"
+        },
+        "population": "Employed professional developers who answered the 2025 survey",
+        "summary_measure": "Adjusted difference in mean job satisfaction points (Remote minus In-person)."
+      },
+      "id": "H1",
+      "interpretation": [
+        {
+          "condition": {
+            "interval_within_sesoi": false,
+            "p_below_adjusted_alpha": true,
+            "sign": "predicted"
+          },
+          "next_step": "write_paper",
+          "statement": "The data support the hypothesis: the estimate is {{ref:H1.estimate}} with interval {{ref:H1.interval}}, the p value {{ref:H1.p_value}} is below the adjusted level, the sign is positive as predicted, and the interval is not inside the margin of {{ref:H1.sesoi}} around zero.",
+          "verdict": "supported"
+        },
+        {
+          "condition": {
+            "interval_within_sesoi": true,
+            "p_below_adjusted_alpha": true
+          },
+          "next_step": "write_paper",
+          "statement": "The effect is real but too small to matter: the estimate is {{ref:H1.estimate}} with interval {{ref:H1.interval}}, and the whole interval lies inside the margin of {{ref:H1.sesoi}} around zero.",
+          "verdict": "trivial"
+        },
+        {
+          "condition": {
+            "p_below_adjusted_alpha": true,
+            "sign": "opposite"
+          },
+          "next_step": "write_paper",
+          "statement": "The data contradict the hypothesis: the estimate is {{ref:H1.estimate}} with interval {{ref:H1.interval}}, the p value {{ref:H1.p_value}} is below the adjusted level, and the sign is negative while the hypothesis predicted a positive sign.",
+          "verdict": "contradicted"
+        },
+        {
+          "condition": {
+            "equivalence_interval_within_sesoi": true,
+            "p_below_adjusted_alpha": false
+          },
+          "next_step": "write_paper",
+          "statement": "The data show no effect that matters: the p value {{ref:H1.p_value}} is not below the adjusted level, and the equivalence interval lies inside the margin of {{ref:H1.sesoi}} around zero (estimate {{ref:H1.estimate}}, interval {{ref:H1.interval}}).",
+          "verdict": "equivalent"
+        },
+        {
+          "condition": {
+            "otherwise": true
+          },
+          "next_step": "collect_more_data",
+          "statement": "The data do not settle the question: the estimate is {{ref:H1.estimate}} with interval {{ref:H1.interval}} and the p value is {{ref:H1.p_value}}, and none of the other verdicts holds.",
+          "verdict": "inconclusive"
+        },
+        {
+          "condition": {
+            "estimate_available": false
+          },
+          "next_step": "revise_plan",
+          "statement": "No estimate exists: the program and its declared fallbacks gave no result, so the plan must be revised before the question can be answered.",
+          "verdict": "not_computed"
+        }
+      ],
+      "label": "confirmatory",
+      "label_reason": "The diagnosed power at the SESOI is 1.000, at or above min_power 0.8.",
+      "outcome_requirements": [],
+      "program": {
+        "alpha": 0.05,
+        "baselines": [],
+        "compute_budget": null,
+        "controls": [],
+        "covariates": [
+          "WorkExp",
+          "OrgSize",
+          "Age",
+          "EdLevel",
+          "Country"
+        ],
+        "datasets": [
+          "primary"
+        ],
+        "event_level": null,
+        "experiment_id": "H1-main",
+        "exposure": [
+          "RemoteWork"
+        ],
+        "fallbacks": [],
+        "family": "linear_regression",
+        "hypothesis_ids": [
+          "H1"
+        ],
+        "method": null,
+        "metric": null,
+        "metrics": [],
+        "missing_data": "complete_case",
+        "outcome": [
+          "JobSat_score"
+        ],
+        "plan_section": "Hypothesis H1",
+        "population": [
+          {
+            "levels": [
+              "Remote",
+              "In-person"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "RemoteWork"
+          },
+          {
+            "levels": [
+              "Employed"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "Employment"
+          },
+          {
+            "levels": [
+              "Developer, full-stack",
+              "Developer, back-end",
+              "Developer, front-end",
+              "Developer, desktop or enterprise applications",
+              "Developer, mobile",
+              "Developer, embedded applications or devices"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "DevType"
+          }
+        ],
+        "reference_level": "In-person",
+        "role": "primary",
+        "rows": "confirmation",
+        "seeds": null,
+        "sesoi": 0.5,
+        "sesoi_source": "Half a point on the 0–10 job-satisfaction scale, prespecified in the hypothesis.",
+        "transforms": [
+          {
+            "into": "JobSat_score",
+            "kind": "scale_mean",
+            "levels": [],
+            "variables": [
+              "JobSat"
+            ]
+          }
+        ],
+        "type": "analysis"
+      },
+      "protocol": {
+        "assignment": "Observational assignment as reported in the survey; emulate assignment conditional on the prespecified adjustment set.",
+        "assumptions": "Consistency, positivity, no unmeasured confounding conditional on WorkExp, OrgSize, Age, EdLevel and Country, and sufficiently accurate measurement; causal interpretation is limited by contemporaneous exposure and outcome measurement.",
+        "causal_contrast": "Adjusted average difference in JobSat under fully remote versus fully in-person work among eligible respondents.",
+        "eligibility": "Employed professional developers who answered the 2025 survey and have usable RemoteWork and JobSat data.",
+        "follow_up": "No longitudinal follow-up; assess reported JobSat at the same survey.",
+        "outcome": "JobSat, satisfaction on the 0–10 scale.",
+        "time_zero": "Survey-reported current work arrangement at the 2025 survey; JobSat is measured contemporaneously, so temporal ordering is not established.",
+        "treatment_strategies": "Fully remote work versus fully in-person work."
+      },
+      "role": "primary",
+      "statement": "Among employed professional developers, working fully remote rather than fully in-person raises job satisfaction."
+    },
+    {
+      "claim_key": "remote_work->yearly_pay",
+      "claim_type": "association",
+      "dag": null,
+      "decision_rule": {
+        "alpha": 0.05,
+        "direction": "> 0",
+        "metric": "linear_coefficient",
+        "sesoi": 0.05,
+        "sesoi_source": "A log mean difference of 0.05 in yearly pay, corresponding approximately to a 5% difference, prespecified in the hypothesis."
+      },
+      "estimand": {
+        "effect_measure": "linear_coefficient",
+        "exposure": {
+          "contrast": [
+            "In-person",
+            "Remote"
+          ],
+          "variable": "RemoteWork"
+        },
+        "intercurrent": {
+          "note": "No intercurrent event data are available.",
+          "strategy": "Use reported yearly pay as observed; no post-exposure events are censored or adjusted for."
+        },
+        "outcome": {
+          "transform": "log",
+          "variable": "ConvertedCompYearly"
+        },
+        "population": "Employed professional developers answering the 2025 survey with yearly pay between 1,000 and 1,000,000 USD",
+        "summary_measure": "Adjusted linear-regression coefficient for the difference in mean log yearly pay (Remote minus In-person)."
+      },
+      "id": "H2",
+      "interpretation": [
+        {
+          "condition": {
+            "interval_within_sesoi": false,
+            "p_below_adjusted_alpha": true,
+            "sign": "predicted"
+          },
+          "next_step": "replicate",
+          "statement": "This result is exploratory. The data support the hypothesis: the estimate is {{ref:H2.estimate}} with interval {{ref:H2.interval}}, the p value {{ref:H2.p_value}} is below the adjusted level, the sign is positive as predicted, and the interval is not inside the margin of {{ref:H2.sesoi}} around zero.",
+          "verdict": "supported"
+        },
+        {
+          "condition": {
+            "interval_within_sesoi": true,
+            "p_below_adjusted_alpha": true
+          },
+          "next_step": "write_paper",
+          "statement": "This result is exploratory. The effect is real but too small to matter: the estimate is {{ref:H2.estimate}} with interval {{ref:H2.interval}}, and the whole interval lies inside the margin of {{ref:H2.sesoi}} around zero.",
+          "verdict": "trivial"
+        },
+        {
+          "condition": {
+            "p_below_adjusted_alpha": true,
+            "sign": "opposite"
+          },
+          "next_step": "write_paper",
+          "statement": "This result is exploratory. The data contradict the hypothesis: the estimate is {{ref:H2.estimate}} with interval {{ref:H2.interval}}, the p value {{ref:H2.p_value}} is below the adjusted level, and the sign is negative while the hypothesis predicted a positive sign.",
+          "verdict": "contradicted"
+        },
+        {
+          "condition": {
+            "equivalence_interval_within_sesoi": true,
+            "p_below_adjusted_alpha": false
+          },
+          "next_step": "write_paper",
+          "statement": "This result is exploratory. The data show no effect that matters: the p value {{ref:H2.p_value}} is not below the adjusted level, and the equivalence interval lies inside the margin of {{ref:H2.sesoi}} around zero (estimate {{ref:H2.estimate}}, interval {{ref:H2.interval}}).",
+          "verdict": "equivalent"
+        },
+        {
+          "condition": {
+            "otherwise": true
+          },
+          "next_step": "collect_more_data",
+          "statement": "This result is exploratory. The data do not settle the question: the estimate is {{ref:H2.estimate}} with interval {{ref:H2.interval}} and the p value is {{ref:H2.p_value}}, and none of the other verdicts holds.",
+          "verdict": "inconclusive"
+        },
+        {
+          "condition": {
+            "estimate_available": false
+          },
+          "next_step": "revise_plan",
+          "statement": "This result is exploratory. No estimate exists: the program and its declared fallbacks gave no result, so the plan must be revised before the question can be answered.",
+          "verdict": "not_computed"
+        }
+      ],
+      "label": "exploratory",
+      "label_reason": "The diagnosed power at the SESOI is 0.095, below min_power 0.8.",
+      "outcome_requirements": [
+        {
+          "column": "ConvertedCompYearly",
+          "what": "set_invalid_missing on ConvertedCompYearly"
+        }
+      ],
+      "program": {
+        "alpha": 0.05,
+        "baselines": [],
+        "compute_budget": null,
+        "controls": [],
+        "covariates": [
+          "WorkExp",
+          "OrgSize",
+          "Age",
+          "EdLevel",
+          "Country"
+        ],
+        "datasets": [
+          "primary"
+        ],
+        "event_level": null,
+        "experiment_id": "H2-main",
+        "exposure": [
+          "RemoteWork"
+        ],
+        "fallbacks": [],
+        "family": "linear_regression",
+        "hypothesis_ids": [
+          "H2"
+        ],
+        "method": null,
+        "metric": null,
+        "metrics": [],
+        "missing_data": "complete_case",
+        "outcome": [
+          "ConvertedCompYearly"
+        ],
+        "plan_section": "Hypothesis H2",
+        "population": [
+          {
+            "levels": [
+              "Remote",
+              "In-person"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "RemoteWork"
+          },
+          {
+            "levels": [
+              "Employed"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "Employment"
+          },
+          {
+            "levels": [
+              "Developer, full-stack",
+              "Developer, back-end",
+              "Developer, front-end",
+              "Developer, desktop or enterprise applications",
+              "Developer, mobile",
+              "Developer, embedded applications or devices"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "DevType"
+          }
+        ],
+        "reference_level": "In-person",
+        "role": "secondary",
+        "rows": "confirmation",
+        "seeds": null,
+        "sesoi": 0.05,
+        "sesoi_source": "A log mean difference of 0.05 in yearly pay, corresponding approximately to a 5% difference, prespecified in the hypothesis.",
+        "transforms": [
+          {
+            "into": null,
+            "kind": "log",
+            "levels": [],
+            "variables": [
+              "ConvertedCompYearly"
+            ]
+          }
+        ],
+        "type": "analysis"
+      },
+      "protocol": {
+        "population": "Employed professional developers who answered the 2025 survey, with yearly pay between 1,000 and 1,000,000 USD.",
+        "summary": "Adjusted association between work arrangement and mean log yearly pay, controlling for WorkExp, OrgSize, Age, EdLevel and Country; this is not asserted as causal.",
+        "variables": "Self-reported RemoteWork (fully remote versus fully in-person) and ConvertedCompYearly, analyzed on the log scale."
+      },
+      "role": "secondary",
+      "statement": "Among employed professional developers, fully remote workers earn more per year than fully in-person workers."
+    },
+    {
+      "claim_key": "daily_ai_use->job_satisfaction",
+      "claim_type": "association",
+      "dag": null,
+      "decision_rule": {
+        "alpha": 0.05,
+        "direction": "!= 0",
+        "metric": "linear_coefficient",
+        "sesoi": 0.5,
+        "sesoi_source": "Half a point on the 0–10 job-satisfaction scale, prespecified in the hypothesis."
+      },
+      "estimand": {
+        "effect_measure": "linear_coefficient",
+        "exposure": {
+          "contrast": [
+            "Yes, I use AI tools weekly",
+            "Yes, I use AI tools daily"
+          ],
+          "variable": "AISelect"
+        },
+        "intercurrent": {
+          "note": "No intercurrent event data are available.",
+          "strategy": "Use reported survey responses as observed; no post-exposure events are censored or adjusted for."
+        },
+        "outcome": {
+          "transform": null,
+          "variable": "JobSat"
+        },
+        "population": "Employed professional developers who answered the 2025 survey and the AI use question",
+        "summary_measure": "Adjusted difference in mean job satisfaction points (daily versus weekly AI use)."
+      },
+      "id": "H3",
+      "interpretation": [
+        {
+          "condition": {
+            "interval_within_sesoi": false,
+            "p_below_adjusted_alpha": true,
+            "sign": "predicted"
+          },
+          "next_step": "write_paper",
+          "statement": "The data support the hypothesis: the estimate is {{ref:H3.estimate}} with interval {{ref:H3.interval}}, the p value {{ref:H3.p_value}} is below the adjusted level, the hypothesis predicts a difference of either sign, and the interval is not inside the margin of {{ref:H3.sesoi}} around zero.",
+          "verdict": "supported"
+        },
+        {
+          "condition": {
+            "interval_within_sesoi": true,
+            "p_below_adjusted_alpha": true
+          },
+          "next_step": "write_paper",
+          "statement": "The effect is real but too small to matter: the estimate is {{ref:H3.estimate}} with interval {{ref:H3.interval}}, and the whole interval lies inside the margin of {{ref:H3.sesoi}} around zero.",
+          "verdict": "trivial"
+        },
+        {
+          "condition": {
+            "never": true
+          },
+          "next_step": "write_paper",
+          "statement": "This verdict does not apply: the hypothesis predicts a difference of either sign, so no sign can contradict it.",
+          "verdict": "contradicted"
+        },
+        {
+          "condition": {
+            "equivalence_interval_within_sesoi": true,
+            "p_below_adjusted_alpha": false
+          },
+          "next_step": "write_paper",
+          "statement": "The data show no effect that matters: the p value {{ref:H3.p_value}} is not below the adjusted level, and the equivalence interval lies inside the margin of {{ref:H3.sesoi}} around zero (estimate {{ref:H3.estimate}}, interval {{ref:H3.interval}}).",
+          "verdict": "equivalent"
+        },
+        {
+          "condition": {
+            "otherwise": true
+          },
+          "next_step": "collect_more_data",
+          "statement": "The data do not settle the question: the estimate is {{ref:H3.estimate}} with interval {{ref:H3.interval}} and the p value is {{ref:H3.p_value}}, and none of the other verdicts holds.",
+          "verdict": "inconclusive"
+        },
+        {
+          "condition": {
+            "estimate_available": false
+          },
+          "next_step": "revise_plan",
+          "statement": "No estimate exists: the program and its declared fallbacks gave no result, so the plan must be revised before the question can be answered.",
+          "verdict": "not_computed"
+        }
+      ],
+      "label": "confirmatory",
+      "label_reason": "The diagnosed power at the SESOI is 1.000, at or above min_power 0.8.",
+      "outcome_requirements": [],
+      "program": {
+        "alpha": 0.05,
+        "baselines": [],
+        "compute_budget": null,
+        "controls": [],
+        "covariates": [
+          "WorkExp",
+          "Age",
+          "OrgSize"
+        ],
+        "datasets": [
+          "primary"
+        ],
+        "event_level": null,
+        "experiment_id": "H3-main",
+        "exposure": [
+          "AISelect"
+        ],
+        "fallbacks": [],
+        "family": "linear_regression",
+        "hypothesis_ids": [
+          "H3"
+        ],
+        "method": null,
+        "metric": null,
+        "metrics": [],
+        "missing_data": "complete_case",
+        "outcome": [
+          "JobSat_score"
+        ],
+        "plan_section": "Hypothesis H3",
+        "population": [
+          {
+            "levels": [
+              "Yes, I use AI tools daily",
+              "Yes, I use AI tools weekly"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "AISelect"
+          },
+          {
+            "levels": [
+              "Employed"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "Employment"
+          },
+          {
+            "levels": [
+              "Developer, full-stack",
+              "Developer, back-end",
+              "Developer, front-end",
+              "Developer, desktop or enterprise applications",
+              "Developer, mobile",
+              "Developer, embedded applications or devices"
+            ],
+            "max": null,
+            "min": null,
+            "variable": "DevType"
+          }
+        ],
+        "reference_level": "Yes, I use AI tools weekly",
+        "role": "secondary",
+        "rows": "confirmation",
+        "seeds": null,
+        "sesoi": 0.5,
+        "sesoi_source": "Half a point on the 0–10 job-satisfaction scale, prespecified in the hypothesis.",
+        "transforms": [
+          {
+            "into": "JobSat_score",
+            "kind": "scale_mean",
+            "levels": [],
+            "variables": [
+              "JobSat"
+            ]
+          }
+        ],
+        "type": "analysis"
+      },
+      "protocol": {
+        "population": "Employed professional developers who answered the 2025 survey and the AI-use question.",
+        "summary": "Adjusted association between daily AI tool use and mean JobSat, controlling for WorkExp, Age and OrgSize; the hypothesis predicts a difference and does not assert causality.",
+        "variables": "AISelect (daily use versus any other response) and JobSat, satisfaction on the 0–10 scale."
+      },
+      "role": "secondary",
+      "statement": "Among employed professional developers, daily use of AI tools goes with a different job satisfaction than less frequent or no use."
+    }
+  ],
+  "id": "analysis-plan",
+  "pinned": {
+    "dataset-snapshot": "56628db2fae69f63a51e9ee72f98e35525799ed34d16bc9511a439461928ef12",
+    "so2025-hypothesis-set": "c5f4051ef1b55063dd60ea5a7316165714da8aea502a36e75ac9d2b296f32843"
+  },
+  "robustness": {
+    "H1": {
+      "forks": [
+        {
+          "change": "Use the same linear model and fixed target population, omitting adjustment covariates as a sensitivity comparison.",
+          "name": "Reduced adjustment",
+          "program": {
+            "alpha": 0.05,
+            "baselines": [],
+            "compute_budget": null,
+            "controls": [],
+            "covariates": [],
+            "datasets": [
+              "primary"
+            ],
+            "event_level": null,
+            "experiment_id": "H1-fork-1",
+            "exposure": [
+              "RemoteWork"
+            ],
+            "fallbacks": [],
+            "family": "linear_regression",
+            "hypothesis_ids": [
+              "H1"
+            ],
+            "method": null,
+            "metric": null,
+            "metrics": [],
+            "missing_data": "complete_case",
+            "outcome": [
+              "JobSat_score"
+            ],
+            "plan_section": "Hypothesis H1 robustness",
+            "population": [
+              {
+                "levels": [
+                  "Remote",
+                  "In-person"
+                ],
+                "max": null,
+                "min": null,
+                "variable": "RemoteWork"
+              },
+              {
+                "levels": [
+                  "Employed"
+                ],
+                "max": null,
+                "min": null,
+                "variable": "Employment"
+              },
+              {
+                "levels": [
+                  "Developer, full-stack",
+                  "Developer, back-end",
+                  "Developer, front-end",
+                  "Developer, desktop or enterprise applications",
+                  "Developer, mobile",
+                  "Developer, embedded applications or devices"
+                ],
+                "max": null,
+                "min": null,
+                "variable": "DevType"
+              }
+            ],
+            "reference_level": "In-person",
+            "role": "exploratory",
+            "rows": "confirmation",
+            "seeds": null,
+            "sesoi": 0.5,
+            "sesoi_source": "Half a point on the 0–10 job-satisfaction scale, prespecified in the hypothesis.",
+            "transforms": [
+              {
+                "into": "JobSat_score",
+                "kind": "scale_mean",
+                "levels": [],
+                "variables": [
+                  "JobSat"
+                ]
+              }
+            ],
+            "type": "analysis"
+          }
+        }
+      ],
+      "missing_data": {
+        "anomaly_ids": [],
+        "mechanism_note": "Complete-case exclusion may induce selection bias if missingness depends jointly on work arrangement, covariates, or potential satisfaction; describe missingness and limit inference to complete cases.",
+        "strategy": "complete_case"
+      },
+      "negative_control": {
+        "reason": "A respondent's trust in AI outputs is a negative-control outcome for work arrangement; it should not be caused by remote-work arrangement.",
+        "variable": "AIAcc"
+      },
+      "sensitivity": {
+        "method": "confounding_evalue"
+      }
+    },
+    "H2": {
+      "forks": [
+        {
+          "change": "Replace adjusted linear regression with an unadjusted rank-based two-group comparison on log yearly pay as a distributional sensitivity analysis.",
+          "name": "Rank-based comparison",
+          "program": {
+            "alpha": 0.05,
+            "baselines": [],
+            "compute_budget": null,
+            "controls": [],
+            "covariates": [],
+            "datasets": [
+              "primary"
+            ],
+            "event_level": null,
+            "experiment_id": "H2-fork-1",
+            "exposure": [
+              "RemoteWork"
+            ],
+            "fallbacks": [],
+            "family": "rank_difference",
+            "hypothesis_ids": [
+              "H2"
+            ],
+            "method": null,
+            "metric": null,
+            "metrics": [],
+            "missing_data": "complete_case",
+            "outcome": [
+              "ConvertedCompYearly"
+            ],
+            "plan_section": "Hypothesis H2 robustness",
+            "population": [
+              {
+                "levels": [
+                  "Remote",
+                  "In-person"
+                ],
+                "max": null,
+                "min": null,
+                "variable": "RemoteWork"
+              },
+              {
+                "levels": [
+                  "Employed"
+                ],
+                "max": null,
+                "min": null,
+                "variable": "Employment"
+              },
+              {
+                "levels": [
+                  "Developer, full-stack",
+                  "Developer, back-end",
+                  "Developer, front-end",
+                  "Developer, desktop or enterprise applications",
+                  "Developer, mobile",
+                  "Developer, embedded applications or devices"
+                ],
+                "max": null,
+                "min": null,
+                "variable": "DevType"
+              }
+            ],
+            "reference_level": "In-person",
+            "role": "exploratory",
+            "rows": "confirmation",
+            "seeds": null,
+            "sesoi": 0.05,
+            "sesoi_source": "A log mean difference of 0.05 in yearly pay, corresponding approximately to a 5% difference, prespecified in the hypothesis.",
+            "transforms": [
+              {
+                "into": null,
+                "kind": "log",
+                "levels": [],
+                "variables": [
+                  "ConvertedCompYearly"
+                ]
+              }
+            ],
+            "type": "analysis"
+          }
+        }
+      ],
+      "missing_data": {
+        "anomaly_ids": [],
+        "mechanism_note": "Complete-case analysis may select on compensation reporting and covariate completeness; if those depend on pay and work arrangement, the association among complete cases may be biased.",
+        "strategy": "complete_case"
+      },
+      "negative_control": {
+        "reason": "Belief that AI threatens one's career is not plausibly caused by reported work arrangement and serves as a negative-control outcome.",
+        "variable": "AIThreat"
+      },
+      "sensitivity": null
+    },
+    "H3": {
+      "forks": [
+        {
+          "change": "Use the same contrast and scored satisfaction outcome with no covariates as an unadjusted sensitivity analysis.",
+          "name": "Reduced adjustment",
+          "program": {
+            "alpha": 0.05,
+            "baselines": [],
+            "compute_budget": null,
+            "controls": [],
+            "covariates": [],
+            "datasets": [
+              "primary"
+            ],
+            "event_level": null,
+            "experiment_id": "H3-fork-1",
+            "exposure": [
+              "AISelect"
+            ],
+            "fallbacks": [],
+            "family": "linear_regression",
+            "hypothesis_ids": [
+              "H3"
+            ],
+            "method": null,
+            "metric": null,
+            "metrics": [],
+            "missing_data": "complete_case",
+            "outcome": [
+              "JobSat_score"
+            ],
+            "plan_section": "Hypothesis H3 robustness",
+            "population": [
+              {
+                "levels": [
+                  "Yes, I use AI tools daily",
+                  "Yes, I use AI tools weekly"
+                ],
+                "max": null,
+                "min": null,
+                "variable": "AISelect"
+              },
+              {
+                "levels": [
+                  "Employed"
+                ],
+                "max": null,
+                "min": null,
+                "variable": "Employment"
+              },
+              {
+                "levels": [
+                  "Developer, full-stack",
+                  "Developer, back-end",
+                  "Developer, front-end",
+                  "Developer, desktop or enterprise applications",
+                  "Developer, mobile",
+                  "Developer, embedded applications or devices"
+                ],
+                "max": null,
+                "min": null,
+                "variable": "DevType"
+              }
+            ],
+            "reference_level": "Yes, I use AI tools weekly",
+            "role": "exploratory",
+            "rows": "confirmation",
+            "seeds": null,
+            "sesoi": 0.5,
+            "sesoi_source": "Half a point on the 0–10 job-satisfaction scale, prespecified in the hypothesis.",
+            "transforms": [
+              {
+                "into": "JobSat_score",
+                "kind": "scale_mean",
+                "levels": [],
+                "variables": [
+                  "JobSat"
+                ]
+              }
+            ],
+            "type": "analysis"
+          }
+        }
+      ],
+      "missing_data": {
+        "anomaly_ids": [],
+        "mechanism_note": "Complete-case exclusion may bias the observed association if response or covariate missingness depends on AI-use frequency and satisfaction; report missingness and interpret as complete-case.",
+        "strategy": "complete_case"
+      },
+      "negative_control": {
+        "reason": "Perceived AI career threat is used as a negative-control outcome, expected not to be caused by daily versus less frequent AI tool-use response.",
+        "variable": "AIThreat"
+      },
+      "sensitivity": null
+    }
+  },
+  "version": 1
+}
