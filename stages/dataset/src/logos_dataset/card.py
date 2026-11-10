@@ -428,6 +428,8 @@ def render_markdown(
     method_lines: Sequence[str] = (),
     group_lines: Sequence[str] = (),
     variant_lines: Sequence[str] = (),
+    fix_lines: Sequence[str] = (),
+    order_lines: Sequence[str] = (),
 ) -> str:
     """The card as text a researcher reads. Aggregates only; never a data row.
 
@@ -442,6 +444,8 @@ def render_markdown(
     if key_points:
         lines += ["", "## What to know first", "", *impact.lines(key_points)]
     lines += _first_page(card, fitness, accepted_by, attributes, snapshot)
+    if fix_lines:
+        lines += ["", "## Values code changed by itself", "", *fix_lines]
     if attributes is not None:
         lines += ["", "## Source attributes", "", *_attribute_lines(attributes)]
     if snapshot is not None and attributes is not None:
@@ -451,6 +455,8 @@ def render_markdown(
         lines += ["", "## Variants of your question", "", *variant_lines]
     if group_lines:
         lines += ["", "## Proposed groups of labels", "", *group_lines]
+    if order_lines:
+        lines += ["", "## Ordered labels coded as numbers", "", *order_lines]
     if method_lines:
         lines += ["", "## What the documentation says of the method", "", *method_lines]
     if attributes is not None:

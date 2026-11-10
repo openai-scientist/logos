@@ -831,6 +831,22 @@ METHOD_CARDS = (
         consumers=("logos_dataset.handoff:build_data_card",),
     ),
     MethodCard(
+        "order_encodings",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            Requirement(
+                "Code ordered text labels as numbers only as a proposal: every label once, numbers "
+                "that rise and agree with the numbers of each label.",
+                "should",
+                "check",
+                "orders:_agree",
+            ),
+        ),
+        roadmap="observed_data",
+        consumers=("logos_dataset.handoff:build_snapshot",),
+    ),
+    MethodCard(
         "question_variants",
         _DATASHEETS,
         _DATASHEETS_SOURCE,

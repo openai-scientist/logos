@@ -32,6 +32,8 @@ from logos_dataset.ask import (
     strings,
 )
 from logos_dataset.card import listed_levels
+from logos_dataset.data.kind_library import NAMES as KIND_NAMES
+from logos_dataset.data.kind_library import prompt_list
 from logos_dataset.prompts import load, render
 from logos_dataset.workspace import TIME_AXES, variable_shown
 
@@ -244,6 +246,15 @@ FIELD_RULES: tuple[tuple[str, ToolRule], ...] = (
             "send every listed value once, lowest first",
         ),
     ),
+    (
+        "semantic_type",
+        ToolRule(
+            f"semantic_type: one of {prompt_list()}. Code keeps the limits of each kind and checks "
+            "that it fits the values; it never reads a number you write.",
+            _one_of("semantic_type", KIND_NAMES),
+            "use a kind of the list, or other",
+        ),
+    ),
 )
 NAME_RULE = ToolRule(
     "Use only the variable names given in the card.",
@@ -361,6 +372,7 @@ VARIABLES_SCHEMA = obj(
                     ),
                     "role": {"type": "string", "enum": ["input", "target", "none"]},
                     "time_axis": {"type": "string", "enum": list(TIME_AXES)},
+                    "semantic_type": {"type": "string", "enum": list(KIND_NAMES)},
                 },
                 ["name"],
             ),
@@ -383,6 +395,7 @@ class Log:
         self.time_axes: dict[str, str] = {}  # the time axis the model gave a variable, by name
         self.answered: set[str] = set()  # the variables a valid item of a reply covered
         self.refused_units: set[str] = set()  # a unit was sent and refused: no unit is no answer
+        self.kinds: dict[str, str] = {}  # the kind the model named for a variable, by name
 
     def merge(self, other: Log) -> None:
         """Add what ``other`` recorded after what this log holds, as if its calls had run next."""
@@ -394,6 +407,7 @@ class Log:
         self.time_axes.update(other.time_axes)
         self.answered |= other.answered
         self.refused_units |= other.refused_units
+        self.kinds.update(other.kinds)
 
 
 class BatchAnswer(BaseModel):
@@ -537,6 +551,8 @@ def describe_batch(
             log.units[item["name"]] = item["unit"].strip()
         if item.get("time_axis") in TIME_AXES:
             log.time_axes[item["name"]] = item["time_axis"]
+        if item.get("semantic_type") in KIND_NAMES:
+            log.kinds[item["name"]] = item["semantic_type"]
     for name, order in proposed.items():
         log.gaps.append(
             f"describe: {name}: a model read the values as ordered ({', '.join(order)}); the "

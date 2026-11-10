@@ -24,8 +24,10 @@ from logos_dataset.tools.dictionary import (
 )
 from logos_dataset.tools.fitness import fitness_tools
 from logos_dataset.tools.gaps import EXPLAIN_FINDING, gap_tools
+from logos_dataset.tools.kinds import UNDO_KIND_FIX, kind_tools
 from logos_dataset.tools.label_groups import GROUP_LABELS, label_group_tools
 from logos_dataset.tools.method_notes import QUOTE_METHOD, method_tools
+from logos_dataset.tools.orders import ENCODE_ORDER, order_tools
 from logos_dataset.tools.population import ASK_POPULATION, population_tools
 from logos_dataset.tools.provenance import SET_PROVENANCE, provenance_tools
 from logos_dataset.tools.public import IMPORT_PUBLIC_DATA, SEARCH_PUBLIC_DATA, public_tools
@@ -67,6 +69,8 @@ ACTIONS = {
         READ_DOCUMENT,
         READ_SAMPLE,
         STATE_BLANK_MEANING,
+        UNDO_KIND_FIX,
+        ENCODE_ORDER,
     )
 }
 
@@ -74,6 +78,8 @@ ACTIONS = {
 def dataset_tools() -> list[HarnessTool]:
     return [
         *dictionary_tools(),
+        *kind_tools(),
+        *order_tools(),
         *design_tools(),
         *provenance_tools(),
         *sensitive_tools(),

@@ -206,6 +206,23 @@ _WORDS: dict[str, Checkpoint] = {
         risk="A row can hold something personal even in public data, so identifiers and "
         "free text are never read.",
     ),
+    "dataset.encode_order": Checkpoint(
+        decides="Code the ordered text labels of a column as numbers.",
+        why="A column such as years of experience written as words cannot be read as a number "
+        "until each label has one.",
+        if_approved="The coding goes on the data card as a proposal for you to confirm. The "
+        "values of the column do not change.",
+        risk="The number of an open label such as 'more than fifty years' is only a floor, so a "
+        "mean can come out too low.",
+    ),
+    "dataset.undo_kind_fix": Checkpoint(
+        decides="Undo a change code made to the values of a column.",
+        why="Code set to missing the few values that lie outside the limits of the column's "
+        "kind, such as an age above any person's; you may know they are right.",
+        if_approved="The values come back. The check stays, and the values that fail it are a "
+        "finding on the data card.",
+        risk="A value that really is wrong stays in the table and can pull a result.",
+    ),
     "dataset.ask_population": Checkpoint(
         decides="Say who your question is about.",
         why="The result speaks only for the people you choose, so this choice sets whom every "
@@ -307,6 +324,8 @@ HEADERS: dict[str, str] = {
     "dataset.group_labels": "Groups",
     "dataset.propose_variant": "Variants",
     "dataset.read_sample": "Sample",
+    "dataset.undo_kind_fix": "Undo",
+    "dataset.encode_order": "Order",
     "dataset.ask_population": "Audience",
     "dataset.define_outcome": "Outcome",
     "dataset.join_public_data": "Join",

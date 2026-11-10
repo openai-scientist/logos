@@ -26,7 +26,7 @@ from logos_engine.harness import (
 from logos_tables.checks import compile_dictionary
 from pydantic import BaseModel, Field
 
-from logos_dataset import derived, describe, documents, progress
+from logos_dataset import derived, describe, documents, kinds, progress
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
     OWNED_RULE,
@@ -208,11 +208,16 @@ def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
     if no_unit:  # the prompt asks for no unit where the values have none
         entries = [{"kind": "no_unit", "columns": [n], "reason": NO_UNIT_REASON} for n in no_unit]
         put(ws, "check_waivers", [*(ws.get("check_waivers") or []), *entries], Actor.agent)
+    # code judges each kind the model named and applies the limits of those that fit
+    kinds.store(ctx, ws, {n: log.kinds[n] for n in names if n in log.kinds})
     derived.refresh_order_candidates(ctx, ws)
+    held = kinds.records(ws)
     return {
         "described": len(described),
         "not_described": [n for n in names if n not in described],
         "no_unit": no_unit,
+        "kinds_refused": [n for n in names if n in held and not held[n].get("fit")],
+        "values_fixed_by_code": kinds.undoable(ws),
         "gaps": log.gaps[:5],
     }
 

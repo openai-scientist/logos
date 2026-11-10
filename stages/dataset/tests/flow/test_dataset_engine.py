@@ -388,6 +388,7 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert states.pop("gap_search") == "not_applicable"  # every requirement has a column
     assert states.pop("method_notes") == "not_applicable"  # no documentation was read
     assert states.pop("label_groups") == "not_applicable"  # no column lists many labels
+    assert states.pop("order_encodings") == "not_applicable"  # no column has ordered labels
     assert states.pop("question_variants") == "not_applicable"  # most rows answer
     assert len(states) == 12 and set(states.values()) == {"green"}, states
     card = DataCard.model_validate(json.loads(body))
@@ -448,6 +449,7 @@ async def test_a_validation_file_sent_without_a_licence_does_not_stop_the_work_o
     assert states.pop("gap_search") == "not_applicable"
     assert states.pop("method_notes") == "not_applicable"  # no documentation was read
     assert states.pop("label_groups") == "not_applicable"  # no column lists many labels
+    assert states.pop("order_encodings") == "not_applicable"  # no column has ordered labels
     assert states.pop("question_variants") == "not_applicable"  # most rows answer
     assert len(states) == 12 and set(states.values()) == {"green"}, states
     assert asked == 3  # the same three questions as a run whose files carry a licence

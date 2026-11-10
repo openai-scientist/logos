@@ -50,6 +50,7 @@ from logos_dataset import (
     mapping,
     method_notes,
     names,
+    orders,
     plain,
     progress,
     propose,
@@ -178,6 +179,13 @@ withheld too.
   requirement. A rule marked file describes the values the file holds, so it never rules one out.
   The scale that the floor and ceiling screening reads is a range the researcher confirmed; a range
   you mark file or model does not move it.
+  One exception: describe_columns also names the kind of each column (semantic_type: an age in
+  years, a percent, a count). Code keeps the limits of each kind in its own library, checks that
+  the kind fits the values and, when at most auto_fix_share_max of them lie outside, sets those
+  to missing with a recipe step and a check marked registry; you write neither. A kind that does
+  not fit is refused and, when many values lie outside, is a finding that the column may be in
+  another unit. An exposure or an outcome keeps its values and gets a sensitivity request. When
+  the researcher asks for it, undo such a change with undo_kind_fix.
   A rule the researcher confirmed, and a failing rule marked codebook, change only when the
   researcher answers: set_dictionary_row and replace_check refuse to change them. Leave such a
   rule, or propose a check under another id and ask with confirm_rule.
@@ -351,6 +359,7 @@ _ON_SOURCES = [
     ("gap_readings", "gap_readings", gaps.check_gap_readings),
     ("method_notes", "method_notes", method_notes.check_method_notes),
     ("label_groups", "label_groups", label_groups.check_label_groups),
+    ("order_encodings", "order_encodings", orders.check_order_encodings),
     ("question_variants", "question_variants", variants.check_variants),
     ("fitness", "fitness", items.check_fitness),
     ("disclosure", "data_card", items.check_disclosure),
@@ -363,6 +372,7 @@ _REQUIRES = {
     "gap_readings": ("sources", "question_map", "split"),
     "method_notes": ("sources", "question_map"),
     "label_groups": ("sources", "question_map"),
+    "order_encodings": ("sources", "question_map"),
     "question_variants": ("sources", "question_map", "split"),
 }
 #: Items whose repair is one call that needs no judgment: code makes it, and no agent task starts.
@@ -394,6 +404,7 @@ _LABELS = {
     "gap_readings": "the plain reading of each gap of the questionnaire",
     "method_notes": "what the documentation says of how the data were collected",
     "label_groups": "the groups proposed for the many labels of a column",
+    "order_encodings": "the numbers for the ordered text labels of a column",
     "question_variants": "the variants of your question that more rows can answer",
 }
 #: Items one repair task owns together, each group with its goal: the agent may change any

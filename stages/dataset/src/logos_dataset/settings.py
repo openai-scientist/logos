@@ -31,6 +31,12 @@ class DatasetSettings(BaseModel):
     # rows a model may read of the exploration part, only for a source on the platform with an
     # open licence; an upload and a local file stay aggregate only; 0 turns it off
     public_sample_rows: int = Field(20, ge=0)
+    # the most of a column's values code sets to missing by the limit of the kind a model named for
+    # it (an age above what any person lived); above it the kind is refused as not fitting the data
+    auto_fix_share_max: float = Field(0.01, ge=0, le=1)
+    # an agent codes the ordered text labels of a column of the question as numbers; code checks
+    # the coding and the researcher confirms it; the values do not change
+    encode_orders: bool = True
     top_findings: int = Field(5, ge=1)  # findings the data card puts first, ranked by their impact
     max_levels: int = Field(30, ge=2)  # values listed per variable
     text_codes_max: int = Field(5, ge=0)  # text codes allowed in an otherwise numeric column
