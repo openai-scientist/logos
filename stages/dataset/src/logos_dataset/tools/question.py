@@ -15,7 +15,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_dataset import derived, propose, tables
+from logos_dataset import derived, propose, screen, tables
 from logos_dataset.case import read_case
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import cut_columns, refuse, unknown_columns
@@ -144,6 +144,7 @@ def _map_question(ctx: RunContext, args: MapArgs) -> dict[str, Any]:
     if changed:
         put(ws, "dictionary", dictionary)
     derived.refresh_split(ctx, ws)
+    screen.refresh(ctx, ws)
     split = ws.get("split") or {}
     return {
         "ok": True,
@@ -199,6 +200,7 @@ def _define_outcome(ctx: RunContext, args: OutcomeArgs) -> dict[str, Any]:
     flags = found["flags"]
     put(ws, "leakage", {"outcome": args.column, "flags": flags}, Actor.code)
     derived.refresh_split(ctx, ws)
+    screen.refresh(ctx, ws)
     return {"ok": True, "outcome": args.column, "concerns": concerns, "leakage_flags": flags}
 
 

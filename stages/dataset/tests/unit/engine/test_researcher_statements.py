@@ -17,6 +17,7 @@ from tests.support import call, prepared
 
 SPEAKS_FOR_THE_RESEARCHER = {
     "dataset.confirm_key_meaning",
+    "dataset.confirm_rule",
     "dataset.confirm_source_attributes",
     "dataset.confirm_sensitive",
     "dataset.set_survey_design",

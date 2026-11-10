@@ -96,6 +96,7 @@ def test_the_prelude_asks_the_runner_once_per_kind(both):
         "hash",
         "missingness",
         "text_variants",
+        "screening",
     ]
     # one job for all the columns of the same name in the validation source
     assert {c.op for c in ctx.sent[2].table.calls} == {"overlap"}

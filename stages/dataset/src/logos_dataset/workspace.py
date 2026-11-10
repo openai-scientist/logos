@@ -3,14 +3,16 @@
 The objects: ``intent``, ``limits``, ``sources``, ``columns``, ``identifiers``, ``profile``,
 ``table_model``, ``anomalies``, ``data_card``, ``dictionary``, ``source_attributes``,
 ``repeated_units``, ``data_checks``, ``cleaning_recipe``, ``plan_requirements``, ``questions``,
-``question_map``, ``sensitive``, ``outcome``, ``leakage``, ``split``, ``harmonisation``,
-``fitness`` and ``public_data``. Every value is JSON-able aggregates; no row of a table is ever
-in one."""
+``question_map``, ``sensitive``, ``outcome``, ``leakage``, ``split``, ``pair_complete``,
+``harmonisation``, ``fitness``, ``findings``, ``skipped_checks``, ``timeline`` and
+``public_data``. Every value is JSON-able aggregates; no row of a table is ever in one."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
+from logos_contract.handoff_dataset import Finding
 from logos_engine.harness import Actor, Workspace
 
 from logos_dataset.jsonsafe import to_jsonable
@@ -34,20 +36,34 @@ LIMIT_FIELDS = (
     "split_effect_size",
     "split_alpha",
     "split_power",
-    "missing_pattern_high",
-    "missing_pattern_low",
     "leakage_threshold",
     "harmonise_min_overlap",
     "order_violation_max",
     "cut_share_max",
     "numeric_cut_share_max",
     "ordinal_max_levels",
+    "pair_strength_per_parameter",
+    "pair_floor_per_parameter",
+    "pair_missing_share_max",
     "discover",
     "discover_passes",
     "discover_per_source",
     "discover_max_shown",
     "discover_max_bytes",
 )
+#: The category of the finding each kind of anomaly becomes; any other kind is plausibility.
+_ANOMALY_CATEGORY = {
+    "missing": "completeness",
+    "suspect_code": "conformance",
+    "text_variants": "conformance",
+    "outside_scope": "conformance",
+    "measure_assumed": "conformance",
+    "possible_pii": "conformance",
+    "token_as_missing": "conformance",
+    "duplicate_keys": "conformance",
+}
+#: The anomaly written from a finding of the check ``missing_model``: that finding is its record.
+_FOUND_BY_SCREENING = "structured_missingness"
 
 
 def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.agent) -> None:
@@ -108,12 +124,45 @@ def anomalies_of(ws: Workspace) -> list[dict[str, Any]]:
     return list(ws.get("anomalies") or [])
 
 
+def _anomaly_finding(anomaly: dict[str, Any]) -> Finding:
+    kind = anomaly["kind"]
+    return Finding(
+        id=anomaly["id"],
+        check_id=kind,
+        category=_ANOMALY_CATEGORY.get(kind, "plausibility"),
+        columns=anomaly.get("columns") or [],
+        counts=anomaly.get("counts") or {},
+    )
+
+
 def put_anomalies(ws: Workspace, found: list[dict[str, Any]], drop_prefix: str = "") -> None:
-    """Replace the anomalies whose id starts with ``drop_prefix`` by ``found``; others stay."""
+    """Replace the anomalies whose id starts with ``drop_prefix`` by ``found``; others stay. Each
+    becomes a finding of the same id, in the same replacement."""
     kept = [a for a in anomalies_of(ws) if not (drop_prefix and a["id"].startswith(drop_prefix))]
     by_id = {a["id"]: a for a in kept}
     by_id.update({a["id"]: a for a in found})
     put(ws, "anomalies", list(by_id.values()), Actor.code)
+    findings = [_anomaly_finding(a) for a in found if a["kind"] != _FOUND_BY_SCREENING]
+    put_findings(ws, findings, drop_prefix)
+
+
+def findings_of(ws: Workspace) -> list[dict[str, Any]]:
+    return list(ws.get("findings") or [])
+
+
+def put_findings(ws: Workspace, found: Sequence[Finding], drop_prefix: str = "") -> None:
+    """The one way to record findings: replace those whose id starts with ``drop_prefix`` by
+    ``found``, others stay. A count between 1 and ``min_cell - 1`` is stored as None."""
+    min_cell = limits_of(ws).min_cell
+    by_id = {
+        f["id"]: f for f in findings_of(ws) if not (drop_prefix and f["id"].startswith(drop_prefix))
+    }
+    for finding in found:
+        counts = {
+            k: None if v is None or 0 < v < min_cell else v for k, v in finding.counts.items()
+        }
+        by_id[finding.id] = finding.model_copy(update={"counts": counts}).model_dump(mode="json")
+    put(ws, "findings", list(by_id.values()), Actor.code)
 
 
 def is_exploring(ws: Workspace) -> bool:

@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from logos_contract.artifacts import AccessRecord, DataCard, Disclosure, Split, Variable
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import Fitness
 from logos_tables.profiling import is_merged, repeated_units
 from logos_tables.split import coarsest_unit, make_split
@@ -212,9 +213,12 @@ def render_markdown(
             ", ".join(v.flags),
         ]
         lines.append("| " + " | ".join(_cell(c) for c in row) + " |")
-    scale = [v for v in card.variables if v.measure == "scale" and v.summary.mean is not None]
+    scale = [
+        v for v in card.variables if v.measure in NUMERIC_MEASURES and v.summary.mean is not None
+    ]
     if scale:
-        lines += ["", "## Scale variables", ""]
+        counted = any(v.measure == "count" for v in scale)
+        lines += ["", f"## {'Scale and count' if counted else 'Scale'} variables", ""]
         lines += ["| Name | Valid | Mean | SD | Min | P25 | Median | P75 | Max |"]
         lines += ["|" + " --- |" * 9]
         for v in scale:

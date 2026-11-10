@@ -29,7 +29,7 @@ from logos_tables.quality import suppress_counts
 from logos_tables.reading import Loaded
 from pydantic import ValidationError
 
-from logos_dataset import local, tables
+from logos_dataset import documents, local, screen, tables
 from logos_dataset.card import build_card
 from logos_dataset.case import objective_of, read_case
 from logos_dataset.data.sources import Location, Origin, Role, SourceInfo, file_sha256
@@ -39,6 +39,7 @@ from logos_dataset.sensitive import code_marks
 from logos_dataset.workspace import LIMIT_FIELDS, PRIMARY, put, put_anomalies
 
 NORMALISATION = "straight quotes, plain spaces, single spacing, no edge whitespace"
+DOCUMENTATION = "documentation"  # the role of an extra source that is not a table
 
 
 @dataclass(frozen=True)
@@ -113,14 +114,16 @@ def _plan(ctx: RunContext) -> list[tuple[Planned, Path | None]]:
     """The sources the run came with, the primary first; empty when it came with no dataset."""
     info = local.dataset_info(ctx)
     files = [i for i in ctx.inputs if i.ref.schema_id == PLATFORM_DATASET]
-    extras = _extra_sources(ctx)
+    every_extra = _extra_sources(ctx)
+    extras = [e for e in every_extra if e.role != DOCUMENTATION]
     ids = _source_ids(extras)
     by_artifact = {i.ref.artifact_id: i for i in files}
-    if missing := [e.artifact_id for e in extras if e.artifact_id not in by_artifact]:
+    if missing := [e.artifact_id for e in every_extra if e.artifact_id not in by_artifact]:
         raise StepError(
             "VALIDATION_ERROR", "These extra sources were not sent as inputs: " + ", ".join(missing)
         )
-    own = [i for i in files if i.ref.artifact_id not in ids]
+    named = {e.artifact_id for e in every_extra}
+    own = [i for i in files if i.ref.artifact_id not in named]
     version = info.get("dataset_version_id")
     planned: list[tuple[Planned, Path | None]] = []
     if local.is_local(ctx):
@@ -225,12 +228,38 @@ def read_sources(
     ]
     put(ws, "table_model", {"tables": entries, "keys": keys, "joins": []}, Actor.code)
     _harmonisation(ctx, ws, done)
+    _read_documents(ctx, ws, planned)
+
+
+def _read_documents(
+    ctx: RunContext, ws: Workspace, planned: list[tuple[Planned, Path | None]]
+) -> None:
+    """The documentation of the run: its documentation sources and the texts beside the data file
+    in a zip. A file that cannot be read becomes a gap of the data card."""
+    paths = {i.ref.artifact_id: i.path for i in ctx.inputs}
+    members = [
+        documents.Member(e.filename, "document", paths[e.artifact_id].read_bytes())
+        for e in _extra_sources(ctx)
+        if e.role == DOCUMENTATION
+    ]
+    gaps: list[str] = []
+    primary, path = planned[0]
+    card = ws.get("data_card")
+    if path is not None and primary.filename.lower().endswith(".zip"):
+        codebook = (card.get("source") or {}).get("codebook")
+        found, gaps = documents.members_of_zip(path, codebook, ctx.settings.document_max_bytes)
+        members += found
+    records, unread = documents.stored(members, ctx.settings.document_max_chars)
+    put(ws, documents.DOCUMENTS, records, Actor.code)
+    if gaps or unread:
+        put(ws, "data_card", {**card, "gaps": [*card["gaps"], *gaps, *unread]}, Actor.code)
 
 
 #: What stands in for an anomaly answer the output firewall withheld: no anomaly from it.
 _WITHOUT_ANSWER: dict[str, dict[str, Any]] = {
-    "missingness": {"patterns": [], "n_missing": {}},
+    "missingness": {},
     "text_variants": {"variants": []},
+    "screening": {"screening": None},
 }
 
 
@@ -241,9 +270,9 @@ def _survey(
     identifiers: list[str],
     variables: list[Variable],
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Quality and candidate keys of every source; for the primary also its hash, the
-    structured missingness, the numeric oddities and the text variants, with the gaps of the
-    answers the output firewall withheld. One job when the table is on a runner. The anomaly
+    """Quality and candidate keys of every source; for the primary also its hash, the numeric
+    oddities, the text variants and the screening, with the gaps of the answers the output firewall
+    withheld. One job when the table is on a runner. The anomaly
     answers can be left out with a gap. Quality, keys and hash are what every later step and the
     recipe's provenance stand on, so a withheld one ends the stage with ``TableAnswerWithheld``."""
     s = ctx.settings
@@ -258,10 +287,7 @@ def _survey(
             tables.call(
                 "missingness",
                 numeric=numeric,
-                high=s.missing_pattern_high,
-                low=s.missing_pattern_low,
                 min_cell=s.min_cell,
-                max_levels=s.max_levels,
                 identifiers=identifiers,
                 missing_codes={v.name: v.missing_values for v in variables if v.missing_values},
                 max_columns=s.numeric_compare_max,
@@ -269,6 +295,9 @@ def _survey(
                 skew_max=s.skew_max,
             ),
             tables.call("text_variants"),
+            screen.screening_call(
+                s, numeric, [v.name for v in variables if v.type == "date"], identifiers
+            ),
         ]
     answers: list[dict[str, Any]] = []
     gaps: list[str] = []
@@ -319,7 +348,7 @@ def _primary(
     withheld: list[str],
 ) -> None:
     """The data card draft, the first dictionary, the empty recipe and the anomalies."""
-    hashed, missing, variants = answers
+    hashed, missing, variants, screened = answers
     frame = read.raw if read.raw is not None else pd.DataFrame()
     loaded = Loaded.from_report(frame, read.report)
     loaded.source = loaded.source.model_copy(
@@ -348,6 +377,7 @@ def _primary(
         *_found_unit_gaps(read.variables, surveyed["quality"]),
         *limit_gaps,
         *withheld,
+        *screen.card_gaps(screened),
     ]
     card = build_card(
         loaded,
@@ -379,19 +409,17 @@ def _primary(
         "rows": hashed["rows"],
     }
     put(ws, "cleaning_recipe", recipe, Actor.code)
-    found = [
+    texts = [
         {
-            "id": f"missing:{p['column']}:by:{p['by']}",
-            "kind": p["kind"],
-            "columns": [p["column"], p["by"]],
-            "counts": {"n_missing": missing["n_missing"][p["column"]]},
-            "levels": p["levels"],
-            "source": "code",
+            **v,
+            "text": f"{v['columns'][0]} holds text with curly quotes or odd spaces: one answer "
+            "may count as two levels until a normalise_text step cleans it",
         }
-        for p in missing["patterns"]
+        for v in variants["variants"]
     ]
     put(ws, "anomalies", [], Actor.code)
-    put_anomalies(ws, found + oddities + variants["variants"] + column_anomalies(read.variables))
+    put_anomalies(ws, oddities + texts + column_anomalies(read.variables))
+    screen.record(ws, screened)
 
 
 _COLUMN_REASONS = {

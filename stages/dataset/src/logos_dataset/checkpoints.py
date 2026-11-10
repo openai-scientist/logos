@@ -86,6 +86,15 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         ),
         risk="A badly chosen check can flag good values or miss bad ones.",
     ),
+    "dataset.replace_check": Checkpoint(
+        decides="Replace a check the assistant proposed by a corrected one.",
+        why="A check whose rule is wrong flags good values, and most rows then fail it.",
+        if_approved=(
+            "Code runs the new check on the table at once and the old check stops counting. The "
+            "cleaning recipe keeps both, and the data itself is not changed."
+        ),
+        risk="A corrected rule that is too loose can miss values that are wrong.",
+    ),
     "dataset.record_no_rule": Checkpoint(
         decides="Record that a numeric column has no valid range or no unit.",
         why="Each numeric column of the question needs a range and a unit, or a stated reason "
@@ -99,6 +108,18 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "in the data.",
         if_approved="The step joins the recipe. It can be undone, and it never selects rows.",
         risk="A step that fixes a value that was in fact correct changes your results.",
+    ),
+    "dataset.record_requirement": Checkpoint(
+        decides="Tell the analysis plan that a stated rule rules out some values of a column.",
+        why="Cleaning does not cut values the plan depends on, so the plan has to deal with them.",
+        if_approved="The analysis plan must handle these values. No value changes now.",
+        risk="A requirement based on a wrong rule makes the plan treat correct values as wrong.",
+    ),
+    "dataset.confirm_rule": Checkpoint(
+        decides="Say whether a rule about the values of a column is true of your data.",
+        why="Only a rule from a codebook or from you can set a value to missing.",
+        if_approved="The rule counts as yours, and values that break it may be set to missing.",
+        risk="If the rule is wrong, correct values can be set to missing.",
     ),
     "dataset.propose_questions": Checkpoint(
         decides="Let a model suggest research questions for your data.",
@@ -151,6 +172,14 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="The verdict is recorded as accepted.",
         risk="A verdict can hide limits that matter, and the data may not answer your question "
         "well. Read the limits first.",
+    ),
+    "dataset.read_document": Checkpoint(
+        decides="Read the documentation that came with your dataset.",
+        why="A rule stated there can correct a wrong value, and only a passage that really stands "
+        "there counts.",
+        if_approved="The assistant reads the text. Nothing in your data changes.",
+        risk="A scanned or partly unreadable document gives less to quote, so more rules stay "
+        "findings.",
     ),
     "dataset.search_public_data": Checkpoint(
         decides="Search public data repositories for datasets.",

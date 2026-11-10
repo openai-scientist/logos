@@ -26,9 +26,15 @@ from importlib import metadata
 from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
 from logos_engine.framing import RULE
-from logos_engine.harness import ContractItem, HarnessSpec, agent_fix, to_engine_spec
+from logos_engine.harness import (
+    ContractItem,
+    ContractOutcome,
+    HarnessSpec,
+    agent_fix,
+    to_engine_spec,
+)
 
-from logos_dataset import handoff, items, names, story
+from logos_dataset import documents, handoff, items, names, story
 from logos_dataset.checkpoints import CHECKPOINTS
 from logos_dataset.guards import GUARDS
 from logos_dataset.prelude import PRELUDE
@@ -74,40 +80,59 @@ min_cell minus 1 is never shown.
   Every numeric column except a key has a unit with a source mark, or a no_unit entry with a
   reason (record_no_rule); describe_columns asks the model for the units.
 - Rules: a valid range, valid levels or uniqueness comes with a source mark (file, codebook or
-  model). Use the mark codebook only when a codebook was read for the dataset. A value outside the
+  model). Use the mark codebook only when documentation was read for the dataset (read_document
+  shows it). A rule or a statement marked codebook carries quote: a passage of at least
+  quote_min_chars characters copied from one page of the documentation. Code refuses a quote that
+  is not there. A quote of a range states its bounds and a quote of levels states every level,
+  including those the row already holds. Where you find no passage, mark the rule model; it then
+  stays a finding. A value outside the
   levels counts as missing in every analysis: levels marked file list every value the file holds,
-  and a range or levels that leave out most rows of a column need a codebook.
+  and a range or levels that leave out most rows of a column need a codebook. A level is a value
+  as the file spells it, not its label. The object data_card lists the values of each column with
+  their row counts (variables, values); rare values are merged into one entry.
 - Data checks: dictionary rules and the checks you add with propose_check are run by code and
   return counts of failing rows. Every question column is covered by at least one check. A failing
   check is an anomaly. Consistency rules (one column must not exceed another) and validity rules
-  (a range or levels) come with a source mark. A check that reads no row (a range on a text or
-  date column) covers nothing.
+  (a range or levels) come with a source mark. A range or levels check follows the rules of a
+  dictionary rule: a check not marked codebook that leaves out most rows of its column is refused,
+  and the refusal names the values the file holds. A check that reads no row (a range on a text
+  or date column) covers nothing, so propose_check does not keep it.
   Every numeric exposure, outcome or covariate has a range check with min and max, or a no_bound
   entry with a reason. Record these entries with record_no_rule, only when no bound makes sense
   for the data. Code also reports order candidates, pairs of numeric columns with the same unit
   that are almost always in one order (anomaly kind order_candidate; the first column is usually
   the smaller); you may add a not_greater check for one. A question variable (exposure or
-  outcome) needs a plausible range: it has no no_bound entry, and values outside the range become a
-  plan requirement, not a cleaning step.
+  outcome) needs a plausible range: it has no no_bound entry, and values outside the range stay
+  in the table.
+- Who may change a value: only a rule marked codebook or one the researcher confirmed with
+  confirm_rule can cut a value, and its failing check is a validity anomaly. A failing rule
+  marked model or file cuts nothing: it is a plausibility finding, with no recipe step and no plan
+  requirement. A rule marked file describes the values the file holds, so it never rules one out.
+  Code decides the rest: a suspect_code or extreme_values anomaly of a question column keeps its
+  values and becomes a sensitivity request, and every question column with missing cells has a
+  sensitivity request, because a table cannot show why a cell is empty. You write neither.
 - Cleaning recipe: it fixes wrong values only. Each step cites an existing anomaly of its own
-  column, and a set_missing_codes step that answers a suspect_code anomaly lists that anomaly's
-  value among its codes; any other step is refused. It never cuts
-  or selects rows and never sets a value of a question variable (exposure or outcome) to missing:
-  such a step is refused and kept as a requirement for the analysis plan. A missing-code step
-  (set_missing_codes), a failed-check step (set_invalid_missing) and a cast on a question variable
-  are all such steps. To write a plan requirement, write that step anyway (set_invalid_missing
-  citing the anomaly and its check, or set_missing_codes citing a suspect_code anomaly): code
-  refuses it and records the requirement. Every validity anomaly, every suspect_code anomaly and
-  every token_as_missing anomaly has a recipe step or a plan requirement.
-  Cleaning never looks at the outcome.
+  column; any other step is refused. A set_missing_codes or set_invalid_missing step cites a
+  validity or token_as_missing anomaly. A cast that would turn a filled value into missing is
+  refused. It never cuts or selects rows and never sets a value of a question variable (exposure
+  or outcome) to missing: such a step is refused. A missing-code step (set_missing_codes), a
+  failed-check step (set_invalid_missing) and a cast on a question variable are all such steps.
+  Answer the anomaly of such a value with record_requirement, which records it for the analysis
+  plan. Every validity anomaly and every token_as_missing anomaly has a recipe step or a plan
+  requirement. Cleaning never looks at the outcome.
+  A set_invalid_missing step citing a check that does not stand now (it was replaced) is refused.
   A set_invalid_missing step on a key column, or on a check that most rows fail, is refused: such a
   check shows a wrong rule, so correct the rule instead. A set_invalid_missing step that would cut
   more than cut_share_max of the filled values of a categorical column is refused the same way: the
   values stay and the concern stays a finding. A step that would cut more than
   numeric_cut_share_max of the filled values of a numeric column is refused too: correct the range.
+  Correct a rule with replace_check. Only a check you proposed can be replaced; a check from the
+  dictionary changes through its dictionary row. The recipe keeps both the old and the new check.
+  replace_check never cuts a value of a question variable.
 - Numeric oddities: code reports four more anomalies. A suspect_code is one value that many rows
-  share at an end of the column, far from every other value (set_missing_codes citing it, when
-  it is a code for a missing answer). A near_copy is a pair of columns that move almost together,
+  share at an end of the column, far from every other value; it needs no step by you, and a
+  codebook range that rules it out cuts it. A near_copy is a pair of columns that move almost
+  together,
   a scale_shift is a column that looks recorded in another unit in some rows, and a unit_break is a
   column that jumps with its spread at one point of an ordered column; all three appear in the
   fitness reasons and need no recipe step.
@@ -172,8 +197,11 @@ min_cell minus 1 is never shown.
   gaps may share a search); a self-selected or unknown sample may get one with reason
   representativeness. Found datasets are suggestions: they change nothing in the run.
 
-When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item, say
-so with cannot_repair. Finish when the item you were given is met.
+When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item,
+say so with cannot_repair; in a task for an outcome, name that item. Finish when the item or
+the outcome you were given is met: an outcome is met when each of its items is green or not
+applicable. In a task for an outcome, finish also when code has a call ready for a red item
+of it: code makes that call next, not you.
 
 """
     + RULE
@@ -209,6 +237,26 @@ _LABELS = {
     "harmonisation": "the pairing of columns with the validation source",
     "gap_search": "the search for public data for the gaps",
 }
+#: Items one repair task owns together, each group with its goal: the agent may change any
+#: object of the group, so a red item whose repair needs another item's object is reachable.
+OUTCOMES = (
+    ContractOutcome(
+        "meaning",
+        "every column has a meaning, a type and a time axis, and the question names its columns",
+    ),
+    ContractOutcome(
+        "validity",
+        "every anomaly has a correct check and a recipe step or a plan requirement",
+    ),
+)
+_OUTCOME_OF = {
+    "table_model": "meaning",
+    "profile_quality": "meaning",
+    "dictionary": "meaning",
+    "question_map": "meaning",
+    "data_checks": "validity",
+    "cleaning_recipe": "validity",
+}
 CONTRACT = [
     ContractItem("sources", "sources", items.check_sources, label="the data sources"),
     *(
@@ -219,6 +267,7 @@ CONTRACT = [
             ("sources",),
             _BY_CODE.get(key),
             _LABELS.get(key, ""),
+            outcome=_OUTCOME_OF.get(key, ""),
         )
         for key, covers, check in _ON_SOURCES
     ),
@@ -237,12 +286,14 @@ def build_spec() -> EngineSpec:
         engine_key=ENGINE_KEY,
         version=_version(),
         contract=CONTRACT,
+        outcomes=OUTCOMES,
         prelude=PRELUDE,
         tools=dataset_tools(),
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,
         guards=GUARDS,
+        hidden=frozenset({documents.DOCUMENTS}),  # read through read_document, which cuts it
         reviewers=[AUDITOR],
         system_prompt=SYSTEM_PROMPT,
         # The card is the hand-off: the runner rebuilds the split from it and the later stages

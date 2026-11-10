@@ -109,6 +109,28 @@ def test_a_batch_with_one_bad_entry_stores_the_good_ones_and_names_the_bad_one(s
     assert row_of(ws, "JobSat").get("min") is None
 
 
+def test_a_rule_field_sent_as_null_needs_no_rule_source(state):
+    # a model sends every field of the schema; null rule fields set no rule
+    ctx, ws = state
+    nulls = {"min": None, "max": None, "levels": None, "unique": None}
+    mark = row_of(ws, "WorkExp").get("source_mark")
+    result = call(
+        ctx,
+        ws,
+        "set_dictionary_row",
+        rows=[
+            {"column": "WorkExp", "time_axis": "before", **nulls},
+            {"column": "JobSat", **nulls, "min": 1},
+        ],
+    )
+    assert [a["column"] for a in result["accepted"]] == ["WorkExp"]
+    assert row_of(ws, "WorkExp")["time_axis"] == "before"
+    assert row_of(ws, "WorkExp").get("source_mark") == mark
+    # positive control: a real rule among the nulls still needs its source
+    by = {r["entry"]: r for r in result["refused"]}
+    assert "rule_source" in by["JobSat"]["error"]
+
+
 def test_a_check_batch_with_one_bad_entry_adds_the_good_ones_and_names_the_bad_one(state):
     ctx, ws = state
     result = call(
@@ -123,7 +145,12 @@ def test_a_check_batch_with_one_bad_entry_adds_the_good_ones_and_names_the_bad_o
                 "source_mark": "model",
             },
             {"kind": "levels", "columns": ["RemoteWork"], "source_mark": "model"},
-            {"kind": "range", "columns": ["Pay"], "params": {"max": 9}, "source_mark": "model"},
+            {
+                "kind": "range",
+                "columns": ["Pay"],
+                "params": {"max": 10_000_000},
+                "source_mark": "model",
+            },
         ],
     )
     assert result["ok"]

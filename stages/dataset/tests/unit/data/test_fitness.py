@@ -141,6 +141,12 @@ def test_plan_requirement_off_question_columns_is_no_limit():
     assert fitness(qmap(), {}, [{"column": "other"}], OK)[0] == Fitness.fit
 
 
+def test_a_plan_requirement_on_a_question_column_names_the_column():
+    verdict, reasons, rules = fitness(qmap(), {}, [{"column": "o"}, {"column": "other"}], OK)
+    assert verdict == Fitness.fit_with_limits and rules == ["plan_requirement"]
+    assert reasons == ["a question column needs a plan requirement: o"]
+
+
 def test_a_unit_break_is_a_limit_that_states_its_text():
     text = "weight jumps at month 19"
     jump = {"kind": "unit_break", "columns": ["weight", "month"], "text": text}

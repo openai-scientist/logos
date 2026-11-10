@@ -1,0 +1,73 @@
+"""The snapshot carries one fitness entry per pair of the question map."""
+
+from __future__ import annotations
+
+from logos_contract.handoff import content_hash
+
+from logos_dataset import handoff
+from logos_dataset.workspace import put
+from tests.support import mapped, prepared
+
+
+def _claim(value):
+    return {"value": value, "source": "codebook", "status": "confirmed"}
+
+
+def test_the_snapshot_has_the_pair_of_the_question_map_with_its_complete_rows(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    counted = ws.get("pair_complete")
+    assert [p[:2] for p in counted["pairs"]] == [["RemoteWork", "JobSat"]]
+    assert 0 < counted["pairs"][0][2] <= counted["rows"]
+    pair = handoff.build_snapshot(ws).pair_fitness[0]
+    assert (pair.exposure, pair.outcome) == ("RemoteWork", "JobSat")
+    assert pair.sample_strength.status != "unknown" and pair.missing.status != "unknown"
+
+
+def test_with_no_timeline_the_snapshot_never_states_a_causal_ceiling(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    pair = handoff.build_snapshot(ws).pair_fitness[0]
+    assert pair.timing.status == "unknown" and pair.claim_ceiling != "causal"
+
+
+def test_the_snapshot_reads_the_skipped_checks_of_the_workspace_and_none_means_not_run(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    put(ws, "skipped_checks", None)  # the prelude screened the table; None is a screening not run
+    assert "has not run" in handoff.build_snapshot(ws).pair_fitness[0].cluster.reason
+    put(ws, "skipped_checks", [])
+    assert "has not run" not in handoff.build_snapshot(ws).pair_fitness[0].cluster.reason
+    skipped = {"check_id": "cluster_icc", "columns": [], "reason": "check_failed"}
+    put(ws, "skipped_checks", [skipped])
+    cluster = handoff.build_snapshot(ws).pair_fitness[0].cluster
+    assert cluster.status != "ok" and "check_failed" in cluster.reason
+
+
+def test_a_confirmed_order_in_the_workspace_reaches_the_timing_of_the_pair(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    timeline = {
+        "tiers": ["early", "late"],
+        "columns": {"RemoteWork": _claim("early"), "JobSat": _claim("late")},
+    }
+    put(ws, "timeline", timeline)
+    assert handoff.build_snapshot(ws).pair_fitness[0].timing.status == "ok"
+
+
+def test_a_finding_in_the_workspace_reaches_the_pair_and_changes_the_hash(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    put(ws, "findings", [])  # the prelude screened the table; start from no finding at all
+    before = handoff.build_snapshot(ws)
+    assert before.pair_fitness[0].measurement.status == "ok"
+    found = {
+        "id": "floor_ceiling:JobSat",
+        "check_id": "floor_ceiling",
+        "category": "plausibility",
+        "columns": ["JobSat"],
+    }
+    put(ws, "findings", [found])
+    after = handoff.build_snapshot(ws)
+    assert after.pair_fitness[0].measurement.status == "limited"
+    assert content_hash(after) != content_hash(before)

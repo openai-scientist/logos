@@ -16,7 +16,7 @@ from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
-from logos_dataset.data.recipe import recipe_refusal, refusal_requirement
+from logos_dataset.data.recipe import recipe_refusal
 from logos_dataset.derived import decide, digest, split_inputs, verdict
 from logos_dataset.handoff import build_data_card, build_snapshot
 from logos_dataset.tools.fitness import AcceptArgs
@@ -43,8 +43,9 @@ from logos_dataset.workspace import (
 
 _SHA = re.compile(r"[a-f0-9]{64}")
 #: The anomaly kinds that need a recipe step or a plan requirement. A near_copy, a scale_shift or a
-#: unit_break has none: it is stated in the fitness reasons instead.
-ANSWERED_KINDS = ("validity", "suspect_code", TOKEN_ANOMALY)
+#: unit_break is stated in the fitness reasons instead; a suspect_code or extreme_values anomaly
+#: becomes a sensitivity request; a plausibility anomaly stays a finding.
+ANSWERED_KINDS = ("validity", TOKEN_ANOMALY)
 _DIMENSIONS = ("completeness", "validity", "consistency", "uniqueness")
 _RULE_FIELDS = ("min", "max", "levels", "unique")
 _SHOWN_PROBLEMS = 3
@@ -215,12 +216,8 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
         reason = recipe_refusal(RecipeStep.model_validate(raw), known, roles, by_id)
         if reason:
             problems.append(
-                f"step {number} ({raw['kind']} on {raw['column']}) is refused: {reason}"
-                + (
-                    "; to withdraw it, send the same step again with write_recipe_step"
-                    if refusal_requirement(RecipeStep.model_validate(raw), reason)
-                    else ""
-                )
+                f"step {number} ({raw['kind']} on {raw['column']}) is refused: {reason}; to "
+                "withdraw it, send the same step again with write_recipe_step"
             )
     if recipe.get("hash") != recipe.get("replayed_hash"):
         problems.append("the replay of the recipe does not give the same table")
@@ -235,8 +232,8 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
     asked = [a["id"] for a in open_validity if _on_question_variable(a, roles)]
     problems.append(
         _named(
-            "a recipe step or a plan requirement must answer these validity, suspect_code and "
-            "token_as_missing anomalies",
+            "a recipe step or a plan requirement must answer these validity and token_as_missing "
+            "anomalies",
             [a["id"] for a in open_validity if a["id"] not in asked],
         )
         or ""
@@ -244,8 +241,7 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
     problems.append(
         _named(
             "a plan requirement must answer these anomalies of a question variable "
-            "(write it with write_recipe_step, kind set_invalid_missing, citing the anomaly and "
-            "its check: code refuses the step and records the plan requirement)",
+            "(record_requirement, citing the anomaly)",
             asked,
         )
         or ""

@@ -153,7 +153,13 @@ def fitness(
         rules.append("covariate_gap")
         reasons.append("a covariate has no column")
     question_columns = {r.get("column") for r in question_map} - {None}
-    if any(_get(p, "column") in question_columns for p in plan_requirements):
+    needing = sorted(
+        {str(c) for p in plan_requirements if (c := _get(p, "column")) in question_columns}
+    )
+    if needing:
         rules.append("plan_requirement")
-        reasons.append("a question column needs a plan requirement")
+        reasons.append(
+            f"{'a question column needs' if len(needing) == 1 else 'question columns need'} a "
+            f"plan requirement: {', '.join(needing)}"
+        )
     return (Fitness.fit_with_limits if rules else Fitness.fit), reasons, rules

@@ -5,9 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 from logos_engine.harness import Workspace
-from logos_tables.checks import DataCheck
+from logos_tables.checks import DataCheck, level_text
+from logos_tables.profiling import is_merged
 
+from logos_dataset.documents import documents_of
 from logos_dataset.workspace import dictionary_of, put
+
+_SHOWN_VALUES = 5  # values named in a refusal of a rule marked file
 
 
 def refuse(reason: str) -> dict[str, Any]:
@@ -30,7 +34,79 @@ def batch_outcome(accepted: list[dict[str, Any]], refused: list[dict[str, Any]])
 
 
 def has_codebook(ws: Workspace) -> bool:
-    return bool(((ws.get("data_card") or {}).get("source") or {}).get("codebook"))
+    """Whether the run read any documentation: a rule marked codebook has a text to quote."""
+    return bool(documents_of(ws))
+
+
+def _held_levels(found: dict[str, Any]) -> str:
+    """The levels a column holds as the data card publishes them: each listed value with its
+    label and its row count, and the merged entry of the rare levels as it stands."""
+    parts = []
+    for x in found.get("values") or []:
+        if x.get("missing"):
+            continue
+        text = f"{x['value']}={x['label']}" if x.get("label") else x["value"]
+        parts.append(f"{text} ({x['count']} rows)" if x.get("count") is not None else text)
+    return ", ".join(parts)
+
+
+def _range_refusal(found: dict[str, Any], low: float | None, high: float | None) -> str | None:
+    """Why the file contradicts a range rule: half of the column or more lies outside it."""
+    summary = found.get("summary") or {}
+    median = summary.get("median")
+    if median is None or (low is None and high is None):
+        return None
+    if (low is not None and low > median) or (high is not None and high < median):
+        return (
+            f"this range leaves out most rows of {found['name']}: the file holds values from "
+            f"{summary.get('min'):g} to {summary.get('max'):g}; give a range that fits the column"
+        )
+    return None
+
+
+def rule_refusal(
+    ws: Workspace,
+    column: str,
+    source: str,
+    *,
+    low: float | None = None,
+    high: float | None = None,
+    levels: list[Any] | None = None,
+) -> str | None:
+    """Why the file contradicts a range or a levels rule on ``column``. Code may later cut what a
+    rule leaves out and the analysis treats a value outside the levels as missing, so a wrong
+    rule silently drops rows. A rule marked file lists every value the file holds; a rule that
+    leaves out most rows needs a codebook, and a codebook may rule out most of a column. A level
+    matches a value as a levels check reads it, so a label in place of its value matches
+    nothing."""
+    if source == "codebook":
+        return None
+    variables = (ws.get("data_card") or {}).get("variables") or []
+    found = next((v for v in variables if v["name"] == column), {})
+    if not found:
+        return None
+    if reason := _range_refusal(found, low, high):
+        return reason
+    if not levels:
+        return None
+    allowed = {level_text(v) for v in levels}
+    listed = [
+        x for x in found.get("values") or [] if not x.get("missing") and not is_merged(x["value"])
+    ]
+    outside = [x for x in listed if level_text(x["value"]) not in allowed]
+    if not outside:
+        return None
+    if source == "file":
+        names = ", ".join(x["value"] for x in outside[:_SHOWN_VALUES])
+        return f"the file also holds {names}: a rule marked file lists every value the file holds"
+    lost = sum(x.get("count") or 0 for x in outside)
+    if lost * 2 > sum(x.get("count") or 0 for x in listed):
+        return (
+            f"these levels leave out most rows of {column}, and the analysis would treat them as "
+            f"missing; the file holds {_held_levels(found)}: list the values the column holds, "
+            "as the file spells them, or give no levels"
+        )
+    return None
 
 
 def cut_columns(ws: Workspace) -> set[str]:
@@ -64,6 +140,7 @@ __all__ = [
     "put",
     "refusal_of",
     "refuse",
+    "rule_refusal",
     "small_counts_hidden",
     "unknown_columns",
 ]

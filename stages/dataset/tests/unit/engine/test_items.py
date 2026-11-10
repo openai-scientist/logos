@@ -8,20 +8,25 @@ import copy
 import numpy as np
 import pandas as pd
 import pytest
+from logos_tables.checks import DataCheck
 from logos_tables.split import mask_digest, parts_shared, split_labels
 
 from logos_dataset import derived, handoff, items, tables
 from logos_dataset.derived import decision_of
+from logos_dataset.tools.common import check_entry
 from logos_dataset.workspace import PRIMARY, dictionary_of, put, put_anomalies
 from tests.fixtures import pair
 from tests.support import (
     call,
+    held_values,
     mapped,
     meanings,
     one_check,
     one_no_rule,
     one_row,
     prepared,
+    stated,
+    with_codebook,
     with_row,
 )
 
@@ -159,10 +164,9 @@ def test_row_numbering_is_not_a_key_across_sources(state):
 # -- cleaning recipe ----------------------------------------------------------------------------
 
 
-def test_an_empty_recipe_is_red_only_for_the_code_the_table_plants(state):
-    """Six rows of Pay hold 2000000 far from the rest: the one anomaly that needs an answer."""
-    reason = red(items.check_cleaning_recipe, state[1])
-    assert reason.endswith("code:Pay:2000000")
+def test_an_empty_recipe_is_green_when_the_table_plants_only_a_suspect_code(state):
+    """Six rows of Pay hold 2000000 far from the rest: a doubt that needs no answer by the agent."""
+    assert items.check_cleaning_recipe(state[1]).ok
 
 
 def test_a_step_that_cites_no_anomaly_is_red(state):
@@ -189,20 +193,23 @@ def test_a_recipe_changed_after_its_replay_is_red(state):
 def test_a_validity_anomaly_needs_a_step_or_a_plan_requirement(state):
     ctx, ws = state
     meanings(ws)
-    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="model")
+    with_codebook(ws)
+    quote = stated(ws, 1000, 1_000_000)
+    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="codebook", quote=quote)
     assert "check:range:Pay" in red(items.check_cleaning_recipe, ws)
-    call(ctx, ws, "write_recipe_step", kind="select_rows", column="Pay", cites="check:range:Pay")
-    assert "check:range:Pay" not in red(items.check_cleaning_recipe, ws)
+    assert call(ctx, ws, "record_requirement", column="Pay", cites="check:range:Pay")["ok"]
+    assert "check:range:Pay" not in (items.check_cleaning_recipe(ws).reason or "")
 
 
 def test_a_validity_anomaly_of_a_question_variable_says_how_to_write_its_plan_requirement(state):
     ctx, ws = state
     mapped(ctx, ws)
+    with_codebook(ws)
     args = {"kind": "range", "columns": ["JobSat"], "params": {"min": 1, "max": 5}}
-    one_check(ctx, ws, source_mark="model", **args)
+    one_check(ctx, ws, source_mark="codebook", quote=stated(ws, 1, 5), **args)
     reason = red(items.check_cleaning_recipe, ws)
     assert "a plan requirement must answer" in reason and "check:range:JobSat" in reason
-    assert "write_recipe_step, kind set_invalid_missing" in reason
+    assert "record_requirement" in reason
     found = call(
         ctx,
         ws,
@@ -212,7 +219,9 @@ def test_a_validity_anomaly_of_a_question_variable_says_how_to_write_its_plan_re
         cites="check:range:JobSat",
         check_id="range:JobSat",
     )
-    assert "recorded as a plan requirement" in found["error"]
+    assert "record_requirement" in found["error"]
+    assert "check:range:JobSat" in red(items.check_cleaning_recipe, ws)
+    assert call(ctx, ws, "record_requirement", column="JobSat", cites="check:range:JobSat")["ok"]
     assert "check:range:JobSat" not in (items.check_cleaning_recipe(ws).reason or "")
 
 
@@ -221,13 +230,15 @@ def test_a_levels_rule_that_cuts_a_quarter_of_a_categorical_column_is_refused_an
 ):
     ctx, ws = state
     meanings(ws)
+    with_codebook(ws)
     one_check(
         ctx,
         ws,
         kind="levels",
         columns=["Education"],
         params={"allowed": ["Bachelor’s degree", "Bachelor's degree", "Master’s degree"]},
-        source_mark="model",
+        source_mark="codebook",
+        quote=stated(ws, "Bachelor's degree", "Master's degree"),
     )
     result = call(
         ctx,
@@ -245,7 +256,9 @@ def test_a_levels_rule_that_cuts_a_quarter_of_a_categorical_column_is_refused_an
 def test_a_range_that_cuts_two_fifths_of_a_numeric_column_is_refused_and_the_values_stay(state):
     ctx, ws = state
     meanings(ws)
-    one_row(ctx, ws, column="Pay", min=1000, max=84_000, rule_source="model")
+    with_codebook(ws)
+    quote = stated(ws, 1000, 84_000)
+    one_row(ctx, ws, column="Pay", min=1000, max=84_000, rule_source="codebook", quote=quote)
     result = call(
         ctx,
         ws,
@@ -262,7 +275,9 @@ def test_a_range_that_cuts_two_fifths_of_a_numeric_column_is_refused_and_the_val
 def test_a_numeric_impossible_code_below_the_share_is_still_cut(state):
     ctx, ws = state
     meanings(ws)
-    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="model")
+    with_codebook(ws)
+    quote = stated(ws, 1000, 1_000_000)
+    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="codebook", quote=quote)
     result = call(
         ctx,
         ws,
@@ -286,7 +301,9 @@ def test_an_agent_cannot_write_the_duplicate_step(state):
 def test_a_step_that_a_later_role_turns_into_a_cut_of_a_question_variable_is_red(state):
     ctx, ws = state
     meanings(ws)
-    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="model")
+    with_codebook(ws)
+    quote = stated(ws, 1000, 1_000_000)
+    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="codebook", quote=quote)
     result = call(
         ctx,
         ws,
@@ -440,7 +457,7 @@ def test_every_question_column_needs_a_check_and_the_outcome_needs_leakage_flags
         ws,
         kind="levels",
         columns=["RemoteWork"],
-        params={"allowed": ["Remote"]},
+        params={"allowed": held_values(ws, "RemoteWork")},
         source_mark="model",
     )
     one_check(ctx, ws, kind="not_missing", columns=["JobSat"], source_mark="model")
@@ -499,7 +516,7 @@ def test_no_unit_entries_and_order_candidates_appear_in_the_snapshot(state):
             ws,
             kind="range",
             columns=[column],
-            params={"min": 0, "max": 99},
+            params={"min": 0, "max": 10_000_000},
             source_mark="model",
         )
     put(ws, "leakage", {"outcome": "JobSat", "flags": []})
@@ -725,6 +742,7 @@ CODE = {
     "counts": {"n_rows": 30},
     "source": "code",
 }
+RULED = {**CODE, "id": "check:book", "kind": "validity"}
 COPY = {
     "id": "near_copy:Pay+WorkExp",
     "kind": "near_copy",
@@ -733,17 +751,16 @@ COPY = {
 }
 
 
-def test_a_suspect_code_needs_a_step_or_a_plan_requirement_and_a_near_copy_does_not(state):
+def test_a_suspect_code_and_a_near_copy_need_no_answer_and_a_rule_does(state):
     ctx, ws = state
-    planted = "code:Pay:2000000"  # the fixture's own suspect code
-    put_anomalies(ws, [COPY])
-    assert COPY["id"] not in red(items.check_cleaning_recipe, ws)
-    put_anomalies(ws, [CODE])
-    assert CODE["id"] in red(items.check_cleaning_recipe, ws)
-    for cites in (CODE["id"], planted):
-        step = {"kind": "set_missing_codes", "column": "Pay", "codes": ["999", "2000000"]}
-        found = call(ctx, ws, "write_recipe_step", cites=cites, **step)
-        assert found.get("ok"), found
+    put_anomalies(ws, [COPY, CODE])
+    assert items.check_cleaning_recipe(ws).ok
+    put_anomalies(ws, [RULED])
+    assert RULED["id"] in red(items.check_cleaning_recipe, ws)
+    step = {"kind": "set_missing_codes", "column": "Pay", "codes": ["999"]}
+    found = call(ctx, ws, "write_recipe_step", cites=CODE["id"], **step)
+    assert "the values stay" in found["error"]
+    assert call(ctx, ws, "write_recipe_step", cites=RULED["id"], **step).get("ok")
     assert items.check_cleaning_recipe(ws).ok
 
 
@@ -759,22 +776,24 @@ def _step_then_pay_becomes_the_outcome(ctx, ws, cites):
 
 def test_a_step_refused_after_a_role_change_leaves_the_recipe_when_resent(state):
     ctx, ws = state
-    put_anomalies(ws, [CODE])
-    step = _step_then_pay_becomes_the_outcome(ctx, ws, CODE["id"])
+    put_anomalies(ws, [RULED])
+    step = _step_then_pay_becomes_the_outcome(ctx, ws, RULED["id"])
     reason = red(items.check_cleaning_recipe, ws)
     assert "is refused" in reason and "withdraw it" in reason
     found = call(ctx, ws, "write_recipe_step", **step)
     assert found.get("ok") and "withdrawn" in found, found
     assert ws.get("cleaning_recipe")["steps"] == []
-    assert ws.get("plan_requirements")[0]["anomaly_id"] == CODE["id"]
-    assert CODE["id"] not in red(items.check_cleaning_recipe, ws)  # the fixture's own code is open
+    assert not ws.get("plan_requirements")
+    assert RULED["id"] in red(items.check_cleaning_recipe, ws)
+    assert call(ctx, ws, "record_requirement", column="Pay", cites=RULED["id"])["ok"]
+    assert items.check_cleaning_recipe(ws).ok
 
 
 def test_withdrawing_a_refused_step_does_not_hide_a_cleaning_still_open(state):
     ctx, ws = state
-    other = {**CODE, "id": "code:Pay:777", "value": "777"}
-    put_anomalies(ws, [CODE, other])
-    step = _step_then_pay_becomes_the_outcome(ctx, ws, CODE["id"])
+    other = {**RULED, "id": "check:other"}
+    put_anomalies(ws, [RULED, other])
+    step = _step_then_pay_becomes_the_outcome(ctx, ws, RULED["id"])
     call(ctx, ws, "write_recipe_step", **step)
     assert "withdraw it" not in red(items.check_cleaning_recipe, ws)  # the stale step is gone
     assert other["id"] in red(items.check_cleaning_recipe, ws)  # the open anomaly is not hidden
@@ -782,8 +801,8 @@ def test_withdrawing_a_refused_step_does_not_hide_a_cleaning_still_open(state):
 
 def test_a_refused_step_stays_red_until_it_is_withdrawn(state):
     ctx, ws = state
-    put_anomalies(ws, [CODE])
-    _step_then_pay_becomes_the_outcome(ctx, ws, CODE["id"])
+    put_anomalies(ws, [RULED])
+    _step_then_pay_becomes_the_outcome(ctx, ws, RULED["id"])
     assert "is refused" in red(items.check_cleaning_recipe, ws)
     assert len(ws.get("cleaning_recipe")["steps"]) == 1
 
@@ -1093,7 +1112,6 @@ def test_a_step_on_another_column_cannot_answer_a_suspect_code(state):
     )
     assert "concerns Pay, not Education" in found["error"]
     assert ws.get("cleaning_recipe")["steps"] == []
-    assert CODE["id"] in red(items.check_cleaning_recipe, ws)
     # the same step citing the anomaly of its own column is accepted
     ok = call(
         ctx,
@@ -1106,7 +1124,7 @@ def test_a_step_on_another_column_cannot_answer_a_suspect_code(state):
     assert ok.get("ok"), ok
 
 
-def test_a_missing_code_step_must_list_the_value_of_the_suspect_code_it_answers(state):
+def test_a_missing_code_step_cannot_answer_a_suspect_code(state):
     ctx, ws = state
     put_anomalies(ws, [CODE])
     found = call(
@@ -1115,28 +1133,18 @@ def test_a_missing_code_step_must_list_the_value_of_the_suspect_code_it_answers(
         "write_recipe_step",
         kind="set_missing_codes",
         column="Pay",
-        codes=["998"],
+        codes=["999.0"],
         cites=CODE["id"],
     )
-    assert "lists that value among its codes" in found["error"]
-    assert CODE["id"] in red(items.check_cleaning_recipe, ws)
-    ok = call(
-        ctx,
-        ws,
-        "write_recipe_step",
-        kind="set_missing_codes",
-        column="Pay",
-        codes=["998.0", "999.0"],
-        cites=CODE["id"],
-    )
-    assert ok.get("ok"), ok
+    assert "the values stay" in found["error"]
+    assert ws.get("cleaning_recipe")["steps"] == []
 
 
 def test_a_range_that_reads_no_row_covers_nothing(state):
     ctx, ws = state
     mapped(ctx, ws)
     with_row(ws, "RemoteWork", type="numeric", role="covariate")
-    one_check(
+    proposed = one_check(
         ctx,
         ws,
         kind="range",
@@ -1144,6 +1152,16 @@ def test_a_range_that_reads_no_row_covers_nothing(state):
         params={"min": 0, "max": 9},
         source_mark="model",
     )
+    assert "reads no row" in str(proposed["refused"])  # a proposed one is not kept
+    # one stored by an earlier version still runs, and it covers nothing
+    blind = DataCheck(
+        id="range:RemoteWork",
+        kind="range",
+        columns=["RemoteWork"],
+        params={"min": 0, "max": 9},
+        source_mark="model",
+    )
+    derived.run_checks(ctx, ws, [*derived.proposed_checks(ws), check_entry(blind, "proposed")])
     one_check(ctx, ws, kind="not_missing", columns=["JobSat"], source_mark="model")
     put(ws, "leakage", {"outcome": "JobSat", "flags": []})
     stored = ws.get("data_checks")

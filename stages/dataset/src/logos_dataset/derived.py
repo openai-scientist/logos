@@ -11,23 +11,28 @@ from typing import Any
 
 from logos_contract import TableRecipe
 from logos_contract.handoff import Fitness
+from logos_contract.handoff_dataset import Finding, PairFitness, SensitivityRequest, Timeline
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_tables.checks import DataCheck, compile_dictionary
+from logos_tables.quality import suppress_counts
 from logos_tables.recipe import DROP_DUPLICATES, RecipeStep
 from logos_tables.split import PART_NAMES, coarsest_unit
 
 from logos_dataset import tables
 from logos_dataset.data.fitness import fitness
+from logos_dataset.data.pair_fitness import PairFacts, covariates_of, pair_fitness, pairs_of
 from logos_dataset.data.split import SplitDecision, decide_split
 from logos_dataset.workspace import (
     PRIMARY,
     anomalies_of,
     dictionary_of,
+    findings_of,
     is_exploring,
     limits_of,
     put,
     put_anomalies,
+    put_findings,
     question_columns,
     question_rows,
     sources_of,
@@ -41,7 +46,17 @@ ANOMALY_KIND = {
     "unique": "duplicate_keys",
     "not_missing": "missing",
 }
+#: The sources whose rule may change a value. A rule only a model states is a reading; a rule marked
+#: file describes the values the file holds, so a value that fails it contradicts the mark.
+CUT_SOURCES = ("codebook", "researcher", "code")
+#: The anomaly kind of a failing check whose rule has none of those sources: a finding, which no
+#: recipe step and no plan requirement answers.
+PLAUSIBILITY = "plausibility"
+#: The anomalies that are a statistical doubt about values, kept and analysed both ways.
+SUSPICION_KINDS = ("suspect_code", "extreme_values")
 PART_LABELS = {name: code for code, name in PART_NAMES.items()}
+#: The workspace object that keeps each check ``replace_check`` replaced, for the recipe alone.
+REPLACED_CHECKS = "replaced_checks"
 _QUALITY_KINDS = {"validity": ("range", "levels"), "consistency": ("not_greater", "unique")}
 
 
@@ -54,7 +69,9 @@ def digest(value: Any) -> str:
 
 
 def all_checks(ws: Workspace) -> list[DataCheck]:
-    return [DataCheck.model_validate(c) for c in (ws.get("data_checks") or {}).get("checks", [])]
+    """Every check a recipe step may cite: the live ones and those ``replace_check`` replaced."""
+    live = (ws.get("data_checks") or {}).get("checks", [])
+    return [DataCheck.model_validate(c) for c in [*live, *(ws.get(REPLACED_CHECKS) or [])]]
 
 
 def proposed_checks(ws: Workspace) -> list[dict[str, Any]]:
@@ -83,17 +100,70 @@ def run_checks(
         if prior is not None and old.get(entry["id"]) == entry:
             runs[entry["id"]] = prior
         else:
-            fresh.append({k: v for k, v in entry.items() if k != "origin"})
+            fresh.append({k: v for k, v in entry.items() if k not in ("origin", "evidence")})
     if fresh:
         runs.update(tables.ask_one(ctx, ws, PRIMARY, "checks", checks=fresh)["runs"])
     put(ws, "data_checks", {"checks": entries, "runs": runs}, Actor.code)
-    found = [_anomaly(e, runs[e["id"]]) for e in entries if runs.get(e["id"], {}).get("failing")]
+    min_cell = limits_of(ws).min_cell
+    found = [
+        _anomaly(e, runs[e["id"]], min_cell)
+        for e in entries
+        if runs.get(e["id"], {}).get("failing")
+    ]
     put_anomalies(ws, found, drop_prefix="check:")
+    put_findings(ws, [_rule_finding(a, runs) for a in found if a["kind"] == PLAUSIBILITY])
     quality = (ws.get("profile") or {}).get(PRIMARY)
     if quality is not None:
         profile = dict(ws.get("profile") or {})
         profile[PRIMARY] = fill_quality(quality, entries, runs)
         put(ws, "profile", profile, Actor.code)
+
+
+def _rule_finding(anomaly: dict[str, Any], runs: dict[str, Any]) -> Finding:
+    """The plausibility finding of a failing check whose rule has no source that may cut."""
+    check_id = anomaly["id"].removeprefix("check:")
+    run = runs[check_id]
+    return Finding(
+        id=anomaly["id"],
+        check_id=check_id,
+        category="plausibility",
+        columns=anomaly["columns"],
+        counts={k: run[k] for k in ("failing", "rows_checked") if run.get(k) is not None},
+    )
+
+
+def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
+    """What the later stages must analyse both ways, for the columns of the question map. No test on
+    a table can rule out that cells are missing because of their own value, so a column with any
+    empty cell always has a request; a statistical doubt about values has one per anomaly."""
+    asked = question_columns(ws)
+    quality = ((ws.get("profile") or {}).get(PRIMARY) or {}).get("columns", {})
+    requests = [
+        SensitivityRequest(
+            id=f"mnar:{column}",
+            column=column,
+            kind="missing_not_at_random",
+            reason=f"{column} has empty cells and the table cannot show whether they are empty "
+            "because of the value they would hold",
+        )
+        for column in asked
+        if ((quality.get(column) or {}).get("completeness") or {}).get("value", 1) != 1
+    ]
+    requests += [
+        SensitivityRequest(
+            id=f"suspicion:{anomaly['id']}",
+            column=column,
+            kind=anomaly["kind"],
+            reason=f"{column} holds values that look wrong to a statistical check; they stay in "
+            "the table because no codebook or researcher rules them out",
+            anomaly_id=anomaly["id"],
+        )
+        for anomaly in anomalies_of(ws)
+        if anomaly["kind"] in SUSPICION_KINDS
+        for column in anomaly["columns"]
+        if column in asked
+    ]
+    return requests
 
 
 def refresh_order_candidates(ctx: RunContext, ws: Workspace) -> None:
@@ -123,6 +193,10 @@ def refresh_order_candidates(ctx: RunContext, ws: Workspace) -> None:
                 "kind": "order_candidate",
                 "columns": [c["lo"], c["hi"]],
                 "counts": {"failing": c["violations"], "rows_checked": c["rows"]},
+                "text": f"{c['lo']} is usually lower than {c['hi']}: "
+                f"{_held(c['violations'], c['rows'], limits.min_cell)} have {c['lo']} higher. "
+                "The usual order may hint which of the two was recorded first; it is a hint for "
+                "timing, not a check",
                 "source": "code",
             }
             for c in found
@@ -131,13 +205,61 @@ def refresh_order_candidates(ctx: RunContext, ws: Workspace) -> None:
     )
 
 
-def _anomaly(check: dict[str, Any], run: dict[str, Any]) -> dict[str, Any]:
+def _held(failing: int, checked: int, min_cell: int) -> str:
+    """``failing`` of ``checked`` rows as text; a count between 1 and ``min_cell - 1`` shows as
+    "some", as the snapshot shows it."""
+    shown = suppress_counts({"failing": failing, "checked": checked}, min_cell)
+    counts = ["some" if shown[k] is None else str(shown[k]) for k in ("failing", "checked")]
+    return f"{counts[0]} of the {counts[1]} rows checked"
+
+
+def _number(value: Any) -> str:
+    return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def _check_text(check: dict[str, Any], run: dict[str, Any], min_cell: int) -> str:
+    """What the failing check means, from its own rule and counts."""
+    cols, params, kind = check["columns"], check.get("params") or {}, check["kind"]
+    held = _held(run["failing"], run["rows_checked"], min_cell)
+    handled = (
+        "a cleaning recipe step or a plan requirement must handle them"
+        if check.get("source_mark") in CUT_SOURCES
+        else "no codebook or researcher states this rule, so the values stay and this is a finding"
+    )
+    if kind == "range":
+        lo, hi = params.get("min"), params.get("max")
+        if lo is not None and hi is not None:
+            rule = f"from {_number(lo)} to {_number(hi)}"
+        else:
+            rule = f"at least {_number(lo)}" if lo is not None else f"at most {_number(hi)}"
+        return f"{cols[0]} must lie {rule}, and {held} break that range: {handled}"
+    if kind == "levels":
+        allowed = params.get("allowed") or []
+        rule = f"one of the levels {', '.join(map(str, allowed))}" if allowed else "a known level"
+        return f"{cols[0]} must hold {rule}, and {held} hold another value: {handled}"
+    if kind == "not_greater":
+        return (
+            f"{cols[0]} must not exceed {cols[1]}, and {held} break that rule: one of the two may "
+            "be wrong in those rows"
+        )
+    if kind == "unique":
+        return (
+            f"{' and '.join(cols)} should name one row each, and {held} repeat an earlier row's "
+            "value: the same record may be entered twice"
+        )
+    return f"{cols[0]} must not be missing, and {held} have no value"
+
+
+def _anomaly(check: dict[str, Any], run: dict[str, Any], min_cell: int) -> dict[str, Any]:
     counts = {k: run[k] for k in ("failing", "below", "above") if run.get(k) is not None}
     return {
         "id": f"check:{check['id']}",
-        "kind": ANOMALY_KIND[check["kind"]],
+        "kind": ANOMALY_KIND[check["kind"]]
+        if check.get("source_mark") in CUT_SOURCES
+        else PLAUSIBILITY,
         "columns": list(check["columns"]),
         "counts": counts,
+        "text": _check_text(check, run, min_cell),
         "source": "code",
     }
 
@@ -234,10 +356,15 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
     columns = question_columns(ws)
     if not columns:
         return
-    counted = tables.ask_one(ctx, ws, PRIMARY, "complete", recipe_of(ws), groups=[columns])
+    rows = question_rows(ws)
+    pairs = pairs_of(rows)
+    groups = [columns, *([e, o, *covariates_of(rows, e, o)] for e, o in pairs)]
+    counted = tables.ask_one(ctx, ws, PRIMARY, "complete", recipe_of(ws), groups=groups)
     if "error" in counted:
         return  # the recipe item reports a step that cannot apply
     n_rows, n_complete = counted["rows"], counted["complete"][0]
+    held = [[e, o, n] for (e, o), n in zip(pairs, counted["complete"][1:], strict=True)]
+    put(ws, "pair_complete", {"rows": n_rows, "pairs": held}, Actor.code)
     decision = decide(ws, n_rows, n_complete)
     sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
     split = tables.ask_one(
@@ -300,6 +427,34 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
         repeated_of(ws.get("repeated_units"), dictionary_of(ws)),
         open_anomalies(anomalies_of(ws), dictionary_of(ws)),
         duplicates_dropped(ws),
+    )
+
+
+def pair_fitness_of(ws: Workspace) -> list[PairFitness]:
+    """How far each exposure and outcome pair of the question map can carry a claim."""
+    counted = ws.get("pair_complete") or {}
+    stored_timeline = ws.get("timeline")
+    return pair_fitness(
+        PairFacts(
+            question_map=[
+                {"kind": r["kind"], "coverage": r["coverage"], "column": r.get("column")}
+                for r in question_rows(ws)
+            ],
+            variables={v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])},
+            complete={(e, o): n for e, o, n in counted.get("pairs", [])},
+            n_rows=counted.get("rows"),
+            confirmation_share=((ws.get("split") or {}).get("fractions") or {}).get(
+                "confirmation", 1.0
+            ),
+            findings=[Finding.model_validate(f) for f in findings_of(ws)],
+            timeline=Timeline.model_validate(stored_timeline) if stored_timeline else None,
+            attributes=ws.get("source_attributes") or {},
+            repeated=ws.get("repeated_units") or [],
+            time_columns=repeated_of(None, dictionary_of(ws))["time_columns"],
+            analysis_unit=analysis_unit(ws),
+            skipped_checks=ws.get("skipped_checks"),
+        ),
+        limits_of(ws),
     )
 
 

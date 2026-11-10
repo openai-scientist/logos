@@ -25,10 +25,34 @@ class DatasetSettings(BaseModel):
     split_effect_size: float = Field(0.2, gt=0)  # standardised effect the confirmation part detects
     split_alpha: float = Field(0.05, gt=0, lt=1)  # two-sided level of that power calculation
     split_power: float = Field(0.8, gt=0, lt=1)  # power of that calculation
-    # a column is structured-missing when its missing share reaches the first value in one level
-    # of another column and the second value or less in another level
-    missing_pattern_high: float = Field(0.8, gt=0, le=1)
-    missing_pattern_low: float = Field(0.2, ge=0, lt=1)
+    # screening of the primary table; every value below is a starting value, not yet calibrated
+    missing_pattern_share: float = Field(0.05, gt=0, le=1)  # rows in one missing pattern reported
+    co_missing_jaccard: float = Field(0.5, gt=0, le=1)  # overlap of two missing masks reported
+    mcar_alpha: float = Field(0.01, gt=0, lt=1)  # p-value of Little's test below which it reports
+    little_max_columns: int = Field(20, ge=2)  # most numeric columns of Little's test
+    missing_model_alpha: float = Field(0.01, gt=0, lt=1)  # false discovery rate of predictors
+    missing_model_auc: float = Field(0.6, gt=0.5, le=1)  # AUC of a missing-cell model reported
+    missing_model_max_predictors: int = Field(10, ge=1)  # most predictors in that model
+    zero_excess_min: float = Field(0.1, gt=0, le=1)  # zeros of a count above its fit reported
+    zero_share_min: float = Field(0.2, gt=0, le=1)  # zeros of a column with decimals reported
+    # share at an end of a scale reported; the limit often used for rating scales, usually cited to
+    # Terwee 2007, whose full text was not read
+    floor_ceiling_share: float = Field(0.15, gt=0, le=1)
+    floor_ceiling_min_levels: int = Field(8, ge=3)  # fewest distinct values for that reading
+    rounding_whipple: float = Field(1.5, gt=1, le=5)  # Whipple index reported
+    rounding_min_levels: int = Field(20, ge=2)  # fewest distinct values for that reading
+    rare_event_share: float = Field(0.05, gt=0, le=0.5)  # smaller of two classes reported below it
+    sparse_level_rows: int = Field(10, ge=2)  # rows below which a level is sparse
+    cluster_min_units: int = Field(10, ge=2)  # fewest units of a column read as a cluster
+    cluster_icc_min: float = Field(0.1, gt=0, le=1)  # intraclass correlation reported
+    drift_fraction: float = Field(1 / 3, gt=0, le=0.5)  # rows compared at each end of the order
+    drift_min_d: float = Field(0.2, gt=0, le=1)  # Kolmogorov-Smirnov distance reported
+    drift_alpha: float = Field(0.01, gt=0, lt=1)  # p-value limit after Bonferroni
+    linear_vif: float = Field(10.0, gt=1)  # variance inflation factor reported
+    linear_max_missing: float = Field(0.5, ge=0, le=1)  # most missing share of a column it reads
+    positivity_bound: float = Field(0.05, gt=0, lt=0.5)  # chance of a contrast counted as extreme
+    positivity_share_max: float = Field(0.05, gt=0, le=1)  # share of extreme rows reported
+    positivity_min_rows_per_parameter: float = Field(10.0, gt=0)  # below it, no conclusion
     # a pair of numeric columns with one unit is a consistency candidate when the rarer order holds
     # for more than none and at most this share of the rows where both are present
     order_violation_max: float = Field(0.15, gt=0, lt=0.5)
@@ -51,11 +75,24 @@ class DatasetSettings(BaseModel):
     leakage_threshold: float = Field(0.95, gt=0, le=1)
     # least share of a primary column's levels a validation column must also have
     harmonise_min_overlap: float = Field(0.5, ge=0, le=1)
+    # what a pair needs per parameter in the rows that confirm: events for a categorical outcome,
+    # complete rows for a number. Ten is the rule usually traced to Peduzzi et al. 1996 (J Clin
+    # Epidemiol 49:1373); Vittinghoff and McCulloch 2007 (Am J Epidemiol 165:710) relax it. Below
+    # the floor a pair stays descriptive. Starting values until calibrated
+    pair_strength_per_parameter: float = Field(10.0, gt=0)
+    pair_floor_per_parameter: float = Field(5.0, gt=0)
+    # share of the rows lost to incomplete cases from which a pair's missing data limit it
+    pair_missing_share_max: float = Field(0.2, gt=0, le=1)
     retry_base_delay: float = Field(2.0, ge=0)  # model client backoff base, seconds
     describe_batch: int = Field(40, ge=1)  # variables described per model call
     # research questions proposed per call; the question gate holds 2–4 options (these + rewrite)
     max_questions: int = Field(3, ge=1, le=3)
     max_unpacked_bytes: int = Field(1_500_000_000, ge=1)  # largest data file read from a zip
+    document_max_bytes: int = Field(50_000_000, ge=1)  # largest documentation file read from a zip
+    document_max_chars: int = Field(2_000_000, ge=1)  # text kept per documentation file
+    document_read_chars: int = Field(6000, ge=100)  # text one read_document call returns
+    # a quote shorter than this cannot stand for a passage of the documentation
+    quote_min_chars: int = Field(10, ge=1)
     # a local runner may take this long to answer a job; the job then counts as failed
     local_job_timeout_seconds: int = Field(1800, ge=1)
     # the run may search public repositories: for a dataset when it has none, for the gaps of its
@@ -71,4 +108,6 @@ class DatasetSettings(BaseModel):
     def _parts_fit(self) -> Self:
         if self.exploration_fraction + self.reserve_fraction >= 1:
             raise ValueError("exploration_fraction and reserve_fraction must leave rows to confirm")
+        if self.pair_floor_per_parameter > self.pair_strength_per_parameter:
+            raise ValueError("pair_floor_per_parameter cannot exceed pair_strength_per_parameter")
         return self

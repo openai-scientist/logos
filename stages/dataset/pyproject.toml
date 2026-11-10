@@ -15,6 +15,7 @@ dependencies = [
     "logos-discovery",
     "logos-tables",
     "logos-engine[typesafe]",
+    "pypdf>=5",
 ]
 
 [project.scripts]

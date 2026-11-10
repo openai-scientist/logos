@@ -23,8 +23,9 @@ from logos_engine.store import encode, sha256
 
 from logos_dataset.brief import render_brief
 from logos_dataset.card import render_markdown
-from logos_dataset.derived import verdict
+from logos_dataset.derived import pair_fitness_of, sensitivity_requests, verdict
 from logos_dataset.jsonsafe import to_jsonable
+from logos_dataset.screen import SKIPPED_CHECKS
 from logos_dataset.sensitive import marks_of
 from logos_dataset.tools.fitness import signal_not_fit
 from logos_dataset.workspace import (
@@ -32,6 +33,7 @@ from logos_dataset.workspace import (
     PRIMARY,
     anomalies_of,
     dictionary_of,
+    findings_of,
     is_exploring,
     limits_of,
     outcome_column,
@@ -253,6 +255,10 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "fitness_rules": rules,
         "data_checks": _data_checks(ws),
         "sensitive_columns": {m.column: m.kind for m in marks_of(ws)},
+        "findings": findings_of(ws),
+        "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
+        "pair_fitness": [p.model_dump(mode="json") for p in pair_fitness_of(ws)],
+        "skipped_checks": ws.get(SKIPPED_CHECKS) or [],
     }
     return DatasetSnapshot.model_validate(_scrub(to_jsonable(snapshot), min_cell))
 

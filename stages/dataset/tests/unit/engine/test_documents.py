@@ -1,0 +1,251 @@
+"""The documentation of a dataset, and the rule that a codebook mark stands on a real passage."""
+
+import io
+import zipfile
+
+import pytest
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from logos_dataset import documents, engine
+from logos_dataset.prelude import _plan
+from logos_dataset.tools.reading import reading_tools
+from logos_dataset.workspace import put, row_of
+from tests.support import call, input_file, one_check, one_row, prepared
+
+TEXT = "Salary: yearly pay in USD, valid from 1,000 to 1,000,000.\nJob satisfaction: Low, High."
+
+
+def _with_text(ws, text=TEXT):
+    records, _ = documents.stored([documents.Member("guide.txt", "document", text.encode())], 9999)
+    put(ws, documents.DOCUMENTS, records)
+
+
+@pytest.fixture
+def state(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    _with_text(ws)
+    return ctx, ws
+
+
+def _pdf(*pages: str) -> bytes:
+    """A PDF whose pages hold these lines of text."""
+    writer = PdfWriter()
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    for text in pages:
+        page = writer.add_blank_page(612, 792)
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        )
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode())
+        page[NameObject("/Contents")] = writer._add_object(stream)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_a_pdf_keeps_its_pages_and_the_locator_comes_from_code(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    member = documents.Member("book.pdf", "document", _pdf("Cover page text", "Age valid 18 to 99"))
+    records, gaps = documents.stored([member], 9999)
+    put(ws, documents.DOCUMENTS, records)
+    assert gaps == []
+    assert documents.evidence_of(ws, "Age valid 18 to 99") == {
+        "quote": "Age valid 18 to 99",
+        "locator": "book.pdf, page 2",
+    }
+
+
+def test_a_file_that_gives_no_text_is_a_gap_and_no_document():
+    members = [
+        documents.Member("broken.pdf", "document", b"not a pdf"),
+        documents.Member("blank.txt", "document", b"  \n "),
+    ]
+    records, gaps = documents.stored(members, 9999)
+    assert records == []
+    assert [g.split()[0] for g in gaps] == ["broken.pdf", "blank.txt"]
+
+
+def test_text_past_the_limit_is_cut_and_said(tmp_path):
+    records, gaps = documents.stored([documents.Member("a.txt", "document", b"x" * 50)], 20)
+    assert records[0]["chars"] == 20 and "first 20 characters" in gaps[0]
+
+
+def _zip_with(tmp_path, entries: dict[str, bytes]):
+    path = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    return path
+
+
+def test_a_zip_gives_its_texts_and_its_codebook_but_no_other_table(tmp_path):
+    path = _zip_with(
+        tmp_path,
+        {
+            "data.csv": b"age\n1\n",
+            "book.csv": b"variable,label\nage,Age in years\n",
+            "other.csv": b"age,secret\n41,row of data\n",
+            "notes.md": b"# Notes on the sample",
+            "__MACOSX/._notes.md": b"junk",
+        },
+    )
+    found, gaps = documents.members_of_zip(path, "book.csv", 1000)
+    assert gaps == []
+    assert {(m.filename, m.kind) for m in found} == {
+        ("book.csv", "codebook"),
+        ("notes.md", "document"),
+    }
+
+
+def test_a_zip_member_above_the_limit_is_a_gap(tmp_path):
+    path = _zip_with(tmp_path, {"data.csv": b"a\n1\n", "notes.txt": b"x" * 50})
+    found, gaps = documents.members_of_zip(path, None, 10)
+    assert found == [] and "too large" in gaps[0]
+
+
+def test_a_documentation_source_is_read_as_a_document_and_not_as_a_table(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    ctx.params["extra_sources"] = [
+        {"artifact_id": "in-doc", "role": "documentation", "filename": "guide.txt"}
+    ]
+    ctx.inputs = [*ctx.inputs, input_file(tmp_path, "in-doc", "guide.txt", TEXT.encode())]
+    planned = _plan(ctx)
+    assert [p.id for p, _ in planned] == ["primary"]
+    assert all(p.filename != "guide.txt" for p, _ in planned)
+
+
+def test_a_quote_not_in_the_documentation_is_refused_and_a_copied_one_is_kept(state):
+    ctx, ws = state
+    invented = "Salary is valid from 1,000 to 1,000,000 in every wave."
+    refused = one_row(
+        ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="codebook", quote=invented
+    )
+    assert "not in the documentation" in refused["error"]
+    assert "rule_evidence" not in row_of(ws, "Pay")
+
+    # Spacing and case differ, as when a PDF breaks a line: the passage is still found.
+    copied = "yearly pay in usd,   valid from 1,000\nto 1,000,000"
+    assert one_row(
+        ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="codebook", quote=copied
+    )["ok"]
+    assert row_of(ws, "Pay")["source_mark"] == "codebook"
+    assert row_of(ws, "Pay")["rule_evidence"] == {"quote": copied, "locator": "guide.txt"}
+
+
+@pytest.mark.parametrize(
+    ("rule", "quote", "fragment"),
+    [
+        ({"min": 2000}, "yearly pay in USD, valid from 1,000", "does not state 2000"),
+        ({"min": 1000}, None, "needs quote"),
+        ({"min": 1000}, "1,000", "too short"),
+    ],
+)
+def test_a_quote_must_state_the_rule_it_backs(state, rule, quote, fragment):
+    ctx, ws = state
+    result = one_row(ctx, ws, column="Pay", rule_source="codebook", quote=quote, **rule)
+    assert fragment in result["error"]
+
+
+def test_a_codebook_quote_cannot_launder_a_bound_the_model_set_before(state):
+    ctx, ws = state
+    assert one_row(ctx, ws, column="Pay", min=7, rule_source="model")["ok"]
+    result = one_row(
+        ctx,
+        ws,
+        column="Pay",
+        max=1_000_000,
+        rule_source="codebook",
+        quote="valid from 1,000 to 1,000,000",
+    )
+    assert "does not state 7" in result["error"]
+    assert row_of(ws, "Pay")["source_mark"] == "model"
+
+
+def test_a_later_rule_without_a_codebook_drops_the_evidence(state):
+    ctx, ws = state
+    one_row(
+        ctx,
+        ws,
+        column="Pay",
+        min=1000,
+        rule_source="codebook",
+        quote="yearly pay in USD, valid from 1,000",
+    )
+    assert "rule_evidence" in row_of(ws, "Pay")
+    assert one_row(ctx, ws, column="Pay", min=1000, rule_source="model")["ok"]
+    assert "rule_evidence" not in row_of(ws, "Pay")
+
+
+def test_a_check_marked_codebook_keeps_its_quote_and_the_table_op_does_not_see_it(state):
+    ctx, ws = state
+    quote = "Job satisfaction: Low, High."
+    assert one_check(
+        ctx,
+        ws,
+        kind="levels",
+        columns=["JobSat"],
+        params={"allowed": ["Low", "High"]},
+        source_mark="codebook",
+        id="sat",
+        quote=quote,
+    )["ok"]
+    stored = next(c for c in ws.get("data_checks")["checks"] if c["id"] == "sat")
+    assert stored["evidence"] == {"quote": quote, "locator": "guide.txt"}
+
+
+def test_levels_of_a_check_must_stand_in_its_quote(state):
+    ctx, ws = state
+    result = one_check(
+        ctx,
+        ws,
+        kind="levels",
+        columns=["JobSat"],
+        params={"allowed": ["Low", "Medium"]},
+        source_mark="codebook",
+        id="sat",
+        quote="Job satisfaction: Low, High.",
+    )
+    assert "levels Medium" in str(result)
+
+
+def test_without_documentation_the_mark_codebook_is_refused(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    result = one_row(ctx, ws, column="Pay", min=1, rule_source="codebook", quote=TEXT)
+    assert "no codebook" in result["error"]
+
+
+def test_source_statements_marked_codebook_carry_their_passage(state):
+    ctx, ws = state
+    args = {
+        "measurement": "self_report",
+        "design": "cross_section",
+        "sampling": "census",
+        "source": "codebook",
+    }
+    assert "needs quote" in call(ctx, ws, "set_source_attributes", **args)["error"]
+    quoted = "yearly pay in USD"
+    assert call(ctx, ws, "set_source_attributes", quote=quoted, **args)["ok"]
+    assert ws.get("source_attributes")["evidence"]["locator"] == "guide.txt"
+
+
+def test_read_document_reads_and_finds_and_changes_nothing(state):
+    ctx, ws = state
+    assert reading_tools()[0].tool.mutates is False
+    shown = call(ctx, ws, "read_document")
+    assert shown["text"].startswith("Salary") and shown["documents"][0]["id"] == "doc1"
+    found = call(ctx, ws, "read_document", query="job SATISFACTION")
+    assert found["matches"] == 1 and "Low, High" in found["passages"][0]
+    assert "no document" in str(call(ctx, ws, "read_document", document="doc9"))
+
+
+def test_the_text_is_hidden_from_read_object(monkeypatch):
+    monkeypatch.setattr(engine, "to_engine_spec", lambda harness: harness)
+    assert documents.DOCUMENTS in engine.build_spec().hidden

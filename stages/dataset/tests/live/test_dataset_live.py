@@ -28,7 +28,7 @@ from logos_tables.recipe import RecipeStep, apply_recipe, frame_hash
 from logos_tables.split import mask_digest, split_labels
 
 from logos_dataset.data.fitness import fitness
-from logos_dataset.data.recipe import recipe_refusal, refusal_requirement
+from logos_dataset.data.recipe import recipe_refusal
 from logos_dataset.data.sources import SourceInfo
 from logos_dataset.data.split import decide_split
 from logos_dataset.data.table_model import evaluate_join
@@ -271,9 +271,7 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
         assert bound, f"no two-sided range check on {PAY}"
         run = recount[bound["id"]]
         assert (bound["run"]["below"], bound["run"]["above"]) == (run.below, run.above), bound
-        missing = next(
-            (a for a in anomalies if a["id"] == "missing:RemoteWork:by:Employment"), None
-        )
+        missing = next((a for a in anomalies if a["id"].startswith("missing:RemoteWork:by:")), None)
         assert missing and missing["kind"] == "structured_missingness", missing
 
         # Outcome-blind: a cut of pay is refused with the roles of the published dictionary and
@@ -285,9 +283,8 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
         )
         reason = recipe_refusal(cut, ids, roles)
         assert reason is not None, f"the role of {PAY} is {roles.get(PAY)}"
-        assert refusal_requirement(cut, reason) is not None
         drop = RecipeStep(kind="select_rows", column=PAY, cites=missing["id"])
-        assert refusal_requirement(drop, recipe_refusal(drop, ids, roles) or "") is not None
+        assert recipe_refusal(drop, ids, roles) is not None
         for step in snapshot.cleaning_recipe["steps"]:
             assert step["kind"] != "set_invalid_missing" or roles[step["column"]] not in (
                 "outcome",

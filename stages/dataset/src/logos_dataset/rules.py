@@ -4,13 +4,7 @@
 function that enforces the rule; a rule marked ``content`` becomes a concern, never a rejection.
 """
 
-from typing import NamedTuple
-
-
-class Rule(NamedTuple):
-    phrase: str
-    check: str
-
+from logos_engine.harness.rules import Boundary, MethodCard, Requirement, Rule
 
 DESCRIBE = (
     Rule("Use only the variable names given in the card.", "describe.field_errors: unknown name"),
@@ -102,8 +96,16 @@ ENGINE = (
         "tools.dictionary:_refusal",
     ),
     Rule(
-        "Use the mark codebook only when a codebook was read for the dataset.",
+        "Use the mark codebook only when documentation was read for the dataset",
         "tools.common:has_codebook",
+    ),
+    Rule(
+        "Code refuses a quote that is not there.",
+        "documents:quote_refusal",
+    ),
+    Rule(
+        "A quote of a range states its bounds and a quote of levels states every level",
+        "documents:quote_refusal",
     ),
     Rule("Every question column is covered by at least one check.", "items:check_data_checks"),
     Rule(
@@ -152,6 +154,12 @@ ENGINE = (
         "out most rows of a column need a codebook.",
         "tools.dictionary:_rule_refusal",
     ),
+    Rule("A level is a value as the file spells it, not its label.", "tools.common:rule_refusal"),
+    Rule(
+        "a check not marked codebook that leaves out most rows of its column is refused, and the "
+        "refusal names the values the file holds.",
+        "tools.cleaning:_check_refusal",
+    ),
     Rule(
         "A set_invalid_missing step on a key column, or on a check that most rows fail, is refused",
         "tools.cleaning:_cut_refusal",
@@ -164,8 +172,51 @@ ENGINE = (
     ),
     Rule("Record these entries with record_no_rule, only when no bound makes sense", "content"),
     Rule("Each step cites an existing anomaly of its own", "data.recipe:recipe_refusal"),
-    Rule("lists that anomaly's value among its codes", "data.recipe:recipe_refusal"),
+    Rule(
+        "only a rule marked codebook or one the researcher confirmed with confirm_rule can cut a "
+        "value",
+        "tools.cleaning:_cut_refusal",
+    ),
+    Rule(
+        "A failing rule marked model or file cuts nothing: it is a plausibility finding, with no "
+        "recipe step and no plan requirement.",
+        "tools.cleaning:_record_requirement",
+    ),
+    Rule(
+        "a suspect_code or extreme_values anomaly of a question column keeps its values and "
+        "becomes a sensitivity request",
+        "derived:sensitivity_requests",
+    ),
+    Rule(
+        "every question column with missing cells has a sensitivity request",
+        "derived:sensitivity_requests",
+    ),
+    Rule(
+        "A set_missing_codes or set_invalid_missing step cites a validity or token_as_missing "
+        "anomaly.",
+        "data.recipe:recipe_refusal",
+    ),
+    Rule(
+        "A cast that would turn a filled value into missing is refused.",
+        "tools.cleaning:_cast_loss",
+    ),
+    Rule(
+        "Answer the anomaly of such a value with record_requirement",
+        "items:check_cleaning_recipe",
+    ),
+    Rule(
+        "A set_invalid_missing step citing a check that does not stand now (it was replaced) is "
+        "refused.",
+        "tools.cleaning:_cut_refusal",
+    ),
     Rule("A check that reads no row (a range on a text or date column)", "items:check_data_checks"),
+    Rule("covers nothing, so propose_check does not keep it.", "tools.cleaning:_propose_check"),
+    Rule("Only a check you proposed can be replaced", "tools.cleaning:_replace_check"),
+    Rule("The recipe keeps both the old and the new check.", "derived:all_checks"),
+    Rule(
+        "replace_check never cuts a value of a question variable.",
+        "data.recipe:recipe_refusal",
+    ),
     Rule("It never cuts or selects rows", "data.recipe:recipe_refusal"),
     Rule("Cleaning never looks at the outcome.", "content"),
     Rule(
@@ -191,29 +242,6 @@ ENGINE = (
 )
 
 
-class Requirement(NamedTuple):
-    text: str  # what the standard asks, in our words
-    level: str  # "must" | "should"
-    status: str  # "check" | "guidance" | "different" | "missing"
-    detail: str  # "module:function" for check; the reason for different or missing; "" for guidance
-    proof: str = ""  # "path::test" from the repo root: a test with reference value and violation
-
-
-class MethodCard(NamedTuple):
-    step: str  # the contract item
-    standard: str
-    source: str  # DOI or URL
-    requirements: tuple[Requirement, ...]
-
-
-class Boundary(NamedTuple):
-    """The control on one field of the hand-off object that a model can set or that code sets."""
-
-    field: str  # a field of DatasetSnapshot; "field.key" for a key inside a free dict
-    control: str  # "derive" | "bound" | "check" | "judge"
-    detail: str  # "module:function"; for judge, "<reviewer name>: <category it reports>"
-
-
 LEVELS = ("must", "should")
 STATUSES = ("check", "guidance", "different", "missing")
 #: derive: code sets the value and no model text enters it. bound: the value is restricted to a
@@ -221,6 +249,26 @@ STATUSES = ("check", "guidance", "different", "missing")
 #: against evidence in the workspace. judge: only a reviewer reads it, and a finding is not a
 #: rejection.
 CONTROLS = ("derive", "bound", "check", "judge")
+
+#: The steps of the Causal Roadmap, in its order. Petersen and van der Laan 2014, "Causal models and
+#: learning from data" (Epidemiology 25(3):418-426, doi:10.1097/EDE.0000000000000078): specify the
+#: knowledge of the system as a causal model, the observed data and their link to it, and the target
+#: causal quantity; assess identifiability; commit to a statistical model and estimand; estimate;
+#: interpret. Dang et al. 2023, "A causal roadmap for generating high-quality real-world evidence"
+#: (J Clin Transl Sci 7, doi:10.1017/cts.2023.635): causal question, causal model and causal
+#: estimand; observed data; identifiability; statistical estimand; statistical model and estimator;
+#: sensitivity analysis. Their seventh step, comparing whole analytic designs, has no card here: a
+#: run plans one design. Each method card names the one step its contract item serves.
+ROADMAP = (
+    "question_and_causal_model",
+    "causal_estimand",
+    "observed_data",
+    "identifiability",
+    "statistical_estimand",
+    "estimation",
+    "sensitivity_analysis",
+    "interpretation",
+)
 
 # Levels. STRATOS IDA and TARMOS word what they ask with "should": that is their own level and
 # it is "should" here. Schmidt 2021 (an indicator list) and Datasheets for Datasets (a question
@@ -259,6 +307,12 @@ METHOD_CARDS = (
                 "items:check_sources",
             ),
         ),
+        roadmap="observed_data",
+        consumers=(
+            "wire:dataset.snapshot/v1.sources",
+            "logos_execution.data.tables:primary_source",
+            "logos_experiment_design.releases:_primary_source",
+        ),
     ),
     # Schmidt: "Deficits at the integrity level may invalidate any findings at subsequent
     # stages". Integrity covers structure, the relation between data sets and value format.
@@ -292,6 +346,11 @@ METHOD_CARDS = (
                 "declared type with the observed values",
             ),
         ),
+        roadmap="observed_data",
+        consumers=(
+            "logos_dataset.tools.dictionary:_refusal",
+            "logos_dataset.handoff:build_snapshot",
+        ),
     ),
     MethodCard(
         "profile_quality",
@@ -314,6 +373,12 @@ METHOD_CARDS = (
                 "timeliness per column (items:check_profile_quality); its dimensions and names "
                 "differ from the four of the framework",
             ),
+        ),
+        roadmap="observed_data",
+        consumers=(
+            "wire:dataset.snapshot/v1.profile",
+            "logos_experiment_design.review:readable",
+            "logos_execution.data.screen:near_copy_pairs",
         ),
     ),
     # TARMOS Step 2a: the exploration of the data should include three things. Patterns of missing
@@ -351,6 +416,8 @@ METHOD_CARDS = (
                 "no step models whether a record is complete",
             ),
         ),
+        roadmap="observed_data",
+        consumers=("wire:dataset.snapshot/v1.profile", "logos_dataset.story:build_story"),
     ),
     # STRATOS, metadata setup: labels, plausibility limits, missing-value codes and units.
     MethodCard(
@@ -365,6 +432,12 @@ METHOD_CARDS = (
                 "check",
                 "items:check_dictionary",
             ),
+        ),
+        roadmap="observed_data",
+        consumers=(
+            "wire:dataset.snapshot/v1.dictionary",
+            "logos_hypothesis.coverage:universe",
+            "logos_experiment_design.covariates:apply_defaults",
         ),
     ),
     # STRATOS, data cleaning: keep source and derived data apart and document every rule. Its
@@ -396,12 +469,18 @@ METHOD_CARDS = (
             ),
             Requirement(
                 "Document every change that a screening finding forces on the analysis plan: "
-                "a cleaning choice that cuts a question variable becomes a plan requirement "
-                "instead of a step.",
+                "a stated rule that rules out values of a question variable becomes a plan "
+                "requirement instead of a step.",
                 "should",
                 "check",
                 "items:check_cleaning_recipe",
             ),
+        ),
+        roadmap="observed_data",
+        consumers=(
+            "wire:dataset.snapshot/v1.cleaning_recipe",
+            "logos_execution.data.tables:cleaning_recipe",
+            "logos_experiment_design.releases:cleaning_recipe",
         ),
     ),
     # TARMOS Step 1a: the research question "should (generally) be done without consideration
@@ -432,6 +511,12 @@ METHOD_CARDS = (
                 "belongs to the experiment design stage",
             ),
         ),
+        roadmap="observed_data",
+        consumers=(
+            "wire:dataset.snapshot/v1.question_map",
+            "logos_hypothesis.hypotheses:question_columns",
+            "logos_hypothesis.evidence.evidence_map:_testable",
+        ),
     ),
     # Datasheets, Composition: recommended data splits and the rationale behind them.
     MethodCard(
@@ -445,6 +530,12 @@ METHOD_CARDS = (
                 "check",
                 "items:check_split",
             ),
+        ),
+        roadmap="observed_data",
+        consumers=(
+            "wire:dataset.snapshot/v1.split",
+            "logos_execution.data.tables:split_unit",
+            "logos_experiment_design.plan:lock_for",
         ),
     ),
     MethodCard(
@@ -485,6 +576,12 @@ METHOD_CARDS = (
                 "which publishes no figure",
             ),
         ),
+        roadmap="observed_data",
+        consumers=(
+            "wire:dataset.snapshot/v1.data_checks",
+            "logos_hypothesis.coverage:leaking",
+            "logos_execution.data.tables:cleaning_recipe",
+        ),
     ),
     # Datasheets, Composition: whether the dataset is a sample and represents a larger set.
     MethodCard(
@@ -508,6 +605,12 @@ METHOD_CARDS = (
                 "items:check_fitness",
             ),
         ),
+        roadmap="observed_data",
+        consumers=(
+            "wire:dataset.snapshot/v1.fitness",
+            "logos_hypothesis.engine:_prelude_snapshot",
+            "logos_execution.report.claims:data_limits",
+        ),
     ),
     MethodCard(
         "disclosure",
@@ -523,6 +626,12 @@ METHOD_CARDS = (
                 "questions step avoids possible-PII variables; the stage writes no statement "
                 "on identifiability",
             ),
+        ),
+        roadmap="observed_data",
+        consumers=(
+            "wire:dataset.snapshot/v1.sensitive_columns",
+            "logos_execution.sensitive:framing_fields",
+            "logos_hypothesis.dataset_inputs:read_dataset",
         ),
     ),
     # Schmidt, integrity: the correspondence between multiple data sets.
@@ -540,6 +649,11 @@ METHOD_CARDS = (
                 "items:check_harmonisation",
             ),
         ),
+        roadmap="observed_data",
+        consumers=(
+            "wire:dataset.snapshot/v1.sources",
+            "logos_experiment_design.tools.validation:validation_problems",
+        ),
     ),
     MethodCard(
         "gap_search",
@@ -554,6 +668,8 @@ METHOD_CARDS = (
                 "tools.public:_not_importable",
             ),
         ),
+        roadmap="observed_data",
+        consumers=("logos_dataset.handoff:build_data_card",),
     ),
 )
 
@@ -614,4 +730,13 @@ BOUNDARIES = (
     Boundary("data_checks", "derive", "derived:run_checks"),
     # The agent proposes a check; code validates its shape and its columns and runs it.
     Boundary("data_checks.checks", "check", "tools.cleaning:_check_refusal"),
+    # Empty for now: no step of the stage fills them, so no model text can enter.
+    Boundary("timeline", "derive", "handoff:build_snapshot"),
+    # A finding is measured by code; a rule only a model states adds one, never a value.
+    Boundary("findings", "derive", "workspace:put_findings"),
+    Boundary("dispositions", "derive", "handoff:build_snapshot"),
+    Boundary("pair_fitness", "derive", "derived:pair_fitness_of"),
+    Boundary("provenance", "derive", "handoff:build_snapshot"),
+    Boundary("sensitivity_requests", "derive", "derived:sensitivity_requests"),
+    Boundary("skipped_checks", "derive", "screen:record"),
 )

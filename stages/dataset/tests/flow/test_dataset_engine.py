@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -23,7 +22,7 @@ from logos_contract.artifacts.discovery import (
 )
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine.agent import Reply, ToolCall, Usage
-from logos_engine.testing import EngineHarness
+from logos_engine.testing import EngineHarness, RepairScript
 
 from logos_dataset.engine import build_spec
 from tests.fakes import case_params
@@ -91,37 +90,6 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
         ],
     ],
     "question_map": [[[("map_question", MAP)], [("define_outcome", {"column": "JobSat"})]]],
-    # The recipe is repaired twice: first for the anomalies of the table, then for the one that the
-    # range check of the data_checks item adds (check:range:Pay), which is a plan requirement.
-    "cleaning_recipe": [
-        [
-            [
-                (
-                    "write_recipe_step",
-                    {"kind": "normalise_text", "column": "Education", "cites": "text:Education"},
-                )
-            ],
-            [
-                (
-                    "write_recipe_step",
-                    {
-                        "kind": "set_missing_codes",
-                        "column": "Pay",
-                        "codes": ["2000000"],
-                        "cites": "code:Pay:2000000",
-                    },
-                )
-            ],
-        ],
-        [
-            [
-                (
-                    "write_recipe_step",
-                    {"kind": "select_rows", "column": "Pay", "cites": "check:range:Pay"},
-                )
-            ]
-        ],
-    ],
     "data_checks": [
         [
             [
@@ -185,7 +153,7 @@ class ScriptedModel:
     def __init__(self, script: dict[str, Any] = SCRIPT) -> None:
         self.script = script
         self._ids = 0
-        self.tasks: Counter[str] = Counter()
+        self.repair = RepairScript(script)
         self.structured: Counter[str] = Counter()
         self.seen: list[str] = []
         self.review: dict[str, Any] | None = {"findings": []}  # None: an answer nobody can read
@@ -229,17 +197,7 @@ class ScriptedModel:
         return Reply(tool_calls=tuple(built), usage=Usage(10, 5))
 
     def _repair(self, messages: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
-        task = messages[1]["content"]
-        item = re.match(r"Repair contract item (\w+)\.", task).group(1)
-        turn = sum(1 for m in messages if m["role"] == "assistant")
-        if turn == 0:
-            self.tasks[item] += 1
-        last = messages[-1]
-        if last["role"] == "tool" and any(w in last["content"] for w in ('"queued"', '"refused"')):
-            return [("cannot_repair", {"reason": "the researcher has to decide this"})]
-        tasks = self.script.get(item, [])
-        steps = tasks[min(self.tasks[item], len(tasks)) - 1] if tasks else []
-        return list(steps[turn]) if turn < len(steps) else [("finish", {"note": "done"})]
+        return self.repair.turn(messages)
 
     def _answer(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         system, user = messages[0]["content"], messages[1]["content"]
@@ -529,14 +487,11 @@ async def test_anomalies_plan_requirements_and_the_recipe_are_in_the_snapshot(tm
     assert extreme["kind"] == "extreme_values"
     assert "Bonus" in extreme["text"] and "Bonus" in extreme["columns"]
     recipe = snapshot.cleaning_recipe
-    assert [(s["kind"], s["column"], s["cites"]) for s in recipe["steps"]] == [
-        ("normalise_text", "Education", "text:Education"),
-        ("set_missing_codes", "Pay", "code:Pay:2000000"),
-    ]
+    # a suspect code keeps its value and a range only a model states stays a finding
+    assert recipe["steps"] == []
     assert recipe["hash"] == recipe["replayed_hash"]
-    assert [(p["column"], p["anomaly_id"]) for p in recipe["plan_requirements"]] == [
-        ("Pay", "check:range:Pay")
-    ]
+    assert recipe["plan_requirements"] == []
+    assert "check:range:Pay" in {f.id for f in snapshot.findings}
     by_column = {r["column"]: r for r in snapshot.dictionary}
     assert by_column["ResponseId"]["key_confirmed"] is True
     assert by_column["ResponseId"]["source_marks"]["meaning"] == "researcher"

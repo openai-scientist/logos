@@ -17,12 +17,15 @@ from logos_dataset.workspace import dictionary_of, put, survey_design
 from tests.support import (
     as_researcher,
     call,
+    held_values,
     mapped,
     meanings,
     one_check,
     one_no_rule,
     one_row,
     prepared,
+    stated,
+    with_codebook,
 )
 
 
@@ -90,7 +93,9 @@ def test_row_numbering_is_refused_as_a_key_across_sources(state):
 
 def test_a_question_column_is_not_cut(state):
     ctx, ws = state
-    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="model")
+    with_codebook(ws)
+    quote = stated(ws, 1000, 1_000_000)
+    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="codebook", quote=quote)
     call(
         ctx,
         ws,
@@ -305,7 +310,7 @@ def test_a_small_failing_count_is_hidden_from_the_agent(tmp_path):
     assert ws.get("data_checks")["runs"]["range:Pay"]["failing"] == 6
 
 
-def test_a_plan_choice_step_is_recorded_as_a_requirement_not_applied(state):
+def test_a_step_that_selects_rows_is_refused_and_records_nothing(state):
     ctx, ws = state
     one_check(
         ctx,
@@ -318,8 +323,8 @@ def test_a_plan_choice_step_is_recorded_as_a_requirement_not_applied(state):
     result = call(
         ctx, ws, "write_recipe_step", kind="select_rows", column="Pay", cites="check:range:Pay"
     )
-    refused(result, "recorded as a plan requirement")
-    assert ws.get("plan_requirements")[0]["anomaly_id"] == "check:range:Pay"
+    refused(result, "never selects rows")
+    assert not ws.get("plan_requirements")
     assert ws.get("cleaning_recipe")["steps"] == []
 
 
@@ -594,20 +599,20 @@ def test_no_bound_is_refused_for_a_question_variable(state):
 
 
 @pytest.mark.parametrize(
-    "step",
+    ("step", "why"),
     [
-        {"kind": "set_missing_codes", "codes": ["2000000"]},
-        {"kind": "cast", "type": "int"},
+        ({"kind": "set_missing_codes", "codes": ["2000000"]}, "the values stay"),
+        ({"kind": "cast", "type": "int"}, "record_requirement"),
     ],
     ids=["missing_code", "cast"],
 )
-def test_a_missing_code_or_cast_on_the_outcome_is_a_plan_requirement_not_a_step(state, step):
+def test_a_missing_code_or_cast_on_the_outcome_is_refused_and_records_nothing(state, step, why):
     ctx, ws = state
     rows = [{**r, "role": "outcome"} if r["column"] == "Pay" else r for r in dictionary_of(ws)]
     put(ws, "dictionary", rows)
     result = call(ctx, ws, "write_recipe_step", column="Pay", cites="code:Pay:2000000", **step)
-    refused(result, "recorded as a plan requirement")
-    assert ws.get("plan_requirements")[0]["anomaly_id"] == "code:Pay:2000000"
+    refused(result, why)
+    assert not ws.get("plan_requirements")
     assert ws.get("cleaning_recipe")["steps"] == []
 
 
@@ -649,6 +654,54 @@ def test_levels_that_leave_out_most_rows_are_refused_and_a_rare_value_may_be_rul
     assert "error" not in one_row(ctx, ws, column=column, levels=others, rule_source="model")
 
 
+def test_a_levels_check_from_the_model_that_misses_most_rows_is_refused_with_the_held_levels(
+    state,
+):
+    ctx, ws = state
+    column, _ = _held_levels(ws)
+    held = held_values(ws, column)
+    guessed = {"kind": "levels", "columns": [column], "params": {"allowed": ["A", "B", "C", "D"]}}
+    assert not set(guessed["params"]["allowed"]) & set(held)
+    result = one_check(ctx, ws, source_mark="model", **guessed)
+    refused(result, "leave out most rows")
+    assert all(value in result["error"] for value in held), result["error"]
+    assert not (ws.get("data_checks") or {}).get("checks")
+    # the levels the file holds make a check worth running
+    kept = one_check(
+        ctx,
+        ws,
+        source_mark="model",
+        kind="levels",
+        columns=[column],
+        id="held",
+        params={"allowed": held},
+    )
+    assert kept["ok"] and kept["accepted"][0]["check_id"] == "held"
+    # a codebook may rule out most of a column
+    quote = stated(ws, "A", "B", "C", "D")
+    assert one_check(ctx, ws, source_mark="codebook", id="book", quote=quote, **guessed)["ok"]
+
+
+def test_a_check_that_reads_no_row_is_not_kept_and_the_rest_of_its_batch_is(state):
+    ctx, ws = state
+    result = call(
+        ctx,
+        ws,
+        "propose_check",
+        checks=[
+            {"kind": "range", "columns": ["RemoteWork"], "params": {"min": 0, "max": 1},
+             "source_mark": "model", "id": "blind"},
+            {"kind": "range", "columns": ["Pay"], "params": {"min": 0, "max": 10_000_000},
+             "source_mark": "model", "id": "pay"},
+        ],
+    )  # fmt: skip
+    assert [a["check_id"] for a in result["accepted"]] == ["pay"]
+    assert "reads no row" in str(result["refused"])
+    stored = ws.get("data_checks")
+    assert [c["id"] for c in stored["checks"] if c["origin"] == "proposed"] == ["pay"]
+    assert "blind" not in stored["runs"]
+
+
 def _pay_summary(ws) -> dict:
     return next(v for v in ws.get("data_card")["variables"] if v["name"] == "Pay")["summary"]
 
@@ -672,8 +725,11 @@ def test_a_check_that_most_rows_fail_is_not_cut_and_a_rare_failure_is(state):
     summary = _pay_summary(ws)
     wrong = {"kind": "range", "columns": ["Pay"], "params": {"max": summary["min"]}}
     right = {"kind": "range", "columns": ["Pay"], "params": {"max": summary["max"] - 1}}
-    for name, check in (("wrong", wrong), ("right", right)):
-        call(ctx, ws, "propose_check", checks=[{**check, "id": name, "source_mark": "model"}])
+    refused(one_check(ctx, ws, **wrong, id="wrong", source_mark="model"), "leaves out most rows")
+    # only a codebook may state a range that most rows break
+    quote = stated(ws, wrong["params"]["max"])
+    assert one_check(ctx, ws, **wrong, id="wrong", source_mark="codebook", quote=quote)["ok"]
+    assert one_check(ctx, ws, **right, id="right", source_mark="model")["ok"]
     step = {"kind": "set_invalid_missing", "column": "Pay"}
     result = call(ctx, ws, "write_recipe_step", **step, cites="check:wrong", check_id="wrong")
     refused(result, "correct the rule")
@@ -684,10 +740,12 @@ def test_a_check_that_most_rows_fail_is_not_cut_and_a_rare_failure_is(state):
 
 def test_the_values_of_a_key_column_are_never_cut(state):
     ctx, ws = state
+    with_codebook(ws)
     high = _pay_summary(ws)["max"] - 1
     assert one_row(ctx, ws, column="Pay", role="key", key_scope="within_source")["ok"]
     check = {"kind": "range", "columns": ["Pay"], "params": {"max": high}, "id": "top"}
-    call(ctx, ws, "propose_check", checks=[{**check, "source_mark": "model"}])
+    quote = stated(ws, high)
+    call(ctx, ws, "propose_check", checks=[{**check, "source_mark": "codebook", "quote": quote}])
     refused(
         call(
             ctx,

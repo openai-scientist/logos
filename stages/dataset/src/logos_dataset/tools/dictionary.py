@@ -21,10 +21,9 @@ from logos_engine.harness import (
     answered_by,
     current_workspace,
 )
-from logos_tables.profiling import is_merged
 from pydantic import BaseModel, Field
 
-from logos_dataset import derived, describe
+from logos_dataset import derived, describe, documents
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
     batch_outcome,
@@ -32,6 +31,7 @@ from logos_dataset.tools.common import (
     has_codebook,
     refusal_of,
     refuse,
+    rule_refusal,
 )
 from logos_dataset.workspace import (
     ATTRIBUTE_KEYS,
@@ -58,7 +58,6 @@ CONFIRM_SOURCE_ATTRIBUTES = ActionType(
     floor=Level.must_ask,
 )
 
-_SHOWN_VALUES = 5
 _MEANING_MAX = 300
 _LARGER_SET_MAX = 200
 RuleSource = Literal["file", "codebook", "model"]
@@ -155,6 +154,11 @@ class SetRowArgs(BaseModel):
     rule_source: RuleSource | None = Field(
         None, description="Where the rule comes from: the data file, a codebook, or your reading."
     )
+    quote: str | None = Field(
+        None,
+        description="With rule_source codebook: the exact passage of the documentation that "
+        "states the whole rule of this row, copied from read_document.",
+    )
     key_scope: Literal["within_source", "across_sources"] | None = None
 
 
@@ -162,49 +166,31 @@ _ATTRIBUTES = ("meaning", "type", "unit", "role", "time_axis", "key_scope")
 _RULES = ("min", "max", "levels", "unique")
 
 
-def _range_refusal(found: dict[str, Any], args: SetRowArgs) -> str | None:
-    """Why the file contradicts a range rule: half of the column or more lies outside it."""
-    summary = found.get("summary") or {}
-    median = summary.get("median")
-    if median is None or (args.min is None and args.max is None):
-        return None
-    if (args.min is not None and args.min > median) or (args.max is not None and args.max < median):
-        return (
-            f"this range leaves out most rows of {args.column}: the file holds values from "
-            f"{summary.get('min'):g} to {summary.get('max'):g}; give a range that fits the column"
-        )
-    return None
+def _rules_given(args: SetRowArgs) -> bool:
+    """Whether the entry sets a rule. A rule field sent as null sets nothing, so it needs no
+    rule_source and leaves the row's rules and their source as they were."""
+    return any(getattr(args, rule) is not None for rule in _RULES)
 
 
 def _rule_refusal(ws: Workspace, args: SetRowArgs) -> str | None:
-    """Why the file contradicts a range or a levels rule. Code may later cut what a rule leaves out
-    and the analysis treats a value outside the levels as missing, so a wrong rule silently drops
-    rows. A codebook may rule out most of a column."""
-    if args.rule_source == "codebook":
-        return None
-    variables = (ws.get("data_card") or {}).get("variables") or []
-    found = next((v for v in variables if v["name"] == args.column), {})
-    if reason := _range_refusal(found, args):
-        return reason
-    if not args.levels:
-        return None
-    listed = [
-        x for x in found.get("values") or [] if not x.get("missing") and not is_merged(x["value"])
-    ]
-    outside = [x for x in listed if not {x["value"], x.get("label")} & set(args.levels)]
-    if not outside:
-        return None
-    names = ", ".join(x["value"] for x in outside[:_SHOWN_VALUES])
-    if args.rule_source == "file":
-        return f"the file also holds {names}: a rule marked file lists every value the file holds"
-    counts = [x.get("count") or 0 for x in listed]
-    lost = sum(x.get("count") or 0 for x in outside)
-    if lost * 2 > sum(counts):
-        return (
-            f"these levels leave out most rows of {args.column} ({names}), and the analysis would "
-            "treat them as missing; list the values the column holds or set no levels"
-        )
-    return None
+    """Why the file contradicts the range or the levels of the row; a codebook may rule out most
+    of a column."""
+    return rule_refusal(
+        ws, args.column, args.rule_source or "", low=args.min, high=args.max, levels=args.levels
+    )
+
+
+def _quote_refusal(
+    ctx: RunContext, ws: Workspace, args: SetRowArgs, row: dict[str, Any]
+) -> str | None:
+    """Why the quote does not back the rule the row will hold. A row has one source for all its
+    rules, so the quote states the bounds and the levels it keeps as well as the new ones."""
+    low = args.min if args.min is not None else row.get("min")
+    high = args.max if args.max is not None else row.get("max")
+    levels = args.levels if args.levels is not None else row.get("levels")
+    return documents.quote_refusal(
+        ws, args.quote, ctx.settings.quote_min_chars, low=low, high=high, levels=levels
+    )
 
 
 def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | None:
@@ -214,11 +200,12 @@ def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | No
         return "give at least one field to set"
     if args.meaning is not None and not 0 < len(args.meaning.strip()) <= _MEANING_MAX:
         return f"meaning has 1 to {_MEANING_MAX} characters"
-    rules = given & set(_RULES)
-    if rules and args.rule_source is None:
+    if _rules_given(args) and args.rule_source is None:
         return "a rule (min, max, levels, unique) needs a rule_source"
     if args.rule_source == "codebook" and not has_codebook(ws):
         return "no codebook was read for this dataset; use file or model as the rule_source"
+    if args.rule_source == "codebook" and (reason := _quote_refusal(ctx, ws, args, row)):
+        return reason
     if args.min is not None and args.max is not None and args.min > args.max:
         return "min is above max"
     if refused := _rule_refusal(ws, args):
@@ -252,7 +239,7 @@ class SetRowsArgs(BaseModel):
     )
 
 
-def _apply_row(args: SetRowArgs, row: dict[str, Any]) -> dict[str, Any]:
+def _apply_row(ws: Workspace, args: SetRowArgs, row: dict[str, Any]) -> dict[str, Any]:
     new, marks = dict(row), dict(row["source_marks"])
     for attr in _ATTRIBUTES:
         value = getattr(args, attr)
@@ -267,8 +254,11 @@ def _apply_row(args: SetRowArgs, row: dict[str, Any]) -> dict[str, Any]:
         value = getattr(args, rule)
         if value is not None:
             new[rule] = value
-    if args.model_fields_set & set(_RULES):
+    if _rules_given(args):
         new["source_mark"] = args.rule_source
+        new.pop("rule_evidence", None)
+        if args.rule_source == "codebook":
+            new["rule_evidence"] = documents.evidence_of(ws, args.quote or "")
     new["source_marks"] = marks
     return new
 
@@ -335,7 +325,7 @@ def _set_dictionary_row(ctx: RunContext, args: SetRowsArgs) -> dict[str, Any]:
         if reason := _refusal(ctx, entry, row):
             refused.append(refusal_of(entry.column, reason))
             continue
-        rows[entry.column] = _apply_row(entry, row)
+        rows[entry.column] = _apply_row(ws, entry, row)
         accepted.append({"column": entry.column})
         reorder = reorder or bool({"unit", "type", "role"} & entry.model_fields_set)
         if entry.model_fields_set & set(_RULES):
@@ -404,11 +394,20 @@ class AttributesArgs(BaseModel):
         "unknown", description="Whether the sample represents the larger set."
     )
     source: RuleSource = Field(description="Where these statements come from.")
+    quote: str | None = Field(
+        None,
+        description="With source codebook: the exact passage of the documentation that states "
+        "them, copied from read_document.",
+    )
 
 
-def _attributes_refusal(args: AttributesArgs, ws: Any) -> str | None:
+def _attributes_refusal(ctx: RunContext, args: AttributesArgs, ws: Any) -> str | None:
     if args.source == "codebook" and not has_codebook(ws):
         return "no codebook was read for this dataset; use file or model as the source"
+    if args.source == "codebook" and (
+        reason := documents.quote_refusal(ws, args.quote, ctx.settings.quote_min_chars)
+    ):
+        return reason
     if args.sampling == "self_selected" and args.represents == "yes":
         return (
             "a self-selected sample cannot be said to represent the larger set: use represents "
@@ -419,8 +418,9 @@ def _attributes_refusal(args: AttributesArgs, ws: Any) -> str | None:
 
 def _set_source_attributes(ctx: RunContext, args: AttributesArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if reason := _attributes_refusal(args, ws):
+    if reason := _attributes_refusal(ctx, args, ws):
         return refuse(reason)
+    evidence = documents.evidence_of(ws, args.quote or "") if args.source == "codebook" else None
     put(
         ws,
         "source_attributes",
@@ -432,6 +432,7 @@ def _set_source_attributes(ctx: RunContext, args: AttributesArgs) -> dict[str, A
             "represents": args.represents,
             "source_marks": {k: args.source for k in ATTRIBUTE_KEYS},
             "confirmed": False,  # new statements are confirmed again
+            **({"evidence": evidence} if evidence else {}),
         },
     )
     return {"ok": True}
