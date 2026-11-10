@@ -34,7 +34,6 @@ from logos_dataset.tools.common import (
 from logos_dataset.workspace import (
     PRIMARY,
     card_shown,
-    declared_outcomes,
     dictionary_of,
     is_exploring,
     limits_of,
@@ -400,7 +399,7 @@ def _define_outcome(ctx: RunContext, args: OutcomeArgs) -> dict[str, Any]:
     screened = [r["column"] for r in dictionary_of(ws) if r["column"] not in keys]
     # a column is flagged from the exploration rows only, as the screening reads them; with no
     # split yet, or none that leaves exploration rows, nothing is read and the flags are not judged
-    rows = screen.exploration_rows(ws, declared_outcomes(ws))
+    rows = screen.exploration_rows(ws)
     judged = rows is not None and bool(rows["fractions"].get(PART_NAMES[EXPLORATION]))
     found: dict[str, Any] = {"flags": []}
     if judged:

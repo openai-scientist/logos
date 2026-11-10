@@ -149,9 +149,11 @@ def screening_call(
     )
 
 
-def exploration_rows(ws: Workspace, outcomes: Sequence[str]) -> dict[str, Any] | None:
+def exploration_rows(ws: Workspace) -> dict[str, Any] | None:
     """The exploration part of the stored split as the ``Rows`` of an operation, so the checks that
-    relate a column to an outcome see the exploration rows only; None while no split is stored."""
+    relate a column to an outcome see the exploration rows only; None while no split is stored.
+    The outcomes are the ones the split was drawn with: the draw tells the copies by them, so any
+    other list gives other rows."""
     split = ws.get("split")
     if not split or not split.get("fractions"):
         return None
@@ -162,7 +164,7 @@ def exploration_rows(ws: Workspace, outcomes: Sequence[str]) -> dict[str, Any] |
         "seed_sha256": sha,
         "fractions": split["fractions"],
         "unit_column": split.get("unit_column"),
-        "outcomes": list(outcomes),
+        "outcomes": list(split.get("outcomes") or []),
         "parts": [PART_NAMES[EXPLORATION]],
     }
 
@@ -407,7 +409,7 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
                 r["column"] for r in rows if r["column"] in present and r["kind"] != "population"
             )
         ),
-        exploration_rows(ws, outcomes),
+        exploration_rows(ws),
     )
     inputs = _inputs(call, ws)
     if _last_read(ws) == inputs:  # the same inputs give the same findings

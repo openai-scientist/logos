@@ -900,7 +900,7 @@ def test_the_screening_of_a_question_reads_the_outcome_among_the_exploration_row
     stored = ws.get("split")
     call = screen.screening_call(ctx.settings, ["x", "y"], [], [], {}, ["y"], rows=None)
     assert call.args["rows"] is None
-    held = screen.exploration_rows(ws, ["y"])
+    held = screen.exploration_rows(ws)
     assert held is not None
     assert held["fractions"] == stored["fractions"]
     assert held["unit_column"] == stored.get("unit_column")
@@ -909,7 +909,7 @@ def test_the_screening_of_a_question_reads_the_outcome_among_the_exploration_row
 
 def test_the_screening_has_no_split_to_read_while_none_is_stored(tmp_path):
     _, ws = _prepared(tmp_path, _table())
-    assert screen.exploration_rows(ws, ["y"]) is None
+    assert screen.exploration_rows(ws) is None
 
 
 def test_the_data_card_opens_with_the_findings_that_matter_most(tmp_path):
@@ -924,3 +924,50 @@ def test_the_data_card_opens_with_the_findings_that_matter_most(tmp_path):
     listed = [line for line in opening.splitlines() if line.startswith("- ")]
     assert 1 <= len(listed) <= 5  # the setting top_findings, 5 by default
     assert all(any(f["id"] in line for f in found) for line in listed)  # each traces to a finding
+
+
+def test_the_exploration_rows_are_those_of_the_stored_split_whatever_the_outcomes_now_declared(
+    tmp_path, monkeypatch
+):
+    from logos_tables.masks import as_missing
+    from logos_tables.ops import stored as stored_table
+    from logos_tables.split import mask_digest, split_labels
+
+    rng = np.random.default_rng(5)
+    base = pd.DataFrame(
+        {name: rng.integers(0, 6, size=400) for name in ["x", "z", "w", *"abcdefghij"]}
+    )
+    twin = base.copy()
+    frame = pd.concat(
+        [base.assign(y=rng.integers(0, 6, size=400)), twin.assign(y=rng.integers(0, 6, size=400))]
+    )
+    frame = frame.reset_index(drop=True)  # every row has a copy that differs only in the outcome
+    _serving(monkeypatch, frame)
+    ctx, ws = _prepared(tmp_path, frame)
+    _with_question(ws)
+    put(ws, "repeated_units", [])  # no column holds a unit: the copies are told by their values
+    derived.refresh_split_and_findings(ctx, ws)
+    stored = ws.get("split")
+    assert stored["outcomes"] == ["y"] and stored["unit_column"] is None
+
+    drawn_over = as_missing(stored_table(frame))  # the table as the operations read it
+
+    def digest(outcomes):
+        rows = screen.exploration_rows(ws)
+        labels = split_labels(
+            len(frame),
+            rows["seed_sha256"],
+            rows["fractions"],
+            None if rows["unit_column"] is None else drawn_over[rows["unit_column"]],
+            drawn_over,
+            outcomes,
+        )
+        return mask_digest(labels)
+
+    held = screen.exploration_rows(ws)
+    assert held["outcomes"] == stored["outcomes"]
+    assert digest(held["outcomes"]) == stored["mask_digest"]
+    # control: a list that is not the stored one draws other rows, so the test can tell
+    assert digest([]) != stored["mask_digest"]
+    put(ws, "question_map", [{"kind": "exposure", "column": "x"}])  # the question now declares none
+    assert screen.exploration_rows(ws)["outcomes"] == ["y"]
