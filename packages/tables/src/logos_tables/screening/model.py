@@ -42,8 +42,9 @@ class PositivityPair(BaseModel):
 
 
 class ScreeningSplit(BaseModel):
-    """The exploration split of the table. A check that reads an outcome beside other columns reads
-    only the exploration rows of it, so the rows that confirm never shape which columns are named."""
+    """The exploration split of the table. A check that reads an outcome beside other columns
+    reads only the exploration rows of it, so the rows that confirm never shape which columns are
+    named."""
 
     seed_sha256: str
     fractions: dict[str, float]

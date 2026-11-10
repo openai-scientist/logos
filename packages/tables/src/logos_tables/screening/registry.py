@@ -20,7 +20,6 @@ from logos_tables.blind import Scan, associations, leakage_screen, unconfirmed_s
 from logos_tables.masks import coded_cells
 from logos_tables.quality import suppress_together
 from logos_tables.relations import UNKNOWN_COLUMN
-from logos_tables.split import EXPLORATION, split_labels
 from logos_tables.screening import cells, completeness, distribution, structure
 from logos_tables.screening.model import (
     CHECK_FAILED,
@@ -41,6 +40,7 @@ from logos_tables.screening.model import (
     Table,
     shown_share,
 )
+from logos_tables.split import EXPLORATION, split_labels
 
 _SHAPES = "shapes"  # the name under ``not_applicable`` of a failed reading of the shapes
 MANY_LEVELS = "many_levels"  # a column of more levels than a check can read
