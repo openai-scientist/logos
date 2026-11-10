@@ -16,10 +16,19 @@ from logos_contract.handoff_dataset import Finding
 from logos_engine.harness import CheckResult, Workspace
 from logos_engine.harness.tool_rules import ToolRule
 
-from logos_dataset import impact
-from logos_dataset.workspace import findings_of, limits_of, put, put_findings, question_columns
+from logos_dataset import derived, impact
+from logos_dataset.workspace import (
+    dictionary_of,
+    findings_of,
+    limits_of,
+    outcome_column,
+    put,
+    put_findings,
+    question_columns,
+)
 
 READINGS = "gap_readings"  # the sentences by "column|by"
+TESTS = "gap_tests"  # what the table said of a tested sentence, by "column|by"
 CHECK_ID = "gated_missing"
 MAX_EXPLANATION = 240
 #: Below this share of the empty cells the gate does not account for them, so it explains nothing.
@@ -28,13 +37,16 @@ READING = "A model reads the pattern as: "
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 
-@dataclass(frozen=True)
+@dataclass
 class Call:
     """What ``explain_finding`` is asked to check."""
 
     ws: Workspace
     finding: str  # the id of the gap
     text: str
+    test: dict[str, Any] | None = None  # {"column": ..., "levels": [...]} the agent wants tried
+    ctx: Any = None
+    result: dict[str, Any] | None = None  # what the test counted
 
 
 def key(column: str, by: str) -> str:
@@ -119,6 +131,58 @@ def _numbers(call: Call) -> str | None:
     return f"the sentence holds the numbers {', '.join(extra)}" if extra else None
 
 
+def _test_column(call: Call) -> str | None:
+    if call.test is None:
+        return None
+    column = call.test.get("column")
+    known = {r["column"] for r in dictionary_of(call.ws)}
+    if column not in known:
+        return f"the test names {column}, which is not a column of the table"
+    if column in _columns(call):
+        return "the test names a column of the gap itself; name the column that explains it"
+    if column == outcome_column(call.ws):
+        return "the test reads the outcome; the outcome is not read before the confirmatory run"
+    return None
+
+
+def _test_levels(call: Call) -> str | None:
+    levels = (call.test or {}).get("levels")
+    if call.test is None or (
+        isinstance(levels, list) and levels and all(isinstance(x, str) and x for x in levels)
+    ):
+        return None
+    return "the test lists the levels of its column as text, at least one"
+
+
+def _test_holds(call: Call) -> str | None:
+    """Runs the test: the first column of the gap is empty in every row holding the levels."""
+    if call.test is None or _gate(call) is None or _test_column(call) or _test_levels(call):
+        return None
+    target = _columns(call)[0]
+
+    answer = derived.complete_counts(
+        call.ctx,
+        call.ws,
+        derived.recipe_of(call.ws),
+        [[target]],
+        within={call.test["column"]: {"levels": call.test["levels"]}},
+        min_cell=limits_of(call.ws).min_cell,
+    )
+    if "error" in answer:
+        return f"the table cannot be tested: {answer['error']}"
+    held = answer["within"].get(call.test["column"], {})
+    rows, filled = held.get("rows"), held.get("complete")
+    call.result = {"rows": rows, "filled": filled}
+    if rows is None or filled is None:
+        return "the test reaches too few rows to say anything; name a column with more rows"
+    if filled:
+        return (
+            f"not supported: {filled} of the {rows} rows that hold those levels of "
+            f"{call.test['column']} have a value of {target}"
+        )
+    return None
+
+
 #: The hard rules of ``explain_finding``: the tool description prints them and the same list
 #: checks the call.
 RULES = (
@@ -149,28 +213,53 @@ RULES = (
         _numbers,
         "say it without that number, a count or a share",
     ),
+    ToolRule(
+        "A test names another column of the table, not the outcome and not a column of the gap.",
+        _test_column,
+        "name the column that explains the gap",
+    ),
+    ToolRule(
+        "A test lists at least one level of its column, as text.",
+        _test_levels,
+        "list the levels as text",
+    ),
+    ToolRule(
+        "A test claims that the first column is empty in every row that holds those levels; code "
+        "runs it and keeps the sentence only when it holds.",
+        _test_holds,
+        "name levels that hold only rows with no value, or leave the test out",
+    ),
 )
 
 
 def with_reading(ws: Workspace, finding: Finding) -> Finding:
-    """The finding with the reading of its gap, when one was kept."""
+    """The finding with the reading of its gap, when one was kept. A reading the table tested says
+    so, with the counts code made; it is never called confirmed."""
     if finding.check_id != CHECK_ID or len(finding.columns) != 2:
         return finding
-    said = readings(ws).get(key(*finding.columns))
+    name = key(*finding.columns)
+    said = readings(ws).get(name)
     if not said:
         return finding
+    tested = (ws.get(TESTS) or {}).get(name)
+    label = "a reading, not confirmed"
+    if tested:
+        label = (
+            f"model, tested: {tested['rows']} rows hold {', '.join(tested['levels'])} of "
+            f"{tested['column']} and none has a value of {finding.columns[0]}; not confirmed"
+        )
     return finding.model_copy(
-        update={
-            "explanation": said,
-            "text": f"{finding.text} {READING}{said} (a reading, not confirmed)",
-        }
+        update={"explanation": said, "text": f"{finding.text} {READING}{said} ({label})"}
     )
 
 
-def record(ws: Workspace, finding: str, text: str) -> None:
-    """Keep the reading and put it on the finding of the gap."""
+def record(ws: Workspace, finding: str, text: str, tested: dict[str, Any] | None = None) -> None:
+    """Keep the reading, and what the table said of it, and put it on the finding of the gap."""
     gate = next(g for g in gates(ws) if g["id"] == finding)
-    put(ws, READINGS, {**readings(ws), key(*gate["columns"]): text.strip()})
+    name = key(*gate["columns"])
+    put(ws, READINGS, {**readings(ws), name: text.strip()})
+    if tested:
+        put(ws, TESTS, {**(ws.get(TESTS) or {}), name: tested})
     put_findings(ws, [with_reading(ws, Finding.model_validate(gate))])
 
 

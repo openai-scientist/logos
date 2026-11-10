@@ -146,3 +146,77 @@ def test_only_the_gaps_of_the_highest_impact_are_read(state):
     put(ws, "findings", [light, heavy])
     assert [g["id"] for g in gaps.gates(ws)] == [GATE["id"]]
     assert gaps.check_gap_readings(ws).ok is False
+
+
+@pytest.fixture
+def tested_state(tmp_path):
+    import io
+
+    import pandas as pd
+
+    from tests.support import pair
+
+    frame = pd.read_csv(io.BytesIO(pair.primary_csv()))
+    frame["Studies"] = ["yes" if e == "Not employed" else "no" for e in frame["Employment"]]
+    ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
+    meanings(ws)
+    gate = {
+        **GATE,
+        "id": "screen:gated_missing:RemoteWork:Employment",
+        "columns": ["RemoteWork", "Employment"],
+        "levels": ["Not employed"],
+        "text": "No row whose Employment is Not employed has a value of RemoteWork.",
+    }
+    put(ws, "question_map", [{"column": "RemoteWork", "kind": "exposure"}])
+    put(ws, "findings", [gate])
+    return ctx, ws, gate
+
+
+SAID = "RemoteWork is empty when Employment is Not employed, probably because it asks only workers."
+
+
+def test_a_test_the_table_supports_is_kept_with_counts_code_made(tested_state):
+    ctx, ws, gate = tested_state
+    result = call(
+        ctx,
+        ws,
+        "explain_finding",
+        finding=gate["id"],
+        explanation=SAID,
+        test={"column": "Studies", "levels": ["yes"]},
+    )
+    assert result["check"] == "accepted" and result["tested"] == "supported"
+    assert result["rows"] == 120 and result["filled"] == 0
+    (stored,) = findings_of(ws)
+    assert "model, tested: 120 rows hold yes of Studies" in stored["text"]
+    assert "confirmed" in stored["text"] and "not confirmed" in stored["text"]
+
+
+def test_a_test_the_table_does_not_support_keeps_nothing_and_says_the_numbers(tested_state):
+    ctx, ws, gate = tested_state
+    result = call(
+        ctx,
+        ws,
+        "explain_finding",
+        finding=gate["id"],
+        explanation=SAID,
+        test={"column": "Studies", "levels": ["no"]},
+    )
+    assert "error" in result and "not supported: 480 of the 480 rows" in result["error"]
+    assert gaps.readings(ws) == {}
+    assert findings_of(ws)[0].get("explanation") is None
+
+
+def test_a_test_may_not_read_the_outcome_or_a_column_of_the_gap(tested_state):
+    ctx, ws, gate = tested_state
+    put(ws, "outcome", {"column": "JobSat"})
+    for column in ("JobSat", "Employment", "Nothing"):
+        result = call(
+            ctx,
+            ws,
+            "explain_finding",
+            finding=gate["id"],
+            explanation=SAID,
+            test={"column": column, "levels": ["x"]},
+        )
+        assert "error" in result and result["next"], column
