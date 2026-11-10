@@ -145,6 +145,9 @@ services:
     environment:
       <<: *keys
       DATASET_PORT: "8000"
+      # the screening runs its checks in several threads: one BLAS thread each, not one per core
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     ports:
       - "127.0.0.1:${DATASET_PORT:-8004}:8000"
     volumes:

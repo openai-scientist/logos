@@ -88,6 +88,54 @@ def test_method_report_sections_are_empty_when_nothing_matches():
     assert _section(lines, "must rows that differ or are missing") == []
 
 
+ROADMAP = ("observed_data", "estimation")
+
+
+class RoadCard(NamedTuple):
+    step: str
+    roadmap: str = ""
+    consumers: tuple = ()
+
+
+def test_a_card_with_a_known_step_and_real_consumers_passes():
+    card = RoadCard(
+        "split",
+        "observed_data",
+        ("conformance:card_problems", "wire:dataset.snapshot/v1.split", "report:Summary"),
+    )
+    assert conformance.card_problems({"s": [card]}, ROADMAP) == []
+
+
+def test_a_card_without_a_consumer_fails():
+    problems = conformance.card_problems({"s": [RoadCard("split", "observed_data")]}, ROADMAP)
+    assert problems == ["s/split: no consumer"]
+
+
+def test_a_card_with_an_unknown_or_no_roadmap_step_fails():
+    cards = [
+        RoadCard("split", "data_cleaning", ("report:Summary",)),
+        RoadCard("fitness", "", ("report:Summary",)),
+    ]
+    assert conformance.card_problems({"s": cards}, ROADMAP) == [
+        "s/split: roadmap step 'data_cleaning' is not in the list",
+        "s/fitness: no roadmap step",
+    ]
+
+
+def test_a_consumer_that_does_not_import_fails():
+    consumers = (
+        "conformance:no_such_function",
+        "no_such_module:read",
+        "conformance",
+        "wire:",
+        "report:",
+    )
+    problems = conformance.card_problems(
+        {"s": [RoadCard("split", "estimation", consumers)]}, ROADMAP
+    )
+    assert problems == [f"s/split: consumer {c!r} does not resolve" for c in consumers]
+
+
 def test_a_proof_that_names_a_real_test_passes(workspace):
     assert conformance.check_proofs(workspace, ["libs/lib/tests/test_real.py::test_it_holds"]) == []
 

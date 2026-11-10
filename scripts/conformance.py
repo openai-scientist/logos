@@ -1,10 +1,12 @@
 """Print how each stage's contract items stand against their published standards.
 
-The table comes from the method cards in each stage's ``rules.py``: step, standard, and how many
-requirements code checks, follows as guidance, does differently or lacks, and how many ``check``
-rows name no proof (a test with a reference value and a violation case). It gives no score. Run it
-with ``uv run --all-packages python scripts/conformance.py``. With ``--check`` it also collects every
-named proof in its project and exits non-zero when one does not exist.
+The table comes from the method cards in each stage's ``rules.py``: step, Causal Roadmap step,
+standard, and how many requirements code checks, follows as guidance, does differently or lacks,
+and how many ``check`` rows name no proof (a test with a reference value and a violation case). It
+gives no score. Run it with ``uv run --all-packages python scripts/conformance.py``. With
+``--check`` it also collects every named proof in its project, checks that every card names a step
+of the stage's ``ROADMAP`` and at least one consumer, that each ``module:function`` consumer
+imports, and exits non-zero when any of this fails.
 """
 
 from __future__ import annotations
@@ -65,9 +67,45 @@ def method_report(cards_by_stage: dict) -> list[str]:
     return lines
 
 
-def row(label: str, standard: str, counted: Counter, missing_proof: int) -> str:
+def consumer_resolves(consumer: str) -> bool:
+    """Whether a consumer names something: ``wire:<schema id>.<field>`` or ``report:<section>``
+    with content, or a ``module:function`` whose module imports and holds the function."""
+    kind, _, rest = consumer.partition(":")
+    if kind in ("wire", "report"):
+        return bool(rest.strip())
+    if not rest:
+        return False
+    try:
+        return hasattr(importlib.import_module(kind), rest)
+    except ImportError:
+        return False
+
+
+def card_problems(cards_by_stage: dict, roadmap: tuple[str, ...]) -> list[str]:
+    """What is wrong with the Roadmap step and the consumers of each method card."""
+    problems = []
+    for stage, cards in cards_by_stage.items():
+        for card in cards:
+            where = f"{stage}/{card.step}"
+            if not card.roadmap:
+                problems.append(f"{where}: no roadmap step")
+            elif card.roadmap not in roadmap:
+                problems.append(f"{where}: roadmap step {card.roadmap!r} is not in the list")
+            if not card.consumers:
+                problems.append(f"{where}: no consumer")
+            problems += [
+                f"{where}: consumer {c!r} does not resolve"
+                for c in card.consumers
+                if not consumer_resolves(c)
+            ]
+    return problems
+
+
+def row(label: str, roadmap: str, standard: str, counted: Counter, missing_proof: int) -> str:
     cells = [f"{counted[(level, status)]:>3}" for level in LEVELS for status in STATUSES]
-    return f"{label:<22} {standard[:48]:<48} " + " ".join(cells) + f" {missing_proof:>6}"
+    return (
+        f"{label:<22} {roadmap:<26} {standard[:48]:<48} " + " ".join(cells) + f" {missing_proof:>6}"
+    )
 
 
 def project_dirs(root: Path) -> dict[str, Path]:
@@ -131,13 +169,14 @@ def check_proofs(root: Path, proofs: list[str]) -> list[str]:
 def main(argv: list[str]) -> int:
     heads = [f"{level[0]}:{status[:3]}" for level in LEVELS for status in STATUSES]
     print(
-        f"{'step':<22} {'standard':<48} "
+        f"{'step':<22} {'roadmap':<26} {'standard':<48} "
         + " ".join(f"{h:>5}" for h in heads).replace("  ", " ")
         + " unprov"
     )
     proofs: list[str] = []
     grand = 0
-    all_cards = {s: importlib.import_module(m).METHOD_CARDS for s, m in STAGES.items()}
+    modules = {s: importlib.import_module(m) for s, m in STAGES.items()}
+    all_cards = {s: module.METHOD_CARDS for s, module in modules.items()}
     for stage, cards in all_cards.items():
         print(f"\n{stage}")
         total: Counter = Counter()
@@ -147,18 +186,22 @@ def main(argv: list[str]) -> int:
             total += found
             missing += unproved(card.requirements)
             proofs += [r.proof for r in card.requirements if r.proof]
-            print(row(card.step, card.standard, found, unproved(card.requirements)))
-        print(row("all steps", "", total, missing))
+            print(row(card.step, card.roadmap, card.standard, found, unproved(card.requirements)))
+        print(row("all steps", "", "", total, missing))
         grand += missing
     print(f"\n{grand} check rows name no proof\n")
     print("\n".join(method_report(all_cards)))
     if "--check" not in argv:
         return 0
+    roadmaps = {module.ROADMAP for module in modules.values()}
+    cards = ["the stages list different Roadmap steps"] if len(roadmaps) > 1 else []
+    cards += card_problems(all_cards, next(iter(roadmaps)))
     problems = check_proofs(ROOT, proofs)
-    for problem in problems:
+    for problem in [*cards, *problems]:
         print(problem, file=sys.stderr)
     print(f"{len(set(proofs))} proofs named, {len(problems)} not found")
-    return 1 if problems else 0
+    print(f"{sum(map(len, all_cards.values()))} method cards, {len(cards)} card problems")
+    return 1 if problems or cards else 0
 
 
 if __name__ == "__main__":

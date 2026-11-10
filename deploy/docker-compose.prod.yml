@@ -223,11 +223,14 @@ services:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-dataset:${IMAGE_TAG:-latest}
     stop_grace_period: 60s
-    mem_limit: ${DATASET_MEMORY_LIMIT:-1g}
+    mem_limit: ${DATASET_MEMORY_LIMIT:-2g}
     environment:
       DATASET_SERVICE_KEY: ${DATASET_SERVICE_KEY:?Set DATASET_SERVICE_KEY}
       DATASET_PORT: "8000"
       DATASET_RUNS_ROOT: /app/project/runs
+      # the screening runs its checks in several threads: one BLAS thread each, not one per core
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     volumes:
       - dataset_runs:/app/project/runs
     healthcheck: *engine-health

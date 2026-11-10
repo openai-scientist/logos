@@ -7,7 +7,7 @@
     python scripts/lanes.py gate   NEEDS_JSON   CI: every job succeeded or was skipped
 
 Tiers: light (tests of the changed code), impact (everything that imports it), feature (impact of
-the branch against a base, slow tests too), critical (everything). See docs/testing.md.
+the branch against a base, slow tests too), critical (everything).
 """
 
 from __future__ import annotations

@@ -40,6 +40,7 @@ Run from the repository root.
 | `task verify:fast P=<project>` | import rules, ruff and one project's quick tests |
 | `task verify:contract` | after a contract change |
 | `task bench:recovery` | after a registry or judge change (about 10 minutes) |
+| `task bench:dataset` | after a change of the dataset stage's checks (generated tables, no model; about 50 minutes) |
 | `task lint-imports`, `task ruff` | import rules; lint of every project |
 
 Projects: `management`, `logos-oversight`, `logos-dataset`, `logos-hypothesis`,
@@ -126,7 +127,13 @@ Frontend impact: none. | Frontend impact: <what the frontend can notice>
   come from code. A `manual` candidate is never imported; the Platform downloads only from
   `IMPORT_HOSTS`.
 - **dataset**: a model never sees a data row and no row reaches a published artifact. Every JSON
-  goes through `jsonsafe.to_jsonable`.
+  goes through `jsonsafe.to_jsonable`. What a model reads goes through one view per object
+  (`AGENT_VIEWS`); an object with no view is not readable. A table that may hold data rows is never
+  read as documentation. A rule can cut a value only when the researcher confirms it; a rule from a
+  codebook is a proposal, its values stay, and it yields a limit and a sensitivity request. The data
+  card, the pair fitness and the screening read the table the recipe leaves and are computed again
+  when the recipe changes. A pair ceiling is only `descriptive` or `association`: time order is
+  asked after hypotheses exist.
 - **hypothesis**: every card, evidence-map cell and hypothesis references stored records
   (checked in `evidence/` and `hypotheses.py`). Cards are abstract-level: code checks that each
   quote is in the abstract and each effect number is in its quote. PRISMA counts, the evidence
@@ -168,6 +175,10 @@ Frontend impact: none. | Frontend impact: <what the frontend can notice>
   `sandbox_unavailable`.
 - Every registry family (`logos_analysis/registry`) is tested against R reference values;
   regenerate a fixture as `docs/testing.md` says.
+- A change of how `logos_analysis/frame.py` encodes a table raises the `version` of the regression
+  families (`registry/contract.py`) and adds its digest to `tests/test_encoding_version.py`.
+  `eval/recompute/recompute.py` changes in its own commit, never with the encoding
+  (`python scripts/check_encoding_commits.py`).
 
 ## Platform (`services/management`)
 

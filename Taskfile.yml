@@ -132,6 +132,30 @@ tasks:
     cmds:
       - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s
 
+  bench:dataset:
+    desc: "Dataset stage bench on generated tables with a known answer, code arm, no model; fails when a limit of the gate is not met; report in .cache/bench/dataset"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.dataset_bench --out .cache/bench/dataset {{.CLI_ARGS}}
+
+  bench:agent:
+    desc: "Agentic investigation bench: tasks on the meaning of a column with answers from the public 2025 questionnaire; code arm and token estimate, no model; report in .cache/bench/agent"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.agent_investigation --out .cache/bench/agent {{.CLI_ARGS}}
+
+  bench:latency:
+    desc: "Time and memory of the dataset stage's table computations over a grid of sizes, no model; run it alone (suite-lock), at most 2 workers; report in .cache/bench/latency/latency.json; prints the groups over their target"
+    env:
+      # as in the production Compose file: the screening runs its checks in several threads
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.latency --out .cache/bench/latency {{.CLI_ARGS}}
+
+  bench:utility:
+    desc: "Utility bench: do the findings of the dataset stage improve hypotheses, designs and conclusions on cases with a known answer; code arms, no model; fails when a bar of the locked protocol is not met; report in .cache/bench/utility"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.utility_bench --out .cache/bench/utility {{.CLI_ARGS}}
+
   restore:drill:
     desc: "Backup and restore drill in a scratch Compose project (logos-drill): migrate, seed, back up, drop, restore, verify, and prove that a changed object and a deleted row fail verification"
     cmds:

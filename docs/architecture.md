@@ -5,7 +5,8 @@ data card, evidence-linked hypotheses and a reviewed experiment plan; an AI Prin
 Investigator (PI) makes the pipeline decisions a researcher does not want to make.
 
 This file explains how the parts fit and where each one lives. The code is the reference for
-every name, field, default and enum; this file points to it instead of copying it.
+every name, field, default and enum; this file points to it instead of copying it. What the
+code does not do yet, or does only in part, is listed in `docs/known-limits.md`.
 
 ## Contents
 
@@ -113,7 +114,10 @@ Share code only when two live copies exist: align their behaviour first, then mo
    `hypothesis`, and `execution` to `hypothesis` or `experiment_design`. A run may also name a second dataset version of the project
    (`validation_dataset_version_id`, with a dataset version): the dataset stage gets it as a
    validation source (`ExtraSource`, role `validation`), and the run's engines may download that
-   file, so a candidate can be replicated on it.
+   file, so a candidate can be replicated on it. It may name PDF files of the project
+   (`documentation_file_ids`, with a dataset version): the dataset stage reads them as the
+   documentation of the data (`ExtraSource`, role `documentation`), and a named file cannot be
+   deleted.
 3. **A stage run.** The Platform starts the engine with the case, the input artifacts of the
    earlier stages (the schemas in the engine's `input_schemas`), the project views when other runs
    of the project left records, the models (`stage` and `review`, with keys), integration keys,
@@ -395,7 +399,12 @@ every knob with its default. The tables below give the shape; the code gives the
 
 **Harness settings.** Every stage is a harness engine and merges `HarnessSettings`
 (`logos_engine.harness.spec`) into its settings. `item_budget_share` and `item_max_attempts` bound
-the repair of one contract item before it goes to the researcher; `review_max_rounds` bounds the
+the repair of one contract item before it goes to the researcher. Items a stage groups under an
+outcome (`ContractOutcome`: a key and a one-sentence goal) get one repair task for the group: the
+agent may change any object of the group, and the task ends when every item of it is met or given
+up with `cannot_repair` naming the item. Such a task gets the turns of one item for each red item,
+at most `outcome_max_turns`, and `item_budget_share` for each item, at most
+`outcome_budget_share`; its attempts count per outcome. `review_max_rounds` bounds the
 independent review. A reviewer of the hypothesis, dataset or experiment design stage may read
 stored records (cards and abstracts, the data profile, the dictionary, the decision rules) with
 the one read-only tool `read_record`; `review_read_turns` and `review_read_tokens` bound those
@@ -417,14 +426,23 @@ score.
 
 Turns the researcher's sources into a data card and a dataset snapshot whose fitness for the
 question is computed. It runs on the stage harness (`logos_engine.harness`): code runs a prelude,
-then an agent repairs one red contract item at a time with the stage's tools, and the run ends when
-no item is red or the budget is spent; what is still open is published as a gap. Code computes
+then an agent repairs one red contract item, or one outcome (a group of items), at a time with the
+stage's tools, and the run ends when
+no item is red or the budget is spent; what is still open is published as a gap. Code makes the
+one call that repairs `dictionary` or `cleaning_recipe` and that brings a `not_fit` verdict to the
+researcher, and no agent task starts for it. The `fitness` item of any other verdict is met once
+code has computed it: nobody accepts for the researcher, who accepts in the question at the end of
+the stage, and until then the card says not accepted. Code computes
 every number; a model sees column names, labels and aggregates, never a data row, and no row is
-copied into a published artifact.
+copied into a published artifact. What a model reads goes through one view per object
+(`AGENT_VIEWS` in `workspace.py`), for `read_object`, a repair task and the Data Auditor alike. An
+object with no view is not readable: `pair_complete` holds true counts for code alone, and a model
+reads `documents` only through `read_document`.
 
-- **Prelude** (`prelude.py`): reads every source once, profiles every column, and writes the first
+- **Prelude** (`prelude.py`): reads every source once, profiles every column, screens the primary
+  table, reads the documentation that came with the data, and writes the first
   data card, dictionary, table model, quality profile, anomalies (structured missingness, text
-  variants, a column that changes unit at one point of an ordered column) and the empty cleaning recipe with the table's hash. A run with no dataset starts with
+  variants, a column that changes unit at one point of an ordered column) and the empty cleaning recipe with the table's hash. Each anomaly and screening result is a finding of the snapshot. A run with no dataset starts with
   no source.
 - **Contract** (`items.py`, 12 items): `sources` (a hash for each source and a licence for each
   but the primary and a validation source; a validation source with no licence is a gap in the
@@ -433,13 +451,52 @@ copied into a published artifact.
   `fitness`, `disclosure`, `harmonisation` (a validation source only) and `gap_search` (a
   question requirement that no column covers).
 - **Tools** (`tools/`): `describe_columns`, `set_dictionary_row`, `confirm_key_meaning`,
-  `propose_check`, `record_no_rule`, `write_recipe_step`, `map_question`, `define_outcome`,
-  `propose_questions` (explore runs), `propose_join`, `harmonise_pair`, `set_source_attributes`,
-  `confirm_source_attributes`, `set_survey_design`, `accept_fitness`, `search_public_data` and `import_public_dataset`. Guards (`guards.py`) refuse
+  `state_blank_meaning`, `answer_word`, `set_provenance`, `propose_check`, `replace_check`,
+  `confirm_rule`, `record_no_rule`, `write_recipe_step`, `record_requirement`, `map_question`,
+  `ask_population`, `define_outcome`, `propose_questions` (explore runs), `propose_join`,
+  `harmonise_pair`, `set_source_attributes`, `confirm_source_attributes`, `set_survey_design`,
+  `confirm_sensitive`, `accept_fitness`, `read_document`, `search_public_data` and
+  `import_public_dataset`. Guards (`guards.py`) refuse
   what code can decide before anyone is asked. `set_dictionary_row` (`rows`), `propose_check`
   (`checks`) and `record_no_rule` (`entries`) take a list. Each entry is checked on its own, the
   good ones are stored, and the answer lists `accepted` and `refused` with the reason of each
   refused entry. A call that stores nothing is an error that names every reason.
+- **Who may change a value** (`derived.py`, `tools/cleaning.py`): a rule can cut a value only when
+  the researcher confirms it with `confirm_rule`. A rule from a codebook is a proposal: when it
+  fails, its values stay and it is an `unconfirmed_rule` anomaly. For a question column that anomaly
+  is a limit in the fitness reasons and a sensitivity request. A failing rule marked model or file
+  is a plausibility finding and cuts nothing; one that fails on more than `check_fail_share_max`
+  of the rows it reads is not kept at all, and the refusal gives the counts. A check that reads no
+  row is not kept either. A levels check on a column of several answers per row reads each answer
+  of a cell, and a range reads the cells of a text column that are numbers. The recipe never drops
+  or selects rows and never sets a value of an exposure or an outcome to missing; a plan
+  requirement answers such a value.
+- **The question map and who it is about** (`tools/question.py`, `population.py`): a run with the
+  researcher's own question maps that question word for word (case, spacing and punctuation
+  aside). When a column of one answer per row lists labels that share a word with the question,
+  code asks the researcher who the question is about (`ask_population`): the labels of the column
+  whose matching labels hold the most rows, one label per option, and everyone in the table. The
+  answer, not the model, sets the population row; everyone leaves no population row. An away
+  researcher takes the first option, recorded as not confirmed. A population-only column is a
+  filter: it anchors no rule between columns and is no question column of the screening.
+- **Numbers after the recipe** (`derived.py`, `screen.py`): the counts and statistics the data card
+  publishes about a column, the pair fitness and the screening findings read the table the recipe
+  leaves. Code computes them and the split again when the recipe changes; it screens the table
+  again only when what the screening reads (recipe, outcome, question columns) has changed, and
+  a due screening runs once, before the next tool call that is not itself deferred. A column that no recipe
+  step names holds the same values as the file. Two kinds of number read the table before any cut:
+  the counts of a data check, which a cutting step cites, and the anomalies the prelude found.
+- **Documentation** (`documents.py`): a table that may hold data rows is never read as
+  documentation. Code reads the matched codebook and text files (txt, md, pdf). A matched codebook
+  with several rows per variable keeps only its names and labels. From a text file code takes out
+  every line shaped like a row and keeps a line that names a column. A text file that still reads
+  as a table is not stored, and the data card records a gap. A rule marked codebook stands only on a passage code finds in this text.
+- **Time order and pair ceiling** (`data/pair_fitness.py`): this stage publishes only `descriptive`
+  or `association` as the ceiling of an exposure and outcome pair, because the researcher is asked
+  the time order only after hypotheses exist. The timing of each pair stays `unknown`, and each
+  tier of the timeline is `proposed` or `unknown`. A pair is `descriptive` when it has too little
+  information per parameter or no count of it, an outcome that does not vary, an exposure with no
+  contrast, or one column that copies or leaks the other; every other pair is `association`.
 - **Where the table lives** (`tables.py`): every computation over a table is a call of
   `logos_tables.ops`. For a Platform file the engine answers it; for a local file a `table` job
   sends the calls to the researcher's runner, which answers them with the same code. A join with a
@@ -455,8 +512,12 @@ copied into a published artifact.
   any source. A run that ends with no dataset fails with `NO_DATASET_CHOSEN`. **Egress:** a model
   writes the repository queries from the case problem, the requirement labels and the card's
   title (metadata, never a value); the queries leave the machine.
-- **Hand-off** (`handoff.py`): `data_card.json` (primary) and `.md`, `dataset_snapshot.json`,
-  and, when an explore run chose a question, `brief.json` and `.md`.
+- **Hand-off** (`handoff.py`, `story.py`): `data_card.json` (primary) and `.md`,
+  `dataset_snapshot.json`, `story.json`
+  and, when an explore run chose a question, `brief.json` and `.md`. The snapshot holds the
+  sources, dictionary, recipe, question map, split, data checks, sensitive columns, table limits,
+  findings, sensitivity requests, pair fitness and timeline. A dictionary row publishes no time
+  axis: the timeline carries the time order.
 
 Disclosure rules live in `card.py` and
 `DatasetSettings`: values are listed only up to `max_levels`, levels under `min_cell` are merged,
@@ -472,11 +533,11 @@ contract, the tools and the system prompt).
 | Contract item | Module | Does |
 |---|---|---|
 | `protocol` | `evidence/protocol.py` | PECO question, eligibility criteria and search strings; locked before any search, amended in versions |
-| `search_log`, `stopping` | `evidence/search.py` | search rounds over Semantic Scholar, OpenAlex and arXiv; the PRISMA counts come from code; the search stops when a round adds fewer than `saturation_k` eligible papers and `min_screened` records are screened, or after `max_search_rounds` rounds (an unmet rule is a gap) |
+| `search_log`, `stopping` | `evidence/search.py` | search rounds over Semantic Scholar, OpenAlex and arXiv; the PRISMA counts come from code; the search stops when a round adds fewer than `saturation_k` eligible papers and `min_screened` records are screened, or after `max_search_rounds` rounds, or once the stage has spent `search_budget_share` of its tokens (an unmet rule is a gap) |
 | `screening` | `evidence/screening.py` | a first screener per record, a second one near the threshold and on a sample, Cohen's kappa from code, a fixed set of exclusion reasons |
 | `cards`, `appraisal` | `evidence/cards.py`, `evidence/appraisal.py` | abstract-level evidence cards (quotes and effect numbers checked against the abstract) and an appraisal of each card |
 | `evidence_map` | `evidence/evidence_map.py` | exposure by outcome cells with study counts, gaps and testability, built by code |
-| `hypotheses`, `selected_set` | `hypotheses.py` | each hypothesis sits on one cell and cites its cards; code sets the id, claim key, contribution type and prior effect range, and the hand-off keeps the id (`HypothesisEntry.id`) so a later stage names the hypothesis the same way; `check_prior_art` marks a hypothesis a replication and removes nothing; with a dataset, a column the dictionary places after the outcome is never a covariate, and `dictionary_columns` gives the agent the whole column list in one call; the pool and the selection each hold at least `hypotheses_min` hypotheses on distinct exposure-outcome pairs (fewer when the dictionary offers fewer testable pairs; an unmet floor is a gap); `select_set` picks distinct claims and one primary, and the researcher may be asked to approve it (the pinned `hypothesis.select_set` question) |
+| `hypotheses`, `selected_set` | `hypotheses.py` | each hypothesis sits on one cell and cites its cards; code sets the id, claim key, contribution type and prior effect range, and the hand-off keeps the id (`HypothesisEntry.id`) so a later stage names the hypothesis the same way; `check_prior_art` marks a hypothesis a replication and removes nothing; with a dataset, a column a confirmed order of the timeline places after the outcome is never a covariate, and `dictionary_columns` gives the agent the whole column list in one call; the pool and the selection each hold at least `hypotheses_min` hypotheses on distinct exposure-outcome pairs (fewer when the dictionary offers fewer testable pairs; an unmet floor is a gap); `select_set` picks distinct claims and one primary, and the researcher may be asked to approve it (the pinned `hypothesis.select_set` question) |
 
 A dataset snapshot (`dataset.snapshot/v1`, optional) lets the protocol and the hypotheses name
 columns of its dictionary. A snapshot that is `not_fit` with an empty split (the dataset stage ended
@@ -505,7 +566,7 @@ at a time; each item is a check on the workspace (`items.py`):
 | `adjustment` | every causal claim has a diagram; the adjustment set is measured and blocks every backdoor path (d-separation) |
 | `programs` | every hypothesis has a registry family that fits its outcome, with its fallbacks and plan filters |
 | `decision_rules` | SESOI with source, direction, and a label that agrees with the diagnosed power (see the margin order below) |
-| `robustness` | forks that compute, a negative control, an E-value for a causal claim, a complete-case note; code adds two comparison forks to every hypothesis whose family adjusts (`adjustment.py`): `no_adjustment` and `wide_adjustment` (every column of the dictionary that may adjust, except a near copy of an outcome), which show how the estimate moves and limit the verdict (`judge.limit_by_adjustment_sets`); `confirm_timing` records whether the researcher, the file or a codebook confirmed which columns came first |
+| `robustness` | forks that compute, a negative control, an E-value for a causal claim, a complete-case note; code adds two comparison forks to every hypothesis whose family adjusts (`adjustment.py`): `no_adjustment` and `wide_adjustment` (every column of the dictionary that may adjust, except a near copy of an outcome), which show how the estimate moves and are never the verdict; `confirm_timing` records whether the researcher, the file or a codebook confirmed which columns came first; every column of the wide set whose timing nobody confirmed is asked, and code adds a third fork, `timing_unconfirmed_set` (the planned set plus those columns): when its verdict differs from a `supported` main verdict, execution withholds `supported`, gives the fork's word and names the columns (`timing_withheld_reason`) |
 | `design_diagnosis` | planted-effect recovery, permutation false-positive rate, power, bias, coverage and a golden output, on a twin, at alpha divided by the number of hypotheses of the family (the level of the worst Holm step); a heavy-tailed exposure or outcome needs a log transform or a recorded tail choice |
 | `external_validation` | each hypothesis maps its variables to the validation columns; a harmonisation with no pair and no recorded absence leaves the item open as a gap and does not hold the lock |
 | `forecasts` | one model forecast per hypothesis (`record_forecasts`): the probability, from 0.01 to 0.99, that its verdict is `supported`, with a one-line reason; it asks the student nothing and the lock keeps it (`Lock.forecasts`); no verdict, grade, gate or next step reads it |
@@ -659,15 +720,9 @@ program with no estimate takes its `not_computed` row. Flags (`not_robust`, `bad
 a fork is judged at the same Holm factor as its main program, so
 `not_robust` sees only the analysis choice the fork varies. A comparison fork (the key
 `comparison`, from experiment design) is a comparison, not a robustness check: its flag says that
-the result moves under another adjustment set and loses no point of the grade. The comparison
-forks are the legs of a verdict limit (`limit_by_adjustment_sets`, applied in `judging.py` after the
-flags): `supported` stays only if each other set has the same sign and a Holm-adjusted p below
-alpha; `equivalent` and `trivial` stay only if each other set is flat; otherwise the verdict is
-`inconclusive`, `planned_verdict` keeps the word of the planned set and `verdict_limit_reason`
-names each set. When the researcher, the file or a codebook confirms the timing, the
-`no_adjustment` leg drops out. A leg with no estimate says nothing and is a gap. When a comparison
-estimate lies outside the planned interval, `adjustment_flips` (off the wire) states both sets and
-estimates and loses one point.
+the result moves under another adjustment set, loses no point of the grade, and never changes the
+verdict. When a comparison estimate lies outside the planned interval, `adjustment_flips` (off the
+wire) states both sets and estimates and loses one point; the verdict still stands.
 `permutation_disagrees` is not raised
 when `1 / (permutation_k + 1)` is not below alpha, and only when the exact binomial (Clopper-Pearson,
 95%) interval of the permutation p, from the draws that fitted, lies wholly on the other side of
@@ -675,11 +730,15 @@ alpha from the model p: one or two draws across alpha are Monte Carlo noise. The
 (`reserve`, `replicated`) say that chance is unlikely to explain the candidate and that confounding
 is not tested. Each flag but `fallback_used` costs a point of the grade; a bad diagnostic
 the estimate already allows for (unequal variance under HC3 or clustered standard errors) is
-reported and costs nothing (`grade/2`: four points, minus one for
-observational data and one for an exploratory label; 4 A, 3 B, 2 C, else D). The grade counts
-method checks passed. It is not a GRADE rating of the certainty of the evidence, it names no outside
-standard, and it does not read the verdict or the interval width: `inconclusive` and `supported`
-with the same flags get the same letter. The name `grade` stays on the wire. A causal claim gets
+reported and costs nothing (`grade/3`: four points, minus one for
+observational data, one for an exploratory label, one when the interval crosses the margin
+(imprecision), one when the plan records the timing as unconfirmed, and one when a comparison set has
+the other sign inside the planned interval (inconsistency; outside it, `adjustment_flips` already
+costs the point); 4 A, 3 B, 2 C, else D). The grade counts method checks passed. It is not a GRADE
+rating of the certainty of the evidence, it names no outside standard, and it does not read the
+verdict: `inconclusive` and `supported` with the same weaknesses get the same letter.
+`report/certainty_words.py` turns the letter and where the interval lies against the margin into a
+plain sentence with no causal verb (`certainty_cell` of a verdict). The name `grade` stays on the wire. A causal claim gets
 a `confounding_evalue` (`report/evalue.py`) for a coefficient, a mean difference or a log odds
 ratio; any other metric gets a gap with the reason. The E-value is stated on a named contrast:
 one standard deviation of a numeric exposure, or the contrast a categorical exposure was fitted
@@ -706,7 +765,7 @@ repair (a failed lock check or rehearsal) ends the run on its best output with t
 **Outputs**: `evidence_bundle.json` (`execution.bundle/v1`, primary: results, verdicts, grades,
 diagnostics, robustness, deviations, the tried ledger, candidates, figure data per plan slot, the
 replication package, the replicator report, the envelope log and the next step), `records.json`
-(`evidence.records/v1`, rule `verdict/3` and `grade/2`, one record per main program, fork,
+(`evidence.records/v1`, rule `verdict/3` and `grade/3`, one record per main program, fork,
 replication and candidate; the bundle verdict maps onto the record verdict: `contradicted` and
 `equivalent` are `not_supported`, `inconclusive` is `insufficient`, `not_computed` is
 `not_tested`) and `results.md` (besides the results, it teaches the researcher from fixed words
