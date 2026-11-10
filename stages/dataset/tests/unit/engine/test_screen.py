@@ -887,3 +887,26 @@ def test_a_screening_of_the_same_inputs_is_not_done_again(tmp_path, monkeypatch)
     _mapped(ctx, ws, "z")  # control: another exposure is screened again
     screen.settle(ctx, ws)
     assert len(asked) == 2
+
+
+def test_the_screening_of_a_question_reads_the_outcome_among_the_exploration_rows_only(
+    tmp_path, monkeypatch
+):
+    frame = _table()
+    _serving(monkeypatch, frame)
+    ctx, ws = _prepared(tmp_path, frame)
+    _with_question(ws)
+    derived.refresh_split_and_findings(ctx, ws)
+    stored = ws.get("split")
+    call = screen.screening_call(ctx.settings, ["x", "y"], [], [], {}, ["y"], split=None)
+    assert call.args["split"] is None
+    held = screen._exploration_split(ws, ["y"])
+    assert held is not None
+    assert held["fractions"] == stored["fractions"]
+    assert held["unit_column"] == stored.get("unit_column")
+    assert held["outcomes"] == ["y"]
+
+
+def test_the_screening_has_no_split_to_read_while_none_is_stored(tmp_path):
+    _, ws = _prepared(tmp_path, _table())
+    assert screen._exploration_split(ws, ["y"]) is None

@@ -30,6 +30,7 @@ from logos_dataset.workspace import (
     put_anomalies,
     put_findings,
     question_rows,
+    sources_of,
 )
 
 #: Every finding of this module has an id that starts so; a new screening replaces them all.
@@ -120,9 +121,11 @@ def screening_call(
     not_groups: Sequence[str] = (),
     no_value_names: Sequence[str] = (),
     question_columns: Sequence[str] = (),
+    split: Mapping[str, Any] | None = None,
 ) -> TableCall:
     """The call of the operation, with its thresholds from ``settings``. ``no_value_names`` are the
-    columns whose values may not leave: no check names one of their levels."""
+    columns whose values may not leave: no check names one of their levels. With ``split`` the
+    checks that read an outcome beside other columns read the exploration rows only."""
     return tables.call(
         "screening",
         numeric=numeric,
@@ -135,6 +138,7 @@ def screening_call(
         bounds=dict(bounds or {}),
         no_value_names=list(no_value_names),
         question_columns=list(question_columns),
+        split=None if split is None else dict(split),
         missing_share_max=settings.high_missing,
         leakage_association=settings.leakage_threshold,
         order_unconfirmed_association=settings.order_unconfirmed_threshold,
@@ -142,6 +146,23 @@ def screening_call(
         threads=settings.screening_threads,
         **{name: getattr(settings, name) for name in _SAME_NAME},
     )
+
+
+def _exploration_split(ws: Workspace, outcomes: Sequence[str]) -> dict[str, Any] | None:
+    """The stored split as the screening reads it, so the checks that relate a column to an outcome
+    see the exploration rows only; None while no split is stored."""
+    split = ws.get("split")
+    if not split or not split.get("fractions"):
+        return None
+    sha = next((s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY), None)
+    if sha is None:
+        return None
+    return {
+        "seed_sha256": sha,
+        "fractions": split["fractions"],
+        "unit_column": split.get("unit_column"),
+        "outcomes": list(outcomes),
+    }
 
 
 def no_value_names(variables: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -384,6 +405,7 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
                 r["column"] for r in rows if r["column"] in present and r["kind"] != "population"
             )
         ),
+        _exploration_split(ws, outcomes),
     )
     inputs = _inputs(call, ws)
     if _last_read(ws) == inputs:  # the same inputs give the same findings
