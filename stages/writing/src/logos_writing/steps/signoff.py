@@ -1,0 +1,528 @@
+"""S16 Final Approval: the final checks, the statements a submission needs, the AI-use statement,
+and the draft the researcher reads before signing. The shared gates decide whether the paper is
+ready; until the researcher signs it is a draft that says so on its first line. The export step
+after the sign gate writes the final package; the engine never submits it.
+
+What only the authors know (funding, competing interests, contributions, an ethics approval) is
+never invented: it stays a visible placeholder the checklist names."""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+
+from logos_engine import RunContext, StepResult
+
+from logos_writing.argument_plan import ArgumentPlan, change_requests
+from logos_writing.checkpoints import STATE, open_checkpoints
+from logos_writing.compile import Compiled, compile_pdf
+from logos_writing.decisions import apply as apply_decisions
+from logos_writing.decisions import entries as decision_entries
+from logos_writing.decisions import undecided as undecided_issues
+from logos_writing.desk import STATE as DESK
+from logos_writing.desk import held_back
+from logos_writing.evidence import source_conflicts
+from logos_writing.exhibits import draw, tables
+from logos_writing.feedback import Feedback
+from logos_writing.gates import GateResult, Signature, evaluate, look_alikes, open_blockers
+from logos_writing.package import reporting
+from logos_writing.paper import (
+    DraftParagraph,
+    Frame,
+    Paper,
+    Sentence,
+    WrittenSection,
+    met,
+    unify_scales,
+)
+from logos_writing.readiness import Readiness, assess, open_issues, sheet
+from logos_writing.render import bibtex, cited_keys, latex, markdown
+from logos_writing.steps.common import (
+    ARGUMENT_PLAN,
+    DISCLOSURE,
+    ISSUES,
+    MANUSCRIPT_TREE,
+    OPEN_ISSUES,
+    PAPER,
+    PAPER_JSON,
+    PDF,
+    SHEET,
+    VERIFICATION,
+    VERIFIER,
+    all_sources,
+    ask,
+    brief,
+    case_of,
+    conflicts_of,
+    frame_of,
+    glossary,
+    headings,
+    latest_paper,
+    package_of,
+    planned_paragraphs,
+    profile_of,
+    skeletons_of,
+    stage_event,
+    tree_of,
+)
+from logos_writing.steps.draft import figure_titles
+from logos_writing.steps.guard import faults_of
+from logos_writing.structure import definition_problems, structure_problems
+from logos_writing.style import stems
+from logos_writing.tokens import render_value, token_keys
+from logos_writing.verbalize import code_sections
+from logos_writing.verify import name_every_exhibit, verify_paper
+
+TO_COMPLETE = "[[To be completed by the authors: {}]]"
+
+
+def _para(pid: str, text: str) -> DraftParagraph:
+    return DraftParagraph(paragraph_id=pid, sentences=[Sentence(text=text, role="summary")])
+
+
+def last_answer(approvals: list[dict], gate: str) -> dict | None:
+    """The researcher's latest answer at ``gate`` (the claim lock or the sign-off), None when
+    never asked."""
+    return next((a for a in reversed(approvals) if a.get("gate") == gate), None)
+
+
+def _day(answer: dict) -> str:
+    at = answer.get("at")
+    if not at:
+        return "an unrecorded date"
+    day = dt.datetime.fromisoformat(at)
+    return f"{day.day} {day:%B %Y}"
+
+
+def ai_statement(ctx: RunContext, approvals: list[dict]) -> str:
+    """The AI-use statement, written from the approval ledger: the models that ran, and who
+    decided at each gate. It never says a person approved what no person approved."""
+    models = ctx.request.models
+    lock, sign = last_answer(approvals, "G1"), last_answer(approvals, "G3")
+    if lock is not None and lock.get("actor") == "user":
+        locked = f"The researcher reviewed and locked the claims on {_day(lock)}."
+    else:
+        locked = (
+            "No person reviewed the claims before drafting: the run was automatic, and the "
+            "system took its recommended answer at each decision."
+        )
+    if sign is not None and sign.get("actor") == "user" and sign.get("action") == "approve":
+        signed = f"The authors approved the final text on {_day(sign)}."
+    else:
+        signed = "The authors have not yet approved the final text."
+    return (
+        f"The manuscript was drafted by an AI writing system: a language model "
+        f"({models.stage.model}) wrote the text from the study's experiment result package and "
+        f"the authors' references, and a second model ({models.review.model}) reviewed it. Every "
+        "number was printed by code from the package, every verdict was decided by code from the "
+        "protocol's decision rule, and every reference was checked against the source that "
+        "publishes it. The system did not collect or analyse data, run experiments, or choose the "
+        f"conclusions the authors sign. {locked} {signed}"
+    )
+
+
+PLACEHOLDER = re.compile(r"\[\[To be completed by the authors: ([^\]]+)\]\]")
+
+
+def body_placeholders(paper: Paper) -> list[str]:
+    """What the body leaves to the authors (a tuning procedure the package does not hold)."""
+    return list(
+        dict.fromkeys(m[1] for _, text in paper.texts() for m in PLACEHOLDER.finditer(text))
+    )
+
+
+def back_matter(pkg, ai: str) -> tuple[list[WrittenSection], list[str]]:
+    """The statements after the body, and the placeholders the authors must fill."""
+    data = "; ".join(
+        f"{d.name} ({d.version}), {d.license}, cited as {d.citation}" for d in pkg.provenance.data
+    )
+    code = "; ".join(f"{c.entrypoint} (run as `{c.command}`)" for c in pkg.provenance.code)
+    envs = "; ".join(f"{e.runtime} with {e.lockfile}" for e in pkg.provenance.environments)
+    pinned = [f"the data {d.name} ({d.sha256[:12]}…)" for d in pkg.provenance.data]
+    pinned += [f"the code {c.entrypoint} ({c.sha256[:12]}…)" for c in pkg.provenance.code]
+    pinned += [f"the lockfile ({e.lockfile_sha256[:12]}…)" for e in pkg.provenance.environments]
+    checksums = (
+        "SHA-256 checksums identify " + "; ".join(pinned) + "; the full checksums are listed in "
+        "the package's provenance record."
+    )
+    personal = any(d.personal_data for d in pkg.provenance.data)
+    placeholders = ["funding", "competing interests", "author contributions"]
+    if personal:
+        placeholders.append("ethics approval or exemption for the personal data")
+    declarations = [
+        _para("decl-1", f"Funding: {TO_COMPLETE.format('funding')}"),
+        _para("decl-2", f"Competing interests: {TO_COMPLETE.format('competing interests')}"),
+        _para("decl-3", f"Author contributions: {TO_COMPLETE.format('author contributions')}"),
+    ]
+    if personal:
+        declarations.append(
+            _para(
+                "decl-4",
+                "Ethics: the data contain personal information. "
+                + TO_COMPLETE.format(
+                    "ethics approval or exemption, and whether the people the data describe were "
+                    "informed that their records could be used to rank risk"
+                ),
+            )
+        )
+    sections = [
+        WrittenSection(
+            section_id="data_availability",
+            heading="Data availability",
+            paragraphs=[_para("data-1", f"The data are openly available: {data}.")],
+        ),
+        WrittenSection(
+            section_id="code_availability",
+            heading="Code availability",
+            paragraphs=[
+                _para(
+                    "code-1",
+                    f"The analysis is reproduced by {code}; the environment is pinned in {envs}. "
+                    f"{checksums}",
+                )
+            ],
+        ),
+        WrittenSection(section_id="ai_use", heading="Use of AI", paragraphs=[_para("ai-1", ai)]),
+        WrittenSection(section_id="declarations", heading="Declarations", paragraphs=declarations),
+    ]
+    return sections, placeholders
+
+
+def disclosure_of(ai: str, matter: list[WrittenSection]) -> str:
+    return "\n".join(
+        [
+            "# AI-use statement and declarations (draft)",
+            "",
+            ai,
+            "",
+            *[f"- {p.text}" for p in matter[-1].paragraphs],
+            "",
+            "Edit this draft before submission. The system never submits the manuscript.",
+            "",
+        ]
+    )
+
+
+def contract_needs(ctx: RunContext) -> list[str]:
+    """Facts a paragraph needs that the record lacks: the authors complete them."""
+    if not ctx.exists("contracts", MANUSCRIPT_TREE):
+        return []
+    return [
+        f"{p['paragraph_id']}: {need}"
+        for p in planned_paragraphs(ctx)
+        for need in p.get("needs", [])
+    ]
+
+
+ASKS_FOR = 0.6  # share of a placeholder's own words an issue must name to be about it
+# Words any placeholder may share with an unrelated issue.
+COMMON_WORDS = stems(
+    "the each was were their its and for with from which data procedure step method details "
+    "information value result paper model analysis"
+)
+
+
+def asks_for(need: str, issue: str) -> bool:
+    """The issue names most of what the placeholder asks the authors for ("the data each
+    preprocessing step was fitted on" against "leaves the preprocessing-fit data unspecified")."""
+    words = _asked(need) - COMMON_WORDS
+    return bool(words) and len(words & _asked(issue)) >= ASKS_FOR * len(words)
+
+
+#: Words a reviewer and a placeholder use for the same request ("citations" for "the
+#: publication or software reference").
+SAME_ASK = {
+    w: "cite" for w in ("citat", "cite", "cit", "referenc", "reference", "publicat", "source")
+}
+
+
+def _asked(text: str) -> set[str]:
+    return {SAME_ASK.get(w, w) for w in stems(text)}
+
+
+#: How a reviewer says a passage is a placeholder for the authors.
+AUTHORS_TODO = re.compile(
+    r"placeholder|to be completed|instruction to the authors|left to the authors|"
+    r"for the authors to (complete|fill)|authors (must|need to|should) (complete|fill|supply)",
+    re.I,
+)
+
+
+def latest_issues(ctx: RunContext, paper: Paper, decided: list[dict] = ()) -> list[dict]:
+    """The issues of the last review, each marked ``revised`` when the text it points to changed
+    after that review, with the researcher's decisions on them (``decided``): a researcher sees
+    which blockers a revision may have closed."""
+    if not ctx.exists("review", ISSUES):
+        return []
+    reviewed = Paper.model_validate(ctx.read_json("review", PAPER_JSON))
+    before, after = dict(reviewed.texts()), dict(paper.texts())
+
+    def text(texts: dict[str, str], locator: str) -> str | None:
+        return texts.get(locator.split(".s")[0]) if locator else None
+
+    def covered(issue: dict) -> bool:
+        """An issue that only repeats a placeholder the authors already have on their list: it
+        says so, or it names what a placeholder at that place asks for."""
+        here = text(after, issue["locator"]) or ""
+        said = issue["issue"].lower()
+        if "[[" in here and AUTHORS_TODO.search(said):
+            return True
+        return any(asks_for(need, said) for need in PLACEHOLDER.findall(here))
+
+    return apply_decisions(
+        [
+            {
+                **i,
+                "revised": text(before, i["locator"]) != text(after, i["locator"]),
+                "covered": covered(i),
+            }
+            for i in ctx.read_json("review", ISSUES)["issues"]
+        ],
+        list(decided),
+    )
+
+
+def reporting_rows(ctx: RunContext, frame: Frame, paper: Paper) -> list:
+    """The reporting checklists, filled from the paper with the statements after its body."""
+    matter, _ = back_matter(package_of(ctx), "The use of AI is stated from the approvals.")
+    return reporting.checklist(paper, frame, paper.back_matter or matter)
+
+
+def paper_gates(
+    ctx: RunContext,
+    frame: Frame,
+    paper: Paper,
+    placeholders: list[str],
+    signature: Signature | None,
+    verifier: dict | None,
+    gate_state: dict | None = None,
+    desk_state: dict | None = None,
+    decided: list[dict] = (),
+    approvers: tuple[int, int] = (1, 1),
+) -> list[GateResult]:
+    """The shared gates of a paper, with everything the run knows of it; the editor reads the
+    same list before the reviewers do. ``decided``: the researcher's decisions on the review's
+    issues at sign-off."""
+    issues = latest_issues(ctx, paper, decided)
+    rows = reporting_rows(ctx, frame, paper)
+    return evaluate(
+        paper,
+        frame,
+        exhibits=[*figure_titles(frame), *tables(frame.evidence)],
+        sources=all_sources(ctx),
+        cards=frame.cards,
+        placeholders=[*placeholders, *contract_needs(ctx), *reporting.authors_items(rows)],
+        blockers=open_blockers(None, issues),
+        signature=signature,
+        core=code_sections(frame.evidence, frame.sources, headings(frame.profile)),
+        verifier=verifier,
+        skeletons=skeletons_of(ctx, frame),
+        conflicts=[c["why"] for c in source_conflicts(frame.evidence.pkg)]
+        + [b["issue"] for b in (desk_state or {}).get("blockers", []) if b["route"] == "author"],
+        changes=[
+            c["why"]
+            for c in change_requests(
+                ArgumentPlan.model_validate(ctx.read_json("evaluate", ARGUMENT_PLAN))
+            )
+        ],
+        unapproved=open_checkpoints(gate_state or {}),
+        structure=structure_problems(paper, frame, tree_of(ctx))
+        + definition_problems(paper, frame, list(glossary(frame.evidence.pkg)["define"])),
+        contradictions=[
+            b["issue"] for b in (desk_state or {}).get("blockers", []) if b["route"] == "system"
+        ],
+        editor=held_back(desk_state),
+        reporting=reporting.faults(rows),
+        approvers=approvers,
+        undecided=[
+            f"{i['comment_id']} ({i['severity']}, {i.get('decision_class', 'other')})"
+            for i in undecided_issues(issues, list(decided))
+        ]
+        if signature is not None and signature.signed
+        else [],
+    )
+
+
+def check(
+    ctx: RunContext,
+    frame: Frame,
+    paper: Paper,
+    placeholders: list[str],
+    signature: Signature | None,
+    verifier: dict | None,
+    gate_state: dict | None = None,
+    desk_state: dict | None = None,
+    decided: list[dict] = (),
+    approvers: tuple[int, int] = (1, 1),
+) -> tuple[Readiness, list[dict], dict]:
+    """The gates, the readiness, the sentence sheet and ``verification.json`` of a paper."""
+    sources = all_sources(ctx)
+    gates = paper_gates(
+        ctx,
+        frame,
+        paper,
+        placeholders,
+        signature,
+        verifier,
+        gate_state,
+        desk_state,
+        decided,
+        approvers,
+    )
+    rows = sheet(paper, (verifier or {}).get("checks"))
+    readiness = assess(gates, rows, (verifier or {}).get("fallback_rate"))
+    by_key = {s.key: s for s in frame.sources}
+    cited = [by_key[k] for k in cited_keys(paper) if k in by_key]
+    quarantined = [s for s in sources if s.status != "verified"]
+    traces = [p for g in gates if g.gate in ("values", "citations") for p in g.problems]
+    body = "\n".join(t for _, t in paper.texts())
+    values = [
+        {
+            "where": where,
+            "key": key,
+            "printed": render_value(frame.ledger[key], form),
+            "record": frame.ledger[key].source,
+        }
+        for where, text in paper.texts()
+        for key, form in token_keys(text)
+        if key in frame.ledger
+    ]
+    verification = {
+        **readiness.as_json(),
+        "passed": not traces,
+        "passed_means": "traces only: every printed value and citation traces to the package or "
+        "a verified source; it is not readiness (see status)",
+        "problems": [p for g in gates if g.status == "failed" for p in g.problems],
+        "checklist": [
+            {"item": g.title, "ok": g.passed, "detail": "; ".join(g.problems) or g.note or "ok"}
+            for g in gates
+        ],
+        "values": values,
+        "verdicts": [j.as_json() for j in frame.evidence.judgements],
+        "obligations": [
+            {
+                **o.as_json(),
+                "met": met(o, body, frame.ledger, frame.code_printed) if o.requires else None,
+            }
+            for o in frame.evidence.obligations
+        ],
+        "citations": [{"key": s.key, "title": s.title, "doi": s.doi, "via": s.via} for s in cited],
+        "not_cited": [
+            {"citation": s.citation, "status": s.status, "reason": s.reason} for s in quarantined
+        ],
+        "look_alikes": look_alikes(cited, quarantined),
+    }
+    return readiness, rows, verification
+
+
+def render_files(
+    ctx: RunContext, frame: Frame, pkg, paper: Paper, banner: str | None
+) -> tuple[str, dict[str, bytes], Compiled]:
+    """The Markdown, the files of the package and the compiled PDF, each opening with
+    ``banner`` when the paper is a draft."""
+    titles = figure_titles(frame)
+    tabs = tables(frame.evidence)
+    md = markdown(
+        paper,
+        frame.ledger,
+        frame.sources,
+        tabs,
+        titles,
+        {k: f"figures/{k.split(':', 1)[1]}.png" for k in titles},
+        banner=banner,
+        polish=frame.polish,
+    )
+    files: dict[str, bytes] = {}
+    paths: dict[str, str] = {}
+    figures = {f.figure_id: f for f in pkg.figures}
+    for key in titles:
+        ctx.checkpoint()
+        fid = key.split(":", 1)[1]
+        paths[key] = f"figures/{fid}.pdf"
+        files[paths[key]] = draw(figures[fid], "pdf")
+        files[f"figures/{fid}.png"] = draw(figures[fid], "png")
+    files["paper.tex"] = latex(
+        paper,
+        frame.ledger,
+        tabs,
+        titles,
+        paths,
+        profile_of(ctx),
+        banner=banner,
+        polish=frame.polish,
+    ).encode()
+    files["references.bib"] = bibtex(frame.sources, cited_keys(paper)).encode()
+    compiled = compile_pdf(
+        {k: v for k, v in files.items() if not k.endswith(".png")},
+        timeout=ctx.settings.compile_timeout,
+    )
+    files["paper.md"] = md.encode()
+    if compiled.pdf is not None:
+        files["paper.pdf"] = compiled.pdf
+    return md, files, compiled
+
+
+def run(ctx: RunContext, feedback: Feedback) -> StepResult:
+    frame = frame_of(ctx)
+    pkg = package_of(ctx)
+    # A paper the editor held back skips review and revision: it reaches sign-off as it was.
+    paper = latest_paper(ctx, "revision", "review")
+    ai = ai_statement(ctx, feedback.load(ctx, "approvals") or [])
+    matter, placeholders = back_matter(pkg, ai)
+    paper = paper.model_copy(
+        update={"back_matter": matter, "sections": name_every_exhibit(paper.sections, frame)}
+    )
+    placeholders = body_placeholders(paper) + placeholders
+    paper, report = verify_paper(
+        ctx,
+        frame,
+        unify_scales(paper, frame),
+        ask,
+        case=brief(frame.evidence, case_of(ctx))["case"],
+        faults=faults_of(ctx, frame),
+    )
+    paper = unify_scales(paper, frame)  # a rewrite of the verifier keeps its marks, not their scale
+    verifier = report.as_json()
+    readiness, rows, verification = check(
+        ctx,
+        frame,
+        paper,
+        placeholders,
+        None,
+        verifier,
+        feedback.load(ctx, STATE),
+        feedback.load(ctx, DESK),
+        decision_entries(feedback, ctx),
+    )
+    md, _, compiled = render_files(ctx, frame, pkg, paper, readiness.banner)
+    outputs: dict = {
+        PAPER: md,
+        VERIFICATION: verification,
+        DISCLOSURE: disclosure_of(ai, matter),
+        PAPER_JSON: paper.model_dump(mode="json"),
+        OPEN_ISSUES: open_issues(readiness, frame.candidates, conflicts_of(ctx)),
+        SHEET: {"rows": rows},
+        VERIFIER: verifier,
+    }
+    gaps = [f"final check: {p}" for p in verification["problems"]]
+    gaps.append("declarations to complete before submission: " + ", ".join(placeholders))
+    if compiled.pdf is not None:
+        outputs[PDF] = compiled.pdf
+    else:
+        gaps.append("the PDF was not built: " + "; ".join(compiled.errors))
+    stage_event(
+        ctx,
+        "signoff_ready",
+        {
+            "passed": verification["passed"],
+            "status": readiness.status,
+            "open_items": len(readiness.reasons),
+            "pdf": compiled.pdf is not None,
+            "values": len(verification["values"]),
+            "citations": len(verification["citations"]),
+            "to_complete": placeholders,
+        },
+        summary=f"Final check: {readiness.status}, {len(readiness.reasons)} open items; "
+        + ("PDF built" if compiled.pdf else "PDF not built"),
+    )
+    return StepResult(outputs=outputs, gaps=gaps)
