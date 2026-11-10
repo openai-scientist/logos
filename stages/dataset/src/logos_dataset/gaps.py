@@ -16,7 +16,8 @@ from logos_contract.handoff_dataset import Finding
 from logos_engine.harness import CheckResult, Workspace
 from logos_engine.harness.tool_rules import ToolRule
 
-from logos_dataset.workspace import findings_of, put, put_findings
+from logos_dataset import impact
+from logos_dataset.workspace import findings_of, limits_of, put, put_findings, question_columns
 
 READINGS = "gap_readings"  # the sentences by "column|by"
 CHECK_ID = "gated_missing"
@@ -41,15 +42,21 @@ def key(column: str, by: str) -> str:
 
 
 def gates(ws: Workspace) -> list[dict[str, Any]]:
-    """The gated_missing findings whose gate accounts for the empty cells."""
-    return [
+    """The gated_missing findings that matter: the gate accounts for the empty cells, the gap
+    touches a column of the question, and it is among the ``top_findings`` of that kind with the
+    highest impact. The other gaps need no reading."""
+    named = question_columns(ws)
+    found = [
         f
         for f in findings_of(ws)
         if f["check_id"] == CHECK_ID
         and len(f.get("columns", [])) == 2
         and f.get("levels")
         and ((f.get("statistic") or {}).get("value") or 0) >= MIN_GATED_SHARE
+        and set(f["columns"]) & set(named)
     ]
+    found.sort(key=lambda f: -impact.score(Finding.model_validate(f), named)["score"])
+    return found[: limits_of(ws).top_findings]
 
 
 def readings(ws: Workspace) -> dict[str, str]:

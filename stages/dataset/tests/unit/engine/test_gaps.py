@@ -36,6 +36,11 @@ GOOD = (
 def state(tmp_path):
     ctx, ws = prepared(tmp_path)
     meanings(ws)
+    put(
+        ws,
+        "question_map",
+        [{"column": "JobSat", "kind": "outcome"}, {"column": "Employment", "kind": "exposure"}],
+    )
     put(ws, "findings", [GATE])
     return ctx, ws
 
@@ -114,3 +119,30 @@ def test_the_limit_of_a_pair_carries_the_reading_of_a_gated_column():
     assert said == [f"JobSat: a model reads its empty cells as follows: {GOOD}"]
     plain = SimpleNamespace(findings=[Finding.model_validate(GATE)])
     assert pair_fitness._empty_cell_kinds(["JobSat"], plain) == []
+
+
+def _other(column: str, by: str) -> dict[str, Any]:
+    return {
+        **GATE,
+        "id": f"screen:gated_missing:{column}:{by}",
+        "columns": [column, by],
+        "text": f"No row whose {by} is Student or Retired has a value of {column}.",
+    }
+
+
+def test_a_gap_that_leaves_the_question_alone_needs_no_reading(state):
+    _, ws = state
+    put(ws, "findings", [GATE, _other("Bonus", "Pay")])
+    assert [g["id"] for g in gaps.gates(ws)] == [GATE["id"]]
+    assert gaps.open_ids(ws) == [GATE["id"]]
+    assert explain(state, finding=_other("Bonus", "Pay")["id"])["check"] != "accepted"
+
+
+def test_only_the_gaps_of_the_highest_impact_are_read(state):
+    _, ws = state
+    put(ws, "limits", {**(ws.get("limits") or {}), "top_findings": 1})
+    heavy = {**GATE, "counts": {"n_missing": 40, "n_closed": 190, "n_rows": 200}}
+    light = _other("Employment", "JobSat")
+    put(ws, "findings", [light, heavy])
+    assert [g["id"] for g in gaps.gates(ws)] == [GATE["id"]]
+    assert gaps.check_gap_readings(ws).ok is False
