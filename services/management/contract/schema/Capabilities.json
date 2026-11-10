@@ -150,6 +150,13 @@
       "title": "Providers",
       "type": "array"
     },
+    "required_input_schemas": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Required Input Schemas",
+      "type": "array"
+    },
     "reuses_prior_run": {
       "default": false,
       "title": "Reuses Prior Run",

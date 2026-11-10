@@ -44,10 +44,7 @@ from .evidence import (
 )
 from .execution import (
     EXECUTION_RESULTS,
-    EXECUTION_RUN,
-    ExecutionRun,
     Flag,
-    JudgedRow,
     Verdict,
 )
 from .experiment_design import (
@@ -73,8 +70,22 @@ from .hypothesis import (
     NoveltyLog,
     Quantity,
 )
+from .project import (
+    PROJECT_VIEWS,
+    ClaimVerdict,
+    ClaimView,
+    ProjectRecordView,
+    ProjectViews,
+    TriedCount,
+)
 
 __all__ = [
+    "PROJECT_VIEWS",
+    "ClaimVerdict",
+    "ClaimView",
+    "ProjectRecordView",
+    "ProjectViews",
+    "TriedCount",
     "DATASET_BRIEF",
     "DATASET_DATA_CARD",
     "AccessRecord",
@@ -105,7 +116,6 @@ __all__ = [
     "Purpose",
     "SearchBrief",
     "EXECUTION_RESULTS",
-    "EXECUTION_RUN",
     "EVIDENCE_RECORDS",
     "Attempt",
     "EvidenceRecord",
@@ -115,9 +125,7 @@ __all__ = [
     "claim_key",
     "claim_scope",
     "Suggestion",
-    "ExecutionRun",
     "Flag",
-    "JudgedRow",
     "Verdict",
     "HYPOTHESIS_EVIDENCE",
     "HYPOTHESIS_HYPOTHESES",

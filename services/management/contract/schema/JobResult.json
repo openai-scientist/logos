@@ -1,25 +1,5 @@
 {
   "$defs": {
-    "AnalysisFamily": {
-      "enum": [
-        "mean_difference",
-        "rank_difference",
-        "anova",
-        "kruskal",
-        "linear_regression",
-        "logistic_regression",
-        "ordinal_regression",
-        "multinomial_regression",
-        "chi_square",
-        "fisher_exact",
-        "two_proportion",
-        "mcnemar",
-        "pearson",
-        "spearman"
-      ],
-      "title": "AnalysisFamily",
-      "type": "string"
-    },
     "DataSource": {
       "properties": {
         "citation": {
@@ -163,115 +143,6 @@
       "title": "DataSource",
       "type": "object"
     },
-    "DiagnosticResult": {
-      "properties": {
-        "bad": {
-          "title": "Bad",
-          "type": "boolean"
-        },
-        "check": {
-          "enum": [
-            "expected_cell_below_5",
-            "separation",
-            "not_converged",
-            "vif_above_10",
-            "heteroscedasticity"
-          ],
-          "title": "Check",
-          "type": "string"
-        },
-        "value": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Value"
-        }
-      },
-      "required": [
-        "check",
-        "bad"
-      ],
-      "title": "DiagnosticResult",
-      "type": "object"
-    },
-    "Estimate": {
-      "properties": {
-        "ci90_high": {
-          "title": "Ci90 High",
-          "type": "number"
-        },
-        "ci90_low": {
-          "title": "Ci90 Low",
-          "type": "number"
-        },
-        "ci_high": {
-          "title": "Ci High",
-          "type": "number"
-        },
-        "ci_low": {
-          "title": "Ci Low",
-          "type": "number"
-        },
-        "metric": {
-          "title": "Metric",
-          "type": "string"
-        },
-        "min_cell": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Min Cell"
-        },
-        "n_used": {
-          "title": "N Used",
-          "type": "integer"
-        },
-        "p_value": {
-          "title": "P Value",
-          "type": "number"
-        },
-        "residual_df": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Residual Df"
-        },
-        "value": {
-          "title": "Value",
-          "type": "number"
-        }
-      },
-      "required": [
-        "metric",
-        "value",
-        "ci_low",
-        "ci_high",
-        "ci90_low",
-        "ci90_high",
-        "p_value",
-        "n_used"
-      ],
-      "title": "Estimate",
-      "type": "object"
-    },
     "IngestReport": {
       "description": "Everything a file says about itself but its cells.",
       "properties": {
@@ -365,61 +236,6 @@
       "title": "IngestReport",
       "type": "object"
     },
-    "NegativeControl": {
-      "properties": {
-        "k": {
-          "title": "K",
-          "type": "integer"
-        },
-        "n_significant": {
-          "title": "N Significant",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "k",
-        "n_significant"
-      ],
-      "title": "NegativeControl",
-      "type": "object"
-    },
-    "Pattern": {
-      "description": "One variable pair the exploration screen found, with its adjusted p-value.",
-      "properties": {
-        "estimate": {
-          "$ref": "#/$defs/Estimate"
-        },
-        "exposure": {
-          "title": "Exposure",
-          "type": "string"
-        },
-        "family": {
-          "$ref": "#/$defs/AnalysisFamily"
-        },
-        "outcome": {
-          "title": "Outcome",
-          "type": "string"
-        },
-        "p_adjusted": {
-          "title": "P Adjusted",
-          "type": "number"
-        },
-        "pattern_id": {
-          "title": "Pattern Id",
-          "type": "string"
-        }
-      },
-      "required": [
-        "pattern_id",
-        "outcome",
-        "exposure",
-        "family",
-        "estimate",
-        "p_adjusted"
-      ],
-      "title": "Pattern",
-      "type": "object"
-    },
     "ProfileResult": {
       "properties": {
         "disclosure": {
@@ -484,135 +300,8 @@
       "title": "Recomputed",
       "type": "object"
     },
-    "RowResult": {
-      "properties": {
-        "computed_by": {
-          "default": "registry",
-          "enum": [
-            "registry",
-            "sealed_agent_code"
-          ],
-          "title": "Computed By",
-          "type": "string"
-        },
-        "diagnostics": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/DiagnosticResult"
-          },
-          "title": "Diagnostics",
-          "type": "array"
-        },
-        "estimate": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Estimate"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "experiment_id": {
-          "title": "Experiment Id",
-          "type": "string"
-        },
-        "fallback": {
-          "anyOf": [
-            {
-              "enum": [
-                "not_converged",
-                "expected_cell_below_5",
-                "separation"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Fallback"
-        },
-        "family": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AnalysisFamily"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "negative_control": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/NegativeControl"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "reason": {
-          "anyOf": [
-            {
-              "enum": [
-                "missing_variable",
-                "levels",
-                "too_few_rows",
-                "not_converged",
-                "separation",
-                "disclosure",
-                "split_mismatch",
-                "snapshot_changed",
-                "unsupported",
-                "error",
-                "design_unsupported",
-                "design_invalid",
-                "undeclared_column",
-                "sandbox_unavailable",
-                "calibration_failed",
-                "bundle_mismatch"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Reason"
-        },
-        "status": {
-          "enum": [
-            "computed",
-            "not_computed"
-          ],
-          "title": "Status",
-          "type": "string"
-        },
-        "variants": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/VariantResult"
-          },
-          "title": "Variants",
-          "type": "array"
-        }
-      },
-      "required": [
-        "experiment_id",
-        "status"
-      ],
-      "title": "RowResult",
-      "type": "object"
-    },
     "Split": {
-      "description": "Rows split once, before anyone looks at relations between variables.",
+      "description": "Rows split once, before anyone looks at relations between variables. A split by unit draws\nonce per unit of ``unit_column``, so no unit has rows in two parts.",
       "properties": {
         "exploration_fraction": {
           "exclusiveMaximum": 1,
@@ -633,8 +322,11 @@
           "title": "Mask Sha256"
         },
         "method": {
-          "const": "random_rows",
           "default": "random_rows",
+          "enum": [
+            "random_rows",
+            "by_unit"
+          ],
           "title": "Method",
           "type": "string"
         },
@@ -651,6 +343,18 @@
         "seed": {
           "title": "Seed",
           "type": "integer"
+        },
+        "unit_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit Column"
         }
       },
       "required": [
@@ -1042,94 +746,11 @@
       ],
       "title": "Variable",
       "type": "object"
-    },
-    "VariantResult": {
-      "properties": {
-        "estimate": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Estimate"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "reason": {
-          "anyOf": [
-            {
-              "enum": [
-                "missing_variable",
-                "levels",
-                "too_few_rows",
-                "not_converged",
-                "separation",
-                "disclosure",
-                "split_mismatch",
-                "snapshot_changed",
-                "unsupported",
-                "error",
-                "design_unsupported",
-                "design_invalid",
-                "undeclared_column",
-                "sandbox_unavailable",
-                "calibration_failed",
-                "bundle_mismatch"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Reason"
-        },
-        "status": {
-          "enum": [
-            "computed",
-            "not_computed"
-          ],
-          "title": "Status",
-          "type": "string"
-        },
-        "variant": {
-          "enum": [
-            "no_covariates",
-            "winsorized",
-            "rank_family"
-          ],
-          "title": "Variant",
-          "type": "string"
-        }
-      },
-      "required": [
-        "variant",
-        "status"
-      ],
-      "title": "VariantResult",
-      "type": "object"
     }
   },
   "$id": "urn:research-contract:JobResult",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
-    "counts": {
-      "anyOf": [
-        {
-          "items": {
-            "type": "integer"
-          },
-          "type": "array"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Counts"
-    },
     "environment": {
       "anyOf": [
         {
@@ -1157,21 +778,6 @@
       "default": null,
       "title": "Error"
     },
-    "patterns": {
-      "anyOf": [
-        {
-          "items": {
-            "$ref": "#/$defs/Pattern"
-          },
-          "type": "array"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Patterns"
-    },
     "profile": {
       "anyOf": [
         {
@@ -1198,29 +804,9 @@
       "default": null,
       "title": "Recomputed"
     },
-    "rows": {
-      "default": [],
-      "items": {
-        "$ref": "#/$defs/RowResult"
-      },
-      "title": "Rows",
-      "type": "array"
-    },
     "runner_version": {
       "title": "Runner Version",
       "type": "string"
-    },
-    "split_mask_sha256": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Split Mask Sha256"
     },
     "status": {
       "enum": [

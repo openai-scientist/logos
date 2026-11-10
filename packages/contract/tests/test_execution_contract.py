@@ -1,4 +1,3 @@
-import hashlib
 import math
 from datetime import UTC, datetime
 
@@ -8,35 +7,27 @@ from pydantic import ValidationError
 from logos_contract import (
     CONTRACT_VERSION,
     Attempt,
-    Bundle,
-    BundleSeal,
-    BundleSealed,
-    Calibration,
     CaseDataset,
+    DiagnosticResult,
     Estimate,
     EvidenceRecord,
     EvidenceRecords,
-    ExecutionRun,
     JobLimits,
     JobRequest,
     JobResult,
     JobState,
-    JudgedRow,
     LocalDatasetRegistered,
     LocalDatasetRegistration,
     NextStep,
     PauseReason,
-    Plant,
     ProfileResult,
     ResearchCase,
-    RowResult,
     RunCreateRequest,
     Seal,
 )
 from logos_contract.artifacts import SURVEY_FAMILIES, AnalysisFamily, DataCard, Split, SurveyDesign
-from logos_contract.base import EXECUTION_RESULTS, EXECUTION_RUN
+from logos_contract.base import EXECUTION_RESULTS
 from logos_contract.paths import (
-    CALLBACK_BUNDLE_SEAL,
     CALLBACK_JOB,
     CALLBACK_JOBS,
     RUNNER_CLAIM,
@@ -56,25 +47,9 @@ ESTIMATE = dict(
     p_value=0.01,
     n_used=120,
 )
-ROW = dict(experiment_id="E1", status="computed", family="mean_difference", estimate=ESTIMATE)
-SPEC = {
-    "plan_sha256": SHA,
-    "experiments": [
-        {
-            "experiment_id": "E1",
-            "type": "analysis",
-            "hypothesis_ids": ["H1"],
-            "datasets": ["D1"],
-            "baselines": [],
-            "metrics": [],
-            "controls": [],
-            "plan_section": "## Experiment E1",
-            "family": "mean_difference",
-            "reference_level": "control",
-            "event_level": "yes",
-        }
-    ],
-}
+BASE = dict(dataset_version_id="d1", snapshot_sha256=SHA)
+TABLE_ASK = {"filename": "d.csv", "calls": [{"op": "hash"}]}
+REQUEST = BASE | dict(kind="table", table=TABLE_ASK)
 CARD = {
     "title": "Survey",
     "n_rows": 12,
@@ -91,16 +66,6 @@ CARD = {
         }
     ],
 }
-REQUEST = dict(
-    kind="execute",
-    dataset_version_id="d1",
-    snapshot_sha256=SHA,
-    seal_id="s1",
-    spec_sha256=SHA,
-    spec=SPEC,
-    card=CARD,
-    seed=7,
-)
 
 
 def _roundtrip(model, value):
@@ -112,8 +77,8 @@ def _roundtrip(model, value):
 
 def test_job_request_round_trips_with_default_limits():
     request = _roundtrip(JobRequest, REQUEST)
-    assert request.limits == JobLimits(min_residual_df=10, negative_control_k=20, max_seconds=1800)
-    assert request.spec.experiments[0].reference_level == "control"
+    assert request.limits == JobLimits(max_seconds=1800)
+    assert request.table.calls[0].op == "hash"
 
 
 def test_job_request_rejects_unknown_kind():
@@ -121,39 +86,21 @@ def test_job_request_rejects_unknown_kind():
         JobRequest.model_validate(REQUEST | dict(kind="reindex"))
 
 
+@pytest.mark.parametrize("kind", ["execute", "dry_run", "count", "explore", "agent_trial"])
+def test_a_job_kind_no_runner_computes_is_refused(kind):
+    with pytest.raises(ValidationError):
+        JobRequest.model_validate(REQUEST | dict(kind=kind))
+
+
 def test_job_result_and_state_round_trip():
-    result = _roundtrip(
-        JobResult,
-        dict(
-            status="done",
-            rows=[
-                ROW
-                | dict(
-                    diagnostics=[{"check": "vif_above_10", "value": 2.0, "bad": False}],
-                    variants=[
-                        {"variant": "winsorized", "status": "computed", "estimate": ESTIMATE}
-                    ],
-                    negative_control={"k": 20, "n_significant": 1},
-                )
-            ],
-            runner_version="1",
-            split_mask_sha256=SHA,
-        ),
-    )
+    result = _roundtrip(JobResult, dict(status="done", table=[{"hash": SHA}], runner_version="1"))
     state = _roundtrip(JobState, dict(job_id="j1", state="finished", result=result.model_dump()))
-    assert state.result is not None and state.result.rows[0].estimate.n_used == 120
+    assert state.result is not None and state.result.table == [{"hash": SHA}]
 
 
 def test_job_result_rejects_unknown_status():
     with pytest.raises(ValidationError):
         JobResult.model_validate(dict(status="succeeded", runner_version="1"))
-
-
-def test_row_result_rejects_unknown_reason_and_family():
-    with pytest.raises(ValidationError):
-        RowResult.model_validate(ROW | dict(status="not_computed", reason="gave_up"))
-    with pytest.raises(ValidationError):
-        RowResult.model_validate(ROW | dict(family="t_test"))
 
 
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
@@ -166,52 +113,11 @@ def test_estimate_rejects_non_finite_numbers(bad):
 
 def test_diagnostic_rejects_non_finite_value():
     with pytest.raises(ValidationError):
-        RowResult.model_validate(
-            ROW | dict(diagnostics=[{"check": "vif_above_10", "value": math.inf, "bad": True}])
-        )
+        DiagnosticResult.model_validate({"check": "vif_above_10", "value": math.inf, "bad": True})
 
 
-def test_execution_run_round_trips_with_schema_alias():
-    run = _roundtrip(
-        ExecutionRun,
-        dict(
-            seal_id="s1",
-            spec_sha256=SHA,
-            confirmatory=True,
-            rows=[
-                dict(
-                    experiment_id="E1",
-                    hypothesis_ids=["H1"],
-                    role="primary",
-                    verdict="supported",
-                    reason="p_and_direction",
-                    p_adjusted=0.02,
-                    flags=["no_sesoi"],
-                    result=ROW,
-                )
-            ],
-            attempts=1,
-        ),
-    )
-    assert run.schema_id == EXECUTION_RUN == "execution.run/v1"
+def test_the_execution_results_schema_id():
     assert EXECUTION_RESULTS == "execution.results/v1"
-    assert run.model_dump(by_alias=True)["schema"] == EXECUTION_RUN
-    assert run.rule == "verdict/2"
-
-
-def test_judged_row_rejects_unknown_verdict_and_flag():
-    row = dict(
-        experiment_id="E1",
-        hypothesis_ids=["H1"],
-        role="primary",
-        verdict="supported",
-        reason="x",
-        result=ROW,
-    )
-    with pytest.raises(ValidationError):
-        JudgedRow.model_validate(row | dict(verdict="proven"))
-    with pytest.raises(ValidationError):
-        JudgedRow.model_validate(row | dict(flags=["weird"]))
 
 
 def test_seal_round_trips_and_needs_a_datetime():
@@ -265,21 +171,6 @@ def test_job_paths_name_their_parameters():
     assert RUNNER_DATASET.format(job_id="j1") == "/internal/runner/jobs/j1/dataset"
 
 
-def test_an_execute_job_needs_its_seal_and_spec_digest():
-    for missing in ("seal_id", "spec_sha256"):
-        with pytest.raises(ValidationError):
-            JobRequest.model_validate({k: v for k, v in REQUEST.items() if k != missing})
-
-
-def test_a_dry_run_job_needs_no_seal():
-    request = _roundtrip(
-        JobRequest,
-        {k: v for k, v in REQUEST.items() if k not in ("seal_id", "spec_sha256")}
-        | dict(kind="dry_run"),
-    )
-    assert request.seal_id is None and request.spec_sha256 is None
-
-
 def test_survey_families_are_the_four_with_a_design_based_estimator():
     assert SURVEY_FAMILIES == {
         AnalysisFamily.mean_difference,
@@ -298,11 +189,6 @@ def test_a_card_design_names_card_variables():
     assert card.design == SurveyDesign(weight="x")
     with pytest.raises(ValidationError):
         DataCard.model_validate(CARD | {"design": {"cluster": "school"}})
-
-
-def test_an_execution_run_assumes_simple_random_sampling_by_default():
-    run = ExecutionRun(seal_id="s1", spec_sha256=SHA, confirmatory=True, rows=[], attempts=1)
-    assert run.sampling == "simple_random"
 
 
 def _record(**over):
@@ -340,8 +226,8 @@ def test_a_record_rejects_an_unknown_grade():
         EvidenceRecord(**_record(grade="E"))
 
 
-def test_the_contract_version_is_6_16_0():
-    assert CONTRACT_VERSION == "6.18.0"
+def test_the_contract_version_is_1_0_0():
+    assert CONTRACT_VERSION == "1.0.0"
 
 
 def test_a_record_defaults_to_round_one():
@@ -370,58 +256,29 @@ def test_a_run_request_carries_its_round():
     assert any(getattr(m, "ge", None) == 1 for m in fields["round"].metadata)
 
 
-_NO_EXECUTE_INPUTS = {k: v for k, v in REQUEST.items() if k not in ("spec", "card", "seed")}
 PROFILE_ASK = dict(options={}, filename="survey.csv")
 
 
-@pytest.mark.parametrize("kind", ["execute", "dry_run"])
-@pytest.mark.parametrize("missing", ["spec", "card"])
-def test_execute_and_dry_run_need_spec_and_card(kind, missing):
-    with pytest.raises(ValidationError):
-        JobRequest.model_validate(
-            {k: v for k, v in REQUEST.items() if k != missing} | dict(kind=kind)
-        )
-
-
-def test_a_profile_job_needs_its_ask_and_no_spec():
-    request = _roundtrip(JobRequest, _NO_EXECUTE_INPUTS | dict(kind="profile", profile=PROFILE_ASK))
-    assert request.spec is None and request.card is None and request.seed == 0
+def test_a_profile_job_needs_its_ask():
+    request = _roundtrip(JobRequest, BASE | dict(kind="profile", profile=PROFILE_ASK))
     assert request.disclosure == "standard"
     assert request.profile.options.min_cell == 5 and request.profile.variables == []
     with pytest.raises(ValidationError):
-        JobRequest.model_validate(_NO_EXECUTE_INPUTS | dict(kind="profile"))
+        JobRequest.model_validate(BASE | dict(kind="profile"))
 
 
 def test_a_table_job_needs_its_ask_with_at_least_one_call():
     from logos_contract import TableAsk, TableCall
 
     ask = TableAsk(filename="t.csv", calls=[TableCall(op="hash")])
-    request = _roundtrip(JobRequest, _NO_EXECUTE_INPUTS | dict(kind="table", table=ask))
+    request = _roundtrip(JobRequest, BASE | dict(kind="table", table=ask))
     assert request.table.calls[0].op == "hash" and request.table.recipe is None
     with pytest.raises(ValidationError):
-        JobRequest.model_validate(_NO_EXECUTE_INPUTS | dict(kind="table"))
+        JobRequest.model_validate(BASE | dict(kind="table"))
     with pytest.raises(ValidationError):
         TableAsk(filename="t.csv", calls=[])
     with pytest.raises(ValidationError):
         TableCall(op="rows")  # only the operations of the table package
-
-
-def test_a_count_job_needs_a_card_and_a_non_empty_count():
-    base = _NO_EXECUTE_INPUTS | dict(kind="count", disclosure="strict")
-    request = _roundtrip(JobRequest, base | dict(card=CARD, count=[["a"], ["a", "b"]]))
-    assert request.count == [["a"], ["a", "b"]] and request.disclosure == "strict"
-    for bad in (dict(count=[["a"]]), dict(card=CARD), dict(card=CARD, count=[])):
-        with pytest.raises(ValidationError):
-            JobRequest.model_validate(base | bad)
-
-
-def test_an_explore_job_needs_a_card_and_its_ask():
-    base = _NO_EXECUTE_INPUTS | dict(kind="explore")
-    request = _roundtrip(JobRequest, base | dict(card=CARD, explore={}))
-    assert request.explore.max_pairs == 40 and request.explore.alpha == 0.05
-    for bad in (dict(card=CARD), dict(explore={}), dict(card=CARD, explore=dict(max_pairs=0))):
-        with pytest.raises(ValidationError):
-            JobRequest.model_validate(base | bad)
 
 
 def test_phase_six_fields_default_to_the_literature_origin_and_no_evalue():
@@ -463,10 +320,9 @@ def test_a_profile_result_round_trips_in_a_job_result_and_a_disclosure_is_checke
                 disclosure="strict",
             ),
             recomputed=[dict(name="a", summary=dict(n_valid=3, n_missing=0), absent_codes=["-9"])],
-            counts=[10, 8],
         ),
     )
-    assert isinstance(result.profile, ProfileResult) and result.counts == [10, 8]
+    assert isinstance(result.profile, ProfileResult) and result.recomputed[0].name == "a"
     with pytest.raises(ValidationError):
         ProfileResult.model_validate(result.profile.model_dump() | dict(disclosure="loose"))
 
@@ -507,72 +363,6 @@ def test_a_run_may_pause_for_an_offline_runner():
 def test_a_card_discloses_only_for_a_local_file():
     assert DataCard.model_validate(CARD).disclosure is None
     assert DataCard.model_validate(CARD | dict(disclosure="strict")).disclosure == "strict"
-
-
-CODE = "print('hello')"
-BUNDLE = dict(experiment_id="E1", code=CODE, sha256=hashlib.sha256(CODE.encode()).hexdigest())
-TRIAL = REQUEST | dict(kind="agent_trial", bundles=[BUNDLE])
-
-
-def test_a_bundle_digest_must_match_its_code():
-    assert _roundtrip(Bundle, BUNDLE).code == CODE
-    with pytest.raises(ValidationError, match="sha256"):
-        Bundle.model_validate(BUNDLE | dict(sha256=SHA))
-
-
-def test_a_bundle_digest_is_over_the_utf8_bytes():
-    code = "label = 'café'"
-    digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
-    Bundle.model_validate(dict(experiment_id="E1", code=code, sha256=digest))
-
-
-def test_an_agent_trial_needs_spec_card_and_a_bundle():
-    request = _roundtrip(JobRequest, TRIAL | dict(plant=dict(direction=-1, seed=3)))
-    assert request.plant == Plant(direction=-1, seed=3)
-    for bad in (dict(spec=None), dict(card=None), dict(bundles=[])):
-        with pytest.raises(ValidationError):
-            JobRequest.model_validate(TRIAL | bad)
-
-
-def test_a_plant_belongs_to_an_agent_trial_and_has_a_known_direction():
-    with pytest.raises(ValidationError, match="plants"):
-        JobRequest.model_validate(REQUEST | dict(plant=dict(direction=1, seed=0)))
-    with pytest.raises(ValidationError):
-        Plant.model_validate(dict(direction=2, seed=0))
-
-
-def test_other_jobs_carry_no_bundles_by_default():
-    request = JobRequest.model_validate(REQUEST)
-    assert request.bundles == []
-    assert request.plant is None
-
-
-def test_a_row_is_computed_by_the_registry_unless_sealed_code_ran():
-    assert RowResult.model_validate(ROW).computed_by == "registry"
-    assert RowResult.model_validate(ROW | dict(computed_by="sealed_agent_code"))
-    with pytest.raises(ValidationError):
-        RowResult.model_validate(ROW | dict(computed_by="model"))
-
-
-@pytest.mark.parametrize(
-    "reason", ["undeclared_column", "sandbox_unavailable", "calibration_failed", "bundle_mismatch"]
-)
-def test_a_row_may_be_not_computed_for_a_sandbox_reason(reason):
-    row = dict(experiment_id="E1", status="not_computed", family="mean_difference", reason=reason)
-    assert RowResult.model_validate(row).reason == reason
-
-
-def test_a_bundle_seal_round_trips_and_checks_calibration_names():
-    check = dict(name="planted", passed=True, estimate=0.4, p_value=0.01)
-    calibration = dict(experiment_id="E1", passed=True, checks=[check])
-    seal = _roundtrip(
-        BundleSeal, dict(bundles=[dict(experiment_id="E1", sha256=SHA)], calibrations=[calibration])
-    )
-    assert seal.calibrations[0].checks[0].detail is None
-    assert _roundtrip(BundleSealed, dict(bundle_seal_ids=["b1"])).bundle_seal_ids == ["b1"]
-    with pytest.raises(ValidationError):
-        Calibration.model_validate(calibration | dict(checks=[check | dict(name="other")]))
-    assert CALLBACK_BUNDLE_SEAL == "/bundle-seal"
 
 
 def test_claim_key_sorts_lowercases_and_normalises_the_direction():

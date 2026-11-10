@@ -1,5 +1,7 @@
 """Wire models between the Platform and the PI service (the AI Principal Investigator)."""
 
+import re
+from collections.abc import Iterable
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal, Self
@@ -10,17 +12,40 @@ from .artifacts.evidence import Grade
 from .base import ContractModel, InteractionMode, is_compatible
 from .case import Charter, ResearchCase
 from .events import TokenUsage
+from .handoff import NextStepKind
 from .review import Finding, ResearchProfile
 from .runs import ArtifactRef, FailureInfo, Gate, ModelConfig
 
 PI_CHARTER = "pi.charter/v1"
 PI_REPORT = "pi.report/v1"
 
+#: A note is at most this many characters, tokens included.
+NOTE_MAX_CHARS = 600
+_NOTE_TOKEN = re.compile(r"\{\{(record|claim):([^}]*)\}\}")
+_DIGIT = re.compile(r"\d")
+
+
+def note_refusal(text: str, records: Iterable[str], claims: Iterable[str]) -> str | None:
+    """Why a model's note is refused, or None. A note is not empty, is at most ``NOTE_MAX_CHARS``
+    characters, holds no digit outside a ``{{record:<id>}}`` or ``{{claim:<claim key>}}`` token,
+    and every token names a known record id or claim key."""
+    if not text.strip():
+        return "the note is empty"
+    if len(text) > NOTE_MAX_CHARS:
+        return f"the note has {len(text)} characters; the most is {NOTE_MAX_CHARS}"
+    if _DIGIT.search(_NOTE_TOKEN.sub(" ", text)):
+        return "the note holds a digit outside a reference: numbers come from code, not from a note"
+    known = {"record": set(records), "claim": set(claims)}
+    unresolved = sorted(
+        {f"{kind}:{name}" for kind, name in _NOTE_TOKEN.findall(text) if name not in known[kind]}
+    )
+    if unresolved:
+        return "the note refers to records or claims that do not exist: " + ", ".join(unresolved)
+    return None
+
 
 class ConsultationKind(StrEnum):
     charter = "charter"
-    gate_question = "gate_question"
-    gate_review = "gate_review"
     stage_outcome = "stage_outcome"
     failure = "failure"
     close = "close"
@@ -187,9 +212,6 @@ class ConsultationRequest(ContractModel):
 
     @model_validator(mode="after")
     def validate_request(self) -> Self:
-        if self.kind in {ConsultationKind.gate_question, ConsultationKind.gate_review}:
-            if self.gate is None:
-                raise ValueError("gate kinds require gate")
         if self.kind != ConsultationKind.charter and self.case.charter is None:
             raise ValueError("every kind except charter requires the charter")
         return self
@@ -259,6 +281,20 @@ class Escalation(ContractModel):
 class NoteDraft(ContractModel):
     kind: Literal["lesson", "risk", "observation", "question"]
     text: str = Field(min_length=1)
+
+
+class NextStepProposal(ContractModel):
+    """The PI's proposed next step for the claims it names, checked by code against the computed
+    facts: ``replicate`` only for a claim with a supported verdict and an independent snapshot."""
+
+    #: The pinned question of the run, copied by code.
+    question: str
+    claim_keys: list[str] = Field(min_length=1)
+    next_step: NextStepKind
+    #: Why the step departs from the one the evidence bundle computed; empty when it does not.
+    reason: str = ""
+    #: Open blocking gaps and other risks the decision carries.
+    known_risks: list[str] = Field(default_factory=list)
 
 
 class TraceStep(ContractModel):
@@ -341,6 +377,8 @@ class ConsultationResult(ContractModel):
     escalate: Escalation | None = None
     handoff: list[str] = Field(default_factory=list)
     notebook: list[NoteDraft] = Field(default_factory=list)
+    #: Set when the PI proposed a next step for named claims (a stage outcome with claims).
+    proposal: NextStepProposal | None = None
     brief: str = ""
     directives_applied: list[DirectiveApplied] = Field(default_factory=list)
     usage: dict[Literal["lead"], TokenUsage] = Field(default_factory=dict)

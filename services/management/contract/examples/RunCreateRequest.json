@@ -1,6 +1,6 @@
 {
   "callback_url": "http://platform.test/api/v1/internal/engines/hypothesis/runs/s1",
-  "contract_version": "6.18.0",
+  "contract_version": "1.0.0",
   "inputs": {
     "artifacts": [],
     "decisions": null,
@@ -42,6 +42,7 @@
       }
     },
     "prior_engine_run_id": null,
+    "prior_unseals": [],
     "revision": false
   },
   "integrations": {},

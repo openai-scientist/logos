@@ -32,6 +32,9 @@ class ContributionType(StrEnum):
     extension = "extension"
     conflict_resolution = "conflict_resolution"
     true_gap = "true_gap"
+    #: The cell is empty in this search, but fewer than two sources answered for it, so it is not
+    #: shown to be a gap of the research.
+    search_limited = "search_limited"
     user_defined = "user_defined"
 
 
@@ -58,9 +61,11 @@ class NextStepKind(StrEnum):
 
 def content_hash(obj: ContractModel) -> str:
     """SHA-256 of the canonical JSON of a contract model."""
-    canonical = json.dumps(
-        obj.model_dump(mode="json", by_alias=True), sort_keys=True, separators=(",", ":")
-    )
+    data = obj.model_dump(mode="json", by_alias=True)
+    if isinstance(obj, AnalysisPlan) and not obj.set_aside:
+        # a plan that set nothing aside keeps the hash it had before the field existed
+        data.pop("set_aside")
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
@@ -107,6 +112,8 @@ class LiteratureBase(HandoffObject):
 
 class HypothesisEntry(ContractModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    # Left out when unset, so a set saved without ids keeps the hash its lock pinned.
+    id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     statement: str
     claim_key: str
     claim_type: str
@@ -130,6 +137,12 @@ class HypothesisEntry(ContractModel):
 
 class HypothesisSet(HandoffObject):
     hypotheses: list[HypothesisEntry]
+    #: What the review could have tested and did not, each ``{target, reason}``: a cell
+    #: ("sleep x wellbeing") or a dataset column. Left out when empty, so a set saved without it
+    #: keeps the hash it had before the field existed.
+    not_studied: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def validate_set(self) -> Self:
@@ -138,6 +151,11 @@ class HypothesisSet(HandoffObject):
         keys = [item.claim_key for item in self.hypotheses]
         if len(set(keys)) != len(keys):
             raise ValueError("claim keys must be distinct")
+        ids = [item.id for item in self.hypotheses if item.id is not None]
+        if ids and len(ids) != len(self.hypotheses):
+            raise ValueError("give every hypothesis an id or none")
+        if len(set(ids)) != len(ids):
+            raise ValueError("hypothesis ids must be distinct")
         if sum(item.primary for item in self.hypotheses) != 1:
             raise ValueError("exactly one hypothesis must be primary")
         return self
@@ -150,6 +168,25 @@ class AnalysisPlan(HandoffObject):
     external_validation: dict[str, Any] | None = None
     figure_slots: list[dict[str, Any]] = Field(default_factory=list)
     family_structure: dict[str, Any] = Field(default_factory=dict)
+    #: The hypotheses of the set that the plan leaves out, each with the reason (id, reason,
+    #: failure, was_primary, new_primary).
+    set_aside: list[dict[str, Any]] = Field(default_factory=list)
+    #: What the hypothesis stage left untested, each ``{target, reason}``, copied from the
+    #: hypothesis set. Left out when empty, so a plan without it keeps its hash.
+    not_studied: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+
+
+class Forecast(ContractModel):
+    """A model forecast, recorded before the lock: the probability that the verdict of one
+    hypothesis will be ``supported``, with a one-line reason. It is a stated value of a model, not
+    a result, and no verdict, grade, gate or next step reads it."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    hypothesis_id: str
+    probability: float = Field(ge=0.01, le=0.99)
+    reason: str = Field(min_length=1)
 
 
 class Lock(HandoffObject):
@@ -160,6 +197,9 @@ class Lock(HandoffObject):
     split_digest: str
     locked_by: str
     locked_at: str
+    #: The model forecasts of the plan, one per hypothesis. Left out when empty, so a lock saved
+    #: without them keeps the hash it had before the field existed.
+    forecasts: list[Forecast] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class LaneCandidate(ContractModel):

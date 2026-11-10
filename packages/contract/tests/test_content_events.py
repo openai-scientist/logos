@@ -2,7 +2,6 @@ import pytest
 from pydantic import ValidationError
 
 from logos_contract.activity import (
-    CONTENT_RESET,
     ContentPayload,
     content_kinds,
     content_model,
@@ -14,7 +13,7 @@ from logos_contract.activity.hypothesis import KINDS, CardExtracted
 
 def test_every_hypothesis_kind_is_registered_with_a_valid_example():
     kinds = content_kinds("hypothesis")
-    assert set(kinds) == {m.KIND for m in KINDS} | {CONTENT_RESET}
+    assert set(kinds) == {m.KIND for m in KINDS}
     for kind, model in kinds.items():
         payload = validate_content(f"hypothesis.{kind}", model.EXAMPLE)
         assert isinstance(payload, model)

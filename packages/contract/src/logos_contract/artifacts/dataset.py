@@ -139,9 +139,11 @@ class AccessRecord(ContractModel):
 
 
 class Split(ContractModel):
-    """Rows split once, before anyone looks at relations between variables."""
+    """Rows split once, before anyone looks at relations between variables. A split by unit draws
+    once per unit of ``unit_column``, so no unit has rows in two parts."""
 
-    method: Literal["random_rows"] = "random_rows"
+    method: Literal["random_rows", "by_unit"] = "random_rows"
+    unit_column: str | None = None  # the column of the units; set when the method is by_unit
     seed: int
     exploration_fraction: float = Field(gt=0, lt=1)
     n_exploration: int = Field(ge=0)
