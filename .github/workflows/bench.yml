@@ -3,13 +3,13 @@ name: Recovery bench
 on:
   pull_request:
     paths:
-      - 'services/runner/src/logos_runner/registry/**'
-      - 'stages/execution/src/logos_execution/judge_rules.py'
+      - 'packages/analysis/src/logos_analysis/registry/**'
+      - 'stages/execution/src/logos_execution/report/judge.py'
       - 'stages/execution/tests/bench/**'
   push:
     paths:
-      - 'services/runner/src/logos_runner/registry/**'
-      - 'stages/execution/src/logos_execution/judge_rules.py'
+      - 'packages/analysis/src/logos_analysis/registry/**'
+      - 'stages/execution/src/logos_execution/report/judge.py'
       - 'stages/execution/tests/bench/**'
 
 permissions:

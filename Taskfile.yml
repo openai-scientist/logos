@@ -4,7 +4,7 @@ version: '3'
 vars:
   # Test workers, the same default as scripts/lanes.py; four management workers peak at about 2.5GB.
   N: '{{.N | default 4}}'
-  PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-dataset logos-contract logos-engine logos-eval logos-tables logos-runner logos-execution logos-discovery
+  PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-dataset logos-contract logos-engine logos-eval logos-tables logos-runner logos-execution logos-paper logos-discovery logos-analysis
   DIR_management: services/management
   DIR_logos-oversight: services/oversight
   DIR_logos-hypothesis: stages/hypothesis
@@ -16,7 +16,9 @@ vars:
   DIR_logos-tables: packages/tables
   DIR_logos-runner: services/runner
   DIR_logos-execution: stages/execution
+  DIR_logos-paper: stages/paper
   DIR_logos-discovery: packages/discovery
+  DIR_logos-analysis: packages/analysis
 
 includes:
   platform:
@@ -126,6 +128,11 @@ tasks:
       - task: test:critical
 
   bench:recovery:
-    desc: "Full recovery bench of the registry and the judge rules (20-60 minutes); report in .cache/bench/recovery.json"
+    desc: "Full recovery bench of the registry and the judge rules (about 10 minutes on 4 worker processes); report in .cache/bench/recovery.json"
     cmds:
       - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s
+
+  e2e:run:
+    desc: "Drive one real run through the Platform API to the end of execution and write a proof (spends model quota): task e2e:run -- --file data.csv --out runs/e2e"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.e2e {{.CLI_ARGS}}

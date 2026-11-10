@@ -7,9 +7,11 @@ root_packages =
     logos_experiment_design
     logos_dataset
     logos_oversight
+    logos_paper
     logos_contract
     logos_engine
     logos_tables
+    logos_analysis
 
 [importlinter:contract:projects-independent]
 name = Services and stages never import each other (they talk over HTTP)
@@ -20,6 +22,7 @@ modules =
     logos_experiment_design
     logos_dataset
     logos_oversight
+    logos_paper
 
 [importlinter:contract:contract-is-a-leaf]
 name = The contract package imports no service or stage
@@ -32,6 +35,7 @@ forbidden_modules =
     logos_experiment_design
     logos_dataset
     logos_oversight
+    logos_paper
 
 [importlinter:contract:engine-is-a-leaf]
 name = The engine skeleton imports no service or stage
@@ -44,6 +48,7 @@ forbidden_modules =
     logos_experiment_design
     logos_dataset
     logos_oversight
+    logos_paper
 
 [importlinter:contract:tables-is-a-leaf]
 name = The tables package imports no service, stage or engine skeleton
@@ -56,4 +61,19 @@ forbidden_modules =
     logos_experiment_design
     logos_dataset
     logos_oversight
+    logos_paper
+    logos_engine
+
+[importlinter:contract:analysis-is-a-leaf]
+name = The analysis package imports no service, stage or engine skeleton
+type = forbidden
+source_modules =
+    logos_analysis
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_dataset
+    logos_oversight
+    logos_paper
     logos_engine

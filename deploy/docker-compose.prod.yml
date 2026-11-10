@@ -72,7 +72,7 @@ x-platform-environment: &platform-environment
   DEFAULT_PIPELINE: ${DEFAULT_PIPELINE:-dataset_first}
   DATASET_PIPELINE: ${DATASET_PIPELINE:-dataset_first}
   PI_SERVICE: ${PI_SERVICE:-{"base_url":"http://oversight:8003","service_key":"${OVERSIGHT_SERVICE_KEY:?Set OVERSIGHT_SERVICE_KEY}","timeout_seconds":30}}
-  # The key the data job runner sends with every call; it must equal the runner's own.
+  # The Platform still reads this key for the runner routes and its feature check.
   RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:?Set RUNNER_SERVICE_KEY}
   # Engines call back over the stack network, not through the public address.
   PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://api:8080}
@@ -92,7 +92,7 @@ x-platform-image: &platform-image ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capsto
 
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
     restart: unless-stopped
     networks:
       - default
@@ -217,21 +217,6 @@ services:
       - execution_runs:/app/project/runs
     healthcheck: *engine-health
 
-  # The data job worker. It reaches the Platform over the stack network and opens no port.
-  runner:
-    <<: *service
-    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-runner:${IMAGE_TAG:-latest}
-    mem_limit: ${RUNNER_MEMORY_LIMIT:-2g}
-    environment:
-      RUNNER_PLATFORM_URL: ${RUNNER_PLATFORM_URL:-http://api:8080}
-      RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:?Set RUNNER_SERVICE_KEY}
-      RUNNER_WORKDIR: /app/project/work
-    volumes:
-      - runner_work:/app/project/work
-    depends_on:
-      api:
-        condition: service_healthy
-
   oversight:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-oversight:${IMAGE_TAG:-latest}
@@ -261,5 +246,4 @@ volumes:
   hypothesis_runs:
   experiment_design_runs:
   execution_runs:
-  runner_work:
   oversight_runs:

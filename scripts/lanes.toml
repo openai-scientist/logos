@@ -38,7 +38,7 @@ ignore = [
 # Files that tests read at run time: the graph cannot see them. path glob -> lanes ("project:dir").
 [data_deps]
 "services/management/contract/**" = ["management:tests/unit/research/contracts", "logos-experiment-design:tests/contract"]
-"eval/flaws/**" = ["logos-eval:tests"]
+"eval/fixtures/so2025/**" = ["logos-paper:tests/unit", "logos-paper:tests/flow"]
 
 # One entry per workspace project. `roots` are composition roots (they import every feature):
 # the graph does not walk through them, and the tests that reach code only through them are
@@ -84,8 +84,14 @@ dir = "services/runner"
 [projects.logos-execution]
 dir = "stages/execution"
 
+[projects.logos-paper]
+dir = "stages/paper"
+
 [projects.logos-discovery]
 dir = "packages/discovery"
+
+[projects.logos-analysis]
+dir = "packages/analysis"
 
 # The lane tool's own tests; they run in the workspace root environment (no package).
 [projects.tooling]

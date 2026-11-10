@@ -8,13 +8,14 @@ x-keys: &keys
   EXPERIMENT_DESIGN_SERVICE_KEY: ${EXPERIMENT_DESIGN_SERVICE_KEY:-local-only-experiment-design-service-key-0123456789}
   DATASET_SERVICE_KEY: ${DATASET_SERVICE_KEY:-local-only-dataset-service-key-0123456789012}
   EXECUTION_SERVICE_KEY: ${EXECUTION_SERVICE_KEY:-local-only-execution-service-key-0123456789012}
+  PAPER_SERVICE_KEY: ${PAPER_SERVICE_KEY:-local-only-paper-service-key-0123456789012345}
   RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:-local-only-runner-service-key-012345678901234}
   OVERSIGHT_SERVICE_KEY: ${OVERSIGHT_SERVICE_KEY:-local-only-oversight-service-key-01234567890}
 
 services:
   db:
     restart: unless-stopped
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
     environment:
       POSTGRES_DB: platform
       POSTGRES_USER: platform
@@ -53,7 +54,8 @@ services:
         {"hypothesis":{"base_url":"http://hypothesis:8000","service_key":"${HYPOTHESIS_SERVICE_KEY:-local-only-hypothesis-service-key-0123456789}","timeout_seconds":30},
          "experiment_design":{"base_url":"http://experiment-design:8000","service_key":"${EXPERIMENT_DESIGN_SERVICE_KEY:-local-only-experiment-design-service-key-0123456789}","timeout_seconds":30},
          "execution":{"base_url":"http://execution:8000","service_key":"${EXECUTION_SERVICE_KEY:-local-only-execution-service-key-0123456789012}","timeout_seconds":30},
-         "dataset":{"base_url":"http://dataset:8000","service_key":"${DATASET_SERVICE_KEY:-local-only-dataset-service-key-0123456789012}","timeout_seconds":30}}
+         "dataset":{"base_url":"http://dataset:8000","service_key":"${DATASET_SERVICE_KEY:-local-only-dataset-service-key-0123456789012}","timeout_seconds":30},
+         "paper":{"base_url":"http://paper:8000","service_key":"${PAPER_SERVICE_KEY:-local-only-paper-service-key-0123456789012345}","timeout_seconds":30}}
       PIPELINES: >-
         {"default":[{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design"}],
          "dataset_first":[{"stage_key":"dataset","engine":"dataset"},{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]},{"stage_key":"execution","engine":"execution","loop_back_to":["hypothesis","experiment_design"]}]}
@@ -132,21 +134,24 @@ services:
       timeout: 3s
       retries: 20
 
-  # The data job worker: it claims jobs from the Platform and computes next to the data.
-  runner:
+  paper:
     restart: unless-stopped
     build:
       context: ..
-      dockerfile: services/runner/Dockerfile
+      dockerfile: stages/paper/Dockerfile
     environment:
-      RUNNER_PLATFORM_URL: http://management:8080
-      RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:-local-only-runner-service-key-012345678901234}
-      RUNNER_WORKDIR: /app/project/work
-    depends_on:
-      management:
-        condition: service_healthy
+      <<: *keys
+      PAPER_PORT: "8000"
+    ports:
+      - "127.0.0.1:${PAPER_PORT:-8006}:8000"
     volumes:
-      - logos_runner_work:/app/project/work
+      # Engine run stores survive a rebuild; a lost run otherwise stays RUNNING on the Platform.
+      - logos_paper_runs:/app/project/runs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
 
   dataset:
     restart: unless-stopped
@@ -191,4 +196,4 @@ volumes:
   logos_experiment_design_runs:
   logos_dataset_runs:
   logos_execution_runs:
-  logos_runner_work:
+  logos_paper_runs:

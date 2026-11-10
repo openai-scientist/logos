@@ -4,15 +4,21 @@ How to change this repository safely. `docs/architecture.md` explains what each 
 how they fit; `docs/testing.md` explains which tests run when. The code is the source of truth:
 when a doc and the code disagree, the code wins and the doc gets fixed.
 
+Logos is the code of OpenAI-Scientist, an agentic scientist that helps students and novice
+researchers do data-driven research on existing tabular datasets. Five connected stages (dataset,
+hypothesis, experiment design, execution, paper) keep questions, literature, analysis, results and
+claims traceable. AI review agents question the work so the researcher can reflect; code verifies
+it; the researcher approves the critical decisions. Judge a change against this purpose.
+
 One uv workspace, one lockfile (`uv.lock`), Python 3.12 or newer. Remote `origin` is
 openai-scientist/logos; `main` is the default branch. Commit or push only when asked; never
 rewrite history. Logos v1 (observational statistics) is parked on tag `logos-v1-parked`; do not
 rebuild it here.
 
 ```text
-packages/   contract (logos_contract), engine (logos_engine), discovery (logos_discovery): shared libraries, no service
-stages/     dataset, hypothesis, experiment-design: one HTTP engine per stage
-services/   management (the Platform), oversight (the AI PI)
+packages/   contract, engine, tables, discovery, analysis (logos_<name>): shared libraries, no service
+stages/     dataset, hypothesis, experiment-design, execution, paper: one HTTP engine per stage
+services/   management (the Platform), oversight (the AI PI), runner (computes next to the data)
 eval/       scored benches with real models (logos_eval)
 scripts/    workspace tooling (lanes.py: the test selector)
 deploy/     Compose files of the whole stack
@@ -33,13 +39,35 @@ Run from the repository root.
 | `task test P=<project> -- -k name` | quick tests of one project while iterating |
 | `task verify:fast P=<project>` | import rules, ruff and one project's quick tests |
 | `task verify:contract` | after a contract change |
-| `task bench:recovery` | after a registry or judge change (20-60 minutes) |
+| `task bench:recovery` | after a registry or judge change (about 10 minutes) |
 | `task lint-imports`, `task ruff` | import rules; lint of every project |
 
 Projects: `management`, `logos-oversight`, `logos-dataset`, `logos-hypothesis`,
-`logos-experiment-design`, `logos-contract`, `logos-engine`, `logos-discovery`, `logos-eval`. The machine has little
+`logos-experiment-design`, `logos-execution`, `logos-paper`, `logos-runner`, `logos-contract`, `logos-engine`,
+`logos-tables`, `logos-discovery`, `logos-analysis`, `logos-eval`. The machine has little
 memory: keep xdist at `N=4` (the default; four management workers peak at about 2.5GB) and never
 run two suites at once.
+
+## Commit messages
+
+Every commit message has this structure (merge commits keep git's default subject):
+
+```text
+type(scope): imperative description, lowercase, no final period, at most 100 characters
+
+What changed and why, in short paragraphs or "-" bullets wrapped at 100 characters.
+
+Contract X.Y.Z (additive | breaking).        <- only when the contract changed
+Frontend impact: none. | Frontend impact: <what the frontend can notice>
+```
+
+- `type` is one of `feat` (new behaviour), `fix` (a defect), `refactor` (same behaviour, new
+  structure or removed code), `test`, `docs`, `ci` (CI, Taskfile, lanes, Compose), `chore`.
+- `scope` is the one name of the component the change is mainly in (`engine`, `contract`,
+  `dataset`, `hypothesis`, `experiment-design`, `execution`, `paper`, `management`, `oversight`,
+  `runner`, `tables`, `analysis`, `discovery`, `eval`); use `harness` for a change across stages.
+- One change per commit: do not mix unrelated work under one subject.
+- The `Frontend impact:` line is always present.
 
 ## Hard rules
 
@@ -70,6 +98,9 @@ run two suites at once.
 - **Tests assert behaviour.** Never skip or weaken a test to make it pass. A test that needs a
   real service carries the `live` marker and skips itself without its variable. Seeded users use
   `@example.com` addresses; remove what you seeded.
+- **Compare before building.** Before you write a mechanism the repository does not have yet (a
+  parser, a protocol client, a statistical method, a sandbox), look for an open-source
+  implementation on GitHub and compare its approach with yours.
 
 ## Contract (`packages/contract`)
 
@@ -94,19 +125,47 @@ run two suites at once.
   `IMPORT_HOSTS`.
 - **dataset**: a model never sees a data row and no row reaches a published artifact. Every JSON
   goes through `jsonsafe.to_jsonable`.
-- **hypothesis**: every card, gap and hypothesis references stored records (checked in
-  `pipeline/contracts.py`). Cards are abstract-level. Literature support is a label, never a
-  gate. `Findings.error` is for traceability only; content rules use `soft_error`/`expect`. A new
-  science output field needs a check in `pipeline/contracts.py` and a line in
-  `prompts/stages.yaml`. No `utils/` package and no catch-all helpers module.
+- **hypothesis**: every card, evidence-map cell and hypothesis references stored records
+  (checked in `evidence/` and `hypotheses.py`). Cards are abstract-level: code checks that each
+  quote is in the abstract and each effect number is in its quote. PRISMA counts, the evidence
+  map, gaps and the contribution type come from code, never from model text. Prior art is a
+  label, never a reason to drop a hypothesis. The selection is the pinned `hypothesis.select_set`
+  question. A new science output field needs a check in `evidence/` or `hypotheses.py` and a line
+  in the system prompt of `engine.py`. No `utils/` package and no catch-all helpers module.
 - **experiment_design**: never invent evidence, computations, answers, acceptance or
   superiority. Statistics come only from `science/registry.py` calculators, each tested against
-  independent reference values; no mixed-model power. Publication copies the exact reviewed
-  Markdown bytes; status, approval and gaps travel in metadata. Agent proposals are not
-  researcher intent; only recorded researcher replies are. Regenerate the statistics fixture with
+  independent reference values; power for a model without a closed form comes only from the
+  simulation diagnosis on the twin. The twin is built only from released aggregates, never from a
+  relation with an outcome. The SAP and the preregistration are rendered from the plan and never
+  parsed back; status, approval and gaps travel in metadata. The estimand and the lock are the
+  researcher's pinned actions; agent proposals are not researcher intent, only recorded
+  researcher replies are. Regenerate the statistics fixture with
   `uv run --with statsmodels tests/fixtures/stats_reference.py` and commit generator and fixture
-  together. A new finding category goes into `contracts.py` `FINDING_CATEGORIES` and the contract
-  `FindingCategory`.
+  together.
+- **execution**: the locked plan runs as it is. Code computes every confirmatory and robustness
+  result before the agent acts, posts it to the Platform's envelope and keeps only its receipt:
+  no estimate is in the workspace before `request_unseal`. Every verdict, flag, grade and next
+  step comes from code (`report/judge.py`, `report/grade.py`) and the plan's locked
+  interpretation table. The agent explores only after the unseal; a subgroup finding is a
+  candidate only above its permutation noise bar, and its tier comes from code (reserve rows,
+  then the validation source). A post hoc analysis is labelled and never judged.
+- **paper**: the Scribe writes words only. Every number is a `{{ref:}}` token of the facts table
+  (`facts.py`, each fact with its source pointer); every verdict, figure, table, the methods and
+  the back matter come from code. A sentence that states a result carries its `{{claim:}}` and
+  only words its verdict allows (`lexicon.py`); code-written text passes the same check, so test
+  new code prose against every verdict. A citation names a card whose DOI resolved, with the
+  quote that supports it. The paper reads only the five hand-off objects, never a data row.
+
+## Runner and tables (`services/runner`, `packages/tables`, `packages/analysis`)
+
+- Every computation over a table is a call of `logos_tables.ops`; a local file is reached only
+  through a runner `table` job. An op that writes new keys or words into its answer adds them to
+  `TABLE_WORDS` in `logos_runner/firewall.py`.
+- The firewall is the last check before a result leaves the runner: a result that breaks a rule
+  is not sent. Code never runs without isolation; a host without Docker answers
+  `sandbox_unavailable`.
+- Every registry family (`logos_analysis/registry`) is tested against R reference values;
+  regenerate a fixture as `docs/testing.md` says.
 
 ## Platform (`services/management`)
 
@@ -139,5 +198,6 @@ run two suites at once.
 
 ## Eval (`eval`)
 
-Benches call real models and spend quota. Run one only when asked, and never while a live run
-shares the same model gateway.
+The benches in `eval/` call real models and spend quota. Run one only when asked, and never while
+a live run shares the same model gateway. `task bench:recovery` is not one of them: it uses
+simulated data and no model.
