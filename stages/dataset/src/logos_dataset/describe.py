@@ -1,0 +1,471 @@
+"""``describe``: model calls that fill in what code could not settle in the data card. The model
+sees the card only, never a data row.
+
+Code checks provenance and shape only (names, lengths, a permutation of the listed values). A
+field the researcher set is kept in ``researcher_fields`` of the variable; a model never changes it.
+"""
+
+from __future__ import annotations
+
+from typing import Any, get_args
+
+from logos_contract.artifacts import AccessRecord
+from logos_contract.artifacts.dataset import Measure
+from logos_engine import (
+    Finish,
+    run_call_blocking,
+)
+from logos_engine.framing import RULE, frame, nonce_for
+from pydantic import BaseModel, Field
+
+from logos_dataset.ask import (
+    REPAIRS,
+    SUBMIT,
+    drop_empty,
+    keep,
+    kept,
+    obj,
+    prompt_json,
+    repair_errors,
+    repair_problems,
+    strings,
+)
+from logos_dataset.card import listed_levels
+from logos_dataset.prompts import load, render
+from logos_dataset.workspace import TIME_AXES, variable_shown
+
+#: Every measure a variable may hold, as the contract names them. A model may send ``count`` only
+#: back unchanged: the only change it may propose is a nominal text variable to ordinal, and that
+#: proposal changes nothing but a gap of the card.
+MEASURES: tuple[str, ...] = get_args(Measure)
+MODEL_ROLES = ("input", "target", "none")
+MAX_DESCRIPTION, MAX_CONCEPT, MAX_LABEL = 300, 60, 200
+MAX_UNIT, MAX_DATASET_DESCRIPTION = 120, 500
+MAX_VARIABLE_UNIT = 40
+_SUMMARY_KEYS = ("n_valid", "n_missing", "n_distinct", "mean", "sd", "min", "median", "max")
+_IDENTIFIER_KEYS = ("n_valid", "n_missing", "n_distinct")
+ACCESS = AccessRecord(
+    actor="llm", what="variable descriptions from the data card", rows="none"
+).model_dump(mode="json")
+
+
+# -- what the model sees -----------------------------------------------------------------
+
+
+def variable_view(v: dict[str, Any]) -> dict[str, Any]:
+    return drop_empty(
+        {
+            "name": v["name"],
+            "label": v.get("label"),
+            "type": v["type"],
+            "measure": v["measure"],
+            "kind": v["kind"],
+            "role": v["role"],
+            "flags": v["flags"],
+            "values": [
+                drop_empty(
+                    {
+                        "value": x["value"],
+                        "label": x.get("label"),
+                        "count": x.get("count"),
+                        "missing": x.get("missing") or None,
+                    }
+                )
+                for x in v["values"]
+            ],
+            "missing_values": v["missing_values"],
+            # the lowest and highest id are one row each, so an identifier shows no value of it
+            "summary": drop_empty(
+                {
+                    k: v["summary"].get(k)
+                    for k in (_IDENTIFIER_KEYS if v["kind"] == "identifier" else _SUMMARY_KEYS)
+                }
+            ),
+            "description": v.get("description"),
+            "concept": v.get("concept"),
+            "locked": v.get("researcher_fields"),
+        }
+    )
+
+
+# -- checks: traceability and shape only --------------------------------------------------
+
+
+def listed(v: dict[str, Any]) -> list[str]:
+    # The merged entry of rare levels is not a level: it has no place in an order.
+    return listed_levels(v)
+
+
+def check_order(v: dict[str, Any], order: Any) -> list[str]:
+    if not isinstance(order, list) or not all(isinstance(x, str) for x in order):
+        return ["order must be a list of the listed values, as text"]
+    want = listed(v)
+    if not want:
+        return [f"{v['name']} lists no value to order"]
+    errors = []
+    if len(set(order)) != len(order):
+        errors.append("order repeats a value")
+    if absent := [x for x in want if x not in order]:
+        errors.append(f"order lacks {absent}")
+    if extra := [x for x in dict.fromkeys(order) if x not in want]:
+        errors.append(f"order has values that are not listed: {extra}")
+    return errors
+
+
+def _text_error(key: str, value: Any, limit: int) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return f"{key} must be non-empty text"
+    if len(value) > limit:
+        return f"{key} has {len(value)} characters; at most {limit}"
+    return None
+
+
+def can_become_ordinal(v: dict[str, Any]) -> bool:
+    return (
+        v["type"] == "string"
+        and v["measure"] == "nominal"
+        and v["kind"] == "single"
+        and "many_levels" not in v["flags"]
+    )
+
+
+def field_errors(v: dict[str, Any] | None, item: dict[str, Any]) -> dict[str, str]:
+    """Why fields of a model item are not valid for variable ``v``, by field; ``{}`` when valid.
+
+    ``measure`` stands for the pair measure and order. An order sent without a change of
+    measure is ignored, not an error: live models fill every key the tool declares.
+    """
+    if v is None:
+        return {"name": f"unknown variable {item.get('name')!r}"}
+    errors = {}
+    for key, limit in (
+        ("description", MAX_DESCRIPTION),
+        ("concept", MAX_CONCEPT),
+        ("label", MAX_LABEL),
+        ("unit", MAX_VARIABLE_UNIT),
+    ):
+        if item.get(key) is not None and (message := _text_error(key, item[key], limit)):
+            errors[key] = message
+    role = item.get("role")
+    if role is not None and role not in MODEL_ROLES:
+        errors["role"] = f"role must be one of {list(MODEL_ROLES)}"
+    axis = item.get("time_axis")
+    if axis is not None and axis not in TIME_AXES:
+        errors["time_axis"] = f"time_axis must be one of {list(TIME_AXES)}"
+    measure, order = item.get("measure"), item.get("order")
+    if measure is not None and measure not in MEASURES:
+        errors["measure"] = f"measure must be one of {list(MEASURES)}"
+    elif measure is not None and measure != v["measure"]:
+        if measure != "ordinal" or not can_become_ordinal(v):
+            errors["measure"] = (
+                "measure can change only to ordinal, for a text variable that is nominal, "
+                "single and has no many_levels flag"
+            )
+        elif order is None:
+            errors["measure"] = "measure ordinal needs order"
+        elif order_errors := check_order(v, order):
+            errors["measure"] = "; ".join(order_errors)
+    return errors
+
+
+def valid_part(item: dict[str, Any], errors: dict[str, str]) -> dict[str, Any]:
+    """The item without its invalid fields (an invalid measure drops its order too)."""
+    bad = set(errors) | ({"order"} if "measure" in errors else set())
+    return {k: x for k, x in item.items() if k not in bad}
+
+
+def check_dataset(item: dict[str, Any]) -> list[str]:
+    errors = []
+    for key, limit in (
+        ("unit_of_observation", MAX_UNIT),
+        ("description", MAX_DATASET_DESCRIPTION),
+    ):
+        if item.get(key) is not None and (message := _text_error(key, item[key], limit)):
+            errors.append(message)
+    if item.get("unit_of_observation") is None and item.get("description") is None:
+        errors.append("nothing to apply: give unit_of_observation or description")
+    return errors
+
+
+# -- apply -------------------------------------------------------------------------------
+
+
+def apply_model(v: dict[str, Any], item: dict[str, Any]) -> None:
+    """Set the fields of a valid model item, except a field the researcher set."""
+    locked = set(v.get("researcher_fields") or [])
+    for key in ("description", "concept"):
+        if item.get(key) is not None and key not in locked:
+            v[key] = item[key].strip()
+    if item.get("label") is not None and not v.get("label") and "label" not in locked:
+        v["label"], v["label_source"] = item["label"].strip(), "llm"
+    if item.get("role") is not None and "role" not in locked:
+        v["role"] = item["role"]
+    # A measure changes the number of parameters, the power and the family later stages choose,
+    # so a model's ordinal is only a proposal: the measure stays as profiled (see describe_batch).
+
+
+# -- model calls -------------------------------------------------------------------------
+
+
+_TEXT = {"type": "string"}
+VARIABLES_SCHEMA = obj(
+    {
+        "variables": {
+            "type": "array",
+            "items": obj(
+                {
+                    "name": _TEXT,
+                    "description": _TEXT,
+                    "concept": _TEXT,
+                    "label": _TEXT,
+                    "unit": _TEXT,
+                    "measure": {"type": "string", "enum": list(MEASURES)},
+                    "order": strings(
+                        "only with measure ordinal for a nominal variable: every listed "
+                        "non-missing value, lowest first"
+                    ),
+                    "role": {"type": "string", "enum": ["input", "target", "none"]},
+                    "time_axis": {"type": "string", "enum": list(TIME_AXES)},
+                },
+                ["name"],
+            ),
+        },
+    },
+    ["variables"],
+)
+DATASET_SCHEMA = obj({"unit_of_observation": _TEXT, "description": _TEXT}, ["unit_of_observation"])
+
+
+class Log:
+    """What the model calls answered, what failed, and the gaps the card records."""
+
+    def __init__(self) -> None:
+        self.replies: list[Any] = []
+        self.errors: list[str] = []
+        self.repairs: list[Any] = []
+        self.gaps: list[str] = []
+        self.units: dict[str, str] = {}  # the unit the model gave a variable, by name
+        self.time_axes: dict[str, str] = {}  # the time axis the model gave a variable, by name
+        self.answered: set[str] = set()  # the variables a valid item of a reply covered
+        self.refused_units: set[str] = set()  # a unit was sent and refused: no unit is no answer
+
+    def merge(self, other: Log) -> None:
+        """Add what ``other`` recorded after what this log holds, as if its calls had run next."""
+        self.replies += other.replies
+        self.errors += other.errors
+        self.repairs += other.repairs
+        self.gaps += other.gaps
+        self.units.update(other.units)
+        self.time_axes.update(other.time_axes)
+        self.answered |= other.answered
+        self.refused_units |= other.refused_units
+
+
+class BatchAnswer(BaseModel):
+    """An accepted answer for a batch of variables. A replay does not run the check again, so
+    what the step applies and what it records as gaps are here."""
+
+    reply: dict[str, Any]
+    items: list[dict[str, Any]] = Field(default_factory=list)  # valid fields only; apply in order
+    dropped: dict[str, list[str]] = Field(default_factory=dict)  # errors by variable name
+
+
+class DatasetAnswer(BaseModel):
+    unit_of_observation: str | None = None
+    description: str | None = None
+
+
+def _merged(
+    earlier: dict[str, Any], items: list[dict[str, Any]], invalid: dict[str, list[str]]
+) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """The items to apply and the errors to record, with the valid fields an earlier, rejected
+    try gave (``kept``): they are applied first, so the last try's fields win, and a variable
+    that was valid before is no gap because the last try broke or left it out."""
+    present = {item["name"] for item in items}
+    dropped = dict(invalid)
+    for name, entry in earlier.items():
+        if not entry["errors"]:
+            dropped.pop(name, None)
+        elif name not in present and name not in dropped:
+            dropped[name] = entry["errors"]
+    return [entry["part"] for entry in earlier.values()] + items, dropped
+
+
+def _batch_check(by_name: dict[str, dict[str, Any]], allowed: set[str], repair: str):
+    """The check of one batch. A try before the last is rejected when any item is invalid, and
+    its valid fields are kept; the last try adds its valid fields and returns the errors of the
+    others in ``dropped``."""
+
+    def validate(args: dict[str, Any], trace: Any) -> tuple[BatchAnswer | None, list[str]]:
+        items: list[dict[str, Any]] = []
+        entries: dict[str, Any] = {}
+        invalid: dict[str, list[str]] = {}
+        if isinstance(args.get("variables"), list):
+            for item in args["variables"]:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("name")
+                v = by_name.get(name) if isinstance(name, str) and name in allowed else None
+                errors = field_errors(v, item)
+                if v is not None:
+                    items.append(valid_part(item, errors))
+                    entries[name] = {"part": items[-1], "errors": list(errors.values())}
+                if errors:
+                    invalid[str(name)] = list(errors.values())
+                else:
+                    invalid.pop(str(name), None)
+        else:
+            invalid = {n: ["the reply has no list 'variables'"] for n in sorted(allowed)}
+        for name in sorted(allowed - set(entries) - set(invalid)):
+            invalid[name] = [
+                "the reply does not describe it; give at least its name and description"
+            ]
+        if invalid and not trace.final:
+            keep(trace, entries)
+            return None, repair_problems(repair, invalid)
+        items, dropped = _merged(kept(trace), items, invalid)
+        return BatchAnswer(reply=args, items=items, dropped=dropped), []
+
+    return validate
+
+
+def describe_batch(
+    ctx: Any,
+    client: Any,
+    data: dict[str, Any],
+    names: list[str],
+    notes: str,
+    log: Log,
+) -> None:
+    template = load("describe")
+    by_name = {v["name"]: v for v in data["variables"]}
+    label = f"describe {names[0]}..{names[-1]}"
+    min_cell = ctx.settings.min_cell
+    views = [variable_view(variable_shown(by_name[n], min_cell)) for n in names]
+    nonce = nonce_for(ctx, label)
+    user = render(
+        template["user"],
+        dataset=frame(
+            prompt_json({"title": data["title"], "description": data.get("description")}), nonce
+        ),
+        notes=notes or "none",
+        variables=frame(prompt_json(views), nonce),
+    )
+    result = run_call_blocking(
+        ctx,
+        "describe",
+        role="stage",
+        system=f"{template['system']}\n\n{RULE}",
+        task=user,
+        finish=Finish(
+            BatchAnswer,
+            lambda output, trace: [],
+            validate=_batch_check(by_name, set(names), template["repair"]),
+            parameters=VARIABLES_SCHEMA,
+        ),
+        repairs=REPAIRS,
+        finish_name=SUBMIT,
+        llm=client,
+    )
+    for problems in result.trace.rejections:
+        if errors := repair_errors(problems):
+            log.repairs.append({"call": label, "errors": errors})
+    answer = result.output
+    if answer is None:
+        log.errors.append(f"{label}: {result.reason}")
+        earlier = kept(result.trace)  # what a rejected try gave before the call stopped
+        if not earlier and result.stopped == "rejected":  # no try could be read
+            log.gaps.extend(f"describe: {n}: {'; '.join(result.problems)}" for n in names)
+            return
+        if not earlier:
+            log.gaps.append(f"describe: variables {names[0]}..{names[-1]} not described")
+            return
+        items, dropped = _merged(earlier, [], {})
+        answer = BatchAnswer(reply={}, items=items, dropped=dropped)
+        log.gaps.extend(f"describe: {name}: not described" for name in names if name not in earlier)
+    else:
+        log.replies.append({"call": label, "reply": answer.reply})
+    proposed: dict[str, list[str]] = {}
+    for item in answer.items:  # in order: the last try's fields win
+        v = by_name[item["name"]]
+        apply_model(v, item)
+        log.answered.add(item["name"])
+        if item.get("measure") not in (None, v["measure"]):
+            proposed[item["name"]] = item["order"]
+        elif "measure" in item:
+            proposed.pop(item["name"], None)
+        if isinstance(item.get("unit"), str) and item["unit"].strip():
+            log.units[item["name"]] = item["unit"].strip()
+        if item.get("time_axis") in TIME_AXES:
+            log.time_axes[item["name"]] = item["time_axis"]
+    for name, order in proposed.items():
+        log.gaps.append(
+            f"describe: {name}: a model read the values as ordered ({', '.join(order)}); the "
+            f"measure stays {by_name[name]['measure']}, as profiled, until the researcher sets it"
+        )
+    for name, errors in answer.dropped.items():
+        log.gaps.append(f"describe: {name}: {'; '.join(errors)}")
+        if any(error.startswith("unit") for error in errors):
+            log.refused_units.add(name)
+
+
+def _dataset_check(repair: str):
+    def validate(args: dict[str, Any], trace: Any) -> tuple[DatasetAnswer | None, list[str]]:
+        if errors := check_dataset(args):
+            return None, repair_problems(repair, errors)
+        answer = DatasetAnswer(
+            unit_of_observation=args.get("unit_of_observation"),
+            description=args.get("description"),
+        )
+        return answer, []
+
+    return validate
+
+
+def dataset_fields(ctx: Any, client: Any, data: dict[str, Any], log: Log) -> None:
+    template = load("describe")
+    nonce = nonce_for(ctx, "describe-dataset")
+    views = [
+        drop_empty({"name": v["name"], "label": v.get("label"), "concept": v.get("concept")})
+        for v in data["variables"]
+    ]
+    user = render(
+        template["dataset_user"],
+        dataset=frame(
+            prompt_json({"title": data["title"], "description": data.get("description")}), nonce
+        ),
+        n_rows=data["n_rows"],
+        variables=frame(prompt_json(views), nonce),
+    )
+    result = run_call_blocking(
+        ctx,
+        "describe-dataset",
+        role="stage",
+        system=f"{template['dataset_system']}\n\n{RULE}",
+        task=user,
+        finish=Finish(
+            DatasetAnswer,
+            lambda output, trace: [],
+            validate=_dataset_check(template["repair"]),
+            parameters=DATASET_SCHEMA,
+        ),
+        repairs=REPAIRS,
+        finish_name=SUBMIT,
+        llm=client,
+    )
+    for problems in result.trace.rejections:
+        if errors := [e for found in repair_errors(problems).values() for e in found]:
+            log.repairs.append({"call": "describe dataset", "errors": errors})
+    answer = result.output
+    if answer is None:
+        log.errors.append(f"describe dataset: {result.reason}")
+        log.gaps.append("describe: dataset: unit of observation and description not written")
+        return
+    log.replies.append({"call": "describe dataset", "reply": answer.model_dump()})
+    if answer.unit_of_observation and data.get("unit_source") != "researcher":
+        data["unit_of_observation"] = answer.unit_of_observation.strip()
+        data["unit_source"] = "llm"
+    if answer.description and not data.get("description"):
+        data["description"] = answer.description.strip()
+    if not data.get("unit_of_observation"):
+        log.gaps.append("describe: dataset: the unit of observation was not written")

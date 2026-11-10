@@ -3,6 +3,7 @@ from typing import Any, Literal, Self
 
 from pydantic import ConfigDict, Field, SecretStr, field_validator, model_validator
 
+from .actions import PermissionPolicy
 from .base import (
     ContractModel,
     GateKind,
@@ -32,6 +33,7 @@ class Models(ContractModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
     stage: ModelConfig
     review: ModelConfig
+    vision: ModelConfig | None = None
 
     @model_validator(mode="after")
     def validate_models(self) -> Self:
@@ -62,6 +64,35 @@ class Decisions(ContractModel):
     decided_by: str | None = None
 
 
+class PriorUnseal(ContractModel):
+    """Earlier runs on the same data that already unsealed a result for a claim: the owner's own
+    runs (listed by id) and the runs of other owners (a count only). Never an estimate, a verdict
+    or an interval. An empty ``claim_key`` counts runs whose locked plan could not be read."""
+
+    claim_key: str
+    claim_scope: str
+    # The ids of the owner's own runs. Runs of other owners never appear here.
+    run_ids: list[str] = Field(default_factory=list)
+    # Every earlier unsealing run, the owner's own and other owners' together.
+    count: int = Field(ge=1)
+    # How many of ``count`` belong to other owners: a count, never an id, an owner or a result.
+    other_owner_count: int = Field(0, ge=0)
+    # The content hash (`logos_contract.data_content`) of the current run's dataset file, when it
+    # has one: earlier runs match by file sha256 or by this hash, so a file saved again with the
+    # same data still counts. Left out when the format has no content hash.
+    content_sha256: str | None = None
+
+
+class StageModelUse(ContractModel):
+    """The model one role of one stage ran on. Provider and model id only: never a key, a gateway
+    address or any other setting."""
+
+    stage_key: str = Field(min_length=1)
+    role: str = Field(min_length=1)
+    provider: str
+    model: str = Field(min_length=1)
+
+
 class Inputs(ContractModel):
     artifacts: list[ArtifactRef] = Field(default_factory=list)
     decisions: Decisions | None = None
@@ -72,6 +103,28 @@ class Inputs(ContractModel):
     # True: revise the accepted artifact of ``prior_engine_run_id`` with ``feedback``; the engine
     # reruns only its revise entry step and the steps after it.
     revision: bool = False
+    # Absent or empty on a first run. A label only: no stage refuses, grades or judges by it.
+    prior_unseals: list[PriorUnseal] = Field(default_factory=list)
+    # The models of the run's stages, filled for the execution stage so its package names them.
+    stage_models: list[StageModelUse] = Field(default_factory=list)
+
+    def earlier_runs(self, claim_key: str) -> PriorUnseal | None:
+        """The earlier unsealing runs of one claim key, over every scope; None when there is none.
+        The key ``""`` selects the runs whose claim could not be read."""
+        found = [p for p in self.prior_unseals if p.claim_key == claim_key]
+        if not found:
+            return None
+        run_ids = sorted({run_id for p in found for run_id in p.run_ids})
+        # A run of another owner has no id here, so its scopes cannot be merged exactly: the
+        # largest count of one scope is the least that is certain.
+        others = max(p.other_owner_count for p in found)
+        return PriorUnseal(
+            claim_key=claim_key,
+            claim_scope="",
+            run_ids=run_ids,
+            count=len(run_ids) + others,
+            other_owner_count=others,
+        )
 
 
 class ReviewPolicy(ContractModel):
@@ -85,6 +138,8 @@ class RunCreateRequest(ContractModel):
     stage_run_id: str
     stage_key: str
     iteration: int = Field(1, ge=1)
+    #: The evidence round; a send-back from a stage that published evidence starts a new one.
+    round: int = Field(1, ge=1)
     interaction_mode: InteractionMode
     profile: ResearchProfile = Field(default_factory=ResearchProfile)
     review_policy: ReviewPolicy = Field(default_factory=ReviewPolicy)
@@ -95,6 +150,8 @@ class RunCreateRequest(ContractModel):
     token_budget: int = Field(gt=0)
     callback_url: str
     settings: dict[str, Any] = Field(default_factory=dict)
+    #: Absent: the engine derives the permission levels from ``interaction_mode``.
+    permission_policy: PermissionPolicy | None = None
 
     @field_validator("contract_version")
     @classmethod
@@ -106,9 +163,11 @@ class RunCreateRequest(ContractModel):
     def to_wire(self) -> dict[str, Any]:
         """Reveal credentials only for an outgoing engine HTTP request."""
         data = self.model_dump(mode="json", by_alias=True)
-        for role in ("stage", "review"):
-            key = getattr(self.models, role).api_key
-            data["models"][role]["api_key"] = key.get_secret_value() if key else None
+        for role in ("stage", "review", "vision"):
+            config = getattr(self.models, role)
+            if config is not None:
+                key = config.api_key
+                data["models"][role]["api_key"] = key.get_secret_value() if key else None
         data["integrations"] = {
             name: key.get_secret_value() for name, key in self.integrations.items()
         }
@@ -126,14 +185,24 @@ class RunResumeRequest(ContractModel):
         """Reveal credentials only for an outgoing engine HTTP request."""
         data = self.model_dump(mode="json", by_alias=True, exclude_none=True)
         if self.models is not None:
-            for role in ("stage", "review"):
-                key = getattr(self.models, role).api_key
-                data["models"][role]["api_key"] = key.get_secret_value() if key else None
+            for role in ("stage", "review", "vision"):
+                config = getattr(self.models, role)
+                if config is not None:
+                    key = config.api_key
+                    data["models"][role]["api_key"] = key.get_secret_value() if key else None
         if self.integrations is not None:
             data["integrations"] = {
                 name: key.get_secret_value() for name, key in self.integrations.items()
             }
         return data
+
+
+class RunFinishRequest(ContractModel):
+    """Ask a running stage to end on the best output it has. ``gap`` is the text the Platform
+    wants recorded in the gaps of the published output."""
+
+    model_config = ConfigDict(extra="forbid")
+    gap: str = Field(min_length=1)
 
 
 class RunCreateResponse(ContractModel):

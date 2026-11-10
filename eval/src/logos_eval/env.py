@@ -7,9 +7,12 @@ only: nothing here prints, logs or writes them. An error names variables, never 
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from logos_contract import ModelConfig
 
 DEFAULT_ENV_FILE = Path(__file__).resolve().parents[3] / "deploy" / ".env"
 #: Keys for the literature sources, read from the same file when present.
@@ -88,3 +91,10 @@ def load_run_env(path: Path = DEFAULT_ENV_FILE) -> RunEnv:
         review=_model(values, "REVIEW"),
         integrations={n: values[v] for n, v in INTEGRATION_VARS.items() if values.get(v)},
     )
+
+
+def bench_model(path: Path | None) -> ModelConfig:
+    """The model of a bench: the entry in ``path``, else the review model of ``deploy/.env``."""
+    if path is not None:
+        return ModelConfig.model_validate(json.loads(path.read_text(encoding="utf-8")))
+    return ModelConfig.model_validate(load_run_env().review.as_request())

@@ -47,17 +47,14 @@ async def _run(tmp_path, spec):
 
 
 def _content(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [e for e in events if e["type"] in ("demo.note.added", "demo.content.reset")]
+    return [e for e in events if e["type"] == "demo.note.added"]
 
 
-async def test_content_is_sent_once_per_payload_and_reset_withdraws_a_scope(tmp_path):
+async def test_content_is_sent_once_per_payload(tmp_path):
     def first(ctx):
         ctx.content(Note(key="n1", scope="s1", text="hello"))
         ctx.content(Note(key="n1", scope="s1", text="hello"))  # the same: not sent again
         ctx.content(Note(key="n1", scope="s1", text="hello again"))  # changed: replaces it
-        ctx.content_reset("s2")  # nothing of s2 was sent: no reset
-        ctx.content_reset("s1")
-        ctx.content(Note(key="n1", scope="s1", text="hello again"))  # sent again after a reset
         return StepResult()
 
     h, run_id = await _run(tmp_path, _spec(first, _done))
@@ -67,11 +64,8 @@ async def test_content_is_sent_once_per_payload_and_reset_withdraws_a_scope(tmp_
         assert [(e["type"], e["payload"].get("text")) for e in sent] == [
             ("demo.note.added", "hello"),
             ("demo.note.added", "hello again"),
-            ("demo.content.reset", None),
-            ("demo.note.added", "hello again"),
         ]
         assert all(e["step_key"] == "first" and e["class"] == "activity" for e in sent)
-        assert sent[2]["payload"]["scope"] == "s1"
     finally:
         await h.stop()
 

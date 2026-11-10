@@ -15,6 +15,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    event,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -27,7 +28,6 @@ _ACTIVE_RUN = text(
     "status IN ('queued', 'running', 'paused', 'awaiting_review') "
     "OR (status = 'budget_exceeded' AND pipeline_key IS NOT NULL)"
 )
-_PENDING_REVIEW = text("submitted_at IS NULL")
 
 
 class ResearchContext(Base):
@@ -44,7 +44,6 @@ class ResearchContext(Base):
     )
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
-    front_matter: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     created_by_user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
@@ -89,6 +88,14 @@ class ResearchRun(Base):
     dataset_version_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("dataset_versions.id", ondelete="RESTRICT"), nullable=True
     )
+    # A second file of the project, sent to the dataset stage as its validation source.
+    validation_dataset_version_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("dataset_versions.id", ondelete="RESTRICT"), nullable=True
+    )
+    # Project files sent to the dataset stage as the documentation of the dataset.
+    documentation_file_ids: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
+    )
     research_context_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("research_contexts.id", ondelete="RESTRICT"), nullable=True
     )
@@ -104,6 +111,8 @@ class ResearchRun(Base):
     current_stage_key: Mapped[str | None] = mapped_column(String(100))
     interaction_mode: Mapped[str | None] = mapped_column(String(20))
     iteration: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    # Evidence rounds used: a send-back from a stage that published `evidence.records/v1` adds one.
+    round: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     # Whether the AI PI's charter (stored in `research_case`) still awaits a decision.
     charter_status: Mapped[str] = mapped_column(
         String(10), nullable=False, default="none", server_default="none"
@@ -215,40 +224,6 @@ class RunGate(Base):
     )
 
 
-class FrameReview(Base):
-    """A request from Popper to review the research frame, and the decision a person gave.
-
-    The request and the decision are files; this row records who decided and when.
-    """
-
-    __tablename__ = "frame_reviews"
-    __table_args__ = (
-        UniqueConstraint("run_id", "sequence", name="uq_frame_reviews_sequence"),
-        Index(
-            "uq_frame_reviews_pending_run",
-            "run_id",
-            unique=True,
-            postgresql_where=_PENDING_REVIEW,
-            sqlite_where=_PENDING_REVIEW,
-        ),
-    )
-
-    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
-    run_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="RESTRICT"), nullable=False
-    )
-    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
-    request_storage_key: Mapped[str] = mapped_column(String(400), nullable=False)
-    requested_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(UTC)
-    )
-    decision_storage_key: Mapped[str | None] = mapped_column(String(400))
-    submitted_by_user_id: Mapped[UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT")
-    )
-    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-
 class RunArtifact(Base):
     """A result file Popper produced for a run. Never changed once received."""
 
@@ -318,7 +293,6 @@ class StageRun(Base):
     step_key: Mapped[str | None] = mapped_column(String(100))
     waiting_input: Mapped[bool] = mapped_column(Boolean, default=False)
     open_gate: Mapped[dict[str, Any] | None] = mapped_column(JSON)
-    input_refs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     config_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     tokens_used: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     last_source_seq: Mapped[int] = mapped_column(Integer, default=0)
@@ -333,6 +307,10 @@ class StageRun(Base):
         onupdate=lambda: datetime.now(UTC),
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the engine was told to delete this run's directory (retention); the row stays.
+    engine_purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the sweep asked the engine to end this stage on its best output at its time limit.
+    finish_asked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class StageDecision(Base):
@@ -373,8 +351,7 @@ class PiConsultation(Base):
     __tablename__ = "pi_consultations"
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('charter','gate_question','gate_review','stage_outcome','failure','close',"
-            "'stage_review')",
+            "kind IN ('charter','gate_question','gate_review','stage_outcome','failure','close')",
             name="ck_pi_consultations_kind",
         ),
         CheckConstraint("authority IN ('pi','researcher')", name="ck_pi_consultations_authority"),
@@ -563,3 +540,86 @@ class CostLedgerStart(Base):
     __tablename__ = "cost_ledger_start"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ProjectRecord(Base):
+    """One fact of a project's research, appended when it happens and never changed or deleted
+    while the project lives; removing the project removes its records.
+
+    A record holds ids, words and references: never an estimate, an interval or a p value. A
+    newer record replaces an older one by naming it in `supersedes`; the older one stays."""
+
+    __tablename__ = "project_records"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('stage_outcome', 'test', 'decision', 'answer', 'assumption', 'finding', "
+            "'note', 'proposal')",
+            name="ck_project_records_kind",
+        ),
+        CheckConstraint(
+            "source IN ('code', 'researcher', 'model')", name="ck_project_records_source"
+        ),
+        Index("ix_project_records_project_recorded", "project_id", "recorded_at"),
+        Index("ix_project_records_claim", "project_id", "claim_key"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
+    )
+    run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="RESTRICT"), nullable=False
+    )
+    stage_run_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("stage_runs.id", ondelete="RESTRICT")
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    claim_key: Mapped[str | None] = mapped_column(String(400))
+    claim_scope: Mapped[str | None] = mapped_column(String(64))
+    hypothesis_ids: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
+    )
+    snapshot_sha256: Mapped[str | None] = mapped_column(String(64))
+    # The split digest of the rows the record was made on.
+    rows: Mapped[str | None] = mapped_column(String(64))
+    # When the fact happened, and when it was written: they differ for a backfilled record.
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    supersedes: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    source: Mapped[str] = mapped_column(String(10), nullable=False, default="code")
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # Names the fact a code writer records, so that writing it again adds nothing.
+    dedupe_key: Mapped[str | None] = mapped_column(String(200), unique=True)
+
+
+@event.listens_for(ProjectRecord, "before_update")
+def _refuse_update(*_args: Any) -> None:
+    raise ValueError("a project record is never changed: append a record that supersedes it")
+
+
+@event.listens_for(ProjectRecord, "before_delete")
+def _refuse_delete(*_args: Any) -> None:
+    raise ValueError("a project record is never deleted")
+
+
+OVERSIGHT_TARGET = "oversight"
+
+
+class PendingPurge(Base):
+    """A stored run that a service still has to delete. The row goes once the service says it is
+    gone. ``engine_key`` is an engine key, or ``oversight`` for a consultation of the AI PI (then
+    ``engine_run_id`` is the consultation id)."""
+
+    __tablename__ = "pending_purges"
+    __table_args__ = (
+        UniqueConstraint("engine_key", "engine_run_id", name="uq_pending_purges_target"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    engine_key: Mapped[str] = mapped_column(String(100), nullable=False)
+    engine_run_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )

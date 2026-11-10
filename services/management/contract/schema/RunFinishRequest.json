@@ -1,0 +1,18 @@
+{
+  "$id": "urn:research-contract:RunFinishRequest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Ask a running stage to end on the best output it has. ``gap`` is the text the Platform\nwants recorded in the gaps of the published output.",
+  "properties": {
+    "gap": {
+      "minLength": 1,
+      "title": "Gap",
+      "type": "string"
+    }
+  },
+  "required": [
+    "gap"
+  ],
+  "title": "RunFinishRequest",
+  "type": "object"
+}

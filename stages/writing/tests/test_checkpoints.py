@@ -1,0 +1,213 @@
+import pytest
+from logos_contract import InteractionMode
+from logos_engine import Answer, AskLimitReached, StepError
+
+from logos_writing import checkpoints
+from logos_writing.checkpoints import Option, Row, Scorecard, rank, run_checkpoint
+from logos_writing.feedback import Feedback
+
+
+class Ctx:
+    """What a checkpoint needs of a run: its id, its mode, questions and events."""
+
+    def __init__(self, mode=InteractionMode.light, answers=()):
+        self.run_id = "run-1"
+        self.mode = mode
+        self.answers = list(answers)
+        self.asked: list[tuple[str, list[str], str]] = []
+        self.events: list[str] = []
+
+    def ask(self, question, options, recommended, why):
+        self.asked.append((question, [o.id for o in options], recommended))
+        if not self.answers:
+            raise AskLimitReached("no more")
+        option_id, text, *params = self.answers.pop(0)
+        return Answer(
+            option_id=option_id,
+            label="",
+            text=text,
+            by="researcher",
+            params=params[0] if params else {},
+        )
+
+    def emit(self, name, payload, summary=""):
+        self.events.append(name)
+
+    def upload_blocking(self, name, schema, body):
+        raise RuntimeError("no Platform")
+
+
+def _card(key, hard=0, soft_failed=0):
+    rows = [Row(rule="h", kind="H", passed=False) for _ in range(hard)]
+    rows += [Row(rule="m", kind="M", passed=False) for _ in range(soft_failed)]
+    rows += [Row(rule="m", kind="M", passed=True)]
+    return Scorecard(checkpoint=key, rows=rows)
+
+
+def _option(oid, key="P2", **kw):
+    return Option(option_id=oid, label=oid, strategy=oid, scorecard=_card(key, **kw))
+
+
+def _show(ctx, feedback, key, options):
+    return run_checkpoint(
+        ctx, feedback, key, "Take it?", lambda note: ([(o, o.option_id) for o in options], {})
+    )
+
+
+def test_code_ranks_by_hard_rules_then_the_verifier_then_the_other_rules_then_change():
+    built = _option("built", soft_failed=1)
+    cleaner = _option("A")
+    broken = _option("B", hard=1)
+    fewer_drops = _option("C", soft_failed=1).model_copy(update={"dropped": 0, "kept": 0.2})
+    built = built.model_copy(update={"dropped": 2})
+    assert [o.option_id for o in rank([built, cleaner, broken, fewer_drops])] == [
+        "A",
+        "C",
+        "built",
+        "B",
+    ]
+
+
+def test_auto_takes_the_recommended_way_and_stops_on_a_hard_rule(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(InteractionMode.auto)
+    taken, decision = _show(ctx, feedback, "P2", [_option("built")])
+    assert taken == "built" and decision.approved and decision.by == "agent"
+    with pytest.raises(StepError, match="P3"):
+        _show(ctx, feedback, "P3", [_option("built", key="P3", hard=1)])
+    assert checkpoints.load_state(ctx, feedback)["P3"]["status"] == "evaluated_fail"
+
+
+def test_only_the_researcher_approves_and_only_after_the_checkpoints_before(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("A", "")])
+    taken, decision = _show(ctx, feedback, "P2", [_option("built", soft_failed=1), _option("A")])
+    # The cleaner other way is recommended, and the researcher took it.
+    assert ctx.asked[0][2] == "A" and taken == "A" and decision.approved
+    # Out of questions, the system takes the recommended way but approves nothing.
+    _, decision = _show(ctx, feedback, "P3", [_option("built", key="P3")])
+    assert not decision.approved and decision.by == "agent"
+    ctx.answers = [("built", "")]
+    _, decision = _show(ctx, feedback, "P4", [_option("built", key="P4")])
+    assert not decision.approved  # P3 before it was never approved
+    state = checkpoints.load_state(ctx, feedback)
+    assert state["P4"]["waiting_for"] == ["P3"]
+    assert checkpoints.open_checkpoints(state)[0].startswith("P3 (the sections)")
+
+
+def test_a_checkpoint_records_the_scorecard_of_the_way_taken_not_of_the_one_built(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("A", "")])
+    checkpoints.evaluated(ctx, feedback, "P3", _card("P3", hard=1), "x")
+    built, other = _option("built", key="P4", hard=2), _option("A", key="P4", soft_failed=1)
+    taken, decision = _show(ctx, feedback, "P4", [built, other])
+    assert taken == "A" and not decision.approved  # P3 before it is not approved
+    state = checkpoints.load_state(ctx, feedback)["P4"]
+    assert state["status"] == "evaluated_pass" and state["h_failed"] == 0
+    assert state["m_score"] == other.scorecard.m_score and state["waiting_for"] == ["P3"]
+    assert decision.scorecard == other.scorecard.as_json()
+    out = checkpoints.outputs(ctx, feedback, [decision])
+    assert out["Scorecard_P4.json"]["h_failed"] == 0
+
+
+def test_building_a_checkpoint_again_reopens_it_and_every_one_after_it(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("built", ""), ("built", ""), ("built", "")])
+    for key in ("P2", "P3"):
+        _show(ctx, feedback, key, [_option("built", key=key)])
+    _show(ctx, feedback, "P2", [_option("built")])
+    state = checkpoints.load_state(ctx, feedback)
+    assert state["P2"]["status"] == "approved" and state["P2"]["version"] == 2
+    assert state["P3"]["status"] == "reopened"
+    ledger = feedback.load(ctx, "approvals")
+    assert {"gate": "P2", "action": "reopen"}.items() <= next(
+        g for g in ledger if g["action"] == "reopen"
+    ).items()
+    assert "writing.gate_reopened" in ctx.events
+
+
+def test_a_note_rebuilds_the_checkpoint_once_with_it(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("other", "Name the tutoring team."), ("built", "")])
+    notes = []
+
+    def build(note):
+        notes.append(note)
+        return [(_option("built"), note or "first")], {}
+
+    taken, decision = run_checkpoint(ctx, feedback, "P2", "Take it?", build)
+    assert notes == [None, "Name the tutoring team."]
+    assert taken == "Name the tutoring team." and decision.approved
+
+
+def test_notes_rebuild_a_checkpoint_two_rounds_then_the_last_build_stands_unapproved(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("other", "First note."), ("other", "Second note."), ("other", "Third.")])
+    notes = []
+
+    def build(note):
+        notes.append(note)
+        return [(_option("built"), note or "first")], {}
+
+    taken, decision = run_checkpoint(ctx, feedback, "P2", "Take it?", build)
+    assert notes == [None, "First note.", "Second note."]
+    assert taken == "Second note." and not decision.approved
+
+
+def test_a_draft_is_written_only_from_a_plan_the_researcher_approved(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("built", ""), ("built", ""), ("built", ""), ("built", "")])
+    for key in ("P1", "P2", "P3", "P4"):
+        _show(ctx, feedback, key, [_option("built", key=key)])
+    # Out of questions at P5: taken, but no one approved it, so no section is written from it.
+    _show(ctx, feedback, "P5", [_option("built", key="P5")])
+    assert checkpoints.unapproved_plan(ctx, feedback) == ["P5 (the sentences and words)"]
+    ctx.answers = [("built", "")]
+    _show(ctx, feedback, "P5", [_option("built", key="P5")])
+    assert checkpoints.unapproved_plan(ctx, feedback) == []
+
+
+def test_the_researchers_own_edits_are_scored_shown_again_and_then_approved(tmp_path):
+    feedback = Feedback(tmp_path)
+    edits = {"edits": [{"op": "remove", "paragraph": "results-2"}]}
+    ctx = Ctx(answers=[("built", "", edits), ("edited", "")])
+    seen = []
+
+    def edit(held, params):
+        seen.append((sorted(held), params))
+        return _option("edited", key="P4"), "the edited plan", {}
+
+    for key in ("P1", "P2", "P3"):
+        ctx.answers.insert(0, ("built", ""))
+        _show(ctx, feedback, key, [_option("built", key=key)])
+    taken, decision = run_checkpoint(
+        ctx,
+        feedback,
+        "P4",
+        "Take it?",
+        lambda note: ([(_option("built", key="P4"), "the plan")], {}),
+        edit=edit,
+    )
+    assert seen == [(["built"], edits)]
+    # The edited version is shown first and recommended; the researcher approves it.
+    assert ctx.asked[-1][1][0] == "edited" and ctx.asked[-1][2] == "edited"
+    assert taken == "the edited plan" and decision.approved
+    ledger = feedback.load(ctx, "approvals")
+    assert [e["action"] for e in ledger if e["gate"] == "P4"] == ["edit", "approve"]
+
+
+def test_an_edit_sent_with_its_approval_is_approved_when_no_hard_rule_fails(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("built", "")] * 3)
+    for key in ("P1", "P2", "P3"):
+        _show(ctx, feedback, key, [_option("built", key=key)])
+    ctx.answers = [("built", "", {"edits": [{"op": "remove"}], "approve": True})]
+    taken, decision = run_checkpoint(
+        ctx,
+        feedback,
+        "P4",
+        "Take it?",
+        lambda note: ([(_option("built", key="P4"), "the plan")], {}),
+        edit=lambda held, params: (_option("edited", key="P4"), "edited", {}),
+    )
+    assert taken == "edited" and decision.approved and len(ctx.asked) == 4

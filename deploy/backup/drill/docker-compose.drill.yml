@@ -1,0 +1,62 @@
+# Scratch stack of the restore drill: its own Postgres without a published port, its own named
+# volumes, and the images built from this checkout. drill.sh removes everything at the end.
+# It shares nothing with the dev stack (logos-dev) or production.
+name: logos-drill
+
+services:
+  db:
+    image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
+    environment:
+      POSTGRES_DB: platform
+      POSTGRES_USER: platform
+      POSTGRES_PASSWORD: drill-only
+    volumes:
+      - drill_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U platform -d platform"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Runs alembic against the scratch database.
+  app:
+    profiles: [tools]
+    build:
+      context: ../../..
+      dockerfile: services/management/Dockerfile
+    environment:
+      APP_ENV: local
+      DATABASE_URL: postgresql+asyncpg://platform:drill-only@db:5432/platform
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # The backup image. The storage volume is read-write here: the drill seeds and restores it.
+  backup:
+    profiles: [tools]
+    build:
+      context: ..
+    environment:
+      PGHOST: db
+      PGUSER: platform
+      PGPASSWORD: drill-only
+      PGDATABASE: platform
+      STORAGE_BACKEND: local
+      STORAGE_LOCAL_ROOT: /storage
+      BACKUP_REMOTE: /remote
+      BACKUP_KEEP_DAYS: "14"
+      BACKUP_WORK_DIR: /work
+    volumes:
+      - drill_storage:/storage
+      - drill_remote:/remote
+      - drill_work:/work
+      - ./seed.sql:/drill/seed.sql:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  drill_db:
+  drill_storage:
+  drill_remote:
+  drill_work:

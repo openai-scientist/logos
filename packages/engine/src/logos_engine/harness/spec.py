@@ -1,0 +1,507 @@
+"""A stage declared as a ``HarnessSpec`` runs as an ordinary ``EngineSpec``: a ``work`` step that
+repairs the contract and a ``review`` step that reviews the result and writes the hand-off."""
+
+import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from logos_contract import Phase
+from logos_contract.actions import CATALOGUE, ActionType
+from logos_contract.base import ContractModel, Severity
+from pydantic import BaseModel, Field, create_model
+
+from ..budget import StageCapReached
+from ..context import RunContext
+from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
+from .actions import NOT_APPROVED, ActionPipeline, DecisionEntry, Guard, Outcome, answer_logger
+from .checkpoint import Checkpoint
+from .contract import Actor, ContractItem, ContractOutcome, ItemState, Workspace
+from .guard import no_fix
+from .journal import SNAPSHOT, HarnessState, Journal
+from .loop import BUILTIN_TOOLS, HarnessTool, agent_tools, settled_refresh, work
+from .permissions import policy_for
+from .review import (
+    REVIEWERS_FAILED,
+    HarnessFinding,
+    Reviewer,
+    outcome_of,
+    return_blocking,
+    review_before,
+    review_loop,
+    reviewed_record,
+    wire_findings,
+)
+from .stage_review import ask_stage_review, asks_at_the_end
+
+WORK = "work"
+REVIEW = "review"
+REVIEW_OFF = "the independent review was switched off for this run"
+
+
+class HarnessSettings(BaseModel):
+    """Settings every harness engine has, merged into the engine's own settings model."""
+
+    #: The share of the stage token budget one contract item may spend before it goes to the
+    #: researcher.
+    item_budget_share: float = Field(0.2, gt=0, le=1)
+    #: The most repair tasks one contract item gets before it goes to the researcher.
+    item_max_attempts: int = Field(3, ge=1)
+    #: The most rounds of the independent review.
+    review_max_rounds: int = Field(2, ge=1)
+    #: The most times the researcher may send a stage back with a note at its end. After that a
+    #: note stays an open gap and the run goes on. Zero keeps every note as a gap.
+    stage_review_max_rounds: int = Field(2, ge=0)
+    #: The most turns a reviewer may spend reading stored records before it answers; 0 turns off
+    #: reading, so a review is one call.
+    review_read_turns: int = Field(5, ge=0)
+    #: The most tokens one review that reads may spend.
+    review_read_tokens: int = Field(150_000, ge=10_000)
+    #: Whether the independent review runs. Off, the run records that it was not reviewed.
+    review_enabled: bool = True
+    #: Whether a red contract item or a blocking review finding gets repair tasks. Off, the item
+    #: stays as the prelude and the tools left it and the hand-off names the gap.
+    repair_enabled: bool = True
+    #: The most characters of the agent's note, or of what a check found missing, that a
+    #: question shows the researcher when a step could not finish.
+    note_limit: int = Field(160, ge=40)
+    #: The most characters of the call, in words, that a question shows the researcher.
+    content_limit: int = Field(300, ge=100)
+    #: The most turns of one repair task of an outcome (a group of contract items); below it, the
+    #: task gets the spec's turns of one item for each red item of the group.
+    outcome_max_turns: int = Field(36, ge=1)
+    #: The most of the stage token budget one outcome may spend; below it, an outcome may spend
+    #: ``item_budget_share`` for each of its items.
+    outcome_budget_share: float = Field(0.5, gt=0, le=1)
+
+
+@dataclass(frozen=True)
+class HarnessSpec:
+    engine_key: str
+    version: str
+    contract: Sequence[ContractItem]
+    prelude: Sequence[Callable[[RunContext, Workspace], None]]
+    tools: Sequence[HarnessTool]
+    actions: Mapping[str, ActionType]
+    guards: Sequence[Guard]
+    reviewers: Sequence[Reviewer]
+    system_prompt: str
+    handoff: tuple[str, str]  # artifact name, schema id
+    build_handoff: Callable[[Workspace], ContractModel | OutputValue]
+    input_schemas: Sequence[str] = ()
+    #: The inputs without which the stage cannot start; the Platform checks them when it
+    #: accepts the stage before this one.
+    required_input_schemas: Sequence[str] = ()
+    #: The inputs read from the stage before this one, when there is one; the Platform checks them
+    #: when it accepts that stage.
+    reads_from_previous: Sequence[str] = ()
+    settings_model: type[BaseModel] | None = None
+    #: The activity events the stage emits itself, beside those of the harness.
+    activity_types: Sequence[str] = ()
+    #: The most turns of one repair task of a contract item.
+    repair_turns: int = 12
+    #: Workspace objects an agent cannot read: ``read_object`` answers as if they did not exist and
+    #: no list of object names shows them. Code reads them with ``Workspace.get``.
+    hidden: frozenset[str] = frozenset()
+    #: What an agent is shown of an object in place of its stored value (object name to a function
+    #: of the workspace and the value), by ``read_object`` and by the value in a repair task. Code
+    #: reads the stored value with ``Workspace.get``.
+    agent_views: Mapping[str, Callable[[Workspace, Any], Any]] = field(default_factory=dict)
+    #: An agent reads only the objects that have a view: a new object stays unreadable until the
+    #: stage says what of it a model may see.
+    views_only: bool = False
+    #: The workspace object the reviewers judge, and how a blocking finding is repaired (it
+    #: returns the fields it changed). Both are needed when ``reviewers`` is not empty.
+    review_object: str = ""
+    fix: Callable[[RunContext, Workspace, list[HarnessFinding]], Awaitable[set[str]]] | None = None
+    #: Extra artifacts (file name, schema id, builder) the review step writes after the hand-off.
+    #: A builder that returns ``None`` writes nothing: that artifact does not exist for this run.
+    #: A builder returns a contract model, or text, bytes, a dict or a list written as they are.
+    outputs: Sequence[tuple[str, str, Callable[[Workspace], Any]]] = ()
+    #: The words of each question about an action (action name to checkpoint). An action without
+    #: one is shown as its name and arguments.
+    checkpoints: Mapping[str, Checkpoint] = field(default_factory=dict)
+    #: Pinned action name to the workspace object it commits. Before the pipeline asks about such
+    #: an action, the reviewers judge the current version of that object once, with no fix, and the
+    #: confirmed findings join the question. Needs ``reviewers``.
+    reviewed_actions: Mapping[str, str] = field(default_factory=dict)
+    #: The first time a reviewed action is called on a version with a confirmed blocking finding
+    #: and a review round is left, the agent gets the findings instead of the researcher a question.
+    repair_before_ask: bool = False
+    #: Finishes what a stop left half done inside a tool call. A tool call cut by a stop is never
+    #: run again (its outcome is unknown), so work that follows a point of no return inside the
+    #: call needs this. It runs at the start of every work step, on a first start and on every
+    #: resume, after the prelude and before the contract is checked. It must change nothing when
+    #: nothing is left to finish.
+    recover: Callable[[RunContext, Workspace], None] | None = None
+    #: Does the work that a tool marked ``defers`` left for later, and nothing when none is left.
+    #: It runs before any other tool call, before an agent looks at an object, before the
+    #: contract is checked and when the tools of an agent are released.
+    settle: Callable[[RunContext, Workspace], None] | None = None
+    #: Whether a present researcher at ``milestones`` gets one question at the end of the stage,
+    #: with the choice to send it back with a note. Set it only for a stage whose ``fix`` can act
+    #: on a note; a note that can only become a gap is a question that changes nothing.
+    stage_review: bool = False
+    #: What that question shows besides the agent's work: the lines of what the stage's own code
+    #: decided, which the researcher then answers for. An empty list shows nothing.
+    stage_review_summary: Callable[[Workspace], list[str]] | None = None
+    #: What code records when the researcher accepts the stage at that question.
+    on_stage_accepted: Callable[[Workspace], None] | None = None
+    #: Gaps the stage states from its workspace even when every contract item is met, such as a
+    #: floor it did not apply because the researcher's words said otherwise.
+    gaps: Callable[[Workspace], list[str]] | None = None
+    #: The outcomes the contract items name (``ContractItem.outcome``): one repair task owns the
+    #: items of one outcome.
+    outcomes: Sequence[ContractOutcome] = ()
+
+
+_SENTENCE_END = re.compile(r"[.!?](\s|$)")
+
+
+def outcome_problems(
+    contract: Sequence[ContractItem], outcomes: Sequence[ContractOutcome]
+) -> list[str]:
+    """What is wrong with the outcomes of a contract: an outcome without a goal, a goal longer
+    than one sentence, an outcome with fewer than two items or with the key of an item, and an
+    item that names an outcome nobody declared."""
+    keys = [o.key for o in outcomes]
+    items = {item.key for item in contract}
+    problems = [
+        f"outcome keys must be distinct: {k}" for k in sorted(set(keys)) if keys.count(k) > 1
+    ]
+    for o in outcomes:
+        goal = o.goal.strip()
+        if not goal:
+            problems.append(f"outcome {o.key!r} has no goal")
+        elif _SENTENCE_END.search(goal):
+            problems.append(
+                f"the goal of outcome {o.key!r} is one sentence with no final full stop"
+            )
+        count = sum(1 for item in contract if item.outcome == o.key)
+        if count < 2:
+            problems.append(f"outcome {o.key!r} has {count} items; an outcome groups at least two")
+        if o.key in items:
+            problems.append(f"outcome {o.key!r} has the key of a contract item")
+    for item in contract:
+        if item.outcome and item.outcome not in keys:
+            problems.append(f"item {item.key!r} names an unknown outcome {item.outcome!r}")
+    return problems
+
+
+def _check(h: HarnessSpec) -> None:
+    keys = [item.key for item in h.contract]
+    if repeated := sorted({k for k in keys if keys.count(k) > 1}):
+        raise SpecError(f"contract item keys must be distinct: {', '.join(repeated)}")
+    for item in h.contract:
+        if unknown := sorted(set(item.requires) - set(keys)):
+            raise SpecError(f"item {item.key!r} requires unknown items: {', '.join(unknown)}")
+    if problems := outcome_problems(h.contract, h.outcomes):
+        raise SpecError("; ".join(problems))
+    prefix = h.engine_key + "."
+    for name, action in h.actions.items():
+        if not name.startswith(prefix) or not action.name.startswith(prefix):
+            raise SpecError(f"engine action {name!r} must start with {prefix!r}")
+    for name in h.checkpoints:
+        if name not in h.actions and name not in CATALOGUE:
+            raise SpecError(f"checkpoint for unknown action {name!r}")
+    for ht in h.tools:
+        if ht.tool.name in BUILTIN_TOOLS:
+            raise SpecError(f"tool name {ht.tool.name!r} is reserved for the harness")
+        if ht.action not in h.actions and ht.action not in CATALOGUE:
+            raise SpecError(
+                f"tool {ht.tool.name!r} uses action {ht.action!r}, which the engine does not "
+                "declare and the catalogue does not list"
+            )
+    names = [h.handoff[0], *(name for name, _, _ in h.outputs)]
+    if repeated := sorted({n for n in names if names.count(n) > 1}):
+        raise SpecError(f"output file names must be distinct: {', '.join(repeated)}")
+    if h.reviewers and (not h.review_object or h.fix is None):
+        raise SpecError("reviewers need review_object and fix")
+    if h.reviewed_actions and not h.reviewers:
+        raise SpecError("reviewed_actions need reviewers")
+    for name in h.reviewed_actions:
+        if name not in h.actions and name not in CATALOGUE:
+            raise SpecError(f"reviewed action {name!r} is not declared")
+
+
+def _refused_gaps(state: HarnessState) -> list[str]:
+    """One gap for each action the researcher refused and that never ran afterwards, so a stage
+    that ends without what the researcher would not approve says so."""
+    last: dict[str, DecisionEntry] = {}
+    for entry in state.entries:
+        if entry.outcome is Outcome.done:
+            last.pop(entry.action, None)
+        elif entry.outcome is Outcome.refused and entry.reason.startswith(NOT_APPROVED):
+            last[entry.action] = entry
+    return [
+        f"{name.partition('.')[2].replace('_', ' ')}: the researcher did not approve it, so it "
+        "did not happen" + (f'. Their words: "{entry.typed}"' if entry.typed else "")
+        for name, entry in last.items()
+    ]
+
+
+def _gaps(
+    state: HarnessState, failed: Mapping[str, str] | None = None, name_limit: bool = True
+) -> list[str]:
+    """What the hand-off still lacks: open items, actions waiting for the researcher, the blocking
+    review findings the bounded review left open, a review a limit cut short, and each reviewer
+    that gave no answer (``failed``: name to reason). ``name_limit=False`` omits the review stop,
+    which the caller states itself. A failure an open item already states, with
+    its reason, is not stated twice."""
+    gaps = [
+        f"{s.key}: {s.reason}"
+        for s in state.status.values()
+        if s.state in (ItemState.red, ItemState.needs_you)
+    ]
+    gaps += [
+        f"ready_to_{entry.action.partition('.')[2]}"
+        for entry in state.entries
+        if entry.outcome is Outcome.queued
+    ]
+    gaps += _refused_gaps(state)
+    for risk in (state.review or {}).get("known_risks", []):
+        gaps.append(f"known risk at {risk['anchor']}: {risk['failure_scenario']}")
+    gaps += state.stage_review.gaps if state.stage_review else []
+    if name_limit and (stopped := (state.review or {}).get("stopped")):
+        gaps.append(f"review not completed: {stopped}")
+    for name, why in (failed or {}).items():
+        if not any(why in gap for gap in gaps):
+            gaps.append(f"review by {name} not done: {why}")
+    return list(dict.fromkeys(gaps))
+
+
+def _settings_model(h: HarnessSpec) -> type[BaseModel]:
+    if h.settings_model is None:
+        return HarnessSettings
+    return create_model(  # type: ignore[call-overload]
+        f"{h.settings_model.__name__}WithHarness", __base__=(h.settings_model, HarnessSettings)
+    )
+
+
+def _body(built: ContractModel | OutputValue) -> OutputValue:
+    return built.model_dump(mode="json") if isinstance(built, ContractModel) else built
+
+
+def _write_records(ctx: RunContext, state: HarnessState) -> None:
+    """The run's own record next to the hand-off: what was decided, asked and checked."""
+    ctx.write("decisions.json", [e.model_dump(mode="json") for e in state.entries])
+    ctx.write("inbox.json", [i.model_dump(mode="json") for i in state.inbox])
+    ctx.write("contract.json", [s.model_dump(mode="json") for s in state.status.values()])
+    if state.stage_review is not None:
+        ctx.write("stage_review.json", state.stage_review.model_dump(mode="json"))
+
+
+async def _publish_findings(
+    ctx: RunContext, h: HarnessSpec, state: HarnessState, handoff: OutputValue
+) -> None:
+    """Publish the stage's review as one ``ReviewFindings``, so the Platform counts its findings,
+    carries the blocking ones as obligations and tells the PI. A review with no findings that a
+    limit cut short says nothing, so it publishes nothing."""
+    review = state.review
+    if review is None or (review.get("stopped") and not review.get("findings")):
+        return
+    findings = wire_findings(
+        review, can_fix=h.fix is not None and h.fix is not no_fix and ctx.settings.repair_enabled
+    )
+    await ctx.publish_review(
+        max(int(review.get("rounds") or 1), 1),
+        ("reviewed.json", f"{h.engine_key}.reviewed/v1", handoff),
+        findings,
+        not any(f.severity is Severity.blocking for f in findings),
+    )
+
+
+def to_engine_spec(h: HarnessSpec) -> EngineSpec:
+    _check(h)
+
+    async def close(
+        ctx: RunContext, journal: Journal, ws: Workspace, *, name_limit: bool = True
+    ) -> StepResult:
+        """Record the review, the run's records, the hand-off and the other outputs; return the
+        step's gaps and whether the review was complete. ``name_limit=False`` leaves the stage cap
+        out of the gaps when the runner names it."""
+        state = journal.state
+        if state.review is not None and ws.get(REVIEW) != state.review:
+            # a contract item may judge the review itself (its rounds, its open risks); a rerun
+            # after a stop between the review and this put does it here
+            ws.put(REVIEW, state.review, Actor.code)
+            state.status = await settled_refresh(ctx, h, ws, dict(state.status), state.limited)
+            journal.save()
+        if state.review is not None:
+            ctx.write("review.json", state.review)
+        _write_records(ctx, state)
+        name, _ = h.handoff
+        handoff = _body(h.build_handoff(ws))
+        ctx.write(name, handoff)
+        for out_name, _, build in h.outputs:
+            built = build(ws)
+            if built is not None:
+                ctx.write(out_name, _body(built))
+        await _publish_findings(ctx, h, state, handoff)
+        failed = ws.get(REVIEWERS_FAILED)
+        # a review a limit cut short, or a reviewer that gave no answer, is an incomplete review
+        complete = None if state.review is None else not (state.review.get("stopped") or failed)
+        gaps = _gaps(state, failed, name_limit)
+        if h.gaps is not None:
+            gaps = list(dict.fromkeys([*gaps, *h.gaps(ws)]))
+        return StepResult(gaps=gaps, review_complete=complete)
+
+    async def before_ask(
+        ctx: RunContext, ws: Workspace, pipeline: ActionPipeline, action: ActionType
+    ) -> str:
+        """The review of the object a pinned action commits, in words for its question."""
+        obj_name = h.reviewed_actions.get(action.name)
+        if obj_name is None:
+            return ""
+        if not ctx.settings.review_enabled:
+            return "The independent review is switched off for this run: nothing here was reviewed."
+        async with agent_tools(h, pipeline, ctx, ws):
+            return await review_before(
+                ctx, obj_name, ws, h.reviewers, ctx.settings.review_max_rounds
+            )
+
+    async def run_work(ctx: RunContext) -> StepResult:
+        journal = Journal.open(ctx)
+        ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
+        ws = Workspace(ctx, journal)
+
+        def send_back(action: ActionType) -> str:
+            obj_name = h.reviewed_actions.get(action.name)
+            if obj_name is None or not ctx.settings.review_enabled:
+                return ""
+            return return_blocking(ws, obj_name, ctx.settings.review_max_rounds)
+
+        # work() re-checks the contract after every repair, so the pipeline needs no callback.
+        pipeline = ActionPipeline(
+            ctx,
+            ws,
+            policy_for(ctx.request),
+            h.engine_key,
+            h.guards,
+            lambda: None,
+            journal,
+            h.checkpoints,
+            lambda action: before_ask(ctx, ws, pipeline, action),
+            send_back if h.repair_before_ask else None,
+            note_limit=ctx.settings.note_limit,
+            content_limit=ctx.settings.content_limit,
+            policy_chosen=ctx.request.permission_policy is not None,
+        )
+        result = StepResult()
+        try:
+            journal.state.status = await work(ctx, h, ws, pipeline, journal)
+            if ctx.budget.exhausted and ctx.budget.binding == "stage":
+                ctx.budget.ensure_open()  # work ended on the cap without an error: say so
+        except StageCapReached as exc:
+            # The stage cap is spent, so the runner starts no further step and no reviewer has a
+            # model call left: this step records an empty review and writes the hand-off on the
+            # best output. The runner names the cap in the gaps.
+            journal.state.review = {
+                "rounds": 0,
+                "findings": [],
+                "known_risks": [],
+                "stopped": str(exc),
+            }
+            journal.save()
+            result = await close(ctx, journal, ws, name_limit=False)
+        journal.save()
+        ctx.write(SNAPSHOT, journal.state.model_dump(mode="json"))
+        return result
+
+    async def _recheck(ctx: RunContext, journal: Journal, ws: Workspace) -> None:
+        """Check the contract again after the researcher's note changed the objects."""
+        journal.state.status = await settled_refresh(
+            ctx, h, ws, dict(journal.state.status), journal.state.limited
+        )
+        journal.save()
+
+    async def run_review(ctx: RunContext) -> StepResult:
+        # The work step's final state seeds this step; this step's own saved state wins on a rerun.
+        seed = HarnessState.model_validate(ctx.read_json(WORK, SNAPSHOT))
+        journal = Journal.open(ctx, seed)
+        ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
+        state = journal.state
+        ws = Workspace(ctx, journal)
+        if h.reviewers and state.review is None and not ctx.settings.review_enabled:
+            # an empty review that says why, so no reader takes it for a clean one
+            state.review = {"rounds": 0, "findings": [], "known_risks": [], "stopped": REVIEW_OFF}
+            journal.save()
+        if h.reviewers and state.review is None and h.review_object:
+            if done := reviewed_record(ws, h.review_object):
+                # this version was reviewed before a pinned action: it is not reviewed twice
+                state.review = outcome_of(done)
+                journal.save()
+        policy = policy_for(ctx.request)
+        pipeline = ActionPipeline(
+            ctx,
+            ws,
+            policy,
+            h.engine_key,
+            h.guards,
+            lambda: None,
+            journal,
+            h.checkpoints,
+            note_limit=ctx.settings.note_limit,
+            content_limit=ctx.settings.content_limit,
+            policy_chosen=ctx.request.permission_policy is not None,
+        )
+        # with repair off a blocking finding is not repaired: it stays a known risk
+        fix = h.fix if ctx.settings.repair_enabled else no_fix
+
+        async def repair(findings: list[HarnessFinding]) -> set[str]:
+            assert fix is not None  # only called when a fix exists
+            return await fix(ctx, ws, findings)
+
+        if h.reviewers and state.review is None:
+            # reviewers and the fix reach the workspace and the tools as the work step's do,
+            # every tool call under the run's permission policy
+            async with agent_tools(h, pipeline, ctx, ws):
+                outcome = await review_loop(
+                    ctx, h.review_object, ws, h.reviewers, repair, ctx.settings.review_max_rounds
+                )
+            state.review = {
+                "rounds": outcome.rounds,
+                "findings": [f.model_dump(mode="json") for f in outcome.findings],
+                "known_risks": [f.model_dump(mode="json") for f in outcome.known_risks],
+                **({"stopped": outcome.stopped} if outcome.stopped else {}),
+            }
+            journal.save()
+        if h.stage_review and asks_at_the_end(policy, h.engine_key):
+            async with agent_tools(h, pipeline, ctx, ws):
+                await ask_stage_review(
+                    ctx,
+                    journal,
+                    ws,
+                    h.checkpoints,
+                    review_object=h.review_object,
+                    revise=repair if fix is not None else None,
+                    after_revise=lambda: _recheck(ctx, journal, ws),
+                    max_rounds=ctx.settings.stage_review_max_rounds,
+                    policy_chosen=ctx.request.permission_policy is not None,
+                    summary=h.stage_review_summary,
+                    on_accepted=h.on_stage_accepted,
+                )
+        return await close(ctx, journal, ws)
+
+    key = h.engine_key
+    return EngineSpec(
+        engine_key=key,
+        version=h.version,
+        steps=[
+            Step(WORK, "Repair the contract items", Phase.drafting, run_work),
+            Step(REVIEW, "Review and hand off", Phase.reviewing, run_review),
+        ],
+        primary_artifact=h.handoff[0],
+        output_schemas={h.handoff[0]: h.handoff[1], **{n: schema for n, schema, _ in h.outputs}},
+        input_schemas=h.input_schemas,
+        required_input_schemas=h.required_input_schemas,
+        reads_from_previous=h.reads_from_previous,
+        activity_types=[
+            f"{key}.item",
+            f"{key}.action",
+            f"{key}.inbox_item",
+            f"{key}.review",
+            *h.activity_types,
+        ],
+        settings_model=_settings_model(h),
+    )

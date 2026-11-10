@@ -1,0 +1,104 @@
+"""The shared stage harness: permission levels, contract items, the action pipeline, the repair
+loop, the review loop and the adapter that runs a ``HarnessSpec`` as an engine."""
+
+from .actions import (
+    ActionPipeline,
+    DecisionEntry,
+    Guard,
+    InboxItem,
+    InboxKind,
+    Outcome,
+    answered_by,
+)
+from .checkpoint import Checkpoint, frame
+from .contract import (
+    Actor,
+    CheckResult,
+    ContractItem,
+    ContractOutcome,
+    ItemState,
+    ItemStatus,
+    Workspace,
+    evaluate,
+    no_unreferenced_digits,
+    references_resolve,
+)
+from .guard import agent_fix, flatten, no_fix, object_guard
+from .host import HarnessHost
+from .loop import (
+    HarnessTool,
+    bound_tools,
+    bound_workspace,
+    current_tools,
+    current_workspace,
+    work,
+)
+from .permissions import effective_level, floor_note, policy_for
+from .project import PROJECT_TOOL_NAMES, load_views, project_tools
+from .review import (
+    REVIEWERS_FAILED,
+    HarnessFinding,
+    Reviewer,
+    ReviewOutcome,
+    Verification,
+    review_loop,
+    short_text,
+)
+from .signals import add_signal, open_signals, signals_of, withdraw_signals
+from .spec import HarnessSettings, HarnessSpec, to_engine_spec
+from .story import StoryBuilder, story_decisions
+
+__all__ = [
+    "PROJECT_TOOL_NAMES",
+    "REVIEWERS_FAILED",
+    "ActionPipeline",
+    "Actor",
+    "CheckResult",
+    "Checkpoint",
+    "ContractItem",
+    "ContractOutcome",
+    "DecisionEntry",
+    "Guard",
+    "HarnessFinding",
+    "HarnessHost",
+    "HarnessSettings",
+    "HarnessSpec",
+    "HarnessTool",
+    "InboxItem",
+    "InboxKind",
+    "ItemState",
+    "ItemStatus",
+    "Outcome",
+    "ReviewOutcome",
+    "Reviewer",
+    "StoryBuilder",
+    "Verification",
+    "Workspace",
+    "add_signal",
+    "agent_fix",
+    "answered_by",
+    "bound_workspace",
+    "bound_tools",
+    "current_tools",
+    "current_workspace",
+    "effective_level",
+    "floor_note",
+    "evaluate",
+    "load_views",
+    "flatten",
+    "frame",
+    "no_fix",
+    "no_unreferenced_digits",
+    "object_guard",
+    "open_signals",
+    "policy_for",
+    "project_tools",
+    "references_resolve",
+    "review_loop",
+    "short_text",
+    "signals_of",
+    "story_decisions",
+    "to_engine_spec",
+    "withdraw_signals",
+    "work",
+]

@@ -1,0 +1,359 @@
+"""The analysis plan, assembled from the workspace.
+
+Every render and every check of the lock reads only the plan this module builds. It works on an
+incomplete workspace: a part the agent has not written yet is empty, so the hand-off can be
+published with gaps."""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Any
+
+from logos_analysis.program import program_sha256
+from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
+from logos_contract.handoff_dataset import FLOOR_CEILING
+from logos_engine.harness import Workspace
+
+from logos_experiment_design import (
+    adjustment,
+    answer_findings,
+    collinearity,
+    covariates,
+    if_then,
+    programs,
+)
+from logos_experiment_design.families import metric_of
+from logos_experiment_design.pairing import unpaired
+from logos_experiment_design.report.figures import figure_slots
+from logos_experiment_design.report.interpretation import interpretation
+from logos_experiment_design.report.structure import family_structure
+from logos_experiment_design.science.noncentrality import detectable_effect
+from logos_experiment_design.timing import timing_entry, timing_forks, unadjusted_notes
+from logos_experiment_design.workspace import (
+    aside_of,
+    diagnosis_alpha,
+    emulation_held,
+    findings_of,
+    hypotheses_of,
+    label_limits_of,
+    limits_of,
+    mapping,
+    premortem_of,
+    prior_knowledge_of,
+    sensitivity_requests_of,
+    validation_sources_of,
+    variables_of,
+)
+
+PLAN_ID = "analysis-plan"
+LOCK_ID = "analysis-lock"
+RELEASE_KEYS = (
+    "id",
+    "job_id",
+    "op",
+    "columns",
+    "related",
+    "population",
+    "args",
+    "answer_sha256",
+    "at",
+    "args_sha256",
+)
+
+
+def current_diagnosis(ws: Workspace, hid: str) -> dict[str, Any] | None:
+    """The design diagnosis of ``hid`` when it was made for the program, SESOI, direction and test
+    level the plan states now; a diagnosis made for an earlier one is not part of the plan."""
+    entry = mapping(ws, "diagnosis").get(hid)
+    program = programs.current(ws, hid)
+    rule = mapping(ws, "decision_rules").get(hid)
+    if entry is None or program is None or rule is None:
+        return None
+    made_for = (entry.get("program_sha256"), entry.get("sesoi"), entry.get("direction"))
+    states = (programs.sha(program), rule["sesoi"], rule["direction"])
+    if made_for != states or entry.get("alpha") != diagnosis_alpha(ws, hid):
+        return None
+    return entry
+
+
+def margin_unit(ws: Workspace, hid: str) -> str:
+    """The unit the margin of ``hid`` is stated in, in words: the outcome's units for a difference
+    of groups or a slope (a slope per one unit of the exposure as recorded), a log odds ratio per
+    one unit of a numeric exposure, else the metric itself, which has no units."""
+    estimand = mapping(ws, "estimands").get(hid) or {}
+    program = mapping(ws, "programs").get(hid)
+    metric = estimand.get("effect_measure") or (metric_of(program["family"]) if program else None)
+    if not metric:
+        return ""
+    exposure = estimand.get("exposure") or {}
+    outcome = (estimand.get("outcome") or {}).get("variable")
+    contrast = exposure.get("contrast")
+    per_unit = (
+        f" per one unit of {exposure['variable']}"
+        if exposure.get("variable") and not isinstance(contrast, list)
+        else ""
+    )
+    if metric in ("mean_difference", "linear_coefficient") and outcome:
+        return f"{outcome} units" + (per_unit or ", between the two groups")
+    if metric == "log_odds_ratio":
+        return f"log odds ratio{per_unit}"
+    return f"{metric}, which has no units"
+
+
+def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
+    rule = mapping(ws, "decision_rules").get(hid)
+    if rule is None:
+        return None
+    diagnosis = current_diagnosis(ws, hid)
+    shown = {
+        "alpha": limits_of(ws).alpha,
+        "sesoi": rule["sesoi"],
+        "sesoi_source": rule["sesoi_source"],
+        "sesoi_source_kind": rule["sesoi_source_kind"],
+        "direction": rule["direction"],
+        "metric": (diagnosis or {}).get("metric", ""),
+    }
+    if unit := margin_unit(ws, hid):
+        shown["sesoi_unit"] = unit
+    if diagnosis is not None and rule["direction"] != "≈ 0":
+        needed = limits_of(ws).min_power
+        power = diagnosis["power"]
+        mde = detectable_effect(
+            rule["sesoi"], power["value"], diagnosis["alpha"], needed, int(power["reps"])
+        )
+        if mde is not None:
+            shown["mde"] = float(f"{mde:.4g}")
+            shown["mde_power"] = needed
+    if rule.get("sesoi_card_id") is not None:
+        shown["sesoi_card_id"] = rule["sesoi_card_id"]
+    if rule.get("sesoi_revisions"):
+        shown["sesoi_revisions"] = rule["sesoi_revisions"]
+    stated = (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi")
+    if rule["sesoi_source_kind"] in ("instrument", "convention") and stated != rule["sesoi"]:
+        shown["sesoi_unconfirmed"] = True
+    return shown
+
+
+def label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
+    """Why the label holds: the diagnosed power against min_power and any limit of the diagnosis,
+    written by code; without a current diagnosis, the sentence that says it has not run."""
+    if rule is None:
+        return ""
+    diagnosis = current_diagnosis(ws, hid)
+    if diagnosis is None:
+        return "The design diagnosis has not run for the current program and SESOI."
+    power, needed = diagnosis["power"]["value"], limits_of(ws).min_power
+    side = "below" if power < needed else "at or above"
+    # a power just under min_power must not print as equal to it
+    digits = 3
+    while digits < 8 and power != needed and float(f"{power:.{digits}f}") == needed:
+        digits += 1
+    reason = f"The diagnosed power at the SESOI is {power:.{digits}f}, {side} min_power {needed}"
+    limits = label_limits_of(ws, hid, diagnosis)
+    if limits:
+        return f"{reason}, but a limit keeps the label exploratory: {'; '.join(limits)}."
+    return f"{reason}."
+
+
+#: The statistic of a floor or ceiling finding, by the end of the scale it names.
+_ENDS = {"floor_share": "floor", "ceiling_share": "ceiling"}
+
+
+def floor_ceiling_limitations(ws: Workspace, outcomes: list[str]) -> list[dict[str, Any]]:
+    """Each end of an outcome's scale that the snapshot's screening found many rows piled at: a
+    change past that end cannot show, so the plan states it as a limitation. The share is the
+    finding's own number."""
+    return [
+        {"column": column, "end": _ENDS[f.statistic.name], "share": f.statistic.value}
+        for f in findings_of(ws)
+        if f.check_id == FLOOR_CEILING and f.statistic is not None and f.statistic.name in _ENDS
+        for column in f.columns
+        if column in outcomes
+    ]
+
+
+def sensitivity_requests_for(ws: Workspace, program: dict[str, Any]) -> list[dict[str, Any]]:
+    """The snapshot's requests to analyse a column both ways, for the columns ``program`` reads."""
+    read = set(programs.read_columns(program, variables_of(ws)))
+    return [r.model_dump(mode="json") for r in sensitivity_requests_of(ws) if r.column in read]
+
+
+def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
+    hid = h["id"]
+    rule = mapping(ws, "decision_rules").get(hid)
+    shown = _rule(ws, hid)
+    program = programs.current(ws, hid)
+    units = programs.unit_limitations(ws, hid, program.model_dump(mode="json")) if program else []
+    breaks = programs.break_limitations(ws, hid, program.model_dump(mode="json")) if program else []
+    piled = floor_ceiling_limitations(ws, h["outcome"])
+    doubts = sensitivity_requests_for(ws, program.model_dump(mode="json")) if program else []
+    return {
+        "id": hid,
+        "claim_key": h["claim_key"],
+        "statement": h["statement"],
+        "claim_type": h["claim_type"],
+        "role": "primary" if h["primary"] else "secondary",
+        "contribution_type": h["contribution_type"],
+        # absent when no card covers the claim, so such a plan keeps its hash
+        **({"prior_art_summary": found} if (found := h.get("prior_art_summary")) else {}),
+        # absent when the cards quote no effect for the pair, so such a plan keeps its hash
+        **({"prior_effect_range": found} if (found := h.get("prior_effect_range")) else {}),
+        # left out unless the student stated the claim, so every other plan keeps its hash
+        **({"origin": h["origin"]} if h.get("origin") == "student" else {}),
+        "label": rule["label"] if rule else None,
+        "label_reason": label_reason(ws, hid, rule),
+        # a requirement on the outcome is never a filter; the plan states it as a limitation
+        "outcome_requirements": [
+            {"column": r["column"], "what": r["what"]}
+            for r in ws.get("plan_requirements") or []
+            if r["column"] in h["outcome"]
+        ],
+        "population_limitations": ws.get("population_limitations") or [],
+        "prior_knowledge": prior_knowledge_of(ws),
+        "estimand": mapping(ws, "estimands").get(hid) or {},
+        "protocol": mapping(ws, "protocols").get(hid) or {},
+        "dag": mapping(ws, "dags").get(hid),
+        "tail_choices": mapping(ws, "tail_choices").get(hid) or {},
+        "waived_covariates": programs.waived_of(ws, hid),
+        "added_covariates": covariates.added_of(ws, hid),
+        "covariate_notes": [*covariates.limitation_texts(ws, hid), *unadjusted_notes(ws, hid)],
+        **({"collinearity": found} if (found := collinearity.plan_entry(ws, hid)) else {}),
+        # absent when no program reads a column of mixed units, so a plan without one is unchanged
+        **({"unit_limitations": units} if units else {}),
+        **({"break_limitations": breaks} if breaks else {}),
+        # both absent when the snapshot has none for this hypothesis, so such a plan keeps its hash
+        **({"floor_ceiling_limitations": piled} if piled else {}),
+        **({"sensitivity_requests": doubts} if doubts else {}),
+        # absent when the researcher's answers matched the agent's, so such a plan keeps its hash
+        **({"answer_findings": found} if (found := answer_findings.findings_of(ws, hid)) else {}),
+        "program": program.model_dump(mode="json") if program else {},
+        "decision_rule": shown or {},
+        "interpretation": (
+            interpretation(
+                hid,
+                shown,
+                rule["label"],
+                emulation_held(ws, hid),
+                bool(covariates.unadjusted_many_level(ws, hid)),
+            )
+            if shown and rule
+            else []
+        ),
+    }
+
+
+def _robustness(ws: Workspace) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    active = {h["id"] for h in hypotheses_of(ws)}
+    for hid, entry in mapping(ws, "robustness").items():
+        if hid not in active:
+            continue
+        forks = {name: p for name, p in programs.fork_programs(ws, hid)}
+        result[hid] = {
+            **entry,
+            **timing_entry(ws, hid),
+            "forks": [
+                {
+                    "name": f["name"],
+                    "change": f["change"],
+                    "program": forks[f["name"]].model_dump(mode="json"),
+                }
+                for f in entry.get("forks") or []
+            ]
+            + [
+                {**f, "program": f["program"].model_dump(mode="json")}
+                for f in [*adjustment.code_forks(ws, hid), *timing_forks(ws, hid)]
+            ],
+        }
+    return result
+
+
+def _diagnosis(ws: Workspace) -> dict[str, Any]:
+    found = {}
+    for h in hypotheses_of(ws):
+        entry = current_diagnosis(ws, h["id"])
+        if entry is not None:
+            found[h["id"]] = entry
+    return {
+        "releases": [{k: r[k] for k in RELEASE_KEYS} for r in ws.get("releases") or []],
+        "hypotheses": found,
+    }
+
+
+def assemble(ws: Workspace) -> AnalysisPlan:
+    inputs = mapping(ws, "inputs")
+    hypotheses = [_hypothesis(ws, h) for h in hypotheses_of(ws)]
+    external = {
+        hid: entry
+        for hid, entry in mapping(ws, "external_validation").items()
+        if hid not in aside_of(ws) and not unpaired(ws, hid, entry.get("source_id"))[0]
+    }
+    return AnalysisPlan(
+        id=PLAN_ID,
+        version=1,
+        pinned={inputs[k]["id"]: inputs[k]["hash"] for k in ("snapshot", "set") if k in inputs},
+        hypotheses=hypotheses,
+        robustness=_robustness(ws),
+        design_diagnosis=_diagnosis(ws),
+        external_validation=external if external and validation_sources_of(ws) else None,
+        figure_slots=figure_slots(hypotheses),
+        family_structure=family_structure(hypotheses, limits_of(ws).alpha),
+        set_aside=[{"id": hid, **record} for hid, record in aside_of(ws).items()],
+        not_studied=list(ws.get("not_studied") or []),
+        premortem=premortem_of(ws),
+        if_then=if_then.build(limits_of(ws)),
+    )
+
+
+def program_hashes(ws: Workspace) -> list[str]:
+    """The hash of every program of the plan (the hypotheses' and the robustness forks')."""
+    found = []
+    for h in hypotheses_of(ws):
+        main = programs.current(ws, h["id"])
+        if main is not None:
+            found.append(program_sha256(main))
+        found += [program_sha256(p) for _, p in programs.fork_programs(ws, h["id"])]
+        found += [
+            program_sha256(f["program"])
+            for f in [*adjustment.code_forks(ws, h["id"]), *timing_forks(ws, h["id"])]
+        ]
+    return sorted(found)
+
+
+def golden_hashes(ws: Workspace) -> list[str]:
+    return [
+        entry["golden"]["sha256"]
+        for h in hypotheses_of(ws)
+        if (entry := current_diagnosis(ws, h["id"])) is not None
+    ]
+
+
+def _sha(values: list[str]) -> str:
+    return hashlib.sha256("\n".join(values).encode()).hexdigest()
+
+
+def lock_for(ws: Workspace, plan: AnalysisPlan, locked_by: str, locked_at: str) -> Lock:
+    """The lock that pins ``plan`` and the programs, golden outputs, snapshot version and split."""
+    inputs = mapping(ws, "inputs")
+    digest = (mapping(ws, "split").get("mask_digest")) or "none"
+    stored = mapping(ws, "forecasts")
+    student = mapping(ws, "student_forecasts")
+    return Lock(
+        forecasts=[
+            Forecast(
+                hypothesis_id=h["id"], student_probability=student.get(h["id"]), **stored[h["id"]]
+            )
+            for h in hypotheses_of(ws)
+            if h["id"] in stored
+        ],
+        id=LOCK_ID,
+        version=1,
+        pinned={plan.id: content_hash(plan)},
+        spec_hash=content_hash(plan),
+        program_hash=_sha(program_hashes(ws)),
+        golden_outputs_hash=_sha(golden_hashes(ws)),
+        snapshot_version=inputs["snapshot"]["version"],
+        split_digest=digest,
+        locked_by=locked_by,
+        locked_at=locked_at,
+    )

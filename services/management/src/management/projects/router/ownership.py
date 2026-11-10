@@ -113,7 +113,9 @@ async def transfer_project_ownership(
     summary="Delete a project for good",
     description=(
         "Deletes the project with its datasets, files, connections and research runs; "
-        "members lose access. It cannot be undone. Owner only, and no run may be active."
+        "members lose access. The engines and the AI PI delete their own copies of each run "
+        "soon after, and keep trying while one cannot be reached. It cannot be undone. "
+        "Owner only, and no run may be active."
     ),
     responses=OWNER_ERRORS,
 )
@@ -141,7 +143,8 @@ async def delete_project(
             select(ProjectMembership.user_id).where(ProjectMembership.project_id == project_id)
         )
     )
-    # The audit log has no foreign key to projects, so this record outlives the project.
+    # The audit log has no foreign key to projects, so this record outlives the project. It
+    # keeps the project id and not the name.
     record_audit(
         db,
         actor_user_id=principal.user.id,
@@ -150,7 +153,7 @@ async def delete_project(
         resource_id=project.id,
         project_id=project.id,
         request_id=getattr(request.state, "request_id", None),
-        details={"name": project.name},
+        details={},
     )
     await db.flush()
     keys = await delete_project_rows(db, project_id)

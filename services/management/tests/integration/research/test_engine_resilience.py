@@ -7,7 +7,16 @@ from sqlalchemy import select
 from management.research.models import ResearchRun, RunEvent, StageRun
 from tests.helpers.identity import mutation_headers
 from tests.helpers.projects import PROJECTS
-from tests.helpers.research import make_scheduled_stages_due, open_pipeline_api
+from tests.helpers.research import (
+    MAX_BUDGET,
+    RUN_BUDGET,
+    make_scheduled_stages_due,
+    open_pipeline_api,
+)
+
+#: Budgets a researcher raises a run to: both above a new run's own.
+RAISED = RUN_BUDGET + 4_000_000
+TOP_UP = RUN_BUDGET + 2_000_000
 
 
 @pytest.fixture
@@ -79,13 +88,13 @@ async def test_tokens_over_budget_pauses_engine_and_a_top_up_continues(api):
     harness, client, session, project, run, fakes = api
     headers = mutation_headers(session["csrf_token"])
     stage = await stage_row(harness, run)
-    await fakes["hypothesis"].report_usage(stage.engine_run_id, tokens=4_000_000)
+    await fakes["hypothesis"].report_usage(stage.engine_run_id, tokens=RUN_BUDGET)
 
     assert fakes["hypothesis"].pauses == [stage.engine_run_id]
     assert (await run_row(harness, run)).status == "budget_exceeded"
     assert fakes["hypothesis"].states[stage.engine_run_id].phase == "paused"
 
-    for bad in (4_000_000, 3_000_000, 20_000_001):
+    for bad in (RUN_BUDGET, RUN_BUDGET - 1_000_000, MAX_BUDGET + 1):
         rejected = await client.post(
             run_url(project, run, "/budget"), json={"token_budget": bad}, headers=headers
         )
@@ -93,18 +102,18 @@ async def test_tokens_over_budget_pauses_engine_and_a_top_up_continues(api):
         assert rejected.json()["error"]["code"] == "BUDGET_OUT_OF_RANGE"
 
     raised = await client.post(
-        run_url(project, run, "/budget"), json={"token_budget": 8_000_000}, headers=headers
+        run_url(project, run, "/budget"), json={"token_budget": RAISED}, headers=headers
     )
     assert raised.status_code == 200, raised.text
     assert raised.json()["data"]["status"] == "running"
-    assert raised.json()["data"]["token_budget"] == 8_000_000
+    assert raised.json()["data"]["token_budget"] == RAISED
     (resume,) = fakes["hypothesis"].resumes
     assert resume.models.stage.api_key.get_secret_value() == "model-test-secret"
     assert fakes["hypothesis"].states[stage.engine_run_id].phase == "drafting"
     async with harness.factory() as db:
-        assert (await db.get(ResearchRun, UUID(run["id"]))).token_budget == 8_000_000
+        assert (await db.get(ResearchRun, UUID(run["id"]))).token_budget == RAISED
         event = await db.scalar(select(RunEvent).where(RunEvent.type == "budget.updated"))
-        assert event.payload == {"token_budget": 8_000_000, "previous_token_budget": 4_000_000}
+        assert event.payload == {"token_budget": RAISED, "previous_token_budget": RUN_BUDGET}
 
 
 async def test_raise_budget_resumes_a_budget_paused_stage(api):
@@ -112,22 +121,22 @@ async def test_raise_budget_resumes_a_budget_paused_stage(api):
     headers = mutation_headers(session["csrf_token"])
     stage = await stage_row(harness, run)
     # The last call went past the budget: the run used more than it had.
-    await fakes["hypothesis"].report_usage(stage.engine_run_id, tokens=4_000_010)
+    await fakes["hypothesis"].report_usage(stage.engine_run_id, tokens=RUN_BUDGET + 10)
     row = await run_row(harness, run)
-    assert row.status == "budget_exceeded" and row.tokens_used == 4_000_010
+    assert row.status == "budget_exceeded" and row.tokens_used == RUN_BUDGET + 10
 
-    # 4,000,005 is above the budget but below what the run already used.
+    # Five tokens above the budget but below what the run already used.
     low = await client.post(
-        run_url(project, run, "/budget"), json={"token_budget": 4_000_005}, headers=headers
+        run_url(project, run, "/budget"), json={"token_budget": RUN_BUDGET + 5}, headers=headers
     )
     assert low.status_code == 422
 
     raised = await client.post(
-        run_url(project, run, "/budget"), json={"token_budget": 6_000_000}, headers=headers
+        run_url(project, run, "/budget"), json={"token_budget": TOP_UP}, headers=headers
     )
     assert raised.status_code == 200, raised.text
     (resume,) = fakes["hypothesis"].resumes
-    assert resume.token_budget == 6_000_000 - 4_000_010  # the tokens the run has left now
+    assert resume.token_budget == TOP_UP - (RUN_BUDGET + 10)  # the tokens the run has left now
     assert (await run_row(harness, run)).status == "running"
 
 
@@ -135,8 +144,8 @@ async def test_an_engine_that_pauses_on_budget_puts_the_run_in_budget_exceeded(a
     harness, _, _, _, run, fakes = api
     stage = await stage_row(harness, run)
     async with harness.factory() as db:
-        (await db.get(StageRun, stage.id)).tokens_used = 4_000_000
-        (await db.get(ResearchRun, UUID(run["id"]))).tokens_used = 4_000_000
+        (await db.get(StageRun, stage.id)).tokens_used = RUN_BUDGET
+        (await db.get(ResearchRun, UUID(run["id"]))).tokens_used = RUN_BUDGET
         await db.commit()
     await fakes["hypothesis"].pause_for_budget(stage.engine_run_id)
 
@@ -151,13 +160,13 @@ async def test_a_budget_pause_after_a_raise_resumes_the_stage(api):
     await fakes["hypothesis"].report_usage(stage.engine_run_id, tokens=1_000)
     # The researcher raises while the engine still runs; the engine then stops at its old limit.
     raised = await client.post(
-        run_url(project, run, "/budget"), json={"token_budget": 6_000_000}, headers=headers
+        run_url(project, run, "/budget"), json={"token_budget": TOP_UP}, headers=headers
     )
     assert raised.status_code == 200 and fakes["hypothesis"].resumes == []
     await fakes["hypothesis"].pause_for_budget(stage.engine_run_id)
 
     (resume,) = fakes["hypothesis"].resumes
-    assert resume.token_budget == 6_000_000 - 1_000
+    assert resume.token_budget == TOP_UP - 1_000
     assert (await run_row(harness, run)).status == "running"
 
 
@@ -167,12 +176,12 @@ async def test_resume_after_an_interruption_sends_the_tokens_left(api):
     await fakes["hypothesis"].report_usage(stage.engine_run_id, tokens=250_000)
     await fakes["hypothesis"].interrupt(stage.engine_run_id)
     (resume,) = fakes["hypothesis"].resumes
-    assert resume.token_budget == 4_000_000 - 250_000
+    assert resume.token_budget == RUN_BUDGET - 250_000
 
 
 async def test_budget_needs_csrf_and_project_scope(api):
     _, client, _, project, run, _ = api
-    response = await client.post(run_url(project, run, "/budget"), json={"token_budget": 8_000_000})
+    response = await client.post(run_url(project, run, "/budget"), json={"token_budget": RAISED})
     assert response.status_code in {401, 403}
 
 
@@ -338,7 +347,7 @@ async def test_a_budget_top_up_starts_a_stage_that_never_reached_the_engine(api)
 
     raised = await client.post(
         run_url(project, run, "/budget"),
-        json={"token_budget": 8_000_000},
+        json={"token_budget": RAISED},
         headers=mutation_headers(session["csrf_token"]),
     )
     assert raised.status_code == 200, raised.text
@@ -347,7 +356,7 @@ async def test_a_budget_top_up_starts_a_stage_that_never_reached_the_engine(api)
         started = await db.get(StageRun, stage.id)
         # The fake engine answers the repeated create with the run it already has.
         assert started.engine_run_id == stage.engine_run_id
-        assert (await db.get(ResearchRun, UUID(run["id"]))).token_budget == 8_000_000
+        assert (await db.get(ResearchRun, UUID(run["id"]))).token_budget == RAISED
 
 
 async def test_sweep_detects_a_lost_engine_run(api):

@@ -1,0 +1,356 @@
+"""Structured cards: one model call per included record fills a card from the abstract. Code sets
+the ids and the scope and proves every quote and every number against the abstract."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from typing import Any
+
+from logos_contract.actions import ActionGroup, ActionType
+from logos_engine import Finish, Tool, run_call
+from logos_engine.harness import (
+    Actor,
+    CheckResult,
+    HarnessTool,
+    Workspace,
+    current_workspace,
+)
+from logos_engine.quotes import normalise_quote
+from pydantic import BaseModel, ConfigDict, Field
+
+from logos_hypothesis.framing import RULE, frame, nonce_for
+
+from .models import Card, Effect, Protocol, Quoted, Record, Screening
+from .support import check_cards_support
+
+EXTRACT = ActionType(name="hypothesis.extract_cards", group=ActionGroup.object_drafting)
+
+#: The Quoted fields of a card, in the order the problems are listed.
+_QUOTED_FIELDS = ("population", "setting", "design", "sample_size")
+_SHOWN_PROBLEMS = 6
+_TOLERANCE = 1e-9
+
+_NUMBER = re.compile(
+    r"(?<![\w.])-?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)",
+)
+
+SYSTEM = f"""\
+You fill one evidence card from the title and abstract of one study. Use only the abstract; never
+add what it does not say. Answer by calling finish.
+
+Rules, all checked by code:
+- population, setting, design and sample_size each have a value and a quote. Give both, or leave
+  both empty (null) when the abstract does not report it.
+- A quote is copied from the abstract word for word. Do not paraphrase, join two passages or
+  change a number.
+- effects lists each reported result of an exposure on an outcome. exposure is a key of a concept
+  of kind "exposure" and outcome a key of a concept of kind "outcome" in the task; use no other
+  key. Skip a result that fits no pair.
+- Each effect has a measure (for example "odds ratio", "mean difference", "correlation"), a
+  direction (positive, negative, null or mixed), and a quote copied from the abstract.
+- value, ci_low and ci_high are numbers that appear in that effect's quote. If the quote says
+  "decreased by 0.3", the value may be -0.3. Leave a number null when the abstract does not give it.
+- value is the effect itself, never a sample size, a year or a p-value. ci_low is not above
+  ci_high, and value lies between them. For a difference, correlation or coefficient the sign of
+  value matches the direction and the words of the quote.
+- An abstract with no effect gives an empty effects list.
+
+{RULE} A quote never contains a marker."""
+
+
+class CardDraft(BaseModel):
+    """What the model fills; code adds the card id, the record id and the scope."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    population: Quoted = Field(default_factory=Quoted)
+    setting: Quoted = Field(default_factory=Quoted)
+    design: Quoted = Field(default_factory=Quoted)
+    sample_size: Quoted = Field(default_factory=Quoted)
+    effects: list[Effect] = Field(default_factory=list)
+
+
+class ExtractArgs(BaseModel):
+    record_ids: list[str] = Field(
+        default_factory=list,
+        description="Records to extract; empty means every included record without a card.",
+    )
+
+
+def numbers_in(text: str) -> list[float]:
+    """The numeric tokens of a quote: "0.25", ".25", "-0.3", "−0.3", "1,234", "25%" (as 25)."""
+    folded = unicodedata.normalize("NFKC", text).replace("−", "-")
+    return [float(token.replace(",", "")) for token in _NUMBER.findall(folded)]
+
+
+def _in_quote(value: float, tokens: list[float]) -> bool:
+    """A value matches a token, or its absolute value does: a quote may say "decreased by 0.3"
+    for -0.3 (and the reverse)."""
+    return any(abs(abs(value) - abs(token)) < _TOLERANCE for token in tokens)
+
+
+def _found(quote: str, source: str) -> bool:
+    norm = normalise_quote(quote)
+    return bool(norm) and norm in source
+
+
+def card_problems(card: Card, abstract: str, exposures: set[str], outcomes: set[str]) -> list[str]:
+    """Why a card is not backed by its abstract or names a concept in the wrong role (empty when
+    it is neither)."""
+    source = normalise_quote(abstract)
+    problems: list[str] = []
+    for name in _QUOTED_FIELDS:
+        quoted: Quoted = getattr(card, name)
+        value = (quoted.value or "").strip()
+        quote = (quoted.quote or "").strip()
+        if value and not quote:
+            problems.append(f"{name} has a value but no quote from the abstract")
+        elif quote and not value:
+            problems.append(f"{name} has a quote but no value; fill both or leave both empty")
+        elif quote and not _found(quote, source):
+            problems.append(f"{name} quote {quote[:80]!r} is not in the abstract word for word")
+    for i, effect in enumerate(card.effects, start=1):
+        for role, key, allowed in (
+            ("exposure", effect.exposure, exposures),
+            ("outcome", effect.outcome, outcomes),
+        ):
+            if key not in allowed:
+                problems.append(
+                    f"effect {i}: {role} {key!r} is not an {role} key; use one of {sorted(allowed)}"
+                )
+        if not _found(effect.quote, source):
+            problems.append(
+                f"effect {i}: quote {effect.quote[:80]!r} is not in the abstract word for word"
+            )
+            continue
+        before = len(problems)
+        tokens = numbers_in(effect.quote)
+        reported = _reported_numbers(effect.quote, _sample_sizes(card))
+        for label, number in (
+            ("value", effect.value),
+            ("ci_low", effect.ci_low),
+            ("ci_high", effect.ci_high),
+        ):
+            if number is None:
+                continue
+            if not _in_quote(number, tokens):
+                problems.append(f"effect {i}: {label} {number:g} is not in its quote")
+            elif not _in_quote(number, reported):
+                problems.append(
+                    f"effect {i}: {label} {number:g} is a sample size, a year or a p-value of "
+                    "its quote, not the effect"
+                )
+        if len(problems) == before:
+            problems += [f"effect {i}: {p}" for p in _interval_and_sign_problems(effect)]
+    return problems
+
+
+#: Words that follow a sample size in an abstract ("500 adults").
+_SUBJECTS = (
+    r"participants?|adults?|patients?|students?|respondents?|people|persons?|children|women|men|"
+    r"subjects?|employees?|workers?|individuals?|households?|schools?|cases?|observations?|"
+    r"studies|trials|developers?|users?"
+)
+_AFTER_SIZE = re.compile(rf"\s*(?:[\w-]+\s+){{0,2}}(?:{_SUBJECTS})\b", re.I)
+_BEFORE_SIZE = re.compile(r"\bn\s*=\s*$", re.I)
+_BEFORE_P = re.compile(r"\bp(?:\s*-?\s*value)?\s*(?:=|<|>|≤|≥|<=|>=)\s*$", re.I)
+_YEARS = range(1900, 2101)
+#: Measures whose sign is the direction of the effect.
+_SIGNED = ("difference", "correlation", "coefficient", "beta", "slope", "cohen", "hedges", "smd")
+_DOWN = re.compile(r"\b(?:decreas\w*|lower\w*|reduc\w*|fell|declin\w*|drop\w*)\b", re.I)
+_UP = re.compile(r"\b(?:increas\w*|higher|rais\w*|rose|grew|gain\w*|improv\w*)\b", re.I)
+
+
+def _sample_sizes(card: Card) -> list[float]:
+    """The numbers of the card's sample size field."""
+    return numbers_in(f"{card.sample_size.value or ''} {card.sample_size.quote or ''}")
+
+
+def _reported_numbers(quote: str, sample_sizes: list[float]) -> list[float]:
+    """The numbers of a quote that can be the effect: not the sample size, not a year when the
+    quote holds another number, not a p-value."""
+    folded = unicodedata.normalize("NFKC", quote).replace("−", "-")
+    found = list(_NUMBER.finditer(folded))
+    kept: list[float] = []
+    for match in found:
+        text = match.group().replace(",", "")
+        number = float(text)
+        before, after = folded[: match.start()], folded[match.end() :]
+        is_year = len(found) > 1 and text.isdigit() and int(text) in _YEARS and len(text) == 4
+        if (
+            is_year
+            or _BEFORE_P.search(before)
+            or _BEFORE_SIZE.search(before)
+            or (number.is_integer() and _AFTER_SIZE.match(after))
+            or (number.is_integer() and any(abs(number - s) < _TOLERANCE for s in sample_sizes))
+        ):
+            continue
+        kept.append(number)
+    return kept
+
+
+def _interval_and_sign_problems(effect: Effect) -> list[str]:
+    problems: list[str] = []
+    low, high, value = effect.ci_low, effect.ci_high, effect.value
+    if low is not None and high is not None and low > high:
+        problems.append(f"ci_low {low:g} is above ci_high {high:g}")
+    if value is not None:
+        for label, bound, outside in (
+            ("ci_low", low, low is not None and value < low),
+            ("ci_high", high, high is not None and value > high),
+        ):
+            if outside:
+                problems.append(f"value {value:g} lies outside its interval ({label} {bound:g})")
+        if any(word in effect.measure.lower() for word in _SIGNED):
+            if value > 0 and effect.direction == "negative":
+                problems.append(f"value {value:g} is positive but the direction is negative")
+            elif value < 0 and effect.direction == "positive":
+                problems.append(f"value {value:g} is negative but the direction is positive")
+            elif value > 0 and _DOWN.search(effect.quote) and not _UP.search(effect.quote):
+                problems.append(
+                    f"value {value:g} is positive but the quote says the outcome went down; "
+                    "give a negative value"
+                )
+    return problems
+
+
+def _concepts(protocol: Protocol) -> tuple[set[str], set[str]]:
+    return {c.key for c in protocol.exposures}, {c.key for c in protocol.outcomes}
+
+
+def _included_ids(ws: Workspace) -> list[str]:
+    return [
+        s.record_id
+        for s in (Screening.model_validate(x) for x in ws.get("screening") or [])
+        if s.include
+    ]
+
+
+def _card_task(record: Record, protocol: Protocol, nonce: str) -> dict[str, Any]:
+    return {
+        "title": frame(record.title, nonce),
+        "abstract": frame(record.abstract, nonce),
+        "review_population": protocol.peco.population,
+        "concepts": [
+            {"key": c.key, "label": c.label, "kind": kind}
+            for kind, group in (("exposure", protocol.exposures), ("outcome", protocol.outcomes))
+            for c in group
+        ],
+    }
+
+
+def _build(card_id: str, record_id: str, draft: CardDraft) -> Card:
+    return Card(card_id=card_id, record_id=record_id, scope="abstract", **dict(draft))
+
+
+async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    raw = ws.get("protocol")
+    if raw is None:
+        return {"error": "there is no protocol yet; write and lock it first"}
+    protocol = Protocol.model_validate(raw)
+    records = {r.record_id: r for r in (Record.model_validate(x) for x in ws.get("records") or [])}
+    included = _included_ids(ws)
+    included_set = set(included)
+    cards = [Card.model_validate(x) for x in ws.get("cards") or []]
+    have = {c.record_id for c in cards}
+    if args.record_ids:
+        outside = [r for r in args.record_ids if r not in included]
+        if outside:
+            return {"error": f"these records are not finally included: {outside}"}
+        wanted = list(dict.fromkeys(args.record_ids))
+    else:
+        wanted = [r for r in included if r not in have]
+    exposures, outcomes = _concepts(protocol)
+    new: dict[str, Card] = {}
+    failed: list[dict[str, str]] = []
+    for record_id in wanted:
+        record = records.get(record_id)
+        if record is None:
+            failed.append({"record_id": record_id, "reason": "the record is not stored"})
+            continue
+        card_id = f"card-{record_id}"
+
+        def check(draft: CardDraft, trace: Any, _id: str = card_id, _rec: Record = record):
+            card = _build(_id, _rec.record_id, draft)
+            return card_problems(card, _rec.abstract, exposures, outcomes)
+
+        result = await run_call(
+            ctx,
+            f"extract-{record_id}",
+            role="stage",
+            system=SYSTEM,
+            task=_card_task(record, protocol, nonce_for(ctx, f"extract-{record_id}")),
+            finish=Finish(CardDraft, check),
+        )
+        if result.output is None:
+            failed.append({"record_id": record_id, "reason": result.reason})
+            continue
+        new[record_id] = _build(card_id, record_id, result.output)
+    # A card of a record that is no longer included (a retraction) is dropped with the rest.
+    kept = [c for c in cards if c.record_id not in new and c.record_id in included_set]
+    if new or len(kept) != len([c for c in cards if c.record_id not in new]):
+        ws.put("cards", [c.model_dump(mode="json") for c in (*kept, *new.values())], Actor.agent)
+    if new:
+        await check_cards_support(ctx, ws, list(new.values()), protocol)
+    return {"extracted": [c.card_id for c in new.values()], "failed": failed}
+
+
+def card_tools() -> list[HarnessTool]:
+    tool = Tool(
+        "extract_cards",
+        "Fill an evidence card from the abstract of each finally included record. With no "
+        "record_ids it covers every included record that has no card yet.",
+        ExtractArgs,
+        _extract,
+    )
+    return [HarnessTool(tool, EXTRACT.name)]
+
+
+def extract_call(ws: Workspace) -> tuple[str, ExtractArgs] | None:
+    """The extraction of every included record that has no card: the call the tool makes with no
+    record ids."""
+    if ws.get("protocol") is None:
+        return None
+    have = {c["record_id"] for c in ws.get("cards") or []}
+    included = _included_ids(ws)
+    stale = any(r not in included for r in have)
+    return (
+        ("extract_cards", ExtractArgs()) if stale or any(r not in have for r in included) else None
+    )
+
+
+def check_cards(ws: Workspace) -> CheckResult:
+    """Every finally included record has a card and every card is backed by its abstract."""
+    raw = ws.get("protocol")
+    if raw is None:
+        return CheckResult(False, "there is no protocol, so the cards cannot be checked")
+    exposures, outcomes = _concepts(Protocol.model_validate(raw))
+    records = {r.record_id: r for r in (Record.model_validate(x) for x in ws.get("records") or [])}
+    cards = [Card.model_validate(x) for x in ws.get("cards") or []]
+    have = {c.record_id for c in cards}
+    problems: list[str] = []
+    missing = [r for r in _included_ids(ws) if r not in have]
+    if missing:
+        problems.append(f"included records without a card: {missing}")
+    included = set(_included_ids(ws))
+    for card in cards:
+        if card.record_id not in included:
+            problems.append(
+                f"{card.card_id}: its record {card.record_id} is excluded, so the card must go"
+            )
+            continue
+        record = records.get(card.record_id)
+        if record is None:
+            problems.append(f"{card.card_id}: its record {card.record_id} is not stored")
+            continue
+        problems += [
+            f"{card.card_id}: {p}"
+            for p in card_problems(card, record.abstract, exposures, outcomes)
+        ]
+    if not problems:
+        return CheckResult(True)
+    shown = "; ".join(problems[:_SHOWN_PROBLEMS])
+    more = len(problems) - _SHOWN_PROBLEMS
+    return CheckResult(False, shown + (f"; and {more} more" if more > 0 else ""))

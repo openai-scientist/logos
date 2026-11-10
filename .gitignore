@@ -2,12 +2,9 @@
 .ruff_cache/
 .import_linter_cache/
 __pycache__/
-*.pyc
 .pytest_cache/
 .env
-.env.local
 var/
-.logos/
 node_modules/
 dist/
 build/
@@ -16,13 +13,10 @@ build/
 Thumbs.db
 *.log
 *.py[cod]
-.coverage/
-htmlcov/
 .mypy_cache/
 .env.*
 !.env.example
 runs/
 .cache/
-services/management/docker/prod.env.local
+*.env.local
 plans/
-services/management/docs/handoffs/

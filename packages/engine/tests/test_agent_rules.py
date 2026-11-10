@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from logos_engine import AgentLimits, Finish, Reply, Tool, UsageMeter, run_agent
 from logos_engine.agent import Usage
 from logos_engine.budget import TokenBudget
+from logos_engine.llm import reply_from_body
 from logos_engine.provider import ProviderUnavailable
 from logos_engine.testing import tool_reply
 
@@ -213,3 +214,53 @@ async def test_unknown_usage_is_still_charged():
 def test_usage_has_cached_tokens_default_none():
     assert Usage(1, 2).cached_tokens is None
     assert Usage(1, 2, 3).cached_tokens == 3
+
+
+@pytest.mark.parametrize(
+    ("usage_block", "expected"),
+    [
+        ({"prompt_tokens": 7, "completion_tokens": 3}, None),
+        (
+            {
+                "prompt_tokens": 7,
+                "completion_tokens": 3,
+                "prompt_tokens_details": {"cached_tokens": 0},
+            },
+            0,
+        ),
+        (
+            {
+                "prompt_tokens": 7,
+                "completion_tokens": 3,
+                "prompt_tokens_details": {"cached_tokens": 5},
+            },
+            5,
+        ),
+    ],
+)
+async def test_turn_event_reports_cached_tokens_as_the_provider_gave_them(usage_block, expected):
+    body = {
+        "choices": [
+            {
+                "message": {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "c1",
+                            "type": "function",
+                            "function": {"name": "finish", "arguments": json.dumps({"ids": []})},
+                        }
+                    ],
+                }
+            }
+        ],
+        "usage": usage_block,
+    }
+    reply = reply_from_body(body)
+    assert reply.usage is not None and reply.usage.cached_tokens == expected
+    ctx = Ctx(Client([reply]))
+    await go(ctx)
+    turn = next(p for t, p in ctx.events if t == "demo.agent.turn")
+    done = next(p for t, p in ctx.events if t == "demo.agent.done")
+    assert turn["cached_tokens"] == expected
+    assert done["cached_tokens"] == expected

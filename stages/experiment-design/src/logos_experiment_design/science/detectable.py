@@ -2,17 +2,18 @@
 
 ``mde_two_groups`` solves the standardized difference d that a two-sample pooled t test detects
 with the target power at the given group sizes (noncentral t, as ``independent_pooled_t`` does
-for the sample size). ``correlation_mde`` solves the smallest |r| a test of zero correlation
-detects, by the Fisher z approximation. Neither assesses whether the plan is valid.
+for the sample size). ``power_two_groups`` gives the power of that test at a raw effect and a
+standard deviation for the given group sizes. ``correlation_mde`` solves the smallest |r| a test of
+zero correlation detects, by the Fisher z approximation. None assesses whether the plan is valid.
 """
 
 import hashlib
 import json
 import math
 
-from logos_experiment_design.contracts import CalculationRequest, CalculationResult
+from logos_experiment_design.science.models import CalculationRequest, CalculationResult
 
-_METHODS = ("mde_two_groups", "correlation_mde")
+_METHODS = ("mde_two_groups", "power_two_groups", "correlation_mde")
 
 
 def _checked(request: CalculationRequest, result: CalculationResult) -> bool:
@@ -21,9 +22,16 @@ def _checked(request: CalculationRequest, result: CalculationResult) -> bool:
         reasons.append("alpha must be between 0 and 1")
     if request.sidedness not in {"one_sided", "two_sided"}:
         reasons.append("sidedness unsupported")
-    if request.target_power is None or not 0 < request.target_power < 1:
+    if request.calculator_id != "power_two_groups" and (
+        request.target_power is None or not 0 < request.target_power < 1
+    ):
         reasons.append("target power must be between zero and one")
-    if request.calculator_id == "mde_two_groups":
+    if request.calculator_id == "power_two_groups":
+        for name in ("effect", "sd"):
+            quantity = getattr(request, name)
+            if quantity is None or quantity.value is None or not quantity.value > 0:
+                reasons.append(f"{name} must be above zero")
+    if request.calculator_id in {"mde_two_groups", "power_two_groups"}:
         groups = request.n_groups
         if groups is None or len(groups) != 2 or any(n < 2 for n in groups):
             reasons.append("n_groups needs the two group sizes, each at least 2")
@@ -32,22 +40,27 @@ def _checked(request: CalculationRequest, result: CalculationResult) -> bool:
     return not reasons
 
 
+def _pooled_t_power(d: float, n1: int, n2: int, alpha: float, two_sided: bool) -> float:
+    """The power of the pooled two-sample t test at the standardized difference ``d``."""
+    from scipy.stats import nct, t  # lazy: scipy dominates import time
+
+    df = n1 + n2 - 2
+    critical = float(t.isf(alpha / (2 if two_sided else 1), df))
+    nc = d / math.sqrt(1 / n1 + 1 / n2)
+    # scipy returns nan at a very large noncentrality: the upper tail is then 1, the lower 0
+    upper = nct.sf(critical, df, nc)
+    lower = nct.cdf(-critical, df, nc) if two_sided else 0.0
+    return float((1.0 if math.isnan(upper) else upper) + (0.0 if math.isnan(lower) else lower))
+
+
 def _two_groups(request: CalculationRequest, result: CalculationResult) -> None:
     from scipy.optimize import brentq  # lazy: scipy dominates import time
-    from scipy.stats import nct, t
 
     n1, n2 = request.n_groups
-    df = n1 + n2 - 2
     two_sided = request.sidedness == "two_sided"
-    critical = float(t.isf(request.alpha / (2 if two_sided else 1), df))
-    scale = math.sqrt(1 / n1 + 1 / n2)
 
     def power(d: float) -> float:
-        nc = d / scale
-        # scipy returns nan at a very large noncentrality: the upper tail is then 1, the lower 0
-        upper = nct.sf(critical, df, nc)
-        lower = nct.cdf(-critical, df, nc) if two_sided else 0.0
-        return float((1.0 if math.isnan(upper) else upper) + (0.0 if math.isnan(lower) else lower))
+        return _pooled_t_power(d, n1, n2, request.alpha, two_sided)
 
     if power(0.0) >= request.target_power:
         result.reasons.append("target power must exceed alpha")
@@ -59,11 +72,32 @@ def _two_groups(request: CalculationRequest, result: CalculationResult) -> None:
             result.reasons.append("target power is unattainable at the stated sample")
             return
     result.mde = float(brentq(lambda d: power(d) - request.target_power, 0.0, high, xtol=1e-10))
-    result.df = df
+    result.df = n1 + n2 - 2
     result.normalized_inputs = {"n1": float(n1), "n2": float(n2), "alpha": request.alpha}
     result.assumptions = [
         "Normal outcomes; common variance; two independent groups of the stated sizes",
         "The result is the minimum detectable standardized difference (Cohen's d)",
+    ]
+    result.applicability = ["Supported pooled t planning model under declared assumptions"]
+
+
+def _power(request: CalculationRequest, result: CalculationResult) -> None:
+    n1, n2 = request.n_groups
+    effect, sd = request.effect.value, request.sd.value
+    result.power = _pooled_t_power(
+        effect / sd, n1, n2, request.alpha, request.sidedness == "two_sided"
+    )
+    result.df = n1 + n2 - 2
+    result.normalized_inputs = {
+        "n1": float(n1),
+        "n2": float(n2),
+        "alpha": request.alpha,
+        "effect": effect,
+        "sd": sd,
+    }
+    result.assumptions = [
+        "Normal outcomes; common variance; two independent groups of the stated sizes",
+        "The result is the power of the pooled two-sample t test at the stated raw effect",
     ]
     result.applicability = ["Supported pooled t planning model under declared assumptions"]
 
@@ -105,7 +139,9 @@ def calculate(request: CalculationRequest) -> CalculationResult:
     if not _checked(request, result):
         result.applicability = list(result.reasons)
         return result
-    (_two_groups if method == "mde_two_groups" else _correlation)(request, result)
+    {"mde_two_groups": _two_groups, "power_two_groups": _power, "correlation_mde": _correlation}[
+        method
+    ](request, result)
     if result.reasons:
         result.applicability = list(result.reasons)
         return result

@@ -1,0 +1,241 @@
+"""The words of each question the researcher meets in the dataset stage."""
+
+from logos_engine.harness import Checkpoint
+
+CHECKPOINTS: dict[str, Checkpoint] = {
+    "dataset.describe_columns": Checkpoint(
+        decides="Let a model write what the columns of your data mean.",
+        why="A clear meaning for each column keeps later steps from misreading the data.",
+        if_approved=(
+            "A model reads the column names, labels and value counts, never a data row, and "
+            "writes a meaning for each column that has none."
+        ),
+        risk="The model can guess a wrong meaning, and a wrong meaning can mislead later steps.",
+    ),
+    "dataset.set_dictionary_row": Checkpoint(
+        decides="Change what one column means or how it is used.",
+        why="The meaning, type, unit and role of a column decide how the analysis treats it.",
+        if_approved=(
+            "The change is saved in the data dictionary. A rule you add, such as a valid range, "
+            "is run on the table at once as a data check."
+        ),
+        risk="A wrong role or type can make a later analysis use the column in the wrong way.",
+    ),
+    "dataset.confirm_key_meaning": Checkpoint(
+        decides="Confirm what a model said a key column means.",
+        why="A key column identifies rows or links two sources, so a wrong meaning can join the "
+        "wrong rows.",
+        if_approved="The meaning is marked as confirmed by you and kept.",
+        risk="If the meaning is wrong, joins and counts built on this key are wrong with no "
+        "warning.",
+    ),
+    "dataset.set_source_attributes": Checkpoint(
+        idea=(
+            "External validity is how far a result reaches beyond the people measured. It "
+            "depends on how the data was collected and who the sample stands for (Shadish, "
+            "Cook and Campbell, 2002)."
+        ),
+        decides="State how your data was collected and what larger group it comes from.",
+        why="Whether the data comes from self-report, an instrument or records changes how far "
+        "its results can be trusted, and the larger group says who the results can speak for.",
+        if_approved="The statement is saved. The verdict on whether the data fits your question "
+        "reads it.",
+        risk="A statement that is too favourable makes the data look fitter than it is.",
+    ),
+    "dataset.confirm_source_attributes": Checkpoint(
+        idea=(
+            "External validity is how far a result reaches beyond the people measured. It "
+            "depends on how the data was collected and who the sample stands for (Shadish, "
+            "Cook and Campbell, 2002)."
+        ),
+        decides="Confirm how your data was collected: how it was measured, its design, how the "
+        "sample was drawn, which larger group it comes from and whether it represents that group.",
+        why="An assistant read these from the data and cannot know them. The sample decides how "
+        "far results reach beyond these people.",
+        if_approved="The statements are marked as confirmed by you and the data card shows them "
+        "as facts.",
+        risk="If you confirm a wrong statement, the data looks more representative than it is.",
+    ),
+    "dataset.set_survey_design": Checkpoint(
+        decides="Say whether a column is a weight, a cluster or a stratum of your survey.",
+        why="Some columns look like a survey weight, a sampling cluster (such as a school) or a "
+        "stratum. Only you know how the sample was drawn. Results that ignore the design can be "
+        "too precise or biased.",
+        if_approved="The column is saved as that part of the survey design on the data card, "
+        "and later analyses use it. Answer none if it is not part of the design.",
+        risk="A wrong answer makes every later analysis weight or group the rows wrongly. "
+        "Without an answer, analyses do not use this column as part of the design and the data "
+        "card says so.",
+    ),
+    "dataset.set_provenance": Checkpoint(
+        decides="Say when your data was collected, who made it and whether the people agreed to "
+        "take part.",
+        why="A data card needs these to say how old the data is and whether it may be used for "
+        "this study. Only you know them, so the assistant must not guess.",
+        if_approved="Your answers are saved and printed on the data card. A part you leave as "
+        "Unknown stays Unknown.",
+        risk="A wrong answer puts a false statement about the origin of the data on the card.",
+    ),
+    "dataset.state_blank_meaning": Checkpoint(
+        decides="Say what an empty cell of a column means, from a sentence of your documents.",
+        why="A survey may leave a cell empty on purpose, for example when an empty answer means "
+        "zero. The sentence quoted from the document is the reason.",
+        if_approved="The meaning and its quote go on the data card as an open point. No cell is "
+        "filled.",
+        risk="A meaning read wrongly points you to the wrong reading of those empty cells.",
+    ),
+    "dataset.confirm_sensitive": Checkpoint(
+        decides="Say whether a column holds a sensitive attribute of a person.",
+        why="Code marked this column from its name or values as sex or gender, ethnicity or "
+        "race, income, health or religion. Only you know whether it is one.",
+        if_approved="The mark is confirmed on the data card. Answer no to remove the mark. "
+        "A difference found between the groups of a marked column is then worded as an observed "
+        "difference between groups, not a property of the group.",
+        risk="A wrong answer leaves a sensitive column unmarked, or marks a harmless column. "
+        "Without an answer, the code's mark stays and the card says it is not confirmed.",
+    ),
+    "dataset.propose_check": Checkpoint(
+        decides="Add a check that the data must pass.",
+        why="Checks find values that cannot be right, such as impossible or missing values.",
+        if_approved=(
+            "Code runs the check on the table at once. Rows that fail are recorded as an anomaly. "
+            "The data itself is not changed."
+        ),
+        risk="A badly chosen check can flag good values or miss bad ones.",
+    ),
+    "dataset.replace_check": Checkpoint(
+        decides="Replace a check the assistant proposed by a corrected one.",
+        why="A check whose rule is wrong flags good values, and most rows then fail it.",
+        if_approved=(
+            "Code runs the new check on the table at once and the old check stops counting. A "
+            "cleaning step that set values to missing under the old check is taken back."
+        ),
+        risk="A corrected rule that is too loose can miss values that are wrong.",
+    ),
+    "dataset.record_no_rule": Checkpoint(
+        decides="Record that a numeric column has no valid range or no unit.",
+        why="Each numeric column needs a unit, and each numeric covariate a range, or a stated "
+        "reason that it has none; an exposure or outcome always needs a range.",
+        if_approved="The reason is saved and the missing range or unit is accepted as intended.",
+        risk="If a range or unit does exist, skipping it lets wrong values pass unchecked.",
+    ),
+    "dataset.write_recipe_step": Checkpoint(
+        decides="Change one step of the cleaning recipe: add it or take it back, as shown.",
+        why="Cleaning fixes values that are plainly wrong, and each step answers an anomaly found "
+        "in the data.",
+        if_approved="A step added joins the recipe, a step taken back leaves it, and the cleaned "
+        "table of every later stage follows. No step ever selects rows.",
+        risk="A step that fixes a value that was in fact correct changes your results, and "
+        "taking back a step that fixed a wrong value leaves that value wrong.",
+    ),
+    "dataset.record_requirement": Checkpoint(
+        decides="Tell the analysis plan that a stated rule rules out some values of a column.",
+        why="Cleaning does not cut values the plan depends on, so the plan has to deal with them.",
+        if_approved="The analysis plan must handle these values. No value changes now.",
+        risk="A requirement based on a wrong rule makes the plan treat correct values as wrong.",
+    ),
+    "dataset.answer_word": Checkpoint(
+        decides="Say what this word means in the columns that hold it.",
+        why="The file reader read the word as an empty cell, but in these columns it may be a real "
+        "answer. One answer covers every column named.",
+        if_approved="As no answer: the cells stay empty and nothing changes. As a real answer: it "
+        "becomes an answer in those columns in every later stage.",
+        risk="If the word is read the wrong way, real answers are lost or empty cells are counted "
+        "as answers.",
+    ),
+    "dataset.confirm_rule": Checkpoint(
+        decides="Say whether a rule about the values of a column is true of your data.",
+        why="Only a rule you confirm can set a value to missing.",
+        if_approved="The rule counts as yours, and values that break it may be set to missing.",
+        risk="If the rule is wrong, correct values can be set to missing.",
+    ),
+    "dataset.propose_questions": Checkpoint(
+        decides="Let a model suggest research questions for your data.",
+        why="Good questions match what the columns can answer.",
+        if_approved=(
+            "A model reads the data card and suggests questions that use real column names. "
+            "Code counts the complete rows for each. You still choose the question."
+        ),
+        risk="A suggested question can look sound but rest on columns that are weak or incomplete.",
+    ),
+    "dataset.map_question": Checkpoint(
+        decides="Link your question to the columns that answer it.",
+        why="Each part of the question, such as the exposure and the outcome, needs a column "
+        "that measures it, exactly or only as a stand-in.",
+        if_approved="The links are saved and the columns take their roles from them.",
+        risk="A stand-in column that measures something else can change what the question means.",
+    ),
+    "dataset.ask_population": Checkpoint(
+        decides="Say who your question is about.",
+        why="The result speaks only for the people you choose, so this choice sets whom every "
+        "later stage can make a claim about.",
+        if_approved="The people you choose become the population of your question. The table "
+        "keeps every row, and code counts the rows of that population.",
+        risk="A column that only looks like the right one can narrow the question to the wrong "
+        "people.",
+        otherwise="Take the first option, and the run records that you did not confirm it.",
+    ),
+    "dataset.define_outcome": Checkpoint(
+        idea=(
+            "A study answers one question about one outcome, so you name it before you see "
+            "results. If you pick the outcome after looking, a chance pattern can pass for a "
+            "finding (Gelman and Loken, 2013)."
+        ),
+        decides="Choose the outcome column of your study.",
+        why="The outcome is the result you want to explain. Every later stage builds on it.",
+        if_approved=(
+            "The column is fixed as the outcome. Code then flags columns that predict it almost "
+            "perfectly."
+        ),
+        risk="A wrong outcome means the whole study answers the wrong question.",
+    ),
+    "dataset.join_public_data": Checkpoint(
+        decides="Join your data to a second source on a shared key.",
+        why="A join adds columns your data lacks, but it can also drop or duplicate rows.",
+        if_approved="The join is recorded. Code computes how many rows match and how many do not.",
+        risk="A key that does not mean the same in both sources joins the wrong rows.",
+    ),
+    "dataset.harmonise_pair": Checkpoint(
+        decides="Pair a column of your data with the matching column of the validation source.",
+        why="The validation source can check a result only if both columns measure the same thing "
+        "in the same way.",
+        if_approved="The pairing and its mapping of values are saved. Nothing is joined.",
+        risk="A pair that measures different things makes the check look better or worse than "
+        "it is.",
+    ),
+    "dataset.accept_fitness": Checkpoint(
+        decides="Accept the verdict on whether your data fits your question.",
+        why="Code computed the verdict from the question map, the split and how the data was "
+        "collected.",
+        if_approved="The verdict is recorded as accepted.",
+        risk="A verdict can hide limits that matter, and the data may not answer your question "
+        "well. Read the limits first.",
+    ),
+    "dataset.read_document": Checkpoint(
+        decides="Read the documentation that came with your dataset.",
+        why="A rule stated there can correct a wrong value, and only a passage that really stands "
+        "there counts.",
+        if_approved="The assistant reads the text. Nothing in your data changes.",
+        risk="A scanned or partly unreadable document gives less to quote, so more rules stay "
+        "findings.",
+    ),
+    "dataset.search_public_data": Checkpoint(
+        decides="Search public data repositories for datasets.",
+        why="Another dataset can replace missing data, fill a gap in your question or show whether "
+        "your sample is typical.",
+        if_approved="Code searches repository descriptions only and ranks the results. Nothing "
+        "is downloaded.",
+        risk="A search can miss a good dataset, and a top-ranked one can still fit your question "
+        "badly.",
+    ),
+    "dataset.import_public_data": Checkpoint(
+        decides="Import a public dataset as the main data of this run.",
+        why="This run has no data yet, so a public dataset can stand in for it.",
+        if_approved=(
+            "The dataset is downloaded and used as your main source. It stays tentative until you "
+            "accept the fitness verdict."
+        ),
+        risk="A dataset you did not collect may not match your population or may use a licence you "
+        "cannot use.",
+    ),
+}

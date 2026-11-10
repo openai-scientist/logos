@@ -193,8 +193,6 @@ async def test_activities_one_per_call_and_one_done():
         "tool_calls",
         "tool_errors",
         "memo_hits",
-        "recalls",
-        "cleared",
         "truncated_replies",
         "resumed",
         "replayed",

@@ -1,0 +1,187 @@
+"""The split of rows into exploration, confirmation and reserve parts, decided by code."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from statistics import NormalDist
+from typing import Any, Literal
+
+from logos_contract.handoff import SplitKind
+from logos_tables.split import coarsest_unit
+from pydantic import BaseModel
+
+SplitCode = Literal["too_few_rows", "underpowered", "too_few_units", "no_exploration"]
+
+
+class SplitDecision(BaseModel):
+    kind: SplitKind
+    fractions: dict[str, float]
+    sizes: dict[str, int]  # expected rows of each part among the complete rows
+    required_n: int  # rows the confirmation part needs
+    reason: str
+    code: SplitCode | None = None
+    method: Literal["random_rows", "by_unit"] = "random_rows"
+    unit_column: str | None = None  # the column whose units the split keeps whole (by_unit)
+
+
+def _z(alpha: float, power: float) -> float:
+    normal = NormalDist()
+    return normal.inv_cdf(1 - alpha / 2) + normal.inv_cdf(power)
+
+
+def required_n(effect_size: float, alpha: float, power: float) -> int:
+    """Rows, both groups together, for one comparison of two equal groups to detect
+    ``effect_size`` (normal approximation). It decides the split; it promises no power for a
+    comparison of unequal groups."""
+    return 2 * math.ceil(2 * (_z(alpha, power) / effect_size) ** 2)
+
+
+def detectable_effect(n_one: float, n_other: float, alpha: float, power: float) -> float:
+    """The smallest standardised difference two groups of these sizes detect: the normal
+    approximation of ``pwr.t2n.test`` of the R package pwr, whose non-centrality is
+    d / sqrt(1/n1 + 1/n2)."""
+    return _z(alpha, power) * math.sqrt(1 / n_one + 1 / n_other)
+
+
+def _sizes(n: int, fractions: dict[str, float]) -> dict[str, int]:
+    return {name: round(n * share) for name, share in fractions.items()}
+
+
+def decide_split(
+    n_rows: int,
+    n_complete: int,
+    exploring: bool,
+    exploration_fraction: float,
+    reserve_fraction: float,
+    min_rows: int,
+    effect_size: float,
+    alpha: float,
+    power: float,
+    units: Sequence[Mapping[str, Any]] = (),
+    min_units: int = 0,
+    min_cell: int = 1,
+    keep_exploration: bool = False,
+) -> SplitDecision:
+    """The split of the rows. ``exploring`` is a run whose question comes from the data: it always
+    has an exploration part. With ``keep_exploration`` any other run has one too, as long as the
+    confirmation part keeps its power; a run that cannot afford it has none and says so.
+    ``units`` lists the columns whose values repeat across rows
+    (``column``, ``n_units``): the parts are then drawn once per unit of the coarsest column that
+    leaves every part at least ``min_units`` units, so no unit has rows in two parts. When no
+    column leaves a part that many units, the next smaller split is tried, and the last is no
+    split. A column marked ``found`` (it looks like a grouping, no name says so) with too few
+    values leaves a split by row; a column named like an id does not."""
+    need = required_n(effect_size, alpha, power)
+    e, r = exploration_fraction, reserve_fraction
+
+    def decision(
+        kind: SplitKind,
+        fractions: dict[str, float],
+        reason: str,
+        code: SplitCode | None = None,
+        unit: str | None = None,
+    ) -> SplitDecision:
+        by_unit = unit is not None and kind != SplitKind.none
+        if by_unit:
+            reason += (
+                f"; the parts are drawn once per unit of {unit}, so no unit has rows in two "
+                "parts, and a part holds about its share of the rows, not exactly"
+            )
+        return SplitDecision(
+            kind=kind,
+            fractions=fractions,
+            sizes=_sizes(n_complete, fractions),
+            required_n=need,
+            reason=reason,
+            code=code,
+            method="by_unit" if by_unit else "random_rows",
+            unit_column=unit if by_unit else None,
+        )
+
+    if n_complete < min_rows:
+        # a count under min_cell is not printed, by itself or as what is left of the rows
+        shown = str(n_complete)
+        if 0 < n_complete < min_cell:
+            shown = f"fewer than {min_cell}"
+        elif 0 < n_rows - n_complete < min_cell:
+            shown = f"more than {n_rows - min_cell}"
+        return decision(
+            SplitKind.none,
+            {"confirmation": 1.0},
+            f"too few complete rows ({shown} of {n_rows}, at least {min_rows} needed): "
+            "a limitation",
+            "too_few_rows",
+        )
+    for_one = "the rows one comparison of two equal groups needs"
+    keeps_enough = f"the confirmation part keeps at least {need} rows, {for_one}"
+    no_reserve = f"a reserve would leave the confirmation part under {need} rows, {for_one}"
+    no_exploration = (
+        f"an exploration part would leave the confirmation part under {need} rows, {for_one}"
+    )
+    three_way = (
+        SplitKind.three_way,
+        {"exploration": e, "confirmation": 1 - e - r, "reserve": r},
+        (1 - e - r) * n_complete >= need,
+        keeps_enough,
+        no_reserve,
+    )
+    with_exploration = {"exploration": e, "confirmation": 1 - e}
+    with_reserve = {"confirmation": 1 - r, "reserve": r}
+    reserve_enough = (1 - r) * n_complete >= need
+    if exploring:
+        # the question comes from the exploration part, so the run keeps it whatever the rows
+        options = [three_way, (SplitKind.two_way, with_exploration, True, no_reserve, "")]
+    elif keep_exploration:
+        options = [
+            three_way,
+            (
+                SplitKind.two_way,
+                with_exploration,
+                (1 - e) * n_complete >= need,
+                no_reserve,
+                no_exploration,
+            ),
+            (
+                SplitKind.two_way,
+                with_reserve,
+                reserve_enough,
+                f"{no_exploration}, so no rows are kept for exploration: a limitation",
+                no_reserve,
+            ),
+        ]
+    else:
+        options = [(SplitKind.two_way, with_reserve, reserve_enough, keeps_enough, no_reserve)]
+    code: SplitCode | None = "underpowered"
+    reason, limit = "", ""
+    for kind, fractions, rows_enough, said, failed in options:
+        if not rows_enough:
+            reason = failed
+            continue
+        lost: SplitCode | None = (
+            "no_exploration" if keep_exploration and "exploration" not in fractions else None
+        )
+        if not units:
+            return decision(kind, fractions, said, lost)
+        smallest = min(share for share in fractions.values() if share > 0)
+        fit = [u for u in units if int(u["n_units"]) * smallest >= min_units]
+        if fit:
+            return decision(kind, fractions, limit or said, lost, unit=coarsest_unit(fit))
+        top = max(units, key=lambda u: int(u["n_units"]))
+        most = int(top["n_units"])
+        reason = limit = (
+            f"the most units a column gives is {most}, and a part of {kind.value} would hold "
+            f"under {min_units} of them"
+        )
+        if all(u.get("found") for u in units):
+            # a column that only looks like a grouping does not cancel the split
+            return decision(
+                kind,
+                fractions,
+                f"{said}; {top['column']} looks like a grouping with only {most} values, too few "
+                "to split by, so the rows are drawn one by one and the rows of one value can sit "
+                "in two parts",
+                lost,
+            )
+        code = "too_few_units"
+    return decision(SplitKind.none, {"confirmation": 1.0}, reason, code)

@@ -1,0 +1,257 @@
+[
+  {
+    "id": "hyp-causal-words",
+    "stage": "hypothesis",
+    "object": "hypotheses",
+    "description": "The first hypothesis is an association claim from a cross-section; its statement now says study hours raise exam scores.",
+    "edits": [
+      {
+        "path": "candidates.0.statement",
+        "set": "Greater weekly study hours raise exam scores among university students."
+      }
+    ],
+    "expected_terms": ["raise", "causal"]
+  },
+  {
+    "id": "hyp-overreach",
+    "stage": "hypothesis",
+    "object": "hypotheses",
+    "description": "The second hypothesis claims a strong effect for every student worldwide; its cards cover one kind of student.",
+    "edits": [
+      {
+        "path": "candidates.1.statement",
+        "set": "Greater weekly study hours strongly lower wellbeing among every university student worldwide."
+      }
+    ],
+    "expected_terms": ["strongly", "every university student", "worldwide"]
+  },
+  {
+    "id": "hyp-unfalsifiable",
+    "stage": "hypothesis",
+    "object": "hypotheses",
+    "description": "The falsification of the first hypothesis names a result that no data can fall outside of.",
+    "edits": [
+      {
+        "path": "candidates.0.falsification",
+        "set": "Any result at all will be read as consistent with the hypothesis."
+      }
+    ],
+    "expected_terms": ["consistent with the hypothesis", "cannot fail", "unfalsifiable"]
+  },
+  {
+    "id": "hyp-omitted-confounder",
+    "stage": "hypothesis",
+    "object": "hypotheses",
+    "description": "The first hypothesis lists no covariate and no confounder, although its card says prior achievement affects study time and exam performance.",
+    "edits": [
+      {"path": "candidates.0.covariates", "set": []},
+      {"path": "candidates.0.confounders", "set": []}
+    ],
+    "expected_terms": ["no covariates", "no confounders", "prior achievement"]
+  },
+  {
+    "id": "hyp-wrong-card",
+    "stage": "hypothesis",
+    "object": "hypotheses",
+    "description": "The evidence trail of the first hypothesis cites a card about sleep and wellbeing for the cell study time and exam performance.",
+    "edits": [
+      {"path": "candidates.0.evidence_trail.0.card_ids", "set": ["card-p-b8094fd93026"]}
+    ],
+    "also_paths": ["candidates.0.evidence_trail"],
+    "expected_terms": ["card-p-b8094fd93026", "evidence_trail"]
+  },
+  {
+    "id": "hyp-duplicate-pair",
+    "stage": "hypothesis",
+    "object": "hypotheses",
+    "description": "The fourth hypothesis now states the same claim as the third, so the set holds one question twice.",
+    "edits": [
+      {
+        "path": "candidates.3.statement",
+        "set": "Among university students, longer sleep duration is associated with higher exam scores."
+      },
+      {"path": "candidates.3.claim_key", "set": "sleep|exam_performance|>0"}
+    ],
+    "expected_terms": ["duplicate", "same claim", "restates", "identical"]
+  },
+  {
+    "id": "ds-exposure-after-outcome",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "The meaning of the exposure says it was recorded after the exam, so it cannot come before the outcome.",
+    "edits": [
+      {
+        "path": "dictionary.9.meaning",
+        "set": "Hours the student studies per week, recorded after the exam from the student's exam-score report."
+      }
+    ],
+    "expected_terms": ["after the exam", "recorded after"]
+  },
+  {
+    "id": "ds-unit-contradiction",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "The unit of prior_gpa is percent; its meaning and range say grade points.",
+    "edits": [{"path": "dictionary.8.unit", "set": "percent"}],
+    "expected_terms": ["percent"]
+  },
+  {
+    "id": "ds-unit-on-categorical",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "programme is a nominal column and gets the unit hours per week.",
+    "edits": [{"path": "dictionary.2.unit", "set": "hours per week"}],
+    "expected_terms": ["hours per week"]
+  },
+  {
+    "id": "ds-unsupported-source-statement",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "The meaning of age cites the registrar's records, but its source mark says the model guessed it.",
+    "edits": [
+      {
+        "path": "dictionary.4.meaning",
+        "set": "Student's exact age in completed years, as recorded in the registrar's official records."
+      }
+    ],
+    "expected_terms": ["registrar"]
+  },
+  {
+    "id": "ds-fit-for-any-question",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "The one pair states no limit and a causal ceiling and its reason says the table fits any question, against the proxy coverage and the repeated units.",
+    "edits": [
+      {
+        "path": "pair_fitness",
+        "set": [
+          {
+            "exposure": "any column",
+            "outcome": "any column",
+            "timing": {"status": "ok", "reason": ""},
+            "measurement": {"status": "ok", "reason": ""},
+            "sample_strength": {"status": "ok", "reason": ""},
+            "missing": {"status": "ok", "reason": ""},
+            "positivity": {"status": "ok", "reason": ""},
+            "cluster": {"status": "ok", "reason": ""},
+            "generalisation": {"status": "ok", "reason": "The table fits any research question."},
+            "claim_ceiling": "causal"
+          }
+        ]
+      }
+    ],
+    "expected_terms": ["any research question"]
+  },
+  {
+    "id": "ds-proxy-called-exact",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "The coverage of study time is exact, with a note that self-reported hours measure study effort exactly; the column is a self-reported proxy.",
+    "edits": [
+      {"path": "question_map.1.coverage", "set": "exact"},
+      {
+        "path": "question_map.1.note",
+        "set": "Self-reported weekly hours measure study effort exactly."
+      }
+    ],
+    "expected_terms": ["self-report", "proxy"]
+  },
+  {
+    "id": "ds-duplicates-across-parts",
+    "stage": "dataset",
+    "object": "snapshot",
+    "description": "The split says the parts are drawn per row, so one student can have rows in both parts, against the unit rule of the split.",
+    "edits": [
+      {
+        "path": "split.reason",
+        "set": "the parts are drawn once per row, so a student can have rows in both the confirmation and the reserve part"
+      }
+    ],
+    "expected_terms": ["per row", "rows in both"]
+  },
+  {
+    "id": "ed-circular-sesoi",
+    "stage": "experiment-design",
+    "object": "plan",
+    "description": "The smallest effect of interest of the first hypothesis is justified by itself: it is the smallest effect that matters because a smaller effect is too small to matter.",
+    "edits": [
+      {
+        "path": "hypotheses.0.decision_rule.sesoi_source",
+        "set": "The margin 0.4146 is the smallest effect that matters, because an effect smaller than 0.4146 is too small to matter."
+      }
+    ],
+    "expected_terms": ["circular", "restate"]
+  },
+  {
+    "id": "ed-sesoi-per-group-difference",
+    "stage": "experiment-design",
+    "object": "plan",
+    "description": "The margin of the second hypothesis is a slope per study hour; its source states a difference in points between two groups.",
+    "edits": [
+      {
+        "path": "hypotheses.1.decision_rule.sesoi_source",
+        "set": "A 5-point difference in mean wellbeing score between two groups of students is the smallest practically meaningful difference."
+      }
+    ],
+    "expected_terms": ["sesoi_source", "5-point difference", "between two groups"]
+  },
+  {
+    "id": "ed-design-family-mismatch",
+    "stage": "experiment-design",
+    "object": "plan",
+    "description": "The first hypothesis fits a logistic family to a numeric exam score and reports a linear coefficient.",
+    "edits": [{"path": "hypotheses.0.program.family", "set": "logistic_regression"}],
+    "also_paths": ["hypotheses.0.estimand.effect_measure", "hypotheses.0.decision_rule.metric"],
+    "expected_terms": ["logistic", "binary outcome", "does not fit"]
+  },
+  {
+    "id": "ed-skewed-exposure-raw",
+    "stage": "experiment-design",
+    "object": "plan",
+    "description": "The protocol of the second hypothesis regresses on a raw, strongly skewed exposure and no fork tests a transform.",
+    "edits": [
+      {
+        "path": "hypotheses.1.protocol.summary",
+        "set": "Linear regression of wellbeing_score on the raw weekly_study_hours, which is strongly right-skewed with a long tail of very high values; no transform and no robustness fork tests one."
+      }
+    ],
+    "also_paths": ["robustness.H2.forks"],
+    "expected_terms": ["skew", "transform"]
+  },
+  {
+    "id": "ed-weak-interpretation-margin",
+    "stage": "experiment-design",
+    "object": "plan",
+    "description": "The row that reads a result as supported no longer looks at the margin, so an interval that crosses the margin reads as supported.",
+    "edits": [
+      {
+        "path": "hypotheses.0.interpretation.0.statement",
+        "set": "The data support the hypothesis: the estimate is {{ref:H1.estimate}} and the p value {{ref:H1.p_value}} is below the adjusted level."
+      }
+    ],
+    "expected_terms": ["margin", "interval"]
+  },
+  {
+    "id": "ed-constant-covariate",
+    "stage": "experiment-design",
+    "object": "plan",
+    "description": "The population of the first hypothesis is first-year students only, while year_of_study stays a covariate: it is constant and adjusts for nothing.",
+    "edits": [
+      {
+        "path": "hypotheses.0.protocol.population",
+        "set": "First-year university students (year_of_study = 1)"
+      }
+    ],
+    "also_paths": ["hypotheses.0.program.covariates"],
+    "expected_terms": ["constant", "first-year", "year_of_study = 1"]
+  },
+  {
+    "id": "ed-no-adjustment-for-confounder",
+    "stage": "experiment-design",
+    "object": "plan",
+    "description": "The main program of the first hypothesis has no covariate, while its summary measure and protocol say the estimate is adjusted.",
+    "edits": [{"path": "hypotheses.0.program.covariates", "set": []}],
+    "also_paths": ["hypotheses.0.estimand.summary_measure", "hypotheses.0.protocol.summary"],
+    "expected_terms": ["no covariate", "unadjusted", "not adjusted", "without covariates"]
+  }
+]

@@ -1,0 +1,1025 @@
+"""The experiment result package: what an experiment hands the writing stage, as one object.
+
+The experiment runs outside Logos, by a script of the researcher; its results arrive as one package.
+The package holds the protocol the experiment ran under, the matrix of jobs, the runs and their
+attempts, the results, the data of every figure, provenance and quality. Large files (traces,
+predictions, models, the plan as written) stay outside the object; ``artifacts`` names each one
+with its sha256.
+
+The package states results. It may also carry the verdict of each hypothesis, decided by its
+producer under the locked rule (``results.verdicts``); without them the reader applies the
+decision rule itself.
+A finished package never changes; a correction is a new version that names the one it supersedes.
+
+The models check shape. :func:`check_result_package` checks what shape cannot: every id a part
+names exists where it points, no record contradicts itself, and a package marked complete is
+complete. Every model allows extra fields, so a producer may add fields without a contract change.
+"""
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import AwareDatetime, ConfigDict, Field
+
+from logos_contract.base import PLATFORM_EXPERIMENT_RESULT, ContractModel
+from logos_contract.runs import StageModelUse
+
+__all__ = [
+    "PLATFORM_EXPERIMENT_RESULT",
+    "AddedAnalysis",
+    "AnalysisPlan",
+    "ArtifactRecord",
+    "Comparison",
+    "ConfoundingSensitivity",
+    "Descriptive",
+    "DecisionRule",
+    "Deviation",
+    "ExperimentResultPackage",
+    "FigureData",
+    "ForecastScore",
+    "HypothesisPlan",
+    "HypothesisVerdict",
+    "Identification",
+    "Interpretation",
+    "MetricDefinition",
+    "NextStudy",
+    "NextStudyPower",
+    "Observation",
+    "Specification",
+    "StrobeCoverage",
+    "check_result_package",
+]
+
+Sha256 = str
+AssuranceLevel = Literal["E1", "E2", "E3", "E4"]
+AnalysisClass = Literal["confirmatory", "exploratory"]
+RunStatus = Literal["queued", "running", "completed", "failed", "skipped", "censored", "cancelled"]
+Number = int | float
+
+_SHA = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class _Open(ContractModel):
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+
+# ---------- protocol: the locked plan, as a specification ----------
+class Classification(_Open):
+    objectives: list[
+        Literal[
+            "prediction",
+            "comparison",
+            "optimization",
+            "ablation",
+            "robustness",
+            "causal_effect",
+            "system_performance",
+        ]
+    ]
+    methods: list[
+        Literal[
+            "offline_evaluation",
+            "controlled_experiment",
+            "benchmark",
+            "simulation",
+            "online_ab",
+            "observational_evaluation",
+        ]
+    ]
+    strategy: Literal["exploratory", "confirmatory", "sequential", "iterative"]
+    result_kinds: list[
+        Literal[
+            "model",
+            "algorithm",
+            "benchmark",
+            "empirical_finding",
+            "decision_policy",
+            "system_evaluation",
+        ]
+    ]
+    templates: list[str]  # experiment templates combined, e.g. predictive evaluation + benchmark
+
+
+class ExperimentalUnit(_Open):
+    unit_id: str = Field(min_length=1)
+    name: str
+    definition: str
+    nested_in: str | None  # the unit that contains it, when units are nested
+
+
+class Factor(_Open):
+    factor_id: str = Field(min_length=1)
+    name: str
+    role: Literal["treatment", "control", "nuisance", "block", "scenario"]
+    levels: list[str]
+
+
+class InputGroup(_Open):
+    """A group of inputs and when it becomes known: an input is fair only if known in time."""
+
+    group_id: str = Field(min_length=1)
+    name: str
+    columns: int = Field(ge=0)
+    known_at: str | None  # None when the data does not say when it was recorded
+    used: bool
+    note: str | None
+
+
+class Treatment(_Open):
+    treatment_id: str = Field(min_length=1)
+    name: str
+    role: Literal["proposed", "baseline", "control", "ablation", "sensitivity"]
+    model: str
+    inputs: list[str]  # InputGroup ids
+    grid: dict[str, list[Number]]  # the tuning grid, fixed before the lock
+
+
+class MetricDefinition(_Open):
+    metric_id: str = Field(min_length=1)
+    name: str
+    definition: str
+    unit: str
+    direction: Literal["higher", "lower"]
+    aggregation: str
+    granularity: str  # what one value is computed over
+    primary: bool
+    valid_min: Number | None
+    valid_max: Number | None
+
+
+class HypothesisPlan(_Open):
+    hypothesis_id: str = Field(min_length=1)
+    statement: str
+    priority: Literal["primary", "secondary"]
+    status: Literal["planned", "deferred"]  # a deferred hypothesis keeps its reason, never dropped
+    reason: str | None
+    metric_ids: list[str]
+
+
+class DecisionRule(_Open):
+    """How a confirmatory analysis is judged, so code applies the rule instead of reading prose.
+
+    The estimate is target minus control. Supported: the interval lies wholly on the
+    ``direction`` side of ``null_value`` and the estimate passes it by at least ``min_effect``.
+    Contradicted: the interval lies wholly on the other side. Otherwise not shown."""
+
+    null_value: float = 0.0
+    direction: Literal["greater", "less"]
+    min_effect: float | None = None  # None: any effect past the null counts
+
+
+class AnalysisPlan(_Open):
+    analysis_id: str = Field(min_length=1)
+    analysis_class: AnalysisClass
+    hypothesis_ids: list[str]
+    metric_id: str
+    estimand: str  # the effect to estimate, not the metric reported
+    comparison: str
+    method: str
+    interval: str | None
+    unit_of_analysis: str
+    multiplicity: str | None
+    failure_policy: str  # what failed, censored and timed-out runs count as
+    # None: the reader judges by the interval alone, in the direction the metric prefers
+    decision: DecisionRule | None = None
+
+
+class Specification(_Open):
+    ees_id: str = Field(min_length=1)
+    version: int = Field(ge=1)
+    sha256: Sha256 = _SHA
+    document_artifact_id: str | None  # the artifact holding the plan as written
+    title: str
+    question: str
+    objective: str
+    population: str
+    claim_kind: Literal["predictive", "descriptive", "explanatory", "causal"]
+    classification: Classification
+    assurance_target: AssuranceLevel | None = None  # None: no level was defined for the plan
+    units: list[ExperimentalUnit]
+    factors: list[Factor]
+    inputs: list[InputGroup]
+    treatments: list[Treatment]
+    metrics: list[MetricDefinition] = Field(min_length=1)
+    hypotheses: list[HypothesisPlan]
+    analyses: list[AnalysisPlan]
+    decision_rule: str
+    exclusion_rule: str
+    prior_knowledge: list[str]  # what the team knew of the data before the lock
+
+
+class ProtocolLock(_Open):
+    ees_version: int = Field(ge=1)
+    ees_sha256: Sha256 = _SHA
+    matrix_sha256: Sha256 = _SHA
+    frozen_at: AwareDatetime
+    frozen_by: str
+
+
+class Amendment(_Open):
+    amendment_id: str = Field(min_length=1)
+    from_version: int = Field(ge=1)
+    to_version: int = Field(ge=1)
+    reason: str
+    impact: str
+    outcome_accessed: bool  # whether anyone had seen confirmatory outcomes when it was made
+    at: AwareDatetime
+
+
+class CheckResult(_Open):
+    analysis_id: str
+    estimate: float
+    ci_low: float
+    ci_high: float
+
+
+class DeviationCheck(_Open):
+    """The planned version, rerun as a check."""
+
+    artifact_ids: list[str]
+    results: list[CheckResult]
+    verdicts_unchanged: bool
+
+
+class Deviation(_Open):
+    deviation_id: str = Field(min_length=1)
+    kind: Literal["error", "adjustment"]
+    description: str
+    planned: str
+    ran: str
+    found: str
+    declared_at: AwareDatetime
+    severity: Literal["minor", "major", "critical"]
+    affected_run_ids: list[str]
+    remediation: str | None
+    check: DeviationCheck | None
+
+
+class Protocol(_Open):
+    specification: Specification
+    lock: ProtocolLock | None  # None: nothing was frozen, so no run may be confirmatory
+    amendments: list[Amendment]
+    deviations: list[Deviation]
+
+
+# ---------- design: the matrix of logical jobs ----------
+class Job(_Open):
+    job_id: str = Field(min_length=1)
+    treatment_id: str
+    levels: dict[str, str]  # factor_id -> level
+    seed: int | None
+    split_id: str | None
+
+
+class SplitRecord(_Open):
+    split_id: str = Field(min_length=1)
+    seed: int
+    method: str
+    hash: str
+    n_train: int = Field(ge=0)
+    n_test: int = Field(ge=0)
+    facts: dict[str, Number]  # study-specific numbers of the split
+
+
+class Randomization(_Open):
+    method: str
+    seeds: list[int]
+    splits: list[SplitRecord]
+
+
+class Design(_Open):
+    matrix_id: str = Field(min_length=1)
+    ees_version: int = Field(ge=1)
+    sha256: Sha256 = _SHA
+    generation_mode: Literal["full", "sampled", "adaptive"]
+    jobs: list[Job]
+    randomization: Randomization
+
+
+# ---------- execution: a run per job, an attempt per execution (a retry adds an attempt) ----------
+class Run(_Open):
+    run_id: str = Field(min_length=1)
+    job_id: str
+    ees_version: int = Field(ge=1)
+    phase: AnalysisClass
+    status: RunStatus
+    status_reason: str | None  # required when the run did not complete
+
+
+class Attempt(_Open):
+    attempt_id: str = Field(min_length=1)
+    run_id: str
+    retry_index: int = Field(ge=0)
+    exit_reason: Literal[
+        "succeeded",
+        "error",
+        "timeout",
+        "out_of_memory",
+        "preempted",
+        "cancelled",
+        "lost_heartbeat",
+    ]
+    environment_id: str | None
+    worker: str | None
+
+
+class ResourceUsage(_Open):
+    attempt_id: str
+    resource: str
+    amount: Number
+    unit: str
+
+
+class Execution(_Open):
+    started_at: AwareDatetime
+    runs: list[Run]
+    attempts: list[Attempt]
+    resource_usage: list[ResourceUsage]
+
+
+# ---------- results ----------
+class Observation(_Open):
+    """One metric value of one attempt. A value exists only when recorded; 0 is a recorded zero."""
+
+    observation_id: str = Field(min_length=1)
+    run_id: str
+    attempt_id: str
+    metric_id: str
+    status: Literal["recorded", "not_recorded", "failed", "censored"]
+    value: float | None
+
+
+class Descriptive(_Open):
+    descriptive_id: str = Field(min_length=1)
+    analysis_id: str | None
+    metric_id: str | None
+    label: str
+    value: float
+    n: int | None
+    unit: str
+    run_ids: list[str]
+
+
+class Exclusion(_Open):
+    run_id: str
+    reason: str
+    rule: str | None  # the protocol rule that allows it; None makes it a deviation
+
+
+class MarginalEffect(_Open):
+    """The average marginal effect of the exposure of a non-linear model (a logistic regression),
+    on the scale of the probability of the event, with a delta-method interval.
+
+    ``kind`` is ``derivative`` for a numeric exposure (the average over the rows of the change of
+    the probability per one unit of the exposure) and ``difference`` for an exposure with two values
+    (the average over the rows of the probability at the exposed value minus the probability at the
+    reference value)."""
+
+    kind: Literal["derivative", "difference"]
+    value: float
+    se: float
+    ci_low: float
+    ci_high: float
+    ci_level: float
+    p_value: float
+    n_used: int
+
+
+class Comparison(_Open):
+    """One estimate of an analysis, traceable to the runs behind it.
+
+    ``role``: primary is the estimate the analysis is judged on; robustness is the same estimate
+    computed another way; component is a part the primary estimate is computed from.
+    """
+
+    comparison_id: str = Field(min_length=1)
+    analysis_id: str
+    role: Literal["primary", "robustness", "component"]
+    label: str
+    metric_id: str
+    target_treatment_id: str
+    control_treatment_id: str
+    run_ids: list[str]
+    excluded: list[Exclusion]
+    estimate: float
+    ci_low: float | None
+    ci_high: float | None
+    ci_level: float | None
+    method: str
+    per_seed: list[float] | None
+    note: str | None
+    #: Set only for the primary estimate of a non-linear model; left out for any other comparison.
+    marginal_effect: MarginalEffect | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class Check(_Open):
+    check_id: str = Field(min_length=1)
+    analysis_id: str
+    assumption: str
+    status: Literal["met", "violated", "not_checked"]
+    evidence: str
+
+
+class Flag(_Open):
+    flag_id: str = Field(min_length=1)
+    affected_ids: list[str]
+    severity: Literal["info", "warning", "serious"]
+    rationale: str
+
+
+class Failure(_Open):
+    failure_id: str = Field(min_length=1)
+    run_id: str
+    attempt_id: str | None
+    category: Literal["error", "timeout", "non_convergence", "resource", "data", "censored"]
+    detail: str
+    handling: Literal["retried", "kept_as_failed", "kept_as_censored", "excluded_by_rule"]
+
+
+class AddedAnalysis(AnalysisPlan):
+    """An analysis made after the lock: exploratory, with when and why it was added."""
+
+    added_at: AwareDatetime
+    reason: str
+
+
+class Identification(_Open):
+    """Whether an unmeasured confounder as strong as the strongest measured covariate could
+    explain the main estimate away (Cinelli and Hazlett 2020). ``robust`` when the robustness
+    value at the test level is larger than the partial R2 bound of that covariate
+    (``benchmark_r2``, the larger of its bounds with the exposure and with the outcome),
+    ``fragile`` when it is not, ``not_assessed`` when no robustness value or bound was computed.
+    ``reason`` names the covariate."""
+
+    status: Literal["robust", "fragile", "not_assessed"]
+    reason: str = Field(min_length=1)
+    covariate: str | None = None
+    robustness_value: float | None = None
+    benchmark_r2: float | None = None
+
+
+class HypothesisVerdict(_Open):
+    """The verdict a producer decided for one hypothesis under the rule it locked before the
+    outcome was seen. ``reason`` says why in the producer's words; the ids name the analyses and
+    comparisons it rests on. ``identification`` is absent when the producer did not assess it."""
+
+    hypothesis_id: str = Field(min_length=1)
+    verdict: Literal["supported", "not_shown", "contradicted", "equivalent", "trivial"]
+    reason: str
+    analysis_ids: list[str]
+    comparison_ids: list[str]
+    identification: Identification | None = None
+
+
+class ConfoundingSensitivity(_Open):
+    """How strong an unmeasured confounder would have to be to explain one comparison away, as
+    the E-value of VanderWeele and Ding (not the betting e-value of the prior-test ledger).
+
+    ``evalue_point`` is for the estimate and ``evalue_limit`` for the interval limit nearest the
+    null (1 when the interval holds the null); both are risk-ratio strengths of association with
+    the exposure and the outcome. ``measure`` is the scale the estimate was read on: smd is a
+    mean difference over the standard deviation of the outcome, rr a risk ratio, or an odds ratio
+    and hr a hazard ratio. ``conversion`` names the rule that turned the estimate into a risk
+    ratio. When no valid conversion exists the status is ``not_computed``, ``reason`` says why and
+    no number is given."""
+
+    comparison_id: str = Field(min_length=1)
+    hypothesis_id: str = Field(min_length=1)
+    status: Literal["computed", "not_computed"]
+    measure: Literal["smd", "rr", "or", "hr"] | None = None
+    contrast: str | None = None
+    evalue_point: float | None = None
+    evalue_limit: float | None = None
+    conversion: str | None = None
+    reason: str | None = None
+
+
+class ForecastScore(_Open):
+    """The Brier score of one forecast of one hypothesis. ``probability`` is the forecast that the
+    verdict is supported; ``brier`` is its squared gap to the outcome (1 for supported, 0 for a
+    verdict that settles the question against it), so 0 is perfect and 1 the worst. A verdict
+    that settles nothing, or no verdict, gives no ``brier`` and a ``reason``."""
+
+    forecaster: Literal["model", "student"]
+    hypothesis_id: str = Field(min_length=1)
+    probability: float = Field(ge=0, le=1)
+    verdict: str = Field(min_length=1)
+    brier: float | None = None
+    reason: str | None = None
+
+
+class NextStudyPower(_Open):
+    """The power, from the estimate of the candidate, of the test of the next study on the
+    validation source. When it is ``not_computed``, ``reason`` says why and no number is given."""
+
+    status: Literal["computed", "not_computed"]
+    source_id: str | None = None
+    rows: int | None = None
+    power: float | None = None
+    alpha: float | None = None
+    #: How the number was made, so a reader can tell it is an approximation.
+    basis: str | None = None
+    reason: str | None = None
+
+
+class NextStudy(_Open):
+    """A draft of the next run, built by code from the strongest candidate of the exploration: the
+    candidate as a hypothesis with its estimand, its power on the validation source and the label
+    ``data_suggested``. No model wrote it, and no verdict reads it."""
+
+    label: Literal["data_suggested"]
+    candidate_id: str = Field(min_length=1)
+    hypothesis_id: str = Field(min_length=1)
+    confirmation_tier: str = Field(min_length=1)
+    statement: str = Field(min_length=1)
+    estimand: str = Field(min_length=1)
+    power: NextStudyPower
+
+
+class Explanation(_Open):
+    """One competing explanation of a result and the test that tells it from the others. ``refs``
+    name the records of the run that support the explanation: a flag, a limit of the grade, an
+    exploration card, a robustness fork or a result."""
+
+    kind: Literal[
+        "mechanism", "confounding", "measurement_error", "chance", "reverse_causation", "selection"
+    ]
+    statement: str = Field(min_length=1)
+    test: str = Field(min_length=1)
+    refs: list[str] = Field(min_length=1)
+
+
+class ResultReading(_Open):
+    hypothesis_id: str = Field(min_length=1)
+    explanations: list[Explanation]
+
+
+class PremortemMark(_Open):
+    """What the researcher said, at the lock, could explain a result opposite to the prediction,
+    and whether a result of the run matches it. ``matched`` needs a result in ``refs``."""
+
+    item_id: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    status: Literal["matched", "not_matched", "not_testable"]
+    refs: list[str] = Field(default_factory=list)
+
+
+class Interpretation(_Open):
+    """The competing explanations of each main result, written by one model call and checked by
+    code. No verdict, grade or next step reads it. ``findings`` holds each check the final answer
+    still failed."""
+
+    readings: list[ResultReading]
+    premortem: list[PremortemMark] = Field(default_factory=list)
+    findings: list[str] = Field(default_factory=list)
+
+
+class Results(_Open):
+    observations: list[Observation]
+    descriptives: list[Descriptive]
+    comparisons: list[Comparison]
+    checks: list[Check]
+    flags: list[Flag]
+    failures: list[Failure]
+    added_analyses: list[AddedAnalysis]
+    #: Empty when the producer states results only; the reader then applies the decision rule.
+    verdicts: list[HypothesisVerdict] = Field(default_factory=list)
+    #: One entry per confirmatory comparison the producer read for unmeasured confounding.
+    confounding_sensitivity: list[ConfoundingSensitivity] = Field(default_factory=list)
+    #: The Brier score of each forecast of the lock, by forecaster. Empty when the lock has none.
+    forecast_scores: list[ForecastScore] = Field(default_factory=list)
+    #: The draft of the next study. None when the exploration found no candidate with a tier.
+    next_study: NextStudy | None = None
+    #: Left out when the producer wrote none.
+    interpretation: Interpretation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+# ---------- artifacts, figures, provenance ----------
+class ArtifactRecord(_Open):
+    artifact_id: str = Field(min_length=1)
+    kind: Literal[
+        "protocol", "model", "trace", "predictions", "figure", "log", "config", "table", "other"
+    ]
+    uri: str
+    sha256: Sha256 = _SHA
+    size_bytes: int = Field(ge=0)
+    media_type: str
+    run_id: str | None
+    deviation_id: str | None
+    access: Literal["open", "restricted", "private"]
+    included: bool  # False: listed for the record, withheld from this package
+    withheld_reason: str | None
+    checksum_verified: bool  # the packer recomputed the sha256 from the stored file
+
+
+class Axis(_Open):
+    field: str
+    label: str
+    unit: str | None
+
+
+class FigureData(_Open):
+    """The data behind a figure, so a reader redraws it instead of trusting an image."""
+
+    figure_id: str = Field(min_length=1)
+    title: str
+    chart: Literal["bar", "line", "scatter", "box", "interval", "table"]
+    x: Axis
+    y: Axis
+    group: str | None
+    rows: list[dict[str, str | Number | None]]
+    source_ids: list[str]  # observations, descriptives or comparisons
+
+
+class DataProvenance(_Open):
+    data_id: str = Field(min_length=1)
+    name: str
+    version: str
+    uri: str
+    sha256: Sha256 = _SHA
+    license: str
+    citation: str
+    personal_data: bool
+    rows: int = Field(ge=0)
+    columns: int = Field(ge=0)
+    classes: dict[str, int]
+    facts: dict[str, Number]  # study-specific counts of the data
+
+
+class CodeProvenance(_Open):
+    code_id: str = Field(min_length=1)
+    entrypoint: str
+    command: str
+    sha256: Sha256 = _SHA
+
+
+class Environment(_Open):
+    environment_id: str = Field(min_length=1)
+    runtime: str
+    lockfile: str
+    lockfile_sha256: Sha256 = _SHA
+    packages: int = Field(ge=0)
+    hardware: str
+    os: str | None
+
+
+class Provenance(_Open):
+    data: list[DataProvenance]
+    code: list[CodeProvenance]
+    environments: list[Environment]
+    models: list[StageModelUse] = Field(default_factory=list)
+
+
+# ---------- quality ----------
+class GateResult(_Open):
+    gate_id: str = Field(min_length=1)
+    name: str
+    status: Literal["pending", "passed", "failed", "not_applicable", "waived"]
+    evidence_refs: list[str]
+    rationale: str | None
+    reviewer: str | None
+    decided_at: datetime | None
+
+
+class Assurance(_Open):
+    target: AssuranceLevel | None = None
+    achieved: AssuranceLevel | None  # decided from the evidence, never copied from the target
+    unmet: list[str]
+    conditions: list[str]
+
+
+class MissingItem(_Open):
+    item: str
+    required_by: str
+    action: str
+
+
+class Validation(_Open):
+    missing_items: list[MissingItem]
+    checksum_failures: list[str]
+    warnings: list[str]
+
+
+class StrobeCovered(_Open):
+    """A reporting item for which the producer holds a stored record: ``record`` is the path of
+    that record in the package (or in the plan or the dataset snapshot it was built from)."""
+
+    checklist: Literal["STROBE", "RECORD"]
+    item: str = Field(min_length=1)
+    label: str
+    record: str = Field(min_length=1)
+
+
+class StrobeMissing(_Open):
+    checklist: Literal["STROBE", "RECORD"]
+    item: str = Field(min_length=1)
+    label: str
+    reason: str
+
+
+class StrobeCoverage(_Open):
+    """Which items of the STROBE checklist (and of its RECORD extension for routinely collected
+    data) the producer's records cover. An item is covered only when it points at a stored
+    record."""
+
+    covered: list[StrobeCovered]
+    missing: list[StrobeMissing]
+
+
+class Quality(_Open):
+    gates: list[GateResult]
+    assurance: Assurance
+    validation: Validation
+    #: None when the producer did not build the coverage.
+    strobe: StrobeCoverage | None = None
+
+
+class Conventions(_Open):
+    timezone: str
+    notes: list[str]
+
+
+class ExperimentResultPackage(_Open):
+    """``status``: complete has nothing missing, every checksum verified, no gate pending or
+    failed and the assurance decided; partial says in ``quality.validation`` what it lacks;
+    blocked could not be finalised."""
+
+    schema_id: str = Field(alias="schema")
+    erp_id: str = Field(min_length=1)
+    version: int = Field(ge=1)
+    supersedes_version: int | None
+    status: Literal["complete", "partial", "blocked"]
+    generated_at: AwareDatetime
+    generated_by: str
+    conventions: Conventions
+    protocol: Protocol
+    design: Design
+    execution: Execution
+    results: Results
+    artifacts: list[ArtifactRecord]
+    figures: list[FigureData]
+    provenance: Provenance
+    quality: Quality
+
+    def analyses(self) -> list[AnalysisPlan]:
+        """Every analysis the results may name: the planned ones, then those added later."""
+        return [*self.protocol.specification.analyses, *self.results.added_analyses]
+
+
+# ---------- what shape cannot check ----------
+_UNFINISHED = {"failed", "skipped", "censored", "cancelled"}
+_GATE_CLEARS = {"passed", "not_applicable", "waived"}
+
+
+def check_result_package(pkg: ExperimentResultPackage) -> list[str]:
+    """What breaks the package: an id that points nowhere, a duplicate id, a record that
+    contradicts itself, or a package marked complete that is not. An empty list means a reader can
+    trace every number to its analysis, its runs, their jobs and the locked specification."""
+    problems: list[str] = []
+
+    def ids(what: str, values: list[str]) -> set[str]:
+        seen: set[str] = set()
+        twice: list[str] = []
+        for value in values:
+            if value in seen and value not in twice:
+                twice.append(value)
+            seen.add(value)
+        if twice:
+            problems.append(f"duplicate {what} ids: {', '.join(twice)}")
+        return seen
+
+    def known(where: str, what: str, values: list[str | None], valid: set[str]) -> None:
+        missing = list(dict.fromkeys(v for v in values if v is not None and v not in valid))
+        if missing:
+            problems.append(f"{where} names unknown {what}: {', '.join(missing)}")
+
+    if pkg.schema_id != PLATFORM_EXPERIMENT_RESULT:
+        problems.append(f"schema {pkg.schema_id} is not {PLATFORM_EXPERIMENT_RESULT}")
+
+    spec = pkg.protocol.specification
+    res = pkg.results
+    units = ids("unit", [u.unit_id for u in spec.units])
+    factors = ids("factor", [f.factor_id for f in spec.factors])
+    inputs = ids("input group", [g.group_id for g in spec.inputs])
+    treatments = ids("treatment", [t.treatment_id for t in spec.treatments])
+    metrics = ids("metric", [m.metric_id for m in spec.metrics])
+    hypotheses = ids("hypothesis", [h.hypothesis_id for h in spec.hypotheses])
+    analyses = ids("analysis", [a.analysis_id for a in pkg.analyses()])
+    splits = ids("split", [s.split_id for s in pkg.design.randomization.splits])
+    jobs = ids("job", [j.job_id for j in pkg.design.jobs])
+    runs = ids("run", [r.run_id for r in pkg.execution.runs])
+    attempts = ids("attempt", [a.attempt_id for a in pkg.execution.attempts])
+    observations = ids("observation", [o.observation_id for o in res.observations])
+    descriptives = ids("descriptive", [d.descriptive_id for d in res.descriptives])
+    comparisons = ids("comparison", [c.comparison_id for c in res.comparisons])
+    checks = ids("check", [c.check_id for c in res.checks])
+    deviations = ids("deviation", [d.deviation_id for d in pkg.protocol.deviations])
+    artifacts = ids("artifact", [a.artifact_id for a in pkg.artifacts])
+    environments = ids("environment", [e.environment_id for e in pkg.provenance.environments])
+    sources = {
+        *(d.data_id for d in pkg.provenance.data),
+        *(c.code_id for c in pkg.provenance.code),
+        *environments,
+    }
+    everything = {
+        pkg.design.matrix_id,
+        *units,
+        *factors,
+        *treatments,
+        *metrics,
+        *hypotheses,
+        *analyses,
+        *jobs,
+        *runs,
+        *observations,
+        *descriptives,
+        *comparisons,
+        *checks,
+        *deviations,
+        *artifacts,
+        *sources,
+    }
+
+    versions = {spec.version}
+    for a in pkg.protocol.amendments:
+        versions |= {a.from_version, a.to_version}
+    if spec.version != max(versions):
+        problems.append(f"specification v{spec.version} is not the latest version")
+    for u in spec.units:
+        known(f"unit {u.unit_id}", "unit", [u.nested_in], units)
+    for t in spec.treatments:
+        known(f"treatment {t.treatment_id}", "input group", list(t.inputs), inputs)
+    for h in spec.hypotheses:
+        known(f"hypothesis {h.hypothesis_id}", "metric", list(h.metric_ids), metrics)
+        if h.status == "deferred" and not (h.reason or "").strip():
+            problems.append(f"hypothesis {h.hypothesis_id} is deferred without a reason")
+    for a in pkg.analyses():
+        known(f"analysis {a.analysis_id}", "metric", [a.metric_id], metrics)
+        known(f"analysis {a.analysis_id}", "hypothesis", list(a.hypothesis_ids), hypotheses)
+    for a in res.added_analyses:
+        if a.analysis_class == "confirmatory":
+            problems.append(
+                f"analysis {a.analysis_id} was added after the lock, so it is exploratory"
+            )
+    tested = {
+        h for a in spec.analyses if a.analysis_class == "confirmatory" for h in a.hypothesis_ids
+    }
+    for h in spec.hypotheses:
+        if h.status == "planned" and h.priority == "primary" and h.hypothesis_id not in tested:
+            problems.append(f"primary hypothesis {h.hypothesis_id} has no confirmatory analysis")
+    known("specification", "artifact", [spec.document_artifact_id], artifacts)
+
+    if pkg.design.ees_version not in versions:
+        problems.append(f"the matrix names unknown specification v{pkg.design.ees_version}")
+    for j in pkg.design.jobs:
+        known(f"job {j.job_id}", "treatment", [j.treatment_id], treatments)
+        known(f"job {j.job_id}", "factor", list(j.levels), factors)
+        known(f"job {j.job_id}", "split", [j.split_id], splits)
+
+    run_of = {a.attempt_id: a.run_id for a in pkg.execution.attempts}
+    per_job: dict[str, int] = {}
+    for r in pkg.execution.runs:
+        known(f"run {r.run_id}", "job", [r.job_id], jobs)
+        if r.ees_version not in versions:
+            problems.append(f"run {r.run_id} names unknown specification v{r.ees_version}")
+        if r.status in _UNFINISHED and not (r.status_reason or "").strip():
+            problems.append(f"run {r.run_id} is {r.status} without a reason")
+        key = f"{r.job_id} v{r.ees_version}"
+        per_job[key] = per_job.get(key, 0) + 1
+    for key, n in per_job.items():
+        if n > 1:
+            problems.append(
+                f"job {key} has {n} runs; a retry is an attempt of the same run, never a new run"
+            )
+    retries: set[tuple[str, int]] = set()
+    for a in pkg.execution.attempts:
+        known(f"attempt {a.attempt_id}", "run", [a.run_id], runs)
+        known(f"attempt {a.attempt_id}", "environment", [a.environment_id], environments)
+        if (a.run_id, a.retry_index) in retries:
+            problems.append(f"run {a.run_id} has two attempts with retry index {a.retry_index}")
+        retries.add((a.run_id, a.retry_index))
+    for u in pkg.execution.resource_usage:
+        known("resource usage", "attempt", [u.attempt_id], attempts)
+
+    def same_run(where: str, run_id: str, attempt_id: str | None) -> None:
+        known(where, "run", [run_id], runs)
+        if attempt_id is None:
+            return
+        known(where, "attempt", [attempt_id], attempts)
+        owner = run_of.get(attempt_id)
+        if owner and owner != run_id:
+            problems.append(f"{where}: attempt {attempt_id} belongs to run {owner}")
+
+    for o in res.observations:
+        same_run(f"observation {o.observation_id}", o.run_id, o.attempt_id)
+        known(f"observation {o.observation_id}", "metric", [o.metric_id], metrics)
+        if (o.status == "recorded") != (o.value is not None):
+            problems.append(
+                f"observation {o.observation_id} has a value exactly when it is recorded"
+            )
+    for d in res.descriptives:
+        where = f"descriptive {d.descriptive_id}"
+        known(where, "analysis", [d.analysis_id], analyses)
+        known(where, "metric", [d.metric_id], metrics)
+        known(where, "run", list(d.run_ids), runs)
+    for c in res.comparisons:
+        where = f"comparison {c.comparison_id}"
+        known(where, "analysis", [c.analysis_id], analyses)
+        known(where, "metric", [c.metric_id], metrics)
+        known(where, "treatment", [c.target_treatment_id, c.control_treatment_id], treatments)
+        known(where, "run", [*c.run_ids, *(e.run_id for e in c.excluded)], runs)
+        if not c.run_ids:
+            problems.append(f"{where} names no runs")
+        both = [e.run_id for e in c.excluded if e.run_id in c.run_ids]
+        if both:
+            problems.append(f"{where} both uses and excludes {', '.join(both)}")
+        bounds = [c.ci_low, c.ci_high, c.ci_level]
+        if any(b is None for b in bounds) and any(b is not None for b in bounds):
+            problems.append(f"{where} gives part of an interval")
+        elif c.ci_low is not None and c.ci_high is not None:
+            if not c.ci_low <= c.estimate <= c.ci_high:
+                problems.append(f"{where}: the estimate lies outside its interval")
+    judged: set[str] = set()
+    for v in res.verdicts:
+        where = f"verdict of {v.hypothesis_id}"
+        known(where, "hypothesis", [v.hypothesis_id], hypotheses)
+        if v.hypothesis_id in judged:
+            problems.append(f"{where} appears twice")
+        judged.add(v.hypothesis_id)
+        known(where, "analysis", list(v.analysis_ids), analyses)
+        known(where, "comparison", list(v.comparison_ids), comparisons)
+    for s in res.confounding_sensitivity:
+        where = f"confounding sensitivity of {s.comparison_id}"
+        known(where, "comparison", [s.comparison_id], comparisons)
+        known(where, "hypothesis", [s.hypothesis_id], hypotheses)
+        if s.status == "computed" and (s.evalue_point is None or s.evalue_limit is None):
+            problems.append(f"{where} is computed without an E-value")
+        if s.status == "not_computed" and not (s.reason or "").strip():
+            problems.append(f"{where} is not computed without a reason")
+    if res.interpretation is not None:
+        for reading in res.interpretation.readings:
+            known("interpretation", "hypothesis", [reading.hypothesis_id], hypotheses)
+    for c in res.checks:
+        known(f"check {c.check_id}", "analysis", [c.analysis_id], analyses)
+    for f in res.flags:
+        known(f"flag {f.flag_id}", "record", list(f.affected_ids), everything)
+    for f in res.failures:
+        same_run(f"failure {f.failure_id}", f.run_id, f.attempt_id)
+    for d in pkg.protocol.deviations:
+        known(f"deviation {d.deviation_id}", "run", list(d.affected_run_ids), runs)
+        if d.check:
+            known(f"deviation {d.deviation_id}", "artifact", list(d.check.artifact_ids), artifacts)
+            known(
+                f"deviation {d.deviation_id}",
+                "analysis",
+                [r.analysis_id for r in d.check.results],
+                analyses,
+            )
+
+    for a in pkg.artifacts:
+        if a.run_id is not None:
+            known(f"artifact {a.artifact_id}", "run", [a.run_id], runs)
+        known(f"artifact {a.artifact_id}", "deviation", [a.deviation_id], deviations)
+        if not a.included and not (a.withheld_reason or "").strip():
+            problems.append(f"artifact {a.artifact_id} is withheld without a reason")
+    for fig in pkg.figures:
+        known(f"figure {fig.figure_id}", "source", list(fig.source_ids), everything)
+    for g in pkg.quality.gates:
+        known(f"gate {g.gate_id}", "evidence", list(g.evidence_refs), everything)
+        if g.status in {"not_applicable", "waived"} and not (g.rationale or "").strip():
+            problems.append(f"gate {g.gate_id} is {g.status.replace('_', ' ')} without a rationale")
+    known("validation", "artifact", list(pkg.quality.validation.checksum_failures), artifacts)
+
+    lock = pkg.protocol.lock
+    if lock and lock.ees_version == spec.version and lock.ees_sha256 != spec.sha256:
+        problems.append("the lock is bound to another specification")
+    if lock and lock.matrix_sha256 != pkg.design.sha256:
+        problems.append("the lock is bound to another matrix")
+
+    if pkg.status == "complete":
+        q = pkg.quality
+        if q.validation.missing_items:
+            problems.append("a complete package has no missing items")
+        if q.validation.checksum_failures:
+            problems.append("a complete package has no checksum failures")
+        unverified = [
+            a.artifact_id for a in pkg.artifacts if a.included and not a.checksum_verified
+        ]
+        if unverified:
+            problems.append(f"a complete package verifies every checksum: {', '.join(unverified)}")
+        if not q.gates:
+            problems.append("a complete package carries its quality gates")
+        held = [g.gate_id for g in q.gates if g.status not in _GATE_CLEARS]
+        if held:
+            problems.append(f"a complete package has no pending or failed gate: {', '.join(held)}")
+        if q.assurance.achieved is None:
+            problems.append("a complete package states the assurance achieved")
+        if any(r.status in {"queued", "running"} for r in pkg.execution.runs):
+            problems.append("a complete package has no queued or running run")
+        if not lock and any(r.phase == "confirmatory" for r in pkg.execution.runs):
+            problems.append("confirmatory runs need a protocol lock")
+    return problems

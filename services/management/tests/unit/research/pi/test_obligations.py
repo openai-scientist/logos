@@ -3,7 +3,6 @@ from types import SimpleNamespace
 import pytest
 from logos_contract import (
     Anchor,
-    CriticReport,
     Finding,
     Obligation,
     ReviewFindings,
@@ -11,7 +10,7 @@ from logos_contract import (
 
 from management.research.pi import obligations as obligations_module
 from management.research.pi.guidance import build_guidance
-from management.research.pi.obligations import apply_checks, carry_forward, guidance_line, load
+from management.research.pi.obligations import carry_forward, guidance_line, load
 
 pytestmark = pytest.mark.unit
 
@@ -27,16 +26,6 @@ def item(obligation_id="R1", target="experiment_design", status="open", **fields
         status=status,
         **fields,
     ).model_dump(mode="json")
-
-
-class FakeDb:
-    """`scalar` answers the stage_review result, then the stage_outcome result."""
-
-    def __init__(self, review_result=None, outcome_result=None):
-        self.answers = [review_result, outcome_result]
-
-    async def scalar(self, query):
-        return self.answers.pop(0)
 
 
 @pytest.fixture(autouse=True)
@@ -70,25 +59,6 @@ def with_review(monkeypatch, *findings):
     monkeypatch.setattr(obligations_module, "latest_review", read)
 
 
-def critic_result(*severities):
-    return {
-        "report": {
-            "verdict": "serious",
-            "summary": "s",
-            "points": [
-                {
-                    "point_id": f"C{n}",
-                    "severity": severity,
-                    "lens": "integrity",
-                    "ref": "integrity:x",
-                    "point": f"Point {n}",
-                }
-                for n, severity in enumerate(severities, 1)
-            ],
-        }
-    }
-
-
 def run_with(*items):
     return SimpleNamespace(obligations=list(items))
 
@@ -116,7 +86,7 @@ async def test_uncontrolled_obligations_of_the_accepted_stage_move_on_with_their
         item("R4", target="reproduction"),
     )
     stage = SimpleNamespace(stage_key="experiment_design", id=1, config_snapshot={})
-    await carry_forward(FakeDb(), None, run, stage, {}, SimpleNamespace(stage_key="reproduction"))
+    await carry_forward(None, None, run, stage, {}, SimpleNamespace(stage_key="reproduction"))
     state = {o.obligation_id: (o.target_stage_key, o.status, o.note) for o in load(run)}
     assert state == {
         "R1": ("reproduction", "open", "No baseline"),
@@ -129,27 +99,8 @@ async def test_uncontrolled_obligations_of_the_accepted_stage_move_on_with_their
 async def test_the_last_stage_leaves_obligations_where_they_are():
     run = run_with(item("R1", status="unresolved", note="n"))
     stage = SimpleNamespace(stage_key="experiment_design", id=1, config_snapshot={})
-    await carry_forward(FakeDb(), None, run, stage, {}, None)
+    await carry_forward(None, None, run, stage, {}, None)
     assert load(run)[0].target_stage_key == "experiment_design"
-
-
-def test_the_critic_report_sets_status_locator_note_and_checker():
-    run = run_with(item("R1"), item("R2"))
-    report = CriticReport.model_validate(
-        {
-            "verdict": "sound",
-            "summary": "ok",
-            "obligations": [
-                {"obligation_id": "R1", "status": "controlled", "locator": "plan:b"},
-                {"obligation_id": "R2", "status": "unresolved", "note": "missing"},
-                {"obligation_id": "R9", "status": "controlled", "locator": "x"},
-            ],
-        }
-    )
-    apply_checks(run, report, "c-1", "experiment_design")
-    first, second = load(run)
-    assert (first.status, first.locator, first.checked_by) == ("controlled", "plan:b", "c-1")
-    assert (second.status, second.note, second.checked_by) == ("unresolved", "missing", "c-1")
 
 
 async def test_obligation_lines_come_after_the_capped_lines():
@@ -165,32 +116,6 @@ async def test_obligation_lines_come_after_the_capped_lines():
     lines = await build_guidance(Db(), run, "experiment_design")
     risks = [line for line in lines if line.startswith("Known risk")]
     assert risks == lines[-5:] and len(risks) == 5
-
-
-def test_a_check_applies_only_to_an_obligation_targeted_at_the_reviewed_stage():
-    run = run_with(item("R1", target="analysis"))
-    report = CriticReport.model_validate(
-        {
-            "verdict": "sound",
-            "summary": "ok",
-            "obligations": [{"obligation_id": "R1", "status": "controlled", "locator": "x"}],
-        }
-    )
-    apply_checks(run, report, "c-1", "experiment_design")
-    assert load(run)[0].status == "open" and load(run)[0].checked_by is None
-
-
-def test_controlled_without_a_locator_leaves_the_obligation_unchanged():
-    run = run_with(item("R1"))
-    report = CriticReport.model_validate(
-        {
-            "verdict": "sound",
-            "summary": "ok",
-            "obligations": [{"obligation_id": "R1", "status": "controlled"}],
-        }
-    )
-    apply_checks(run, report, "c-1", "experiment_design")
-    assert load(run)[0].status == "open" and load(run)[0].checked_by is None
 
 
 async def test_an_unresolved_obligation_stays_in_the_guidance():
@@ -239,7 +164,7 @@ async def test_open_blocking_findings_become_obligations_for_selected_and_whole_
         ("F3", "artifact", "blocking"),
     )
     run = run_with()
-    await carry_forward(FakeDb(), None, run, STAGE, {"hypothesis_ids": ["H1"]}, NEXT)
+    await carry_forward(None, None, run, STAGE, {"hypothesis_ids": ["H1"]}, NEXT)
     assert summary(run) == [("F1", "H1", "experiment_design"), ("F3", None, "experiment_design")]
 
 
@@ -252,62 +177,27 @@ async def test_major_findings_that_are_not_fixes_become_obligations(monkeypatch)
         ("F4", "artifact", "major", "needs_evidence"),
     )
     run = run_with()
-    await carry_forward(FakeDb(), None, run, STAGE, {"hypothesis_ids": ["H1"]}, NEXT)
+    await carry_forward(None, None, run, STAGE, {"hypothesis_ids": ["H1"]}, NEXT)
     assert summary(run) == [("F1", "H1", "experiment_design"), ("F4", None, "experiment_design")]
 
 
-async def test_serious_critic_points_become_obligations_without_duplicates():
+async def test_a_stage_accepted_again_replaces_the_obligations_of_its_earlier_run(monkeypatch):
     run = run_with()
-    db = FakeDb(critic_result("serious", "minor", "serious"))
-    await carry_forward(db, None, run, STAGE, {}, NEXT)
-    assert summary(run) == [("C1", None, "experiment_design"), ("C3", None, "experiment_design")]
-    assert load(run)[0].text == "[integrity] Point 1"
-    assert len({o.obligation_id for o in load(run)}) == 2
-
-
-async def test_a_stage_accepted_again_replaces_the_obligations_of_its_earlier_run():
-    run = run_with()
-    await carry_forward(FakeDb(critic_result("serious")), None, run, STAGE, {}, NEXT)
+    with_review(monkeypatch, ("F1", "artifact", "blocking"))
+    await carry_forward(None, None, run, STAGE, {}, NEXT)
     other = Obligation.model_validate(item("R9", target="close") | {"source_stage_key": "charter"})
     run.obligations.append(other.model_dump(mode="json"))
-    # The run was sent back to the stage: its new run has a different serious C1.
-    result = critic_result("serious")
-    result["report"]["points"][0]["point"] = "New risk"
-    await carry_forward(FakeDb(result), None, run, STAGE, {}, NEXT)
+    # The run was sent back to the stage: its new run has a different blocking F1.
+    with_review(monkeypatch, ("F1", "artifact", "blocking"))
+    await carry_forward(None, None, run, STAGE, {}, NEXT)
     assert [(o.obligation_id, o.source_stage_key, o.text) for o in load(run)] == [
         ("R9", "charter", "The baseline is not named."),
-        ("R10", "hypothesis", "[integrity] New risk"),
+        ("R10", "hypothesis", "Issue F1"),
     ]
 
 
-async def test_the_points_the_outcome_rejected_do_not_become_obligations():
-    outcome = {
-        "critic_response": [
-            {"point_id": "C1", "response": "accepted", "reason": "r"},
-            {"point_id": "C2", "response": "rejected", "reason": "r"},
-        ]
-    }
+async def test_the_last_stage_targets_close(monkeypatch):
+    with_review(monkeypatch, ("F1", "artifact", "blocking"))
     run = run_with()
-    await carry_forward(
-        FakeDb(critic_result("serious", "serious", "serious"), outcome), None, run, STAGE, {}, NEXT
-    )
-    # C3 has no answer: the researcher decided over it, so it is carried.
-    assert summary(run) == [("C1", None, "experiment_design"), ("C3", None, "experiment_design")]
-
-
-async def test_the_last_stage_targets_close():
-    run = run_with()
-    await carry_forward(FakeDb(critic_result("serious")), None, run, STAGE, {}, None)
-    assert summary(run) == [("C1", None, "close")]
-
-
-async def test_a_point_that_is_not_a_fix_keeps_its_class_in_the_text():
-    result = critic_result("serious", "serious")
-    result["report"]["points"][0]["fix_class"] = "needs_evidence"
-    result["report"]["points"][1]["fix_class"] = "later"
-    run = run_with()
-    await carry_forward(FakeDb(result), None, run, STAGE, {}, NEXT)
-    assert [o.text for o in load(run)] == [
-        "[needs_evidence] [integrity] Point 1",
-        "[later] [integrity] Point 2",
-    ]
+    await carry_forward(None, None, run, STAGE, {}, None)
+    assert summary(run) == [("F1", None, "close")]

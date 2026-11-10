@@ -1,0 +1,28 @@
+{
+ "success": true,
+ "result": {
+  "fields": [
+   {
+    "id": "_id",
+    "type": "int"
+   },
+   {
+    "id": "Question",
+    "type": "numeric"
+   },
+   {
+    "id": "Question_Text",
+    "type": "text"
+   },
+   {
+    "id": "category1_definition_1",
+    "type": "text"
+   },
+   {
+    "id": "category1_definition_2",
+    "type": "text"
+   }
+  ],
+  "total": 30
+ }
+}

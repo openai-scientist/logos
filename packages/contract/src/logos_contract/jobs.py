@@ -1,0 +1,252 @@
+"""Jobs that an engine queues on the Platform and a runner computes next to the data.
+
+A job result holds aggregates only. No data row appears in a request or a result.
+"""
+
+from typing import Any, Literal
+
+from pydantic import ConfigDict, Field, model_validator
+
+from .artifacts.dataset import (
+    DataSource,
+    Disclosure,
+    Measure,
+    Split,
+    Summary,
+    Variable,
+)
+from .base import ContractModel
+
+JobKind = Literal["profile", "table"]
+JobStatus = Literal["done", "not_computed", "snapshot_changed", "failed_technical"]
+NotComputed = Literal[
+    "missing_variable",
+    "levels",
+    "too_few_rows",
+    "not_converged",
+    "separation",
+    "disclosure",
+    "split_mismatch",
+    "snapshot_changed",
+    "unsupported",
+    "error",
+    "design_unsupported",
+    "design_invalid",
+    "undeclared_column",
+    "sandbox_unavailable",
+    "calibration_failed",
+    "bundle_mismatch",
+]
+Diagnostic = Literal[
+    "expected_cell_below_5",
+    "separation",
+    "not_converged",
+    "vif_above_10",
+    "heteroscedasticity",
+    "few_clusters",
+]
+
+__all__ = [
+    "Diagnostic",
+    "DiagnosticResult",
+    "Disclosure",
+    "Estimate",
+    "IngestReport",
+    "JobKind",
+    "JobLimits",
+    "JobRequest",
+    "JobResult",
+    "JobState",
+    "JobStatus",
+    "NegativeControl",
+    "NotComputed",
+    "ProfileAsk",
+    "ProfileOptions",
+    "ProfileResult",
+    "Recomputed",
+    "TableAsk",
+    "TableCall",
+    "TableOp",
+    "TableRecipe",
+]
+
+
+class JobLimits(ContractModel):
+    max_seconds: int = Field(1800, gt=0)
+
+
+class ProfileOptions(ContractModel):
+    min_cell: int = Field(5, ge=1)
+    high_missing: float = Field(0.5, gt=0, le=1)
+    max_levels: int = Field(30, ge=2)
+    text_codes_max: int = Field(5, ge=0)
+    numeric_share: float = Field(0.98, gt=0, le=1)
+    ordinal_max_levels: int = Field(11, ge=2)
+    exploration_fraction: float = Field(0.3, gt=0, lt=1)
+    max_unpacked_bytes: int = Field(1_500_000_000, ge=1)
+
+
+class ProfileAsk(ContractModel):
+    options: ProfileOptions
+    filename: str  # the original file name; the format is detected from it
+    # non-empty: recompute these variables' summaries as given and report which of their
+    # missing_values codes occur in the column; empty: profile the whole file
+    variables: list[Variable] = []
+
+
+#: The computations a ``table`` job may ask for. Each returns aggregates of one table only.
+TableOp = Literal[
+    "quality",
+    "keys",
+    "hash",
+    "missingness",
+    "text_variants",
+    "checks",
+    "order_candidates",
+    "recipe",
+    "complete",
+    "leakage",
+    "overlap",
+    "relations",
+    "covariate_screen",
+    "collinearity",
+    "unit_icc",
+    "dominance",
+    "screening",
+    "cross_rules",
+]
+
+
+class TableCall(ContractModel):
+    op: TableOp
+    args: dict[str, Any] = {}
+
+
+class TableRecipe(ContractModel):
+    """Cleaning steps applied to the table, in order, before the calls; ``checks`` are the data
+    checks a step cites."""
+
+    steps: list[dict[str, Any]] = []
+    checks: list[dict[str, Any]] = []
+
+
+class TableAsk(ContractModel):
+    """Calls over one table, computed where the table is; one answer per call, in order."""
+
+    filename: str  # the original file name; the format is detected from it
+    max_unpacked_bytes: int = Field(1_500_000_000, ge=1)
+    recipe: TableRecipe | None = None
+    calls: list[TableCall] = Field(min_length=1)
+    # The run's state and column roles, from which the runner refuses a call that reads the
+    # outcome with another column before unseal. A call that names its own outcome or exposure
+    # uses that name.
+    unsealed: bool = False
+    outcome: str | None = None
+    exposure: str | None = None
+    # The exposure is shuffled among the rows of each group of ``scramble_within`` (all rows when
+    # empty) before the calls, so that a read of the outcome with other columns, which is allowed
+    # before unseal only for such a table, holds no relation with the real exposure.
+    scramble_exposure: bool = False
+    scramble_within: list[str] = []
+    scramble_seed: int = 0
+
+
+class JobRequest(ContractModel):
+    kind: JobKind
+    dataset_version_id: str
+    snapshot_sha256: str  # the file the job must find
+    profile: ProfileAsk | None = None  # "profile"
+    table: TableAsk | None = None  # "table"
+    disclosure: Disclosure = "standard"  # the Platform sets it from the dataset version
+    limits: JobLimits = JobLimits()
+
+    @model_validator(mode="after")
+    def _kind_has_its_inputs(self) -> "JobRequest":
+        if self.kind == "profile" and self.profile is None:
+            raise ValueError("a profile job carries its profile ask")
+        if self.kind == "table" and self.table is None:
+            raise ValueError("a table job carries its table ask")
+        return self
+
+
+class IngestReport(ContractModel):
+    """Everything a file says about itself but its cells."""
+
+    source: DataSource
+    labels: dict[str, str] = {}
+    label_sources: dict[str, str] = {}
+    value_labels: dict[str, dict[str, str]] = {}
+    user_missing: dict[str, list[str]] = {}
+    measures: dict[str, Measure] = {}
+    gaps: list[str] = []
+    warnings: list[str] = []
+    # member, matched, unmatched and unmatched_total of the codebook a zip held; None without one
+    codebook_match: dict[str, Any] | None = None
+
+
+class ProfileResult(ContractModel):
+    report: IngestReport
+    variables: list[Variable]
+    n_rows: int = Field(ge=0)
+    split: Split  # built by the runner from the true row count
+    disclosure: Disclosure
+
+
+class Recomputed(ContractModel):
+    name: str
+    summary: Summary
+    absent_codes: list[str] = []  # missing_values codes that do not occur in the column
+
+
+class Estimate(ContractModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    metric: str  # "mean_difference", "log_odds_ratio", "cramers_v", ...
+    value: float
+    ci_low: float
+    ci_high: float
+    ci90_low: float  # the 1 - 2*alpha interval, for equivalence
+    ci90_high: float
+    p_value: float
+    n_used: int
+    min_cell: int | None = None  # smallest cell count a table family used
+    residual_df: int | None = None
+    # The standard error of ``value`` and the degrees of freedom of its t law (none: normal law),
+    # set by the families whose interval is value +/- a quantile * se. The equivalence test reads
+    # them; a result without ``se`` is read through its 1 - 2*alpha interval alone.
+    se: float | None = Field(default=None, gt=0)
+    df: float | None = Field(default=None, gt=0)
+
+
+class DiagnosticResult(ContractModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    check: Diagnostic
+    value: float | None = None
+    bad: bool
+
+
+class NegativeControl(ContractModel):
+    k: int
+    n_significant: int
+
+
+class JobResult(ContractModel):
+    status: JobStatus
+    error: str | None = None  # exception type and phase only, e.g. "ValueError in prepare"
+    runner_version: str
+    profile: ProfileResult | None = None  # "profile"
+    recomputed: list[Recomputed] | None = None  # "profile" with variables
+    table: list[dict[str, Any]] | None = None  # "table": one answer per call, in order
+    # What computed the job: the runner build, the Python and library versions it imported.
+    # Absent on results of older runners.
+    environment: dict[str, str] | None = None
+
+
+class JobState(ContractModel):
+    """What an engine sees when it polls."""
+
+    job_id: str
+    state: Literal["queued", "running", "finished"]
+    result: JobResult | None = None
+    waiting: Literal["runner_offline"] | None = None  # why a queued job does not start

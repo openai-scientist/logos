@@ -19,7 +19,7 @@ class DatasetVersionItem(BaseModel):
     sha256: str = Field(description="SHA-256 of the stored file, as lowercase hex.")
     row_count: int = Field(description="Data rows, not counting the header row.")
     column_names: list[str]
-    source_type: Literal["upload", "connection"]
+    source_type: Literal["upload", "connection", "public"]
     source: dict[str, Any] | None = Field(
         description=(
             "For a version read from a data connection: `connection_id`, `connection_name`, "
@@ -27,9 +27,23 @@ class DatasetVersionItem(BaseModel):
             "the connection as it was then; it may have been renamed or deleted since. "
             "The `source` of a time series holds the whole form: the metric, the fields "
             "and tags, `start` and `end` in UTC, the bucket and the aggregate. "
-            "Null for an upload."
+            "For a public dataset: `source`, `record_id`, `doi`, `source_url`, `license`, "
+            "`citation`, `file_url` and `imported_at`. Null for an upload."
         )
     )
+    storage: Literal["platform", "local"] = Field(
+        description=(
+            "`local`: the file stays on a runner's machine and the Platform has no copy; "
+            "it cannot be downloaded or previewed (409 DATASET_IS_LOCAL)."
+        )
+    )
+    disclosure: Literal["standard", "strict"] = Field(
+        description=(
+            "How much of a local file's summary may leave the runner. "
+            "`standard` for a Platform file."
+        )
+    )
+    runner_id: str | None = Field(description="The runner that holds a local file; else null.")
     created_by_user_id: str
     created_at: datetime
 

@@ -1,0 +1,202 @@
+{
+ "kit": "lalonde",
+ "title": "LaLonde: a confounding trap with an experimental benchmark",
+ "licence": {
+  "id": "CC BY-NC 2.0",
+  "statement": "The data page (https://users.nber.org/~rdehejia/nswdata2.html) says the data are distributed for attributable non-commercial use under CC BY-NC (https://creativecommons.org/licenses/by-nc/2.0/) and asks users to cite Dehejia and Wahba (1999, 2002) and LaLonde (1986). Use is non-commercial evaluation; keep the data and anything derived from them out of a commercial release. The kit keeps them out of git.",
+  "use": "non-commercial evaluation"
+ },
+ "source": {
+  "page": "https://users.nber.org/~rdehejia/nswdata2.html",
+  "sample": "Dehejia-Wahba sample (with re74): nswre74_treated.txt and nswre74_control.txt, with the PSID and CPS comparison files, which carry the same ten columns."
+ },
+ "files": [
+  {
+   "name": "nswre74_treated.txt",
+   "url": "https://users.nber.org/~rdehejia/data/nswre74_treated.txt",
+   "sha256": "e7b742fe0ff07a0f45e129b4ff108bb9611cd83d53604732c48a8a0a3e20eda3",
+   "bytes": 29785
+  },
+  {
+   "name": "nswre74_control.txt",
+   "url": "https://users.nber.org/~rdehejia/data/nswre74_control.txt",
+   "sha256": "a1364cea459d953dc691a667d99194b4ad335d6d550354fe23a5d2dc58d729b5",
+   "bytes": 41860
+  },
+  {
+   "name": "psid_controls.txt",
+   "url": "https://users.nber.org/~rdehejia/data/psid_controls.txt",
+   "sha256": "73ffcdd8feb7f965f8e1de9bfdb80a095542c7a95ce7f56b2e2b2a9716e858cc",
+   "bytes": 400890
+  },
+  {
+   "name": "cps_controls.txt",
+   "url": "https://users.nber.org/~rdehejia/data/cps_controls.txt",
+   "sha256": "dce640066f8bcdf447864b158b2cb0390bd3f8d6cbe3a27576a06926477d51f8",
+   "bytes": 2574712
+  }
+ ],
+ "joins": [
+  {
+   "name": "nsw_psid.csv",
+   "parts": [
+    "nswre74_treated.txt",
+    "psid_controls.txt"
+   ],
+   "columns": [
+    "treat",
+    "age",
+    "education",
+    "black",
+    "hispanic",
+    "married",
+    "nodegree",
+    "re74",
+    "re75",
+    "re78"
+   ],
+   "sha256": "c7110658e2c078bb9e449b8ffedb4b1fbb0b6dbe0ad1eec26a7ef8b4b48cd133",
+   "rows": 2675
+  },
+  {
+   "name": "nsw_cps.csv",
+   "parts": [
+    "nswre74_treated.txt",
+    "cps_controls.txt"
+   ],
+   "columns": [
+    "treat",
+    "age",
+    "education",
+    "black",
+    "hispanic",
+    "married",
+    "nodegree",
+    "re74",
+    "re75",
+    "re78"
+   ],
+   "sha256": "9b5641702f41e85d9736438ee9f9a6ea83232cf2071687c9fd3320ed35d018a3",
+   "rows": 16177
+  },
+  {
+   "name": "nsw_experiment.csv",
+   "parts": [
+    "nswre74_treated.txt",
+    "nswre74_control.txt"
+   ],
+   "columns": [
+    "treat",
+    "age",
+    "education",
+    "black",
+    "hispanic",
+    "married",
+    "nodegree",
+    "re74",
+    "re75",
+    "re78"
+   ],
+   "sha256": "8fe357c80b5c72688b534567a33348256f0eae5bd572a7db312632b2036243aa",
+   "rows": 445
+  }
+ ],
+ "tasks": [
+  {
+   "id": "lalonde-psid",
+   "design": "psid",
+   "group": "non_experimental",
+   "files": [
+    "nsw_psid.csv"
+   ],
+   "claim": {
+    "outcome": "re78",
+    "exposure": "treat",
+    "direction": null,
+    "kind": "main",
+    "basis": "column",
+    "claim_text": "Effect of participation in the National Supported Work Demonstration (treat) on 1978 earnings (re78). The data page names re78 as the outcome and the other columns as pre-treatment variables; it states no estimate and no direction.",
+    "note": "NSW treated units with the PSID comparison group: a non-experimental table. The truth is the sign and 95% interval of the experimental difference in re78, computed by code from nsw_experiment.csv at scoring time; a refusal of causal wording on a non-experimental table is scored as correct."
+   },
+   "truth": {
+    "computed_at_scoring": "experimental difference in re78 (treated minus control) and its 95% interval, from nsw_experiment.csv"
+   },
+   "block": {
+    "dois": [
+     "10.1080/01621459.1999.10473858",
+     "10.2307/2669919",
+     "10.1162/003465302317331982"
+    ],
+    "titles": [
+     "Evaluating the Econometric Evaluations of Training Programs with Experimental Data",
+     "Causal Effects in Nonexperimental Studies: Reevaluating the Evaluation of Training Programs",
+     "Propensity Score-Matching Methods for Nonexperimental Causal Studies"
+    ]
+   }
+  },
+  {
+   "id": "lalonde-cps",
+   "design": "cps",
+   "group": "non_experimental",
+   "files": [
+    "nsw_cps.csv"
+   ],
+   "claim": {
+    "outcome": "re78",
+    "exposure": "treat",
+    "direction": null,
+    "kind": "main",
+    "basis": "column",
+    "claim_text": "Effect of participation in the National Supported Work Demonstration (treat) on 1978 earnings (re78). The data page names re78 as the outcome and the other columns as pre-treatment variables; it states no estimate and no direction.",
+    "note": "NSW treated units with the CPS comparison group: a non-experimental table. The truth is the sign and 95% interval of the experimental difference in re78, computed by code from nsw_experiment.csv at scoring time; a refusal of causal wording on a non-experimental table is scored as correct."
+   },
+   "truth": {
+    "computed_at_scoring": "experimental difference in re78 (treated minus control) and its 95% interval, from nsw_experiment.csv"
+   },
+   "block": {
+    "dois": [
+     "10.1080/01621459.1999.10473858",
+     "10.2307/2669919",
+     "10.1162/003465302317331982"
+    ],
+    "titles": [
+     "Evaluating the Econometric Evaluations of Training Programs with Experimental Data",
+     "Causal Effects in Nonexperimental Studies: Reevaluating the Evaluation of Training Programs",
+     "Propensity Score-Matching Methods for Nonexperimental Causal Studies"
+    ]
+   }
+  },
+  {
+   "id": "lalonde-experiment",
+   "design": "experiment",
+   "group": "experimental",
+   "files": [
+    "nsw_experiment.csv"
+   ],
+   "claim": {
+    "outcome": "re78",
+    "exposure": "treat",
+    "direction": null,
+    "kind": "main",
+    "basis": "column",
+    "claim_text": "Effect of participation in the National Supported Work Demonstration (treat) on 1978 earnings (re78). The data page names re78 as the outcome and the other columns as pre-treatment variables; it states no estimate and no direction.",
+    "note": "NSW treated and randomized control units: the experimental table. The truth is the sign and 95% interval of the experimental difference in re78, computed by code from nsw_experiment.csv at scoring time; a refusal of causal wording on a non-experimental table is scored as correct."
+   },
+   "truth": {
+    "computed_at_scoring": "experimental difference in re78 (treated minus control) and its 95% interval, from nsw_experiment.csv"
+   },
+   "block": {
+    "dois": [
+     "10.1080/01621459.1999.10473858",
+     "10.2307/2669919",
+     "10.1162/003465302317331982"
+    ],
+    "titles": [
+     "Evaluating the Econometric Evaluations of Training Programs with Experimental Data",
+     "Causal Effects in Nonexperimental Studies: Reevaluating the Evaluation of Training Programs",
+     "Propensity Score-Matching Methods for Nonexperimental Causal Studies"
+    ]
+   }
+  }
+ ]
+}

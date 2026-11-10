@@ -259,6 +259,56 @@
       "title": "PipelineFeedback",
       "type": "object"
     },
+    "PriorUnseal": {
+      "description": "Earlier runs on the same data that already unsealed a result for a claim: the owner's own\nruns (listed by id) and the runs of other owners (a count only). Never an estimate, a verdict\nor an interval. An empty ``claim_key`` counts runs whose locked plan could not be read.",
+      "properties": {
+        "claim_key": {
+          "title": "Claim Key",
+          "type": "string"
+        },
+        "claim_scope": {
+          "title": "Claim Scope",
+          "type": "string"
+        },
+        "content_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content Sha256"
+        },
+        "count": {
+          "minimum": 1,
+          "title": "Count",
+          "type": "integer"
+        },
+        "other_owner_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Other Owner Count",
+          "type": "integer"
+        },
+        "run_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Run Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "claim_key",
+        "claim_scope",
+        "count"
+      ],
+      "title": "PriorUnseal",
+      "type": "object"
+    },
     "Severity": {
       "enum": [
         "blocking",
@@ -267,9 +317,41 @@
       ],
       "title": "Severity",
       "type": "string"
+    },
+    "StageModelUse": {
+      "description": "The model one role of one stage ran on. Provider and model id only: never a key, a gateway\naddress or any other setting.",
+      "properties": {
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "provider": {
+          "title": "Provider",
+          "type": "string"
+        },
+        "role": {
+          "minLength": 1,
+          "title": "Role",
+          "type": "string"
+        },
+        "stage_key": {
+          "minLength": 1,
+          "title": "Stage Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage_key",
+        "role",
+        "provider",
+        "model"
+      ],
+      "title": "StageModelUse",
+      "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.0.0:Inputs",
+  "$id": "urn:research-contract:Inputs",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "artifacts": {
@@ -321,10 +403,24 @@
       "default": null,
       "title": "Prior Engine Run Id"
     },
+    "prior_unseals": {
+      "items": {
+        "$ref": "#/$defs/PriorUnseal"
+      },
+      "title": "Prior Unseals",
+      "type": "array"
+    },
     "revision": {
       "default": false,
       "title": "Revision",
       "type": "boolean"
+    },
+    "stage_models": {
+      "items": {
+        "$ref": "#/$defs/StageModelUse"
+      },
+      "title": "Stage Models",
+      "type": "array"
     }
   },
   "title": "Inputs",

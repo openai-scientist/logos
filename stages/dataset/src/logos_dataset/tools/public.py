@@ -1,0 +1,586 @@
+"""Public data: search repositories for a reason the contract names, and import an open dataset
+when the run has none.
+
+A search sees the case problem, the requirement labels and the data card's title, never a value
+or a row: a model turns them into queries for public repositories, so those queries leave the
+machine. Coverage, ranks and ids come from code. Every search is recorded, a failed one too. The
+reasons: ``no_dataset`` (the run came without data: the found dataset replaces it),
+``coverage_gap`` (requirements of the question map that no column covers) and
+``representativeness`` (a self-selected or unknown sample). Only a ``no_dataset`` candidate can
+be imported, only when it is open access with a file under the size cap; a candidate that needs
+an account or an agreement is never downloaded. An imported dataset is marked tentative: the
+researcher's checkpoint is the acceptance of the fitness verdict.
+"""
+
+from __future__ import annotations
+
+import re
+import tempfile
+from pathlib import Path
+from typing import Any, Literal
+
+from logos_contract import DatasetImport
+from logos_contract.actions import ActionGroup, ActionType, Level, Presence
+from logos_contract.artifacts.discovery import (
+    DATASET_DATA_SUGGESTIONS,
+    Candidate,
+    Candidates,
+    DataSuggestions,
+    Purpose,
+)
+from logos_contract.runs import ArtifactRef
+from logos_discovery.own import is_own_dataset
+from logos_discovery.pipeline import DiscoveryError, discover
+from logos_discovery.render import render, render_candidates
+from logos_engine import ProviderError, ProviderUnavailable, StageCapReached, StepError, Tool
+from logos_engine.context import RunContext
+from logos_engine.framing import frame, nonce_for
+from logos_engine.harness import Actor, HarnessTool, current_workspace, policy_for
+from logos_engine.publish import PlatformClosed, PlatformError
+from logos_tables.reading import TableError
+from pydantic import BaseModel, Field
+
+from logos_dataset import names
+from logos_dataset.case import read_case
+from logos_dataset.prelude import Planned, read_sources
+from logos_dataset.tools.common import refuse
+from logos_dataset.workspace import (
+    PRIMARY,
+    limits_of,
+    put,
+    question_rows,
+    sources_of,
+)
+
+SEARCH_PUBLIC_DATA = ActionType(name="dataset.search_public_data", group=ActionGroup.read_compute)
+IMPORT_PUBLIC_DATA = ActionType(
+    name="dataset.import_public_data", group=ActionGroup.content_judgment
+)
+
+Reason = Literal["no_dataset", "coverage_gap", "representativeness"]
+PURPOSES: dict[str, Purpose] = {
+    "no_dataset": "primary",
+    "coverage_gap": "missing_construct",
+    "representativeness": "replication",
+}
+NOTES = {
+    "coverage_gap": (
+        "The researcher already has a dataset that does not measure the concepts listed. Look "
+        "for public datasets that measure them for a comparable population."
+    ),
+    "representativeness": (
+        "The researcher's dataset comes from a self-selected sample. Look for public datasets "
+        "of the same population drawn by probability sampling, to check how far the results "
+        "carry over."
+    ),
+}
+UNSAMPLED = ("self_selected", "unknown")
+#: Whole licence names: "mit" inside "permission" or "ogl" inside "google" is no licence.
+_OPEN = re.compile(
+    r"(?<![a-z0-9])(cc0|cc-zero|public-domain|pddl|cc-by|odc-by|odbl|open-government|ogl|etalab|"
+    r"nlod|dl-de-by|mit|apache)(?![a-z])"
+)
+_CLOSED = re.compile(r"(^|-)(nc|nd)(-|$)|noncommercial|non-commercial|no-?deriv")
+_UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
+_REFUSALS = {
+    "IMPORT_HOST_NOT_ALLOWED": "The Platform does not download from this repository.",
+    "DATASET_TOO_LARGE": "The file is too large for the Platform.",
+    "IMPORT_DOWNLOAD_FAILED": "The Platform could not download the file.",
+    "DATASET_FILE_TYPE_NOT_ALLOWED": "The Platform does not take this file type.",
+    "RUN_HAS_DATASET": (
+        "A dataset was attached to this run while it ran; start a new run with that dataset."
+    ),
+}
+
+
+def is_open_licence(text: str | None) -> bool:
+    """An open licence: public domain or attribution, with no non-commercial or no-derivatives
+    clause. An unknown licence is not open."""
+    found = re.sub(r"[\s_]+", "-", (text or "").strip().lower())
+    return bool(found) and not _CLOSED.search(found) and bool(_OPEN.search(found))
+
+
+def public_data(ws: Any) -> dict[str, Any]:
+    return dict(ws.get("public_data") or {"searches": [], "imported": None})
+
+
+def searches(ws: Any, reason: str | None = None) -> list[dict[str, Any]]:
+    return [s for s in public_data(ws)["searches"] if reason is None or s["reason"] == reason]
+
+
+def gap_labels(ws: Any) -> list[str]:
+    """Labels of the requirements of the question map that no column covers."""
+    rows = question_rows(ws)
+    return list(dict.fromkeys(r["requirement"] for r in rows if r.get("coverage") == "gap"))
+
+
+def searched_gaps(ws: Any) -> set[str]:
+    """The gap requirements a coverage_gap search covered and that search did not fail."""
+    return {g for s in searches(ws, "coverage_gap") if s.get("error") is None for g in s["gaps"]}
+
+
+def search_gaps(ws: Any) -> list[str]:
+    """The card's gaps of the public data search: each failed search, and each gap requirement no
+    search covered."""
+    failed = [
+        f"public data search {s['id']} ({s['reason']}) failed: {s['error']}"
+        for s in searches(ws)
+        if s.get("error")
+    ]
+    if not limits_of(ws).discover:
+        return failed
+    done = searched_gaps(ws)
+    return failed + [
+        f"public data search: no search found datasets for the gap {gap}"
+        for gap in gap_labels(ws)
+        if gap not in done
+    ]
+
+
+def latest_search(ws: Any) -> dict[str, Any] | None:
+    """The last search that found datasets for a run without one."""
+    done = [s for s in searches(ws, "no_dataset") if s.get("candidates") is not None]
+    return done[-1] if done else None
+
+
+def latest_candidates(ws: Any) -> Candidates | None:
+    found = latest_search(ws)
+    return None if found is None else Candidates.model_validate(found["candidates"])
+
+
+# -- search_public_data ------------------------------------------------------------------------
+
+
+class SearchArgs(BaseModel):
+    reason: Reason = Field(
+        description="no_dataset: the run has no data; coverage_gap: requirements of the question "
+        "map that no column covers; representativeness: the sample is self-selected or unknown."
+    )
+    gaps: list[str] = Field(
+        default_factory=list,
+        description="For coverage_gap: the labels of the gap requirements this search is for.",
+    )
+    note: str = Field("", description="What the search should take into account.")
+
+
+def search_refusal(ws: Any, args: dict[str, Any]) -> str | None:
+    limits = limits_of(ws)
+    reason = args.get("reason")
+    if not limits.discover:
+        return "public data search is turned off in the settings of this stage"
+    if len(searches(ws, reason)) >= limits.discover_passes:
+        return f"the run already searched {limits.discover_passes} time(s) for {reason}"
+    has_data = bool(sources_of(ws))
+    if reason == "no_dataset" and has_data:
+        return "the run has a dataset; search only for a coverage gap or representativeness"
+    if reason != "no_dataset" and not has_data:
+        return "the run has no dataset yet; search with reason no_dataset"
+    if reason == "coverage_gap":
+        known = gap_labels(ws)
+        if not args.get("gaps"):
+            return f"name the gap requirements in gaps; the gaps are: {known or 'none'}"
+        if unknown := [g for g in args["gaps"] if g not in known]:
+            return f"these are not gap requirements of the question map: {', '.join(unknown)}"
+    if reason == "representativeness":
+        sampling = (ws.get("source_attributes") or {}).get("sampling")
+        if sampling not in UNSAMPLED:
+            return "the sample is not recorded as self_selected or unknown"
+    return None
+
+
+def _problem(ws: Any, ctx: RunContext, reason: str) -> dict[str, Any]:
+    intent = ws.get("intent") or {}
+    problem: dict[str, Any] = {
+        "problem": intent.get("problem") or intent.get("objective"),
+        "domains": intent.get("domains") or [],
+    }
+    if reason == "no_dataset":
+        case = read_case(ctx)
+        problem["context"] = case.context
+        problem["constraints"] = case.constraints
+        return problem
+    card = ws.get("data_card") or {}
+    problem["dataset"] = card.get("title")
+    if card.get("unit_of_observation"):
+        problem["unit_of_observation"] = card["unit_of_observation"]
+    requirements = {
+        r["requirement"]: {"label": r["requirement"], "kind": r["kind"], "coverage": r["coverage"]}
+        for r in question_rows(ws)
+    }  # one row per column: one entry per requirement
+    problem["requirements"] = list(requirements.values())
+    return problem
+
+
+def _concepts(ws: Any, args: SearchArgs) -> list[str] | None:
+    if args.reason == "coverage_gap":
+        return list(dict.fromkeys(args.gaps))
+    if args.reason == "representativeness":
+        kinds = ("exposure", "outcome")
+        return list(
+            dict.fromkeys(r["requirement"] for r in question_rows(ws) if r["kind"] in kinds)
+        )
+    return None
+
+
+def _not_importable(candidate: Candidate, max_bytes: int) -> str | None:
+    if candidate.access != "open":
+        why = candidate.access_note or "it needs an account, a registration or an agreement"
+        return f"{candidate.candidate_id} is not open access ({why}); it is never downloaded"
+    if candidate.file is None:
+        return f"{candidate.candidate_id} has no file the Platform can download"
+    size = candidate.file.size_bytes or 0
+    if size > max_bytes:
+        return f"{candidate.candidate_id} is {size} bytes, above the cap of {max_bytes}"
+    return None
+
+
+def _view(candidate: Candidate, max_bytes: int, importable: bool, nonce: str) -> dict[str, Any]:
+    """What the agent sees of a candidate. The title comes from the repository record and ``why``
+    and ``limits`` are a model's reading of it, so all three are framed. The id, the licence and
+    the numbers stay as they are: code compares them."""
+    shown = {
+        "id": candidate.candidate_id,
+        "title": frame(candidate.title, nonce),
+        "repository": candidate.repository,
+        "access": candidate.access,
+        "license": candidate.license,
+        "open_license": is_open_licence(candidate.license),
+        "fit": candidate.fit,
+        "coverage": candidate.coverage,
+        "rows": candidate.n_rows,
+        "columns": candidate.n_columns,
+        "concept_columns": candidate.concept_columns,
+        "why": frame(candidate.why, nonce),
+        "limits": frame(candidate.limits, nonce),
+    }
+    if importable:
+        shown["not_importable"] = _not_importable(candidate, max_bytes)
+    return shown
+
+
+def _own_left_out(ws: Any, found: Candidates) -> Candidates:
+    card = ws.get("data_card") or {}
+    title, citation = card.get("title") or "", (card.get("source") or {}).get("citation")
+    kept = [c for c in found.candidates if not is_own_dataset(c, title=title, citation=citation)]
+    return found.model_copy(update={"candidates": kept})
+
+
+def _search_public_data(ctx: RunContext, args: SearchArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if reason := search_refusal(ws, args.model_dump()):
+        return refuse(reason)
+    limits = limits_of(ws)
+    record: dict[str, Any] = {
+        "id": f"S{len(searches(ws)) + 1}",
+        "reason": args.reason,
+        "purpose": PURPOSES[args.reason],
+        "gaps": list(args.gaps),
+        "note": args.note.strip(),
+        "candidates": None,
+        "error": None,
+    }
+    note = " ".join(x for x in (NOTES.get(args.reason, ""), args.note.strip()) if x) or None
+    try:
+        found = discover(
+            ctx,
+            _problem(ws, ctx, args.reason),
+            purpose=PURPOSES[args.reason],
+            note=note,
+            concepts=_concepts(ws, args),
+            widen=args.reason == "no_dataset",
+            per_source=limits.discover_per_source,
+            max_shown=limits.discover_max_shown,
+            max_bytes=limits.discover_max_bytes,
+        )
+    except DiscoveryError as exc:
+        record["error"] = f"the search could not start: {exc}"
+    except StageCapReached:
+        record["error"] = "the stage token cap was reached during the search"
+    except ProviderUnavailable:
+        raise
+    except ProviderError as exc:
+        record["error"] = f"a model call failed: {type(exc).__name__}"
+    else:
+        if args.reason != "no_dataset":
+            found = _own_left_out(ws, found)
+        record["candidates"] = found.model_dump(mode="json", by_alias=True)
+    state = public_data(ws)
+    put(ws, "public_data", {**state, "searches": [*state["searches"], record]}, Actor.agent)
+    _show(ctx, ws)
+    if record["error"]:
+        return {"search": record["id"], "recorded": True, "error_of_search": record["error"]}
+    importable = args.reason == "no_dataset"
+    nonce = nonce_for(ctx, f"dataset.search_public_data.{record['id']}")
+    return {
+        "search": record["id"],
+        "candidates": [
+            _view(c, limits.discover_max_bytes, importable, nonce) for c in found.candidates
+        ],
+        "gaps_of_search": found.gaps,
+    }
+
+
+def _show(ctx: RunContext, ws: Any) -> None:
+    """Publish the candidates now, so the researcher reads them while the run goes on."""
+    for name, schema, build in SHOWN:
+        body = build(ws)
+        if body is not None:
+            ctx.upload_blocking(name, schema, body)
+
+
+# -- import_public_dataset ---------------------------------------------------------------------
+
+
+class ImportArgs(BaseModel):
+    candidate_id: str = Field(description="The id of a candidate of the last no_dataset search.")
+    reason: str = Field(
+        min_length=12,
+        description="Which dataset this is (title, repository) and why it serves the question.",
+    )
+
+
+def import_refusal(ws: Any, args: dict[str, Any]) -> tuple[str | None, Candidate | None]:
+    """Why the candidate cannot be imported (or None), and the candidate."""
+    if sources_of(ws):
+        return "the run already has a dataset", None
+    if (pending := public_data(ws).get("pending")) is not None:
+        # The Platform attached this dataset to the run; reading it failed. Only it can follow.
+        held = Candidate.model_validate(pending["candidate"])
+        if args.get("candidate_id") != held.candidate_id:
+            cid = held.candidate_id
+            return f"the Platform already attached {cid} to this run; import {cid} again", None
+        return None, held
+    found = latest_candidates(ws)
+    if found is None:
+        return "search first: search_public_data with reason no_dataset", None
+    candidate = next(
+        (c for c in found.candidates if c.candidate_id == args.get("candidate_id")), None
+    )
+    if candidate is None:
+        ids = [c.candidate_id for c in found.candidates]
+        return f"unknown candidate {args.get('candidate_id')}; the candidates are {ids}", None
+    return _not_importable(candidate, limits_of(ws).discover_max_bytes), candidate
+
+
+def import_hint(args: Any) -> Level | None:
+    """A public import asks the present researcher: the record is text from outside the run, and
+    the file becomes the run's primary source. While the researcher is away an open-licence import
+    goes on, so a run without data can continue; a dataset without an open licence always asks."""
+    ws = current_workspace()
+    _, candidate = import_refusal(ws, args.model_dump())
+    if candidate is None:
+        return None
+    present = policy_for(ws.ctx.request).presence is Presence.present
+    if present or not is_open_licence(candidate.license):
+        return Level.must_ask
+    return None
+
+
+def citation_of(candidate: Candidate) -> str | None:
+    """Title, repository and DOI, written by code; None when the record has no DOI."""
+    if not candidate.doi:
+        return None
+    doi = candidate.doi if candidate.doi.startswith("http") else f"https://doi.org/{candidate.doi}"
+    return f"{candidate.title.rstrip('.')}. {candidate.repository}. {doi}"
+
+
+def _stored_name(filename: str) -> str:
+    """The name of the file the Platform serves, made safe: it stores an Excel workbook as the
+    CSV of its first sheet, and the extension picks the reader."""
+    name = _UNSAFE.sub("_", filename.replace("\\", "/").rsplit("/", 1)[-1]).replace("..", "_")
+    if name.lower().endswith(".xlsx"):
+        name = name[: -len(".xlsx")] + ".csv"
+    return name if name[:1].isalnum() else f"file_{name}"
+
+
+def _import_public_dataset(ctx: RunContext, args: ImportArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    reason, candidate = import_refusal(ws, args.model_dump())
+    if reason or candidate is None:
+        return refuse(reason or "no candidate")
+    assert candidate.file is not None  # an importable candidate has a file
+    citation = citation_of(candidate)
+    cid = candidate.candidate_id
+    state = public_data(ws)
+    pending = state.get("pending")
+    if pending is None:
+        body = DatasetImport(
+            source=candidate.source,
+            record_id=candidate.record_id,
+            doi=candidate.doi,
+            file_url=candidate.file.url,
+            filename=candidate.file.filename,
+            title=candidate.title,
+            license=candidate.license,
+            citation=citation,
+            source_url=candidate.source_url,
+        )
+        try:
+            ref = ctx.import_dataset_blocking(body)
+        except PlatformClosed:
+            raise
+        except PlatformError as exc:
+            if exc.code not in _REFUSALS:
+                raise
+            return refuse(f"{_REFUSALS[exc.code]} Pick another candidate or ask for an upload.")
+        searched = latest_search(ws)
+        pending = {
+            "candidate": candidate.model_dump(mode="json"),
+            "search": searched["id"] if searched else None,
+            "ref": ref.model_dump(mode="json", by_alias=True),
+        }
+        # recorded before the file is read: the run holds the dataset from now on
+        put(ws, "public_data", {**state, "pending": pending}, Actor.agent)
+    ref = ArtifactRef.model_validate(pending["ref"])
+    try:
+        data = ctx.download_blocking(ref)
+    except PlatformClosed:
+        raise
+    except PlatformError as exc:
+        return refuse(
+            f"The Platform could not send the imported file ({exc.code}). "
+            f"Call import_public_dataset for {cid} again."
+        )
+    planned = Planned(
+        id=PRIMARY,
+        role="primary",
+        filename=_stored_name(candidate.file.filename),
+        licence=candidate.license,
+        location="platform",
+        dataset_version_id=ref.artifact_id,
+        origin="public",
+        citation=citation,
+        source_url=candidate.source_url,
+        title=candidate.title,
+    )
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / planned.filename
+        path.write_bytes(data)
+        try:
+            read_sources(ctx, ws, [(planned, path)])
+        except (TableError, StepError) as exc:
+            return refuse(
+                f"The imported file of {cid} could not be read: {exc}. It stays attached to the "
+                "run, so no other candidate can be imported; call cannot_repair with this reason."
+            )
+    state = {k: v for k, v in public_data(ws).items() if k != "pending"}
+    imported = {
+        "candidate_id": cid,
+        "search": pending["search"],
+        "dataset_version_id": ref.artifact_id,
+        "title": candidate.title,
+        "license": candidate.license,
+        "citation": citation,
+    }
+    put(ws, "public_data", {**state, "imported": imported}, Actor.agent)
+    (source,) = [s for s in sources_of(ws) if s["id"] == PRIMARY]
+    return {
+        "ok": True,
+        "imported": candidate.candidate_id,
+        "rows": source["rows"],
+        "columns": source["columns"],
+        "tentative": True,
+        "next": "the dataset is the run's primary source now; repair the other items on it",
+    }
+
+
+# -- published files ---------------------------------------------------------------------------
+
+
+def build_candidates(ws: Any) -> dict[str, Any] | None:
+    found = latest_candidates(ws)
+    return None if found is None else found.model_dump(mode="json", by_alias=True)
+
+
+def build_candidates_markdown(ws: Any) -> str | None:
+    found = latest_candidates(ws)
+    return None if found is None else render(found)
+
+
+def _suggested(ws: Any) -> list[tuple[dict[str, Any], Candidates]]:
+    """The searches for a run that has data, with what each found."""
+    return [
+        (s, Candidates.model_validate(s["candidates"]))
+        for s in public_data(ws)["searches"]
+        if s["reason"] != "no_dataset" and s.get("candidates") is not None
+    ]
+
+
+def build_data_suggestions(ws: Any) -> dict[str, Any] | None:
+    found = [c for _, c in _suggested(ws)]
+    if not found:
+        return None
+    document = DataSuggestions(schema=DATASET_DATA_SUGGESTIONS, suggestions=found)
+    return document.model_dump(mode="json", by_alias=True)
+
+
+_HEADINGS = {
+    "coverage_gap": "Search for what no column measures",
+    "representativeness": "Search for a sample drawn by probability sampling",
+}
+
+
+def build_data_suggestions_markdown(ws: Any) -> str | None:
+    found = _suggested(ws)
+    if not found:
+        return None
+    lines = [
+        "# Data suggestions",
+        "",
+        "Public datasets for what the run's own data does not cover, found from repository "
+        "metadata only. They do not change the data card, and none was imported.",
+        "",
+    ]
+    for search, candidates in found:
+        heading = _HEADINGS[search["reason"]]
+        if search["gaps"]:
+            heading += ": " + ", ".join(search["gaps"])
+        lines += [f"## {heading}", "", *render_candidates(candidates)]
+        if candidates.gaps:
+            lines += ["### Gaps of the search", "", *(f"- {gap}" for gap in candidates.gaps), ""]
+    return "\n".join(lines)
+
+
+SHOWN = [
+    (names.CANDIDATES_FILE, names.CANDIDATES, build_candidates),
+    (names.CANDIDATES_MARKDOWN_FILE, names.CANDIDATES_MARKDOWN, build_candidates_markdown),
+    (names.DATA_SUGGESTIONS_FILE, names.DATA_SUGGESTIONS, build_data_suggestions),
+    (
+        names.DATA_SUGGESTIONS_MARKDOWN_FILE,
+        names.DATA_SUGGESTIONS_MARKDOWN,
+        build_data_suggestions_markdown,
+    ),
+]
+
+
+def public_tools() -> list[HarnessTool]:
+    return [
+        HarnessTool(
+            Tool(
+                "search_public_data",
+                "Search public repositories for datasets, for a reason the contract names: "
+                "no_dataset when the run has no data, coverage_gap for gap requirements of the "
+                "question map, representativeness when the sample is self-selected or unknown. "
+                "The search reads repository metadata only and is recorded, also when it fails. "
+                "Code ranks the candidates and says which can be imported.",
+                SearchArgs,
+                _search_public_data,
+                mutates=True,
+            ),
+            SEARCH_PUBLIC_DATA.name,
+        ),
+        HarnessTool(
+            Tool(
+                "import_public_dataset",
+                "Import a candidate of the last no_dataset search as the run's primary source, "
+                "through the Platform. Only an open-access candidate with a file under the size "
+                "cap; a dataset without an open licence needs the researcher's approval. The "
+                "imported dataset is tentative until the researcher accepts the fitness verdict.",
+                ImportArgs,
+                _import_public_dataset,
+                mutates=True,
+            ),
+            IMPORT_PUBLIC_DATA.name,
+            hint=import_hint,
+        ),
+    ]

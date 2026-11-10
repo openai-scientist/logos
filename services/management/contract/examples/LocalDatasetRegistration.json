@@ -1,0 +1,12 @@
+{
+  "column_names": [
+    "score"
+  ],
+  "dataset_id": null,
+  "disclosure": "strict",
+  "name": "Workplace survey",
+  "original_filename": "data.csv",
+  "row_count": 120,
+  "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "size_bytes": 4096
+}

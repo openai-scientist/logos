@@ -1,0 +1,20 @@
+{
+  "$id": "urn:research-contract:EnvelopeReceipt",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "entry_id": {
+      "title": "Entry Id",
+      "type": "string"
+    },
+    "received_at": {
+      "title": "Received At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "entry_id",
+    "received_at"
+  ],
+  "title": "EnvelopeReceipt",
+  "type": "object"
+}

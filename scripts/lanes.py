@@ -7,7 +7,7 @@
     python scripts/lanes.py gate   NEEDS_JSON   CI: every job succeeded or was skipped
 
 Tiers: light (tests of the changed code), impact (everything that imports it), feature (impact of
-the branch against a base, slow tests too), critical (everything). See docs/testing.md.
+the branch against a base, slow tests too), critical (everything).
 """
 
 from __future__ import annotations
@@ -32,9 +32,11 @@ CACHE = ROOT / ".cache" / "lanes" / "parsed-5.json"  # a new name when the parse
 SKIP_DIRS = {"__pycache__", "node_modules", "runs"}  # and every dot directory
 
 # light and impact leave out what is slow, the second event loop and what needs a database
-# server; no tier runs live tests (they need keys, and skip themselves without them anyway).
-QUICK = "not slow and not second_loop and not db and not live"
-TIERS = {"light": QUICK, "impact": QUICK, "feature": "not live", "critical": "not live"}
+# server; no tier runs live tests (they need keys, and skip themselves without them anyway) or
+# the recovery bench (`task bench:recovery` runs it).
+QUICK = "not slow and not second_loop and not db and not live and not bench"
+FULL = "not live and not bench"
+TIERS = {"light": QUICK, "impact": QUICK, "feature": FULL, "critical": FULL}
 NO_TESTS_COLLECTED = 5
 SERIAL_UP_TO = 3  # test files; starting xdist workers costs more than it saves below this
 
@@ -66,7 +68,8 @@ def walk(base: Path) -> Iterator[Path]:
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
         for name in sorted(filenames):
-            yield Path(dirpath) / name
+            if name != ".git":  # the pointer file of a git worktree
+                yield Path(dirpath) / name
 
 
 def rel(path: Path) -> str:
@@ -729,10 +732,10 @@ def ci_jobs(plan: dict) -> list[dict]:
 
 
 def jobs(files: list[str], workers: str | None) -> str:
-    """xdist workers: as asked, else none for a handful of files, else $N (default 2)."""
+    """xdist workers: as asked, else none for a handful of files, else $N (default 4)."""
     if workers is not None:
         return workers
-    return "0" if 0 < len(files) <= SERIAL_UP_TO else os.environ.get("N", "2")
+    return "0" if 0 < len(files) <= SERIAL_UP_TO else os.environ.get("N", "4")
 
 
 def run(

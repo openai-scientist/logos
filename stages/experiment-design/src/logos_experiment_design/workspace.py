@@ -1,218 +1,260 @@
-"""The science workspace of one run.
+"""Typed reads of the workspace objects of a run, and the one way to write them.
 
-The agents, calculators and publication rules work on a filesystem ``RunStore`` (stage folders,
-checksummed manifests, an event journal). Each engine step opens the workspace of its run, does
-its part of the science there and returns the files it made as step outputs. The engine owns the
-run loop, gates, events to the Platform and recovery; the workspace owns the science state.
-"""
+Code writes (the prelude): ``inputs``, ``snapshot``, ``hypotheses``, ``variables``, ``families``,
+``limits``, ``prior_unseals``, ``split``, ``validation_sources``, ``plan_requirements``,
+``findings`` and ``sensitivity_requests``. The tools write
+``estimands`` (with ``estimand_approval``), ``protocols``, ``dags``, ``programs``,
+``decision_rules``, ``robustness``, ``external_validation``, ``forecasts`` and, after a diagnosis,
+``releases``, ``release_answers``, ``diagnosis`` and ``compile_status``; ``lock_plan`` writes
+``lock``. Every value is JSON-able aggregates; no row of a table is ever in one."""
+
+from __future__ import annotations
 
 import hashlib
 import json
-import shutil
-import tempfile
-from collections.abc import Callable
-from pathlib import Path
+from collections.abc import Sequence
+from typing import Any
 
-from logos_engine import RunContext, StepError, StepResult
+from logos_contract import Inputs
+from logos_contract.handoff_dataset import Finding, SensitivityRequest, Timeline
+from logos_engine.harness import Actor, Workspace
 
-from logos_experiment_design.activity import activity_of
-from logos_experiment_design.agents.prompts import snapshot
-from logos_experiment_design.config import RunConfig
-from logos_experiment_design.contracts import Profile, WorkflowError
-from logos_experiment_design.data_card import (
-    CARD_FILE,
-    focus_names,
-    read_brief,
-    read_card,
-    write_card,
+from logos_experiment_design.settings import ExperimentDesignSettings
+
+#: The workspace object that holds the researcher's reply to the timing question.
+TIMING = "timing"
+
+CLAIM_TYPES = ("causal", "association", "prediction")
+DIRECTIONS = ("> 0", "< 0", "!= 0", "≈ 0")
+LABELS = ("confirmatory", "exploratory")
+#: The fields of the protocol of each claim type; a causal claim emulates a target trial.
+PROTOCOL_FIELDS: dict[str, tuple[str, ...]] = {
+    "causal": (
+        "eligibility",
+        "treatment_strategies",
+        "assignment",
+        "time_zero",
+        "follow_up",
+        "outcome",
+        "causal_contrast",
+        "assumptions",
+    ),
+    "association": ("population", "variables", "summary"),
+    "prediction": ("population", "predictors", "outcome", "performance"),
+}
+LIMIT_FIELDS = (
+    "alpha",
+    "min_power",
+    "power_reps",
+    "min_permutations",
+    "fpr_low",
+    "fpr_high",
+    "coverage_min",
+    "bias_tolerance",
+    "power_mcse_factor",
+    "twin_tv_max",
+    "twin_corr_max",
+    "tail_ratio_limit",
+    "min_main_figures",
+    "max_levels",
+    "min_cell",
+    "covariate_alpha",
+    "covariate_filled_min",
+    "collinearity_vif",
+    "max_questions",
+    "margin_tolerance",
+    "branch_sparse_rows",
+    "branch_row_tolerance",
+    "branch_missing_share",
+    "rehearsal_permutations",
 )
-from logos_experiment_design.inputs import (
-    quantity_values,
-    selected_hypotheses,
-    write_hypotheses,
-)
-from logos_experiment_design.persistence.store import RunStore, StoreChange
 
 
-def set_plan(store: RunStore, stage: int, name: str) -> None:
-    """Make a document the current plan: unreviewed and not approved until a check says so."""
-    text = store.read(stage, name)
-    store.update(
-        plan_stage=stage,
-        plan_name=name,
-        plan_hash=hashlib.sha256(text.encode()).hexdigest(),
-        review_complete=False,
-        approval="pending",
+def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.agent) -> None:
+    ws.put(name, json.loads(json.dumps(value, default=str)), actor)
+
+
+def digest(value: Any) -> str:
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def limits_of(ws: Workspace) -> ExperimentDesignSettings:
+    """The thresholds the prelude copied from the settings; a missing one has its default."""
+    return ExperimentDesignSettings.model_validate(ws.get("limits") or {})
+
+
+def mapping(ws: Workspace, name: str) -> dict[str, Any]:
+    return dict(ws.get(name) or {})
+
+
+def aside_of(ws: Workspace) -> dict[str, Any]:
+    """The hypotheses set aside, by id: why, and which primary replaced one set aside."""
+    return mapping(ws, "set_aside")
+
+
+def hypotheses_of(ws: Workspace) -> list[dict[str, Any]]:
+    """The hypotheses the plan covers: those of the set that were not set aside. When the primary
+    was set aside, the first one left is the primary."""
+    aside = aside_of(ws)
+    found = [h for h in ws.get("hypotheses") or [] if h["id"] not in aside]
+    if found and not any(h["primary"] for h in found):
+        found[0] = {**found[0], "primary": True}
+    return found
+
+
+def hypothesis_of(ws: Workspace, hid: str) -> dict[str, Any] | None:
+    return next((h for h in hypotheses_of(ws) if h["id"] == hid), None)
+
+
+def diagnosis_alpha(ws: Workspace, hid: str) -> float:
+    """The level the design diagnosis tests ``hid`` at: alpha divided by the number of hypotheses
+    of the family, the level of the worst step of the Holm correction every hypothesis is tested
+    with. A rule stores the nominal alpha."""
+    alpha = limits_of(ws).alpha
+    if hypothesis_of(ws, hid) is None:
+        return alpha
+    return alpha / len(hypotheses_of(ws))
+
+
+def variables_of(ws: Workspace) -> dict[str, dict[str, Any]]:
+    """The dictionary rows of the snapshot by column name."""
+    return {row["column"]: row for row in ws.get("variables") or []}
+
+
+def findings_of(ws: Workspace) -> list[Finding]:
+    """The facts the dataset stage's code measured about the table."""
+    return [Finding.model_validate(f) for f in ws.get("findings") or []]
+
+
+def sensitivity_requests_of(ws: Workspace) -> list[SensitivityRequest]:
+    """The doubts about the values of a column that the dataset stage asks to analyse both ways."""
+    return [SensitivityRequest.model_validate(r) for r in ws.get("sensitivity_requests") or []]
+
+
+class _AnsweredTimeline(Timeline):
+    """A timeline with the orders the researcher's recorded reply settled."""
+
+    answered: frozenset[tuple[str, str]] = frozenset()
+
+    def precedes(self, first: str, second: str) -> bool:
+        return (first, second) in self.answered or super().precedes(first, second)
+
+
+def dataset_timeline(ws: Workspace) -> Timeline:
+    """The timeline as the dataset stage published it; a snapshot without one orders nothing."""
+    return Timeline.of_snapshot(ws.get("snapshot") or {})
+
+
+def timeline_of(ws: Workspace) -> Timeline:
+    """The timeline every reading of an order uses: what the dataset stage confirmed plus what the
+    researcher answered. Nothing else confirms an order, a model's proposed tier least of all."""
+    placed = (ws.get(TIMING) or {}).get("placed") or []
+    return _AnsweredTimeline(
+        **dataset_timeline(ws).model_dump(), answered=frozenset((a, b) for a, b in placed)
     )
 
 
-def keep_best_plan(store: RunStore) -> bool:
-    """True when a readable plan whose hash still matches is current; else fall back to S3."""
-    state = store.state
-    if state.plan_stage is not None and state.plan_name and state.plan_hash:
-        try:
-            text = store.read(state.plan_stage, state.plan_name)
-            if hashlib.sha256(text.encode()).hexdigest() == state.plan_hash:
-                return True
-        except (OSError, WorkflowError):
-            pass
-    if store.valid(3):
-        set_plan(store, 3, "draft_plan.md")
-        return True
-    return False
+def dated_before(timeline: Timeline, name: str, exposure: Sequence[str]) -> bool:
+    """Whether a confirmed order on the timeline puts ``name`` before every column of
+    ``exposure``."""
+    return bool(exposure) and all(timeline.precedes(name, first) for first in exposure)
 
 
-class Run:
-    """One step's view of the run: the context, the workspace store, models and limits."""
+def split_of(ws: Workspace) -> dict[str, Any]:
+    return mapping(ws, "split")
 
-    def __init__(
-        self,
-        ctx: RunContext,
-        store: RunStore,
-        cfg: RunConfig,
+
+def split_kind(ws: Workspace) -> str:
+    return str(split_of(ws).get("kind") or "none")
+
+
+NOT_ASKED = "the researcher was not asked, or did not reply"
+
+
+def prior_knowledge_of(ws: Workspace) -> dict[str, Any]:
+    """The researcher's reply about the data they have already seen. Without a reply the plan
+    says the knowledge is not recorded; an agent's text is never a reply."""
+    stored = ws.get("prior_knowledge")
+    if stored is None:
+        return {"status": "not_recorded", "text": "", "reason": NOT_ASKED}
+    return dict(stored)
+
+
+def premortem_of(ws: Workspace) -> list[dict[str, Any]]:
+    """The reasons the researcher gave for a result opposite to the prediction, each
+    ``{id, text}``; empty when none was given. An agent's text is never a reason."""
+    return [dict(item) for item in (ws.get("premortem") or {}).get("items") or []]
+
+
+def seen_limits(ws: Workspace, hid: str) -> list[str]:
+    """The reasons the result of ``hid`` may already be known, which keep its label exploratory:
+    the researcher said they looked at the data, or an earlier run on this file unsealed the same
+    claim. A claim that is not fresh cannot be a test of what the data do not yet show."""
+    found: list[str] = []
+    prior = prior_knowledge_of(ws)
+    if prior["status"] == "recorded":
+        found.append(
+            "the researcher has already looked at this data, so the result may be known before "
+            "the test"
+        )
+    claim_key = str((hypothesis_of(ws, hid) or {}).get("claim_key") or "")
+    if claim_key and (
+        earlier := Inputs(prior_unseals=ws.get("prior_unseals") or []).earlier_runs(claim_key)
     ):
-        self.ctx = ctx
-        self.store = store
-        self.cfg = cfg
-
-    @property
-    def llm(self):
-        return self.ctx.llm("stage")
-
-    @property
-    def review_llm(self):
-        return self.ctx.llm("review")
-
-    @property
-    def stopped(self) -> bool:
-        """An earlier step ended the science early (the run ends); later steps only hand on."""
-        return self.store.state.stopped
-
-    def files(self, stage: int, *names: str) -> dict[str, str]:
-        """The named files of a stage folder that exist, as step outputs."""
-        found = {}
-        for name in names:
-            try:
-                found[name] = self.store.read(stage, name)
-            except (FileNotFoundError, WorkflowError):
-                continue
-        return found
-
-    def stop(self, reason: str, outputs: dict[str, str] | None = None) -> StepResult:
-        """A limit or a workflow error ends the run on its best plan, unreviewed (incomplete).
-
-        Without any plan the run fails (``no_plan``).
-        """
-        store = self.store
-        store.event("workflow.stop", {"reason": reason})
-        if not keep_best_plan(store):
-            raise StepError("no_plan", f"The run ended before any plan existed: {reason}")
-        store.update(stopped=True, review_complete=False)
-        return StepResult(outputs=outputs or {}, review_complete=False, gaps=[reason])
+        runs = f"{earlier.count} earlier run" + ("" if earlier.count == 1 else "s")
+        found.append(f"the claim is not fresh: {runs} on this file already saw its result")
+    return found
 
 
-class Workspaces:
-    """Where the workspaces live and how a step opens one."""
-
-    def __init__(self, root: Path):
-        self.root = Path(root)
-
-    def home(self, ctx: RunContext) -> Path:
-        return self.root / ctx.run_id / "workspace"
-
-    def open(self, ctx: RunContext, *, create: bool = False, listen: bool = True) -> Run:
-        """Open the workspace of the run. ``listen`` forwards its activity to the Platform;
-        gate callbacks turn it off because they run outside a step."""
-        home = self.home(ctx)
-        if not (home / ctx.run_id / "checkpoint.json").is_file():
-            if not create:
-                raise StepError("WORKSPACE_MISSING", "the run workspace does not exist")
-            self._create(ctx, home)
-        store = RunStore(home / ctx.run_id)
-        if listen:
-            store.subscribe(_bridge(ctx))
-        requests = sum(
-            1
-            for e in store.events()
-            if e["kind"] == "researcher.response" and e["data"].get("action") == "REQUEST_CHANGES"
-        )
-        cfg = _run_config(ctx, max_refinements=ctx.limits.max_auto_revisions + requests)
-        return Run(ctx, store, cfg)
-
-    def _create(self, ctx: RunContext, home: Path) -> None:
-        cfg = _run_config(ctx)
-        card = read_card(ctx)
-        with tempfile.TemporaryDirectory() as tmp:
-            sources = [write_hypotheses(ctx, Path(tmp))]
-            if card is not None:
-                focus = focus_names(selected_hypotheses(ctx), read_brief(ctx))
-                sources.append(write_card(card, Path(tmp), focus))
-            try:
-                store = RunStore.create(
-                    home,
-                    sources,
-                    {"run": cfg.model_dump(mode="json")},
-                    snapshot(),
-                    run_id=ctx.run_id,
-                    quantities=quantity_values(ctx),
-                )
-            except WorkflowError as exc:
-                raise StepError("VALIDATION_ERROR", str(exc)) from None
-        if card is not None:
-            (store.path / CARD_FILE).write_text(card.model_dump_json(), encoding="utf-8")
-        store.update(
-            # Every run has a profile; an empty one runs the base pack.
-            profile=Profile(**ctx.profile.model_dump()),
-            role="benchmark" if card is None else "analysis",
-        )
+def label_limits_of(ws: Workspace, hid: str, entry: dict[str, Any]) -> list[str]:
+    """Every limit that keeps the label exploratory: those the diagnosis recorded (power within
+    its Monte Carlo error of min_power, a twin whose spread falls short of the release) and those
+    of a result that may be seen."""
+    return [*(entry.get("label_limits") or []), *seen_limits(ws, hid)]
 
 
-def reuse_workspace(prior_dir: Path, new_dir: Path, prior_id: str, new_id: str) -> None:
-    """Give a rerun the science workspace of the prior run, under the new run id.
-
-    It is the state a resume of the prior run would find, so the steps recover from it as they
-    do after a restart. The copy is all or nothing."""
-    source = prior_dir / "workspace" / prior_id
-    if not source.is_dir():
-        return
-    target = new_dir / "workspace" / new_id
-    try:
-        shutil.copytree(source, target)
-        checkpoint = target / "checkpoint.json"
-        state = json.loads(checkpoint.read_text(encoding="utf-8"))
-        state["run_id"] = new_id
-        checkpoint.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-    except BaseException:
-        shutil.rmtree(new_dir / "workspace", ignore_errors=True)
-        raise
+def emulation_held(ws: Workspace, hid: str) -> bool:
+    """False when the diagram of ``hid`` carries the limitation that the target trial emulation
+    does not hold; the plan then reads the claim as an adjusted association."""
+    dag = mapping(ws, "dags").get(hid) or {}
+    return all(item.get("kind") != "emulation_not_held" for item in dag.get("limitations") or [])
 
 
-def _run_config(ctx: RunContext, **extra) -> RunConfig:
-    """Science limits of this run: the run's settings plus the engine's stage budget."""
-    s = ctx.settings
-    return RunConfig(
-        jev_max_calls=s.jev_max_calls,
-        task_max_turns=s.task_max_turns,
-        task_max_tokens=s.task_max_tokens,
-        context_clear_over=s.context_clear_over,
-        budget=ctx.budget,
-        usage=ctx.usage,
-        **extra,
-    )
+def validation_sources_of(ws: Workspace) -> list[dict[str, Any]]:
+    return list(ws.get("validation_sources") or [])
 
 
-def _bridge(ctx: RunContext) -> Callable[[StoreChange], None]:
-    """Forward the workspace's activity to the Platform through the engine's event log."""
+def release_log(ws: Workspace) -> list[dict[str, Any]]:
+    return list(ws.get("releases") or [])
 
-    def listener(change: StoreChange) -> None:
-        if change[0] != "event":
-            return
-        activity = activity_of(change[1], change[2])
-        if activity is not None:
-            ctx.emit(
-                activity["type"],
-                {**activity.get("payload", {}), "actor": activity["actor"]},
-                summary=activity["summary"],
-            )
 
-    return listener
+def shown_levels(ws: Workspace, name: str) -> dict[str, Any] | None:
+    """The released column of ``name`` (``levels`` with counts, ``merged``) from a release of that
+    column alone (over the rows the releases read: every row outside the confirmation part, or
+    every row when the run has no split); None when no such release exists."""
+    for entry in release_log(ws):
+        if entry["columns"] == [name] and not entry["population"]:
+            column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {})
+            if name in column and column[name]["kind"] == "categorical":
+                return column[name]
+    return None
+
+
+def word_labels(ws: Workspace, name: str) -> list[str]:
+    """The released labels of ``name`` when they are known and not all numbers (the merged
+    rare-levels group is not a label here); else an empty list."""
+    column = shown_levels(ws, name)
+    labels = [str(level["label"]).strip() for level in (column or {}).get("levels") or []]
+    for label in labels:
+        try:
+            float(label)
+        except ValueError:
+            return labels
+    return []
+
+
+def short_list(names: list[str], shown: int = 6) -> str:
+    """Names for a reason text: the first few, then how many are left."""
+    head = ", ".join(names[:shown])
+    return head + (f" and {len(names) - shown} more" if len(names) > shown else "")

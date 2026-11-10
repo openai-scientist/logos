@@ -16,9 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import management.integrations.events  # noqa: F401  Posts run, comment and member changes.
-from management.audit.admin_router import router as admin_audit_log_router
 from management.audit.router import router as audit_router
-from management.audit.stream import AuditHub
 from management.connections.connectors import build_connector_executor, build_connector_factory
 from management.connections.connectors.gate import ConnectionGate
 from management.connections.google_drive_oauth import build_google_drive_oauth
@@ -29,6 +27,7 @@ from management.core.errors import APIError
 from management.core.health import router as health_router
 from management.core.logging import configure_logging
 from management.core.middleware import RequestProtectionMiddleware
+from management.core.privacy import router as privacy_router
 from management.core.responses import (
     ErrorResponse,
     error_response,
@@ -55,8 +54,8 @@ from management.monitoring.metrics_cache import MetricsSnapshotCache
 from management.monitoring.router.admin_log_monitoring import router as admin_log_monitoring_router
 from management.monitoring.router.admin_overview import router as admin_overview_router
 from management.monitoring.router.admin_usage import router as admin_usage_router
-from management.monitoring.router.internal_telemetry import router as internal_telemetry_router
 from management.monitoring.stream import MonitoringHub
+from management.monitoring.webhook import AlertWebhook
 from management.notifications.email_dispatch import dispatch_forever
 from management.notifications.notification_stream import NotificationHub
 from management.notifications.preferences_router import router as notification_preferences_router
@@ -71,11 +70,15 @@ from management.projects.router.projects import router as projects_router
 from management.projects.router.settings import router as project_settings_router
 from management.projects.router.spending import router as project_spending_router
 from management.research.engines.registry import build_engine_registry
+from management.research.features import config_features
+from management.research.jobs.dataset_import import router as dataset_import_router
+from management.research.jobs.engine_routes import callback_router as engine_callback_router
+from management.research.jobs.engine_routes import router as engine_jobs_router
+from management.research.jobs.runner_routes import router as runner_jobs_router
 from management.research.pi.client import build_pi_client
 from management.research.pi.service import sweep_forever
 from management.research.router.admin_models import router as admin_models_router
 from management.research.router.admin_settings import router as admin_settings_router
-from management.research.router.frame_reviews import router as frame_reviews_router
 from management.research.router.internal_engines import router as internal_engines_router
 from management.research.router.internal_pi import router as internal_pi_router
 from management.research.router.run_artifacts import router as run_artifacts_router
@@ -83,7 +86,9 @@ from management.research.router.run_case import router as run_case_router
 from management.research.router.run_pi import router as run_pi_router
 from management.research.router.run_stages import router as run_stages_router
 from management.research.router.runs import router as runs_router
+from management.research.router.system import router as system_router
 from management.research.run_event_stream import RunEventHub
+from management.runners.router import router as runners_router
 
 logger = logging.getLogger("management.http")
 
@@ -92,6 +97,7 @@ v1_router = APIRouter(
     responses={422: {"model": ErrorResponse, "description": "Request validation failed"}}
 )
 v1_router.include_router(health_router)
+v1_router.include_router(privacy_router)
 v1_router.include_router(auth_router)
 v1_router.include_router(auth_google_router)
 v1_router.include_router(users_router)
@@ -107,9 +113,9 @@ v1_router.include_router(connections_google_router)
 v1_router.include_router(connections_router)
 v1_router.include_router(integrations_router)
 v1_router.include_router(datasets_router)
+v1_router.include_router(runners_router)
 v1_router.include_router(project_files_router)
 v1_router.include_router(runs_router)
-v1_router.include_router(frame_reviews_router)
 v1_router.include_router(run_artifacts_router)
 v1_router.include_router(run_stages_router)
 v1_router.include_router(comments_router)
@@ -117,14 +123,17 @@ v1_router.include_router(notifications_router)
 v1_router.include_router(admin_usage_router)
 v1_router.include_router(admin_overview_router)
 v1_router.include_router(admin_log_monitoring_router)
-v1_router.include_router(internal_telemetry_router)
-v1_router.include_router(admin_audit_log_router)
 v1_router.include_router(admin_models_router)
 v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_engines_router)
+v1_router.include_router(engine_jobs_router)
+v1_router.include_router(engine_callback_router)
+v1_router.include_router(dataset_import_router)
+v1_router.include_router(runner_jobs_router)
 v1_router.include_router(internal_pi_router)
 v1_router.include_router(run_pi_router)
 v1_router.include_router(run_case_router)
+v1_router.include_router(system_router)
 
 
 AUTH_EVENT_BY_CODE = {
@@ -170,7 +179,9 @@ def create_app(
     invite_candidates_hub = InviteCandidatesHub(app_engine)
     run_event_hub = RunEventHub(app_engine)
     monitoring_hub = MonitoringHub(app_engine)
-    audit_hub = AuditHub(app_engine)
+    alert_webhook = AlertWebhook(
+        settings.alert_webhook_url.get_secret_value() if settings.alert_webhook_url else None
+    )
     alert_evaluator = MonitoringAlertEvaluator(
         app_session_factory,
         environment=settings.app_env,
@@ -179,6 +190,7 @@ def create_app(
         minimum_samples=settings.monitoring_error_rate_alert_min_samples,
         lookback_seconds=settings.monitoring_error_rate_alert_lookback_seconds,
         stream_hub=monitoring_hub,
+        alert_webhook=alert_webhook,
     )
     monitoring_telemetry = MonitoringTelemetry(
         app_session_factory,
@@ -192,6 +204,15 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        for feature in config_features(settings):
+            if feature.state != "on":
+                logger.warning(
+                    "feature %s is %s: %s Fix: %s",
+                    feature.key,
+                    feature.state,
+                    feature.reason,
+                    feature.fix,
+                )
         await ensure_default_admin(app_session_factory, settings)
         await monitoring_telemetry.start()
         set_sink(monitoring_telemetry.submit_event)
@@ -203,6 +224,7 @@ def create_app(
             notice_emails.cancel()
             sweeper.cancel()
             set_sink(None)
+            await alert_webhook.drain()
             try:
                 await monitoring_telemetry.close()
             finally:
@@ -218,13 +240,10 @@ def create_app(
                             try:
                                 await monitoring_hub.close()
                             finally:
-                                try:
-                                    await audit_hub.close()
-                                finally:
-                                    # Do not wait on a server that may never answer.
-                                    connector_executor.shutdown(wait=False, cancel_futures=True)
-                                    if owned_engine:
-                                        await app_engine.dispose()
+                                # Do not wait on a server that may never answer.
+                                connector_executor.shutdown(wait=False, cancel_futures=True)
+                                if owned_engine:
+                                    await app_engine.dispose()
 
     app = FastAPI(
         title=settings.app_name,
@@ -246,11 +265,13 @@ def create_app(
     app.state.google_oauth = build_google_oauth(settings)
     app.state.google_drive_oauth = build_google_drive_oauth(settings)
     app.state.webhook_sender = WebhookSender()
+    app.state.alert_webhook = alert_webhook
+    # The httpx transport that downloads public dataset files; None means the network.
+    app.state.public_download_transport = None
     app.state.notification_hub = notification_hub
     app.state.invite_candidates_hub = invite_candidates_hub
     app.state.run_event_hub = run_event_hub
     app.state.monitoring_hub = monitoring_hub
-    app.state.audit_hub = audit_hub
     app.state.monitoring_metrics_cache = MetricsSnapshotCache()
     app.state.monitoring_telemetry = monitoring_telemetry
     app.state.secret_box = (
@@ -275,7 +296,11 @@ def create_app(
     def engine_internal(request):
         path = request.url.path
         return path.startswith(
-            (f"{settings.api_prefix}/internal/engines/", f"{settings.api_prefix}/internal/pi/")
+            (
+                f"{settings.api_prefix}/internal/engines/",
+                f"{settings.api_prefix}/internal/pi/",
+                f"{settings.api_prefix}/internal/runner/",
+            )
         )
 
     @app.middleware("http")
@@ -334,12 +359,9 @@ def create_app(
         is_sse = "text/event-stream" in request.headers.get(
             "accept", ""
         ).lower() or content_type.startswith("text/event-stream")
-        is_monitoring_request = any(
-            request.url.path == path or request.url.path.startswith(f"{path}/")
-            for path in (
-                f"{settings.api_prefix}/admin/log-monitoring",
-                f"{settings.api_prefix}/admin/audit-log",
-            )
+        log_monitoring = f"{settings.api_prefix}/admin/log-monitoring"
+        is_monitoring_request = request.url.path == log_monitoring or request.url.path.startswith(
+            f"{log_monitoring}/"
         )
         if not is_sse and not is_monitoring_request:
             route = request.scope.get("route")

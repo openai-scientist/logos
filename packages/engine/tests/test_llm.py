@@ -345,6 +345,16 @@ def test_on_call_reports_cached_tokens():
     assert calls[-1]["tokens_cached"] == 5
 
 
+@pytest.mark.parametrize("name", ["cache_read_input_tokens", "prompt_cache_hit_tokens"])
+def test_on_call_reads_the_cache_count_a_gateway_reports_at_the_top_of_the_usage_block(name):
+    calls = []
+    body = {**OK_BODY, "usage": {**OK_BODY["usage"], name: 6}}
+    client(lambda request: httpx.Response(200, json=body), on_call=calls.append).complete(
+        MESSAGES, [TOOL]
+    )
+    assert calls[-1]["tokens_cached"] == 6
+
+
 @pytest.mark.parametrize(
     ("usage", "expected"),
     [
@@ -552,3 +562,122 @@ def test_an_unmetered_call_charges_nothing_and_its_reply_holds_the_attempt():
     assert only["tokens"] == 10 and only["usage_bound"] is None and only["status"] == "success"
     c.complete(MESSAGES, [TOOL])  # the default call is metered
     assert usage.total == 10
+
+
+def test_usage_without_a_cache_field_has_unknown_cached_tokens():
+    calls = []
+    client(lambda request: httpx.Response(200, json=OK_BODY), on_call=calls.append).complete(
+        MESSAGES, [TOOL]
+    )
+    assert calls[-1]["tokens_cached"] is None
+    assert llm_module.reply_from_body(OK_BODY).usage.cached_tokens is None
+
+
+def test_a_reported_zero_cache_count_stays_zero():
+    body = {**OK_BODY, "usage": {**OK_BODY["usage"], "prompt_tokens_details": {"cached_tokens": 0}}}
+    assert llm_module.reply_from_body(body).usage.cached_tokens == 0
+
+
+def test_usage_keys_are_logged_once_without_values(caplog):
+    body = {**OK_BODY, "usage": {**OK_BODY["usage"], "odd_cache_field": 987654}}
+    api = client(lambda request: httpx.Response(200, json=body))
+    with caplog.at_level("INFO", logger="logos_engine.llm"):
+        api.complete(MESSAGES, [TOOL])
+        api.complete(MESSAGES, [TOOL])
+    lines = [r.getMessage() for r in caplog.records if "usage keys" in r.getMessage()]
+    assert len(lines) == 1
+    assert "odd_cache_field" in lines[0] and "987654" not in lines[0]
+
+
+class FakeGateway:
+    """Counts the calls in flight; the first request can answer 429 with a Retry-After."""
+
+    def __init__(self, hold: float = 0.1, first_429: float | None = None):
+        self.hold = hold
+        self.first_429 = first_429
+        self.lock = threading.Lock()
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self.starts: list[float] = []
+        self.served = 0
+
+    def __call__(self, request):
+        with self.lock:
+            self.starts.append(time.monotonic())
+            self.served += 1
+            throttle = self.first_429 is not None and self.served == 1
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        try:
+            time.sleep(self.hold)
+        finally:
+            with self.lock:
+                self.in_flight -= 1
+        if throttle:
+            return httpx.Response(429, headers={"Retry-After": str(self.first_429)})
+        return httpx.Response(200, json=OK_BODY)
+
+
+def _run_calls(gateway, limiter, runs: int, limit: int) -> None:
+    """One client per run, each calling from its own thread, all through one limiter."""
+
+    def call() -> None:
+        c = client(gateway, cfg_kw={"max_concurrent_model_calls": limit}, limiter=limiter)
+        c.complete(MESSAGES, [TOOL])
+
+    threads = [threading.Thread(target=call) for _ in range(runs)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+
+
+def test_calls_in_flight_never_exceed_the_limit_across_runs():
+    gateway = FakeGateway()
+    _run_calls(gateway, llm_module.CallLimiter(), runs=6, limit=2)
+    assert gateway.served == 6
+    assert gateway.max_in_flight == 2
+
+
+def test_a_larger_limit_lets_more_calls_in_flight():
+    gateway = FakeGateway()
+    _run_calls(gateway, llm_module.CallLimiter(), runs=6, limit=6)
+    assert gateway.max_in_flight > 2  # positive control: the fake sees what it would catch
+
+
+def test_clients_share_one_limiter_by_default():
+    assert client(lambda r: httpx.Response(200, json=OK_BODY)).limiter is llm_module.CALL_LIMITER
+
+
+def test_a_429_pause_holds_back_every_call_of_the_process():
+    limiter = llm_module.CallLimiter()
+    gateway = FakeGateway(hold=0.01, first_429=0.4)
+    first = threading.Thread(target=_run_calls, args=(gateway, limiter, 1, 4))
+    first.start()
+    deadline = time.monotonic() + 5
+    while limiter.paused_until() <= time.monotonic() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    until = limiter.paused_until()
+    assert until > time.monotonic()
+    served_before = gateway.served
+    _run_calls(gateway, limiter, runs=3, limit=4)  # three more runs start during the pause
+    first.join(10)
+    assert gateway.served == served_before + 3 + 1  # the three runs and the retry of the first
+    assert all(start >= until - 0.02 for start in gateway.starts[served_before:])
+
+
+def test_a_waiting_call_stops_when_the_run_stops():
+    limiter = llm_module.CallLimiter()
+    limiter.pause(30)
+    c = client(lambda r: httpx.Response(200, json=OK_BODY), limiter=limiter)
+
+    checks = []
+
+    def stop():
+        checks.append(1)
+        if len(checks) > 1:  # the first check is the one before the call asks for a slot
+            raise RunInterrupted("stop")
+
+    c.bind_checkpoint(stop)
+    with pytest.raises(RunInterrupted):
+        c.complete(MESSAGES, [TOOL])

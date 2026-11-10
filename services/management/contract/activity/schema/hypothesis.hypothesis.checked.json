@@ -54,7 +54,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.0.0:hypothesis.hypothesis.checked",
+  "$id": "urn:research-contract:hypothesis.hypothesis.checked",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "properties": {

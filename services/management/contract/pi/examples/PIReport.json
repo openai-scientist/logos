@@ -1,0 +1,51 @@
+{
+  "attempts": [
+    {
+      "analyses": 1,
+      "hypothesis_id": "H1",
+      "not_tested": 0
+    }
+  ],
+  "claims": [
+    {
+      "claim_id": "C1",
+      "e_bh_alpha": null,
+      "e_bh_discovery": false,
+      "e_bh_groups": null,
+      "e_product": null,
+      "grade": "B",
+      "kind": "empirical",
+      "promoted": false,
+      "sources": [
+        {
+          "id": "e1/E1",
+          "kind": "result",
+          "quote": null
+        }
+      ],
+      "status": "sourced",
+      "text": "Misleading passages raise the error rate"
+    }
+  ],
+  "failed_job_attempts": 0,
+  "job_attempts": 1,
+  "next_research": [],
+  "platform_run_id": "run-1",
+  "records": [
+    {
+      "analysis_id": "E1",
+      "confirmatory": true,
+      "deviations": [],
+      "flags": [],
+      "grade": "B",
+      "hypothesis_ids": [
+        "H1"
+      ],
+      "record_id": "e1/E1",
+      "role": "primary",
+      "verdict": "supported"
+    }
+  ],
+  "schema": "pi.report/v1",
+  "text": "H1 is supported by one confirmatory analysis."
+}

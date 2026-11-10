@@ -53,6 +53,8 @@ async def test_light_answers_question_gate(interaction):
     async with interaction[0].factory() as db:
         decision = (await db.scalars(select(StageDecision))).one()
         assert decision.action == "answer_gate" and decision.payload["option_id"] == "b"
+        # the answer keeps the decision it answered, so the project record can say what was decided
+        assert decision.payload["question"] == gate.prompt.splitlines()[0]
 
 
 async def test_invalid_option_422(interaction):
@@ -184,14 +186,8 @@ async def test_review_history_lists_rounds(interaction):
     ).status_code == 200
     await fake._upload(
         row.engine_run_id,
-        "revision.response/v1",
-        b'{"round":2,"artifact_before":"a1","artifact_after":"a2","items":[]}',
-        review_round=2,
-    )
-    await fake._upload(
-        row.engine_run_id,
-        "revision.diff/v1",
-        b'{"round":2,"artifact_before":"a1","artifact_after":"a2","format":"unified","patch":""}',
+        "review.findings/v1",
+        b'{"round":2,"reviewed_artifact_id":"a2","findings":[],"passed":true}',
         review_round=2,
     )
     response = await interaction[1].get(base(interaction) + "/reviews")
@@ -199,13 +195,10 @@ async def test_review_history_lists_rounds(interaction):
     rounds = response.json()["data"]
     assert [item["review_round"] for item in rounds] == [1, 2]
     assert [a["schema_id"] for a in rounds[0]["artifacts"]] == ["review.findings/v1"]
-    assert {a["schema_id"] for a in rounds[1]["artifacts"]} == {
-        "review.findings/v1",
-        "revision.response/v1",
-        "revision.diff/v1",
-    }
+    # Round 2 holds the researcher's comment and the engine's new report.
+    assert [a["schema_id"] for a in rounds[1]["artifacts"]] == ["review.findings/v1"] * 2
     ids = {a["artifact_id"] for item in rounds for a in item["artifacts"]}
-    assert len(ids) == 4
+    assert len(ids) == 3
 
 
 async def test_attention_notification_on_gate(interaction):

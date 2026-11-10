@@ -116,6 +116,16 @@ async def get_platform_settings(
     return ok((await load_platform_settings(db)).model_dump(mode="json"))
 
 
+@router.get("/settings/schema")
+async def get_platform_settings_schema(principal: Principal = Depends(require_platform_admin)):
+    return ok(
+        {
+            "schema": PlatformSettings.model_json_schema(),
+            "defaults": PlatformSettings().model_dump(mode="json"),
+        }
+    )
+
+
 @router.put("/settings", dependencies=[Depends(require_active_csrf)])
 async def put_platform_settings(
     body: PlatformSettings,

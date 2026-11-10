@@ -1,0 +1,244 @@
+"""The code that runs before the agent: the two inputs, read and checked, and the objects the
+tools and checks work from. A model sees nothing yet.
+
+The hypotheses get the ids ``H1``, ``H2``... in the order of the set. The family structure is the
+only draft code pre-fills; it needs no judgment, so the plan builder derives it on demand."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_contract.handoff import DatasetSnapshot, HypothesisSet, content_hash
+from logos_contract.handoff_dataset import SCALE_SHIFT, UNIT_BREAK
+from logos_engine import RunContext, StepError
+from logos_engine.harness import Actor, Workspace
+from pydantic import ValidationError
+
+from logos_experiment_design import families, names
+from logos_experiment_design.collinearity import prelude_collinearity
+from logos_experiment_design.covariates import prelude_covariates
+from logos_experiment_design.workspace import CLAIM_TYPES, LIMIT_FIELDS, findings_of, put
+
+INVALID_PARAMS = "INVALID_PARAMS"
+_HYPOTHESIS_FIELDS = (
+    "statement",
+    "claim_key",
+    "claim_type",
+    "primary",
+    "exposure",
+    "outcome",
+    "covariates",
+    "prediction",
+    "draft_estimand",
+    "confounders",
+    "sesoi_suggestion",
+    "evidence_trail",
+    "prior_effect_range",
+    "falsification",
+    "origin",
+)
+
+
+def _read[M: (DatasetSnapshot, HypothesisSet)](
+    ctx: RunContext, schema: str, model: type[M], what: str, stage: str
+) -> M:
+    file = ctx.input(schema)
+    if file is None:
+        raise StepError(
+            INVALID_PARAMS,
+            f"The run needs {what} as an input ({schema}). Run the {stage} stage first, or "
+            "finish it if it ended without this object.",
+        )
+    try:
+        return model.model_validate(json.loads(file.path.read_bytes()))
+    except (ValueError, ValidationError) as exc:  # JSON errors and pydantic's ValidationError
+        raise StepError(INVALID_PARAMS, f"{what} is not valid: {exc}") from exc
+
+
+def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
+    hid = entry.get("id") or f"H{position}"
+    if entry["claim_type"] not in CLAIM_TYPES:
+        raise StepError(
+            INVALID_PARAMS,
+            f"{hid} has claim type {entry['claim_type']!r}; "
+            f"the plan knows {', '.join(CLAIM_TYPES)}.",
+        )
+    for field in ("exposure", "outcome"):
+        if not entry[field]:
+            raise StepError(
+                INVALID_PARAMS,
+                f"{hid} names no {field} variable. Run the hypothesis stage again to fill it.",
+            )
+    return {
+        "id": hid,
+        **{field: entry[field] for field in _HYPOTHESIS_FIELDS},
+        "contribution_type": entry["contribution_type"],
+        # absent when no card covers the claim
+        **({"prior_art_summary": found} if (found := entry.get("prior_art_summary")) else {}),
+    }
+
+
+def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
+    """Read the snapshot and the hypothesis set; write the objects built from them."""
+    snapshot = _read(ctx, names.SNAPSHOT, DatasetSnapshot, "the dataset snapshot", "dataset")
+    hypothesis_set = _read(
+        ctx, names.HYPOTHESIS_SET, HypothesisSet, "the hypothesis set", "hypothesis"
+    )
+    body = snapshot.model_dump(mode="json")
+    entries = [h.model_dump(mode="json") for h in hypothesis_set.hypotheses]
+    hypotheses = [_hypothesis(i, e) for i, e in enumerate(entries, start=1)]
+    rows = {r["column"]: r for r in body["dictionary"]}
+    unknown = sorted(
+        {
+            v
+            for h in hypotheses
+            for v in (*h["exposure"], *h["outcome"], *h["covariates"])
+            if v not in rows
+        }
+    )
+    if unknown:
+        raise StepError(
+            INVALID_PARAMS,
+            "The hypotheses name variables the dataset snapshot does not describe: "
+            + ", ".join(unknown),
+        )
+    put(
+        ws,
+        "inputs",
+        {
+            "snapshot": {
+                "id": snapshot.id,
+                "version": snapshot.version,
+                "hash": content_hash(snapshot),
+            },
+            "set": {
+                "id": hypothesis_set.id,
+                "version": hypothesis_set.version,
+                "hash": content_hash(hypothesis_set),
+            },
+        },
+        Actor.code,
+    )
+    put(ws, "snapshot", body, Actor.code)
+    put(ws, "not_studied", hypothesis_set.not_studied, Actor.code)
+    put(ws, "hypotheses", hypotheses, Actor.code)
+    put(ws, "variables", body["dictionary"], Actor.code)
+    named = {v for h in hypotheses for v in (*h["exposure"], *h["outcome"], *h["covariates"])}
+    put(
+        ws,
+        "hypothesis_variables",
+        {
+            "rows": [r for r in body["dictionary"] if r["column"] in named],
+            "other_columns": sorted(set(rows) - named),
+        },
+        Actor.code,
+    )
+    put(
+        ws,
+        "families",
+        {
+            h["id"]: (
+                families.fitting(rows.get(h["outcome"][0]), rows.get(h["exposure"][0]))
+                if len(h["outcome"]) == len(h["exposure"]) == 1
+                else sorted(f.value for f in families.registered())
+            )
+            for h in hypotheses
+        },
+        Actor.code,
+    )
+    put(
+        ws,
+        "measures",
+        {
+            h["id"]: families.measures(rows.get(h["outcome"][0]), rows.get(h["exposure"][0]))
+            for h in hypotheses
+            if len(h["outcome"]) == len(h["exposure"]) == 1
+        },
+        Actor.code,
+    )
+    put(ws, "limits", {name: getattr(ctx.settings, name) for name in LIMIT_FIELDS}, Actor.code)
+    put(
+        ws,
+        "prior_unseals",
+        [p.model_dump(mode="json") for p in ctx.request.inputs.prior_unseals],
+        Actor.code,
+    )
+    split = dict(body["split"] or {})
+    put(
+        ws,
+        "split",
+        {
+            k: split.get(k)
+            for k in ("kind", "fractions", "sizes", "n_complete", "mask_digest", "method")
+        }
+        | {
+            "required_n": split.get("required_n"),
+            "unit_column": split.get("unit_column"),
+            "analysis_unit": split.get("analysis_unit"),
+            "outcomes": split.get("outcomes") or [],
+        },
+        Actor.code,
+    )
+    put(
+        ws,
+        "validation_sources",
+        [s for s in body["sources"] if s.get("role") == "validation"],
+        Actor.code,
+    )
+    put(
+        ws,
+        "plan_requirements",
+        (body["cleaning_recipe"] or {}).get("plan_requirements") or [],
+        Actor.code,
+    )
+    put(ws, "findings", body.get("findings") or [], Actor.code)
+    put(ws, "sensitivity_requests", body.get("sensitivity_requests") or [], Actor.code)
+    # A scale_shift finding lists the column first, then the column whose levels mark the rows.
+    put(
+        ws,
+        "unit_shifts",
+        [
+            {"column": f.columns[0], "by": f.columns[1], "levels": list(f.levels)}
+            for f in findings_of(ws)
+            if f.check_id == SCALE_SHIFT and len(f.columns) == 2
+        ],
+        Actor.code,
+    )
+    # A unit_break finding lists the column first, then the column whose value marks the cut.
+    put(
+        ws,
+        "unit_breaks",
+        [
+            {"column": f.columns[0], "by": f.columns[1], "cut": f.cut}
+            for f in findings_of(ws)
+            if f.check_id == UNIT_BREAK and len(f.columns) == 2 and f.cut is not None
+        ],
+        Actor.code,
+    )
+    # A column with no levels (an identifier, a measured number) cannot name a population by a
+    # filter: the requirement becomes a limitation that the plan states. So does a row the
+    # researcher did not approve (coverage_by is anything but researcher): a model's reading of the
+    # population is no reason to drop rows, and the plan says it limits the claim.
+    no_levels = {
+        row["column"]
+        for row in body["dictionary"] or []
+        if row.get("measure") in NUMERIC_MEASURES or row.get("role") == "key"
+    }
+    required, limited = [], []
+    for row in body["question_map"] or []:
+        if row.get("kind") != "population" or not row.get("column"):
+            continue
+        entry = {"column": row["column"], "requirement": row["requirement"]}
+        if row["column"] in no_levels:
+            limited.append(entry)
+        elif row.get("coverage_by") != "researcher":
+            limited.append({**entry, "why": "unconfirmed"})
+        else:
+            required.append(entry)
+    put(ws, "population_requirements", required, Actor.code)
+    put(ws, "population_limitations", limited, Actor.code)
+
+
+PRELUDE = [prelude_inputs, prelude_covariates, prelude_collinearity]

@@ -1,0 +1,388 @@
+"""The records of a rapid review: protocol, search log, PRISMA flow, screening, cards, appraisals
+and the evidence map. Code fills every count; a model fills only the judged fields."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ExclusionReason(StrEnum):
+    """The fixed reasons a record may be excluded for."""
+
+    wrong_population = "wrong_population"
+    wrong_exposure = "wrong_exposure"
+    wrong_outcome = "wrong_outcome"
+    wrong_design = "wrong_design"
+    not_empirical = "not_empirical"
+    no_abstract = "no_abstract"
+    out_of_date_range = "out_of_date_range"
+    language = "language"
+    retracted = "retracted"
+
+
+class NotScreenedReason(StrEnum):
+    """Why code left a found record out of the screening. Each is a gap of the review."""
+
+    #: The round already screened ``max_screened_per_round`` records: the top hits of every
+    #: query came first.
+    round_cap = "round_cap"
+    #: The stage had spent ``search_budget_share`` of its tokens, so screening stopped.
+    budget = "budget"
+
+
+class GapType(StrEnum):
+    no_studies = "no_studies"
+    conflicting = "conflicting"
+    only_cross_sectional = "only_cross_sectional"
+    not_in_this_population = "not_in_this_population"
+    abstract_only = "abstract_only"
+    high_risk_of_bias = "high_risk_of_bias"
+    #: Set by code: the cell has cards but no effect number, or only a dichotomised one.
+    magnitude_shape = "magnitude_shape"
+    #: Tagged by a model on a gap it explains, with a stored card of the cell: the concept is
+    #: measured in different ways or weakly.
+    measurement = "measurement"
+    #: Tagged by a model, with a stored card of the cell: the average effect is known, not how it
+    #: differs between groups.
+    heterogeneity = "heterogeneity"
+    #: Tagged by a model, with a stored card of the cell: no mechanism, or a theory not tried in
+    #: this setting.
+    theory = "theory"
+
+
+class Design(StrEnum):
+    """Study designs, strongest first."""
+
+    rct = "rct"
+    quasi_experimental = "quasi_experimental"
+    cohort = "cohort"
+    case_control = "case_control"
+    cross_sectional = "cross_sectional"
+    qualitative = "qualitative"
+    other = "other"
+
+
+DESIGN_ORDER: tuple[Design, ...] = tuple(Design)
+
+RISK_OF_BIAS_LABEL = (
+    "Rapid appraisal: one quick judgment from the abstract, not a validated risk-of-bias tool."
+)
+
+Direction = Literal["positive", "negative", "null", "mixed"]
+Screener = Literal["first", "second", "third", "user"]
+
+
+# -- protocol -------------------------------------------------------------------------------------
+
+
+class Concept(_Record):
+    """One exposure or outcome of the question: the axis label of the evidence map. ``columns``
+    are the DatasetSnapshot dictionary columns that measure it (empty when the data has none)."""
+
+    key: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    label: str
+    columns: list[str] = Field(default_factory=list)
+    #: Other words the literature uses for the concept (at most two). Code composes the search
+    #: strings of the protocol from the label and these terms.
+    terms: list[str] = Field(default_factory=list, max_length=2)
+
+
+class Peco(_Record):
+    population: str
+    exposure: str
+    comparator: str
+    outcome: str
+
+
+class Protocol(_Record):
+    """Each edit is a new version; screening starts only on a locked version."""
+
+    version: int = Field(ge=1)
+    question: str
+    peco: Peco
+    exposures: list[Concept] = Field(min_length=1)
+    outcomes: list[Concept] = Field(min_length=1)
+    inclusion: list[str] = Field(min_length=1)
+    exclusion: list[str] = Field(min_length=1)
+    sources: list[str] = Field(min_length=1)
+    #: Composed by code from the labels and terms of the concepts; never written by the agent.
+    search_strings: list[str] = Field(min_length=1)
+    year_min: int = 0
+    #: Why this version differs from the one before; empty on the first version, required for an
+    #: edit made after screening began.
+    amendment_reason: str = ""
+    locked: bool = False
+
+
+# -- search ---------------------------------------------------------------------------------------
+
+
+class SearchEntry(_Record):
+    """One query sent to one source, as PRISMA-S reports it."""
+
+    round: int = Field(ge=1)
+    query: str
+    source: str
+    date: str  # ISO date the query ran
+    #: Records the source returned for the query, at most ``limit``.
+    hits: int = Field(ge=0)
+    #: The most records the query asked of the source; ``hits`` equal to it means the source may
+    #: have had more.
+    limit: int = Field(0, ge=0)
+    #: Why the source failed for this query; empty when it answered (a true zero has no error).
+    error: str = ""
+    #: The records the source returned for the query, found before or in this round; left out
+    #: when empty, so an entry stored before the field existed reads the same.
+    record_ids: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
+
+
+class Record(_Record):
+    """One unique paper found by the search."""
+
+    record_id: str
+    title: str
+    abstract: str = ""
+    year: int = 0
+    doi: str = ""
+    #: Whether a source reports the work as retracted; code excludes such a record.
+    is_retracted: bool = False
+    found_in_round: int = Field(ge=1)
+
+
+#: What the capture-recapture estimate assumes, printed with every estimate.
+CAPTURE_ASSUMPTION = (
+    "Chapman's capture-recapture estimate assumes that the two sources search independently. "
+    "Literature sources index the same journals and favour the same papers, so they do not: the "
+    "estimate is a lower bound of the eligible records the search missed."
+)
+
+
+class CaptureEstimate(_Record):
+    """Chapman's form of the Lincoln-Petersen estimate over two sources: the eligible records
+    each found, the ones both found, and the eligible records neither found. ``total`` and
+    ``missed`` are None when the estimate is not defined, and ``undefined`` says why."""
+
+    sources: list[str] = Field(default_factory=list)
+    first: int = Field(0, ge=0)
+    second: int = Field(0, ge=0)
+    both: int = Field(0, ge=0)
+    #: Eligible records either source found.
+    found: int = Field(0, ge=0)
+    total: float | None = None
+    missed: float | None = None
+    undefined: str = ""
+    assumption: str = CAPTURE_ASSUMPTION
+
+
+class SourceOverlap(_Record):
+    """Eligible records that both sources of a pair returned."""
+
+    sources: list[str] = Field(min_length=2, max_length=2)
+    both: int = Field(ge=0)
+
+
+class Coverage(_Record):
+    """What the search reached, counted by code from the search log and the screening. Only a
+    screened, included record is eligible; a found record with no screening is counted in
+    ``unscreened``, never as eligible."""
+
+    hits_by_source: dict[str, int] = Field(default_factory=dict)
+    eligible_by_source: dict[str, int] = Field(default_factory=dict)
+    overlap: list[SourceOverlap] = Field(default_factory=list)
+    estimate: CaptureEstimate = Field(default_factory=CaptureEstimate)
+    #: Found records that are not screened (left out by code, or not screened yet).
+    unscreened: int = Field(0, ge=0)
+
+
+class CellCoverage(Coverage):
+    """The coverage of the search strings of one exposure x outcome cell."""
+
+    exposure: str
+    outcome: str
+
+
+class RoundCoverage(Coverage):
+    """The coverage of the search up to and including one round, over every search string, with
+    the coverage of each cell."""
+
+    round: int = Field(ge=1)
+    cells: list[CellCoverage] = Field(default_factory=list)
+
+
+class Prisma(_Record):
+    """The PRISMA 2020 flow; ``check_prisma`` proves the counts add up."""
+
+    identified: int = Field(ge=0)
+    duplicates_removed: int = Field(ge=0)
+    screened: int = Field(ge=0)
+    excluded: int = Field(ge=0)
+    included: int = Field(ge=0)
+    excluded_by_reason: dict[ExclusionReason, int] = Field(default_factory=dict)
+    #: ``identified`` split by the source that returned the records (before deduplication).
+    identified_by_source: dict[str, int] = Field(default_factory=dict)
+    #: Unique records that code left out of the screening, with the reason: the PRISMA 2020 box
+    #: of records removed before screening. Once screening is done, the unique records are the
+    #: screened plus the not screened ones.
+    not_screened: int = Field(0, ge=0)
+    not_screened_by_reason: dict[NotScreenedReason, int] = Field(default_factory=dict)
+    #: The coverage of the search after each round; left out when empty, so a flow stored
+    #: before the field existed reads the same.
+    coverage: list[RoundCoverage] = Field(
+        default_factory=list, exclude_if=lambda rounds: not rounds
+    )
+
+
+# -- screening ------------------------------------------------------------------------------------
+
+
+class NotScreened(_Record):
+    """A found record that code left out of the screening, and why."""
+
+    record_id: str
+    reason: NotScreenedReason
+
+
+class ScreeningDecision(_Record):
+    record_id: str
+    screener: Screener
+    include: bool
+    #: The screener's confidence that the record meets the inclusion criteria, 0 to 1.
+    score: float = Field(ge=0, le=1)
+    reason: ExclusionReason | None = None  # required when ``include`` is false
+
+
+class Screening(_Record):
+    """Every decision on one record and the final one. A record with an abstract has two
+    independent decisions (a sample of them in a large review); a disagreement adds a third
+    screener."""
+
+    record_id: str
+    #: The protocol version the record was screened against; an amendment of the eligibility
+    #: criteria screens it again.
+    protocol_version: int = Field(1, ge=1)
+    decisions: list[ScreeningDecision] = Field(min_length=1)
+    #: Kept so that a stored screening of an earlier version still loads; always false now.
+    near_threshold: bool = False
+    #: The record has no abstract, so one screener read its title alone. It is never included:
+    #: one the title fits is kept as not read in full, with the reason ``no_abstract``.
+    title_only: bool = False
+    include: bool
+    reason: ExclusionReason | None = None
+
+
+# -- cards and appraisal --------------------------------------------------------------------------
+
+
+class Quoted(_Record):
+    """A filled field and the source's own words behind it; both empty when not reported."""
+
+    value: str | None = None
+    quote: str | None = None
+
+
+class Effect(_Record):
+    exposure: str  # a Concept key of the protocol
+    outcome: str  # a Concept key of the protocol
+    measure: str  # for example "odds ratio", "mean difference", "correlation"
+    value: float | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+    direction: Direction
+    quote: str  # every number above appears in it
+
+
+class Card(_Record):
+    card_id: str
+    record_id: str
+    scope: Literal["abstract", "full_text"] = "abstract"
+    population: Quoted = Field(default_factory=Quoted)
+    setting: Quoted = Field(default_factory=Quoted)
+    design: Quoted = Field(default_factory=Quoted)
+    sample_size: Quoted = Field(default_factory=Quoted)
+    effects: list[Effect] = Field(default_factory=list)
+
+
+class Appraisal(_Record):
+    card_id: str
+    design: Design
+    risk_of_bias: Literal["low", "some_concerns", "high"]
+    #: Whether the study's population is the protocol's population.
+    population_match: bool
+    reason: str
+    label: Literal["rapid appraisal"] = "rapid appraisal"
+
+
+Support = Literal["supports", "partial", "no"]
+
+
+class EffectSupport(_Record):
+    """Whether the quote of one effect supports what its card says."""
+
+    #: The position of the effect in the card, counted from 1.
+    effect: int = Field(ge=1)
+    verdict: Support
+    reason: str
+
+
+class QuoteSupport(_Record):
+    """The support check of one card. A check that did not run says why in ``gap``; it is a known
+    risk of the card, never a reason to drop it."""
+
+    card_id: str
+    checked: bool
+    effects: list[EffectSupport] = Field(default_factory=list)
+    gap: str = ""
+
+
+# -- evidence map ---------------------------------------------------------------------------------
+
+
+class MapCell(_Record):
+    """One exposure x outcome cell, built by code from the cards, appraisals and protocol."""
+
+    exposure: str
+    outcome: str
+    card_ids: list[str] = Field(default_factory=list)
+    study_count: int = Field(ge=0)
+    directions: dict[str, int] = Field(default_factory=dict)
+    strongest_design: Design | None = None
+    #: Cards of the cell by risk-of-bias level, from the rapid appraisal.
+    risk_of_bias: dict[str, int] = Field(default_factory=dict)
+    #: Share of the cell's appraised cards whose population is not the protocol's original
+    #: population; None when no card of the cell is appraised.
+    population_mismatch_share: float | None = None
+    #: True when the snapshot measures both concepts, None when no snapshot was given.
+    testable: bool | None = None
+    #: Sources that returned hits, without an error, for a search string that names the cell;
+    #: None when no search log was given.
+    sources_answered: int | None = None
+    #: True when one of those pages was full, so the search saw only part of the literature; None
+    #: when no search log was given.
+    search_capped: bool | None = None
+    gaps: list[GapType] = Field(default_factory=list)
+    #: A floor the cell's evidence cannot rise above, set by code from the strongest design and the
+    #: downgrades named in ``certainty_reasons``; None for a cell with no study. It is not a
+    #: GRADE rating: nothing here is judged from a full text.
+    certainty: Literal["high", "moderate", "low", "very_low"] | None = None
+    certainty_reasons: list[str] = Field(default_factory=list)
+
+
+class EvidenceMap(_Record):
+    cells: list[MapCell]
+    #: What ``risk_of_bias`` in the cells is: a quick judgment from the abstract, not a tool.
+    risk_of_bias_label: str = RISK_OF_BIAS_LABEL
+    #: Share of all appraised cards whose population is not the protocol's original population.
+    population_mismatch_share: float | None = None
+    #: Cards with no effect. They cannot be placed in a cell, so a cell with no placed card is not
+    #: called empty while any of them exists.
+    unplaced_card_ids: list[str] = Field(default_factory=list)
+    #: What restricts the review, written by code when the hand-off is built (empty in the
+    #: workspace).
+    restrictions: list[str] = Field(default_factory=list)

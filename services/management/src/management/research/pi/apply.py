@@ -10,7 +10,6 @@ from logos_contract import (
     Clarification,
     ConsultationResult,
     Escalation,
-    FindingKind,
     PIDecision,
 )
 from sqlalchemy import select
@@ -46,11 +45,10 @@ from management.research.orchestrator import (
 )
 from management.research.pi.authority import escalation_stops, run_mode
 from management.research.pi.findings import ReviewUnreadable, hypothesis_id, latest_review
-from management.research.pi.obligations import _point_text, apply_checks
+from management.research.pi.report import store_report
 from management.research.pi.service import (
     AUTO_FAILURE_RERUNS,
     add_note,
-    critic_unavailable,
     emit_attention,
     end_failed_run,
     fail_consultation,
@@ -62,6 +60,7 @@ from management.research.pi.service import (
     result_usage_parts,
     run_active,
 )
+from management.research.project_record import record_pi_note
 from management.research.stage_runs import append_run_event, recompute_run_tokens
 
 STUCK_AFTER = timedelta(minutes=10)
@@ -82,7 +81,7 @@ async def is_current(db, run, consultation, stage_run) -> bool:
         return run.charter_status == "pending"
     if stage_run is None:
         return False
-    if kind in {"stage_review", "stage_outcome"}:
+    if kind == "stage_outcome":
         return stage_run.status == "COMPLETED"
     if kind == "failure":
         return (
@@ -99,29 +98,20 @@ async def is_current(db, run, consultation, stage_run) -> bool:
 async def _blocking_scope(db, app_state, stage_run) -> tuple[str | None, dict[str, set[str]]]:
     """Return (reason the whole artifact is blocked or None, blocking ids per hypothesis id).
 
-    Unreadable review fails closed: the whole artifact is blocked.
+    A blocking finding on the whole artifact is a known risk: it blocks nothing and becomes an
+    obligation when the stage is accepted. Unreadable review fails closed: the whole artifact is
+    blocked.
     """
     try:
         review = await latest_review(db, app_state, stage_run)
     except ReviewUnreadable:
         return "The review findings cannot be read, so the PI cannot accept", {}
-    if review is None:
-        return None, {}
     blocked: dict[str, set[str]] = {}
-    known_risk = False
-    for finding in review.findings:
+    for finding in review.findings if review else []:
         if finding.severity != "blocking":
             continue
-        item_id = hypothesis_id(finding.anchor.locator)
-        if item_id is None:
-            # One that needs evidence or a tool travels as a known risk: revising cannot fix it.
-            if finding.kind != FindingKind.fix:
-                known_risk = True
-                continue
-            return "The review has a fixable blocking finding on the whole artifact", {}
-        blocked.setdefault(item_id, set()).add(finding.finding_id)
-    if not review.passed and not blocked and not known_risk:
-        return "The review still has blocking findings", {}
+        if (item_id := hypothesis_id(finding.anchor.locator)) is not None:
+            blocked.setdefault(item_id, set()).add(finding.finding_id)
     return None, blocked
 
 
@@ -168,8 +158,8 @@ async def check_decision(db, app_state, consultation, stage_run, result) -> Esca
         chosen = (
             set(decision.selection.get(rule.selection_key) or []) if rule.selection_key else set()
         )
-        # With no send-back left, the open findings travel as known risks in the handoff.
-        if whole and ("send_back" in allowed or not result.handoff):
+        # An unreadable review is a known risk too: the handoff states it.
+        if whole and not result.handoff:
             return Escalation(reason_code="integrity", message=whole)
         unaccepted = sorted(
             h for h in chosen & blocked.keys() if not _risk_stated(result.handoff, h, blocked[h])
@@ -332,7 +322,7 @@ async def apply_decision(
             await db.flush()
             return row.id
         row = await stop_research_run(db, app_state, run, **common)
-        return row.id
+        return row.id if row else None
     if action == "rerun":
         row = await rerun_stage(db, app_state, stage_run, **common)
         return row.id
@@ -554,7 +544,7 @@ async def _record(db, run, consultation, stage_run, result):
     """Notebook and timeline event: written once, when the result is still wanted."""
     stage_key = stage_run.stage_key if stage_run else None
     for draft in result.notebook:
-        add_note(
+        note = add_note(
             db,
             run,
             draft.kind,
@@ -563,6 +553,7 @@ async def _record(db, run, consultation, stage_run, result):
             consultation_id=consultation.id,
             stage_key=stage_key,
         )
+        await record_pi_note(db, run, note, validate=True)
     if result.brief:
         add_note(
             db,
@@ -600,47 +591,6 @@ async def _record(db, run, consultation, stage_run, result):
         event_class="activity",
         summary=result.brief or None,
     )
-
-
-def _unanswered_critic_points(consultation, result) -> list[dict]:
-    """The serious Critic points the PI left unanswered or rejected."""
-    critique = consultation.request.get("critique") or {}
-    accepted = {r.point_id for r in result.critic_response if r.response == "accepted"}
-    return [
-        p
-        for p in critique.get("points", [])
-        if p["severity"] == "serious" and p["point_id"] not in accepted
-    ]
-
-
-def _overrides_critic(consultation, result) -> bool:
-    """The PI left a serious Critic point unanswered or rejected it: the researcher decides."""
-    return bool(_unanswered_critic_points(consultation, result))
-
-
-async def _apply_critic_report(db, app_state, run, consultation, stage_run, result) -> None:
-    """Keep the Critic report, update the obligations, then ask the PI for the outcome."""
-    report = result.report
-    if report is None:
-        reason = "the Critic returned no report"
-        consultation.status, consultation.resolved_at = "failed", datetime.now(UTC)
-        consultation.failure = {"code": "no_report", "message": reason}
-        await critic_unavailable(db, app_state, run, stage_run, reason)
-        return
-    await _record(db, run, consultation, stage_run, result)
-    apply_checks(run, report, consultation.id, stage_run.stage_key)
-    add_note(
-        db,
-        run,
-        "critique",
-        f"Critic {report.verdict}: {report.summary}",
-        "pi",
-        consultation_id=consultation.id,
-        stage_key=stage_run.stage_key,
-    )
-    consultation.status, consultation.resolved_at = "applied", datetime.now(UTC)
-    await db.flush()  # The outcome request reads the report from the stored row.
-    await request_consultation(db, app_state, run, "stage_outcome", stage_run=stage_run)
 
 
 def _close_open_questions(db, run, consultation, result: ConsultationResult) -> ConsultationResult:
@@ -715,9 +665,6 @@ async def handle_result(db, app_state, consultation_id: UUID, result: Consultati
     if not await is_current(db, run, consultation, stage_run):
         consultation.status, consultation.resolved_at = "stale", datetime.now(UTC)
         return True
-    if consultation.kind == "stage_review":
-        await _apply_critic_report(db, app_state, run, consultation, stage_run, result)
-        return True
     await _record(db, run, consultation, stage_run, result)
     guard = await check_decision(db, app_state, consultation, stage_run, result)
     if guard is not None:
@@ -737,11 +684,12 @@ async def handle_result(db, app_state, consultation_id: UUID, result: Consultati
             stage_key=stage_run.stage_key if stage_run else None,
         )
     if consultation.kind == "close":
+        if result.report is not None and stage_run is not None:
+            await store_report(db, app_state, run, stage_run, result.report)
         consultation.status, consultation.resolved_at = "applied", datetime.now(UTC)
         return True
-    overrides = _overrides_critic(consultation, result)
     auto = run_mode(run) == "auto"
-    if consultation.authority != "pi" or (not auto and (stops or overrides)):
+    if consultation.authority != "pi" or (not auto and stops):
         _hand_over(db, run, consultation, stage_run, result)
         if consultation.authority == "pi":
             await emit_attention(
@@ -751,7 +699,7 @@ async def handle_result(db, app_state, consultation_id: UUID, result: Consultati
                 {
                     "consultation_id": str(consultation.id),
                     "kind": consultation.kind,
-                    "reason": "pi_overrides_critic" if overrides else "escalation",
+                    "reason": "escalation",
                     "code": result.escalate.reason_code.value if result.escalate else None,
                 },
             )
@@ -768,23 +716,6 @@ async def handle_result(db, app_state, consultation_id: UUID, result: Consultati
             f"{escalation.reason_code.value}: {escalation.message}",
         )
         return True
-    if overrides:
-        # The PI's own decision stands; the points it did not accept travel as known risks.
-        lines = [
-            f"{p['point_id']}: {_point_text(p)} - known risk, Critic point not accepted by the PI"
-            for p in _unanswered_critic_points(consultation, result)
-        ]
-        result = result.model_copy(update={"handoff": [*lines, *result.handoff]})
-        info_attention(
-            db,
-            run,
-            stage_run,
-            {
-                "consultation_id": str(consultation.id),
-                "kind": consultation.kind,
-                "reason": "pi_overrides_critic",
-            },
-        )
     await _apply_and_finish(
         db,
         app_state,
@@ -979,7 +910,8 @@ async def endorse(
             db,
             run,
             "decision",
-            f"The researcher used the PI recommendation. {reason}",
+            f"The researcher took the PI's action {result.decision.action}. Its note is advice and "
+            f"changes no object of the run. {reason}",
             "user",
             consultation_id=consultation_id,
             stage_key=stage_run.stage_key if stage_run else None,

@@ -1,5 +1,5 @@
 {
-  "$id": "urn:research-contract:4.0.0:ConsideredOption",
+  "$id": "urn:research-contract:ConsideredOption",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "action": {

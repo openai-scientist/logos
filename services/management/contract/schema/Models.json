@@ -53,7 +53,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.0.0:Models",
+  "$id": "urn:research-contract:Models",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -62,6 +62,17 @@
     },
     "stage": {
       "$ref": "#/$defs/ModelConfig"
+    },
+    "vision": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModelConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

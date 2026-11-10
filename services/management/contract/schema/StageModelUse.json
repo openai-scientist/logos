@@ -1,0 +1,34 @@
+{
+  "$id": "urn:research-contract:StageModelUse",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The model one role of one stage ran on. Provider and model id only: never a key, a gateway\naddress or any other setting.",
+  "properties": {
+    "model": {
+      "minLength": 1,
+      "title": "Model",
+      "type": "string"
+    },
+    "provider": {
+      "title": "Provider",
+      "type": "string"
+    },
+    "role": {
+      "minLength": 1,
+      "title": "Role",
+      "type": "string"
+    },
+    "stage_key": {
+      "minLength": 1,
+      "title": "Stage Key",
+      "type": "string"
+    }
+  },
+  "required": [
+    "stage_key",
+    "role",
+    "provider",
+    "model"
+  ],
+  "title": "StageModelUse",
+  "type": "object"
+}

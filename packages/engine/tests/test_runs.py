@@ -5,6 +5,8 @@ import json
 from collections import Counter
 from dataclasses import replace
 
+from logos_contract.artifacts import SIGNALS_FILE
+
 from logos_engine.testing import EngineHarness, FakeLLMFactory, SampleHooks, sample_spec
 from logos_engine.testing.harness import MODEL_KEY
 
@@ -59,6 +61,27 @@ async def test_assumption_is_recorded_and_published(make):
     assert saved[0]["default"] == "narrow" and saved[0]["step"] == "collect"
     assert _primary(h)[0].metadata["assumptions"][0]["question"].startswith("Which scope")
     assert h.platform.of_type("sample.assumption")
+    assert _primary(h)[0].metadata["signals"] == []
+
+
+async def test_signals_written_by_a_step_ride_in_the_primary_metadata(tmp_path):
+    spec = sample_spec()
+    (collect, *rest) = spec.steps
+
+    def collect_and_signal(ctx):
+        ctx.write(SIGNALS_FILE, [{"kind": "split_lost", "id": "sig-1"}])
+        return collect.run(ctx)
+
+    spec = replace(spec, steps=[replace(collect, run=collect_and_signal), *rest])
+    h = await EngineHarness(
+        spec, tmp_path / "runs", client_factory=FakeLLMFactory({"review": ["PASS"]})
+    ).start()
+    try:
+        run_id = await h.create("auto")
+        await _published(h, run_id)
+        assert _primary(h)[0].metadata["signals"] == [{"kind": "split_lost", "id": "sig-1"}]
+    finally:
+        await h.stop()
 
 
 async def test_light_opens_the_review_gate_and_approve_continues(make):

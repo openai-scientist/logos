@@ -1,0 +1,235 @@
+"""Contract items: the checks a stage output must pass, and the versioned workspace they read."""
+
+import json
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel
+
+from .host import HarnessHost
+
+if TYPE_CHECKING:
+    from .actions import DecisionEntry
+    from .journal import Journal
+
+
+class Actor(StrEnum):
+    user = "user"
+    agent = "agent"
+    pi = "pi"
+    code = "code"
+
+
+class Workspace:
+    """The objects of a stage run. Every ``put`` adds a version, saved as ``<name>.v<n>.json``;
+    older versions stay. ``get`` returns the latest one. With a journal the versions live in it
+    and survive a rerun of the step; values must then be JSON-able."""
+
+    def __init__(self, ctx: HarnessHost, journal: "Journal | None" = None):
+        self._ctx = ctx
+        self._journal = journal
+        self._versions: dict[str, list[Any]] = journal.state.versions if journal else {}
+        self._user_puts: list[str] = journal.state.user_puts if journal else []
+        self._put_log: list[str] = []  # the name of every put of this process, in order
+
+    @property
+    def ctx(self) -> Any:  # a stage's host is its RunContext; its code reads the run's files
+        """The host, for code that reads the run's stored files (a guard has no other way to
+        reach them)."""
+        return self._ctx
+
+    def names(self) -> list[str]:
+        return sorted(self._versions)
+
+    def get(self, name: str) -> Any | None:
+        versions = self._versions.get(name)
+        return versions[-1] if versions else None
+
+    def put(self, name: str, value: Any, actor: Actor) -> int:
+        versions = self._versions.setdefault(name, [])
+        versions.append(value)
+        version = len(versions)
+        self._put_log.append(name)
+        if actor is Actor.user and name not in self._user_puts:
+            self._user_puts.append(name)
+        self._save()
+        # A number, a bool or None is saved as its JSON text; the store writes a str as is.
+        saved = value if isinstance(value, dict | list) else json.dumps(value)
+        self._ctx.write(f"{name}.v{version}.json", saved)
+        return version
+
+    def put_mark(self) -> int:
+        """A point in the order of puts; ``written_since`` names what was put after it."""
+        return len(self._put_log)
+
+    def written_since(self, mark: int) -> list[str]:
+        """The names put after ``mark``, each once, in the order first put."""
+        return list(dict.fromkeys(self._put_log[mark:]))
+
+    def history(self, name: str) -> list[int]:
+        return list(range(1, len(self._versions.get(name, [])) + 1))
+
+    def versions(self, name: str) -> list[Any]:
+        """Every version of ``name``, oldest first."""
+        return list(self._versions.get(name, []))
+
+    def researcher_words(self, action: str | None = None) -> list[str]:
+        """What the researcher typed when they did not approve an action of this stage, oldest
+        first and without repeats; only those about ``action`` when it is given. They stand as
+        instructions for the rest of the stage: the decision log keeps them through a pause, a
+        restart and a send-back. Empty without a journal."""
+        if self._journal is None:
+            return []
+        return list(
+            dict.fromkeys(
+                e.typed
+                for e in self._journal.state.entries
+                if e.typed and (action is None or e.action == action)
+            )
+        )
+
+    def decision_entries(self) -> "list[DecisionEntry]":
+        """A copy of the stage's decision log, oldest first; empty without a journal."""
+        return list(self._journal.state.entries) if self._journal is not None else []
+
+    def take_user_put(self, name: str) -> bool:
+        """True once after a user put on ``name``."""
+        if name in self._user_puts:
+            self._user_puts.remove(name)
+            self._save()
+            return True
+        return False
+
+    def _save(self) -> None:
+        if self._journal is not None:
+            self._journal.save()
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    ok: bool
+    reason: str = ""
+    not_applicable: bool = False
+
+
+class ItemState(StrEnum):
+    red = "red"
+    green = "green"
+    not_applicable = "not_applicable"
+    needs_you = "needs_you"
+
+
+@dataclass(frozen=True)
+class ContractItem:
+    key: str
+    covers: str  # the object field the item checks
+    check: Callable[[Workspace], CheckResult]
+    #: Items that must be met (green or not applicable) before this one gets a repair task.
+    requires: tuple[str, ...] = ()
+    #: The one tool call (tool name, arguments) that alone makes this red item met, when the
+    #: workspace holds everything that call needs and the call takes no judgment: no choice of
+    #: the model changes its result. ``None`` when there is no such call. The loop makes the call
+    #: through the action pipeline before it starts an agent task, so the permission level of the
+    #: action still holds. It is made at most three times per item, and not again while the
+    #: item is red for the same reason.
+    by_code: Callable[[Workspace], tuple[str, BaseModel] | None] | None = None
+    #: What the researcher calls this item, as a noun phrase that follows "finish" ("the cleaning
+    #: recipe"). Empty: the key with spaces for underscores.
+    label: str = ""
+    #: What it means for the researcher that this item stays unmet, in plain words. It joins the
+    #: question about the item.
+    if_stuck: str = ""
+    #: What code does when the repair of this red item has ended, before the researcher is asked.
+    #: True when it changed the workspace, so the item is checked again.
+    last_resort: Callable[[Workspace], bool] | None = None
+    #: Asked when the agent calls ``cannot_repair`` in a task of this item. A non-empty answer
+    #: refuses the call and tells the agent what to do instead; the call is not recorded. Empty:
+    #: the item may be given up.
+    give_up_refusal: Callable[[Workspace], str] | None = None
+    #: The stage limit (a round cap, a share of the tokens) that keeps this item unmet, in plain
+    #: words; empty when no limit is reached. Asked when the repair of the red item has ended and
+    #: the item would go to the researcher: with a limit, code leaves the item as a gap of the
+    #: stage and puts no question, since no answer of the researcher lifts a limit.
+    limit_reached: Callable[[Workspace], str] | None = None
+    #: The key of the outcome this item belongs to: one repair task then owns every item of that
+    #: outcome. Empty: the item is repaired alone.
+    outcome: str = ""
+    #: What this red item still lacks and what the researcher should answer, written by code in
+    #: plain words. It joins the question about the item, whose notes may be hidden for using terms
+    #: of the code. ``None`` or an empty answer: the question says only what those notes allow.
+    plain_gap: Callable[[Workspace], str] | None = None
+
+    @property
+    def plain_label(self) -> str:
+        return self.label or self.key.replace("_", " ")
+
+
+@dataclass(frozen=True)
+class ContractOutcome:
+    """A group of contract items with one goal. One repair task owns the group: it may change any
+    object of it, in any order, and it is done when every item of the group is met."""
+
+    key: str
+    #: The goal in plain words, one sentence with no final full stop.
+    goal: str
+
+
+class ItemStatus(BaseModel):
+    key: str
+    state: ItemState
+    reason: str = ""
+    spent_tokens: int = 0
+
+
+def evaluate(
+    items: Sequence[ContractItem], ws: Workspace, previous: Mapping[str, ItemStatus]
+) -> dict[str, ItemStatus]:
+    """Run every check. An item that needs the researcher stays so until the researcher puts a new
+    value in the field it covers. A check that raises turns its item red and the run goes on."""
+    result: dict[str, ItemStatus] = {}
+    for item in items:
+        before = previous.get(item.key)
+        spent = before.spent_tokens if before else 0
+        if before and before.state is ItemState.needs_you and not ws.take_user_put(item.covers):
+            result[item.key] = before
+            continue
+        try:
+            checked = item.check(ws)
+        except Exception as exc:
+            result[item.key] = ItemStatus(
+                key=item.key,
+                state=ItemState.red,
+                reason=f"check raised {type(exc).__name__}",
+                spent_tokens=spent,
+            )
+            continue
+        if checked.not_applicable:
+            state = ItemState.not_applicable
+        else:
+            state = ItemState.green if checked.ok else ItemState.red
+        result[item.key] = ItemStatus(
+            key=item.key, state=state, reason=checked.reason, spent_tokens=spent
+        )
+    return result
+
+
+_REF = re.compile(r"\{\{ref:[^}]*\}\}")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def no_unreferenced_digits(text: str, allowed: Callable[[str], bool]) -> CheckResult:
+    """Fail on a number in ``text`` that is outside a ``{{ref:...}}`` and ``allowed`` rejects."""
+    for number in _NUMBER.findall(_REF.sub(" ", text)):
+        if not allowed(number):
+            return CheckResult(False, f"number {number} is not taken from a computed value")
+    return CheckResult(True)
+
+
+def references_resolve(refs: Iterable[str], known: set[str]) -> CheckResult:
+    missing = sorted(set(refs) - known)
+    if missing:
+        return CheckResult(False, "unresolved references: " + ", ".join(missing))
+    return CheckResult(True)

@@ -1,0 +1,371 @@
+"""The artifacts the stage publishes, built from the workspace.
+
+The builders read the workspace loosely: the hand-off is built even when contract items are still
+open, and the run's gaps say what is missing."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from logos_contract.artifacts.hypothesis import (
+    Construct,
+    EvidenceArtifact,
+    EvidenceCard,
+    Falsify,
+    HypothesesArtifact,
+    Hypothesis,
+    HypothesisVariables,
+)
+from logos_contract.handoff import (
+    DatasetSnapshot,
+    HypothesisEntry,
+    HypothesisSet,
+    LiteratureBase,
+    Origin,
+    content_hash,
+)
+from logos_engine.harness import Workspace
+
+from logos_hypothesis import exposure_listing
+from logos_hypothesis.evidence.evidence_map import literature_summary
+from logos_hypothesis.evidence.models import Card, EvidenceMap, Protocol, Record
+from logos_hypothesis.evidence.screening import agreement_restrictions
+from logos_hypothesis.evidence.search import RATE_LIMIT, build_prisma, failed_sources
+from logos_hypothesis.hypotheses import (
+    EXPOSURE_LISTING,
+    check_selected_set,
+    handover_selection,
+    map_label,
+)
+
+LITERATURE_BASE_ID = "literature-base"
+HYPOTHESIS_SET_ID = "hypothesis-set"
+RESEARCHER_REASON = "proposed by the researcher"
+_QUOTED = ("population", "setting", "design", "sample_size")
+#: The quoted fields that say what data a study used.
+_DATA_FIELDS = ("population", "setting", "sample_size")
+
+
+def _selected(ws: Workspace) -> list[dict[str, Any]]:
+    """The selected hypotheses in the order of the selection; all proposed ones before a
+    selection exists."""
+    found = ws.get("hypotheses") or []
+    selection = ws.get("selected_set")
+    if selection:
+        by_id = {h["id"]: h for h in found}
+        chosen = [by_id[i] for i in selection["ids"] if i in by_id]
+        if chosen:
+            return chosen
+    return found
+
+
+def cards_with_support(ws: Workspace) -> list[dict[str, Any]]:
+    """The stored cards; a card whose quotes were checked for support carries the result as
+    ``quote_support``, a known risk for the researcher and the reviewer."""
+    support = {s["card_id"]: s for s in ws.get("quote_support") or []}
+    return [
+        {**c, "quote_support": {k: v for k, v in support[c["card_id"]].items() if k != "card_id"}}
+        if c["card_id"] in support
+        else c
+        for c in ws.get("cards") or []
+    ]
+
+
+def _protocol(ws: Workspace) -> Protocol | None:
+    raw = ws.get("protocol")
+    return Protocol.model_validate(raw) if raw else None
+
+
+def _label(protocol: Protocol | None, key: str) -> str:
+    if protocol is not None:
+        for concept in [*protocol.exposures, *protocol.outcomes]:
+            if concept.key == key:
+                return concept.label
+    return key
+
+
+def _estimand_text(estimand: dict[str, str]) -> str:
+    return (
+        f"Population: {estimand['population']}. Contrast: {estimand['exposure_contrast']}. "
+        f"Outcome: {estimand['outcome']}. Summary measure: {estimand['summary_measure']}."
+    )
+
+
+def _pinned(ws: Workspace) -> dict[str, str]:
+    snapshot = ws.get("snapshot")
+    if snapshot is None:
+        return {}
+    return {snapshot["id"]: content_hash(DatasetSnapshot.model_validate(snapshot))}
+
+
+# -- hypotheses.json --------------------------------------------------------------------------
+
+
+def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> Hypothesis:
+    variables = h["variables"]
+    by_researcher = h["origin"] == "user"
+    return Hypothesis(
+        id=h["id"],
+        statement=h["statement"],
+        prediction=h["prediction"],
+        exposure=_label(protocol, h["exposure"]),
+        outcome=_label(protocol, h["outcome"]),
+        estimand=_estimand_text(h["draft_estimand"]),
+        variables=(
+            HypothesisVariables(**variables)
+            if variables["exposure"] or variables["outcome"]
+            else None
+        ),
+        falsify=Falsify(**h["falsify"]),
+        evidence_refs=list(h["card_ids"]),
+        claim_type=h["claim_type"],
+        confounders=[c["name"] for c in h["confounders"]],
+        constructs=[Construct(**c) for c in h["constructs"]],
+        origin="student" if h["origin"] == "student" else "literature",
+        new_reason=RESEARCHER_REASON if by_researcher else None,
+        basis=h.get("basis"),
+        map_label=map_label(ws, h),
+        mechanism=h.get("mechanism"),
+    )
+
+
+def build_hypotheses(ws: Workspace) -> HypothesesArtifact:
+    """The primary artifact. A review that ends without a hypothesis still publishes it, empty,
+    so the review it did (literature base, evidence) is kept; the open contract items are the
+    run's gaps."""
+    protocol = _protocol(ws)
+    return HypothesesArtifact(hypotheses=[_hypothesis(ws, h, protocol) for h in _selected(ws)])
+
+
+# -- evidence.json ----------------------------------------------------------------------------
+
+
+def _sentences(quotes: list[str]) -> str | None:
+    """Quotes of the abstract as sentences, each as it stands with an end mark when it has none;
+    None when there is no quote."""
+    kept = [q.strip() for q in quotes if q.strip()]
+    return " ".join(q if q[-1] in ".!?" else f"{q}." for q in kept) or None
+
+
+def build_evidence(ws: Workspace) -> EvidenceArtifact:
+    """One card per stored card, as the writing stage reads it: ``findings`` and ``data`` are the
+    card's quotes from the abstract, so a sentence that rests on a card can be traced to a sentence
+    of the paper's own abstract. A card names only the hypotheses of the published set."""
+    records = {r["record_id"]: Record.model_validate(r) for r in ws.get("records") or []}
+    citing: dict[str, list[str]] = {}
+    for h in _selected(ws):
+        for card_id in h["card_ids"]:
+            citing.setdefault(card_id, []).append(h["id"])
+    cards: list[EvidenceCard] = []
+    for raw in ws.get("cards") or []:
+        card = Card.model_validate(raw)
+        record = records.get(card.record_id)
+        quotes: dict[str, list[str]] = {}
+        for name in _QUOTED:
+            quote = getattr(card, name).quote
+            if quote:
+                quotes[name] = [quote]
+        if card.effects:
+            quotes["effects"] = [e.quote for e in card.effects]
+        cards.append(
+            EvidenceCard(
+                card_id=card.card_id,
+                title=record.title if record else "",
+                paper_id=card.record_id,
+                year=(record.year or None) if record else None,
+                doi=(record.doi or None) if record else None,
+                abstract=record.abstract if record else None,
+                findings=_sentences(quotes.get("effects", [])),
+                data=_sentences([q for name in _DATA_FIELDS for q in quotes.get(name, [])]),
+                quotes=quotes,
+                hypothesis_ids=citing.get(card.card_id, []),
+            )
+        )
+    return EvidenceArtifact(cards=cards)
+
+
+# -- literature_base.json ---------------------------------------------------------------------
+
+
+def _bibtex(records: list[Record]) -> str:
+    def clean(value: object) -> str:
+        return re.sub(r"[{}]", "", str(value))
+
+    entries = []
+    for record in records:
+        fields = [("title", record.title)]
+        if record.year:
+            fields.append(("year", str(record.year)))
+        if record.doi:
+            fields.append(("doi", record.doi))
+        body = ",\n".join(f"  {name} = {{{clean(value)}}}" for name, value in fields)
+        entries.append(f"@article{{{record.record_id},\n{body}\n}}")
+    return "\n\n".join(entries)
+
+
+def _protocol_versions(ws: Workspace) -> list[dict[str, Any]]:
+    """Each protocol version once, in its locked form when it was locked."""
+    by_version: dict[int, dict[str, Any]] = {}
+    for protocol in ws.versions("protocol"):
+        by_version[protocol["version"]] = protocol
+    return [by_version[v] for v in sorted(by_version)]
+
+
+def review_restrictions(ws: Workspace) -> list[str]:
+    """What restricts this review, in words written by code: it is a rapid review, it read
+    abstracts only, and it searched the sources that the search log shows."""
+    log = ws.get("search_log") or []
+    hits: dict[str, int] = {}
+    queries: dict[str, int] = {}
+    for entry in log:
+        hits[entry["source"]] = hits.get(entry["source"], 0) + entry["hits"]
+        queries[entry["source"]] = queries.get(entry["source"], 0) + 1
+    failed = failed_sources(log)
+    limited = failed_sources(log, rate_limited=True)
+    searched = [
+        f"{source} returned {hits[source]} records for {queries[source]} queries"
+        + (f", {len(failed[source])} of them failed" if source in failed else "")
+        + (
+            f" (the source answered HTTP {RATE_LIMIT}, a rate limit, for {len(limited[source])} "
+            "of them: an external gap of the search, so fewer sources answered)"
+            if source in limited
+            else ""
+        )
+        for source in sorted(hits)
+    ]
+    protocol = _protocol(ws)
+    unsearched = sorted(set(protocol.sources) - set(hits)) if protocol else []
+    scopes = [c.get("scope", "abstract") for c in ws.get("cards") or []]
+    restrictions = [
+        "Rapid review: the methods of a systematic review were restricted to fit the time and "
+        "cost of one run (model screeners, a quick appraisal, no pooled estimate).",
+        f"Abstracts only: {scopes.count('abstract')} of {len(scopes)} evidence cards were read "
+        "from the title and abstract; no full text was read.",
+        "Sources searched: " + ("; ".join(searched) if searched else "none") + ".",
+    ]
+    if unsearched:
+        restrictions.append(
+            "Named in the protocol but not searched: " + ", ".join(unsearched) + "."
+        )
+    restrictions.extend(agreement_restrictions(ws))
+    return [*restrictions, *exposure_listing.record_lines(ws.get(EXPOSURE_LISTING) or [])]
+
+
+def _published_map(ws: Workspace) -> EvidenceMap:
+    stored = ws.get("evidence_map") or {"cells": []}
+    return EvidenceMap.model_validate({**stored, "restrictions": review_restrictions(ws)})
+
+
+def build_literature_base(ws: Workspace) -> LiteratureBase:
+    search_log = ws.get("search_log") or []
+    records = ws.get("records") or []
+    screening = ws.get("screening") or []
+    included = {s["record_id"] for s in screening if s["include"]}
+    return LiteratureBase(
+        id=LITERATURE_BASE_ID,
+        version=1,
+        pinned=_pinned(ws),
+        protocol_versions=_protocol_versions(ws),
+        search_log=search_log,
+        prisma_flow=build_prisma(
+            search_log,
+            records,
+            screening,
+            ws.get("not_screened") or [],
+            ws.versions("protocol"),
+        ).model_dump(mode="json"),
+        screening=screening,
+        screening_agreement=ws.get("kappa"),
+        evidence_cards=cards_with_support(ws),
+        appraisals=ws.get("appraisals") or [],
+        evidence_map=_published_map(ws).model_dump(mode="json"),
+        bibtex=_bibtex([Record.model_validate(r) for r in records if r["record_id"] in included]),
+    )
+
+
+# -- hypothesis_set.json ----------------------------------------------------------------------
+
+
+def prior_art_summary(
+    cards: list[dict[str, Any]], appraisals: list[dict[str, Any]], exposure: str, outcome: str
+) -> dict[str, Any] | None:
+    """What the studies of a claim's cell looked like, counted from their cards and appraisals;
+    ``None`` when no card reports the pair."""
+    found = {
+        c["card_id"]: sorted(
+            {
+                e["measure"]
+                for e in c.get("effects") or []
+                if (e["exposure"], e["outcome"]) == (exposure, outcome)
+            }
+        )
+        for c in cards
+    }
+    found = {card_id: measures for card_id, measures in found.items() if measures}
+    if not found:
+        return None
+    appraised = [a for a in appraisals if a["card_id"] in found]
+    return {
+        "studies": len(found),
+        "population_differs": sum(1 for a in appraised if not a["population_match"]),
+        "measures": sorted({m for measures in found.values() for m in measures}),
+        "designs": sorted({str(a["design"]) for a in appraised}),
+    }
+
+
+def _entry(
+    ws: Workspace,
+    h: dict[str, Any],
+    primary: str,
+    cards: list[dict[str, Any]],
+    appraisals: list[dict[str, Any]],
+) -> HypothesisEntry:
+    variables = h["variables"]
+    columns = [*variables["exposure"], *variables["outcome"], *variables["covariates"]]
+    return HypothesisEntry(
+        id=h["id"],
+        statement=h["statement"],
+        claim_key=h["claim_key"],
+        claim_type=h["claim_type"],
+        primary=h["id"] == primary,
+        draft_estimand=h["draft_estimand"],
+        variables=list(dict.fromkeys(columns)),
+        exposure=list(variables["exposure"]),
+        outcome=list(variables["outcome"]),
+        covariates=list(variables["covariates"]),
+        prediction=h["prediction"],
+        constructs=[c["concept"] for c in h["constructs"]],
+        confounders=h["confounders"],
+        prior_effect_range=h["prior_effect_range"],
+        literature_summary=literature_summary(cards, h["exposure"], h["outcome"], h["prediction"]),
+        falsification=h["falsify"]["text"],
+        contribution_type=h["contribution_type"],
+        origin=Origin(h["origin"]),
+        evidence_trail=h["evidence_trail"],
+        prior_art_summary=prior_art_summary(cards, appraisals, h["exposure"], h["outcome"]),
+        basis=h.get("basis"),
+        map_label=map_label(ws, h),
+        mechanism=h.get("mechanism"),
+    )
+
+
+def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
+    """The selected set; when no valid selection exists, the best set the stage holds (see
+    ``handover_selection``), its failed checks recorded as gaps; ``None`` with no hypothesis."""
+    selection = ws.get("selected_set") if check_selected_set(ws).ok else handover_selection(ws)
+    if selection is None:
+        return None
+    by_id = {h["id"]: h for h in ws.get("hypotheses") or []}
+    base = build_literature_base(ws)
+    appraisals = ws.get("appraisals") or []
+    return HypothesisSet(
+        id=HYPOTHESIS_SET_ID,
+        version=1,
+        pinned={**_pinned(ws), base.id: content_hash(base)},
+        hypotheses=[
+            _entry(ws, by_id[i], selection["primary"], ws.get("cards") or [], appraisals)
+            for i in selection["ids"]
+        ],
+        not_studied=list(selection.get("not_studied") or []),
+    )

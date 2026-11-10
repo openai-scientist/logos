@@ -51,7 +51,7 @@ def client_factory() -> ClientFactory:
             raise LLMConfigError(f"the {role.value} model API key is required")
         if not model.base_url:
             raise LLMConfigError(f"the {role.value} model base URL is required")
-        base = LLMConfig(base_url="http://unset.invalid", model="unset")
+        base = LLMConfig(base_url="https://unset.invalid", model="unset")
         try:
             cfg = llm_config_from(model, base)
         except ConfigError as exc:

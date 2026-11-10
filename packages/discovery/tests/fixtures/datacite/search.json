@@ -1,0 +1,55 @@
+{
+ "data": [
+  {
+   "id": "10.5281/zenodo.23587547",
+   "type": "dois",
+   "attributes": {
+    "doi": "10.5281/zenodo.23587547",
+    "titles": [
+     {
+      "title": "US Employer Cost Dataset 2026-2027 (Hiring Cost Atlas)"
+     }
+    ],
+    "publisher": "Zenodo",
+    "rightsList": [
+     {
+      "rightsIdentifierScheme": "SPDX",
+      "rightsUri": "https://creativecommons.org/licenses/by/4.0/legalcode",
+      "schemeUri": "https://spdx.org/licenses/",
+      "rights": "Creative Commons Attribution 4.0 International",
+      "rightsIdentifier": "cc-by-4.0"
+     }
+    ],
+    "url": "https://zenodo.org/doi/10.5281/zenodo.23587547",
+    "descriptions": [
+     {
+      "description": "What does an employee really cost a US employer, on top of pay? This dataset collects, for all 50 states, the District\nof Columbia, 12 cities with their own rules and the federal level, every official input needed to answer that:\n\n\n\nFederal payroll taxes: Social Security (rate and wage base, 2026 an",
+      "descriptionType": "Abstract"
+     }
+    ]
+   }
+  },
+  {
+   "id": "10.3886/e257805v1",
+   "type": "dois",
+   "attributes": {
+    "doi": "10.3886/e257805v1",
+    "titles": [
+     {
+      "lang": "en",
+      "title": "Form 1 Statement of Income"
+     }
+    ],
+    "publisher": "ICPSR - Interuniversity Consortium for Political and Social Research",
+    "rightsList": [],
+    "url": "https://www.datalumos.org/datalumos/project/257805/version/V1/view",
+    "descriptions": [
+     {
+      "description": "Revenues, expenses, gains, losses, and net income reported by public utilities on Page 114 of FERC Form 1. The data presented here is a subset of what is submitted in official filings and does not include footnote data. Please refer to the Commission's eForms portal or eLibrary site for official, co",
+      "descriptionType": "Abstract"
+     }
+    ]
+   }
+  }
+ ]
+}

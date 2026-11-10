@@ -1,0 +1,423 @@
+"""The artifacts the stage publishes, built from the workspace.
+
+The builders read the workspace loosely: the hand-off is built even when contract items are still
+open, and the run's gaps say what is missing. The data card stays the primary artifact; the runner
+and the later stages read it. It takes from the snapshot every field the snapshot states; the
+verdict and its rules, the researcher's answers and the access records are not in the snapshot, so
+those come from the workspace. The brief names the exact bytes of the card by their hash."""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any
+
+from logos_contract.artifacts import (
+    AccessRecord,
+    Chosen,
+    DataCard,
+    DatasetBrief,
+    Question,
+    Split,
+    SurveyDesign,
+)
+from logos_contract.handoff import DatasetSnapshot, Fitness
+from logos_contract.handoff_dataset import MIXED_UNIT, SCALE_SHIFT
+from logos_engine import StepError
+from logos_engine.harness import Workspace
+from logos_engine.store import encode, sha256
+from logos_tables.quality import suppress_together
+from logos_tables.split import split_seed
+
+from logos_dataset import record
+from logos_dataset.brief import render_brief
+from logos_dataset.card import render_markdown, without_small_changes
+from logos_dataset.derived import (
+    cleaned_card,
+    pair_fitness_of,
+    sensitivity_requests,
+    split_inputs,
+    timeline_of,
+    verdict,
+)
+from logos_dataset.figure import flow_svg
+from logos_dataset.jsonsafe import to_jsonable
+from logos_dataset.sensitive import marks_of, standing_marks
+from logos_dataset.tools.fitness import signal_not_fit
+from logos_dataset.tools.public import search_gaps
+from logos_dataset.workspace import (
+    DESIGN_FLAGS,
+    PRIMARY,
+    anomalies_of,
+    card_shown,
+    dictionary_of,
+    findings_of,
+    is_exploring,
+    limits_of,
+    outcome_column,
+    population_counts,
+    published_split,
+    question_rows,
+    sources_of,
+    survey_answers,
+    survey_design,
+)
+
+SNAPSHOT_ID = "dataset-snapshot"
+_CARD_ROLE = {"outcome": "target", "exposure": "input", "covariate": "input", "filter": "input"}
+#: Counts that can be small. The snapshot shows none of them between 1 and ``min_cell - 1``.
+_SMALL = ("failing", "below", "above", "n_missing", "n_changed", "rows_checked")
+#: What of a dictionary row stays in the workspace: the timeline publishes the time order.
+_WORKING_FIELDS = ("time_axis", "time_claim", "source_marks")
+#: The fields of a dictionary row whose source a later stage may need: the snapshot row carries
+#: ``origin``, the source mark of each (code, model, file, codebook or researcher).
+_ORIGIN_FIELDS = ("type", "meaning", "unit", "role")
+
+
+def _published_row(row: dict[str, Any]) -> dict[str, Any]:
+    marks = row.get("source_marks") or {}
+    origin = {f: marks[f] for f in _ORIGIN_FIELDS if marks.get(f)}
+    return {
+        **{k: v for k, v in row.items() if k not in _WORKING_FIELDS},
+        **({"origin": origin} if origin else {}),
+    }
+
+
+_STALE_SPLIT_GAP = (
+    "split: the split of this run was drawn for a table or a question that no longer stands, so "
+    "none is published and the later stages have no parts to read"
+)
+
+
+# -- data_card.json and data_card.md ----------------------------------------------------------
+
+
+NO_DATASET_CHOSEN = "NO_DATASET_CHOSEN"
+
+
+def validation_licence_gaps(ws: Workspace) -> list[str]:
+    """One gap per validation source with no recorded licence. The Platform sends the file of a
+    validation source without one and the source is never joined, so the work goes on."""
+    return [
+        f"source {s['id']}: the licence of this validation source is not recorded"
+        for s in sources_of(ws)
+        if s["role"] == "validation" and not s.get("licence")
+    ]
+
+
+def _attributes_of(snapshot: DatasetSnapshot) -> dict[str, Any]:
+    """The attributes the snapshot states of the primary source; empty before they are set."""
+    return next((s.get("attributes") or {} for s in snapshot.sources if s["id"] == PRIMARY), {})
+
+
+def _standing_split(ws: Workspace) -> dict[str, Any]:
+    """The split the run stands on; empty before the run decides one and when it was drawn for a
+    table or a question that no longer stands. The card and the snapshot both read this one, so no
+    later stage draws from a split the card does not state."""
+    stored: dict[str, Any] = ws.get("split") or {}
+    return stored if stored.get("inputs") == split_inputs(ws) else {}
+
+
+def _run_split(ws: Workspace) -> Split | None:
+    """The split the run uses, as the card states it: the seal records this digest. None when none
+    stands or when its counts are withheld and the card cannot state them."""
+    stored = _standing_split(ws)
+    if not stored:
+        return None
+    published = published_split(stored, limits_of(ws).min_cell)
+    if not published["parts"]:
+        return None
+    sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
+    return Split(
+        method=stored["method"],
+        unit_column=stored.get("unit_column"),
+        seed=split_seed(sha),
+        exploration_fraction=stored["fractions"].get("exploration", 0.0),
+        n_exploration=published["parts"].get("exploration", 0),
+        n_confirmation=published["parts"].get("confirmation", 0),
+        mask_sha256=stored["mask_digest"],
+    )
+
+
+def _card(ws: Workspace) -> DataCard:
+    if ws.get("data_card") is None:
+        # The run came without data and imported none: there is nothing to hand off.
+        searched = bool((ws.get("public_data") or {}).get("searches"))
+        raise StepError(
+            NO_DATASET_CHOSEN,
+            "No dataset was imported. "
+            + (
+                "The public datasets found are listed in candidates.md: request access to one, "
+                "or upload your own dataset, then start a new run."
+                if searched
+                else "Upload a dataset, then start a new run."
+            ),
+        )
+    cleaned = without_small_changes(cleaned_card(ws), ws.get("data_card"), limits_of(ws).min_cell)
+    card = DataCard.model_validate(card_shown(ws, cleaned))
+    card.split = _run_split(ws)
+    snapshot = build_snapshot(ws)
+    rows = {r["column"]: r for r in snapshot.dictionary}
+    for v in card.variables:
+        row = rows.get(v.name)
+        if row is None:
+            continue
+        # the dictionary owns the role: a model's role on the card counts for nothing
+        v.role = _CARD_ROLE.get(row.get("role"), "none")
+        if row.get("meaning"):  # the dictionary owns the meaning: a correction is made there
+            v.description = row["meaning"]
+    placed = snapshot.timeline.columns if snapshot.timeline else {}
+    gaps = [
+        f"dictionary: {column}: no place on the timeline"
+        for column, claim in placed.items()
+        if claim.status == "unknown" and rows[column].get("role") != "key"
+    ]
+    if ws.get("split") and not _standing_split(ws):
+        gaps.append(_STALE_SPLIT_GAP)
+    gaps += validation_licence_gaps(ws)
+    gaps += search_gaps(ws)
+    requirements = snapshot.cleaning_recipe.get("plan_requirements") or []
+    gaps += [f"plan: {p['what']}: {p['reason']}" for p in requirements]
+    gaps += [
+        f"{c['columns'][0]}: {c['flag']}"
+        for c in snapshot.data_checks
+        if c.get("kind") == "leakage_flag"
+    ]
+    if (attributes := _attributes_of(snapshot)) and not attributes.get("confirmed"):
+        gaps.append(
+            "source attributes: measurement, design, sampling, the larger set and whether the "
+            "sample represents it are the agent's reading; the researcher has not confirmed them"
+        )
+    answers = survey_answers(ws)
+    for v in card.variables:
+        roles = [DESIGN_FLAGS[f].replace("strata", "stratum") for f in v.flags if f in DESIGN_FLAGS]
+        if roles and v.name not in answers:
+            gaps.append(
+                f"survey design: {v.name} may be a {' or '.join(roles)} of the sample and the "
+                "researcher has not said; analyses do not use it"
+            )
+    if design := survey_design(ws):
+        card.design = SurveyDesign(**design)
+    card.sensitive = marks_of(ws)
+    card.gaps = list(dict.fromkeys([*card.gaps, *gaps]))
+    for entry in (ws.get("questions") or {}).get("access", []):
+        access = AccessRecord.model_validate(entry)
+        if access not in card.access:
+            card.access.append(access)
+    card.access += _early_reads(ws)
+    return card
+
+
+#: The checks of a unit problem that read the values of every numeric column before an outcome
+#: is defined. They stay on the outcome: a measurement error is not an estimate.
+_EARLY_READERS = (SCALE_SHIFT, MIXED_UNIT)
+
+
+def _early_reads(ws: Workspace) -> list[AccessRecord]:
+    """One record for each finding of ``_EARLY_READERS`` that names the column later defined as
+    the outcome: the check read that column's values before the plan was locked. Only the name of
+    the column, the column it was split by, the levels and the ratio or power are said."""
+    outcome = outcome_column(ws)
+    records = []
+    for a in anomalies_of(ws):
+        if a["kind"] not in _EARLY_READERS or not outcome or a["columns"][:1] != [outcome]:
+            continue
+        measure = (
+            f"power of ten {a['power']}" if a["kind"] == SCALE_SHIFT else f"ratio {a['ratio']:.0f}"
+        )
+        levels = f", levels {', '.join(map(str, a['levels']))}" if a.get("levels") else ""
+        records.append(
+            AccessRecord(
+                actor="code",
+                what=f"check {a['kind']} read the values of {outcome} before the outcome was "
+                "defined",
+                rows="all",
+                detail=f"{outcome} by {a['columns'][1]}{levels}; {measure}",
+            )
+        )
+    return records
+
+
+def build_data_card(ws: Workspace) -> dict[str, Any]:
+    return to_jsonable(_card(ws).model_dump(mode="json"))
+
+
+def build_final_card(ws: Workspace) -> dict[str, Any]:
+    """The hand-off at the end of the run. A not_fit verdict raises its signal here, so it
+    reaches the published metadata even when the agent never accepted the verdict."""
+    signal_not_fit(ws)
+    return build_data_card(ws)
+
+
+def _accepted(
+    ws: Workspace, computed: tuple[Fitness, list[str], list[str]] | None
+) -> dict[str, Any] | None:
+    """The researcher's stored acceptance when it accepted the verdict code computes now. A verdict
+    accepted before the question map, the split, the attributes or the recipe changed is no longer
+    the one published, so its acceptance does not carry over; the verdict is never accepted for the
+    researcher by anyone else."""
+    stored = ws.get("fitness")
+    if stored is None or computed is None or not stored.get("accepted"):
+        return None
+    if stored.get("accepted_by") != "researcher":
+        return None
+    kind, reasons, rules = computed
+    same = (stored["verdict"], stored["reasons"], stored["rules"]) == (kind.value, reasons, rules)
+    return stored if same else None
+
+
+def build_data_card_markdown(ws: Workspace) -> str:
+    computed = verdict(ws)
+    accepted = _accepted(ws, computed)
+    snapshot = build_snapshot(ws)
+    return render_markdown(
+        _card(ws),
+        fitness=computed,
+        accepted_by="researcher" if accepted is not None else None,
+        attributes=_attributes_of(snapshot),
+        snapshot=snapshot,
+        provenance=ws.get("provenance"),
+        meaning_sources=Counter(
+            (row.get("source_marks") or {}).get("meaning", "code") for row in dictionary_of(ws)
+        ),
+    )
+
+
+def build_flow_figure(ws: Workspace) -> str | None:
+    """The participant-flow figure; None while there is no question or no split to draw."""
+    if ws.get("data_card") is None:
+        return None
+    snapshot = build_snapshot(ws)
+    if not record.question_columns(snapshot) or not snapshot.split:
+        return None
+    card = _card(ws)
+    return flow_svg(
+        record.row_flow(card, snapshot),
+        record.missing_by_question(card, snapshot),
+        card.min_cell,
+        card.title,
+    )
+
+
+# -- dataset_snapshot.json --------------------------------------------------------------------
+
+
+def _scrub(node: Any, min_cell: int) -> Any:
+    """``node`` with every small count in ``_SMALL`` replaced by None."""
+    if isinstance(node, dict):
+        scrubbed = {k: _scrub(v, min_cell) for k, v in node.items()}
+        small = suppress_together({k: v for k, v in scrubbed.items() if k in _SMALL}, min_cell)
+        return {**scrubbed, **small}
+    if isinstance(node, list):
+        return [_scrub(v, min_cell) for v in node]
+    return node
+
+
+def _data_checks(ws: Workspace) -> list[dict]:
+    stored = ws.get("data_checks") or {"checks": [], "runs": {}}
+    listed: list[dict[str, Any]] = [
+        {**c, "run": stored["runs"].get(c["id"])} for c in stored["checks"]
+    ]
+    listed += [
+        {
+            "id": f"{w['kind']}:{'+'.join(w['columns'])}",
+            "kind": w["kind"],
+            "columns": w["columns"],
+            "reason": w["reason"],
+        }
+        for w in ws.get("check_waivers") or []
+    ]
+    listed += [
+        {
+            "id": f"leakage:{f['column']}",
+            "kind": "leakage_flag",
+            "columns": [f["column"]],
+            "flag": f["flag"],
+        }
+        for f in (ws.get("leakage") or {}).get("flags", [])
+    ]
+    return listed
+
+
+def build_snapshot(ws: Workspace) -> DatasetSnapshot:
+    min_cell = limits_of(ws).min_cell
+    outcome = outcome_column(ws)
+    attributes = ws.get("source_attributes")
+    # The later stages map the validation source's columns through its harmonisation pairs.
+    harmonisation = ws.get("harmonisation")
+    pairs_of = (
+        {harmonisation["source_id"]: {k: harmonisation[k] for k in ("pairs", "absent")}}
+        if harmonisation
+        else {}
+    )
+    accepted = _accepted(ws, verdict(ws)) is not None
+    sources = [
+        {
+            **s,
+            **({"tentative": False} if accepted else {}),
+            **({"attributes": attributes} if attributes and s["id"] == PRIMARY else {}),
+            **({"harmonisation": pairs_of[s["id"]]} if s["id"] in pairs_of else {}),
+        }
+        for s in sources_of(ws)
+    ]
+    rows = [
+        {
+            **r,
+            **(
+                {"defined_outcome": True}
+                if r["kind"] == "outcome" and outcome is not None and r.get("column") == outcome
+                else {}
+            ),
+            **population_counts(ws, r),
+        }
+        for r in question_rows(ws)
+    ]
+    snapshot = {
+        "id": SNAPSHOT_ID,
+        "version": 1,
+        "sources": sources,
+        "dictionary": [_published_row(r) for r in dictionary_of(ws)],
+        "cleaning_recipe": {
+            **(ws.get("cleaning_recipe") or {}),
+            "plan_requirements": ws.get("plan_requirements") or [],
+        },
+        "question_map": rows,
+        "split": published_split(_standing_split(ws), min_cell),
+        "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
+        "table_limits": computed[1] if (computed := verdict(ws)) else [],
+        "data_checks": _data_checks(ws),
+        "sensitive_columns": {m.column: m.kind for m in standing_marks(ws)},
+        "findings": findings_of(ws),
+        "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
+        "pair_fitness": [p.model_dump(mode="json") for p in pair_fitness_of(ws)],
+        "timeline": timeline.model_dump(mode="json") if (timeline := timeline_of(ws)) else None,
+    }
+    return DatasetSnapshot.model_validate(_scrub(to_jsonable(snapshot), min_cell))
+
+
+# -- brief.json and brief.md ------------------------------------------------------------------
+
+
+def _brief(ws: Workspace) -> DatasetBrief | None:
+    """The brief of an explore_dataset run whose question is chosen; no other run has one."""
+    outcome, doc = ws.get("outcome"), ws.get("questions")
+    if not is_exploring(ws) or not outcome or not doc:
+        return None
+    chosen = next((q for q in doc["questions"] if q["id"] == outcome.get("question_id")), None)
+    if chosen is None:
+        return None
+    return DatasetBrief(
+        data_card_sha256=sha256(encode(build_data_card(ws))),
+        questions=[Question.model_validate(q) for q in doc["questions"]],
+        chosen=Chosen(question_id=chosen["id"], text=chosen["text"], source="proposed"),
+        domains=list((ws.get("intent") or {}).get("domains", [])),
+    )
+
+
+def build_brief(ws: Workspace) -> dict[str, Any] | None:
+    brief = _brief(ws)
+    return None if brief is None else to_jsonable(brief.model_dump(mode="json"))
+
+
+def build_brief_markdown(ws: Workspace) -> str | None:
+    brief = _brief(ws)
+    return None if brief is None else render_brief(brief, _card(ws))

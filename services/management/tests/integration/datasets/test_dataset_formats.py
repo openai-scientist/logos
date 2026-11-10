@@ -5,12 +5,14 @@ import zipfile
 import pandas as pd
 import pyreadstat
 import pytest
+from logos_contract.data_content import content_sha256_of_stream
+from sqlalchemy import select
 
-from tests.helpers.datasets import stored_files, upload_dataset
+from management.datasets.models import DatasetVersion
+from tests.helpers.datasets import save, stored_files, upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
 from tests.helpers.projects import PROJECTS, code, create_project
-from tests.integration.datasets.test_dataset_policies import save
 
 FRAME = pd.DataFrame({"age": [21, 34, 29], "score": [1.5, 2.5, 3.5]})
 CSV3 = b"a,b\n1,2\n3,4\n5,6\n"
@@ -122,3 +124,15 @@ async def test_user_download_uses_the_file_media_type(harness: Harness, tmp_path
         assert download.content == content
         assert download.headers["content-type"] == "application/x-stata-dta"
         assert "s.dta" in download.headers["content-disposition"]
+
+
+async def test_an_uploaded_csv_stores_the_content_hash_and_a_workbook_or_archive_none(
+    harness: Harness, tmp_path
+):
+    response = await uploaded(harness, CSV3, "t.csv")
+    assert response.status_code == 201, response.text
+    async with harness.factory() as db:
+        (version,) = (await db.scalars(select(DatasetVersion))).all()
+    assert version.content_sha256 == content_sha256_of_stream(io.BytesIO(CSV3), "t.csv")
+    assert version.content_sha256 != version.sha256
+    assert content_sha256_of_stream(io.BytesIO(CSV3), "t.zip") is None

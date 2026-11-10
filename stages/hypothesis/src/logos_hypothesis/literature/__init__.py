@@ -1,6 +1,5 @@
-"""Literature retrieval, deduplication, BibTeX export and novelty assessment."""
+"""Literature retrieval and deduplication."""
 
-from logos_hypothesis.literature.citations import papers_to_bibtex
 from logos_hypothesis.literature.dedup import deduplicate
 from logos_hypothesis.literature.models import (
     Author,
@@ -23,5 +22,4 @@ __all__ = [
     "SourceStats",
     "build_literature",
     "deduplicate",
-    "papers_to_bibtex",
 ]

@@ -4,14 +4,13 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
-from starlette.requests import Request
 
 from management.core.security import token_digest
 from management.identity.models import AuthSession, User, UserPlatformRole
 from management.monitoring.router.admin_log_monitoring import stream_monitoring
 from management.monitoring.stream import MonitoringHub, monitoring_changed
 from tests.helpers.harness import Harness
-from tests.helpers.monitoring import login_admin, request_event
+from tests.helpers.monitoring import login_admin, request_event, request_for
 
 
 @pytest.mark.asyncio
@@ -61,29 +60,6 @@ async def test_postgres_monitoring_hub_registers_sync_termination_listener() -> 
     await hub.close()
 
 
-def _request_for(harness: Harness, cookie: str) -> Request:
-    return Request(
-        {
-            "type": "http",
-            "asgi": {"version": "3.0"},
-            "http_version": "1.1",
-            "method": "GET",
-            "scheme": "http",
-            "path": "/api/v1/admin/log-monitoring/stream",
-            "raw_path": b"/api/v1/admin/log-monitoring/stream",
-            "query_string": b"",
-            "headers": [
-                (b"origin", b"http://localhost:3000"),
-                (b"cookie", f"{harness.settings.session_cookie_name}={cookie}".encode()),
-            ],
-            "client": ("127.0.0.1", 12345),
-            "server": ("localhost", 3000),
-            "app": harness.app,
-            "state": {},
-        }
-    )
-
-
 @pytest.mark.asyncio
 async def test_monitoring_stream_sends_snapshot_committed_events_and_access_end(
     harness: Harness,
@@ -93,7 +69,7 @@ async def test_monitoring_stream_sends_snapshot_committed_events_and_access_end(
         cookie = client.cookies.get(harness.settings.session_cookie_name)
         assert cookie
         response = await stream_monitoring(
-            _request_for(harness, cookie),
+            request_for(harness, cookie),
             service_id=None,
             environment="test",
             limit=20,

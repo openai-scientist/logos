@@ -6,7 +6,7 @@ from management.identity.bootstrap_admin import bootstrap_admin
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
-from tests.helpers.research import ready_project, report, start_run
+from tests.helpers.research import RUN_BUDGET, ready_project, report, start_run
 
 USAGE = "/api/v1/admin/usage/projects"
 
@@ -44,7 +44,7 @@ async def test_platform_admin_sees_runs_and_tokens_per_project(harness: Harness)
         assert busy["run_count"] == 3
         assert busy["runs_by_status"] == {"completed": 1, "failed": 1, "running": 1}
         assert busy["tokens_used"] == 4_750
-        assert busy["token_budget"] == 16_000_000
+        assert busy["token_budget"] == 8_000_000 + 2 * RUN_BUDGET
         assert busy["last_run_at"] is not None
 
         found = (await admin_client.get(USAGE, params={"q": project["name"].upper()})).json()

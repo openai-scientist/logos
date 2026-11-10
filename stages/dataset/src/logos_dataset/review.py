@@ -1,0 +1,81 @@
+"""The independent review of the dataset snapshot: the Data Auditor reads what the later stages
+read about the data (dictionary, split, fitness) and code confirms each finding by its quote."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_engine.harness import Workspace, object_guard
+
+from logos_dataset.handoff import build_snapshot
+from logos_dataset.workspace import dictionary_of, shown_to_a_model
+
+OBJECT = "snapshot"
+#: The most characters of the snapshot the reviewer is shown; the parts it judges come first.
+#: A survey of 172 columns needs about 85,000 for its dictionary.
+MAX_CHARS = 100_000
+DUTY = (
+    "Check that every meaning, unit and role in the dictionary is supported by its source mark "
+    "(a codebook, a file attribute or the researcher), not guessed; that the split is free of "
+    "leakage (a column that stands for the outcome, a duplicate across parts); and that "
+    "pair_fitness states the limits of each pair (the reason of each side that is not ok) so "
+    "that a later stage does not read a claim ceiling as 'fit for any question'. The field "
+    "split.inputs.columns lists the columns whose completeness decides which rows count in the "
+    "split, so the outcome named there is not a model input and is not leakage. Read the "
+    "findings that code made (a code many rows share, columns that move almost together, a "
+    "column in another unit in some rows) and check that each is answered or stated."
+)
+# the parts the reviewer judges come first, so a cut at MAX_CHARS drops the profile, not them;
+# the short parts come before the dictionary, which grows with the width of the table
+_ORDER = (
+    "split",
+    "pair_fitness",
+    "source_roles",
+    "sources",
+    "findings",
+    "dictionary",
+    "data_checks",
+    "cleaning_recipe",
+    "question_map",
+    "table_model",
+    "profile",
+)
+
+
+def reviewed(ws: Workspace) -> dict[str, Any] | None:
+    """The snapshot the run hands off; ``None`` while no dataset is imported."""
+    if ws.get("data_card") is None:
+        return None
+    built = build_snapshot(ws).model_dump(mode="json")
+    # The source marks that the duty names stay in the workspace, with the tables and the profile.
+    built |= {
+        "dictionary": dictionary_of(ws),
+        "split": shown_to_a_model(ws, "split") or {},
+        **_working(ws),
+    }
+    # The contract leaves an empty pair_fitness or findings out of the dump.
+    return {key: built.get(key, []) for key in _ORDER}
+
+
+def _working(ws: Workspace) -> dict[str, Any]:
+    return {
+        "table_model": shown_to_a_model(ws, "table_model") or {},
+        "profile": shown_to_a_model(ws, "profile") or {},
+    }
+
+
+def readable(ws: Workspace) -> dict[str, Any]:
+    """The stored records the reviewer may read: the profile, whose aggregates the output shows
+    last and may cut. A profile holds no data row."""
+    return {"profile": _working(ws)["profile"]}
+
+
+AUDITOR = object_guard(
+    "the Data Auditor",
+    {"provenance", "measurement", "leakage", "fitness"},
+    DUTY,
+    reviewed,
+    object_name=OBJECT,
+    max_chars=MAX_CHARS,
+    records=readable,
+)

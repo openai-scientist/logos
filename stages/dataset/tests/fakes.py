@@ -17,6 +17,8 @@ from logos_engine import (
     UsageMeter,
 )
 
+from logos_dataset.settings import DatasetSettings
+
 SOURCES = {
     "complete the data card of a research dataset": "describe",
     "dataset-level fields": "dataset",
@@ -37,7 +39,8 @@ class Call:
 
     @property
     def variables(self) -> list[dict[str, Any]]:
-        return json.loads(self.user.split("Variables:\n", 1)[1])
+        framed = self.user.split("Variables:\n", 1)[1].strip()
+        return json.loads(framed.split("\n", 1)[1].rsplit("\n", 1)[0])  # between the marks
 
     @property
     def names(self) -> list[str]:
@@ -83,40 +86,30 @@ def default_dataset(call: Call) -> dict[str, Any]:
 
 
 def default_propose(call: Call) -> dict[str, Any]:
-    objective = "No objective was given" not in call.user
     questions = [
         {
             "id": "Q1",
             "text": "Does job satisfaction differ by remote work?",
-            "family": "difference",
-            "outcome": ["JobSat"],
-            "predictors": ["RemoteWork"],
+            "variables": ["JobSat", "RemoteWork"],
             "rationale": "It shows whether working remotely goes with satisfaction.",
             "matches_objective": False,
         },
         {
             "id": "Q2",
             "text": "Is job satisfaction associated with years of coding?",
-            "family": "association",
-            "outcome": ["JobSat"],
-            "predictors": ["YearsCode"],
+            "variables": ["JobSat", "YearsCode"],
             "rationale": "It shows whether experience goes with satisfaction.",
             "matches_objective": True,
         },
         {
             "id": "Q3",
-            "text": "Does job satisfaction relate to the free comment?",
-            "family": "association",
-            "outcome": ["JobSat"],
-            "predictors": ["Comment"],
-            "rationale": "It shows whether the comment goes with satisfaction.",
+            "text": "Do years of coding differ by remote work?",
+            "variables": ["YearsCode", "RemoteWork"],
+            "rationale": "It shows whether experience goes with working remotely.",
             "matches_objective": False,
         },
     ]
-    reply: dict[str, Any] = {"questions": questions}
-    if objective:
-        reply["unmeasured"] = ["salary"]
-    return reply
+    return {"questions": questions}
 
 
 class ScriptedLLM:
@@ -174,7 +167,8 @@ class Host(StandaloneHost):
             engine_key="dataset",
             logs=logs or MemoryLogStore(),
         )
-        self.settings = settings
+        self.settings = settings or DatasetSettings()
+        self.run_id = "run-1"  # the code of a framed text is fixed for a run, so a replay matches
 
     def llm(self, role: str) -> Any:
         return self.llm_tools(role)

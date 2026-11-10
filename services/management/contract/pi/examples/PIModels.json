@@ -1,11 +1,4 @@
 {
-  "critic": {
-    "api_key": "**********",
-    "base_url": null,
-    "extra": {},
-    "model": "critic-example",
-    "provider": "openai_compatible"
-  },
   "lead": {
     "api_key": "**********",
     "base_url": null,

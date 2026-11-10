@@ -31,7 +31,7 @@ async def test_terminal_event_closes_stage_without_phase_changed(
                 data={
                     "meta": json.dumps(
                         {
-                            "schema": "hypothesis.hypotheses/v1",
+                            "schema": "hypothesis.hypotheses/v2",
                             "version": 1,
                             "primary": True,
                             "filename": "hypotheses.json",

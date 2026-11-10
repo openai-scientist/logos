@@ -4,11 +4,14 @@ Every model allows extra fields, so hypothesis may add fields without a contract
 fields the consumer needs are required.
 """
 
-from typing import Literal
+from datetime import datetime
+from typing import Any, Literal
 
 from pydantic import ConfigDict, Field, model_validator
 
+from logos_contract.artifacts.discovery import NextRunDirection
 from logos_contract.base import HYPOTHESIS_HYPOTHESES, ContractModel
+from logos_contract.handoff import HypothesisBasis, MapLabel
 
 HYPOTHESIS_EVIDENCE = "hypothesis.evidence/v1"
 
@@ -17,7 +20,11 @@ __all__ = [
     "HYPOTHESIS_HYPOTHESES",
     "EvidenceCard",
     "Quantity",
+    "Construct",
+    "Falsify",
     "Hypothesis",
+    "NoveltyLog",
+    "HypothesisVariables",
     "EvidenceArtifact",
     "HypothesesArtifact",
 ]
@@ -46,15 +53,80 @@ class Quantity(ContractModel):
         return self
 
 
+class HypothesisVariables(ContractModel):
+    """Variables of the data card a dataset-backed hypothesis is about."""
+
+    outcome: list[str]
+    exposure: list[str]
+    covariates: list[str] = Field(default_factory=list)
+
+
+class Falsify(ContractModel):
+    """What result would show the hypothesis wrong, as a zone of the effect."""
+
+    text: str
+    zone: list[float | None] = Field(min_length=2, max_length=2)  # a None end is open
+    unit: str
+    within: list[float] | None = Field(default=None, min_length=2, max_length=2)
+
+
+class Construct(ContractModel):
+    """A concept the hypothesis is about and how well a variable of the card measures it."""
+
+    concept: str = Field(min_length=1)
+    variable: str | None = None
+    fit: Literal["direct", "proxy", "unmeasured"]
+
+    @model_validator(mode="after")
+    def _unmeasured_iff_no_variable(self) -> "Construct":
+        if (self.fit == "unmeasured") != (self.variable is None):
+            raise ValueError("a construct is unmeasured exactly when it has no variable")
+        return self
+
+
+class NoveltyLog(ContractModel):
+    """What the search for prior work looked at, so a reader can repeat it."""
+
+    papers_checked: int = Field(ge=0)
+    queries: list[str] = Field(default_factory=list)
+    sources: list[str] = Field(default_factory=list)
+    searched_at: datetime | None = None
+    closest: list[str] = Field(default_factory=list)  # card ids of the nearest prior work
+
+
 class Hypothesis(_Open):
     id: str = Field(min_length=1)  # stable across revisions: "H1", "H2", ...
     statement: str
+    prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"]
+    outcome: str = ""
+    exposure: str = ""
+    estimand: str = ""
+    equivalence_margin: float | None = None
+    variables: HypothesisVariables | None = None
+    falsify: Falsify
     evidence_refs: list[str] = Field(default_factory=list)  # EvidenceCard.card_id values
     quantities: list[Quantity] = Field(default_factory=list)
+    claim_type: Literal["association", "causal", "prediction"] = "association"
+    confounders: list[str] = Field(default_factory=list)  # variables of the card
+    constructs: list[Construct] = Field(default_factory=list)
+    origin: Literal["literature", "data", "student"] = "literature"
+    pattern_ids: list[str] = Field(default_factory=list)  # Pattern.pattern_id values, origin "data"
+    # why a claim already tested as not supported or trivial is proposed again
+    new_reason: str | None = None
+    novelty_log: NoveltyLog | None = None
+    rank: int | None = None
+    rank_keys: dict[str, Any] = Field(default_factory=dict)  # the computed facts the rank rests on
+    # Left out when unset, so an artifact saved before these fields existed reads the same.
+    basis: HypothesisBasis | None = Field(default=None, exclude_if=lambda value: value is None)
+    map_label: MapLabel | None = Field(default=None, exclude_if=lambda value: value is None)
+    mechanism: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class HypothesesArtifact(_Open):
-    hypotheses: list[Hypothesis] = Field(min_length=1)
+    #: Empty when the stage ended without a hypothesis; the artifact's gaps then say why.
+    hypotheses: list[Hypothesis]
+    # directions that need a public dataset outside the run, for a later run
+    next_run_directions: list[NextRunDirection] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _ids_are_unique(self) -> "HypothesesArtifact":
@@ -76,6 +148,8 @@ class EvidenceCard(_Open):
     metrics: str | None = None
     findings: str | None = None
     limitations: str | None = None
+    abstract: str | None = None  # the paper's abstract, the source every quote is checked against
+    quotes: dict[str, list[str]] = Field(default_factory=dict)  # the abstract's words per field
     hypothesis_ids: list[str] = Field(default_factory=list)  # Hypothesis.id values citing it
 
 

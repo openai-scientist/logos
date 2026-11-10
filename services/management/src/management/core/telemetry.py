@@ -104,18 +104,6 @@ CATALOGUE: dict[str, EventSpec] = {
 }
 # Periodic samples feed metrics, not the log feed.
 SAMPLE_EVENT_TYPES = frozenset({"resource.sampled", "integration.queue.sampled"})
-# Types an engine may send through the internal telemetry ingress.
-ENGINE_EVENT_TYPES = frozenset(
-    {
-        "engine.request.completed",
-        "engine.request.failed",
-        "engine.contract_mismatch",
-        "engine.callback_failed",
-        "service.started",
-        "service.ready",
-        "service.stopped",
-    }
-)
 
 
 def bounded_text(value: str | None, limit: int) -> str | None:
