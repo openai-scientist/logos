@@ -12,7 +12,9 @@ of a call follows from those groups and the column roles:
 
 A call before unseal may read up to ``MAX_BEFORE_UNSEAL``; after unseal every tier is allowed.
 I3 is refused before unseal unless the ask reads a table whose exposure is scrambled
-(``TableAsk.scramble_exposure``); I4 and I5 are refused before unseal even then.
+(``TableAsk.scramble_exposure``); I4 and I5 are refused before unseal even then. The one exception
+is ``exposure_scan`` over the exploration rows alone: those rows are set aside to be read, and no
+confirmation or reserve row is among them.
 
 A column that only picks or keys rows (``OP_SELECTS``) is not read jointly: a population filter
 picks rows, and the unit column of ``unit_icc`` is a key, so the share of the outcome between units
@@ -133,6 +135,14 @@ def _cross_rules(args: dict[str, Any]) -> list[list[str]]:
     return [sorted(read - blind)]
 
 
+def _exposure_scan(args: dict[str, Any]) -> list[list[str]]:
+    exposures = list(map(str, args.get("exposures", [])))
+    return [
+        [str(o), *exposures, *map(str, args.get("adjust", {}).get(o, []))]
+        for o in args.get("outcomes", [])
+    ]
+
+
 #: The groups of columns each operation of ``OPS`` reads jointly. The operations that give counts,
 #: rates of missing cells, hashes or the table as a whole read no group.
 OP_READS: dict[str, Reads] = {
@@ -154,6 +164,7 @@ OP_READS: dict[str, Reads] = {
     "dominance": _dominance,
     "screening": _screening,
     "cross_rules": _cross_rules,
+    "exposure_scan": _exposure_scan,
 }
 
 
@@ -176,11 +187,22 @@ FLAG_ONLY = frozenset({"leakage"})
 #: the call does not declare is read with the other columns.
 DECLARES_OUTCOMES = frozenset({"screening"})
 
+#: The operation that reads each outcome it names with each exposure it names.
+EXPOSURE_SCAN = "exposure_scan"
+
+
+def _scans_exploration(call: TableCall) -> bool:
+    """Whether ``call`` is the exposure scan of the exploration rows and of no others."""
+    parts = (call.args.get("rows") or {}).get("parts")
+    return call.op == EXPOSURE_SCAN and parts == ["exploration"]
+
 
 def tier_of(call: TableCall, outcome: str | None = None, exposure: str | None = None) -> InfoTier:
     """The tier of ``call``. The outcome and exposure the call names itself win over the given
     ones, which are the roles of the run."""
     args = call.args
+    if call.op == EXPOSURE_SCAN:
+        return InfoTier.I4 if _scans_exploration(call) else InfoTier.I5
     own_outcome = args.get("outcome")
     outcome = _name(own_outcome) if own_outcome is not None else outcome
     own_exposure = args.get("exposure")
@@ -215,4 +237,7 @@ def refused_before_unseal(ask: TableAsk, scrambled: bool = False) -> list[bool]:
     if ask.unsealed:
         return [False] * len(ask.calls)
     ceiling = InfoTier.I3 if scrambled and ask.exposure is not None else MAX_BEFORE_UNSEAL
-    return [tier_of(c, ask.outcome, ask.exposure) > ceiling for c in ask.calls]
+    return [
+        tier_of(c, ask.outcome, ask.exposure) > ceiling and not _scans_exploration(c)
+        for c in ask.calls
+    ]

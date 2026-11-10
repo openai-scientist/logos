@@ -61,6 +61,34 @@ def test_rows_with_the_confirmation_part_read_at_the_highest_tier():
     assert tier_of(call, outcome="y", exposure="x") == InfoTier.I5
 
 
+def _scan(parts: list[str] | None) -> TableCall:
+    args = {"outcomes": ["y"], "exposures": ["x"], "min_rows": 30, "min_cell": 5}
+    if parts is not None:
+        args["rows"] = {"seed_sha256": "0" * 64, "fractions": {}, "parts": parts}
+    return TableCall(op="exposure_scan", args=args)
+
+
+def test_the_exploration_scan_alone_reads_an_outcome_relation_before_unseal():
+    allowed = _scan(["exploration"])
+    assert tier_of(allowed) == InfoTier.I4
+    relation = TableCall(
+        op="relations",
+        args={"columns": [], "related": ["y", "x"], "min_cell": 5, "max_levels": 5},
+    )
+    # the same tier stays refused for any other operation, whatever its rows
+    ask = TableAsk(filename="t.csv", calls=[allowed, relation], outcome="y", exposure="x")
+    assert tier_of(relation, outcome="y", exposure="x") == InfoTier.I4
+    assert refused_before_unseal(ask) == [False, True]
+
+
+@pytest.mark.parametrize("parts", [None, ["confirmation"], ["reserve"], ["exploration", "reserve"]])
+def test_a_scan_of_any_other_rows_is_the_highest_tier_and_refused_before_unseal(parts):
+    call = _scan(parts)
+    assert tier_of(call) == InfoTier.I5  # even when the run names no outcome
+    ask = TableAsk(filename="t.csv", calls=[call])
+    assert refused_before_unseal(ask) == [True]
+
+
 def test_only_an_exposure_filter_makes_a_distribution_a_joint_read():
     args = {
         "columns": [{"name": "y", "kind": "numeric"}],

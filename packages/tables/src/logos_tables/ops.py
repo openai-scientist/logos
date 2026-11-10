@@ -25,7 +25,7 @@ from logos_tables.checks import DataCheck, order_candidates, run_check
 from logos_tables.collinearity import collinearity
 from logos_tables.covariate_screen import covariate_screen
 from logos_tables.cross_rules import cross_rule_candidates
-from logos_tables.dominance import dominance
+from logos_tables.dominance import EXPLORATION, EXPLORATION_ONLY, dominance
 from logos_tables.harmonise import is_numeric, level_set, overlap_share, range_overlap
 from logos_tables.imputation import ImputationError, sensitivity
 from logos_tables.keys import key_report
@@ -52,7 +52,7 @@ from logos_tables.quality import (
     text_variants,
 )
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash, kept_words
-from logos_tables.relations import UNKNOWN_COLUMN, relations
+from logos_tables.relations import UNKNOWN_COLUMN, Rows, _numbers, _part_rows, relations
 from logos_tables.screening import screening
 from logos_tables.split import PART_NAMES, mask_digest, parts_shared, split_labels
 from logos_tables.unit_icc import unit_icc
@@ -193,6 +193,10 @@ class _ExposureScan(BaseModel):
     cluster: str | None = None  # standard errors are clustered by the units of this column
     min_rows: int = Field(ge=3)  # complete rows a test needs
     min_cell: int = Field(ge=1)  # rows an arm of a two-valued exposure needs
+
+
+class _ExplorationScan(_ExposureScan):
+    rows: Rows  # required: a table job scans only the exploration part
 
 
 class _TableOne(BaseModel):
@@ -554,8 +558,8 @@ def impute_sensitivity(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
 
 
 def exposure_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
-    """The operation ``exposure_scan``. It is not in ``OPS`` yet, for the reason given at
-    ``impute_sensitivity``.
+    """The scan over a frame a stage already holds; ``exploration_scan`` is the one a table job
+    can ask for.
 
     Each outcome fitted on each exposure with the covariates of that outcome (least squares,
     robust standard errors, see ``association``). An answer holds, for each test, the exposure
@@ -589,6 +593,40 @@ def exposure_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             "skipped": skipped,
         }
     }
+
+
+def exploration_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``exposure_scan`` of a table job: the scan of ``exposure_scan`` over the
+    exploration rows of the split and no other. Any other ``rows`` answer a fixed reason, whatever
+    the state of the run, so no table job scans a confirmation or a reserve row. The answer also
+    states the rows of the part (``n_rows``)."""
+    a = _ExplorationScan.model_validate(args)
+    if a.rows.parts != [EXPLORATION]:
+        return {"exposure_scan": {"reason": EXPLORATION_ONLY}}
+    named = {
+        *a.outcomes,
+        *a.exposures,
+        *(c for columns in a.adjust.values() for c in columns),
+        *([a.cluster] if a.cluster else []),
+        *([a.rows.unit_column] if a.rows.unit_column else []),
+    }
+    if not named <= {str(c) for c in frame.columns}:
+        return {"error": UNKNOWN_COLUMN}
+    part = _part_rows(frame, a.rows)
+    found = exposure_scan(_as_numbers(part, a), args)
+    return {"exposure_scan": {**found["exposure_scan"], "n_rows": len(part)}}
+
+
+def _as_numbers(part: pd.DataFrame, a: _ExplorationScan) -> pd.DataFrame:
+    """The rows with the outcomes and exposures read as numbers, since a file gives its cells as
+    text and a scan fits numbers. A cell that is no number is missing. A covariate is read as
+    numbers only when every filled cell of it is one; otherwise its levels are indicators."""
+    columns = {c: _numbers(part[c], []) for c in {*a.outcomes, *a.exposures}}
+    for covariate in {c for names in a.adjust.values() for c in names}:
+        numbers = _numbers(part[covariate], [])
+        if numbers.notna().sum() == part[covariate].notna().sum():
+            columns[covariate] = numbers
+    return part.assign(**columns)
 
 
 _TERTILES = {2: ("low", "high"), 3: ("low", "middle", "high")}
@@ -684,6 +722,7 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "dominance": dominance,
     "screening": screening,
     "cross_rules": _cross_rules,
+    "exposure_scan": exploration_scan,
 }
 
 
