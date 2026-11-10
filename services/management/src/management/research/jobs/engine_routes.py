@@ -47,7 +47,7 @@ async def submit(
             "JOB_DATASET_MISMATCH",
             "The job names a dataset version that is not the run's. Use the run's dataset version.",
         )
-    if why := scan_rules.refusal(engine_key, body):
+    if why := await scan_rules.refusal(db, engine_key, run, body):
         raise APIError(403, "SCAN_NOT_ALLOWED", why)
     # The level of disclosure comes from the dataset version, never from the engine's body.
     version = await db.get(DatasetVersion, UUID(body.dataset_version_id))
