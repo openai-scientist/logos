@@ -13,6 +13,7 @@ from logos_hypothesis.evidence.evidence_map import (
     check_map,
     contribution_type,
     map_tools,
+    prior_effect_range,
 )
 from logos_hypothesis.evidence.models import (
     Appraisal,
@@ -258,6 +259,27 @@ def test_check_map_is_green_after_build_and_red_after_a_tampered_count():
     assert "size x satisfaction" in result.reason
 
 
+def test_code_builds_the_map_only_when_cards_and_appraisals_are_final_and_the_map_is_stale(
+    monkeypatch,
+):
+    from logos_engine.harness import CheckResult
+
+    from logos_hypothesis.evidence import evidence_map
+    from logos_hypothesis.evidence.evidence_map import build_map_call
+
+    ws = full_workspace()
+    final = lambda _: CheckResult(True)  # noqa: E731 - the real checks are tested with the cards
+    monkeypatch.setattr(evidence_map, "check_cards", lambda _: CheckResult(False, "no card"))
+    monkeypatch.setattr(evidence_map, "check_appraisal", final)
+    assert build_map_call(ws) is None  # the cards are not final
+    monkeypatch.setattr(evidence_map, "check_cards", final)
+    assert build_map_call(ws)[0] == "build_map"
+    run_tool(ws)
+    assert build_map_call(ws) is None  # built and current
+    ws.put("appraisals", [], Actor.agent)
+    assert build_map_call(ws) is not None  # the stored map no longer matches
+
+
 def test_check_map_is_red_when_the_cards_change_after_the_build():
     ws = full_workspace()
     run_tool(ws)
@@ -352,6 +374,32 @@ def test_a_cell_with_no_card_and_none_unplaced_is_a_true_gap():
     assert {tuple(c.gaps) for c in m.cells} == {(GapType.no_studies,)}
 
 
+def _log(*entries: tuple[str, str, str]) -> list[dict[str, Any]]:
+    return [
+        {"round": 1, "query": query, "source": source, "error": error, "hits": 0}
+        for query, source, error in entries
+    ]
+
+
+def test_an_empty_cell_is_a_true_gap_only_when_two_sources_answered_for_it():
+    query = "Org size and Working hours"
+    two = _log((query, "openalex", ""), (query, "arxiv", ""))
+    one = _log((query, "openalex", ""), (query, "semantic_scholar", "HTTP 429"))
+    other = _log(("Remote work and Job satisfaction", "openalex", ""))
+    for log, answered, kind in (
+        (two, 2, ContributionType.true_gap),
+        (one, 1, ContributionType.search_limited),
+        (other, 0, ContributionType.search_limited),
+    ):
+        cell = cell_of(
+            build_map(PROTOCOL, CARDS, APPRAISALS, None, search_log=log), "size", "hours"
+        )
+        assert cell.sources_answered == answered and contribution_type(cell) == kind
+    unknown = cell_of(build_map(PROTOCOL, CARDS, APPRAISALS, None), "size", "hours")
+    assert unknown.sources_answered is None
+    assert contribution_type(unknown) == ContributionType.true_gap
+
+
 # -- risk of bias and population ------------------------------------------------------------------
 
 
@@ -374,3 +422,38 @@ def test_the_map_reports_the_share_of_cards_whose_population_does_not_match():
     assert cell_of(m, "remote", "satisfaction").population_mismatch_share == 0.0
     assert cell_of(m, "size", "hours").population_mismatch_share is None
     assert build_map(PROTOCOL, CARDS, [], None).population_mismatch_share is None
+
+
+def _numbered(card_id: str, value: float | None, measure: str = "Correlation") -> dict[str, Any]:
+    effect = {
+        "exposure": "remote",
+        "outcome": "satisfaction",
+        "measure": measure,
+        "value": value,
+        "direction": "positive",
+        "quote": "r",
+    }
+    return {"card_id": card_id, "effects": [effect]}
+
+
+def test_the_prior_effect_range_is_the_numbers_the_cited_cards_quote_in_one_measure():
+    cards = [
+        _numbered("c1", 0.12),
+        _numbered("c2", 0.30, "correlation"),
+        _numbered("c3", 2.0, "odds ratio"),
+        _numbered("c4", 0.9),
+        _numbered("c5", None),
+    ]
+    found = prior_effect_range(cards, ["c1", "c2", "c3", "c5"], "remote", "satisfaction")
+    assert found == {
+        "measure": "correlation",
+        "low": 0.12,
+        "high": 0.30,
+        "card_ids": ["c1", "c2"],
+    }
+
+
+def test_the_prior_effect_range_is_none_without_a_quoted_number_for_the_pair():
+    assert prior_effect_range([_numbered("c1", None)], ["c1"], "remote", "satisfaction") is None
+    assert prior_effect_range([_numbered("c1", 0.1)], ["c1"], "size", "satisfaction") is None
+    assert prior_effect_range([_numbered("c1", 0.1)], [], "remote", "satisfaction") is None

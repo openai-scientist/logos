@@ -80,6 +80,10 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="The search can miss a paper, or find one that does not really test the same thing.",
     ),
     "hypothesis.select_set": Checkpoint(
+        idea=(
+            "A claim fixed in advance is a confirmatory test; a claim found while looking at "
+            "the data is exploratory and counts for less (Wagenmakers et al., 2012)."
+        ),
         decides="Choose which hypotheses go on to experiment design, and which one is primary.",
         why="Only the chosen hypotheses are designed and tested. The primary one carries the "
         "main claim of the study.",

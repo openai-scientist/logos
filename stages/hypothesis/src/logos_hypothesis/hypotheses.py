@@ -7,6 +7,7 @@ not back."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
@@ -18,11 +19,14 @@ from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
+from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import BaseModel, Field
 
-from logos_hypothesis.evidence.evidence_map import contribution_type
+from logos_hypothesis import coverage
+from logos_hypothesis.evidence.evidence_map import contribution_type, prior_effect_range
 from logos_hypothesis.evidence.models import MapCell, Protocol
+from logos_hypothesis.evidence.protocol import cells_to_search
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort, make_paper_id
 from logos_hypothesis.settings import HypothesisSettings
@@ -67,7 +71,11 @@ class Estimand(BaseModel):
 
 
 class ProposeArgs(BaseModel):
-    statement: str
+    statement: str = Field(
+        description="The claim in one or two plain sentences: what is tested and the expected "
+        "direction. No analysis steps, data audits or split plans; the estimand and the "
+        "falsification hold those."
+    )
     claim_type: Literal["association", "causal", "prediction"]
     exposure: str = Field(description="Key of an exposure concept of the protocol (a map cell).")
     outcome: str = Field(description="Key of an outcome concept of the protocol (a map cell).")
@@ -86,9 +94,31 @@ class PriorArtArgs(BaseModel):
     hypothesis_id: str
 
 
+class Dropped(BaseModel):
+    id: str
+    reason: str = Field(description="Why this hypothesis is left out, in one short plain sentence.")
+
+
+class NotStudied(BaseModel):
+    target: str | list[str] = Field(
+        description="A cell as 'exposure label x outcome label', or a dataset column; a list "
+        "names many targets that share the reason."
+    )
+    reason: str = Field(description="Why the review does not study it, in one short sentence.")
+
+
 class SelectArgs(BaseModel):
     ids: list[str]
     primary: str
+    dropped: list[Dropped] = Field(
+        default_factory=list,
+        description="Every proposed hypothesis you do not select, each with a short reason.",
+    )
+    not_studied: list[NotStudied] = Field(
+        default_factory=list,
+        description="Every testable target with no hypothesis (a protocol cell, or a dataset "
+        "column that is in no concept), each with a short reason.",
+    )
 
 
 class _PriorArtAnswer(BaseModel):
@@ -126,8 +156,11 @@ def _offered_pairs(ws: Workspace) -> int:
 
 
 def _wanted_pairs(ws: Workspace) -> int:
+    """``hypotheses_min``. It falls to the smallest set when the researcher refused a selection
+    with words: the researcher's words rule, and the breadth they gave up is a recorded gap."""
     limits = ws.get("limits") or {}
-    return limits.get("hypotheses_min", HypothesisSettings().hypotheses_min)
+    asked = limits.get("hypotheses_min", HypothesisSettings().hypotheses_min)
+    return MIN_SET if ws.researcher_words(SELECT_SET) else asked
 
 
 def _pool_floor(ws: Workspace) -> int:
@@ -140,6 +173,42 @@ def _selection_floor(ws: Workspace) -> int:
     """The least number of distinct pairs a selection holds: ``hypotheses_min``, capped by the
     pairs of the pool."""
     return min(_wanted_pairs(ws), len({_pair(h) for h in _hypotheses(ws)}))
+
+
+def breadth_gaps(ws: Workspace) -> list[str]:
+    """A selection that holds fewer pairs than ``hypotheses_min`` because the researcher refused
+    a selection with words is a gap that quotes them."""
+    words = ws.researcher_words(SELECT_SET)
+    selected = ws.get("selected_set")
+    if not words or selected is None:
+        return []
+    asked = (ws.get("limits") or {}).get("hypotheses_min", HypothesisSettings().hypotheses_min)
+    by_id = {h["id"]: h for h in _hypotheses(ws)}
+    held = len({_pair(by_id[i]) for i in selected["ids"] if i in by_id})
+    floor = min(asked, _offered_pairs(ws))
+    if held >= floor:
+        return []
+    return [
+        f"the selection holds {held} exposure-outcome pairs, fewer than the {floor} that "
+        f'hypotheses_min asks, because the researcher wrote: "{words[-1]}"'
+    ]
+
+
+def outcome_gaps(ws: Workspace) -> list[str]:
+    """A kept selection that reads none of an outcome of the question is a known risk."""
+    selected = ws.get("selected_set")
+    if selected is None:
+        return []
+    one = len(outcome_needs(ws)) == 1
+    return [
+        f"none of the selected hypotheses reads {_named(need)}, "
+        f"{_whose(need, one, 'the researcher approved in the dataset stage')}"
+        for need in unread_outcomes(ws, selected["ids"])
+    ]
+
+
+def selection_gaps(ws: Workspace) -> list[str]:
+    return breadth_gaps(ws) + outcome_gaps(ws)
 
 
 def _after_outcome(h: dict[str, Any], dictionary: dict[str, dict[str, Any]]) -> list[str]:
@@ -263,7 +332,9 @@ def record_hypothesis(
             ContributionType.user_defined if user else contribution_type(cell)
         ).value,
         "claim_key": claim_key([args.exposure], [args.outcome], args.prediction),
-        "prior_effect_range": None,
+        "prior_effect_range": prior_effect_range(
+            ws.get("cards") or [], list(args.card_ids), args.exposure, args.outcome
+        ),
         "evidence_trail": [
             {
                 "cell": {"exposure": args.exposure, "outcome": args.outcome},
@@ -384,9 +455,24 @@ def _prior_art(
 # -- the selected set ---------------------------------------------------------------------------
 
 
-def _set_problems(ws: Workspace, ids: list[str], primary: str) -> list[str]:
+def _set_problems(
+    ws: Workspace,
+    ids: list[str],
+    primary: str,
+    dropped: list[dict[str, Any]],
+    not_studied: list[dict[str, Any]],
+) -> list[str]:
     by_id = {h["id"]: h for h in _hypotheses(ws)}
     problems: list[str] = []
+    explained = {str(d.get("id")) for d in dropped if str(d.get("reason") or "").strip()}
+    if unexplained := [i for i in by_id if i not in ids and i not in explained]:
+        problems.append(
+            f"these proposed hypotheses are neither selected nor dropped with a reason: "
+            f"{unexplained}; list each in dropped with a short reason"
+        )
+    stray = [str(d.get("id")) for d in dropped if d.get("id") not in by_id or d.get("id") in ids]
+    if stray:
+        problems.append(f"dropped lists hypotheses that do not exist or are selected: {stray}")
     if len(ids) < MIN_SET:
         problems.append(f"select at least {MIN_SET} hypotheses")
     if unknown := [i for i in ids if i not in by_id]:
@@ -404,22 +490,243 @@ def _set_problems(ws: Workspace, ids: list[str], primary: str) -> list[str]:
         )
     if primary not in ids:
         problems.append(f"the primary hypothesis {primary!r} must be one of the selected ones")
-    return problems
+    return problems + coverage.problems(ws, not_studied, ids)
+
+
+_DIRECTION = {
+    "> 0": "higher exposure, higher outcome",
+    "< 0": "higher exposure, lower outcome",
+    "!= 0": "a difference in either direction",
+    "≈ 0": "no meaningful difference",
+}
+#: The most characters of the question the selection words may fill.
+_QUESTION_LIMIT = 1800
+_COVARIATES_SHOWN = 4
+_PRIOR_ART_TITLE = 60
+#: How many times a selection that reads none of an outcome of the question was sent back. It is
+#: kept in the workspace because a guard sees no decision log.
+OUTCOME_REFUSALS = "outcome_refusals"
+
+
+def _clip(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+def _columns(h: dict[str, Any], side: str) -> str:
+    return ", ".join(h["variables"][side]) or h[side]
+
+
+def _why(h: dict[str, Any], limit: int) -> str:
+    """The first sentence of the statement when it ends within ``limit`` characters, else empty:
+    a sentence is never cut in the middle, and a later sentence (a plan for the analysis) is never
+    shown."""
+    text = " ".join(str(h.get("statement") or "").split())
+    end = re.search(r"[.!?](?:\s|$)", text)
+    sentence = text[: end.end()].strip() if end else ""
+    return sentence if sentence and len(sentence) <= limit else ""
+
+
+def _prior_art_label(h: dict[str, Any]) -> str:
+    art = h.get("prior_art")
+    if art:
+        return f"a paper tests it ({_clip(str(art.get('title') or ''), _PRIOR_ART_TITLE)})"
+    return str(h.get("contribution_type") or "not set").replace("_", " ")
+
+
+def _covariates(h: dict[str, Any]) -> str:
+    names = h["variables"].get("covariates") or []
+    if not names:
+        return "no covariates"
+    more = len(names) - _COVARIATES_SHOWN
+    shown = ", ".join(names[:_COVARIATES_SHOWN])
+    return f"covariates {shown}" + (f" and {more} more" if more > 0 else "")
+
+
+def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
+    """One selected hypothesis from its stored fields, by code. The only model words are the first
+    sentence of its statement, when that sentence is short."""
+    line = (
+        f"- {h['id']}{' (primary)' if primary else ''}: {_columns(h, 'exposure')} -> "
+        f"{_columns(h, 'outcome')}; expects {_DIRECTION.get(h['prediction'], h['prediction'])}; "
+        f"{h.get('claim_type') or 'claim'}; {_covariates(h)}; prior art: {_prior_art_label(h)}."
+    )
+    why = _why(h, why_limit)
+    return f"{line} Why: {why}" if why else line
+
+
+def outcome_needs(ws: Workspace) -> list[dict[str, Any]]:
+    """One entry per outcome requirement of the question map: the columns that can answer it, and
+    whether the researcher chose it. The map comes from the agent of the dataset stage; only the
+    column the researcher defined there is theirs, and it alone answers its requirement. Any column
+    answers another requirement."""
+    needs: dict[str, dict[str, Any]] = {}
+    for row in (ws.get("snapshot") or {}).get("question_map") or []:
+        if row.get("kind") != "outcome" or not row.get("column"):
+            continue
+        column = str(row["column"])
+        need = needs.setdefault(
+            str(row.get("requirement") or column), {"columns": [], "approved": False}
+        )
+        if row.get("defined_outcome"):
+            need.update(columns=[column], approved=True)
+        elif not need["approved"] and column not in need["columns"]:
+            need["columns"].append(column)
+    return list(needs.values())
+
+
+def _named(need: dict[str, Any]) -> str:
+    return " or ".join(need["columns"])
+
+
+def _whose(need: dict[str, Any], one: bool, approved: str) -> str:
+    """The outcome said by whose it is: only a defined outcome is the researcher's."""
+    if not need["approved"]:
+        return "an outcome the question names"
+    return f"{'the outcome' if one else 'an outcome'} {approved}"
+
+
+def _reads(h: dict[str, Any], column: str) -> bool:
+    return column in h["variables"]["outcome"]
+
+
+def _outcome_is_testable(ws: Workspace, column: str) -> bool:
+    """A testable target on the outcome exists: a proposed hypothesis that reads it, or a cell of
+    the protocol whose outcome concept lists the column and whose exposure concept lists one."""
+    if any(_reads(h, column) for h in _hypotheses(ws)):
+        return True
+    raw = ws.get("protocol")
+    if raw is None:
+        return False
+    protocol = Protocol.model_validate(raw)
+    return any(
+        column in outcome.columns
+        for _, outcome in cells_to_search(protocol.exposures, protocol.outcomes, True)
+    )
+
+
+def unread_outcomes(ws: Workspace, ids: list[str]) -> list[dict[str, Any]]:
+    """Each outcome requirement with a testable target that no selected hypothesis reads. Words the
+    researcher typed about the selection rule over them, so then none."""
+    if ws.researcher_words(SELECT_SET):
+        return []
+    chosen = [h for h in _hypotheses(ws) if h["id"] in ids]
+    found = []
+    for need in outcome_needs(ws):
+        testable = [c for c in need["columns"] if _outcome_is_testable(ws, c)]
+        if testable and not any(_reads(h, c) for h in chosen for c in testable):
+            found.append({**need, "columns": testable})
+    return found
 
 
 def describe_selection(args: SelectArgs) -> str:
-    """The selection in plain words for the researcher who approves it."""
-    return f"Hypotheses {', '.join(args.ids)}, with {args.primary} as the primary one."
+    """The selection in plain words for the researcher who approves it: each selected hypothesis
+    from its stored fields (exposure, outcome, expected direction, claim kind, covariates, prior
+    art label) with at most one short model sentence, then each one left out with the agent's
+    reason, then the targets the review did not study. A selection that reads none of the outcome
+    the researcher approved says so first. Long text is cut so the question stays short."""
+    ws = current_workspace()
+    by_id = {h["id"]: h for h in _hypotheses(ws)}
+    reasons = {d.id: d.reason for d in args.dropped}
+    left_out = [i for i in by_id if i not in args.ids]
+    entries = [n.model_dump() for n in args.not_studied]
+    mismatch = unread_outcomes(ws, list(args.ids))
+    one = len(outcome_needs(ws)) == 1
+    note = (
+        [
+            f"None of these reads {_whose(need, one, 'you chose')} ({_named(need)})."
+            for need in mismatch
+        ]
+        if mismatch
+        else []
+    )
+    text = ""
+    for limit in (140, 80, 0):
+        chosen = [
+            _chosen_line(by_id[i], i == args.primary, limit)
+            if i in by_id
+            else f"- {i}: not a proposed hypothesis"
+            for i in args.ids
+        ]
+        studied_rows, studied_head = coverage.question_rows(ws, entries, args.ids, 200)
+        shown, shown_studied = len(left_out), len(studied_rows)
+        while True:
+            rows = [
+                f"- {i}: {_columns(by_id[i], 'exposure')} -> {_columns(by_id[i], 'outcome')}. "
+                f"Left out because: {_clip(reasons.get(i) or 'no reason given', 100)}"
+                for i in left_out[:shown]
+            ]
+            if more := len(left_out) - shown:
+                rows.append(f"- and {more} more left out, not shown here")
+            studied = studied_rows[:shown_studied]
+            if more := len(studied_rows) - shown_studied:
+                studied.append(f"- and {more} more not studied, not shown here")
+            text = "\n".join(
+                [
+                    f"Selected ({len(args.ids)}), primary {args.primary}:",
+                    *note,
+                    *chosen,
+                    *([f"Left out ({len(left_out)}):", *rows] if left_out else []),
+                    *([studied_head, *studied] if studied_rows else []),
+                ]
+            )
+            if len(text) <= _QUESTION_LIMIT or shown == shown_studied == 0:
+                break
+            if shown_studied >= shown:
+                shown_studied -= 1
+            else:
+                shown -= 1
+        if len(text) <= _QUESTION_LIMIT:
+            break
+    return text
+
+
+def _outcome_refusal(ws: Workspace, ids: list[str]) -> str | None:
+    """The first ``MAX_REFUSALS`` times a selection reads none of an outcome, the plain
+    words that send the agent back. After that the selection stands and the gaps record the
+    risk."""
+    unread = unread_outcomes(ws, ids)
+    count = ws.get(OUTCOME_REFUSALS) or 0
+    if not unread or count >= MAX_REFUSALS:
+        return None
+    ws.put(OUTCOME_REFUSALS, count + 1, Actor.code)
+    the = "the outcome" if len(outcome_needs(ws)) == 1 else "an outcome"
+    parts = []
+    for need in unread:
+        named = _named(need)
+        readers = [h["id"] for h in _hypotheses(ws) if any(_reads(h, c) for c in need["columns"])]
+        fix = (
+            f"select {', '.join(readers)}, which read it, beside the others"
+            if readers
+            else f"propose a hypothesis on a testable cell with the outcome {named}, then pick it"
+        )
+        says = (
+            f"the researcher approved {named} as {the} in the dataset stage"
+            if need["approved"]
+            else f"the question names {named} as an outcome"
+        )
+        parts.append(f"{says}, and no selected hypothesis reads it; {fix}")
+    return "; ".join(parts) + ". A hypothesis on another outcome may stay beside it"
 
 
 def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     """A selection that ``check_selected_set`` would refuse is refused before the researcher is
-    asked, with the words of that check: a person never approves what code already refuses."""
+    asked, with the words of that check: a person never approves what code already refuses. A
+    selection that reads none of an outcome is sent back the first ``MAX_REFUSALS``
+    times."""
     if action.name != SELECT_SET:
         return None
     ids, primary = list(args.get("ids") or []), str(args.get("primary") or "")
-    problems = _set_problems(current_workspace(), ids, primary)
-    return "; ".join(problems) or None
+    problems = _set_problems(
+        current_workspace(),
+        ids,
+        primary,
+        list(args.get("dropped") or []),
+        list(args.get("not_studied") or []),
+    )
+    if problems:
+        return "; ".join(problems)
+    return _outcome_refusal(current_workspace(), ids)
 
 
 GUARDS = [select_guard]
@@ -427,9 +734,15 @@ GUARDS = [select_guard]
 
 def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if problems := _set_problems(ws, args.ids, args.primary):
+    dropped = [d.model_dump() for d in args.dropped]
+    entries = [n.model_dump() for n in args.not_studied]
+    if problems := _set_problems(ws, args.ids, args.primary, dropped, entries):
         return {"error": "; ".join(problems)}
-    ws.put("selected_set", {"ids": list(args.ids), "primary": args.primary}, Actor.agent)
+    left_out, _ = coverage.resolve(ws, entries, args.ids)
+    chosen: dict[str, Any] = {"ids": list(args.ids), "primary": args.primary, "dropped": dropped}
+    if left_out:
+        chosen["not_studied"] = left_out
+    ws.put("selected_set", chosen, Actor.agent)
     return {"ok": True, "ids": args.ids, "primary": args.primary}
 
 
@@ -437,7 +750,13 @@ def check_selected_set(ws: Workspace) -> CheckResult:
     selected = ws.get("selected_set")
     if selected is None:
         return CheckResult(False, "no set of hypotheses is selected; call select_set")
-    problems = _set_problems(ws, selected["ids"], selected["primary"])
+    problems = _set_problems(
+        ws,
+        selected["ids"],
+        selected["primary"],
+        selected.get("dropped") or [],
+        selected.get("not_studied") or [],
+    )
     return CheckResult(False, "; ".join(problems)) if problems else CheckResult(True)
 
 
@@ -482,7 +801,10 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         "select_set",
         "Select the hypotheses to hand to experiment design and name the primary one. The "
         "selection holds at least hypotheses_min distinct exposure-outcome pairs, or every pair "
-        "proposed when there are fewer.",
+        "proposed when there are fewer. Every proposed hypothesis you do not select goes in "
+        "dropped with a short reason. Every testable target with no hypothesis goes in "
+        "not_studied with a short reason: a protocol cell ('exposure label x outcome label') or "
+        "a dataset column that is in no concept; one entry may list many targets.",
         SelectArgs,
         _select_set,
         mutates=True,

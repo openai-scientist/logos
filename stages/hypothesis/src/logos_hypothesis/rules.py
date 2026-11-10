@@ -21,6 +21,7 @@ class Requirement(NamedTuple):
     level: str  # "must" | "should"
     status: str  # "check" | "guidance" | "different" | "missing"
     detail: str  # "module:function" for check; the reason for different or missing; "" for guidance
+    proof: str = ""  # "path::test" from the repo root: a test with reference value and violation
 
 
 class MethodCard(NamedTuple):
@@ -61,6 +62,16 @@ ENGINE = (
         "evidence.search:_run_search",
     ),
     Rule("A source that failed has no finding", "evidence.search:check_search_log"),
+    Rule("A source that answers HTTP 429 is an external gap", "evidence.search:failed_sources"),
+    Rule("A round whose queries all ran before is refused.", "evidence.search:_run_search"),
+    Rule(
+        "Every exposure x outcome cell needs a search string that holds the label",
+        "evidence.protocol:_refusal",
+    ),
+    Rule(
+        "A cell with no study is a true_gap only when at least two sources answered for it",
+        "evidence.evidence_map:contribution_type",
+    ),
     Rule("If kappa stays below the target", "evidence.screening:check_screening"),
     Rule("After max_search_rounds rounds no round runs", "evidence.search:_run_search"),
     Rule("The PRISMA counts come from code.", "evidence.search:build_prisma"),
@@ -115,6 +126,14 @@ ENGINE = (
     Rule(
         "select_set with at least two known hypotheses that make distinct claims",
         "hypotheses:_set_problems",
+    ),
+    Rule(
+        "Each target without a hypothesis goes in not_studied with a short reason",
+        "coverage:problems",
+    ),
+    Rule(
+        "names up to 12 missing ones",
+        "coverage:problems",
     ),
 )
 
@@ -744,8 +763,13 @@ BOUNDARIES = (
     # the candidates before the set is selected.
     Boundary("hypotheses", "check", "hypotheses:check_selected_set"),
     Boundary("hypotheses", "judge", "the Skeptic: overclaim"),
+    # Code lists the targets and refuses a selection that leaves one unaccounted; the reason is the
+    # agent's free text and no code tests the words.
+    Boundary("not_studied", "check", "coverage:problems"),
     # Free text. Only the Skeptic reads it; no code tests the words.
     Boundary("hypotheses.statement", "judge", "the Skeptic: overclaim"),
+    # The id is given by code when the hypothesis is stored and travels to the next stage.
+    Boundary("hypotheses.id", "derive", "hypotheses:record_hypothesis"),
     Boundary("hypotheses.claim_key", "derive", "hypotheses:record_hypothesis"),
     # A closed set. A causal claim must name a confounder, but nothing tests that the cards
     # support a causal reading; the Skeptic looks for causal words on an association.

@@ -32,7 +32,7 @@ def _args(**changes: Any) -> dict[str, Any]:
         "inclusion": ["empirical study"],
         "exclusion": ["opinion piece"],
         "sources": ["openalex"],
-        "search_strings": ["ai tools developer satisfaction"],
+        "search_strings": ["AI use and Job satisfaction among developers"],
     }
     return base | changes
 
@@ -98,6 +98,31 @@ def test_columns_without_a_dataset_are_refused() -> None:
         outcomes=[{"key": "job_sat", "label": "Job satisfaction"}],
     )
     assert run.call("write_protocol", **plain)["version"] == 1
+
+
+def test_every_cell_needs_a_search_string_that_names_its_exposure_and_its_outcome() -> None:
+    run = Run()
+    two_cells = _args(
+        outcomes=[
+            {"key": "job_sat", "label": "Job satisfaction", "columns": ["JobSat"]},
+            {"key": "pay", "label": "Pay", "columns": ["JobSat"]},
+        ]
+    )
+    refused = run.call("write_protocol", **two_cells)["error"]
+    assert "AI use x Pay" in refused and "Job satisfaction" not in refused
+    fixed = two_cells | {"search_strings": [*_args()["search_strings"], "ai use and PAY"]}
+    assert run.call("write_protocol", **fixed)["version"] == 1
+
+
+def test_with_a_dataset_only_the_cells_whose_concepts_list_columns_need_a_string() -> None:
+    run = Run()
+    untestable = _args(
+        outcomes=[
+            {"key": "job_sat", "label": "Job satisfaction", "columns": ["JobSat"]},
+            {"key": "pay", "label": "Pay", "columns": []},
+        ]
+    )
+    assert run.call("write_protocol", **untestable)["version"] == 1
 
 
 def test_repeated_concept_key_across_exposures_and_outcomes_is_refused() -> None:

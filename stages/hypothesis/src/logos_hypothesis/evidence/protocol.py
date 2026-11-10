@@ -27,6 +27,25 @@ DRAFT_PROTOCOL = ActionType(name="hypothesis.draft_protocol", group=ActionGroup.
 ACCEPT_PROTOCOL = "hypothesis.accept_protocol"
 
 
+def names_cell(query: str, exposure: Concept, outcome: Concept) -> bool:
+    """Whether a search string names the cell: it holds the label of the exposure and the label
+    of the outcome, in any case."""
+    text = " ".join(query.lower().split())
+    return " ".join(exposure.label.lower().split()) in text and (
+        " ".join(outcome.label.lower().split()) in text
+    )
+
+
+def cells_to_search(
+    exposures: list[Concept], outcomes: list[Concept], with_dataset: bool
+) -> list[tuple[Concept, Concept]]:
+    """The cells that need a search string of their own: every exposure x outcome pair, and with a
+    dataset only the pairs whose concepts both list a column (the testable ones)."""
+    return [
+        (e, o) for e in exposures for o in outcomes if not with_dataset or (e.columns and o.columns)
+    ]
+
+
 class WriteProtocolArgs(BaseModel):
     question: str
     peco: Peco
@@ -76,6 +95,16 @@ def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | N
         unknown = sorted({col for c in concepts for col in c.columns if col not in known})
         if unknown:
             return "these columns are not in the dataset dictionary: " + ", ".join(unknown)
+    missing = [
+        f"{e.label} x {o.label}"
+        for e, o in cells_to_search(args.exposures, args.outcomes, snapshot is not None)
+        if not any(names_cell(q, e, o) for q in args.search_strings)
+    ]
+    if missing:
+        return (
+            "every exposure x outcome cell needs a search string that holds the label of its "
+            "exposure and the label of its outcome; no string names: " + "; ".join(missing)
+        )
     allowed = set(ctx.settings.literature_sources)
     bad = sorted({s for s in args.sources if s not in allowed})
     if bad:

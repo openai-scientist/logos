@@ -54,15 +54,31 @@ def build_prisma(
     )
 
 
-def failed_sources(search_log: list[dict[str, Any]]) -> dict[str, list[str]]:
+#: The status a source answers when it limits the rate of requests. Asking again does not help:
+#: the failure is outside the review, so code records it as a gap of the search and no agent
+#: repairs it.
+RATE_LIMIT = "429"
+#: What a source's error holds when it limits the rate, or when the client stopped asking it.
+_EXTERNAL = (RATE_LIMIT, "circuit breaker")
+
+
+def _external(error: str) -> bool:
+    return any(mark in error for mark in _EXTERNAL)
+
+
+def failed_sources(
+    search_log: list[dict[str, Any]], rate_limited: bool | None = None
+) -> dict[str, list[str]]:
     """The sources that failed, with the queries they failed for. A query that a later round
-    answered without an error is no longer failed."""
+    answered without an error is no longer failed. ``rate_limited`` keeps only the failures that
+    are external (a rate limit; True) or only the others (False); None keeps all."""
     latest: dict[tuple[str, str], dict[str, Any]] = {}
     for entry in search_log:
         latest[(entry["source"], entry["query"])] = entry
     failed: dict[str, list[str]] = {}
     for (source, query), entry in latest.items():
-        if entry.get("error"):
+        error = entry.get("error")
+        if error and (rate_limited is None or _external(error) == rate_limited):
             failed.setdefault(source, []).append(query)
     return failed
 
@@ -96,13 +112,24 @@ def _prisma_from(ws: Workspace) -> Prisma:
     )
 
 
+def first_search_call(ws: Workspace) -> tuple[str, RunSearchArgs] | None:
+    """The first round, when the protocol is locked and no round has run: every search string of
+    the protocol, as the tool takes only those. Later rounds add strings, which is a choice of the
+    agent."""
+    protocol = ws.get("protocol")
+    if ws.get("search_log") or protocol is None or not protocol.get("locked"):
+        return None
+    strings = protocol.get("search_strings") or []
+    return ("run_search", RunSearchArgs(queries=strings)) if strings else None
+
+
 def check_search_log(ws: Workspace) -> CheckResult:
     if not ws.get("search_log"):
         return CheckResult(False, "no search round has run yet")
     problems = check_prisma(_prisma_from(ws), len(ws.get("records") or []))
     if problems:
         return CheckResult(False, "the PRISMA counts do not add up: " + "; ".join(problems))
-    failed = failed_sources(ws.get("search_log") or [])
+    failed = failed_sources(ws.get("search_log") or [], rate_limited=False)
     if failed:
         named = "; ".join(
             f"{source} failed for {len(queries)} quer{'y' if len(queries) == 1 else 'ies'}"
@@ -157,10 +184,12 @@ def check_stopping(
             False,
             f"the search is not saturated: the last round added {eligible} eligible papers{limit}",
         )
+    left = f" ({max_rounds - last} of {max_rounds} rounds left)" if max_rounds is not None else ""
     return CheckResult(
         False,
-        f"the last round added {eligible} eligible papers; run another round with new search "
-        "strings or accept the budget gap",
+        f"the last round added {eligible} eligible papers and the round limit is not reached"
+        f"{left}; a round needs a search string that has not run: amend the protocol with one, "
+        "lock it, search with it and screen the new records",
     )
 
 
@@ -258,6 +287,16 @@ def _run_search(
         log = ws.get("search_log") or []
         records = ws.get("records") or []
         round_number = max((entry["round"] for entry in log), default=0) + 1
+        to_repeat = {
+            q for queries in failed_sources(log, rate_limited=False).values() for q in queries
+        }
+        ran = {entry["query"] for entry in log} - to_repeat
+        if log and all(q in ran for q in args.queries):
+            return {
+                "error": "every one of these queries already ran in an earlier round; a round "
+                "that repeats strings finds nothing new. Write a protocol version with a new "
+                "search string for a cell of the evidence map, lock it, then search with it"
+            }
         cap = ctx.settings.max_search_rounds
         if round_number > cap:
             return {

@@ -6,16 +6,20 @@ import threading
 from typing import Any
 
 import pytest
-from logos_contract.actions import CATALOGUE, PermissionPolicy, Presence, Preset
+from logos_contract.actions import CATALOGUE, Level, PermissionPolicy, Presence, Preset
 from logos_contract.handoff import ContributionType
 from logos_engine import UsageMeter
 from logos_engine.agent import Reply
 from logos_engine.budget import TokenBudget
 from logos_engine.context import Answer
 from logos_engine.harness import ActionPipeline, Actor, Outcome, Workspace, bound_workspace
+from logos_engine.harness.actions import DecisionEntry
+from logos_engine.harness.checkpoint import render
+from logos_engine.harness.journal import HarnessState, Journal
 from logos_engine.host import claim
 from logos_engine.testing import tool_reply
 
+from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.evidence_map import build_map
 from logos_hypothesis.evidence.models import (
     Appraisal,
@@ -32,15 +36,18 @@ from logos_hypothesis.hypotheses import (
     GUARDS,
     PROPOSE,
     SELECT_SET,
+    Dropped,
     PriorArtArgs,
     ProposeArgs,
     SelectArgs,
+    breadth_gaps,
     check_hypotheses,
     check_selected_set,
     hypothesis_problems,
     hypothesis_tools,
     record_hypothesis,
     select_guard,
+    selection_gaps,
 )
 from logos_hypothesis.literature.models import Paper, SearchReport, make_paper_id
 from logos_hypothesis.settings import HypothesisSettings
@@ -381,14 +388,28 @@ def test_the_check_names_the_hypothesis_with_a_problem():
 # -- the selected set -----------------------------------------------------------------------------
 
 
-def select(ws: Workspace, ids: list[str], primary: str) -> dict[str, Any]:
+def select(
+    ws: Workspace,
+    ids: list[str],
+    primary: str,
+    dropped: list[dict[str, str]] | None = None,
+    not_studied: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     tool = next(
         ht.tool
         for ht in hypothesis_tools(lambda ctx: _Literature([]))
         if ht.tool.name == "select_set"
     )
     with bound_workspace(ws):
-        return tool.run(_Ctx(), SelectArgs(ids=ids, primary=primary))
+        return tool.run(
+            _Ctx(),
+            SelectArgs(
+                ids=ids,
+                primary=primary,
+                dropped=dropped or [],
+                not_studied=not_studied or [],
+            ),
+        )
 
 
 def two_hypotheses() -> Workspace:
@@ -401,16 +422,82 @@ def two_hypotheses() -> Workspace:
 def test_select_set_stores_the_ids_and_the_primary():
     ws = two_hypotheses()
     assert select(ws, ["H1", "H2"], "H2")["ok"]
-    assert ws.get("selected_set") == {"ids": ["H1", "H2"], "primary": "H2"}
+    assert ws.get("selected_set") == {"ids": ["H1", "H2"], "primary": "H2", "dropped": []}
     assert check_selected_set(ws).ok
 
 
-def test_the_selection_question_names_the_hypotheses_without_field_names():
+def three_hypotheses() -> Workspace:
+    ws = two_hypotheses()
+    found = copy.deepcopy(ws.get("hypotheses"))
+    found.append({**copy.deepcopy(found[1]), "id": "H3", "claim_key": "another claim"})
+    ws.put("hypotheses", found, Actor.user)
+    return ws
+
+
+def _describe(ws: Workspace, args: SelectArgs) -> str:
     held = next(
         ht for ht in hypothesis_tools(lambda ctx: _Literature([])) if ht.tool.name == "select_set"
     )
-    text = held.describe(SelectArgs(ids=["H1", "H2", "H3"], primary="H2"))
-    assert text == "Hypotheses H1, H2, H3, with H2 as the primary one."
+    with bound_workspace(ws):
+        return held.describe(args)
+
+
+def test_the_selection_question_shows_each_hypothesis_in_plain_words_and_each_one_left_out():
+    ws = three_hypotheses()
+    found = ws.get("hypotheses")
+    text = _describe(
+        ws,
+        SelectArgs(
+            ids=["H1", "H2"], primary="H1", dropped=[Dropped(id="H3", reason="It repeats H2")]
+        ),
+    )
+    first = found[0]
+    assert text.splitlines()[0] == "Selected (2), primary H1:"
+    exposure, outcome = (
+        ", ".join(first["variables"]["exposure"]),
+        ", ".join(first["variables"]["outcome"]),
+    )
+    assert (
+        f"- H1 (primary): {exposure} -> {outcome}; expects higher exposure, higher outcome;" in text
+    )
+    assert f"{first['claim_type']};" in text and "prior art: " in text
+    assert "label" not in text.split("prior art: ", 1)[1].split(".", 1)[0]
+    assert "Left out (1):" in text and "Left out because: It repeats H2" in text
+    assert "- H3: OrgSize -> JobSat. Left out because" in text
+    assert "variables" not in text and "{" not in text
+
+
+def test_a_long_selection_question_is_cut_and_counts_what_it_hides():
+    ws = workspace()
+    ws.put(
+        "hypotheses",
+        [
+            {**copy.deepcopy(good(ws)), "id": f"H{n}", "statement": "word " * 80}
+            for n in range(1, 31)
+        ],
+        Actor.user,
+    )
+    dropped = [Dropped(id=f"H{n}", reason="reason " * 20) for n in range(3, 31)]
+    text = _describe(ws, SelectArgs(ids=["H1", "H2"], primary="H1", dropped=dropped))
+    assert len(text) <= 2000
+    assert "Left out (28):" in text and "more left out, not shown here" in text
+
+
+def test_select_set_refuses_a_hypothesis_left_out_without_a_reason():
+    ws = three_hypotheses()
+    assert "neither selected nor dropped" in select(ws, ["H1", "H2"], "H1")["error"]
+    blank = [{"id": "H3", "reason": "  "}]
+    assert "neither selected nor dropped" in select(ws, ["H1", "H2"], "H1", blank)["error"]
+    assert ws.get("selected_set") is None
+
+
+def test_select_set_keeps_the_reason_of_a_dropped_hypothesis_and_refuses_a_stray_one():
+    ws = three_hypotheses()
+    reason = [{"id": "H3", "reason": "Same pair as H2"}]
+    stray = select(ws, ["H1", "H2"], "H1", [*reason, {"id": "H9", "reason": "x"}])
+    assert "do not exist or are selected" in stray["error"]
+    assert select(ws, ["H1", "H2"], "H1", reason)["ok"]
+    assert ws.get("selected_set")["dropped"] == reason
 
 
 @pytest.mark.parametrize(
@@ -639,9 +726,9 @@ COLUMNS = {"remote": "RemoteWork", "size": "OrgSize", "age": "Age", "satisfactio
 COLUMNS["pay"] = "Pay"
 
 
-def wide_workspace(wanted: int | None = None) -> Workspace:
+def wide_workspace(wanted: int | None = None, journal: Journal | None = None) -> Workspace:
     """Six testable pairs; ``wanted`` is the ``hypotheses_min`` of the run when given."""
-    ws = Workspace(_Ctx())  # type: ignore[arg-type]
+    ws = Workspace(_Ctx(), journal)  # type: ignore[arg-type]
     ws.put("protocol", WIDE_PROTOCOL.model_dump(mode="json"), Actor.code)
     ws.put("snapshot", WIDE_SNAPSHOT, Actor.code)
     ws.put("cards", [c.model_dump(mode="json") for c in CARDS], Actor.code)
@@ -674,6 +761,9 @@ def propose_pair(ws: Workspace, exposure: str, outcome: str, prediction: str = "
 
 
 PAIRS = [("remote", "satisfaction"), ("remote", "pay"), ("size", "satisfaction"), ("age", "pay")]
+#: The two cells of the wide protocol that PAIRS leaves without a hypothesis.
+UNPROPOSED = ["Age x Job satisfaction", "Organisation size x Pay"]
+UNTESTED = [{"target": UNPROPOSED, "reason": "no card links them"}]
 
 
 def test_a_pool_of_two_is_red_when_the_dictionary_offers_more_and_names_the_floor():
@@ -728,11 +818,66 @@ def test_the_selection_holds_the_floor_capped_by_the_pool():
         "2 distinct exposure-outcome pairs" in refused["error"] and "at least 4" in refused["error"]
     )
     assert ws.get("selected_set") is None
-    assert select(ws, ["H1", "H2", "H3", "H4"], "H1")["ok"]
+    assert select(ws, ["H1", "H2", "H3", "H4"], "H1", not_studied=UNTESTED)["ok"]
     short = wide_workspace()
     for pair in PAIRS[:2]:
         propose_pair(short, *pair)
-    assert select(short, ["H1", "H2"], "H1")["ok"]  # the pool holds two pairs, so two suffice
+    rest = [
+        *UNTESTED,
+        {"target": "Organisation size x Job satisfaction; Age x Pay", "reason": "no card"},
+    ]
+    # the pool holds two pairs, so two suffice
+    assert select(short, ["H1", "H2"], "H1", not_studied=rest)["ok"]
+
+
+def _refused_with_words(journal: Journal, words: str) -> None:
+    journal.state.entries.append(
+        DecisionEntry(
+            action=SELECT_SET,
+            level=Level.must_ask,
+            policy_version="v",
+            actor=Actor.agent,
+            presence=Presence.present,
+            args_digest="d",
+            outcome=Outcome.refused,
+            reason=f'the researcher did not approve this and wrote: "{words}"',
+            typed=words,
+        )
+    )
+
+
+def test_a_researcher_who_asked_for_fewer_keeps_the_floor_from_adding_hypotheses():
+    journal = Journal(_Ctx(), HarnessState(), persist=False)  # type: ignore[arg-type]
+    ws = wide_workspace(journal=journal)
+    for pair in PAIRS[:2]:
+        propose_pair(ws, *pair)
+    assert not check_hypotheses(ws).ok  # no words yet: the floor of four asks for more
+    assert breadth_gaps(ws) == []
+
+    words = "Select fewer hypotheses: keep the primary and the strongest other one."
+    _refused_with_words(journal, words)
+    assert check_hypotheses(ws).ok
+    everything_else = [
+        {
+            "target": [*UNPROPOSED, "Organisation size x Job satisfaction", "Age x Pay"],
+            "reason": "the researcher asked for fewer",
+        }
+    ]
+    assert select(ws, ["H1", "H2"], "H1", not_studied=everything_else)["ok"]
+    assert breadth_gaps(ws) == [
+        "the selection holds 2 exposure-outcome pairs, fewer than the 4 that hypotheses_min "
+        f'asks, because the researcher wrote: "{words}"'
+    ]
+
+
+def test_a_selection_that_meets_the_floor_leaves_no_gap_even_with_words():
+    journal = Journal(_Ctx(), HarnessState(), persist=False)  # type: ignore[arg-type]
+    ws = wide_workspace(journal=journal)
+    for pair in PAIRS:
+        propose_pair(ws, *pair)
+    _refused_with_words(journal, "use the strongest ones")
+    assert select(ws, ["H1", "H2", "H3", "H4"], "H1", not_studied=UNTESTED)["ok"]
+    assert breadth_gaps(ws) == []
 
 
 # -- a selection that the floor refuses is never put to the researcher ----------------------------
@@ -801,3 +946,164 @@ async def test_a_selection_below_the_floor_opens_no_question_and_gives_the_reaso
 async def test_a_selection_at_the_floor_opens_the_question():
     outcome, asking, ran = await _submit(_four_pairs(), ["H1", "H2", "H3", "H4"])
     assert outcome is Outcome.done and len(asking.asked) == 1 and ran == [1]
+
+
+# -- the outcome the researcher approved in the dataset stage -------------------------------------
+
+APPROVED = {"column": "Pay", "kind": "outcome", "defined_outcome": True}
+PAY_NOT_STUDIED = [
+    {
+        "target": ["Organisation size x Pay", "Age x Job satisfaction", "Age x Pay"],
+        "reason": "no card links them",
+    }
+]
+
+
+def _pay_workspace(journal: Journal | None = None) -> Workspace:
+    """The researcher approved Pay. H1 and H2 read job satisfaction, H3 reads Pay."""
+    ws = wide_workspace(wanted=2, journal=journal)
+    ws.put("snapshot", {**WIDE_SNAPSHOT, "question_map": [APPROVED]}, Actor.code)
+    for pair in (("remote", "satisfaction"), ("size", "satisfaction"), ("remote", "pay")):
+        propose_pair(ws, *pair)
+    return ws
+
+
+def _dropped(ids: list[str]) -> list[dict[str, str]]:
+    return [{"id": h, "reason": "weaker"} for h in ("H1", "H2", "H3") if h not in ids]
+
+
+def _select_args(ids: list[str]) -> dict[str, Any]:
+    return {
+        "ids": ids,
+        "primary": ids[0],
+        "dropped": _dropped(ids),
+        "not_studied": PAY_NOT_STUDIED,
+    }
+
+
+def _guard(ws: Workspace, ids: list[str]) -> str | None:
+    with bound_workspace(ws):
+        return select_guard(_select_action(), _select_args(ids))
+
+
+def _question(ws: Workspace, ids: list[str]) -> str:
+    return _describe(ws, SelectArgs(**_select_args(ids)))
+
+
+def _store(ws: Workspace, ids: list[str]) -> dict[str, Any]:
+    return select(ws, ids, ids[0], _dropped(ids), PAY_NOT_STUDIED)
+
+
+def test_a_selection_that_reads_none_of_the_approved_outcome_is_sent_back_then_kept_as_a_risk():
+    ws = _pay_workspace()
+    for _ in range(2):
+        reason = _guard(ws, ["H1", "H2"])
+        assert reason is not None and "approved Pay as the outcome" in reason
+        assert "select H3, which read it" in reason and "another outcome may stay" in reason
+    assert _guard(ws, ["H1", "H2"]) is None  # the limit is spent: the selection stands
+    assert _store(ws, ["H1", "H2"])["ok"]
+    assert selection_gaps(ws) == [
+        "none of the selected hypotheses reads Pay, the outcome the researcher approved in the "
+        "dataset stage"
+    ]
+    assert _question(ws, ["H1", "H2"]).splitlines()[1] == (
+        "None of these reads the outcome you chose (Pay)."
+    )
+
+
+def test_a_selection_that_reads_the_approved_outcome_passes_beside_another_outcome():
+    ws = _pay_workspace()
+    assert _guard(ws, ["H1", "H3"]) is None
+    assert ws.get("outcome_refusals") is None  # the positive control: nothing was refused
+    assert "None of these reads" not in _question(ws, ["H1", "H3"])
+    assert _store(ws, ["H1", "H3"])["ok"]
+    assert selection_gaps(ws) == []
+
+
+def test_words_the_researcher_typed_are_followed_and_the_selection_is_not_refused():
+    journal = Journal(_Ctx(), HarnessState(), persist=False)  # type: ignore[arg-type]
+    ws = _pay_workspace(journal)
+    _refused_with_words(journal, "Pay is not what I care about, use job satisfaction.")
+    assert _guard(ws, ["H1", "H2"]) is None
+    assert ws.get("outcome_refusals") is None
+    assert "None of these reads" not in _question(ws, ["H1", "H2"])
+    assert _store(ws, ["H1", "H2"])["ok"]
+    assert selection_gaps(ws) == []
+
+
+def test_a_question_with_two_outcomes_needs_a_hypothesis_on_each():
+    ws = _pay_workspace()
+    # the outcome the dataset stage marked first is job satisfaction, and pay is the second
+    rows = [{"column": "JobSat", "kind": "outcome", "defined_outcome": True}, {**APPROVED}]
+    rows[1].pop("defined_outcome")
+    ws.put("snapshot", {**WIDE_SNAPSHOT, "question_map": rows}, Actor.code)
+    reason = _guard(ws, ["H1", "H2"])
+    assert reason is not None and "the question names Pay as an outcome" in reason
+    assert "approved Pay" not in reason  # the researcher defined only job satisfaction
+    assert "select H3, which read it" in reason
+    assert "reads an outcome the question names (Pay)." in _question(ws, ["H1", "H2"])
+    assert _guard(ws, ["H1", "H3"]) is None  # positive control: one hypothesis on each
+
+
+def test_one_requirement_mapped_to_two_columns_needs_one_hypothesis_and_names_no_approval():
+    ws = _pay_workspace()
+    rows = [
+        {"requirement": "Satisfaction", "column": "JobSat", "kind": "outcome"},
+        {"requirement": "Satisfaction", "column": "Pay", "kind": "outcome"},
+    ]
+    ws.put("snapshot", {**WIDE_SNAPSHOT, "question_map": rows}, Actor.code)
+    assert _guard(ws, ["H1", "H2"]) is None  # H1 reads JobSat, which answers the requirement
+
+
+def test_the_column_the_researcher_defined_alone_answers_its_requirement():
+    ws = _pay_workspace()
+    rows = [
+        {"requirement": "Satisfaction", "column": "JobSat", "kind": "outcome"},
+        {
+            "requirement": "Satisfaction",
+            "column": "Pay",
+            "kind": "outcome",
+            "defined_outcome": True,
+        },
+    ]
+    ws.put("snapshot", {**WIDE_SNAPSHOT, "question_map": rows}, Actor.code)
+    reason = _guard(ws, ["H1", "H2"])
+    assert reason is not None and "approved Pay as the outcome" in reason
+    assert _guard(ws, ["H1", "H3"]) is None
+
+
+def test_a_run_with_no_approved_outcome_is_never_refused_for_one():
+    ws = _pay_workspace()
+    ws.put("snapshot", {**WIDE_SNAPSHOT, "question_map": []}, Actor.code)
+    assert _guard(ws, ["H1", "H2"]) is None
+
+
+PLAN_TEXT = "Audit repeated student_id, split exploration from confirmation, report robust tests."
+
+
+def test_the_question_renders_each_hypothesis_from_its_fields_and_stays_short():
+    ws = wide_workspace(wanted=2)
+    for exposure in ("remote", "size", "age"):
+        for outcome in ("satisfaction", "pay"):
+            propose_pair(ws, exposure, outcome)
+    found = copy.deepcopy(ws.get("hypotheses"))
+    for h in found:
+        # a short claim sentence, then analysis steps
+        h["statement"] = f"{h['exposure']} relates to {h['outcome']}. {PLAN_TEXT}"
+        h["variables"]["covariates"] = ["Age", "OrgSize", "RemoteWork", "JobSat", "Pay"]
+    # a first sentence too long to show is dropped, never cut
+    found[3]["statement"] = "A very long claim " + "that goes on " * 20 + f". {PLAN_TEXT}"
+    ws.put("hypotheses", found, Actor.user)
+    args = SelectArgs(
+        ids=["H1", "H2", "H3", "H4"],
+        primary="H1",
+        dropped=[Dropped(id=h, reason="r " * 80) for h in ("H5", "H6")],
+    )
+    text = _describe(ws, args)
+    assert "- H1 (primary): RemoteWork -> JobSat; expects higher exposure, higher outcome;" in text
+    assert "association; covariates Age, OrgSize, RemoteWork, JobSat and 1 more;" in text
+    assert "Why: remote relates to satisfaction." in text
+    assert "student_id" not in text and "robust" not in text
+    assert "A very long claim" not in text
+    assert len(text) <= 1800
+    assert len(render(CHECKPOINTS[SELECT_SET], text)) <= 2500

@@ -33,6 +33,7 @@ CASE = {
 POLICY = {"presets": {"hypothesis": "autopilot"}, "presence": "present"}
 ROUND_1 = "remote work job satisfaction developers"
 ROUND_2 = "remote work pay developers"
+ROUND_3 = "remote work pay developers survey"
 
 # -- the literature -------------------------------------------------------------------------------
 
@@ -137,7 +138,7 @@ PROTOCOL = {
     "exposures": [{"key": "remote", "label": "Remote work", "columns": ["RemoteWork"]}],
     "outcomes": [
         {"key": "satisfaction", "label": "Job satisfaction", "columns": ["JobSat"]},
-        {"key": "pay", "label": "Yearly pay", "columns": ["ConvertedCompYearly"]},
+        {"key": "pay", "label": "Pay", "columns": ["ConvertedCompYearly"]},
     ],
     "inclusion": ["empirical study of developers"],
     "exclusion": ["editorial", "not about developers"],
@@ -180,7 +181,9 @@ SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
     "search_log": [[("run_search", {"queries": [ROUND_1]})]],
     "stopping": [
         [("screen", {})],
-        [("run_search", {"queries": [ROUND_2]})],
+        [("write_protocol", {**PROTOCOL, "search_strings": [ROUND_1, ROUND_2, ROUND_3]})],
+        [("lock_protocol", {})],
+        [("run_search", {"queries": [ROUND_3]})],
         [("screen", {})],
     ],
     "cards": [[("extract_cards", {})]],
@@ -216,7 +219,10 @@ class ScriptedReview:
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
         if "an independent reviewer" in messages[0]["content"]:
             self.reviewed.append(messages[1]["content"])
-            return Reply(content=json.dumps(self.review), usage=Usage(10, 5))
+            answer = json.dumps(self.review)
+            if tools:  # a review that may read answers by calling finish
+                return Reply(tool_calls=[ToolCall("r", "finish", answer)], usage=Usage(10, 5))
+            return Reply(content=answer, usage=Usage(10, 5))
         names = {t.get("function", t)["name"] for t in tools}
         if names == {"finish"}:
             return self._reply(
@@ -361,7 +367,7 @@ def assert_review(files: dict[str, tuple[Any, Any]]) -> None:
     """What every run must hold, whatever the mode."""
     base = LiteratureBase.model_validate(files["literature_base.json"][1])
     prisma = Prisma.model_validate(base.prisma_flow)
-    assert (prisma.identified, prisma.duplicates_removed, prisma.screened) == (11, 3, 8)
+    assert (prisma.identified, prisma.duplicates_removed, prisma.screened) == (12, 4, 8)
     assert (prisma.included, prisma.excluded) == (4, 4)
     assert check_prisma(prisma, len(base.screening)) == []
     assert {k.value: v for k, v in prisma.excluded_by_reason.items()} == {
@@ -385,6 +391,9 @@ def assert_review(files: dict[str, tuple[Any, Any]]) -> None:
         "hypotheses.json": "hypothesis.hypotheses/v2",
         "evidence.json": "hypothesis.evidence/v1",
         "literature_base.json": "hypothesis.literature_base/v1",
+        # the stage's review, published for the Platform and the PI
+        "review_findings.json": "review.findings/v1",
+        "reviewed.json": "hypothesis.reviewed/v1",
         **({"hypothesis_set.json": "hypothesis.set/v1"} if "hypothesis_set.json" in files else {}),
     }
 
@@ -399,6 +408,8 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
             "evidence.json",
             "literature_base.json",
             "hypothesis_set.json",
+            "review_findings.json",
+            "reviewed.json",
         }
         meta = files["hypotheses.json"][0]
         assert meta.metadata["gaps"] == []
@@ -520,8 +531,21 @@ async def test_a_pool_below_the_floor_ends_as_a_gap_when_the_agent_cannot_repair
             *PROTOCOL["outcomes"],
             {"key": "country", "label": "Country of work", "columns": ["Country"]},
         ],
+        "search_strings": [*PROTOCOL["search_strings"], "remote work country of work developers"],
     }
+    longer = {**wide, "search_strings": [*wide["search_strings"], ROUND_3]}
     monkeypatch.setitem(SCRIPT, "protocol", [[("write_protocol", wide)], [("lock_protocol", {})]])
+    monkeypatch.setitem(
+        SCRIPT,
+        "stopping",
+        [
+            [("screen", {})],
+            [("write_protocol", longer)],
+            [("lock_protocol", {})],
+            [("run_search", {"queries": [ROUND_3]})],
+            [("screen", {})],
+        ],
+    )
     monkeypatch.setitem(
         SCRIPT,
         "hypotheses",
@@ -531,8 +555,11 @@ async def test_a_pool_below_the_floor_ends_as_a_gap_when_the_agent_cannot_repair
             [("cannot_repair", {"reason": "the question names remote work and two outcomes"})],
         ],
     )
+    left = [{"target": "Remote work x Country of work", "reason": "the question does not ask"}]
     monkeypatch.setitem(
-        SCRIPT, "selected_set", [[("select_set", {"ids": ["H1", "H2"], "primary": "H1"})]]
+        SCRIPT,
+        "selected_set",
+        [[("select_set", {"ids": ["H1", "H2"], "primary": "H1", "not_studied": left})]],
     )
     h, _ = await start(tmp_path)
     async with h:
@@ -543,3 +570,29 @@ async def test_a_pool_below_the_floor_ends_as_a_gap_when_the_agent_cannot_repair
         assert last_states(h)["hypotheses"] == "needs_you"
         selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
         assert len(selected.hypotheses) == 2
+
+
+async def test_a_selection_must_account_for_every_testable_column_before_it_is_published(
+    tmp_path, monkeypatch
+):
+    """Age is a dictionary column that could be an exposure and is in no concept: the selection
+    names it in not_studied with a reason, and the published set carries both."""
+    snapshot = json.loads(SNAPSHOT_FILE.read_text(encoding="utf-8"))
+    for row in snapshot["dictionary"]:
+        if row["column"] == "Age":
+            row["role"] = "covariate"
+    monkeypatch.setitem(globals(), "snapshot_bytes", lambda: json.dumps(snapshot).encode())
+    reason = "no card links age to satisfaction or pay"
+    selection = {
+        "ids": ["H1", "H2"],
+        "primary": "H1",
+        "not_studied": [{"target": "Age", "reason": reason}],
+    }
+    monkeypatch.setitem(SCRIPT, "selected_set", [[("select_set", selection)]])
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        files = uploaded(h)
+        selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
+        assert selected.not_studied == [{"target": "Age", "reason": reason}]
+        assert last_states(h)["selected_set"] == "green"

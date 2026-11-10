@@ -367,6 +367,15 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
                              base.id: content_hash(base)}  # fmt: skip
 
 
+def test_an_entry_of_the_set_keeps_the_id_of_the_stored_hypothesis():
+    ws = with_hypotheses(workspace())
+    stored = ws.get("hypotheses")
+    ws.put("hypotheses", [{**stored[0], "id": "H4"}, stored[1]], Actor.agent)
+    result = build_hypothesis_set(selected(ws, ["H2", "H4"], "H2"))
+    assert result is not None
+    assert [h.id for h in result.hypotheses] == ["H2", "H4"]
+
+
 @pytest.mark.parametrize("ids", [None, ["H1"], ["H1", "H9"]])
 def test_no_set_is_built_without_a_valid_selection(ids):
     ws = with_hypotheses(workspace())
@@ -383,3 +392,22 @@ def test_an_entry_of_the_set_has_no_accounting_of_the_other_columns():
         "covariates_set_aside" not in e for e in result.model_dump(mode="json")["hypotheses"]
     )
     assert "covariates_set_aside" not in HypothesisEntry.model_fields
+
+
+def test_what_the_selection_did_not_study_travels_in_the_set_and_an_empty_one_is_unchanged():
+    snapshot = {
+        **SNAPSHOT,
+        "dictionary": [{"column": c} for c in ("RemoteWork", "JobSat", "Pay")]
+        + [{"column": "Age", "role": "covariate"}],
+    }
+    ws = with_hypotheses(workspace(snapshot))
+    ws.put("selected_set", {"ids": ["H1", "H2"], "primary": "H1"}, Actor.agent)
+    assert build_hypothesis_set(ws) is None, "Age is a target with no hypothesis and no reason"
+    left = [{"target": "Age", "reason": "no card links it to an outcome"}]
+    ws.put("selected_set", {"ids": ["H1", "H2"], "primary": "H1", "not_studied": left}, Actor.agent)
+    result = build_hypothesis_set(ws)
+    assert result is not None and result.not_studied == left
+    assert result.model_dump(mode="json")["not_studied"] == left
+    plain = result.model_copy(update={"not_studied": []})
+    assert "not_studied" not in plain.model_dump(mode="json", by_alias=True)
+    assert content_hash(plain) != content_hash(result)

@@ -23,7 +23,7 @@ from logos_contract.artifacts import (
     DATASET_DATA_SUGGESTIONS,
     EVIDENCE_RECORDS,
 )
-from logos_contract.handoff import DatasetSnapshot
+from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine import EngineSpec, RunContext, StepError
 from logos_engine.harness import (
     Actor,
@@ -37,15 +37,31 @@ from logos_engine.harness import (
 
 from logos_hypothesis import __version__, names
 from logos_hypothesis.checkpoints import CHECKPOINTS
-from logos_hypothesis.evidence.appraisal import APPRAISE, appraisal_tools, check_appraisal
-from logos_hypothesis.evidence.cards import EXTRACT, card_tools, check_cards
-from logos_hypothesis.evidence.evidence_map import BUILD_MAP, check_map, map_tools
+from logos_hypothesis.evidence.appraisal import (
+    APPRAISE,
+    appraisal_tools,
+    appraise_call,
+    check_appraisal,
+)
+from logos_hypothesis.evidence.cards import EXTRACT, card_tools, check_cards, extract_call
+from logos_hypothesis.evidence.evidence_map import (
+    BUILD_MAP,
+    build_map_call,
+    check_map,
+    map_tools,
+)
 from logos_hypothesis.evidence.protocol import DRAFT_PROTOCOL, check_protocol, protocol_tools
-from logos_hypothesis.evidence.screening import SCREEN, check_screening, screening_tools
+from logos_hypothesis.evidence.screening import (
+    SCREEN,
+    check_screening,
+    screen_call,
+    screening_tools,
+)
 from logos_hypothesis.evidence.search import (
     SEARCH,
     check_search_log,
     check_stopping,
+    first_search_call,
     search_tools,
 )
 from logos_hypothesis.handoff import (
@@ -63,6 +79,7 @@ from logos_hypothesis.hypotheses import (
     check_hypotheses,
     check_selected_set,
     hypothesis_tools,
+    selection_gaps,
 )
 from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
 from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
@@ -70,6 +87,8 @@ from logos_hypothesis.settings import HypothesisSettings
 
 ENGINE_KEY = names.ENGINE_KEY
 SNAPSHOT_SCHEMA = "dataset.snapshot/v1"
+#: The code of the failure of a run whose dataset snapshot has no split.
+SNAPSHOT_WITHOUT_SPLIT = "SNAPSHOT_WITHOUT_SPLIT"
 #: The most turns of a repair task: a contract item or a blocking review finding.
 REPAIR_TURNS = 12
 LITERATURE_BASE_FILE, LITERATURE_BASE = "literature_base.json", f"{ENGINE_KEY}.literature_base/v1"
@@ -103,11 +122,19 @@ to count the columns.
   eligible papers as saturation_k (an object "limits") or more; stop when it added fewer and
   at least min_screened records are screened. After max_search_rounds rounds no round runs; if
   the rule is still unmet, call cannot_repair on it. A source that failed has no finding: run its
-  queries again, or call cannot_repair to keep the failure as a gap of the review.
+  queries again, or call cannot_repair to keep the failure as a gap of the review. A source that
+  answers HTTP 429 is an external gap that code records once; do not repair it. A round whose
+  queries all ran before is refused. Every exposure x outcome cell needs a search string that holds
+  the label of its exposure and the label of its outcome, and with a dataset only the cells whose
+  concepts both list columns; the protocol is refused without one. A cell with no study is a
+  true_gap only when at least two sources answered for it; otherwise it is search_limited, which
+  says the search was too narrow to show a gap.
 - Screening: agreement below screening_kappa_target makes the second screener decide every other
   record of the call. If kappa stays below the target, call cannot_repair to keep it as a gap.
 - Cards and appraisal: extract a card for every included record and appraise every card. Each
-  quote is copied from the abstract and each number is in its quote.
+  quote is copied from the abstract and each number is in its quote. Code already makes the first
+  search round, the screening, the extraction, the appraisal and the map with no ids before a
+  task starts, so a task for them means that call failed or left a problem: read its reason.
 - Evidence map: call build_map after the cards and appraisals are final. Counts, gaps and
   testability come from code, never from your text.
 - Hypotheses: propose hypotheses on at least hypotheses_min distinct exposure-outcome pairs (an
@@ -139,7 +166,31 @@ to count the columns.
 - Selection: select_set with at least two known hypotheses that make distinct claims, and one
   of them as the primary. Include every distinct proposed pair unless the researcher drops one;
   the selection holds at least hypotheses_min distinct pairs, or all pairs proposed when there
-  are fewer. The researcher may be asked to approve it.
+  are fewer. Every proposed hypothesis you do not select goes in dropped with a short reason in
+  plain words; code refuses a selection that leaves one out without a reason. The researcher
+  may be asked to approve it and sees these reasons. When the researcher refused a selection
+  with words, those words rule: follow them. The breadth floor then falls to two pairs and a
+  selection below hypotheses_min is recorded as a gap that quotes the words; do not propose
+  more hypotheses to reach hypotheses_min.
+  With a dataset, the question_map of the snapshot lists the outcome requirements of the question.
+  For each of them with a testable cell, select at least one hypothesis that reads the outcome
+  the researcher defined for it or, without one, any of its columns; code sends a selection back
+  twice with a plain reason, then keeps it and records the
+  risk. A hypothesis on another outcome may stay beside them. Words the researcher typed about
+  the selection rule: if they drop an outcome, follow them and code does not refuse.
+  Code also lists what the review could test: every exposure x outcome cell of the protocol
+  whose concepts list a column, and every dictionary column that could be an exposure and is in
+  no concept (not a key, not an outcome, not flagged as possible leakage). Each target without a
+  hypothesis goes in not_studied with a short reason: target is the cell as "exposure label x
+  outcome label" or the column name, or a list of targets that share one reason. Code refuses
+  a selection that leaves a target unaccounted and names up to 12 missing ones. The researcher
+  sees these targets and their reasons and may type a request to add one. A typed request to add
+  a target rules over every size of the set: propose a hypothesis on it and select it, however
+  many pairs the set already holds. A column that is in no concept has no cell yet: amend the
+  protocol with a concept that lists the column and a search string that names its cell, lock
+  it, search, screen, extract cards, appraise and build the map again, then propose. You never
+  add a hypothesis on your own to shrink not_studied: the reason is yours to write and the
+  science is the researcher's to choose.
 
 When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item,
 say so with cannot_repair. Finish when the item you were given is met.
@@ -177,6 +228,15 @@ def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
         snapshot = DatasetSnapshot.model_validate(json.loads(file.path.read_bytes()))
     except ValueError as exc:  # JSON errors and pydantic's ValidationError
         raise StepError(INVALID_PARAMS, f"the dataset snapshot is not valid: {exc}") from exc
+    if snapshot.fitness is Fitness.not_fit and not snapshot.split:
+        # A split of kind none is a decision of the dataset stage; an empty split means the stage
+        # ended before it decided one, so no later stage can run on the data.
+        raise StepError(
+            SNAPSHOT_WITHOUT_SPLIT,
+            "The dataset stage ended before it decided a split, so the dataset is not fit for the "
+            "question yet. Answer the open items of the dataset stage, then run the dataset stage "
+            "again.",
+        )
     ws.put("snapshot", snapshot.model_dump(mode="json"), Actor.code)
 
 
@@ -192,15 +252,45 @@ def _stopping(ws: Workspace) -> CheckResult:
 
 
 CONTRACT = [
-    ContractItem("protocol", "protocol", check_protocol),
-    ContractItem("search_log", "search_log", check_search_log),
-    ContractItem("stopping", "search_log", _stopping),
-    ContractItem("screening", "screening", check_screening),
-    ContractItem("cards", "cards", check_cards),
-    ContractItem("appraisal", "appraisals", check_appraisal),
-    ContractItem("evidence_map", "evidence_map", check_map),
-    ContractItem("hypotheses", "hypotheses", check_hypotheses),
-    ContractItem("selected_set", "selected_set", check_selected_set),
+    ContractItem(
+        "protocol", "protocol", check_protocol, label="the plan for the literature review"
+    ),
+    ContractItem(
+        "search_log",
+        "search_log",
+        check_search_log,
+        by_code=first_search_call,
+        label="the record of the searches",
+    ),
+    ContractItem(
+        "stopping", "search_log", _stopping, label="the check that the search found enough"
+    ),
+    ContractItem(
+        "screening",
+        "screening",
+        check_screening,
+        by_code=screen_call,
+        label="the screening of papers, including how well two screeners agree",
+    ),
+    ContractItem("cards", "cards", check_cards, by_code=extract_call, label="the evidence cards"),
+    ContractItem(
+        "appraisal",
+        "appraisals",
+        check_appraisal,
+        by_code=appraise_call,
+        label="the quality rating of the cards",
+    ),
+    ContractItem(
+        "evidence_map",
+        "evidence_map",
+        check_map,
+        by_code=build_map_call,
+        label="the map of the evidence",
+    ),
+    ContractItem("hypotheses", "hypotheses", check_hypotheses, label="the hypotheses"),
+    ContractItem(
+        "selected_set", "selected_set", check_selected_set, label="the choice of hypotheses"
+    ),
 ]
 ACTIONS = {
     a.name: a
@@ -241,6 +331,8 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
         ],
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
+        stage_review=True,
+        gaps=selection_gaps,
         guards=GUARDS,
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,

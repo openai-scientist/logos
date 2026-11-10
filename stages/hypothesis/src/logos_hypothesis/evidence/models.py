@@ -243,6 +243,9 @@ class MapCell(_Record):
     population_mismatch_share: float | None = None
     #: True when the snapshot measures both concepts, None when no snapshot was given.
     testable: bool | None = None
+    #: Sources that answered without an error for a search string that names the cell; None when
+    #: no search log was given.
+    sources_answered: int | None = None
     gaps: list[GapType] = Field(default_factory=list)
 
 

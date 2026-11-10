@@ -185,6 +185,21 @@ async def test_appraisal_with_no_ids_skips_cards_already_appraised():
     assert ctx.llm.calls == 1
 
 
+def test_code_appraises_only_while_a_card_has_no_appraisal():
+    from logos_hypothesis.evidence.appraisal import appraise_call
+
+    ctx = _Ctx([])
+    ws = _workspace(ctx, n=2)
+    name, args = appraise_call(ws)
+    assert name == "appraise" and args.card_ids == []
+    ws.put("appraisals", [Appraisal(**_appraisal("card-r1")).model_dump(mode="json")], Actor.agent)
+    assert appraise_call(ws) is not None
+    both = [Appraisal(**_appraisal(f"card-r{i}")).model_dump(mode="json") for i in (1, 2)]
+    ws.put("appraisals", both, Actor.agent)
+    assert appraise_call(ws) is None
+    assert appraise_call(Workspace(ctx)) is None  # no cards
+
+
 async def test_appraisal_refuses_an_unknown_card():
     ctx = _Ctx([_answer("card-r1")])
     result = await _run_tool(ctx, _workspace(ctx), card_ids=["card-r7"])
