@@ -99,6 +99,51 @@ def test_a_hypothesis_with_no_trace_keeps_the_hash_it_had_without_the_field():
     assert "exploration" not in built.model_dump(mode="json")["hypotheses"][0]
 
 
+_INQUIRY = {
+    "rivals": [
+        {
+            "kind": "confounder",
+            "statement": "Seniority raises both pay and hours.",
+            "columns": ["YearsCode"],
+            "card_ids": ["card-1"],
+            "distinguishable": True,
+            "distinguishing_note": "YearsCode is a column of the table",
+        },
+        {"kind": "measurement_error", "statement": "Not measurable in this table."},
+    ],
+    "stakes": {
+        "mde": 0.12,
+        "mde_scale": "standardised difference",
+        "confirmation_rows": 900,
+        "p_no_change": 0.4,
+        "scenarios": [{"name": "no effect", "changes_understanding": True}],
+    },
+    "contribution_objective": "Test whether the pay gap holds beyond seniority.",
+    "evidence_requirements": ["a seniority column"],
+}
+
+
+def test_a_hypothesis_with_no_inquiry_keeps_the_hash_it_had_without_the_field():
+    plain = HypothesisSet.model_validate(_set(["a"]))
+    assert "inquiry" not in plain.model_dump(mode="json")["hypotheses"][0]
+    asked = HypothesisSet.model_validate(_data_set(inquiry=_INQUIRY))
+    assert asked.hypotheses[0].inquiry.rivals[0].kind == "confounder"  # positive control
+    assert content_hash(plain) != content_hash(asked)
+
+
+def test_a_rival_must_come_from_the_closed_list_and_other_fields_are_refused():
+    rival = {"kind": "magic", "statement": "x"}
+    with pytest.raises(ValidationError, match="kind"):
+        HypothesisSet.model_validate(_data_set(inquiry={"rivals": [rival]}))
+    with pytest.raises(ValidationError, match="verdict"):
+        HypothesisSet.model_validate(_data_set(inquiry={"verdict": "rival 1 is right"}))
+
+
+def test_stakes_probabilities_stay_between_zero_and_one():
+    with pytest.raises(ValidationError, match="p_no_change"):
+        HypothesisSet.model_validate(_data_set(inquiry={"stakes": {"p_no_change": 1.5}}))
+
+
 def _snapshot(order="ab"):
     roles = {"a": "primary", "b": "enrichment"}
     keys = list(order)

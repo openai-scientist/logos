@@ -202,6 +202,72 @@ class ExplorationTrace(ContractModel):
     rank: int = Field(ge=1)  # the place of this pair among them
 
 
+class RivalKind(StrEnum):
+    """The closed list of explanations that compete with a hypothesis."""
+
+    direct_effect = "direct_effect"
+    confounder = "confounder"
+    reverse_order = "reverse_order"
+    selection = "selection"
+    measurement_error = "measurement_error"
+    mediator = "mediator"
+
+
+class Rival(ContractModel):
+    """One explanation that would produce the same pattern, checked by code against the
+    dictionary and the stored cards. Hypothesis does not conclude which rival is right."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    kind: RivalKind
+    statement: str = Field(min_length=1)
+    #: Dictionary columns the rival names; empty only for the line that says it cannot be measured.
+    columns: list[str] = Field(default_factory=list)
+    #: Stored cards the rival rests on.
+    card_ids: list[str] = Field(default_factory=list)
+    #: Whether the table can tell this rival from the hypothesis; set by code.
+    distinguishable: bool = False
+    #: Why the table can or cannot tell them apart, one line.
+    distinguishing_note: str = ""
+    #: The exploration scan that ran the telling-apart check, if one ran.
+    scan_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class StakesScenario(ContractModel):
+    """What the confirmation test would show under one scenario, and what it would change."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    name: str = Field(min_length=1)
+    changes_understanding: bool
+    note: str = ""
+
+
+class Stakes(ContractModel):
+    """What a confirmation test of this hypothesis can show and what that would change, computed
+    by code from the confirmation row count and the corrected threshold."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    #: Smallest effect the confirmation rows can detect at the worst corrected level.
+    mde: float | None = None
+    mde_scale: str = ""
+    confirmation_rows: int | None = Field(default=None, ge=0)
+    #: Chance that the result changes nothing; ranks hypotheses, never blocks one.
+    p_no_change: float | None = Field(default=None, ge=0, le=1)
+    scenarios: list[StakesScenario] = Field(default_factory=list)
+    sign_error_note: str = ""
+    magnitude_error_note: str = ""
+
+
+class Inquiry(ContractModel):
+    """Why the question is worth asking, written for the next stage: the rival explanations, the
+    stakes and what the work must add to what is known."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    rivals: list[Rival] = Field(default_factory=list)
+    stakes: Stakes | None = None
+    contribution_objective: str = ""
+    evidence_requirements: list[str] = Field(default_factory=list)
+
+
 class HypothesisEntry(ContractModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
     # Left out when unset, so a set saved without ids keeps the hash its lock pinned.
@@ -248,6 +314,8 @@ class HypothesisEntry(ContractModel):
     exploration: ExplorationTrace | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    #: Left out when unset, so a hypothesis saved before the field existed keeps its hash.
+    inquiry: Inquiry | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="before")
     @classmethod
