@@ -50,16 +50,19 @@ class Origin(StrEnum):
     user = "user"
     #: The claim the student stated before the review, as the first hypothesis.
     student = "student"
+    #: A model proposed the claim and cites no card: no study stands behind it.
+    model = "model"
 
 
 class HypothesisBasis(StrEnum):
     """Why a hypothesis may be tested: it sits on a gap the researcher chose, it reads an exposure
-    or an outcome the question or the researcher named, or it states a mechanism and a test that
-    would refute it."""
+    or an outcome the question or the researcher named, it states a mechanism and a test that
+    would refute it, or an outcome relation of the exploration rows suggested it."""
 
     gap = "gap"
     question = "question"
     theory = "theory"
+    data = "data"
 
 
 class MapLabel(StrEnum):
@@ -102,6 +105,12 @@ def content_hash(obj: ContractModel) -> str:
         data.pop("sensitive_columns")
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _without(retired: frozenset[str], data: Any) -> Any:
+    """``data`` without the fields retired from its model, so an object saved before they went
+    still reads."""
+    return {k: v for k, v in data.items() if k not in retired} if isinstance(data, dict) else data
 
 
 class HandoffObject(ContractModel):
@@ -171,8 +180,26 @@ class LiteratureBase(HandoffObject):
     evidence_cards: list[dict[str, Any]] = Field(default_factory=list)
     appraisals: list[dict[str, Any]] = Field(default_factory=list)
     evidence_map: dict[str, Any] = Field(default_factory=dict)
-    pooled_priors: list[dict[str, Any]] = Field(default_factory=list)
     bibtex: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired(cls, data: Any) -> Any:
+        return _without(frozenset({"pooled_priors"}), data)
+
+
+class ExplorationTrace(ContractModel):
+    """How an outcome relation of the exploration rows led to a hypothesis, written by code. Only
+    the exploration rows can stand here: confirmation rows never inform a hypothesis."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    scan_id: str = Field(min_length=1)
+    op: str = Field(min_length=1)  # the table operation that read the rows
+    args_digest: str = Field(min_length=1)  # SHA-256 of the arguments of that operation
+    part: Literal["exploration"] = "exploration"
+    rows: int = Field(ge=1)
+    pairs_tested: int = Field(ge=1)  # every pair the scan read, kept or not
+    rank: int = Field(ge=1)  # the place of this pair among them
 
 
 class HypothesisEntry(ContractModel):
@@ -181,6 +208,9 @@ class HypothesisEntry(ContractModel):
     id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     statement: str
     claim_key: str
+    # The columns the hypothesis reads, ``exposure|outcome``. Left out when unset, so a set saved
+    # without it keeps the hash its lock pinned.
+    pair_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
     claim_type: str
     primary: bool = False
     draft_estimand: dict[str, Any] = Field(default_factory=dict)
@@ -201,7 +231,6 @@ class HypothesisEntry(ContractModel):
     contribution_type: ContributionType
     origin: Origin
     evidence_trail: list[dict[str, Any]] = Field(default_factory=list)
-    draft_power: dict[str, Any] | None = None
     #: What the prior work of the claim's cell looked like, counted by code from its cards and
     #: appraisals: ``studies``, ``population_differs`` (studies whose population is not the
     #: review's), ``measures`` and ``designs``. Left out when no card covers the claim, so a set
@@ -215,6 +244,23 @@ class HypothesisEntry(ContractModel):
     map_label: MapLabel | None = Field(default=None, exclude_if=lambda value: value is None)
     #: The mechanism a theory hypothesis states, in one sentence.
     mechanism: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: Left out when unset, so a hypothesis that no exploration informed keeps its hash.
+    exploration: ExplorationTrace | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired(cls, data: Any) -> Any:
+        return _without(frozenset({"draft_power"}), data)
+
+    @model_validator(mode="after")
+    def _data_basis_has_a_trace(self) -> Self:
+        if (self.basis == HypothesisBasis.data) != (self.exploration is not None):
+            raise ValueError("a hypothesis has basis data exactly when it has an exploration trace")
+        if self.exploration is not None and self.origin != Origin.data:
+            raise ValueError("a hypothesis with an exploration trace has origin data")
+        return self
 
 
 class HypothesisSet(HandoffObject):
@@ -230,7 +276,9 @@ class HypothesisSet(HandoffObject):
     def validate_set(self) -> Self:
         if not self.hypotheses:
             raise ValueError("a hypothesis set needs at least one hypothesis")
-        keys = [item.claim_key for item in self.hypotheses]
+        # Two columns of one concept share a claim key and are two claims, so the columns decide;
+        # a set saved before ``pair_key`` has only the claim key.
+        keys = [item.pair_key or item.claim_key for item in self.hypotheses]
         if len(set(keys)) != len(keys):
             raise ValueError("claim keys must be distinct")
         ids = [item.id for item in self.hypotheses if item.id is not None]

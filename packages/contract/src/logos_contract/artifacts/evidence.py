@@ -25,6 +25,7 @@ __all__ = [
     "Suggestion",
     "claim_id",
     "claim_key",
+    "pair_key",
     "claim_scope",
 ]
 
@@ -37,17 +38,24 @@ CERTAINTY_OF_GRADE: dict[str, str] = {"A": "high", "B": "moderate", "C": "low", 
 Suggestion = Literal["rerun", "refine", "pivot", "underpowered", "proceed"]
 
 
+def _key_side(names: list[str]) -> str:
+    return "+".join(sorted({" ".join(n.lower().split()) for n in names if n.strip()}))
+
+
 def claim_key(exposure: list[str], outcome: list[str], direction: str) -> str:
     """The key of what a hypothesis claims: ``exposure|outcome|direction``.
 
     Names are lower-cased with single spaces, sorted and joined by ``+``; the direction has no
     spaces and ``≠`` reads ``!=``. Code builds every key with this function, so two claims match
     when their keys are equal."""
+    direction = "".join(direction.split()).replace("≠", "!=")
+    return f"{_key_side(exposure)}|{_key_side(outcome)}|{direction}"
 
-    def side(names: list[str]) -> str:
-        return "+".join(sorted({" ".join(n.lower().split()) for n in names if n.strip()}))
 
-    return f"{side(exposure)}|{side(outcome)}|{''.join(direction.split()).replace('≠', '!=')}"
+def pair_key(exposure: list[str], outcome: list[str]) -> str:
+    """The key of the columns a hypothesis reads: ``exposure|outcome``, with names written as in
+    ``claim_key``. It has no direction: two claims on the same columns are one look at the data."""
+    return f"{_key_side(exposure)}|{_key_side(outcome)}"
 
 
 def claim_scope(

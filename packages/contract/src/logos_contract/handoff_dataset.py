@@ -32,6 +32,7 @@ __all__ = [
     "FindingCategory",
     "FindingStatistic",
     "INTERNAL_DIMENSIONS",
+    "LEAKAGE_FLAG",
     "MEASURE_ASSUMED",
     "MIXED_UNIT",
     "NEAR_COPY",
@@ -39,6 +40,7 @@ __all__ = [
     "OUTSIDE_SCOPE",
     "PairDimension",
     "PairFitness",
+    "RARE_EVENT",
     "SCALE_OUTSIDE",
     "SCALE_SHIFT",
     "SensitivityKind",
@@ -62,12 +64,15 @@ DESCRIPTIVE: ClaimCeiling = "descriptive"
 #: The kinds of finding a later stage reads by name, each the ``check_id`` of its ``Finding``.
 FLOOR_CEILING = "floor_ceiling"
 NEAR_COPY = "near_copy"
+RARE_EVENT = "rare_event"
 SCALE_SHIFT = "scale_shift"
 UNIT_BREAK = "unit_break"
 MIXED_UNIT = "mixed_unit"
 OUTSIDE_SCOPE = "outside_scope"
 MEASURE_ASSUMED = "measure_assumed"
 SCALE_OUTSIDE = "scale_outside"
+#: The ``kind`` of a data check that says a column may leak the outcome.
+LEAKAGE_FLAG = "leakage_flag"
 #: The tiers of the timeline the dataset stage publishes, earliest first.
 TIME_TIERS = ("before", "concurrent", "after")
 #: How far each ceiling lets a claim go; a higher rank goes further.

@@ -114,6 +114,7 @@ TableOp = Literal[
     "dominance",
     "screening",
     "cross_rules",
+    "exposure_scan",
 ]
 
 

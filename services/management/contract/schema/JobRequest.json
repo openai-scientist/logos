@@ -340,7 +340,8 @@
             "unit_icc",
             "dominance",
             "screening",
-            "cross_rules"
+            "cross_rules",
+            "exposure_scan"
           ],
           "title": "Op",
           "type": "string"

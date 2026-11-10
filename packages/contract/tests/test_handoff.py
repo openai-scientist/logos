@@ -11,6 +11,7 @@ from logos_contract import (
     EvidenceBundle,
     Forecast,
     HypothesisSet,
+    LiteratureBase,
     Lock,
     content_hash,
     parse_schema_id,
@@ -33,6 +34,69 @@ def _set(claim_keys, primaries=1):
             for index, key in enumerate(claim_keys)
         ],
     }
+
+
+_TRACE = {
+    "scan_id": "scan-1",
+    "op": "exposure_scan",
+    "args_digest": "a" * 64,
+    "part": "exploration",
+    "rows": 300,
+    "pairs_tested": 12,
+    "rank": 1,
+}
+
+
+def _data_set(**fields):
+    raw = _set(["a"])
+    raw["hypotheses"][0].update(fields)
+    return raw
+
+
+def test_a_set_saved_with_a_retired_field_still_reads_and_no_longer_carries_it():
+    saved = _data_set(draft_power=None)
+    entry = HypothesisSet.model_validate(saved).hypotheses[0]
+    assert "draft_power" not in entry.model_dump(mode="json")
+
+
+def test_a_literature_base_saved_with_a_retired_field_still_reads_and_no_longer_carries_it():
+    saved = {"id": "b", "version": 1, "pooled_priors": []}
+    assert "pooled_priors" not in LiteratureBase.model_validate(saved).model_dump(mode="json")
+
+
+def test_another_unknown_field_of_a_hypothesis_is_still_refused():
+    with pytest.raises(ValidationError, match="not_a_field"):
+        HypothesisSet.model_validate(_data_set(not_a_field=1))
+
+
+def test_a_data_hypothesis_needs_its_trace_and_a_trace_needs_basis_data():
+    assert (
+        HypothesisSet.model_validate(_data_set(basis="data", origin="data", exploration=_TRACE))
+        .hypotheses[0]
+        .exploration.pairs_tested
+        == 12
+    )
+    with pytest.raises(ValidationError, match="exploration trace"):
+        HypothesisSet.model_validate(_data_set(basis="data", origin="data"))
+    with pytest.raises(ValidationError, match="exploration trace"):
+        HypothesisSet.model_validate(_data_set(basis="gap", origin="data", exploration=_TRACE))
+
+
+def test_a_trace_cannot_come_from_a_literature_hypothesis():
+    with pytest.raises(ValidationError, match="origin data"):
+        HypothesisSet.model_validate(_data_set(basis="data", exploration=_TRACE))
+
+
+@pytest.mark.parametrize("part", ["confirmation", "reserve"])
+def test_a_trace_cannot_name_rows_outside_the_exploration_part(part):
+    trace = {**_TRACE, "part": part}
+    with pytest.raises(ValidationError, match="exploration"):
+        HypothesisSet.model_validate(_data_set(basis="data", origin="data", exploration=trace))
+
+
+def test_a_hypothesis_with_no_trace_keeps_the_hash_it_had_without_the_field():
+    built = HypothesisSet.model_validate(_set(["a"]))
+    assert "exploration" not in built.model_dump(mode="json")["hypotheses"][0]
 
 
 def _snapshot(order="ab"):
@@ -60,6 +124,30 @@ def test_hypothesis_set_needs_one_hypothesis_distinct_claims_and_one_primary():
     with pytest.raises(ValidationError):
         HypothesisSet.model_validate(_set(claim_keys=["a", "b"], primaries=2))
     assert len(HypothesisSet.model_validate(_set(claim_keys=["a", "b"])).hypotheses) == 2
+
+
+def _with_pairs(*pairs):
+    body = _set(claim_keys=[f"k{i}" for i in range(len(pairs))])
+    for item, pair in zip(body["hypotheses"], pairs, strict=True):
+        item["claim_key"] = "one concept"
+        item["pair_key"] = pair
+    return body
+
+
+def test_two_columns_of_one_concept_share_a_claim_key_and_the_same_columns_twice_do_not_pass():
+    found = HypothesisSet.model_validate(_with_pairs("a|y", "b|y"))
+    assert [h.pair_key for h in found.hypotheses] == ["a|y", "b|y"]
+    with pytest.raises(ValidationError, match="distinct"):
+        HypothesisSet.model_validate(_with_pairs("a|y", "a|y"))
+
+
+def test_a_set_saved_without_a_pair_key_dumps_as_before():
+    dumped = HypothesisSet.model_validate(_set(claim_keys=["a"])).model_dump(mode="json")
+    assert "pair_key" not in dumped["hypotheses"][0]
+    # control: the same entry with the key carries it
+    body = _set(claim_keys=["a"])
+    body["hypotheses"][0]["pair_key"] = "x|y"
+    assert HypothesisSet.model_validate(body).model_dump(mode="json")["hypotheses"][0]["pair_key"]
 
 
 def test_an_unset_hypothesis_id_stays_out_of_the_dump_and_a_set_one_stays_in():
