@@ -3,7 +3,6 @@ import pandas as pd
 
 from logos_tables.quality import (
     disclosure_violations,
-    missingness_patterns,
     profile_quality,
     repeated_rows_above_chance,
     suppress_counts,
@@ -25,26 +24,6 @@ def test_profile_quality_dimensions():
 def test_timeliness_from_date_column():
     frame = pd.DataFrame({"d": pd.to_datetime(["2020-05-01", "2023-01-01"])})
     assert profile_quality(frame, 1)["timeliness"] == {"min_year": 2020, "max_year": 2023}
-
-
-def test_structured_missingness():
-    employment = ["Employed"] * 40 + ["Not employed"] * 40 + ["Other"] * 3
-    remote = ["Remote"] * 36 + [None] * 4 + [None] * 36 + ["Remote"] * 4 + ["x"] * 3
-    frame = pd.DataFrame({"Employment": employment, "RemoteWork": remote})
-    found = missingness_patterns(frame, high=0.8, low=0.2, min_cell=5, max_levels=10)
-    assert found == [
-        {
-            "column": "RemoteWork",
-            "by": "Employment",
-            "kind": "structured_missingness",
-            "levels": {"Employed": 0.1, "Not employed": 0.9},
-        }
-    ]
-
-
-def test_missingness_ignores_uniform_missing():
-    frame = pd.DataFrame({"g": ["a"] * 20 + ["b"] * 20, "v": [None, 1.0] * 20})
-    assert missingness_patterns(frame, 0.8, 0.2, 5, 10) == []
 
 
 def test_suppress_counts_keeps_zero():

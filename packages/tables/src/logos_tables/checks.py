@@ -46,8 +46,8 @@ def failing_mask(frame: pd.DataFrame, check: DataCheck) -> pd.Series:
         return bad
     if check.kind == "levels":
         series = frame[cols[0]]
-        allowed = {_level_text(v) for v in check.params.get("allowed", [])}
-        return series.notna() & ~series.map(_level_text).isin(allowed)
+        allowed = {level_text(v) for v in check.params.get("allowed", [])}
+        return series.notna() & ~series.map(level_text).isin(allowed)
     if check.kind == "not_greater":
         return _numeric(frame[cols[0]]) > _numeric(frame[cols[1]])
     if check.kind == "unique":
@@ -56,7 +56,7 @@ def failing_mask(frame: pd.DataFrame, check: DataCheck) -> pd.Series:
     return frame[cols[0]].isna()
 
 
-def _level_text(value: object) -> str:
+def level_text(value: object) -> str:
     """A level as text, with a whole number in its short form: a file read as floats holds 1.0
     where the dictionary lists 1, and the two are one level."""
     text = str(value).strip()

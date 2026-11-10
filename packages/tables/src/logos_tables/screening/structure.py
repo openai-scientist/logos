@@ -1,0 +1,212 @@
+"""How the rows of a table depend on each other and on their place: columns that repeat within a
+unit, columns that change along the file or along a date, columns that other columns reproduce,
+and exposures that some rows could never have received.
+
+A blind check is given no value of an outcome, so a positivity model cannot read one: an exposure
+that is an outcome, or a covariate that is one, takes no part."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+from scipy.special import kolmogorov
+
+from logos_tables.collinearity import factors
+from logos_tables.screening.logit import coded, fit
+from logos_tables.screening.model import (
+    DECIMALS,
+    TOO_FEW_ROWS,
+    Found,
+    Hit,
+    Skip,
+    Table,
+    shown_share,
+)
+from logos_tables.unit_icc import intraclass
+
+_ATTRIBUTE_OF_UNIT = 1 - 1e-9  # a share this high means the column is one value per unit
+_SORTED_BY = 0.999  # a rank correlation with the row order this high means the file is sorted on it
+_NOT_MEASURED = "not_measured"
+_NO_COVARIATES = "no_covariates"
+
+
+def _rounded(value: float) -> float:
+    return round(float(value), DECIMALS)
+
+
+def cluster_icc(table: Table) -> list[Found]:
+    """Each column of categories or names with at least ``cluster_min_units`` units and two rows per
+    unit on average, in which a numeric column has an intraclass correlation of at least
+    ``cluster_icc_min``. A column with one value per unit describes the unit and repeats nothing,
+    so it is not counted."""
+    a = table.args
+    frame = table.frame
+    found: list[Found] = []
+    for group in [*table.categorical, *a.identifiers]:
+        cells = frame[group].astype(str).where(frame[group].notna())
+        rows = int(cells.notna().sum())
+        units = int(cells.nunique())
+        if units < a.cluster_min_units or rows < 2 * units:
+            continue
+        shares: list[tuple[float, str]] = []
+        for column in table.numeric:
+            keep = cells.notna() & frame[column].notna()
+            codes, labels = pd.factorize(cells[keep])
+            if len(labels) < 2 or len(codes) <= len(labels):
+                continue
+            share = intraclass([frame.loc[keep, column].to_numpy(float)], codes, len(labels))
+            if share is not None and a.cluster_icc_min <= share < _ATTRIBUTE_OF_UNIT:
+                shares.append((share, column))
+        if shares:
+            ranked = sorted(shares, reverse=True)
+            statistic = {"name": "icc", "value": _rounded(ranked[0][0])}
+            counts = {"n_units": units, "n_rows": rows}
+            found.append(Hit([group, *(c for _, c in ranked)], counts, statistic))
+    return found
+
+
+def ks_two_sample(first: np.ndarray, second: np.ndarray) -> tuple[float, float]:
+    """The two-sample Kolmogorov-Smirnov distance and its asymptotic p-value."""
+    sorted_first, sorted_second = np.sort(first), np.sort(second)
+    both = np.concatenate([sorted_first, sorted_second])
+    below_first = np.searchsorted(sorted_first, both, side="right") / len(first)
+    below_second = np.searchsorted(sorted_second, both, side="right") / len(second)
+    distance = float(np.abs(below_first - below_second).max())
+    size = len(first) * len(second) / (len(first) + len(second))
+    return distance, float(kolmogorov(np.sqrt(size) * distance))
+
+
+def _ends(values: pd.Series, a) -> tuple[float, float] | None:
+    """The distance between the first and the last ``drift_fraction`` of ``values``, in order. None
+    for too few rows, for a constant column, and for a column the rows are sorted on, whose ends
+    differ by construction."""
+    size = int(len(values) * a.drift_fraction)
+    if size < a.min_cell or values.nunique() < 2:
+        return None
+    place = pd.Series(np.arange(len(values), dtype=float))
+    if abs(place.corr(pd.Series(values.to_numpy()).rank())) >= _SORTED_BY:
+        return None
+    held = values.to_numpy(dtype=float)
+    return ks_two_sample(held[:size], held[-size:])
+
+
+def drift(table: Table) -> list[Found]:
+    """Each numeric column whose first and last ``drift_fraction`` of rows differ, along the file
+    and along each date of ``dates``: a Kolmogorov-Smirnov distance of at least ``drift_min_d`` and
+    a p-value below ``drift_alpha`` after Bonferroni over the columns and orders read."""
+    a = table.args
+    frame = table.frame
+    orders: list[tuple[str | None, pd.Index]] = [(None, frame.index)]
+    for date in a.dates:
+        parsed = pd.to_datetime(frame[date], errors="coerce", format="mixed").dropna()
+        orders.append((date, parsed.sort_values(kind="stable").index))
+    tests = len(table.numeric) * len(orders)
+    found: list[Found] = []
+    for by, order in orders:
+        for column in table.numeric:
+            values = frame[column].loc[order].dropna()
+            result = _ends(values, a)
+            if result is None:
+                continue
+            distance, p_value = result
+            if distance >= a.drift_min_d and p_value * tests < a.drift_alpha:
+                statistic = {
+                    "name": "ks_d",
+                    "value": _rounded(distance),
+                    "p_value": _rounded(p_value),
+                }
+                named = [column] if by is None else [column, by]
+                found.append(Hit(named, {"n_rows": len(values)}, statistic))
+    return found
+
+
+def linear_combination(table: Table) -> list[Found]:
+    """The numeric columns the others reproduce: a variance inflation factor of at least
+    ``linear_vif`` over the rows complete in the columns with at most ``linear_max_missing`` of
+    their cells missing, the first ``max_columns`` of them."""
+    a = table.args
+    frame = table.frame
+    usable = [
+        c
+        for c in table.numeric
+        if frame[c].nunique() >= 2 and frame[c].isna().mean() <= a.linear_max_missing
+    ][: a.max_columns]
+    if len(usable) < 2:
+        return []
+    complete = frame[usable].dropna()
+    if len(complete) < max(a.min_cell, len(usable) + 2):
+        return [Skip(usable, TOO_FEW_ROWS)]
+    values = factors(complete.to_numpy(dtype=float))
+    above = [(v, c) for v, c in zip(values, usable, strict=True) if v >= a.linear_vif]
+    if not above:
+        return []
+    statistic = {"name": "vif", "value": _rounded(max(v for v, _ in above))}
+    return [Hit([c for _, c in above], {"n_rows": len(complete)}, statistic)]
+
+
+def _contrasts(cells: pd.Series, is_number: bool, a) -> list[pd.Series]:
+    """One indicator per contrast of an exposure: a number with more than two values as above its
+    median, two levels as one of them, more levels as each against the rest."""
+    if is_number and cells.nunique() > 2:
+        return [(cells > cells.median()).astype(float).where(cells.notna())]
+    text = cells.astype(str).where(cells.notna())
+    levels = sorted(str(lv) for lv, n in text.value_counts().items() if n >= a.min_cell)
+    if not 2 <= len(levels) <= a.max_levels:
+        return []
+    return [
+        (text == lv).astype(float).where(text.notna())
+        for lv in (levels[1:] if len(levels) == 2 else levels)
+    ]
+
+
+def positivity(table: Table) -> list[Found]:
+    """For each exposure of ``positivity``, the rows whose chance of a contrast of it, from a
+    logistic regression on its covariates, lies outside ``positivity_bound`` and one minus it. A
+    finding when the worst contrast holds at least ``positivity_share_max`` of its rows outside.
+
+    A model with fewer than ``positivity_min_rows_per_parameter`` rows per parameter, the intercept
+    counted, fits its own rows: its chances reach the bound whatever the exposure is, so a contrast
+    like that gives no conclusion."""
+    a = table.args
+    frame = table.frame
+    numeric = set(table.numeric)
+    measured = numeric | set(table.categorical)
+    found: list[Found] = []
+    for pair in a.positivity:
+        if pair.exposure not in measured:
+            found.append(Skip([pair.exposure], _NOT_MEASURED))
+            continue
+        parts = {
+            c: part
+            for c in pair.covariates
+            if c in measured
+            and c != pair.exposure
+            and (part := coded(frame[c], c in numeric, a.min_cell, a.max_levels)) is not None
+        }
+        names = [pair.exposure, *parts]
+        if not parts:
+            found.append(Skip(names, _NO_COVARIATES))
+            continue
+        design = pd.concat(parts.values(), axis=1)
+        worst: tuple[float, int, int] | None = None
+        for treated in _contrasts(frame[pair.exposure], pair.exposure in numeric, a):
+            rows = design.join(treated.rename("__treated__")).dropna()
+            y = rows.pop("__treated__").to_numpy(dtype=float)
+            parameters = design.shape[1] + 1
+            per_parameter = a.positivity_min_rows_per_parameter * parameters
+            least = max(a.min_cell, parameters + 1, per_parameter)
+            if len(y) < least or y.sum() in (0, len(y)):
+                continue
+            chance, _ = fit(rows.to_numpy(dtype=float), y)
+            outside = int(((chance < a.positivity_bound) | (chance > 1 - a.positivity_bound)).sum())
+            if worst is None or outside / len(y) > worst[0]:
+                worst = (outside / len(y), outside, len(y))
+        if worst is None:
+            found.append(Skip(names, TOO_FEW_ROWS))
+        elif worst[0] >= a.positivity_share_max:
+            statistic = {
+                "name": "outside_share",
+                "value": shown_share(worst[1], worst[2], a.min_cell),
+            }
+            found.append(Hit(names, {"n_rows": worst[2], "n_outside": worst[1]}, statistic))
+    return found

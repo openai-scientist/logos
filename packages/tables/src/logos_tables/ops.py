@@ -20,7 +20,9 @@ from pydantic import BaseModel, Field
 from logos_tables.association import association_scan
 from logos_tables.blind import leakage_flags
 from logos_tables.checks import DataCheck, order_candidates, run_check
+from logos_tables.collinearity import collinearity
 from logos_tables.covariate_screen import covariate_screen
+from logos_tables.dominance import dominance
 from logos_tables.harmonise import is_numeric, level_set, overlap_share
 from logos_tables.imputation import ImputationError, sensitivity
 from logos_tables.keys import key_report
@@ -32,9 +34,10 @@ from logos_tables.numeric_anomalies import (
     suspect_codes,
     unit_breaks,
 )
-from logos_tables.quality import missingness_patterns, profile_quality, text_variants
+from logos_tables.quality import profile_quality, text_variants
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash, kept_words
 from logos_tables.relations import UNKNOWN_COLUMN, relations
+from logos_tables.screening import screening
 from logos_tables.split import PART_NAMES, mask_digest, parts_shared, split_labels
 from logos_tables.unit_icc import unit_icc
 
@@ -80,11 +83,7 @@ class _Keys(BaseModel):
 
 class _Missingness(BaseModel):
     numeric: list[str] = []  # columns the profile reads as numbers
-    high: float
-    low: float
     min_cell: int = Field(ge=1)
-    max_levels: int = Field(ge=2)
-    # for the numeric oddities that the same call reports
     identifiers: list[str] = []
     missing_codes: dict[str, list[str]] = {}  # declared missing codes per column
     max_columns: int = Field(200, ge=2)  # numeric columns compared for near-copies and scales
@@ -146,6 +145,12 @@ class _ExposureScan(BaseModel):
     min_cell: int = Field(ge=1)  # rows an arm of a two-valued exposure needs
 
 
+class _TableOne(BaseModel):
+    exposure: str  # numeric with more than two values: tertiles; otherwise one group per value
+    covariates: list[str]  # the columns described in each group; never the outcome
+    min_cell: int = Field(ge=1)  # a group or a level of fewer rows is left out
+
+
 class _Overlap(BaseModel):
     column: str
     levels: list[str]  # the other table's levels, already normalised
@@ -180,18 +185,14 @@ def _hash(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
 
 
 def _missingness(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
-    """Structured missingness, and with it the numeric oddities of the same typed table: suspect
-    codes, near-copies and columns recorded in another unit in some groups."""
+    """The numeric oddities of the typed table: suspect codes, near-copies, columns recorded in
+    another unit in some groups, unit breaks and extreme values."""
     a = _Missingness.model_validate(args)
     typed = frame.copy()
     for column in a.numeric:
         if column in typed.columns:
             typed[column] = pd.to_numeric(typed[column], errors="coerce")
-    patterns = missingness_patterns(typed, a.high, a.low, a.min_cell, a.max_levels)
-    n_missing = {p["column"]: int(frame[p["column"]].isna().sum()) for p in patterns}
     return {
-        "patterns": patterns,
-        "n_missing": n_missing,
         "suspect_codes": suspect_codes(typed, a.numeric, a.missing_codes, a.min_cell),
         "near_copies": near_copies(typed, a.numeric, a.identifiers, a.max_columns),
         "scale_shifts": scale_shifts(typed, a.numeric, a.max_columns),
@@ -369,6 +370,73 @@ def exposure_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     }
 
 
+_TERTILES = {2: ("low", "high"), 3: ("low", "middle", "high")}
+
+
+def _groups(exposure: pd.Series) -> pd.Series:
+    """The group of each row: the tertile of a numeric exposure with more than two values (fewer
+    groups when ties leave fewer cut points), otherwise the exposure's own value as text."""
+    if pd.api.types.is_numeric_dtype(exposure) and exposure.nunique() > 2:
+        codes = pd.qcut(exposure, 3, labels=False, duplicates="drop")
+        words = _TERTILES.get(int(codes.max()) + 1 if codes.notna().any() else 0)
+        return codes.map(dict(enumerate(words))) if words else pd.Series(None, index=exposure.index)
+    return exposure.astype(str).where(exposure.notna())
+
+
+def table_one(frame: pd.DataFrame, args: Answer) -> Answer:
+    """The operation ``table_one``. It is not in ``OPS``: it runs on a frame the engine holds.
+
+    The covariates described by exposure group: the rows of each group, and for each covariate the
+    mean (a size and a sign, see ``_signed``) and the standard deviation of a numeric one, or the
+    share of each level of a categorical one. A group of fewer than ``min_cell`` rows and a level
+    of fewer than ``min_cell`` rows in a group are left out; ``suppressed`` counts the groups left
+    out. No row and no cell value of one row leaves."""
+    a = _TableOne.model_validate(args)
+    group = _groups(frame[a.exposure])
+    out: list[Answer] = []
+    suppressed = 0
+    for label in sorted(group.dropna().unique()):
+        part = frame.loc[group == label]
+        if len(part) < a.min_cell:
+            suppressed += 1
+            continue
+        columns: list[Answer] = []
+        for name in a.covariates:
+            cells = part[name].dropna()
+            if pd.api.types.is_numeric_dtype(cells):
+                columns.append(
+                    {
+                        "column": name,
+                        "kind": "numeric",
+                        "n": len(cells),
+                        "mean": _signed(float(cells.mean())) if len(cells) else None,
+                        "sd": float(cells.std(ddof=1)) if len(cells) > 1 else None,
+                    }
+                )
+            else:
+                counts = cells.astype(str).value_counts()
+                columns.append(
+                    {
+                        "column": name,
+                        "kind": "categorical",
+                        "n": len(cells),
+                        "levels": [
+                            {"label": str(level), "share": int(n) / len(cells)}
+                            for level, n in sorted(counts.items())
+                            if n >= a.min_cell
+                        ],
+                    }
+                )
+        out.append({"label": str(label), "n": len(part), "columns": columns})
+    return {
+        "table_one": {
+            "exposure": a.exposure,
+            "groups": out,
+            "suppressed": suppressed,
+        }
+    }
+
+
 def _overlap(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     a = _Overlap.model_validate(args)
     series = frame[a.column]
@@ -391,7 +459,10 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "overlap": _overlap,
     "relations": relations,
     "covariate_screen": covariate_screen,
+    "collinearity": collinearity,
     "unit_icc": unit_icc,
+    "dominance": dominance,
+    "screening": screening,
 }
 
 

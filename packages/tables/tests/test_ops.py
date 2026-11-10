@@ -10,6 +10,7 @@ from logos_tables.ops import OPS, answer, answer_calls, stored
 from logos_tables.recipe import frame_hash
 from logos_tables.relations import UNKNOWN_COLUMN
 from logos_tables.split import RESERVE, mask_digest, split_labels
+from tests.screening_args import build
 
 RANGE = {
     "id": "pay_range",
@@ -91,11 +92,34 @@ def _calls() -> list[TableCall]:
             "min_cell": 5,
             "max_levels": 5,
         },
+        "collinearity": {
+            "exposure": {"name": "years", "kind": "numeric"},
+            "covariates": [
+                {"name": "exp", "kind": "numeric"},
+                {"name": "setting", "kind": "categorical"},
+            ],
+            "min_cell": 5,
+            "max_levels": 5,
+        },
         "unit_icc": {
             "column": {"name": "years", "kind": "numeric"},
             "unit": "setting",
             "max_levels": 5,
         },
+        "dominance": {
+            "outcome": {"name": "sat", "kind": "numeric", "missing": ["NA"]},
+            "blocks": [
+                {"name": "time", "columns": [{"name": "years", "kind": "numeric"}]},
+                {"name": "place", "columns": [{"name": "setting", "kind": "categorical"}]},
+            ],
+            "rows": {
+                "seed_sha256": "ab" * 32,
+                "fractions": {"exploration": 0.5, "confirmation": 0.5},
+                "parts": ["exploration"],
+            },
+            "draws": 5,
+        },
+        "screening": build(numeric=["pay", "years", "exp", "sat"], identifiers=["id"]),
     }
     assert set(args) == set(OPS)  # every operation is exercised
     return [TableCall(op=op, args=a) for op, a in args.items()]

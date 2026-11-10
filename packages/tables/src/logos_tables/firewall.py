@@ -21,25 +21,42 @@ from logos_contract.jobs import TableAsk
 from logos_tables.blind import FLAG
 from logos_tables.harmonise import normalise_text
 from logos_tables.masks import MISSING_TOKENS, TOKEN_ANOMALY
-from logos_tables.ops import OPS, answer_calls, cleaned, exposure_scan, impute_sensitivity
+from logos_tables.ops import (
+    OPS,
+    answer_calls,
+    cleaned,
+    exposure_scan,
+    impute_sensitivity,
+    table_one,
+)
 from logos_tables.recipe import RecipeError
 from logos_tables.relations import TOO_FEW_ROWS, UNKNOWN_COLUMN
+from logos_tables.scramble import SCRAMBLE_IMPOSSIBLE, scrambled_for
+from logos_tables.tiers import (
+    OUTCOME_BEFORE_UNSEAL,
+    REFUSED_BEFORE_UNSEAL,
+    refused_before_unseal,
+)
 
 DEFAULT_MIN_CELL = 5
 # only ``missingness`` and ``relations`` name levels; the other operations need no label
-_LEVEL_OPS = ("missingness", "relations")
+_LEVEL_OPS = ("missingness", "relations", "table_one")
 #: What a cloud answer says in place of an answer the firewall stopped. It names no cell.
 WITHHELD = "the answer was withheld because it broke a rule of the output firewall"
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 #: The keys and words that the operations of ``logos_tables.ops`` write into an answer on their
-#: own: the keys of ``ops.py``, ``quality.py`` (``profile_quality``, ``missingness_patterns``,
-#: ``text_variants``), ``numeric_anomalies.py``, ``imputation.py`` (the sensitivity answer, whose
+#: own: the keys of ``ops.py``, ``quality.py`` (``profile_quality``, ``text_variants``),
+#: ``numeric_anomalies.py``, ``imputation.py`` (the sensitivity answer, whose
 #: signed numbers are a size and a ``negative`` flag), ``keys.py``, ``checks.py`` (``CheckRun``,
 #: ``order_candidates``), ``blind.py``, ``association.py`` (the ``exposure_scan`` answer) and
 #: ``relations.py`` (its ``exposure_r2`` answer included), ``covariate_screen.py``,
-#: ``unit_icc.py`` and their fixed values (the ``pass`` and ``fail`` status, a kind, a reason, the
-#: ``numeric`` and ``categorical`` kinds, the ``spearman`` method).
+#: ``collinearity.py``, ``unit_icc.py``, ``dominance.py``, ``screening/`` (its check ids,
+#: categories, severities, statistic names and reasons), ``tiers.py`` (the reason a call is
+#: refused before unseal),
+#: ``table_one`` (its group words) and their fixed values (the
+#: ``pass`` and ``fail`` status, a kind, a reason, the ``numeric`` and ``categorical`` kinds, the
+#: ``spearman`` method).
 TABLE_WORDS = frozenset(
     {
         "quality", "rows", "duplicate_rows", "timeliness", "columns", "completeness",
@@ -63,7 +80,22 @@ TABLE_WORDS = frozenset(
         "abs", "estimate", "ci_low", "ci_high", "p_value", "df", "fmi", "delta",
         "too_few_rows", "categorical_missing", "no_exposure_variation", "unknown_variable",
         "exposure_scan", "exposure", "outcome", "tests", "skipped", "se", "effect",
-        "covariate_screen", "mostly_missing", "constant", "many_levels",
+        "covariate_screen", "collinearity", "vif", "mostly_missing", "constant", "many_levels",
+        "dominance", "n_blocks", "blocks", "name", "weight", "draws", "seed", "rank_probability",
+        "too_many_blocks", "too_few_blocks", "exploration_rows_only",
+        "table_one", "groups", "suppressed", "share", "low", "middle", "high",
+        OUTCOME_BEFORE_UNSEAL,
+        "screening", "findings", "not_applicable", "category", "severity", "statistic",
+        "major", "minor", "plausibility", "value_completeness", "leakage", "missing_share",
+        "missing_pattern", "co_missing", "little_mcar", "missing_model", "pattern_share",
+        "jaccard", "little_d2", "missing_auc", "n_pattern", "n_patterns", "n_both", "n_either",
+        "not_estimable", "no_missing_pattern",
+        "shapes", "continuous", "bounded", "zero_inflated", "zero_inflation", "floor_ceiling",
+        "rounding", "rare_event", "sparse_levels", "zero_share", "floor_share", "ceiling_share",
+        "whipple", "minor_share", "sparse_share", "n_zero", "n_at_end", "n_on_five", "n_minor",
+        "n_levels", "n_sparse", "n_in_sparse",
+        "cluster_icc", "drift", "linear_combination", "positivity", "ks_d", "outside_share",
+        "n_outside", "not_measured", "no_covariates", "check_failed", "not_finite",
         "token_words", TOKEN_ANOMALY, *MISSING_TOKENS,
     }
 )  # fmt: skip
@@ -82,8 +114,10 @@ _RECIPE_REPR = (
     re.compile(r"^step needs a range or levels check, got (.+)$", re.S),
 )
 _RECIPE_PLAIN = re.compile(r"^check (.+) is not on column (.+)$", re.S)
-# The two fixed error texts of ``relations.py``.
-_RELATIONS_ERRORS = frozenset({UNKNOWN_COLUMN, TOO_FEW_ROWS})
+# The two fixed error texts of ``relations.py`` and the text of a call refused before unseal.
+_RELATIONS_ERRORS = frozenset(
+    {UNKNOWN_COLUMN, TOO_FEW_ROWS, REFUSED_BEFORE_UNSEAL, SCRAMBLE_IMPOSSIBLE}
+)
 
 
 def _unsigned(answer: dict[str, Any]) -> dict[str, Any]:
@@ -281,12 +315,29 @@ def names_of(frame: pd.DataFrame, ask: TableAsk) -> TableNames:
 def answer_screened(frame: pd.DataFrame, ask: TableAsk) -> list[dict[str, Any]]:
     """``answer_calls`` over ``frame`` (missing cells already missing) with the firewall applied
     to each answer: the answers a model may see for a table the engine holds."""
-    return screened(answer_calls(frame, ask.calls, ask.recipe), ask, names_of(frame, ask))
+    return screened(answer_gated(frame, ask), ask, names_of(frame, ask))
+
+
+def answer_gated(frame: pd.DataFrame, ask: TableAsk) -> list[dict[str, Any]]:
+    """One answer per call of ``ask`` over ``frame`` (missing cells already missing). A call whose
+    information tier is not allowed at this point of the run (``logos_tables.tiers``) is not
+    computed: it answers the refusal, in its place in the order."""
+    read = scrambled_for(frame, ask)
+    if read is None:
+        return [{"error": SCRAMBLE_IMPOSSIBLE} for _ in ask.calls]
+    refused = refused_before_unseal(ask, scrambled=ask.scramble_exposure)
+    allowed = [c for c, no in zip(ask.calls, refused, strict=True) if not no]
+    computed = iter(answer_calls(read, allowed, ask.recipe) if allowed else [])
+    return [{"error": REFUSED_BEFORE_UNSEAL} if no else next(computed) for no in refused]
 
 
 # The operations a stage calls directly on a frame it holds. ``TableOp`` in the contract lists
-# only the first kind, so a runner cannot be asked for the other two.
-_UNLISTED = {"exposure_scan": exposure_scan, "impute_sensitivity": impute_sensitivity}
+# only the first kind, so a runner cannot be asked for the others.
+_UNLISTED = {
+    "exposure_scan": exposure_scan,
+    "impute_sensitivity": impute_sensitivity,
+    "table_one": table_one,
+}
 
 
 def screened_call(frame: pd.DataFrame, op: str, args: dict[str, Any]) -> dict[str, Any]:

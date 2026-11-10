@@ -113,42 +113,6 @@ def profile_quality(
     }
 
 
-def missingness_patterns(
-    frame: pd.DataFrame, high: float, low: float, min_cell: int, max_levels: int
-) -> list[dict[str, Any]]:
-    """Columns whose missing cells concentrate in one level of another categorical column."""
-    candidates = [
-        c
-        for c in frame.columns
-        if not pd.api.types.is_numeric_dtype(frame[c])
-        and not pd.api.types.is_datetime64_any_dtype(frame[c])
-        and 2 <= frame[c].nunique() <= max_levels
-    ]
-    found: list[dict[str, Any]] = []
-    for column in frame.columns:
-        missing = frame[column].isna()
-        if not missing.any():
-            continue
-        for by in candidates:
-            if by == column:
-                continue
-            sizes = frame[by].value_counts()
-            levels = [lv for lv, size in sizes.items() if size >= min_cell]
-            if len(levels) < 2:
-                continue
-            shares = {lv: float(missing[frame[by] == lv].mean()) for lv in levels}
-            if max(shares.values()) >= high and min(shares.values()) <= low:
-                found.append(
-                    {
-                        "column": str(column),
-                        "by": str(by),
-                        "kind": "structured_missingness",
-                        "levels": {str(lv): round(s, 2) for lv, s in shares.items()},
-                    }
-                )
-    return found
-
-
 def suppress_counts(counts: Mapping[str, int], min_cell: int) -> dict[str, int | None]:
     """Replace every count between 1 and ``min_cell - 1`` by None; zero stays."""
     return {k: (None if 0 < v < min_cell else v) for k, v in counts.items()}

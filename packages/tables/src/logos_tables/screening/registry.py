@@ -1,0 +1,197 @@
+"""The registry of screening checks and the operation that runs them.
+
+A check is given the values of an outcome only when it declares so. ``own_column`` is for a check
+that reads each column alone, so an outcome's values relate to nothing but themselves;
+``reads_outcome`` is for the check that relates a column to an outcome on purpose. Every other check
+is given a table in which each filled cell of an outcome is one constant: it can see that an outcome
+is missing on a row, and it cannot see what the outcome is."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+
+import numpy as np
+import pandas as pd
+
+from logos_tables.blind import leakage_flags
+from logos_tables.quality import suppress_counts
+from logos_tables.relations import UNKNOWN_COLUMN, _part_rows
+from logos_tables.screening import completeness, distribution, structure
+from logos_tables.screening.model import (
+    CHECK_FAILED,
+    COMPLETENESS,
+    MAJOR,
+    MINOR,
+    NOT_FINITE,
+    NOT_ROWS,
+    PLAUSIBILITY,
+    Answer,
+    Check,
+    Found,
+    Hit,
+    ScreeningArgs,
+    Skip,
+    Table,
+    shown_share,
+)
+
+_SHAPES = "shapes"  # the name under ``not_applicable`` of a failed reading of the shapes
+
+
+def _value_completeness(table: Table) -> list[Found]:
+    """Each measured column with at least ``missing_share_max`` of its rows missing: the field
+    check ``measureValueCompleteness`` of the Data Quality Dashboard."""
+    frame, a = table.frame, table.args
+    rows = len(frame)
+    found: list[Found] = []
+    for column in [*table.numeric, *table.categorical]:
+        missing = int(frame[column].isna().sum())
+        if rows and missing and missing / rows >= a.missing_share_max:
+            share = shown_share(missing, rows, a.min_cell)
+            statistic = {"name": "missing_share", "value": share}
+            found.append(Hit([column], {"n_missing": missing, "n_rows": rows}, statistic))
+    return found
+
+
+def _leakage(table: Table) -> list[Found]:
+    """Each column whose association with an outcome reaches ``leakage_association``. The
+    association stays here: only the pair of names leaves."""
+    frame, a = table.frame, table.args
+    others = [c for c in [*table.numeric, *table.categorical] if c not in a.outcomes]
+    return [
+        Hit([outcome, flag["column"]], {})
+        for outcome in a.outcomes
+        for flag in leakage_flags(frame, outcome, others, a.leakage_association)
+    ]
+
+
+CHECKS: tuple[Check, ...] = (
+    Check("value_completeness", COMPLETENESS, MINOR, _value_completeness),
+    Check("leakage", PLAUSIBILITY, MAJOR, _leakage, reads_outcome=True),
+    Check("missing_pattern", COMPLETENESS, MINOR, completeness.missing_patterns),
+    Check("co_missing", COMPLETENESS, MINOR, completeness.co_missing),
+    Check("little_mcar", COMPLETENESS, MAJOR, completeness.little_mcar),
+    Check("missing_model", COMPLETENESS, MAJOR, completeness.missing_model),
+    Check("zero_inflation", PLAUSIBILITY, MINOR, distribution.zero_inflation, own_column=True),
+    Check("floor_ceiling", PLAUSIBILITY, MAJOR, distribution.floor_ceiling, own_column=True),
+    Check("rounding", PLAUSIBILITY, MINOR, distribution.rounding, own_column=True),
+    Check("rare_event", PLAUSIBILITY, MAJOR, distribution.rare_event, own_column=True),
+    Check("sparse_levels", PLAUSIBILITY, MINOR, distribution.sparse_levels),
+    Check("cluster_icc", PLAUSIBILITY, MAJOR, structure.cluster_icc),
+    Check("drift", PLAUSIBILITY, MAJOR, structure.drift),
+    Check("linear_combination", PLAUSIBILITY, MAJOR, structure.linear_combination),
+    Check("positivity", PLAUSIBILITY, MAJOR, structure.positivity),
+)
+
+
+def _typed(frame: pd.DataFrame, numeric: list[str]) -> pd.DataFrame:
+    typed = frame.copy()
+    for column in numeric:
+        numbers = pd.to_numeric(typed[column], errors="coerce").astype(float)
+        typed[column] = numbers.where(np.isfinite(numbers))
+    return typed
+
+
+def _blanked(typed: pd.DataFrame, outcomes: list[str]) -> pd.DataFrame:
+    """``typed`` with every filled cell of an outcome replaced by the same constant."""
+    out = typed.copy()
+    for column in outcomes:
+        out[column] = np.where(typed[column].notna(), 1.0, np.nan)
+    return out
+
+
+def _prepared(typed: pd.DataFrame, a: ScreeningArgs) -> Table:
+    aside = {*a.outcomes, *a.identifiers, *a.dates}
+    numeric = [c for c in a.numeric if c not in aside]
+    categorical = [
+        str(c)
+        for c in typed.columns
+        if c not in aside
+        and c not in a.numeric
+        and not pd.api.types.is_datetime64_any_dtype(typed[c])
+    ]
+    return Table(_blanked(typed, a.outcomes), numeric, categorical, a)
+
+
+def _single_columns(typed: pd.DataFrame, table: Table) -> Table:
+    """The view of a check that reads each column alone: the outcomes with their values among the
+    measured columns."""
+    a = table.args
+    numeric = [*table.numeric, *(c for c in a.outcomes if c in a.numeric)]
+    categorical = [*table.categorical, *(c for c in a.outcomes if c not in a.numeric)]
+    return Table(typed, numeric, categorical, a)
+
+
+def _shapes_of(single: Table) -> tuple[Table, list[Answer]]:
+    """``single`` with the shape of every numeric column; none when reading them failed."""
+    try:
+        return replace(single, shapes=distribution.shapes(single)), []
+    except Exception:
+        return single, [{"check_id": _SHAPES, "columns": [], "reason": CHECK_FAILED}]
+
+
+def _results(check: Check, view: Table) -> list[Found]:
+    """What ``check`` found over ``view``. A check that raises, or a number that is not finite and
+    that the output firewall would refuse with the whole answer, leaves a reason in place of that
+    result, and the other results stand."""
+    try:
+        found = check.run(view)
+    except Exception:
+        return [Skip([], CHECK_FAILED)]
+    return [
+        Skip(item.columns, NOT_FINITE)
+        if isinstance(item, Hit) and not _all_finite(item.statistic)
+        else item
+        for item in found
+    ]
+
+
+def _all_finite(statistic: Answer | None) -> bool:
+    numbers = [v for v in (statistic or {}).values() if isinstance(v, int | float)]
+    return all(math.isfinite(v) for v in numbers)
+
+
+def _entry(check: Check, hit: Hit, min_cell: int) -> Answer:
+    rows = {k: v for k, v in hit.counts.items() if k not in NOT_ROWS}
+    return {
+        "check_id": check.id,
+        "category": check.category,
+        "severity": check.severity,
+        "columns": hit.columns,
+        "counts": {**hit.counts, **suppress_counts(rows, min_cell)},
+        "statistic": hit.statistic,
+    }
+
+
+def screening(frame: pd.DataFrame, args: Answer) -> Answer:
+    """The operation ``screening``: every check of the registry over one table, with the thresholds
+    of ``args``. The answer lists the findings and, under ``not_applicable``, the columns a check
+    could not judge and why."""
+    a = ScreeningArgs.model_validate(args)
+    paired = {name for p in a.positivity for name in (p.exposure, *p.covariates)}
+    named = {*a.numeric, *a.outcomes, *a.identifiers, *a.dates, *paired}
+    if not named <= {str(c) for c in frame.columns}:
+        return {"error": UNKNOWN_COLUMN}
+    typed = _typed(_part_rows(frame, a.rows), a.numeric)
+    table = _prepared(typed, a)
+    single, skipped = _shapes_of(_single_columns(typed, table))
+    findings: list[Answer] = []
+    for check in CHECKS:
+        view = single if check.own_column else table
+        for item in _results(check, replace(view, frame=typed) if check.reads_outcome else view):
+            if isinstance(item, Skip):
+                skipped.append(
+                    {"check_id": check.id, "columns": item.columns, "reason": item.reason}
+                )
+            else:
+                findings.append(_entry(check, item, a.min_cell))
+    shapes = [{"column": c, "kind": kind} for c, kind in single.shapes.items()]
+    return {
+        "screening": {
+            "rows": len(typed),
+            "shapes": shapes,
+            "findings": findings,
+            "not_applicable": skipped,
+        }
+    }

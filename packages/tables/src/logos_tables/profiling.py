@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_contract.artifacts import Summary, ValueLabel, Variable
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 
 from logos_tables.masks import (
     Cells,
@@ -311,7 +312,7 @@ def _variable(
         if cells.text_codes:
             values = _value_labels(_ranked(cells.text.value_counts()), labels, settings, False)
             values_listed = True
-        elif cells.vtype == "numeric" and (measure != "scale" or labels):
+        elif cells.vtype == "numeric" and (measure not in NUMERIC_MEASURES or labels):
             counts = cells.numbers.value_counts()
             # an ordinal variable lists its values in the order of the scale, not by frequency
             counts = counts.sort_index() if measure == "ordinal" else _ranked(counts)
@@ -406,6 +407,8 @@ def _measure(
         integers = bool((cells.numbers % 1 == 0).all())
         if integers and (n_distinct or 0) <= settings.ordinal_max_levels:
             return "ordinal", "code"
+        if integers and float(cells.numbers.min()) in (0.0, 1.0):
+            return "count", "code"  # whole numbers from 0 or 1 with many values: a count
         return "scale", "code"
     return "nominal", "code"
 

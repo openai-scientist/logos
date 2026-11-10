@@ -7,7 +7,6 @@ import pandas as pd
 import pytest
 
 from logos_tables.checks import DataCheck, run_check
-from logos_tables.quality import missingness_patterns
 
 pytestmark = pytest.mark.live
 
@@ -35,9 +34,3 @@ def test_compensation_outside_range(survey):
     )
     run = run_check(survey, check)
     assert (run.below, run.above, run.failing) == (724, 46, 770)
-
-
-def test_remote_work_missing_by_employment(survey):
-    found = missingness_patterns(survey, high=0.8, low=0.2, min_cell=5, max_levels=20)
-    pair = next(p for p in found if p["column"] == "RemoteWork" and p["by"] == "Employment")
-    assert pair["levels"]["Not employed"] == 0.91 and pair["levels"]["Employed"] == 0.11

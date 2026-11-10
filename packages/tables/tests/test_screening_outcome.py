@@ -1,0 +1,118 @@
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from logos_tables.screening import CHECKS, screening
+from logos_tables.screening import registry as registry_module
+from tests.screening_args import build
+
+SHAPE = json.loads(
+    (Path(__file__).parent / "fixtures" / "screening_reference.json").read_text(encoding="utf-8")
+)["shape"]
+SHAPE_TABLE = pd.DataFrame(SHAPE["table"])
+SHAPE_NUMERIC = ["inflated", "overdispersed", "capped", "heaped", "plain", "likert"]
+SINGLE = ("zero_inflation", "floor_ceiling", "rounding", "rare_event")
+RELATION = [c.id for c in CHECKS if not c.reads_outcome and not c.own_column]
+
+
+def related_table() -> pd.DataFrame:
+    """A table in which the outcome y is tied to every other column by construction: other columns
+    reproduce it, a mask follows it, an exposure is decided by it, and it steps along the file."""
+    rng = np.random.default_rng(21)
+    n = 900
+    x = rng.normal(size=n)
+    w = rng.normal(size=n) + np.where(np.arange(n) < n / 2, 0.0, 2.0)
+    y = x + w
+    frame = pd.DataFrame({"x": x, "w": w, "y": y, "t": (y > 1).astype(float)})
+    frame["z"] = rng.normal(size=n)
+    frame.loc[y > 1.5, "z"] = np.nan
+    frame.loc[frame.index[:40], "y"] = np.nan
+    return frame
+
+
+def related_call(**more) -> dict:
+    return build(
+        numeric=["x", "w", "y", "t", "z"],
+        positivity=[{"exposure": "t", "covariates": ["y", "x"]}],
+        missing_share_max=0.5,
+        **more,
+    )
+
+
+def findings(frame: pd.DataFrame, call: dict, ids) -> list[dict]:
+    answer = screening(frame, call)["screening"]
+    return [f for f in answer["findings"] if f["check_id"] in ids]
+
+
+def test_an_outcome_piled_at_its_ceiling_has_a_finding_on_that_column():
+    call = build(numeric=SHAPE_NUMERIC, outcomes=["capped"])
+    [hit] = [
+        f
+        for f in findings(SHAPE_TABLE, call, ["floor_ceiling"])
+        if f["statistic"]["name"] == "ceiling_share" and f["columns"] == ["capped"]
+    ]
+    assert hit["statistic"]["value"] == pytest.approx(SHAPE["ceiling_share"], abs=1e-6)
+
+
+def test_each_check_of_one_column_reads_an_outcome_as_it_reads_any_column():
+    outcomes = ["inflated", "capped", "heaped", "event"]
+    plain = findings(SHAPE_TABLE, build(numeric=SHAPE_NUMERIC), SINGLE)
+    named = findings(SHAPE_TABLE, build(numeric=SHAPE_NUMERIC, outcomes=outcomes), SINGLE)
+    assert named == plain
+    assert {c for f in named for c in f["columns"]} >= set(outcomes)
+    answer = screening(SHAPE_TABLE, build(numeric=SHAPE_NUMERIC, outcomes=outcomes))["screening"]
+    assert {"column": "inflated", "kind": "zero_inflated"} in answer["shapes"]
+
+
+def test_the_sparse_levels_of_an_outcome_stay_unread():
+    call = build(numeric=SHAPE_NUMERIC, outcomes=["level"])
+    assert findings(SHAPE_TABLE, call, ["sparse_levels"]) == []
+    # positive control: the same column not named as an outcome is read
+    assert findings(SHAPE_TABLE, build(numeric=SHAPE_NUMERIC), ["sparse_levels"])
+
+
+@pytest.mark.parametrize("check", CHECKS, ids=lambda c: c.id)
+def test_a_check_sees_an_outcome_as_its_kind_allows(monkeypatch, check):
+    seen = {}
+
+    def spy(table):
+        seen["y"] = table.frame["y"].copy()
+        return []
+
+    monkeypatch.setattr(registry_module, "CHECKS", (replace(check, run=spy),))
+    frame = related_table()
+    screening(frame, related_call(outcomes=["y"]))
+    if check.reads_outcome or check.own_column:
+        assert seen["y"].nunique() > 1
+    else:
+        assert set(seen["y"].dropna()) == {1.0}
+    assert seen["y"].isna().sum() == 40  # the mask of the outcome reaches every check
+
+
+def test_no_relation_check_changes_when_the_values_of_an_outcome_change():
+    frame = related_table()
+    rng = np.random.default_rng(22)
+    filled = frame["y"].notna()
+    other = frame.copy()
+    other.loc[filled, "y"] = rng.permutation(frame.loc[filled, "y"].to_numpy()) * -7 + 3
+    call = related_call(outcomes=["y"])
+    assert findings(frame, call, RELATION) == findings(other, call, RELATION)
+
+
+@pytest.mark.parametrize("check_id", ["missing_model", "positivity", "linear_combination", "drift"])
+def test_the_relation_of_an_outcome_is_there_to_find_when_it_is_not_named(check_id):
+    # positive control of the rule above: the same table without the rule relates y to the others
+    frame = related_table()
+    open_view = findings(frame, related_call(), [check_id])
+    assert any("y" in f["columns"] for f in open_view)
+    blind = findings(frame, related_call(outcomes=["y"]), [check_id])
+    named = [c for f in blind for c in f["columns"]]
+    if check_id == "missing_model":
+        # the mask of y may be a target; its values are never a predictor
+        assert not any("y" in f["columns"][1:] for f in blind)
+    else:
+        assert "y" not in named
