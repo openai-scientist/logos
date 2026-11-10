@@ -396,8 +396,10 @@ def test_an_entry_of_the_set_keeps_the_id_of_the_stored_hypothesis():
     assert [h.id for h in result.hypotheses] == ["H2", "H4"]
 
 
+# the stored ids that exist, then each proposed pair the floor of the selection still needs
 @pytest.mark.parametrize(
-    ("ids", "held"), [(None, ["H1", "H2"]), (["H1"], ["H1"]), (["H1", "H9"], ["H1"])]
+    ("ids", "held"),
+    [(None, ["H1", "H2"]), (["H1"], ["H1", "H2"]), (["H1", "H9"], ["H1", "H2"])],
 )
 def test_without_a_valid_selection_the_set_holds_the_stored_ids_that_exist(ids, held):
     ws = with_hypotheses(workspace())

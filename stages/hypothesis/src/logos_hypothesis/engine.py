@@ -25,7 +25,7 @@ from logos_contract.artifacts import (
     DATASET_DATA_SUGGESTIONS,
     EVIDENCE_RECORDS,
 )
-from logos_contract.handoff import DatasetSnapshot, Fitness
+from logos_contract.handoff import DatasetSnapshot
 from logos_engine import EngineSpec, RunContext, StepError
 from logos_engine.harness import (
     Actor,
@@ -124,7 +124,8 @@ protocol, search, screening, evidence cards, appraisal, evidence map, hypotheses
 Read the objects "question" (topic, domains, constraints) and, when a dataset is given,
 "snapshot" (its dictionary lists the columns) with read_object before you write the protocol.
 When a dataset is given, call dictionary_columns first: it lists every column of the dictionary
-(name, type, time axis, role) in one answer, without paging. Do not page through the snapshot
+(name, type, role, its tier on the timeline and how far that tier is settled) in one answer,
+without paging. Do not page through the snapshot
 to count the columns.
 The project brief may list next research from the last run's close: those are proposals from
 the last run, and the researcher picks. Never treat a proposal as the researcher's question; the
@@ -241,16 +242,20 @@ gaps.
     testable with the dataset (a gap hypothesis; a question or theory one is tested on its own
     columns);
   - with a dataset, the outcome column is not a key, no exposure or outcome column is a date,
-    and the exposure is not a near copy of the outcome (a near_copy anomaly of the profile); code
+    and the exposure is not a near copy of the outcome (a near_copy finding of the snapshot); code
     refuses it;
   - with a dataset, names no covariates: code chooses them in the design stage, from the columns
     measured before the exposure that are related to it, and ignores any you name; code refuses
-    a column the dictionary places after the outcome.
+    a column known to come after the outcome (a confirmed order on the timeline).
   - with a dataset, an exposure column is not a key, not measured after the outcome, not the
-    outcome itself and not a covariate; code refuses it. A column flagged as possible leakage as
-    the exposure, and a change score as the outcome of an exposure that measures the same thing
-    (a change regressed on its own start, regression to the mean), are sent back once; proposed
-    again they are kept and the researcher sees the risk.
+    outcome itself and not a covariate; code refuses it. On a timeline only a confirmed order
+    counts: a proposed or unknown tier orders nothing. A column flagged as possible leakage as
+    the exposure, a change score as the outcome of an exposure that measures the same thing (a
+    change regressed on its own start, regression to the mean), a pair the dataset stage says
+    can only be described, and a causal
+    claim on a pair whose time order is settled and that the dataset stage holds at an
+    association, are sent back once; proposed again they are kept and the researcher sees the
+    risk.
   Argue the confounders from the cards: they state what the claim assumes away, and the design
   stage's reviewers read them. They do not choose the covariates.
   When the object "student_claim" has status stated, the student gave a topic, a question and
@@ -269,17 +274,19 @@ gaps.
   check_prior_art on a hypothesis to see whether a paper already tests it; a hit makes it a
   replication and removes nothing.
 - Selection: select_set with at least two known hypotheses that make distinct claims (one when
-  the chosen cells offer one pair), and one of them as the primary. Include every distinct
-  proposed pair unless the researcher drops one;
-  the selection holds at least hypotheses_min distinct pairs, or all pairs proposed when there
-  are fewer. Every proposed hypothesis you do not select goes in dropped with a short reason in
-  plain words; code refuses a selection that leaves one out without a reason. The researcher
-  may be asked to approve it and sees these reasons. Code selects the claim of the student
-  whatever ids you give, never lets it into dropped, and shows the researcher each check it fails;
-  the researcher can keep it. When the researcher refused a selection
-  with words, those words rule: follow them. The breadth floor then falls to two pairs and a
-  selection below hypotheses_min is recorded as a gap that quotes the words; do not propose
-  more hypotheses to reach hypotheses_min.
+  the chosen cells offer one pair), and one of them as the primary. The selection holds at
+  least hypotheses_min distinct pairs, or all pairs proposed when there are fewer, and a
+  hypothesis on each outcome of the question that one proposed hypothesis reads: when your ids
+  fall short, code adds the first proposed hypotheses that close the gap, and your reason for
+  leaving such a hypothesis out is shown to the researcher as advice, never as a drop; only the
+  researcher drops below these floors. Every proposed hypothesis you do not select goes in
+  dropped with a short reason in plain words; code refuses a selection that leaves one out
+  without a reason. The researcher may be asked to approve it and sees these reasons. Code
+  selects the claim of the student whatever ids you give, never lets it into dropped, and shows
+  the researcher each check it fails; the researcher can keep it. When the researcher refused
+  a selection with words, those words rule: follow them. The breadth floor then falls to two
+  pairs and a selection below hypotheses_min is recorded as a gap that quotes the words; do not
+  propose more hypotheses to reach hypotheses_min.
   With a dataset, the question_map of the snapshot lists the outcome requirements of the question.
   For each of them with a testable cell, select at least one hypothesis that reads the outcome
   the researcher defined for it or, without one, any of its columns; code sends a selection back
@@ -340,6 +347,13 @@ def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
     )
 
 
+def _ended_before_split(snapshot: DatasetSnapshot) -> bool:
+    """A split of kind none is a decision of the dataset stage; an empty split means the stage
+    ended before it decided one, whatever each pair can carry, so no later stage can run on the
+    data."""
+    return not snapshot.split
+
+
 def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
     file = ctx.input(SNAPSHOT_SCHEMA)
     if file is None:
@@ -348,9 +362,7 @@ def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
         snapshot = DatasetSnapshot.model_validate(json.loads(file.path.read_bytes()))
     except ValueError as exc:  # JSON errors and pydantic's ValidationError
         raise StepError(INVALID_PARAMS, f"the dataset snapshot is not valid: {exc}") from exc
-    if snapshot.fitness is Fitness.not_fit and not snapshot.split:
-        # A split of kind none is a decision of the dataset stage; an empty split means the stage
-        # ended before it decided one, so no later stage can run on the data.
+    if _ended_before_split(snapshot):
         raise StepError(
             SNAPSHOT_WITHOUT_SPLIT,
             "The dataset stage ended before it decided a split, so the dataset is not fit for the "

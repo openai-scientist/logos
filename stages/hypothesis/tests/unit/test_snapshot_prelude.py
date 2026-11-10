@@ -23,20 +23,20 @@ class _Workspace:
         self.objects[name] = value
 
 
-def _ctx(tmp_path, *, fitness: str, split: dict) -> SimpleNamespace:
+def _ctx(tmp_path, *, split: dict) -> SimpleNamespace:
     path = tmp_path / "snapshot.json"
     path.write_text(
-        json.dumps({"id": "snap", "version": 1, "fitness": fitness, "split": split}),
+        json.dumps({"id": "snap", "version": 1, "fitness": "fit", "split": split}),
         encoding="utf-8",
     )
     found = SimpleNamespace(path=path)
     return SimpleNamespace(input=lambda schema: found if schema == SNAPSHOT_SCHEMA else None)
 
 
-def test_a_not_fit_snapshot_with_no_split_ends_the_run_in_plain_words(tmp_path):
+def test_a_snapshot_with_no_split_ends_the_run_in_plain_words(tmp_path):
     ws = _Workspace()
     with pytest.raises(StepError) as raised:
-        _prelude_snapshot(_ctx(tmp_path, fitness="not_fit", split={}), ws)  # type: ignore[arg-type]
+        _prelude_snapshot(_ctx(tmp_path, split={}), ws)  # type: ignore[arg-type]
     assert raised.value.code == SNAPSHOT_WITHOUT_SPLIT
     message = str(raised.value)
     assert "ended before it decided a split" in message
@@ -44,16 +44,11 @@ def test_a_not_fit_snapshot_with_no_split_ends_the_run_in_plain_words(tmp_path):
     assert ws.objects == {}
 
 
-def test_a_not_fit_snapshot_with_a_split_goes_on_because_not_fit_is_a_finding(tmp_path):
-    ws = _Workspace()
-    _prelude_snapshot(_ctx(tmp_path, fitness="not_fit", split=SPLIT), ws)  # type: ignore[arg-type]
-    assert ws.objects["snapshot"]["fitness"] == "not_fit"  # type: ignore[index]
-
-
 def test_a_snapshot_that_decided_no_split_goes_on(tmp_path):
     ws = _Workspace()
-    _prelude_snapshot(_ctx(tmp_path, fitness="fit_with_limits", split=SPLIT), ws)  # type: ignore[arg-type]
+    _prelude_snapshot(_ctx(tmp_path, split=SPLIT), ws)  # type: ignore[arg-type]
     assert ws.objects["snapshot"]["split"]["kind"] == "none"  # type: ignore[index]
-    other = _Workspace()  # positive control: an empty split of a fit snapshot is not this failure
-    _prelude_snapshot(_ctx(tmp_path, fitness="fit", split={}), other)  # type: ignore[arg-type]
-    assert "snapshot" in other.objects
+    other = _Workspace()  # positive control: the same snapshot with an empty split does not go on
+    with pytest.raises(StepError):
+        _prelude_snapshot(_ctx(tmp_path, split={}), other)  # type: ignore[arg-type]
+    assert other.objects == {}

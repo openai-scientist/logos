@@ -53,7 +53,6 @@ PROTOCOL = Protocol(
 SNAPSHOT = {
     "id": "snap",
     "version": 1,
-    "fitness": "fit",
     "dictionary": [{"column": c} for c in ("RemoteWork", "OrgSize", "JobSat")],
     "question_map": [],
 }

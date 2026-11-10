@@ -1,6 +1,6 @@
 """The column logic of a hypothesis: which dataset columns may stand as its exposure.
 
-Code reads only the dictionary (names, roles, time axes, meanings) and the leakage flags of the
+Code reads only the dictionary (names, roles, meanings), the timeline and the leakage flags of the
 snapshot, never a value. ``refusals`` are errors of the claim itself. ``risks`` are real concerns a
 person can still accept: the first proposal that has one is sent back, and a repeat is kept with
 the risk written on it."""
@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 from typing import Any
+
+from logos_contract.handoff_dataset import NO_TIMELINE, Timeline
 
 LEAKAGE = "leakage"
 REGRESSION = "regression_to_the_mean"
@@ -77,11 +79,16 @@ def _is_change_score(row: dict[str, Any]) -> bool:
     return bool(name_words & _CHANGE_WORDS) or bool(_MEANING_CHANGE.search(meaning))
 
 
-def refusals(variables: dict[str, list[str]], dictionary: dict[str, dict[str, Any]]) -> list[str]:
-    """Why the exposure columns cannot be the exposure of the claim (empty when they can)."""
+def refusals(
+    variables: dict[str, list[str]],
+    dictionary: dict[str, dict[str, Any]],
+    timeline: Timeline = NO_TIMELINE,
+) -> list[str]:
+    """Why the exposure columns cannot be the exposure of the claim (empty when they can). Only a
+    confirmed order refuses."""
     problems: list[str] = []
     exposure, outcome = variables["exposure"], variables["outcome"]
-    if after := [c for c in exposure if dictionary.get(c, {}).get("time_axis") == "after"]:
+    if after := [c for c in exposure if timeline.after_any(c, outcome)]:
         problems.append(
             f"these exposure columns are measured after the outcome, so they cannot be its "
             f"cause: {after}"

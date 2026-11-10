@@ -9,6 +9,7 @@ import json
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType, Presence
+from logos_contract.handoff_dataset import Timeline
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
 from logos_engine.context import AskOption, RunContext
@@ -18,7 +19,7 @@ from logos_engine.harness.checkpoint import render
 from logos_engine.harness.permissions import policy_for
 from pydantic import BaseModel, Field
 
-from logos_hypothesis import gaps
+from logos_hypothesis import gaps, hypotheses, time_order
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.framing import RULE, frame, nonce_for
@@ -90,11 +91,14 @@ class _Anatomy(BaseModel):
 # -- the question -------------------------------------------------------------------------------
 
 
-def question(found: dict[str, Any], refusal: str = "") -> str:
-    """The question in the frame of a decision. Every line comes from stored fields by code."""
+def question(
+    found: dict[str, Any], refusal: str = "", own: dict[str, list[str]] | None = None
+) -> str:
+    """The question in the frame of a decision. Every line comes from stored fields by code.
+    ``own`` holds, for each outcome the researcher approved, the gaps on it, best first."""
     ranked = found["ranked"]
     lines = [gaps.line(g) for g in ranked[:_SHOWN]]
-    if more := len(ranked) - _SHOWN:
+    if (more := len(ranked) - _SHOWN) > 0:
         lines.append(f"- and {more} more, lower in the ranking")
     content = (
         (f"Your last answer was refused: {refusal}. " if refusal else "")
@@ -102,6 +106,11 @@ def question(found: dict[str, Any], refusal: str = "") -> str:
         + "\n".join(lines)
         + f"\nTo choose, send one to {gaps.MAX_PICKS} ids, for example G1 and G2."
     )
+    if pairs := [f"{column} -> {ids[0]}" for column, ids in (own or {}).items() if ids]:
+        content += (
+            f"\nAn outcome you approved always has its own gap: {', '.join(pairs)}. A gap you "
+            "name that reads the same outcome takes its place."
+        )
     if found["left_out"]:
         content += (
             f"\n{len(found['left_out'])} more cells are left out: the dataset cannot test them."
@@ -117,20 +126,50 @@ def _student_cell(ws: Workspace) -> tuple[str, str] | None:
     return _cell_keys(ws, Protocol.model_validate(raw), claim["exposure"], claim["outcome"])
 
 
+def _outcome_gaps(ws: Workspace, ranked: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """For each outcome column the researcher approved, the ids of the ranked gaps whose outcome
+    concept of the protocol lists that column, best first."""
+    raw = ws.get("protocol")
+    if raw is None:
+        return {}
+    columns_of = {o.key: o.columns for o in Protocol.model_validate(raw).outcomes}
+    return {
+        column: [g["id"] for g in ranked if column in columns_of.get(g["outcome"], [])]
+        for need in hypotheses.outcome_needs(ws)
+        if need["approved"]
+        for column in need["columns"]
+    }
+
+
 def _selection(
-    ranked: list[dict[str, Any]], picked: list[str], confirmed: bool, by: str
+    ranked: list[dict[str, Any]],
+    picked: list[str],
+    confirmed: bool,
+    by: str,
+    own: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
-    """The gaps of the student's claim, then the ones picked."""
-    wanted = [g for g in ranked if g["student"] or g["id"] in picked]
+    """The gap of the student's claim and the ones picked, then for each approved outcome that no
+    kept gap reads, the best-ranked gap on it. ``for_outcome`` says which outcome each added gap
+    is there for. An outcome with no gap on it adds nothing."""
+    kept = {g["id"] for g in ranked if g["student"] or g["id"] in picked}
+    for_outcome: dict[str, str] = {}
+    for column, ids in (own or {}).items():
+        if ids and kept.isdisjoint(ids):
+            kept.add(ids[0])
+            for_outcome[ids[0]] = column
+    wanted = [g for g in ranked if g["id"] in kept]
     return {
         "ids": [g["id"] for g in wanted],
         "cells": [{"exposure": g["exposure"], "outcome": g["outcome"]} for g in wanted],
         "confirmed": confirmed,
         "by": by,
+        "for_outcome": for_outcome,
     }
 
 
-async def _decide(ctx: RunContext, found: dict[str, Any]) -> tuple[list[str], bool, str]:
+async def _decide(
+    ctx: RunContext, found: dict[str, Any], own: dict[str, list[str]] | None = None
+) -> tuple[list[str], bool, str]:
     """The ids picked, whether the researcher confirmed them, and who decided."""
     ranked = found["ranked"]
     top = ranked[0]["id"]
@@ -144,7 +183,9 @@ async def _decide(ctx: RunContext, found: dict[str, Any]) -> tuple[list[str], bo
         return [top], False, "code"
     refusal = ""
     for _ in range(MAX_REFUSALS + 1):
-        answer = await ctx.ask_async(question(found, refusal), _OPTIONS, TOP, _WHY, counted=False)
+        answer = await ctx.ask_async(
+            question(found, refusal, own), _OPTIONS, TOP, _WHY, counted=False
+        )
         if answer.by != "researcher":
             return [top], False, "code"  # an auto run applies the recommended option
         if answer.option_id == TOP:
@@ -172,7 +213,7 @@ def _task(ws: Workspace, gap: dict[str, Any], nonce: str) -> dict[str, Any]:
         *(c for c in protocol.outcomes if c.key == gap["outcome"]),
     ]
     dictionary = _dictionary(ws.get("snapshot") or {})
-    keys = ("column", "type", "time_axis", "role")
+    timeline = Timeline.of_snapshot(ws.get("snapshot") or {})
     return {
         "gap": {
             "label": gap["label"],
@@ -200,7 +241,7 @@ def _task(ws: Workspace, gap: dict[str, Any], nonce: str) -> dict[str, Any]:
             json.dumps(
                 {
                     "cell_columns": [
-                        {k: dictionary[col][k] for k in keys if k in dictionary.get(col, {})}
+                        time_order.column_fields(dictionary[col], timeline)
                         for concept in concepts
                         for col in concept.columns
                         if col in dictionary
@@ -290,8 +331,9 @@ async def _choose(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     on_map = {(c["exposure"], c["outcome"]) for c in found["ranked"]}
     if chosen is None or any((c["exposure"], c["outcome"]) not in on_map for c in chosen["cells"]):
         if ranked:
-            picked, confirmed, by = await _decide(ctx, found)
-            chosen = _selection(ranked, picked, confirmed, by)
+            own = _outcome_gaps(ws, ranked)
+            picked, confirmed, by = await _decide(ctx, found, own)
+            chosen = _selection(ranked, picked, confirmed, by, own)
         else:
             chosen = {"ids": [], "cells": [], "confirmed": False, "by": "code"}
         ws.put(gaps.SELECTED, chosen, Actor.user if chosen["confirmed"] else Actor.code)

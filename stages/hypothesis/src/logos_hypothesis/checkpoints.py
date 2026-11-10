@@ -88,7 +88,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         why="Hypotheses are proposed only for the gaps you choose, so this choice sets what the "
         "study can say.",
         if_approved="The gaps you name are kept, and each one is explained in six sentences. A "
-        "claim you stated always has its own gap.",
+        "claim you stated and an outcome you approved always have their own gap.",
         risk="A gap that looks open only because the search was narrow can lead to a study that "
         "repeats known work.",
         otherwise="Take the top-ranked gap, and the run records that you did not confirm it.",

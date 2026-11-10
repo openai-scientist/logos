@@ -149,7 +149,7 @@ def _sentences(quotes: list[str]) -> str | None:
 
 
 def build_evidence(ws: Workspace) -> EvidenceArtifact:
-    """One card per stored card, as the paper stage reads it: ``findings`` and ``data`` are the
+    """One card per stored card, as the writing stage reads it: ``findings`` and ``data`` are the
     card's quotes from the abstract, so a sentence that rests on a card can be traced to a sentence
     of the paper's own abstract. A card names only the hypotheses of the published set."""
     records = {r["record_id"]: Record.model_validate(r) for r in ws.get("records") or []}

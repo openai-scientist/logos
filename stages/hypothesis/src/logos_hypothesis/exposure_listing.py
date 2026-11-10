@@ -1,6 +1,6 @@
 """Every dictionary column that could be an exposure, and what became of it.
 
-Code reads the dictionary and the profile of the snapshot, never a data row. Each column has one
+Code reads the dictionary and the findings of the snapshot, never a data row. Each column has one
 state: named by a selected hypothesis, a candidate that no selected hypothesis names, or left out
 with a reason that is a dictionary fact (a key, an outcome of the question, measured after the
 outcome, a near copy of an outcome, flagged as possible leakage). A column whose row lacks the fact
@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any
 
+from logos_contract.handoff_dataset import NEAR_COPY, Timeline
+
 from logos_hypothesis.coverage import EXPOSURE_ROLES, leaking
 
 NAMED, CANDIDATE, LEFT_OUT = "named", "candidate", "left_out"
@@ -22,11 +24,11 @@ FULL_LIST_NOTE = "The full list is in the published record."
 
 
 def near_copies(snapshot: dict[str, Any], outcomes: Collection[str]) -> dict[str, str]:
-    """The columns that a ``near_copy`` anomaly of the profile pairs with an outcome, each with the
-    outcome it copies."""
+    """The columns that a ``near_copy`` finding pairs with an outcome, each with the outcome it
+    copies."""
     found: dict[str, str] = {}
-    for anomaly in (snapshot.get("profile") or {}).get("anomalies") or []:
-        pair = list(anomaly.get("columns") or []) if anomaly.get("kind") == "near_copy" else []
+    for finding in snapshot.get("findings") or []:
+        pair = list(finding.get("columns") or []) if finding.get("check_id") == NEAR_COPY else []
         if len(pair) != 2:
             continue
         for column, other in ((pair[0], pair[1]), (pair[1], pair[0])):
@@ -49,6 +51,7 @@ def build(
     )
     copies = near_copies(snapshot, outcome_columns)
     flagged = leaking(snapshot)
+    timeline = Timeline.of_snapshot(snapshot)
     found = []
     for row in rows:
         if "column" not in row or row.get("role") not in LISTED_ROLES:
@@ -62,7 +65,7 @@ def build(
                 why = "a key"
             elif column in outcome_columns:
                 why = "an outcome of the question"
-            elif row.get("time_axis") == "after":
+            elif timeline.after_any(column, outcome_columns):
                 why = "measured after the outcome"
             elif column in copies:
                 why = f"a near copy of the outcome {copies[column]}"

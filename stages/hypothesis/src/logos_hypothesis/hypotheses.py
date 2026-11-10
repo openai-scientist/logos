@@ -17,6 +17,7 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.evidence import claim_key
 from logos_contract.artifacts.hypothesis import Construct, Falsify, HypothesisVariables
 from logos_contract.handoff import ContributionType, HypothesisBasis, MapLabel
+from logos_contract.handoff_dataset import Timeline
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
 from logos_engine.context import RunContext
@@ -25,7 +26,7 @@ from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import BaseModel, Field
 
-from logos_hypothesis import column_logic, coverage, exposure_listing, gaps
+from logos_hypothesis import column_logic, coverage, exposure_listing, gaps, time_order
 from logos_hypothesis.evidence.claim_support import (
     all_refuted,
     cited_effects,
@@ -271,6 +272,40 @@ def with_student(ws: Workspace, ids: list[str]) -> list[str]:
     return [*(i for i in student_ids(ws) if i not in ids), *ids]
 
 
+def with_pairs(
+    ws: Workspace, ids: list[str], dropped: list[dict[str, Any]]
+) -> tuple[list[str], list[dict[str, Any]], list[dict[str, str]]]:
+    """``ids`` completed by code so that no floor of the selection is a dead end: for each outcome
+    of the question that no id reads, the first proposed hypothesis that reads it; then, while
+    the selection holds fewer distinct pairs than its floor, the next proposed hypothesis on a new
+    pair. Above the floor the agent may still leave a pair out with a reason. When the researcher
+    refused a selection with words, those words rule and ``ids`` stand as given. Returns the ids,
+    the ``dropped`` entries of hypotheses still left out, and the agent's reasons for each
+    hypothesis code added: advice the researcher reads, not a drop."""
+    if ws.researcher_words(SELECT_SET):
+        return ids, dropped, []
+    found = _hypotheses(ws)
+    by_id = {h["id"]: h for h in found}
+    chosen = [i for i in ids if i in by_id]
+    added: list[str] = []
+    for need in unread_outcomes(ws, chosen):
+        reader = next((h["id"] for h in found if any(_reads(h, c) for c in need["columns"])), None)
+        if reader is not None and reader not in chosen and reader not in added:
+            added.append(reader)
+    held = {_pair(by_id[i]) for i in [*chosen, *added]}
+    floor = _selection_floor(ws)
+    for h in found:
+        if len(held) >= floor:
+            break
+        if _pair(h) not in held:
+            held.add(_pair(h))
+            added.append(h["id"])
+    reasons = {str(d.get("id")): str(d.get("reason") or "") for d in dropped}
+    left = [d for d in dropped if str(d.get("id")) not in added]
+    advice = [{"id": i, "reason": reasons[i]} for i in added if reasons.get(i)]
+    return [*ids, *added], left, advice
+
+
 def known_gaps(ws: Workspace) -> None:
     """Write on each claim of the student the checks it fails. Such a claim is kept; the failed
     checks stay on its record, in the question and in the gaps of the stage."""
@@ -387,8 +422,9 @@ def student_gaps(ws: Workspace) -> list[str]:
 def handover_selection(ws: Workspace) -> dict[str, Any] | None:
     """The selection the stage hands over when no valid one exists: the stored ids that exist (all
     hypotheses when none is stored or none exists), the claims of the student first and always
-    in, one hypothesis per claim key. The primary is the student's claim, else the stored primary
-    when it is in the set, else the first. ``None`` when there is no hypothesis."""
+    in, completed like a selection (``with_pairs``), one hypothesis per claim key. The primary
+    is the student's claim, else the stored primary when it is in the set, else the first.
+    ``None`` when there is no hypothesis."""
     by_id = {h["id"]: h for h in _hypotheses(ws)}
     if not by_id:
         return None
@@ -396,7 +432,8 @@ def handover_selection(ws: Workspace) -> dict[str, Any] | None:
     wanted = list(dict.fromkeys(i for i in stored.get("ids") or [] if i in by_id)) or list(by_id)
     ids: list[str] = []
     keys: set[str] = set()
-    for i in with_student(ws, wanted):
+    wanted, _, _ = with_pairs(ws, with_student(ws, wanted), [])
+    for i in wanted:
         if by_id[i]["claim_key"] not in keys:
             keys.add(by_id[i]["claim_key"])
             ids.append(i)
@@ -421,10 +458,12 @@ def selection_gaps(ws: Workspace) -> list[str]:
     )
 
 
-def _after_outcome(h: dict[str, Any], dictionary: dict[str, dict[str, Any]]) -> list[str]:
-    """A column the dictionary places after the outcome is never a covariate."""
-    covariates = h["variables"]["covariates"]
-    if after := [c for c in covariates if dictionary.get(c, {}).get("time_axis") == "after"]:
+def _after_outcome(
+    h: dict[str, Any], dictionary: dict[str, dict[str, Any]], timeline: Timeline
+) -> list[str]:
+    """A column a confirmed order on the timeline puts after the outcome is never a covariate."""
+    outcome = h["variables"]["outcome"]
+    if after := [c for c in h["variables"]["covariates"] if timeline.after_any(c, outcome)]:
         return [
             f"these columns are measured after the outcome, so they cannot be covariates: {after}"
         ]
@@ -454,8 +493,9 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
         named = {c for key in ("exposure", "outcome", "covariates") for c in variables[key]}
         if unknown := sorted(named - set(dictionary)):
             problems.append(f"these variables are not in the dataset dictionary: {unknown}")
-        problems += _after_outcome(h, dictionary)
-        problems += column_logic.refusals(variables, dictionary)
+        timeline = Timeline.of_snapshot(snapshot)
+        problems += _after_outcome(h, dictionary, timeline)
+        problems += column_logic.refusals(variables, dictionary, timeline)
         problems += column_logic.table_refusals(variables, dictionary)
         copies = exposure_listing.near_copies(snapshot, variables["outcome"])
         if near := [f"{c} and {copies[c]}" for c in variables["exposure"] if c in copies]:
@@ -541,6 +581,8 @@ def _column_risks(ws: Workspace, stored: dict[str, Any], user: bool) -> str | No
         return None
     found = column_logic.risks(
         stored["variables"], _dictionary(snapshot), coverage.leaking(snapshot)
+    ) + time_order.ceiling_risks(
+        stored["variables"], stored["claim_type"], snapshot.get("pair_fitness") or []
     )
     stored["risks"] = [text for _, text in found]
     sent: list[str] = ws.get(RISKS_SENT_BACK) or []
@@ -982,8 +1024,15 @@ def describe_selection(args: SelectArgs) -> str:
     ws = current_workspace()
     by_id = {h["id"]: h for h in _hypotheses(ws)}
     reasons = {d.id: d.reason for d in args.dropped}
-    ids = with_student(ws, list(args.ids))
+    ids, _, advice = with_pairs(
+        ws, with_student(ws, list(args.ids)), [d.model_dump() for d in args.dropped]
+    )
     left_out = [i for i in by_id if i not in ids]
+    kept = [
+        f"- {a['id']}: kept, because every proposed pair stays unless you drop it. The agent "
+        f"would leave it out because: {_clip(a['reason'], 100)}"
+        for a in advice
+    ]
     entries = [n.model_dump() for n in args.not_studied]
     mismatch = unread_outcomes(ws, ids)
     one = len(outcome_needs(ws)) == 1
@@ -1022,6 +1071,7 @@ def describe_selection(args: SelectArgs) -> str:
                     f"Selected ({len(ids)}), primary {args.primary}:",
                     *note,
                     *chosen,
+                    *kept,
                     *([f"Left out ({len(left_out)}):", *rows] if left_out else []),
                     *([studied_head, *studied] if studied_rows else []),
                     *listed,
@@ -1081,14 +1131,13 @@ def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     if action.name != SELECT_SET:
         return None
     ws = current_workspace()
-    ids, primary = with_student(ws, list(args.get("ids") or [])), str(args.get("primary") or "")
-    problems = _set_problems(
+    ids, dropped, _ = with_pairs(
         ws,
-        ids,
-        primary,
+        with_student(ws, list(args.get("ids") or [])),
         _kept_dropped(ws, list(args.get("dropped") or [])),
-        list(args.get("not_studied") or []),
     )
+    primary = str(args.get("primary") or "")
+    problems = _set_problems(ws, ids, primary, dropped, list(args.get("not_studied") or []))
     if problems:
         return "; ".join(problems)
     return _outcome_refusal(current_workspace(), ids)
@@ -1099,13 +1148,18 @@ GUARDS = [select_guard]
 
 def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     ws = current_workspace()
-    ids = with_student(ws, list(args.ids))
-    dropped = _kept_dropped(ws, [d.model_dump() for d in args.dropped])
+    ids, dropped, advice = with_pairs(
+        ws,
+        with_student(ws, list(args.ids)),
+        _kept_dropped(ws, [d.model_dump() for d in args.dropped]),
+    )
     entries = [n.model_dump() for n in args.not_studied]
     if problems := _set_problems(ws, ids, args.primary, dropped, entries):
         return {"error": "; ".join(problems)}
     left_out, _ = coverage.resolve(ws, entries, ids)
     chosen: dict[str, Any] = {"ids": ids, "primary": args.primary, "dropped": dropped}
+    if advice:
+        chosen["agent_advice"] = advice
     if left_out:
         chosen["not_studied"] = left_out
     ws.put("selected_set", chosen, Actor.agent)
@@ -1133,13 +1187,13 @@ class _NoArgs(BaseModel):
 
 
 def _dictionary_columns(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
-    """Every dictionary column in one answer: its name, type, time axis and role, never a value."""
+    """Every dictionary column in one answer: its name, type, time and role, never a value."""
     snapshot = current_workspace().get("snapshot")
     if snapshot is None:
         return {"error": "the run has no dataset, so there is no dictionary"}
-    keys = ("column", "type", "time_axis", "role")
+    timeline = Timeline.of_snapshot(snapshot)
     rows = [
-        {k: row[k] for k in keys if row.get(k) is not None}
+        {k: v for k, v in time_order.column_fields(row, timeline).items() if v is not None}
         for row in _dictionary(snapshot).values()
     ]
     return {"columns": rows, "count": len(rows)}
@@ -1195,7 +1249,8 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
     columns = Tool(
         "dictionary_columns",
         "Every column of the dataset dictionary in one answer, without paging: column, type, "
-        "time axis (before, concurrent, after or unknown, as the dictionary says) and role. "
+        "time (the time axis the dictionary gives, or on a snapshot with a timeline the tier "
+        "and whether it is confirmed, proposed or unknown) and role. "
         "Call it first when the run has a dataset, before you choose exposures and outcomes. It "
         "shows no data row.",
         _NoArgs,

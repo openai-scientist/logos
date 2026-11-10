@@ -756,7 +756,7 @@ async def test_a_hypothesis_whose_only_quote_contradicts_it_is_not_a_replication
 async def test_the_paper_stage_reads_the_cards_with_findings_and_quotes_from_their_abstracts(
     tmp_path,
 ):
-    """The published artifacts are read the way the paper stage reads them: the contract models. A
+    """The published artifacts are read the way the writing stage reads them: the contract models. A
     card that failed to validate would be read as no card at all."""
     h, _ = await start(tmp_path)
     async with h:

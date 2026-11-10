@@ -18,9 +18,9 @@ from tests.unit.test_coverage import PROTOCOL, _Ctx, hypothesis, workspace  # no
 
 ROWS = [
     {"column": "student_id", "role": "key"},
-    {"column": "study_hours", "role": "exposure", "time_axis": "before"},
-    {"column": "sleep_hours", "role": "covariate", "time_axis": "before"},
-    {"column": "late_survey", "role": "covariate", "time_axis": "after"},
+    {"column": "study_hours", "role": "exposure"},
+    {"column": "sleep_hours", "role": "covariate"},
+    {"column": "late_survey", "role": "covariate"},
     {"column": "score_copy", "role": "covariate"},
     {"column": "final_course_mark", "role": "covariate"},
     {"column": "coffee_cups", "role": "exposure"},
@@ -30,12 +30,31 @@ ROWS = [
     {"column": "wellbeing_score", "role": "outcome"},
 ]
 SELECTED = [hypothesis(1, "study", "exam", ("study_hours", "exam_score"))]
+TIMELINE = {
+    "tiers": ["before", "concurrent", "after"],
+    "columns": {
+        column: {"value": tier, "source": "codebook", "status": "confirmed"}
+        for column, tier in (
+            ("study_hours", "before"),
+            ("sleep_hours", "before"),
+            ("exam_score", "concurrent"),
+            ("late_survey", "after"),
+        )
+    },
+}
+NEAR_COPY = {
+    "id": "f1",
+    "check_id": "near_copy",
+    "category": "plausibility",
+    "columns": ["score_copy", "exam_score"],
+}
 
 
 def listing(rows=ROWS, **extra: Any) -> dict[str, dict[str, str]]:
     snapshot = {
         "dictionary": rows,
-        "profile": {"anomalies": [{"kind": "near_copy", "columns": ["score_copy", "exam_score"]}]},
+        "timeline": TIMELINE,
+        "findings": [NEAR_COPY],
         "data_checks": [{"kind": "leakage_flag", "columns": ["final_course_mark"]}],
         **extra,
     }
@@ -66,7 +85,8 @@ def test_a_row_that_lacks_the_fact_a_reason_needs_reads_as_a_candidate():
             {"column": "unlabelled"},
             {"column": "score_copy", "role": "covariate"},
         ],
-        profile={},
+        timeline=None,
+        findings=[],
     )
     assert {c: e["state"] for c, e in found.items()} == {
         "late_survey": "candidate",
@@ -76,9 +96,9 @@ def test_a_row_that_lacks_the_fact_a_reason_needs_reads_as_a_candidate():
 
 
 def test_the_matcher_finds_a_column_that_is_present_in_the_listing():
-    # positive control: dropping the near copy from the profile moves it from left out to candidate
+    # positive control: dropping the near copy from the findings moves it from left out to candidate
     assert listing()["score_copy"]["state"] == "left_out"
-    assert listing(profile={})["score_copy"]["state"] == "candidate"
+    assert listing(findings=[])["score_copy"]["state"] == "candidate"
 
 
 def wide_workspace(candidates: int = 12):

@@ -31,6 +31,12 @@ def test_each_rule_phrase_is_in_its_prompt(name, prompt, rule_list):
         assert _squash(rule.phrase) in _squash(prompt), (name, rule.phrase)
 
 
+def test_the_prompt_reads_time_from_the_timeline_and_names_no_field_the_snapshot_dropped():
+    text = _squash(SYSTEM_PROMPT)
+    assert "a confirmed order on the timeline" in text
+    assert "time axis" not in text and "without a timeline" not in text
+
+
 @pytest.mark.parametrize(("name", "prompt", "rule_list"), CASES)
 def test_each_rule_names_a_check_that_exists(name, prompt, rule_list):
     for rule in rule_list:

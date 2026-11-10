@@ -38,11 +38,11 @@ PROTOCOL = Protocol(
 )
 DICTIONARY = [
     {"column": "PatientId", "type": "numeric", "role": "key"},
-    {"column": "RehabIntensity", "type": "numeric", "role": "exposure", "time_axis": "before"},
-    {"column": "Recovery", "type": "numeric", "role": "outcome", "time_axis": "after"},
-    {"column": "Readmitted", "type": "boolean", "role": "outcome", "time_axis": "after"},
-    {"column": "Age", "type": "numeric", "role": "other", "time_axis": "before"},
-    {"column": "AdmitDate", "type": "date", "role": "other", "time_axis": "before"},
+    {"column": "RehabIntensity", "type": "numeric", "role": "exposure"},
+    {"column": "Recovery", "type": "numeric", "role": "outcome"},
+    {"column": "Readmitted", "type": "boolean", "role": "outcome"},
+    {"column": "Age", "type": "numeric", "role": "other"},
+    {"column": "AdmitDate", "type": "date", "role": "other"},
 ]
 # The question names readmission as an outcome; the researcher chose only the recovery gap.
 QUESTION_MAP = [
@@ -66,7 +66,7 @@ def _cell(outcome: str, studies: int = 1, conflicting: bool = False) -> dict[str
     ).model_dump(mode="json")
 
 
-def workspace(anomalies: list[dict[str, Any]] | None = None) -> Workspace:
+def workspace(findings: list[dict[str, Any]] | None = None) -> Workspace:
     ws = Workspace(_Host())  # type: ignore[arg-type]
     ws.put("protocol", PROTOCOL.model_dump(mode="json"), Actor.code)
     snapshot = {
@@ -75,7 +75,7 @@ def workspace(anomalies: list[dict[str, Any]] | None = None) -> Workspace:
         "fitness": "fit",
         "dictionary": DICTIONARY,
         "question_map": QUESTION_MAP,
-        "profile": {"anomalies": anomalies or []},
+        "findings": findings or [],
     }
     ws.put("snapshot", snapshot, Actor.code)
     effect = Effect(
@@ -254,7 +254,16 @@ def test_a_key_outcome_a_date_or_a_near_copy_is_refused_and_a_plain_pair_passes(
         assert "these columns are dates" in date["error"]
         # control: the same claim on usable columns
         assert "id" in record_hypothesis(ws, proposal())
-    copied = workspace([{"kind": "near_copy", "columns": ["RehabIntensity", "Readmitted"]}])
+    copied = workspace(
+        [
+            {
+                "id": "f1",
+                "check_id": "near_copy",
+                "category": "plausibility",
+                "columns": ["RehabIntensity", "Readmitted"],
+            }
+        ]
+    )
     with bound_workspace(copied):
         near = record_hypothesis(copied, proposal())
     assert "move almost together" in near["error"]

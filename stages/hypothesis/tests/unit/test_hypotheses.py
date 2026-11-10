@@ -50,6 +50,7 @@ from logos_hypothesis.hypotheses import (
     record_hypothesis,
     select_guard,
     selection_gaps,
+    with_pairs,
 )
 from logos_hypothesis.literature.models import Paper, SearchReport, make_paper_id
 from logos_hypothesis.settings import HypothesisSettings
@@ -505,7 +506,6 @@ def test_select_set_keeps_the_reason_of_a_dropped_hypothesis_and_refuses_a_stray
 @pytest.mark.parametrize(
     ("ids", "primary", "expected"),
     [
-        (["H1"], "H1", "at least 2"),
         (["H1", "H9"], "H1", "do not exist: ['H9']"),
         (["H1", "H1"], "H1", "selected twice"),
         (["H1", "H2"], "H3", "must be one of the selected"),
@@ -515,6 +515,12 @@ def test_select_set_refuses_a_bad_selection(ids, primary, expected):
     ws = two_hypotheses()
     assert expected in select(ws, ids, primary)["error"]
     assert ws.get("selected_set") is None
+
+
+def test_a_selection_below_its_floor_is_completed_by_code_not_refused():
+    ws = two_hypotheses()
+    made = select(ws, ["H1"], "H1")
+    assert made["ok"] and made["ids"] == ["H1", "H2"]
 
 
 def test_select_set_refuses_two_hypotheses_with_one_claim():
@@ -634,14 +640,24 @@ async def test_prior_art_shows_the_papers_framed_and_still_checks_the_original_a
 # -- covariates and the dictionary ----------------------------------------------------------------
 
 DICTIONARY_25 = [
-    {"column": f"Col{i:02d}", "type": "numeric", "time_axis": "before", "role": "covariate"}
-    for i in range(22)
+    {"column": f"Col{i:02d}", "type": "numeric", "role": "covariate"} for i in range(22)
 ]
 DICTIONARY_25 += [
-    {"column": "RemoteWork", "type": "categorical", "time_axis": "before", "role": "exposure"},
-    {"column": "JobSat", "type": "numeric", "time_axis": "after", "role": "outcome"},
+    {"column": "RemoteWork", "type": "categorical", "role": "exposure"},
+    {"column": "JobSat", "type": "numeric", "role": "outcome"},
     {"column": "OrgSize", "type": "categorical"},
 ]
+
+
+def confirmed_order(**tiers: str) -> dict[str, Any]:
+    """A timeline that confirms the tier of each named column."""
+    return {
+        "tiers": ["before", "concurrent", "after"],
+        "columns": {
+            column: {"value": tier, "source": "codebook", "status": "confirmed"}
+            for column, tier in tiers.items()
+        },
+    }
 
 
 def columns_answer(ws: Workspace) -> dict[str, Any]:
@@ -660,10 +676,14 @@ def test_the_dictionary_columns_come_in_one_call_without_paging():
     assert answer["columns"][22] == {
         "column": "RemoteWork",
         "type": "categorical",
-        "time_axis": "before",
         "role": "exposure",
+        "time_status": "unknown",
     }
-    assert answer["columns"][24] == {"column": "OrgSize", "type": "categorical"}
+    assert answer["columns"][24] == {
+        "column": "OrgSize",
+        "type": "categorical",
+        "time_status": "unknown",
+    }
     assert "truncated" not in answer and "next_offset" not in answer
 
 
@@ -672,8 +692,7 @@ def test_the_dictionary_columns_without_a_dataset_say_so():
 
 
 def test_three_covariates_of_twenty_five_columns_are_accepted_with_no_other_list():
-    dictionary = [{**row, "time_axis": "before"} for row in DICTIONARY_25]
-    ws = workspace({**SNAPSHOT, "dictionary": dictionary})
+    ws = workspace({**SNAPSHOT, "dictionary": DICTIONARY_25})
     variables = {
         "exposure": ["RemoteWork"],
         "outcome": ["JobSat"],
@@ -684,16 +703,7 @@ def test_three_covariates_of_twenty_five_columns_are_accepted_with_no_other_list
 
 
 def test_a_column_measured_after_the_outcome_is_never_a_covariate():
-    snapshot = {
-        **SNAPSHOT,
-        "dictionary": [
-            {"column": "RemoteWork"},
-            {"column": "OrgSize"},
-            {"column": "JobSat"},
-            {"column": "Age", "time_axis": "after"},
-        ],
-    }
-    ws = workspace(snapshot)
+    ws = workspace({**SNAPSHOT, "timeline": confirmed_order(JobSat="concurrent", Age="after")})
     refused = propose(ws)
     assert "measured after the outcome" in refused["error"] and "['Age']" in refused["error"]
     variables = {"exposure": ["RemoteWork"], "outcome": ["JobSat"], "covariates": []}
@@ -811,15 +821,23 @@ def test_a_narrow_dictionary_caps_the_floor():
     assert check_hypotheses(narrow).ok
 
 
+def test_code_selects_each_proposed_pair_the_agent_leaves_out_and_keeps_its_reason_as_advice():
+    ws = wide_workspace()
+    for pair in PAIRS:
+        propose_pair(ws, *pair)
+    dropped = [{"id": "H3", "reason": "the size column is unclear"}]
+    made = select(ws, ["H1", "H2"], "H1", dropped=dropped, not_studied=UNTESTED)
+    assert made["ok"] and made["ids"] == ["H1", "H2", "H3", "H4"]
+    stored = ws.get("selected_set")
+    assert stored["dropped"] == []
+    assert stored["agent_advice"] == [{"id": "H3", "reason": "the size column is unclear"}]
+    assert check_selected_set(ws).ok
+
+
 def test_the_selection_holds_the_floor_capped_by_the_pool():
     ws = wide_workspace()
     for pair in PAIRS:
         propose_pair(ws, *pair)
-    refused = select(ws, ["H1", "H2"], "H1")
-    assert (
-        "2 distinct exposure-outcome pairs" in refused["error"] and "at least 4" in refused["error"]
-    )
-    assert ws.get("selected_set") is None
     assert select(ws, ["H1", "H2", "H3", "H4"], "H1", not_studied=UNTESTED)["ok"]
     short = wide_workspace()
     for pair in PAIRS[:2]:
@@ -882,6 +900,20 @@ def test_a_selection_that_meets_the_floor_leaves_no_gap_even_with_words():
     assert breadth_gaps(ws) == []
 
 
+def test_after_the_researcher_refused_with_words_code_adds_no_pair_back():
+    journal = Journal(_Ctx(), HarnessState(), persist=False)  # type: ignore[arg-type]
+    ws = wide_workspace(journal=journal)
+    for pair in PAIRS:
+        propose_pair(ws, *pair)
+    _refused_with_words(journal, "keep the two remote hypotheses only")
+    dropped = [
+        {"id": i, "reason": "the researcher asked for the remote ones"} for i in ("H3", "H4")
+    ]
+    made = select(ws, ["H1", "H2"], "H1", dropped=dropped, not_studied=UNTESTED)
+    assert made["ok"] and made["ids"] == ["H1", "H2"]
+    assert "agent_advice" not in ws.get("selected_set")
+
+
 # -- a selection that the floor refuses is never put to the researcher ----------------------------
 
 
@@ -935,14 +967,22 @@ async def _submit(ws: Workspace, ids: list[str]) -> tuple[Outcome, _Asking, list
     return outcome, asking, ran
 
 
-async def test_a_selection_below_the_floor_opens_no_question_and_gives_the_reason():
+async def test_a_selection_code_refuses_opens_no_question_and_gives_the_reason():
     ws = _four_pairs()
-    outcome, asking, ran = await _submit(ws, ["H1", "H2"])
+    outcome, asking, ran = await _submit(ws, ["H1", "H9"])
     assert outcome is Outcome.refused and asking.asked == [] and ran == []
     with bound_workspace(ws):
-        reason = select_guard(_select_action(), {"ids": ["H1", "H2"], "primary": "H1"})
-    ws.put("selected_set", {"ids": ["H1", "H2"], "primary": "H1"}, Actor.user)
-    assert reason == check_selected_set(ws).reason and "at least 4" in reason
+        reason = select_guard(_select_action(), {"ids": ["H1", "H9"], "primary": "H1"})
+    completed, _, _ = with_pairs(ws, ["H1", "H9"], [])
+    ws.put("selected_set", {"ids": completed, "primary": "H1"}, Actor.user)
+    assert reason == check_selected_set(ws).reason and "do not exist: ['H9']" in reason
+
+
+async def test_a_selection_below_the_floor_is_completed_by_code_before_the_question():
+    ws = _four_pairs()
+    outcome, asking, ran = await _submit(ws, ["H1", "H2"])
+    assert outcome is Outcome.done and len(asking.asked) == 1 and ran == [1]
+    assert with_pairs(ws, ["H1", "H2"], [])[0] == ["H1", "H2", "H3", "H4"]
 
 
 async def test_a_selection_at_the_floor_opens_the_question():
@@ -996,21 +1036,44 @@ def _store(ws: Workspace, ids: list[str]) -> dict[str, Any]:
     return select(ws, ids, ids[0], _dropped(ids), PAY_NOT_STUDIED)
 
 
-def test_a_selection_that_reads_none_of_the_approved_outcome_is_sent_back_then_kept_as_a_risk():
+def test_code_adds_the_proposed_hypothesis_on_the_approved_outcome_and_shows_the_agent_reason():
     ws = _pay_workspace()
+    assert _guard(ws, ["H1", "H2"]) is None
+    assert ws.get("outcome_refusals") is None
+    made = _store(ws, ["H1", "H2"])
+    assert made["ok"] and made["ids"] == ["H1", "H2", "H3"]
+    assert ws.get("selected_set")["agent_advice"] == [{"id": "H3", "reason": "weaker"}]
+    assert selection_gaps(ws) == []
+    question = _question(ws, ["H1", "H2"])
+    assert "None of these reads" not in question
+    assert "- H3: kept, because" in question and "would leave it out because: weaker" in question
+
+
+#: The targets left when H3, the hypothesis on Pay, was never proposed.
+NO_PAY_NOT_STUDIED = [
+    {"target": [*PAY_NOT_STUDIED[0]["target"], "Remote work x Pay"], "reason": "no card links them"}
+]
+
+
+def _guard_without_pay(ws: Workspace) -> str | None:
+    args = {"ids": ["H1", "H2"], "primary": "H1", "not_studied": NO_PAY_NOT_STUDIED}
+    with bound_workspace(ws):
+        return select_guard(_select_action(), args)
+
+
+def test_a_selection_with_no_proposed_hypothesis_on_the_approved_outcome_is_sent_back_then_kept():
+    ws = _pay_workspace()
+    ws.put("hypotheses", ws.get("hypotheses")[:2], Actor.user)  # H3, the one on Pay, is gone
     for _ in range(2):
-        reason = _guard(ws, ["H1", "H2"])
+        reason = _guard_without_pay(ws)
         assert reason is not None and "approved Pay as the outcome" in reason
-        assert "select H3, which read it" in reason and "another outcome may stay" in reason
-    assert _guard(ws, ["H1", "H2"]) is None  # the limit is spent: the selection stands
-    assert _store(ws, ["H1", "H2"])["ok"]
+        assert "propose a hypothesis with basis question" in reason
+    assert _guard_without_pay(ws) is None  # the limit is spent: the selection stands
+    assert select(ws, ["H1", "H2"], "H1", [], NO_PAY_NOT_STUDIED)["ok"]
     assert selection_gaps(ws) == [
         "none of the selected hypotheses reads Pay, the outcome the researcher approved in the "
         "dataset stage"
     ]
-    assert _question(ws, ["H1", "H2"]).splitlines()[1] == (
-        "None of these reads the outcome you chose (Pay)."
-    )
 
 
 def test_a_selection_that_reads_the_approved_outcome_passes_beside_another_outcome():
@@ -1039,12 +1102,13 @@ def test_a_question_with_two_outcomes_needs_a_hypothesis_on_each():
     rows = [{"column": "JobSat", "kind": "outcome", "defined_outcome": True}, {**APPROVED}]
     rows[1].pop("defined_outcome")
     ws.put("snapshot", {**WIDE_SNAPSHOT, "question_map": rows}, Actor.code)
-    reason = _guard(ws, ["H1", "H2"])
+    assert with_pairs(ws, ["H1", "H2"], [])[0] == ["H1", "H2", "H3"]
+    assert _guard(ws, ["H1", "H2"]) is None
+    assert with_pairs(ws, ["H1", "H3"], [])[0] == ["H1", "H3"]  # one on each: nothing added
+    ws.put("hypotheses", ws.get("hypotheses")[:2], Actor.user)
+    reason = _guard_without_pay(ws)
     assert reason is not None and "the question names Pay as an outcome" in reason
     assert "approved Pay" not in reason  # the researcher defined only job satisfaction
-    assert "select H3, which read it" in reason
-    assert "reads an outcome the question names (Pay)." in _question(ws, ["H1", "H2"])
-    assert _guard(ws, ["H1", "H3"]) is None  # positive control: one hypothesis on each
 
 
 def test_one_requirement_mapped_to_two_columns_needs_one_hypothesis_and_names_no_approval():
@@ -1069,9 +1133,8 @@ def test_the_column_the_researcher_defined_alone_answers_its_requirement():
         },
     ]
     ws.put("snapshot", {**WIDE_SNAPSHOT, "question_map": rows}, Actor.code)
-    reason = _guard(ws, ["H1", "H2"])
-    assert reason is not None and "approved Pay as the outcome" in reason
-    assert _guard(ws, ["H1", "H3"]) is None
+    assert with_pairs(ws, ["H1", "H2"], [])[0] == ["H1", "H2", "H3"]  # JobSat does not answer it
+    assert with_pairs(ws, ["H1", "H3"], [])[0] == ["H1", "H3"]
 
 
 def test_a_run_with_no_approved_outcome_is_never_refused_for_one():
@@ -1302,14 +1365,23 @@ async def test_the_selection_question_shows_the_counts_of_the_cited_effects():
 LOGIC_SNAPSHOT = {
     **SNAPSHOT,
     "dictionary": [
-        {"column": "RemoteWork", "time_axis": "before", "role": "exposure"},
-        {"column": "JobSat", "time_axis": "after", "role": "outcome"},
-        {"column": "RespondentId", "time_axis": "before", "role": "key"},
-        {"column": "LaterPay", "time_axis": "after", "role": "exposure"},
-        {"column": "OrgSize", "time_axis": "before", "role": "exposure"},
-        {"column": "Age", "time_axis": "before", "role": "covariate"},
-        {"column": "SatCopy", "time_axis": "before", "role": "exposure"},
+        {"column": "RemoteWork", "role": "exposure"},
+        {"column": "JobSat", "role": "outcome"},
+        {"column": "RespondentId", "role": "key"},
+        {"column": "LaterPay", "role": "exposure"},
+        {"column": "OrgSize", "role": "exposure"},
+        {"column": "Age", "role": "covariate"},
+        {"column": "SatCopy", "role": "exposure"},
     ],
+    "timeline": confirmed_order(
+        RemoteWork="before",
+        JobSat="concurrent",
+        RespondentId="before",
+        LaterPay="after",
+        OrgSize="before",
+        Age="before",
+        SatCopy="before",
+    ),
     "data_checks": [{"kind": "leakage_flag", "columns": ["SatCopy"]}],
 }
 
