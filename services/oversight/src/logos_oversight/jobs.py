@@ -63,6 +63,15 @@ class Jobs:
         self.tasks[req.consultation_id] = asyncio.create_task(self._run(req))
         return True
 
+    async def delete(self, consultation_id: str) -> bool:
+        """Stop the consultation if it runs and remove everything stored for it. False when the
+        id is unknown."""
+        task = self.tasks.pop(consultation_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        return self.store.delete(consultation_id)
+
     async def _run(self, req: ConsultationRequest) -> None:
         meter = Meter(TokenBudget(req.token_budget, name=req.consultation_id, binding="run"))
         ws = Workspace(
@@ -77,6 +86,7 @@ class Jobs:
             ws=ws,
             meter=meter,
             transport=self.web_transport,
+            folder=self.store.folder(req.consultation_id),
         )
         try:
             timeout = req.settings.llm_timeout_seconds

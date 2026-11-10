@@ -7,17 +7,21 @@ from logos_contract import (
     ConsultationRequest,
     ConsultationResult,
     Obligation,
+    ResearchProposal,
 )
+from logos_engine import DirectoryLogStore
 
-from logos_oversight.agent import AgentLimit, run_consultation_agent
+from logos_oversight.agent import AgentLimit, consultation_host, run_consultation_agent
+from logos_oversight.facts import SHOWN_KEYS, PiFacts, hypothesis_set_line, load_facts
 from logos_oversight.guards import Draft, directive_entries, selectable
+from logos_oversight.harness import PiHarness
+from logos_oversight.host import ConsultationHost
 from logos_oversight.llm import ChatLLM, LLMError
 from logos_oversight.report import build_report
 from logos_oversight.request_rules import allowed_for
 from logos_oversight.tools import Session, decide_summary, pi_finish, pi_tools
 from logos_oversight.workspace import ArtifactError
 
-PI_MAX_STEPS = 24
 #: What the PI loop may use at most; the job budget may be smaller.
 TOKEN_CAP = 600_000
 
@@ -122,11 +126,10 @@ def briefing(
         "Pipeline:",
     ]
     for stage in s.pipeline:
-        back = f", may send back to {stage.loop_back_to}" if stage.loop_back_to else ""
         ran_on = f", ran on case version {stage.case_version}" if stage.case_version else ""
         out.append(
             f"- {stage.stage_key} (engine {stage.engine}): "
-            f"status={stage.status or 'not started'}{ran_on}{back}"
+            f"status={stage.status or 'not started'}{ran_on}"
         )
     b = s.budget
     out.append(
@@ -196,10 +199,91 @@ async def _stage_lines(req: ConsultationRequest, session: Session) -> str | None
     return f"{status}\n{line}" if status else line
 
 
+def _facts_lines(facts: PiFacts) -> str | None:
+    """The computed facts a proposal is checked against, for the briefing."""
+    lines = []
+    if facts.needs_proposal:
+        shown = sorted(facts.claim_keys)[:SHOWN_KEYS]
+        lines.append(
+            "Propose the next step with propose_next_step before you decide. Claim keys you can "
+            f"name: {', '.join(shown)}."
+        )
+    if facts.computed_step is not None:
+        lines.append(f"The evidence bundle computed the next step: {facts.computed_step.value}.")
+    if facts.blocking_gaps:
+        lines.append(
+            "Open blocking findings to list as known risks: " + ", ".join(facts.blocking_gaps) + "."
+        )
+    lines += [f"Missing fact: {gap}." for gap in facts.gaps]
+    return "\n".join(lines) or None
+
+
+def _next_research_lines(req: ConsultationRequest) -> str | None:
+    """The next research list code built, for the close briefing."""
+    if req.kind != "close" or not req.next_research:
+        return None
+    lines = [
+        "Next research, built by code from this run's results. Rank it with rank_next_research "
+        "before you decide; the researcher picks:"
+    ]
+    lines += [f"- {p.proposal_id} (from {p.source}): {p.text}" for p in req.next_research]
+    return "\n".join(lines)
+
+
+def step_limit(req: ConsultationRequest, facts: PiFacts) -> int:
+    """Model calls this consultation may make: the setting of its kind, or the proposal's when a
+    stage outcome must propose the next step first (a choice the PI owns)."""
+    steps = req.settings.pi_steps_by_kind[req.kind]
+    return max(steps, req.settings.pi_proposal_steps) if facts.needs_proposal else steps
+
+
+async def _one_step_lines(req: ConsultationRequest, session: Session) -> str:
+    """With one model call the agent cannot read: the briefing holds the stage's primary
+    artifact, its latest review and its evidence records."""
+    reads = await session.ws.stage_reads(req.situation.stage_key)
+    lines = [
+        "You answer in one step: call `decide` now. No other tool is offered; the stage's "
+        "published artifacts are below, as read_artifact returns them."
+    ]
+    return "\n".join([*lines, *reads] if reads else [*lines, "(the stage published none)"])
+
+
+def ranked_next_research(
+    req: ConsultationRequest, ranking: list[dict[str, str]] | None
+) -> list[ResearchProposal]:
+    """The list of the request in the PI's order with its reason lines; in code order without
+    reasons when no ranking was recorded."""
+    if not ranking:
+        return list(req.next_research)
+    by_id = {p.proposal_id: p for p in req.next_research}
+    return [
+        by_id[item["proposal_id"]].model_copy(update={"reason": item["reason"].strip()})
+        for item in ranking
+    ]
+
+
 async def deliberate(
     req: ConsultationRequest, session: Session, *, lead: ChatLLM
 ) -> ConsultationResult:
+    if session.folder is None:
+        raise DeliberationError("internal_error", "the consultation has no folder")
+    logs = DirectoryLogStore(session.folder)
+    session.facts = await load_facts(req, session.ws)
+    session.harness = PiHarness(
+        ConsultationHost(session.folder),
+        session.facts,
+        reviewer_host=consultation_host(lead, session.meter, logs),
+    )
     review = await _stage_lines(req, session) if req.kind == "stage_outcome" else None
+    if facts_text := _facts_lines(session.facts):
+        review = "\n".join(part for part in (review, facts_text) if part)
+    if set_line := await hypothesis_set_line(session.ws):
+        review = "\n".join(part for part in (review, set_line) if part)
+    if research_text := _next_research_lines(req):
+        review = "\n".join(part for part in (review, research_text) if part)
+    steps = step_limit(req, session.facts)
+    if steps == 1:
+        review = "\n".join(part for part in (review, await _one_step_lines(req, session)) if part)
     start = briefing(req, session.ws.catalog(), review=review)
 
     try:
@@ -214,8 +298,9 @@ async def deliberate(
             actor="pi",
             trace=session.trace,
             meter=session.meter,
-            max_steps=PI_MAX_STEPS,
+            max_steps=steps,
             token_cap=TOKEN_CAP,
+            logs=logs,
         )
     except AgentLimit as exc:
         raise DeliberationError(exc.code, str(exc)) from exc
@@ -237,6 +322,9 @@ async def deliberate(
             raise DeliberationError(
                 "report_failed", f"the report could not be built: {exc}"
             ) from exc
+        report = report.model_copy(
+            update={"next_research": ranked_next_research(req, session.harness.ranking())}
+        )
     return ConsultationResult(
         consultation_id=req.consultation_id,
         status="decided",
@@ -251,6 +339,7 @@ async def deliberate(
         escalate=draft.escalate,
         handoff=draft.handoff,
         notebook=[*session.notes, *draft.notebook],
+        proposal=draft.proposal,
         brief=draft.brief,
         usage=dict(session.meter.usage),
         trace=session.trace,

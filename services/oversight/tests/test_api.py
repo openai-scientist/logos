@@ -72,23 +72,10 @@ async def test_consultation_runs_in_background_and_calls_back(tmp_path):
     assert "secret-key-value" not in stored
 
 
-async def test_gate_kinds_are_refused_with_422(tmp_path):
+async def test_capabilities_list_the_kinds_the_pi_decides(tmp_path):
     _, _, client = _setup(tmp_path, {}, [])
-    body = json.loads(request().model_dump_json(by_alias=True)) | {
-        "kind": "gate_review",
-        "gate": {
-            "gate_id": "g1",
-            "kind": "artifact_review",
-            "step_key": None,
-            "prompt": "Review",
-            "artifact_ids": ["a1"],
-            "opened_at": "2026-01-01T00:00:00Z",
-        },
-    }
     async with client:
-        response = await client.post("/consultations", json=body, headers={"X-Service-Key": KEY})
         capabilities = await client.get("/capabilities", headers={"X-Service-Key": KEY})
-    assert response.status_code == 422 and "unsupported_kind" in response.text
     assert capabilities.json()["kinds"] == [
         "charter",
         "stage_outcome",
@@ -178,3 +165,33 @@ async def test_job_stops_at_its_token_budget(tmp_path):
     result = platform.results[0]
     assert result["status"] == "failed" and result["failure"]["code"] == "token_limit"
     assert sum(u["input_tokens"] + u["output_tokens"] for u in result["usage"].values()) <= 330
+
+
+async def test_delete_removes_the_record_and_the_folder_of_a_consultation(tmp_path):
+    content = blob(HYPOTHESES)
+    req = request(artifacts=[ref("a1", content, schema="hypothesis.hypotheses/v1", role="primary")])
+    accept = decision("accept", selection={"hypothesis_ids": ["H1", "H3"]})
+    _, jobs, client = _setup(tmp_path, {"a1": content}, [call("decide", **accept)])
+    body = json.loads(req.model_dump_json(by_alias=True))
+    body["models"]["lead"]["api_key"] = "secret-key-value"
+    headers = {"X-Service-Key": KEY}
+    record = tmp_path / "store" / "c-0001.json"
+    folder = tmp_path / "store" / "c-0001"
+
+    async with client:
+        await client.post("/consultations", json=body, headers=headers)
+        await _drain(jobs)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "journal.jsonl").write_text("one line of the consultation")
+        assert record.is_file() and (folder / "journal.jsonl").is_file()  # positive control
+
+        assert (await client.delete("/consultations/c-0001")).status_code == 401
+        assert record.is_file()
+        deleted = await client.delete("/consultations/c-0001", headers=headers)
+        assert deleted.status_code == 200 and deleted.json()["status"] == "decided"
+        assert not record.exists() and not folder.exists()
+        assert (await client.get("/consultations/c-0001", headers=headers)).status_code == 404
+        again = await client.delete("/consultations/c-0001", headers=headers)
+        assert again.status_code == 404
+        invalid = await client.delete("/consultations/..%2Fx", headers=headers)
+        assert invalid.status_code == 404

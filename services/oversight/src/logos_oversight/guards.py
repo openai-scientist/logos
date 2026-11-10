@@ -14,35 +14,32 @@ from logos_contract import (
     Escalation,
     EvidencePoint,
     IntentKind,
+    NextStepProposal,
     NoteDraft,
     PIDecision,
 )
 from logos_contract.case import ITEM_MAX, MAX_OPEN_QUESTIONS
+from logos_contract.handoff import NextStepKind
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import ValidationError
 
+from logos_oversight.facts import PiFacts
+from logos_oversight.notes import (  # noqa: F401 - the note rules are named here too
+    MAX_NOTE_CHARS,
+    MAX_NOTES,
+    NOTE_KINDS,
+    note_limit_message,
+    note_problem,
+)
 from logos_oversight.request_rules import allowed_for
 from logos_oversight.workspace import (
     ArtifactError,
     Workspace,
-    is_fix,
 )
 
-CHARTER_LISTS = (
-    "objectives",
-    "scope_in",
-    "scope_out",
-    "success_criteria",
-    "kill_criteria",
-    "assumptions",
-)
 #: The Platform passes at most five hand-off lines to the next stage.
 MAX_HANDOFF = 5
 MAX_LINE = 480
-#: Notes one consultation may add to the lab notebook, written by `write_note` or in `decide`.
-MAX_NOTES = 4
-MAX_NOTE_CHARS = 600
-NOTE_KINDS = ["lesson", "risk", "observation", "question"]
 #: A selection holds this many items, or all of them when the stage offers fewer.
 MIN_SELECTED = 2
 CONFIRMATORY_INTENTS = (IntentKind.test, IntentKind.compare)
@@ -68,6 +65,7 @@ class Draft:
     notebook: list[NoteDraft] = field(default_factory=list)
     directives_applied: list[DirectiveApplied] = field(default_factory=list)
     claims: list[Claim] = field(default_factory=list)
+    proposal: NextStepProposal | None = None
     brief: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
@@ -88,22 +86,7 @@ def _models(value: Any, model, limit: int) -> list:
     return out[:limit]
 
 
-def note_problem(kind: Any, text: str) -> str | None:
-    """Why a note cannot be stored, as a message that tells the agent what to fix."""
-    if kind not in NOTE_KINDS:
-        return f"a note's kind must be one of {NOTE_KINDS}"
-    if not text.strip():
-        return "a note's text must not be empty"
-    if len(text) > MAX_NOTE_CHARS:
-        return f"a note is at most {MAX_NOTE_CHARS} characters; shorten it ({len(text)} given)"
-    return None
-
-
-def note_limit_message() -> str:
-    return f"at most {MAX_NOTES} notes per consultation; keep only what helps later"
-
-
-def _check_notebook(raw: Any, already: int) -> list[NoteDraft]:
+def _check_notebook(raw: Any, already: int, facts: PiFacts | None = None) -> list[NoteDraft]:
     """Notes guard: every note is stored whole and the consultation's total stays in the limit."""
     if raw in (None, ""):
         return []
@@ -113,7 +96,7 @@ def _check_notebook(raw: Any, already: int) -> list[NoteDraft]:
     for item in raw:
         kind = item.get("kind") if isinstance(item, dict) else None
         text = str(item.get("text") or "") if isinstance(item, dict) else ""
-        if problem := note_problem(kind, text):
+        if problem := note_problem(kind, text, facts):
             raise GuardError(f"notebook: {problem}")
         notes.append(NoteDraft(kind=kind, text=text.strip()))
     if already + len(notes) > MAX_NOTES:
@@ -125,7 +108,12 @@ def _check_notebook(raw: Any, already: int) -> list[NoteDraft]:
 
 
 async def check(
-    raw: dict[str, Any], req: ConsultationRequest, ws: Workspace, *, noted: int = 0
+    raw: dict[str, Any],
+    req: ConsultationRequest,
+    ws: Workspace,
+    *,
+    noted: int = 0,
+    facts: PiFacts | None = None,
 ) -> Draft:
     decision_raw = raw.get("decision")
     if not isinstance(decision_raw, dict):
@@ -162,16 +150,11 @@ async def check(
         if blocked is not None:
             whole, ids = blocked
             risks = _strings(raw.get("handoff"), MAX_HANDOFF)
-            if whole and allowed_for(req, "send_back"):
-                raise GuardError(
-                    "the latest review has a blocking finding on the whole artifact; "
-                    "send it back instead of accepting"
-                )
             if whole and not risks:
                 raise GuardError(
-                    "the latest review has a blocking finding on the whole artifact and no "
-                    "send-back is allowed, so accept it as a known risk: name each open "
-                    "blocking finding id in `handoff`, with how the next stage must control it"
+                    "the latest review has a blocking finding on the whole artifact: accept it "
+                    "as a known risk. Name each open blocking finding id in `handoff`, with how "
+                    "the next stage must control it"
                 )
             if refused := [c for c in chosen if c in ids and not _named(c, ids[c], risks)]:
                 named = "; ".join(f"{c}: {', '.join(sorted(ids[c]))}" for c in refused)
@@ -179,7 +162,7 @@ async def check(
                     f"{refused} still have blocking review findings ({named}). Select only "
                     "ids without one; or accept one as a known risk with a handoff line "
                     "that names the id and its finding id and says how the next stage "
-                    "controls it; or send the stage back when that is allowed"
+                    "controls it"
                 )
     elif action == "send_back":
         target = decision_raw.get("target_stage_key")
@@ -235,15 +218,14 @@ async def check(
         if action in ("accept", "send_back", "charter")
         else []
     )
-    notebook = _check_notebook(raw.get("notebook"), noted)
+    notebook = _check_notebook(raw.get("notebook"), noted, facts)
     options = _models(raw.get("options_considered"), ConsideredOption, 6)
     directives_applied = _models(raw.get("directives_applied"), DirectiveApplied, 60)
 
-    if escalate is None and not await _check_evidence(req, ws, data):
-        await _check_actionable(req, ws, action)
+    if escalate is None:
+        await _check_evidence(req, ws, data)
     if escalate is None:
         _check_directives(req, directives_applied)
-    await _check_subset(req, ws, action, options)
     claims: list[Claim] = []
     if req.kind == "close":
         _check_close(req, data["note"] or "")
@@ -304,20 +286,10 @@ def _token(value: str):
     return re.compile(rf"(?<![\w-]){re.escape(value)}(?![\w-])")
 
 
-async def _check_actionable(req: ConsultationRequest, ws: Workspace, action: str) -> None:
-    """Actionable guard: send_back, rerun or stop need a problem that revising can fix."""
-    if req.kind != "stage_outcome" or action not in ("send_back", "rerun", "stop"):
-        return
-    try:
-        findings = await ws.review_findings(req.situation.stage_key)
-    except ArtifactError:
-        return  # nothing can be verified; the agent already saw the read error
-    if any(f.get("severity") == "blocking" and is_fix(f) for f in findings):
-        return
-    raise GuardError(
-        "the open problems cannot be fixed by revising this stage; accept (a subset if needed) "
-        "and carry them in `handoff` as known risks, or set `escalate` for the researcher"
-    )
+#: The pipeline move each computed next step stands for; a step not listed goes on (`accept`).
+SUGGESTED_MOVE: dict[NextStepKind, tuple[str, str | None]] = {
+    NextStepKind.revise_plan: ("send_back", "experiment_design"),
+}
 
 
 def _target(action: Any, target: Any) -> Any:
@@ -325,46 +297,28 @@ def _target(action: Any, target: Any) -> Any:
     return target if action == "send_back" else None
 
 
-async def _check_evidence(req: ConsultationRequest, ws: Workspace, data: dict[str, Any]) -> bool:
-    """Evidence guard: after an evidence stage, a loop-back cites a record and a departure from
-    the suggested next step is argued. True when a cited loop-back follows the suggested step:
-    the evidence is then the problem it acts on, so it needs no fixable review finding."""
+async def _check_evidence(req: ConsultationRequest, ws: Workspace, data: dict[str, Any]) -> None:
+    """Evidence guard: after an evidence stage, a departure from the suggested next step is
+    argued in the note."""
     if req.kind != "stage_outcome":
-        return False
+        return
     try:
         doc = await ws.evidence_records(req.situation.stage_key)
     except ArtifactError:
-        return False  # nothing can be verified; the agent already saw the read error
-    ids = [
-        str(r["record_id"])
-        for r in (doc or {}).get("records") or []
-        if isinstance(r, dict) and r.get("record_id")
-    ]
-    if not ids:
-        return False  # no records to cite (for example an unsealed run): the usual guards apply
-    action, note = data["action"], (data["note"] or "").strip()
-    target = data.get("target_stage_key")
-    # A send-back to the stage itself is how a stage outcome runs the stage again.
-    if action == "send_back" and target == req.situation.stage_key:
-        action, target = "rerun", None
-    if action in ("send_back", "rerun") and not any(_token(i).search(note) for i in ids):
+        return  # nothing can be verified; the agent already saw the read error
+    records = (doc or {}).get("records") or []
+    if not any(isinstance(r, dict) and r.get("record_id") for r in records):
+        return  # no records (for example an unsealed run): the suggested step is not computed
+    step = await ws.next_step()
+    if step is None:
+        return
+    action = data["action"]
+    if (action, _target(action, data.get("target_stage_key"))) != SUGGESTED_MOVE.get(
+        step, ("accept", None)
+    ) and not (data["note"] or "").strip():
         raise GuardError(
-            "send_back and rerun after an evidence stage must cite a record_id from the records"
+            f"the decision departs from the suggested next step ({step.value}); say why in note"
         )
-    step = doc.get("next_step")
-    if not isinstance(step, dict):
-        return action in ("send_back", "rerun")
-    if (action, _target(action, target)) != (
-        step.get("action"),
-        _target(step.get("action"), step.get("target_stage_key")),
-    ):
-        if not note:
-            raise GuardError(
-                f"the decision departs from the suggested next step ({step.get('suggestion')}); "
-                "say why in note"
-            )
-        return False  # a departing loop-back also needs a fixable review finding
-    return action in ("send_back", "rerun")
 
 
 RESEARCHER_NOTE = "Researcher's note:"
@@ -413,26 +367,6 @@ def _check_directives(req: ConsultationRequest, given: list[DirectiveApplied]) -
             f"researcher directives {missing} are not in `directives_applied`; add "
             "{entry_id, how} for each (how this decision follows it), or set `escalate` if "
             "following it would break integrity"
-        )
-
-
-async def _check_subset(
-    req: ConsultationRequest, ws: Workspace, action: str, options: list[ConsideredOption]
-) -> None:
-    """Subset guard: when part of the stage is sound, rejecting all of it must be argued."""
-    accept = allowed_for(req, "accept")
-    if req.kind != "stage_outcome" or action == "accept" or not (accept and accept.selection_key):
-        return
-    try:
-        free = await selectable(ws, req.situation.stage_key)
-    except ArtifactError:
-        return  # nothing can be verified; the agent already saw the read error
-    if not free:
-        return
-    if not any(o.action == "accept" and (o.why_not or "").strip() for o in options):
-        raise GuardError(
-            "some items are not blocked by the review: `options_considered` must include an "
-            "`accept` option (a subset) with `why_not` before you choose another action"
         )
 
 

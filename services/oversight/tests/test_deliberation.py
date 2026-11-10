@@ -1,9 +1,12 @@
 import json
+import tempfile
+from pathlib import Path
 
 import pytest
+from logos_contract.handoff import EvidenceBundle, NextStepKind
 
-from logos_oversight.deliberation import DeliberationError, briefing, deliberate
-from logos_oversight.request_rules import refuse_gate_kinds
+from logos_oversight.deliberation import DeliberationError, briefing, deliberate, step_limit
+from logos_oversight.facts import PiFacts
 from logos_oversight.tools import Session
 from logos_oversight.workspace import Workspace
 from tests.helpers import (
@@ -40,17 +43,19 @@ AMENDMENTS = [
 
 
 async def _run(req, pi_replies, artifacts=None, web=None):
-    platform, web = FakePlatform(artifacts or {}), web or FakeWeb()
-    meter = job_meter(req.token_budget)
-    session = Session(
-        req=req,
-        ws=Workspace(req.artifacts, KEY, transport=platform.transport),
-        meter=meter,
-        transport=web.transport,
-    )
-    lead = ScriptedLLM(pi_replies, role="lead", meter=meter)
-    result = await deliberate(req, session, lead=lead)
-    return result, lead
+    with tempfile.TemporaryDirectory() as folder:
+        platform, web = FakePlatform(artifacts or {}), web or FakeWeb()
+        meter = job_meter(req.token_budget)
+        session = Session(
+            req=req,
+            ws=Workspace(req.artifacts, KEY, transport=platform.transport),
+            meter=meter,
+            transport=web.transport,
+            folder=Path(folder),
+        )
+        lead = ScriptedLLM(pi_replies, role="lead", meter=meter)
+        result = await deliberate(req, session, lead=lead)
+        return result, lead
 
 
 def _hypothesis_request(**overrides):
@@ -98,7 +103,7 @@ async def test_pi_investigates_verifies_and_decides():
         call("list_artifacts"),
         call("read_artifact", artifact_id="a1"),
         call("read_artifact", artifact_id="a1", section="H2"),
-        call("write_note", kind="risk", text="H2 needs a reranker baseline."),
+        call("write_note", kind="risk", text="The reranker baseline is missing."),
         call("decide", **ACCEPT_13),
     ]
     result, lead = await _run(req, pi, artifacts, web)
@@ -203,12 +208,17 @@ async def test_accept_takes_a_blocked_hypothesis_named_as_a_known_risk():
     assert result.handoff == [risk]
 
 
-async def test_accept_is_refused_when_the_whole_artifact_is_blocked():
+async def test_a_whole_artifact_block_is_a_known_risk_never_a_forced_send_back():
     req, artifacts = _blocked_request(FINDINGS_BLOCKED)
-    stop = decision("stop", note="Whole artifact blocked.")
-    result, lead = await _run(req, [call("decide", **ACCEPT_13), call("decide", **stop)], artifacts)
-    assert "blocking finding on the whole artifact" in lead.observations()[0]
-    assert result.decision.action == "stop"
+    risk = "Known risk F2 (leakage): the plan must split by source before tuning."
+    named = ACCEPT_13 | {"handoff": [risk]}
+    bare = ACCEPT_13 | {"handoff": []}
+    replies = [call("decide", **bare), call("decide", **named)]
+    result, lead = await _run(req, replies, artifacts)
+    assert "accept it as a known risk" in lead.observations()[0]
+    assert "send it back" not in lead.observations()[0]
+    assert result.decision.action == "accept"
+    assert result.handoff == [risk]
 
 
 NO_SEND_BACK = [{"action": "accept", "selection_key": "hypothesis_ids"}]
@@ -220,7 +230,7 @@ async def test_accept_over_a_whole_artifact_block_needs_a_handoff_when_no_send_b
     risk = "Known risk F2 (leakage): the plan must split by source before tuning."
     named = ACCEPT_13 | {"handoff": [risk]}
     result, lead = await _run(req, [call("decide", **bare), call("decide", **named)], artifacts)
-    assert "name each open blocking finding id in `handoff`" in lead.observations()[0]
+    assert "each open blocking finding id in `handoff`" in lead.observations()[0]
     assert result.decision.action == "accept"
     assert result.handoff == [risk]
 
@@ -241,7 +251,7 @@ async def test_a_whole_artifact_block_is_checked_for_a_stage_without_a_selection
     result, lead = await _run(
         req, [call("decide", **bare), call("decide", **named)], {"a1": content, "r1": review}
     )
-    assert "name each open blocking finding id in `handoff`" in lead.observations()[0]
+    assert "each open blocking finding id in `handoff`" in lead.observations()[0]
     assert result.handoff == [risk]
 
 
@@ -256,36 +266,12 @@ async def test_a_whole_artifact_finding_that_needs_evidence_does_not_refuse_acce
     assert result.decision.action == "accept"
 
 
-# -- Actionable guard ---------------------------------------------------------------------
+# -- Leaving the stage --------------------------------------------------------------------
 
 
 SUBSET = {"options_considered": [{"action": "accept", "summary": "All", "why_not": "Not enough"}]}
 STOP = decision("stop", note="Cannot proceed.") | SUBSET
 SEND_BACK = decision("send_back", target_stage_key="hypothesis", note="Name the baseline.") | SUBSET
-NOT_FIXABLE = "cannot be fixed by revising this stage"
-
-
-@pytest.mark.parametrize("action", [STOP, SEND_BACK])
-async def test_leaving_the_stage_is_refused_when_no_open_problem_is_fixable(action):
-    findings = ON_H1 | {"findings": [ON_H1["findings"][0] | {"kind": "needs_evidence"}]}
-    req, artifacts = _blocked_request(findings)
-    argued = action | {
-        "options_considered": [{"action": "accept", "summary": "H2", "why_not": "Too thin"}]
-    }
-    final = decision("accept", selection={"hypothesis_ids": ["H2", "H3"]})
-    result, lead = await _run(req, [call("decide", **argued), call("decide", **final)], artifacts)
-    assert NOT_FIXABLE in lead.observations()[0]
-    assert result.decision.action == "accept"
-
-
-async def test_a_blocking_review_finding_of_kind_fix_makes_the_stage_fixable():
-    findings = ON_H1 | {"findings": [ON_H1["findings"][0] | {"kind": "fix"}]}
-    req, artifacts = _blocked_request(findings)
-    argued = SEND_BACK | {
-        "options_considered": [{"action": "accept", "summary": "H2", "why_not": "Too thin"}]
-    }
-    result, _ = await _run(req, [call("decide", **argued)], artifacts)
-    assert result.decision.action == "send_back"
 
 
 async def test_escalation_always_allows_leaving_the_stage():
@@ -298,30 +284,18 @@ async def test_escalation_always_allows_leaving_the_stage():
     assert result.decision.action == "stop" and result.escalate is not None
 
 
-# -- Subset guard ------------------------------------------------------------------------------
+# -- Selection briefing ------------------------------------------------------------------------
 
 
-async def test_choosing_another_action_while_a_subset_is_sound_needs_an_accept_option():
+async def test_the_briefing_names_the_items_selectable_without_a_known_risk():
     req, artifacts = _blocked_request()
-    send_back = decision("send_back", target_stage_key="hypothesis", note="Redo it all")
-    argued = send_back | {
-        "options_considered": [
-            {
-                "action": "accept",
-                "summary": "H2 and H3 only",
-                "why_not": "H2 and H3 miss the question",
-            }
-        ]
-    }
-    result, lead = await _run(
-        req, [call("decide", **send_back), call("decide", **argued)], artifacts
-    )
-    assert "must include an `accept` option (a subset) with `why_not`" in lead.observations()[0]
-    assert result.decision.action == "send_back"
+    accept = decision("accept", selection={"hypothesis_ids": ["H2", "H3"]})
+    result, lead = await _run(req, [call("decide", **accept)], artifacts)
+    assert result.decision.action == "accept"
     assert "you may select without a known risk: H2, H3" in lead.calls[0][1]["content"]
 
 
-async def test_no_subset_argument_is_needed_when_nothing_can_be_selected():
+async def test_the_briefing_says_when_no_item_can_be_selected():
     req, artifacts = _blocked_request(FINDINGS_BLOCKED)
     stop = decision("stop", note="Whole artifact blocked.")
     result, lead = await _run(req, [call("decide", **stop)], artifacts)
@@ -467,12 +441,6 @@ async def test_claims_that_are_not_a_list_are_sent_back():
 
 
 # -- kinds ---------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("kind", ["gate_question", "gate_review"])
-def test_gate_kinds_are_refused(kind):
-    with pytest.raises(ValueError, match="unsupported_kind"):
-        refuse_gate_kinds(request().model_copy(update={"kind": kind}))
 
 
 async def test_charter_keeps_the_research_type_the_researcher_chose_and_the_domain_of_the_case():
@@ -879,24 +847,24 @@ def _record(record_id, verdict="not_supported"):
     }
 
 
-def _records_doc(suggestion="pivot", action="send_back", target="hypothesis"):
+def _records_doc():
     return {
         "schema": "evidence.records/v1",
         "engine_run_id": "e1",
         "records": [_record("e1/X1"), _record("e1/X2", "supported")],
-        "next_step": {
-            "suggestion": suggestion,
-            "action": action,
-            "target_stage_key": target,
-            "rule": "a primary hypothesis is not supported",
-            "record_ids": ["e1/X1"],
-        },
     }
 
 
-def _evidence_request(doc=None, *, reviewed=True):
+def _bundle(step):
+    """The evidence bundle of the execution stage; its next step is the one code computed."""
+    return blob(EvidenceBundle(id="b1", version=1, next_step=step).model_dump(mode="json"))
+
+
+def _evidence_request(doc=None, *, reviewed=True, step=NextStepKind.revise_plan):
     records, review = blob(doc or _records_doc()), blob(FINDINGS_BLOCKED)
     refs = [ref("e1", records, schema="evidence.records/v1", role="primary")]
+    bundle = _bundle(step)
+    refs.append(ref("b1", bundle, schema="execution.bundle/v1", role="other"))
     if reviewed:  # a blocking fix finding lets the stage be sent back
         refs.append(ref("r1", review, schema="review.findings/v1", role="review"))
     for each in refs:
@@ -905,72 +873,34 @@ def _evidence_request(doc=None, *, reviewed=True):
         artifacts=refs,
         allowed=[
             {"action": "accept"},
-            {"action": "send_back", "targets": ["hypothesis", "execution"]},
+            {"action": "send_back", "targets": ["hypothesis", "experiment_design", "execution"]},
             {"action": "rerun"},
         ],
     )
     situation = req.situation.model_copy(update={"stage_key": "execution"})
-    return req.model_copy(update={"situation": situation}), {"e1": records, "r1": review}
+    return req.model_copy(update={"situation": situation}), {
+        "e1": records,
+        "r1": review,
+        "b1": bundle,
+    }
 
 
 def _back(note, **fields):
     return decision("send_back", target_stage_key="hypothesis", note=note, **fields)
 
 
-CITE = "must cite a record_id from the records"
-
-
-async def test_a_send_back_after_an_evidence_stage_that_cites_a_record_passes():
-    req, artifacts = _evidence_request()
-    result, _ = await _run(req, [call("decide", **_back("e1/X1 is not supported."))], artifacts)
-    assert result.decision.action == "send_back"
-
-
-@pytest.mark.parametrize("note", ["The result is weak.", "e1/X9 is weak.", "e1/X10 is weak."])
-async def test_a_send_back_that_cites_no_record_of_the_artifact_is_refused(note):
-    req, artifacts = _evidence_request()
-    replies = [call("decide", **_back(note)), call("decide", **_back("e1/X2 is thin."))]
-    result, lead = await _run(req, replies, artifacts)
-    assert CITE in lead.observations()[0]
-    assert result.decision.action == "send_back"
-
-
-async def test_a_cited_send_back_needs_no_fixable_review_finding():
-    req, artifacts = _evidence_request(reviewed=False)
-    result, lead = await _run(req, [call("decide", **_back("e1/X1 is not supported."))], artifacts)
-    assert lead.observations() == []
-    assert result.decision.action == "send_back"
-
-
-async def test_a_rerun_must_cite_a_record_too():
-    req, artifacts = _evidence_request()
-    replies = [
-        call("decide", **decision("rerun", note="Run it again.")),
-        call("decide", **decision("rerun", note="Run e1/X1 again; why: the job was cut short.")),
-    ]
-    result, lead = await _run(req, replies, artifacts)
-    assert CITE in lead.observations()[0]
-    assert result.decision.action == "rerun"
-
-
 async def test_a_departure_from_the_suggested_step_needs_a_note():
     req, artifacts = _evidence_request(reviewed=False)
     replies = [call("decide", **decision("accept")), call("decide", **decision("accept", note="x"))]
     result, lead = await _run(req, replies, artifacts)
-    assert "departs from the suggested next step (pivot); say why in note" in lead.observations()[0]
+    assert (
+        "departs from the suggested next step (revise_plan); say why in note"
+        in lead.observations()[0]
+    )
     assert result.decision.action == "accept"
 
 
-async def test_a_different_target_is_a_departure():
-    doc = _records_doc("refine", "send_back", "experiment_design")
-    req, artifacts = _evidence_request(doc)
-    argued = _back("e1/X1: the hypothesis is the problem.")
-    result, lead = await _run(req, [call("decide", **argued)], artifacts)
-    assert lead.observations() == []
-    assert result.decision.target_stage_key == "hypothesis"
-
-
-async def test_an_escalation_after_an_evidence_stage_needs_no_citation_or_departure_note():
+async def test_an_escalation_after_an_evidence_stage_needs_no_departure_note():
     req, artifacts = _evidence_request(reviewed=False)
     ask = decision("accept") | {
         "escalate": {"reason_code": "cannot_decide", "message": "The researcher must choose."}
@@ -982,64 +912,26 @@ async def test_an_escalation_after_an_evidence_stage_needs_no_citation_or_depart
 
 
 async def test_an_accept_that_matches_the_suggestion_needs_no_note():
-    doc = _records_doc("proceed", "accept", None)
-    req, artifacts = _evidence_request(doc, reviewed=False)
-    result, _ = await _run(req, [call("decide", **decision("accept"))], artifacts)
+    req, artifacts = _evidence_request(reviewed=False, step=NextStepKind.write_paper)
+    result, _ = await _run(req, [call("decide", **ACCEPT_13)], artifacts)
     assert result.decision.action == "accept"
 
 
-async def test_a_send_back_to_the_stage_itself_follows_a_suggested_rerun():
-    doc = _records_doc("rerun", "rerun", None)
-    req, artifacts = _evidence_request(doc, reviewed=False)
-    again = decision(
-        "send_back", target_stage_key="execution", note="e1/X1: the job was cut short."
-    )
-    result, lead = await _run(req, [call("decide", **again)], artifacts)
-    assert lead.observations() == []
-    assert result.decision.target_stage_key == "execution"
-
-
-async def test_a_departing_send_back_needs_a_fixable_review_finding():
-    doc = _records_doc("refine", "send_back", "experiment_design")
-    req, artifacts = _evidence_request(doc, reviewed=False)
-    replies = [
-        call("decide", **_back("e1/X1: the hypothesis is the problem.")),
-        call("decide", **decision("accept", note="e1/X1 stands; nothing to fix here.")),
-    ]
-    result, lead = await _run(req, replies, artifacts)
-    assert "cannot be fixed by revising this stage" in lead.observations()[0]
-    assert result.decision.action == "accept"
-
-
-async def test_an_evidence_artifact_without_records_needs_no_citation():
-    doc = _records_doc() | {"records": [], "next_step": None}
-    req, artifacts = _evidence_request(doc)
-    result, lead = await _run(req, [call("decide", **_back("Seal the plan first."))], artifacts)
-    assert lead.observations() == []
-    assert result.decision.action == "send_back"
-
-
-async def test_a_stage_without_records_needs_no_citation():
-    req, artifacts = _blocked_request()
-    result, _ = await _run(req, [call("decide", **SEND_BACK)], artifacts)
-    assert result.decision.action == "send_back"
-
-
-def test_the_stage_outcome_prompt_states_the_evidence_rules():
+def test_the_stage_outcome_prompt_states_the_departure_rule():
     from logos_oversight.deliberation import prompt
 
     text = " ".join(prompt("stage_outcome").split())
-    assert "must cite at least one `record_id`" in text
     assert "must say why you depart from the suggested step" in text
-    assert "follows the suggested step acts on that evidence" in text
-    assert "counts as `rerun`" in text
 
 
 # -- Notes and selection size -------------------------------------------------------------------
 
 
+WORDS = ["zero", "one", "two", "three", "four", "five"]
+
+
 def _note(n: int):
-    return call("write_note", kind="lesson", text=f"Lesson {n} for later.")
+    return call("write_note", kind="lesson", text=f"Lesson {WORDS[n]} for later.")
 
 
 async def test_a_fifth_note_is_refused_with_the_limit_and_the_first_four_are_kept():
@@ -1052,13 +944,13 @@ async def test_a_fifth_note_is_refused_with_the_limit_and_the_first_four_are_kep
         "at most 4 notes per consultation; keep only what helps later"
     )
     texts = [n.text for n in result.notebook]
-    assert [f"Lesson {n} for later." for n in range(1, 5)] == texts[:4]
-    assert "Lesson 5 for later." not in texts
+    assert [f"Lesson {WORDS[n]} for later." for n in range(1, 5)] == texts[:4]
+    assert "Lesson five for later." not in texts
 
 
 async def test_notes_in_the_decision_that_pass_the_limit_are_refused_not_cut():
     req, artifacts = _hypothesis_request()
-    five = [{"kind": "lesson", "text": f"Lesson {n}."} for n in range(5)]
+    five = [{"kind": "lesson", "text": f"Lesson {WORDS[n]}."} for n in range(5)]
     four = five[:4]
     result, lead = await _run(
         req,
@@ -1074,7 +966,7 @@ async def test_notes_in_the_decision_that_pass_the_limit_are_refused_not_cut():
 
 async def test_notes_written_before_decide_count_toward_the_limit():
     req, artifacts = _hypothesis_request()
-    three = [{"kind": "lesson", "text": f"Lesson {n}."} for n in range(3)]
+    three = [{"kind": "lesson", "text": f"Lesson {WORDS[n]}."} for n in range(3)]
     ok = [three[0]]
     result, lead = await _run(
         req,
@@ -1099,7 +991,7 @@ async def test_an_empty_note_is_refused(text):
         artifacts,
     )
     assert "must not be empty" in lead.observations()[0]
-    assert [n.text for n in result.notebook] == ["H2 too risky"]
+    assert [n.text for n in result.notebook] == ["One hypothesis is too risky"]
 
 
 async def test_an_empty_or_long_note_in_the_decision_is_refused():
@@ -1129,7 +1021,7 @@ async def test_a_note_above_the_length_limit_is_refused_not_cut():
 
 async def test_a_note_never_enters_the_trace_summary():
     req, artifacts = _hypothesis_request()
-    secret = "ROW-17 has value 4242\nsecond line"
+    secret = "ROW-seventeen has a large value\nsecond line"
     result, _ = await _run(
         req, [call("write_note", kind="risk", text=secret), call("decide", **ACCEPT_13)], artifacts
     )
@@ -1152,3 +1044,117 @@ async def test_a_stage_that_offers_one_item_may_have_that_one_selected():
     result, lead = await _run(req, [call("decide", **one)], {"a1": content})
     assert lead.observations() == []
     assert result.decision.selection == {"hypothesis_ids": ["H1"]}
+
+
+def _set_request(count: int, notebook: list[dict] | None = None, ids: list[str] | None = None):
+    entries = [
+        {
+            "statement": f"Hypothesis {i}.",
+            "claim_key": f"x{i}|y|>0",
+            "claim_type": "association",
+            "primary": i == 1,
+            "contribution_type": "extension",
+            "origin": "data",
+            "falsification": "w" * 600,
+            **({"id": ids[i - 1]} if ids else {}),
+        }
+        for i in range(1, count + 1)
+    ]
+    content = blob({"id": "hypothesis-set", "version": 1, "pinned": {}, "hypotheses": entries})
+    overrides = {"notebook": notebook} if notebook else {}
+    req = request(
+        artifacts=[ref("s1", content, schema="hypothesis.set/v1", role="other")], **overrides
+    )
+    return req, {"s1": content}
+
+
+async def test_the_briefing_counts_the_hand_off_hypotheses_by_code_whatever_the_notebook_says():
+    stale = [
+        {
+            "at": "2026-11-02T20:28:00Z",
+            "kind": "brief",
+            "actor": "pi",
+            "text": "I recommend accepting H1, H2, H3, and H4; I do not advance H5.",
+        }
+    ]
+    req, artifacts = _set_request(5, stale)
+    _, lead = await _run(req, [call("decide", **ACCEPT_13)], artifacts)
+    first = lead.calls[0][-1]["content"]
+    assert "Hypothesis hand-off (hypothesis.set v1): 5 hypotheses" in first
+    assert "H5 x5|y|>0" in first and "H1 x1|y|>0 (primary)" in first
+    assert "does not change this set" in first
+    # Positive control: the notebook text is in the same briefing, and the count is not read
+    # from it.
+    assert "I do not advance H5" in first
+
+
+async def test_the_briefing_names_a_hand_off_hypothesis_by_its_own_id():
+    req, artifacts = _set_request(3, ids=["H1", "H2", "H4"])
+    _, lead = await _run(req, [call("decide", **ACCEPT_13)], artifacts)
+    first = lead.calls[0][-1]["content"]
+    assert "H4 x3|y|>0" in first and "H3 x3|y|>0" not in first
+    assert "H1 x1|y|>0 (primary)" in first
+
+
+async def test_the_briefing_has_no_hand_off_line_without_a_hypothesis_set():
+    req, artifacts = _hypothesis_request()
+    _, lead = await _run(req, [call("decide", **ACCEPT_13)], artifacts)
+    assert "Hypothesis hand-off" not in lead.calls[0][-1]["content"]
+
+
+# -- One step at a stage outcome ---------------------------------------------------------------
+
+
+ONE_STEP = {"settings": {}, "allowed": NO_SEND_BACK}
+KNOWN_RISK = "Known risk H1 (F2 leakage): the plan must split by source before tuning."
+
+
+async def test_a_stage_outcome_is_one_model_call_that_records_accept_with_handoff():
+    req, artifacts = _blocked_request(obligations=[_obligation("R1", "open")], **ONE_STEP)
+    accept = ACCEPT_13 | {"handoff": [KNOWN_RISK]}
+    result, lead = await _run(req, [call("decide", **accept)], artifacts)
+
+    assert len(lead.calls) == 1
+    assert lead.tool_names == [["decide"]]
+    assert lead.choices == [{"type": "function", "function": {"name": "decide"}}]
+    assert result.decision.action == "accept"
+    assert result.decision.selection == {"hypothesis_ids": ["H1", "H3"]}
+    assert result.handoff == [KNOWN_RISK]
+    brief = lead.calls[0][1]["content"]
+    # What the loop read with its tools is in the briefing: the items, the review, the risks.
+    assert "You answer in one step" in brief
+    assert "Retrieval of misleading passages raises error by 5 points." in brief
+    assert "F2 [blocking/other] @ item:H1/statement: Leakage" in brief
+    assert "R1 [open] from hypothesis (H1, F2) for experiment_design" in brief
+
+
+async def test_the_guards_refuse_a_one_step_answer_and_the_consultation_fails_after_one_call():
+    # The Platform asks again once; in auto its fallback then accepts the stage with every open
+    # blocking finding as a known risk (management test_auto_never_waits).
+    req, artifacts = _blocked_request(**ONE_STEP)
+    with tempfile.TemporaryDirectory() as folder:
+        meter = job_meter(req.token_budget)
+        session = Session(
+            req=req,
+            ws=Workspace(req.artifacts, KEY, transport=FakePlatform(artifacts).transport),
+            meter=meter,
+            transport=FakeWeb().transport,
+            folder=Path(folder),
+        )
+        lead = ScriptedLLM([call("decide", **ACCEPT_13)] * 2, role="lead", meter=meter)
+        with pytest.raises(DeliberationError) as error:
+            await deliberate(req, session, lead=lead)
+    assert error.value.code == "step_limit"
+    assert len(lead.calls) == 1
+    assert "still have blocking review findings" in session.trace[-1].summary
+    # Positive control: the same answer with the blocked item named as a known risk passes.
+    accept = ACCEPT_13 | {"handoff": [KNOWN_RISK]}
+    result, lead = await _run(req, [call("decide", **accept)], artifacts)
+    assert result.decision.action == "accept" and len(lead.calls) == 1
+
+
+def test_a_stage_outcome_that_must_propose_the_next_step_keeps_the_loop():
+    req = request(settings={})
+    assert step_limit(req, PiFacts()) == 1
+    assert step_limit(req, PiFacts(needs_proposal=True)) == 24
+    assert step_limit(request(kind="close", settings={}), PiFacts()) == 24

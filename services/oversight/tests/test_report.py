@@ -1,6 +1,10 @@
 """The closing report: claims are checked against stored records and cards."""
 
+import tempfile
+from pathlib import Path
+
 import pytest
+from logos_contract import ResearchProposal
 
 from logos_oversight.deliberation import DeliberationError, deliberate, prompt
 from logos_oversight.tools import Session
@@ -22,16 +26,18 @@ ABSTRACT = "We find that misleading passages\nraise the error of small models by
 
 
 async def _run(req, pi_replies, artifacts):
-    platform, web = FakePlatform(artifacts), FakeWeb()
-    meter = job_meter(req.token_budget)
-    session = Session(
-        req=req,
-        ws=Workspace(req.artifacts, KEY, transport=platform.transport),
-        meter=meter,
-        transport=web.transport,
-    )
-    lead = ScriptedLLM(pi_replies, role="lead", meter=meter)
-    return await deliberate(req, session, lead=lead), lead
+    with tempfile.TemporaryDirectory() as folder:
+        platform, web = FakePlatform(artifacts), FakeWeb()
+        meter = job_meter(req.token_budget)
+        session = Session(
+            req=req,
+            ws=Workspace(req.artifacts, KEY, transport=platform.transport),
+            meter=meter,
+            transport=web.transport,
+            folder=Path(folder),
+        )
+        lead = ScriptedLLM(pi_replies, role="lead", meter=meter)
+        return await deliberate(req, session, lead=lead), lead
 
 
 def _row(record_id, *, role="primary", grade="B", verdict="supported", hypotheses=("H1",), n=1):
@@ -333,3 +339,74 @@ def test_the_close_prompt_states_every_claims_rule():
         "code fills them from the records",
     ):
         assert rule in text, rule
+
+
+PROPOSALS = [
+    {"proposal_id": "P1", "text": "Write up the claim a|b|>0.", "source": "claim a|b|>0"},
+    {"proposal_id": "P2", "text": "Test the candidate C1 on new data.", "source": "candidate C1"},
+]
+
+
+def _close_with_list():
+    req, blobs = _close()
+    listed = [ResearchProposal.model_validate(p) for p in PROPOSALS]
+    return req.model_copy(update={"next_research": listed}), blobs
+
+
+def _rank(*ids, reason="It answers the case best."):
+    return call("rank_next_research", ranking=[{"proposal_id": i, "reason": reason} for i in ids])
+
+
+async def test_the_pi_may_reorder_the_next_research_list_and_the_report_keeps_its_order():
+    req, blobs = _close_with_list()
+    result, lead = await _run(req, [_rank("P2", "P1"), call("decide", **_report([]))], blobs)
+
+    assert lead.observations()[0] == "ranked"
+    assert [p.proposal_id for p in result.report.next_research] == ["P2", "P1"]
+    assert {p.reason for p in result.report.next_research} == {"It answers the case best."}
+    assert result.report.next_research[0].text == PROPOSALS[1]["text"]
+
+
+async def test_a_ranking_that_adds_or_removes_a_proposal_is_refused_and_a_reorder_passes():
+    req, blobs = _close_with_list()
+    replies = [
+        _rank("P2", "P1", "P3"),
+        _rank("P2"),
+        _rank("P1", "P2", reason="Seen in 2 runs."),
+        _rank("P2", "P1"),
+        call("decide", **_report([])),
+    ]
+    result, lead = await _run(req, replies, blobs)
+
+    added, removed, digit, reordered = lead.observations()[:4]
+    assert "['P3'] are not on the list code built" in added and "never add" in added
+    assert "['P1'] are missing" in removed and "never remove" in removed
+    assert "holds a digit" in digit
+    assert reordered == "ranked"  # positive control: the same list in another order passes
+    assert [p.proposal_id for p in result.report.next_research] == ["P2", "P1"]
+
+
+async def test_a_close_that_decides_without_ranking_keeps_the_code_order_and_its_report():
+    req, blobs = _close_with_list()
+    result, _ = await _run(req, [call("decide", **_report([]))], blobs)
+
+    assert result.status == "decided" and result.report.text == "The run is closed."
+    assert [p.proposal_id for p in result.report.next_research] == ["P1", "P2"]
+    assert all(p.reason == "" for p in result.report.next_research)
+
+
+async def test_a_close_without_a_list_offers_no_ranking_tool_and_reports_none():
+    req, blobs = _close()
+    result, lead = await _run(req, [call("decide", **_report([]))], blobs)
+
+    assert "rank_next_research" not in lead.tool_names[0]
+    assert result.report.next_research == []
+
+
+def test_the_charter_and_close_prompts_say_the_list_is_proposals_the_researcher_picks():
+    close = " ".join(prompt("close").split())
+    charter = " ".join(prompt("charter").split())
+    assert "you may not add or remove a proposal" in close
+    assert "the researcher picks the next question, and no proposal is the researcher's" in close
+    assert "Those are proposals from the last run; the researcher picks." in charter
+    assert "Never treat a proposal as the researcher's question" in charter

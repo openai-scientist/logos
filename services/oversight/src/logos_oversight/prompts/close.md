@@ -6,6 +6,14 @@ are met and which are not; the key decisions you and the researcher made (from t
 why; open risks and threats to validity; what the researcher should do next (for example, which
 experiment to run first). Do not oversell.
 
+Next research. When the context lists a next research list, code built it from this run's
+results; you own one decision about it: its order. Argue the order with rank_next_research
+before you decide: put first what best answers the case, give each proposal one reason line.
+You may reorder the list; you may not add or remove a proposal, and code refuses a ranking that
+does. A reason line holds no digit. A list you do not rank stays in the order code built, and the
+report says so. The list is proposals: the researcher picks the next question, and no proposal
+is the researcher's question.
+
 A criterion is met only when the artifact states it concretely (numbers, named versions, a
 verified resource). A criterion the plan defers to a pilot or a launch gate is not met yet: say so.
 A criterion that depends on a setting the plan still marks "Proposal — confirm before launch" is

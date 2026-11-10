@@ -123,6 +123,11 @@ CHARTER = {
 }
 
 
+#: Settings that give a stage outcome the agent loop, so a test can drive the tools and guards
+#: of the loop at a stage outcome. `request(settings={})` gives the Platform's default: one step.
+LOOP_SETTINGS = {"pi_steps_by_kind": {"stage_outcome": 24}}
+
+
 def request(kind: str = "stage_outcome", **overrides) -> ConsultationRequest:
     model = {
         "provider": "openai_compatible",
@@ -165,6 +170,7 @@ def request(kind: str = "stage_outcome", **overrides) -> ConsultationRequest:
         "artifacts": [],
         "notebook": [],
         "models": {"lead": model},
+        "settings": LOOP_SETTINGS,
         "token_budget": 3_000_000,
         "callback_url": f"{PLATFORM}/callback/c-0001",
     }
@@ -183,7 +189,7 @@ def decision(action: str, **fields) -> dict:
         "would_change_my_mind": ["No dataset"],
         "escalate": None,
         "handoff": ["Prioritise H1"],
-        "notebook": [{"kind": "lesson", "text": "H2 too risky"}],
+        "notebook": [{"kind": "lesson", "text": "One hypothesis is too risky"}],
         "brief": "Accepted H1 and H3.",
     }
 

@@ -26,29 +26,39 @@ RULES = (
         "guards:note_problem",
     ),
     Rule(
+        "constitution",
+        "A note holds no digit outside a `{{record:<id>}}` or `{{claim:<claim key>}}` token",
+        "notes:note_problem",
+    ),
+    Rule(
+        "stage_outcome",
+        "Code refuses a claim key it does not know.",
+        "facts:proposal_refusal",
+    ),
+    Rule(
+        "stage_outcome",
+        "Code refuses `replicate` unless every named claim has a supported verdict",
+        "facts:proposal_refusal",
+    ),
+    Rule(
+        "stage_outcome",
+        "`reason` must say why.",
+        "facts:proposal_refusal",
+    ),
+    Rule(
+        "stage_outcome",
+        "Every open blocking finding id goes in `known_risks`",
+        "facts:unlisted_gaps",
+    ),
+    Rule(
         "stage_outcome",
         "Choose at least two items, or every item when the stage offers fewer than two.",
         "guards:check",
     ),
     Rule(
         "stage_outcome",
-        "Only a problem that revising this stage can fix justifies `send_back` or `rerun`",
-        "guards:_check_actionable",
-    ),
-    Rule(
-        "stage_outcome",
-        "`send_back` and `rerun` must cite at least one `record_id` from those records in `note`.",
-        "guards:_check_evidence",
-    ),
-    Rule(
-        "stage_outcome",
         "`note` must say why you depart from the suggested step.",
         "guards:_check_evidence",
-    ),
-    Rule(
-        "stage_outcome",
-        "list an `accept` option (the subset) in `options_considered` and say in `why_not`",
-        "guards:_check_subset",
     ),
     Rule(
         "stage_outcome",
@@ -60,12 +70,6 @@ RULES = (
         "add a `handoff` line that names the item id and its blocking finding id",
         "guards:check",
     ),
-    Rule(
-        "stage_outcome",
-        "Do not choose an item only because the engine ranked it first.",
-        "content",
-    ),
-    Rule("stage_outcome", "Ask only for changes the stage can make.", "content"),
     Rule(
         "charter",
         "Code rejects `confirmatory` for the intents `explain` and `explore_dataset`.",
@@ -106,6 +110,21 @@ RULES = (
         "A quote that is not in the abstract is rejected.",
         "guards:_check_claims",
     ),
+    Rule(
+        "close",
+        "you may not add or remove a proposal, and code refuses a ranking that does.",
+        "facts:ranking_refusal",
+    ),
+    Rule("close", "A reason line holds no digit.", "facts:ranking_refusal"),
+    Rule("close", "Argue the order with rank_next_research before you decide", "content"),
+    Rule(
+        "close",
+        "A list you do not rank stays in the order code built",
+        "deliberation:ranked_next_research",
+    ),
+    # The charter has no field for the question, so code keeps the case's problem as it is; how
+    # the charter reads a proposal is the model's judgment.
+    Rule("charter", "Never treat a proposal as the researcher's question", "content"),
     Rule("close", "Do not oversell.", "content"),
     Rule("constitution", "Do not repeat its work or nitpick wording.", "content"),
 )
