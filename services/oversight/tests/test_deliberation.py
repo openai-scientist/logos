@@ -49,8 +49,7 @@ async def _run(req, pi_replies, artifacts=None, web=None):
         transport=web.transport,
     )
     lead = ScriptedLLM(pi_replies, role="lead", meter=meter)
-    critic = ScriptedLLM([], role="critic", meter=meter)
-    result = await deliberate(req, session, lead=lead, critic=critic)
+    result = await deliberate(req, session, lead=lead)
     return result, lead
 
 
@@ -92,7 +91,7 @@ def _directive(entry_id="12", text="Use only public data."):
     }
 
 
-async def test_pi_investigates_verifies_and_decides_without_a_critic_tool():
+async def test_pi_investigates_verifies_and_decides():
     req, artifacts = _hypothesis_request()
     web = FakeWeb()
     pi = [
@@ -100,7 +99,6 @@ async def test_pi_investigates_verifies_and_decides_without_a_critic_tool():
         call("read_artifact", artifact_id="a1"),
         call("read_artifact", artifact_id="a1", section="H2"),
         call("write_note", kind="risk", text="H2 needs a reranker baseline."),
-        call("consult_critic", proposal=ACCEPT_13),
         call("decide", **ACCEPT_13),
     ]
     result, lead = await _run(req, pi, artifacts, web)
@@ -108,11 +106,9 @@ async def test_pi_investigates_verifies_and_decides_without_a_critic_tool():
     assert result.status == "decided"
     assert result.decision.selection == {"hypothesis_ids": ["H1", "H3"]}
     assert result.handoff == ["Prioritise H1"]
-    assert result.critique is None
     assert set(result.usage) == {"lead"}
     seen = lead.observations()
     assert "3 hypotheses" in seen[1] and '"risk": "high"' in seen[2]
-    assert seen[4] == "error: unknown tool 'consult_critic'"
     assert "Retrieval of misleading" not in lead.calls[0][1]["content"]  # not pre-stuffed
     assert [(t.actor, t.tool) for t in result.trace if t.actor != "pi"] == []
     assert result.trace[2].summary == "read a1 section 'H2'"
@@ -143,10 +139,10 @@ async def test_only_the_charter_verifies_against_the_literature_and_the_hub():
 
 async def test_guard_rejections_come_back_as_observations_the_agent_fixes():
     req, artifacts = _hypothesis_request()
-    bad = decision("accept", selection={"hypothesis_ids": ["H9"]})
-    good = decision("accept", selection={"hypothesis_ids": ["H1"]})
+    bad = decision("accept", selection={"hypothesis_ids": ["H1", "H9"]})
+    good = decision("accept", selection={"hypothesis_ids": ["H1", "H3"]})
     result, lead = await _run(req, [call("decide", **bad), call("decide", **good)], artifacts)
-    assert result.decision.selection["hypothesis_ids"] == ["H1"]
+    assert result.decision.selection["hypothesis_ids"] == ["H1", "H3"]
     assert "unknown ids ['H9']" in lead.observations()[0]
 
 
@@ -191,11 +187,11 @@ async def test_unreadable_artifact_is_an_observation_not_a_crash():
 
 async def test_accept_refuses_hypotheses_with_blocking_findings():
     req, artifacts = _blocked_request()
-    without = decision("accept", selection={"hypothesis_ids": ["H3"]})
+    without = decision("accept", selection={"hypothesis_ids": ["H2", "H3"]})
     result, lead = await _run(
         req, [call("decide", **ACCEPT_13), call("decide", **without)], artifacts
     )
-    assert result.decision.selection == {"hypothesis_ids": ["H3"]}
+    assert result.decision.selection == {"hypothesis_ids": ["H2", "H3"]}
     assert "['H1'] still have blocking review findings" in lead.observations()[0]
 
 
@@ -260,97 +256,7 @@ async def test_a_whole_artifact_finding_that_needs_evidence_does_not_refuse_acce
     assert result.decision.action == "accept"
 
 
-# -- Critic guard ------------------------------------------------------------------------------
-
-CRITIQUE = {
-    "verdict": "serious",
-    "summary": "A success criterion was weakened.",
-    "points": [
-        {
-            "point_id": "C1",
-            "severity": "serious",
-            "lens": "charter",
-            "ref": "charter:success_criteria[0]",
-            "point": "Hypotheses name no baseline.",
-        },
-        {
-            "point_id": "C2",
-            "severity": "minor",
-            "lens": "integrity",
-            "ref": "integrity:spin",
-            "point": "Wording is optimistic.",
-        },
-    ],
-    "obligations": [],
-}
-
-
-async def test_every_serious_critic_point_needs_a_response():
-    req, artifacts = _hypothesis_request(critique=CRITIQUE)
-    answered = ACCEPT_13 | {
-        "critic_response": [{"point_id": "C1", "response": "rejected", "reason": "H1 names BM25."}]
-    }
-    result, lead = await _run(
-        req, [call("decide", **ACCEPT_13), call("decide", **answered)], artifacts
-    )
-    assert "serious points ['C1']" in lead.observations()[0]
-    (response,) = result.critic_response
-    assert (response.point_id, response.response) == ("C1", "rejected")
-    assert "Critic report (independent, own model): serious." in lead.calls[0][1]["content"]
-    assert "C1 [serious/charter charter:success_criteria[0]]" in lead.calls[0][1]["content"]
-
-
-async def test_a_response_without_a_reason_does_not_count():
-    req, artifacts = _hypothesis_request(critique=CRITIQUE)
-    empty = ACCEPT_13 | {
-        "critic_response": [{"point_id": "C1", "response": "accepted", "reason": " "}]
-    }
-    full = ACCEPT_13 | {
-        "critic_response": [{"point_id": "C1", "response": "accepted", "reason": "Verified."}]
-    }
-    result, lead = await _run(req, [call("decide", **empty), call("decide", **full)], artifacts)
-    assert "serious points ['C1']" in lead.observations()[0]
-    assert result.critic_response[0].reason == "Verified."
-
-
-async def test_a_minor_only_report_needs_no_response():
-    minor = CRITIQUE | {"verdict": "concerns", "points": CRITIQUE["points"][1:]}
-    req, artifacts = _hypothesis_request(critique=minor)
-    result, _ = await _run(req, [call("decide", **ACCEPT_13)], artifacts)
-    assert result.status == "decided" and result.critic_response == []
-
-
-async def test_briefing_says_when_the_critic_report_is_unavailable():
-    req, _ = _hypothesis_request()
-    assert "Critic report unavailable" in briefing(req, "(no artifacts)")
-
-
 # -- Actionable guard ---------------------------------------------------------------------
-
-
-def _point(
-    point_id, fix_class, severity="serious", lens="charter", ref="charter:success_criteria[0]"
-):
-    return {
-        "point_id": point_id,
-        "severity": severity,
-        "lens": lens,
-        "ref": ref,
-        "point": "A problem.",
-        "fix_class": fix_class,
-    }
-
-
-def _critique(*points):
-    return CRITIQUE | {"points": list(points)}
-
-
-def _answer(base, *ids, response="accepted"):
-    return base | {
-        "critic_response": [
-            {"point_id": i, "response": response, "reason": "Checked."} for i in ids
-        ]
-    }
 
 
 SUBSET = {"options_considered": [{"action": "accept", "summary": "All", "why_not": "Not enough"}]}
@@ -361,51 +267,15 @@ NOT_FIXABLE = "cannot be fixed by revising this stage"
 
 @pytest.mark.parametrize("action", [STOP, SEND_BACK])
 async def test_leaving_the_stage_is_refused_when_no_open_problem_is_fixable(action):
-    critique = _critique(_point("C1", "needs_evidence"), _point("C2", "later"))
-    req, artifacts = _hypothesis_request(critique=critique)
-    final = ACCEPT_13 | {
-        "critic_response": [
-            {"point_id": i, "response": "accepted", "reason": "Verified."} for i in ("C1", "C2")
-        ]
+    findings = ON_H1 | {"findings": [ON_H1["findings"][0] | {"kind": "needs_evidence"}]}
+    req, artifacts = _blocked_request(findings)
+    argued = action | {
+        "options_considered": [{"action": "accept", "summary": "H2", "why_not": "Too thin"}]
     }
-    result, lead = await _run(
-        req, [call("decide", **_answer(action, "C1", "C2")), call("decide", **final)], artifacts
-    )
+    final = decision("accept", selection={"hypothesis_ids": ["H2", "H3"]})
+    result, lead = await _run(req, [call("decide", **argued), call("decide", **final)], artifacts)
     assert NOT_FIXABLE in lead.observations()[0]
     assert result.decision.action == "accept"
-
-
-async def test_send_back_is_allowed_with_an_accepted_fix_point():
-    req, artifacts = _hypothesis_request(critique=_critique(_point("C1", "fix")))
-    result, _ = await _run(req, [call("decide", **_answer(SEND_BACK, "C1"))], artifacts)
-    assert result.decision.action == "send_back"
-
-
-async def test_a_rejected_fix_point_does_not_make_the_stage_fixable():
-    req, artifacts = _hypothesis_request(critique=_critique(_point("C1", "fix")))
-    rejected = _answer(STOP, "C1", response="rejected")
-    final = _answer(ACCEPT_13, "C1", response="rejected")
-    _, lead = await _run(req, [call("decide", **rejected), call("decide", **final)], artifacts)
-    assert NOT_FIXABLE in lead.observations()[0]
-
-
-async def test_a_serious_integrity_point_makes_the_stage_fixable():
-    point = _point("C1", "later", lens="integrity", ref="integrity:spin")
-    req, artifacts = _hypothesis_request(critique=_critique(point))
-    result, _ = await _run(
-        req, [call("decide", **_answer(STOP, "C1", response="rejected"))], artifacts
-    )
-    assert result.decision.action == "stop"
-
-
-async def test_an_integrity_point_that_needs_evidence_does_not_justify_a_send_back():
-    point = _point("C1", "needs_evidence", lens="integrity", ref="integrity:leakage")
-    req, artifacts = _hypothesis_request(critique=_critique(point))
-    final = _answer(ACCEPT_13, "C1")
-    _, lead = await _run(
-        req, [call("decide", **_answer(SEND_BACK, "C1")), call("decide", **final)], artifacts
-    )
-    assert NOT_FIXABLE in lead.observations()[0]
 
 
 async def test_a_blocking_review_finding_of_kind_fix_makes_the_stage_fixable():
@@ -418,31 +288,14 @@ async def test_a_blocking_review_finding_of_kind_fix_makes_the_stage_fixable():
     assert result.decision.action == "send_back"
 
 
-async def test_a_blocking_finding_of_kind_needs_evidence_does_not():
+async def test_escalation_always_allows_leaving_the_stage():
     findings = ON_H1 | {"findings": [ON_H1["findings"][0] | {"kind": "needs_evidence"}]}
     req, artifacts = _blocked_request(findings)
-    argued = STOP | {
-        "options_considered": [{"action": "accept", "summary": "H2", "why_not": "Too thin"}]
-    }
-    final = decision("accept", selection={"hypothesis_ids": ["H2", "H3"]})
-    _, lead = await _run(req, [call("decide", **argued), call("decide", **final)], artifacts)
-    assert NOT_FIXABLE in lead.observations()[0]
-
-
-async def test_escalation_always_allows_leaving_the_stage():
-    req, artifacts = _hypothesis_request(critique=_critique(_point("C1", "needs_evidence")))
-    escalated = _answer(STOP, "C1") | {
+    escalated = STOP | {
         "escalate": {"reason_code": "cannot_decide", "message": "A license is unverified."}
     }
     result, _ = await _run(req, [call("decide", **escalated)], artifacts)
     assert result.decision.action == "stop" and result.escalate is not None
-
-
-async def test_the_briefing_shows_each_points_fix_class():
-    req, _ = _hypothesis_request(critique=_critique(_point("C1", "needs_evidence")))
-    assert "C1 [serious/charter charter:success_criteria[0]] (fix_class: needs_evidence)" in (
-        briefing(req, "(no artifacts)")
-    )
 
 
 # -- Subset guard ------------------------------------------------------------------------------
@@ -594,6 +447,23 @@ async def test_a_closing_report_without_obligations_needs_no_limitations_list():
     req = request(kind="close", allowed=[{"action": "report"}])
     result, _ = await _run(req, [call("decide", **decision("report", note="Done."))])
     assert result.decision.action == "report"
+    assert result.report.text == "Done."
+    assert result.report.claims == []
+
+
+async def test_a_stage_outcome_result_carries_no_report():
+    req, artifacts = _hypothesis_request()
+    result, _ = await _run(req, [call("decide", **ACCEPT_13)], artifacts)
+    assert result.report is None
+
+
+async def test_claims_that_are_not_a_list_are_sent_back():
+    req = request(kind="close", allowed=[{"action": "report"}])
+    bad = decision("report", note="Done.", claims="all of them")
+    good = decision("report", note="Done.", claims="[]")
+    result, lead = await _run(req, [call("decide", **bad), call("decide", **good)])
+    assert "`claims` must be a list" in lead.observations()[0]
+    assert result.report.claims == []
 
 
 # -- kinds ---------------------------------------------------------------------------------
@@ -696,6 +566,7 @@ def test_the_prompts_state_the_rules_the_guards_enforce():
     assert "do not ask again any question already answered" in text
     close = " ".join(prompt("close").split())
     assert "list every one by version with its reason" in close
+    assert "Make a claim about every primary result" in close
 
 
 def _charter_with(questions):
@@ -993,3 +864,291 @@ def test_briefing_shows_the_case_version_each_stage_ran_on():
     assert f"Case version {req.case.version} (" in text
     assert "hypothesis (engine hypothesis): status=ACCEPTED, ran on case version 2" in text
     assert "experiment_design (engine experiment_design): status=not started\n" in text
+
+
+# -- Evidence guard ----------------------------------------------------------------------------
+
+
+def _record(record_id, verdict="not_supported"):
+    return {
+        "record_id": record_id,
+        "analysis_id": record_id.split("/")[1],
+        "verdict": verdict,
+        "grade": "B",
+        "p_adj": 0.2,
+    }
+
+
+def _records_doc(suggestion="pivot", action="send_back", target="hypothesis"):
+    return {
+        "schema": "evidence.records/v1",
+        "engine_run_id": "e1",
+        "records": [_record("e1/X1"), _record("e1/X2", "supported")],
+        "next_step": {
+            "suggestion": suggestion,
+            "action": action,
+            "target_stage_key": target,
+            "rule": "a primary hypothesis is not supported",
+            "record_ids": ["e1/X1"],
+        },
+    }
+
+
+def _evidence_request(doc=None, *, reviewed=True):
+    records, review = blob(doc or _records_doc()), blob(FINDINGS_BLOCKED)
+    refs = [ref("e1", records, schema="evidence.records/v1", role="primary")]
+    if reviewed:  # a blocking fix finding lets the stage be sent back
+        refs.append(ref("r1", review, schema="review.findings/v1", role="review"))
+    for each in refs:
+        each["stage_key"] = "execution"
+    req = request(
+        artifacts=refs,
+        allowed=[
+            {"action": "accept"},
+            {"action": "send_back", "targets": ["hypothesis", "execution"]},
+            {"action": "rerun"},
+        ],
+    )
+    situation = req.situation.model_copy(update={"stage_key": "execution"})
+    return req.model_copy(update={"situation": situation}), {"e1": records, "r1": review}
+
+
+def _back(note, **fields):
+    return decision("send_back", target_stage_key="hypothesis", note=note, **fields)
+
+
+CITE = "must cite a record_id from the records"
+
+
+async def test_a_send_back_after_an_evidence_stage_that_cites_a_record_passes():
+    req, artifacts = _evidence_request()
+    result, _ = await _run(req, [call("decide", **_back("e1/X1 is not supported."))], artifacts)
+    assert result.decision.action == "send_back"
+
+
+@pytest.mark.parametrize("note", ["The result is weak.", "e1/X9 is weak.", "e1/X10 is weak."])
+async def test_a_send_back_that_cites_no_record_of_the_artifact_is_refused(note):
+    req, artifacts = _evidence_request()
+    replies = [call("decide", **_back(note)), call("decide", **_back("e1/X2 is thin."))]
+    result, lead = await _run(req, replies, artifacts)
+    assert CITE in lead.observations()[0]
+    assert result.decision.action == "send_back"
+
+
+async def test_a_cited_send_back_needs_no_fixable_review_finding():
+    req, artifacts = _evidence_request(reviewed=False)
+    result, lead = await _run(req, [call("decide", **_back("e1/X1 is not supported."))], artifacts)
+    assert lead.observations() == []
+    assert result.decision.action == "send_back"
+
+
+async def test_a_rerun_must_cite_a_record_too():
+    req, artifacts = _evidence_request()
+    replies = [
+        call("decide", **decision("rerun", note="Run it again.")),
+        call("decide", **decision("rerun", note="Run e1/X1 again; why: the job was cut short.")),
+    ]
+    result, lead = await _run(req, replies, artifacts)
+    assert CITE in lead.observations()[0]
+    assert result.decision.action == "rerun"
+
+
+async def test_a_departure_from_the_suggested_step_needs_a_note():
+    req, artifacts = _evidence_request(reviewed=False)
+    replies = [call("decide", **decision("accept")), call("decide", **decision("accept", note="x"))]
+    result, lead = await _run(req, replies, artifacts)
+    assert "departs from the suggested next step (pivot); say why in note" in lead.observations()[0]
+    assert result.decision.action == "accept"
+
+
+async def test_a_different_target_is_a_departure():
+    doc = _records_doc("refine", "send_back", "experiment_design")
+    req, artifacts = _evidence_request(doc)
+    argued = _back("e1/X1: the hypothesis is the problem.")
+    result, lead = await _run(req, [call("decide", **argued)], artifacts)
+    assert lead.observations() == []
+    assert result.decision.target_stage_key == "hypothesis"
+
+
+async def test_an_escalation_after_an_evidence_stage_needs_no_citation_or_departure_note():
+    req, artifacts = _evidence_request(reviewed=False)
+    ask = decision("accept") | {
+        "escalate": {"reason_code": "cannot_decide", "message": "The researcher must choose."}
+    }
+    result, lead = await _run(req, [call("decide", **ask)], artifacts)
+    assert lead.observations() == []
+    assert result.decision.action == "accept"
+    assert result.escalate is not None
+
+
+async def test_an_accept_that_matches_the_suggestion_needs_no_note():
+    doc = _records_doc("proceed", "accept", None)
+    req, artifacts = _evidence_request(doc, reviewed=False)
+    result, _ = await _run(req, [call("decide", **decision("accept"))], artifacts)
+    assert result.decision.action == "accept"
+
+
+async def test_a_send_back_to_the_stage_itself_follows_a_suggested_rerun():
+    doc = _records_doc("rerun", "rerun", None)
+    req, artifacts = _evidence_request(doc, reviewed=False)
+    again = decision(
+        "send_back", target_stage_key="execution", note="e1/X1: the job was cut short."
+    )
+    result, lead = await _run(req, [call("decide", **again)], artifacts)
+    assert lead.observations() == []
+    assert result.decision.target_stage_key == "execution"
+
+
+async def test_a_departing_send_back_needs_a_fixable_review_finding():
+    doc = _records_doc("refine", "send_back", "experiment_design")
+    req, artifacts = _evidence_request(doc, reviewed=False)
+    replies = [
+        call("decide", **_back("e1/X1: the hypothesis is the problem.")),
+        call("decide", **decision("accept", note="e1/X1 stands; nothing to fix here.")),
+    ]
+    result, lead = await _run(req, replies, artifacts)
+    assert "cannot be fixed by revising this stage" in lead.observations()[0]
+    assert result.decision.action == "accept"
+
+
+async def test_an_evidence_artifact_without_records_needs_no_citation():
+    doc = _records_doc() | {"records": [], "next_step": None}
+    req, artifacts = _evidence_request(doc)
+    result, lead = await _run(req, [call("decide", **_back("Seal the plan first."))], artifacts)
+    assert lead.observations() == []
+    assert result.decision.action == "send_back"
+
+
+async def test_a_stage_without_records_needs_no_citation():
+    req, artifacts = _blocked_request()
+    result, _ = await _run(req, [call("decide", **SEND_BACK)], artifacts)
+    assert result.decision.action == "send_back"
+
+
+def test_the_stage_outcome_prompt_states_the_evidence_rules():
+    from logos_oversight.deliberation import prompt
+
+    text = " ".join(prompt("stage_outcome").split())
+    assert "must cite at least one `record_id`" in text
+    assert "must say why you depart from the suggested step" in text
+    assert "follows the suggested step acts on that evidence" in text
+    assert "counts as `rerun`" in text
+
+
+# -- Notes and selection size -------------------------------------------------------------------
+
+
+def _note(n: int):
+    return call("write_note", kind="lesson", text=f"Lesson {n} for later.")
+
+
+async def test_a_fifth_note_is_refused_with_the_limit_and_the_first_four_are_kept():
+    req, artifacts = _hypothesis_request()
+    notes = [_note(n) for n in range(1, 6)]
+    result, lead = await _run(
+        req, [*notes, call("decide", **(ACCEPT_13 | {"notebook": []}))], artifacts
+    )
+    assert lead.observations()[4].endswith(
+        "at most 4 notes per consultation; keep only what helps later"
+    )
+    texts = [n.text for n in result.notebook]
+    assert [f"Lesson {n} for later." for n in range(1, 5)] == texts[:4]
+    assert "Lesson 5 for later." not in texts
+
+
+async def test_notes_in_the_decision_that_pass_the_limit_are_refused_not_cut():
+    req, artifacts = _hypothesis_request()
+    five = [{"kind": "lesson", "text": f"Lesson {n}."} for n in range(5)]
+    four = five[:4]
+    result, lead = await _run(
+        req,
+        [
+            call("decide", **(ACCEPT_13 | {"notebook": five})),
+            call("decide", **(ACCEPT_13 | {"notebook": four})),
+        ],
+        artifacts,
+    )
+    assert "at most 4 notes per consultation" in lead.observations()[0]
+    assert len(result.notebook) == 4
+
+
+async def test_notes_written_before_decide_count_toward_the_limit():
+    req, artifacts = _hypothesis_request()
+    three = [{"kind": "lesson", "text": f"Lesson {n}."} for n in range(3)]
+    ok = [three[0]]
+    result, lead = await _run(
+        req,
+        [
+            _note(1),
+            _note(2),
+            call("decide", **(ACCEPT_13 | {"notebook": three})),
+            call("decide", **(ACCEPT_13 | {"notebook": ok})),
+        ],
+        artifacts,
+    )
+    assert "2 already written" in lead.observations()[2]
+    assert len(result.notebook) == 3
+
+
+@pytest.mark.parametrize("text", ["", "   \n"])
+async def test_an_empty_note_is_refused(text):
+    req, artifacts = _hypothesis_request()
+    result, lead = await _run(
+        req,
+        [call("write_note", kind="risk", text=text), call("decide", **ACCEPT_13)],
+        artifacts,
+    )
+    assert "must not be empty" in lead.observations()[0]
+    assert [n.text for n in result.notebook] == ["H2 too risky"]
+
+
+async def test_an_empty_or_long_note_in_the_decision_is_refused():
+    req, artifacts = _hypothesis_request()
+    empty = ACCEPT_13 | {"notebook": [{"kind": "lesson", "text": " "}]}
+    long = ACCEPT_13 | {"notebook": [{"kind": "lesson", "text": "x" * 601}]}
+    _, lead = await _run(
+        req,
+        [call("decide", **empty), call("decide", **long), call("decide", **ACCEPT_13)],
+        artifacts,
+    )
+    assert "must not be empty" in lead.observations()[0]
+    assert "at most 600 characters" in lead.observations()[1]
+
+
+async def test_a_note_above_the_length_limit_is_refused_not_cut():
+    req, artifacts = _hypothesis_request()
+    result, lead = await _run(
+        req,
+        [call("write_note", kind="risk", text="x" * 601), call("decide", **ACCEPT_13)],
+        artifacts,
+    )
+    assert "at most 600 characters" in lead.observations()[0]
+    assert all(len(n.text) <= 600 for n in result.notebook)
+    assert not any(n.text.startswith("xxx") for n in result.notebook)
+
+
+async def test_a_note_never_enters_the_trace_summary():
+    req, artifacts = _hypothesis_request()
+    secret = "ROW-17 has value 4242\nsecond line"
+    result, _ = await _run(
+        req, [call("write_note", kind="risk", text=secret), call("decide", **ACCEPT_13)], artifacts
+    )
+    assert [t.summary for t in result.trace if t.tool == "write_note"] == ["noted a risk"]
+
+
+async def test_a_selection_of_one_out_of_several_is_refused_and_two_pass():
+    req, artifacts = _hypothesis_request()
+    one = decision("accept", selection={"hypothesis_ids": ["H1"]})
+    two = decision("accept", selection={"hypothesis_ids": ["H1", "H2"]})
+    result, lead = await _run(req, [call("decide", **one), call("decide", **two)], artifacts)
+    assert "select at least 2 items of ['H1', 'H2', 'H3']" in lead.observations()[0]
+    assert result.decision.selection == {"hypothesis_ids": ["H1", "H2"]}
+
+
+async def test_a_stage_that_offers_one_item_may_have_that_one_selected():
+    content = blob({"hypotheses": HYPOTHESES["hypotheses"][:1]})
+    req = request(artifacts=[ref("a1", content, schema="hypothesis.hypotheses/v1", role="primary")])
+    one = decision("accept", selection={"hypothesis_ids": ["H1"]})
+    result, lead = await _run(req, [call("decide", **one)], {"a1": content})
+    assert lead.observations() == []
+    assert result.decision.selection == {"hypothesis_ids": ["H1"]}

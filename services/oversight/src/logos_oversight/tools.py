@@ -1,4 +1,4 @@
-"""The tools of the PI and of its Critic."""
+"""The tools of the PI."""
 
 import asyncio
 import json
@@ -7,17 +7,24 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
-from logos_contract import ConsultationRequest, CriticReport, NoteDraft, TraceStep
+from logos_contract import ConsultationRequest, NoteDraft, TraceStep
 from logos_engine import Finish
 
 from logos_oversight.agent import PiTool, ToolError, pi_tool
-from logos_oversight.guards import Draft, GuardError, check, check_report
+from logos_oversight.guards import (
+    MAX_NOTES,
+    NOTE_KINDS,
+    Draft,
+    GuardError,
+    check,
+    note_limit_message,
+    note_problem,
+)
 from logos_oversight.llm import Meter
 from logos_oversight.workspace import ArtifactError, Workspace
 
 OPENALEX = "https://api.openalex.org/works"
 HF_DATASETS = "https://huggingface.co/api/datasets"
-NOTE_KINDS = ["lesson", "risk", "observation", "question"]
 #: Words a model adds to a dataset query that make the Hub's name search match nothing.
 _QUERY_NOISE = re.compile(r"\b(hugging\s*face|hf|hub|datasets?|benchmarks?)\b", re.IGNORECASE)
 #: Seconds before the one retry of a lookup that hit a rate limit or a transient failure.
@@ -223,7 +230,6 @@ TOP_LEVEL = (
     "escalate",
     "handoff",
     "brief",
-    "critic_response",
     "directives_applied",
     "notebook",
 )
@@ -252,17 +258,6 @@ DECIDE_PARAMETERS = _schema(
         },
         "handoff": {"type": "array", "items": {"type": "string"}},
         "brief": {"type": "string"},
-        "critic_response": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "point_id": {"type": "string"},
-                    "response": {"type": "string", "enum": ["accepted", "rejected"]},
-                    "reason": {"type": "string"},
-                },
-            },
-        },
         "directives_applied": {
             "type": "array",
             "items": {
@@ -281,11 +276,11 @@ EXTERNAL_TOOLS = ("search_literature", "check_dataset")
 def pi_tools(s: Session) -> list[PiTool]:
     async def write_note(args: dict) -> str:
         kind, text = args.get("kind"), str(args.get("text") or "").strip()
-        if kind not in NOTE_KINDS or not text:
-            raise ToolError(f"kind must be one of {NOTE_KINDS} and text nonempty")
-        if len(s.notes) >= 6:
-            raise ToolError("at most 6 notes per consultation; keep only what helps later")
-        s.notes.append(NoteDraft(kind=kind, text=text[:600]))
+        if problem := note_problem(kind, text):
+            raise ToolError(problem)
+        if len(s.notes) >= MAX_NOTES:
+            raise ToolError(note_limit_message())
+        s.notes.append(NoteDraft(kind=kind, text=text))
         return "noted"
 
     # After the charter the engines have verified sources and datasets; live v2 runs showed the
@@ -320,7 +315,7 @@ def pi_finish(s: Session) -> Finish[Draft]:
             if key in decision and key not in args:
                 args[key] = _object(decision.pop(key))
         try:
-            return await check(args, s.req, s.ws), []
+            return await check(args, s.req, s.ws, noted=len(s.notes)), []
         except GuardError as exc:
             return None, [f"decision rejected: {exc}"]
         except ArtifactError as exc:
@@ -336,88 +331,3 @@ def pi_finish(s: Session) -> Finish[Draft]:
 
 def decide_summary(args: dict[str, Any]) -> str:
     return f"decided {(args.get('decision') or {}).get('action')}"
-
-
-# -- Critic tools --------------------------------------------------------------------------
-
-CRITIC_READ_TOOLS = ("list_artifacts", "read_artifact", "read_notebook")
-
-REPORT_PARAMETERS = _schema(
-    {
-        "verdict": {"type": "string", "enum": ["sound", "concerns", "serious"]},
-        "summary": {"type": "string"},
-        "points": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "severity": {"type": "string", "enum": ["serious", "minor"]},
-                    "lens": {
-                        "type": "string",
-                        "enum": ["charter", "risk", "directive", "integrity"],
-                    },
-                    "ref": {"type": "string"},
-                    "locator": {"type": "string"},
-                    "point": {"type": "string"},
-                    "suggestion": {"type": "string"},
-                    "fix_class": {"type": "string", "enum": ["fix", "needs_evidence", "later"]},
-                },
-            },
-        },
-        "obligations": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "obligation_id": {"type": "string"},
-                    "status": {"type": "string", "enum": ["controlled", "unresolved"]},
-                    "locator": {"type": "string"},
-                    "note": {"type": "string"},
-                },
-            },
-        },
-    },
-    ["verdict", "summary", "points", "obligations"],
-)
-REPORT_PARAMETERS["properties"]["resolutions"] = {
-    "type": "array",
-    "description": "Only in a repeat review: one entry for each earlier serious point.",
-    "items": {
-        "type": "object",
-        "properties": {
-            "point_id": {"type": "string"},
-            "status": {"type": "string", "enum": ["resolved", "maintained"]},
-            "reason": {"type": "string"},
-        },
-    },
-}
-
-
-def critic_tools(s: Session) -> list[PiTool]:
-    return [t for t in read_tools(s) if t.name in CRITIC_READ_TOOLS]
-
-
-def critic_finish(s: Session) -> Finish[CriticReport]:
-    """The `report` tool: the report is checked by code; problems go back to the agent."""
-
-    async def validate(args: dict[str, Any], _trace: Any) -> tuple[CriticReport | None, list[str]]:
-        for key in ("points", "obligations", "resolutions"):
-            args[key] = _object(args.get(key))
-        try:
-            return await check_report(args, s.req, s.ws), []
-        except GuardError as exc:
-            return None, [f"report rejected: {exc}"]
-
-    return Finish(
-        schema=CriticReport,
-        check=lambda output, trace: [],
-        validate=validate,
-        parameters=REPORT_PARAMETERS,
-    )
-
-
-def report_summary(args: dict[str, Any]) -> str:
-    return (
-        f"report {args.get('verdict')} ({len(args.get('points') or [])} points, "
-        f"{len(args.get('obligations') or [])} obligations)"
-    )

@@ -5,12 +5,13 @@ Allowed actions are listed in the context. Typical choices:
   example `hypothesis_ids`), choose which items go forward. This is a portfolio decision. For each
   candidate weigh: fit with the researcher's problem and the charter's success criteria; falsifiability (a concrete
   failing observation); feasibility with public data and the remaining budget; information value
-  (would either outcome teach us something?); risk spread across the portfolio. Usually choose 1-3.
+  (would either outcome teach us something?); risk spread across the portfolio.
+  Choose at least two items, or every item when the stage offers fewer than two. Code refuses a
+  smaller selection and an id the stage does not list.
   Do not choose an item only because the engine ranked it first. Explain each chosen and each
   rejected item in `evidence` (ref = the item id). The next stage works only on the items you
   choose and never adds one: when a success criterion needs more items (for example at least
-  two hypotheses), choose enough, or say in `evidence` why fewer serve the charter better. Never
-  ask the next stage to add an item.
+  two hypotheses), choose enough. Never ask the next stage to add an item.
   The briefing says which items the latest review blocks and which items you may select without a
   known risk. You may accept a blocked item as a known risk when it is worth it: add a `handoff`
   line that names the item id and its blocking finding id, and says how the next stage must
@@ -42,17 +43,18 @@ Subset first. When some items are not blocked, a partial `accept` of those items
 than a send-back. If you choose another action, list an `accept` option (the subset)
 in `options_considered` and say in `why_not` why the subset is not enough.
 
-The Critic's report. An independent Critic reviewed this stage and its report is in the context
-(or says it is unavailable). Read its points yourself in the artifacts. Answer every `serious`
-point in `critic_response` with its `point_id`, `accepted` or `rejected`, and a reason. If you
-reject a serious point, the researcher decides instead of you, so reject only with evidence. Minor
-points need no answer. Accepted risks (obligations) targeted at this stage are in the context; the
-Critic checked each.
+Accepted risks (obligations) targeted at this stage are in the context.
 
-Only a problem that revising this stage can fix justifies `send_back` or `rerun`: a serious
-Critic point with fix_class `fix` that you accept, a blocking engine finding of kind `fix`, or an
-integrity point with fix_class `fix`. Points that need evidence or belong to a later stage travel in `handoff` as known
-risks, or you set `escalate`.
+Only a problem that revising this stage can fix justifies `send_back` or `rerun`: a blocking
+engine finding of kind `fix`. Points that need evidence or belong to a later stage travel in
+`handoff` as known risks, or you set `escalate`.
+
+Evidence stages. When the stage published `evidence.records`, `send_back` and `rerun` must cite at
+least one `record_id` from those records in `note`. When your action or target differs from the
+`next step` line of the records, `note` must say why you depart from the suggested step. A
+`send_back` to this stage itself counts as `rerun`. A `send_back` or `rerun` that cites a record and
+follows the suggested step acts on that evidence, so it needs no blocking review finding; one that
+departs from the suggested step needs one.
 
 Researcher directives. Every directive listed in the context goes in `directives_applied` with
 `how` this decision follows it.

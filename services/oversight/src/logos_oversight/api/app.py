@@ -20,7 +20,7 @@ from logos_oversight.request_rules import refuse_gate_kinds
 from logos_oversight.settings import VERSION, Settings
 from logos_oversight.store import Store
 
-KINDS = ["charter", "stage_outcome", "failure", "close", "stage_review"]
+KINDS = ["charter", "stage_outcome", "failure", "close"]
 
 
 def create_app(settings: Settings, *, jobs: Jobs | None = None) -> FastAPI:
