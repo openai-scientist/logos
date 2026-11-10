@@ -26,7 +26,13 @@ class FakeCtx:
         self.emitted.append((activity_type, payload))
 
     async def ask_async(
-        self, question: str, options: list[AskOption], recommended: str, why: str
+        self,
+        question: str,
+        options: list[AskOption],
+        recommended: str,
+        why: str,
+        *,
+        counted: bool = True,
     ) -> Answer:
         self.asked.append(question)
         option_id = self.replies.pop(0) if self.replies else recommended

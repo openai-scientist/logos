@@ -25,7 +25,7 @@ def _request(mode: str, stage: str, policy: dict | None = None) -> RunCreateRequ
 
 
 @pytest.mark.parametrize(
-    "mode,preset,presence", [("light", "co_work", "present"), ("auto", "autopilot", "away")]
+    "mode,preset,presence", [("light", "milestones", "present"), ("auto", "autopilot", "away")]
 )
 def test_old_modes_map_to_presets(mode, preset, presence):
     p = policy_for(_request(mode=mode, stage="hypothesis"))
@@ -33,14 +33,23 @@ def test_old_modes_map_to_presets(mode, preset, presence):
 
 
 def test_request_without_policy_behaves_as_before():
-    """light asks the researcher, auto never does: the same as the interaction mode."""
+    """light reviews content afterwards and asks about spending, auto never asks."""
     judgment = ActionType(name="hypothesis.judge", group="content_judgment")
+    spending = ActionType(name="hypothesis.spend", group="spending")
     light = policy_for(_request("light", "hypothesis"))
     auto = policy_for(_request("auto", "hypothesis"))
-    assert effective_level(judgment, light, "hypothesis") is Level.must_ask
+    assert effective_level(judgment, light, "hypothesis") is Level.do_then_review
+    assert effective_level(spending, light, "hypothesis") is Level.must_ask
     assert light.presence is Presence.present
     assert effective_level(judgment, auto, "hypothesis") is Level.auto
     assert auto.presence is Presence.away
+
+
+def test_an_explicit_co_work_policy_is_kept_in_light_mode():
+    sent = {"presets": {"hypothesis": "co_work"}, "presence": "present"}
+    p = policy_for(_request("light", "hypothesis", sent))
+    judgment = ActionType(name="hypothesis.judge", group="content_judgment")
+    assert effective_level(judgment, p, "hypothesis") is Level.must_ask
 
 
 def test_request_policy_wins_over_the_mode():
@@ -112,3 +121,9 @@ def test_the_researcher_may_raise_unseal_to_must_ask():
     unseal = ActionType(name="x.unseal", group="unseal")
     policy = PermissionPolicy(overrides={"x.unseal": "must_ask"})
     assert effective_level(unseal, policy, "x") is Level.must_ask
+
+
+def test_auto_mode_means_away_even_when_the_policy_says_present():
+    present = {"presets": {"hypothesis": "co_work"}, "presence": "present"}
+    assert policy_for(_request("auto", "hypothesis", present)).presence is Presence.away
+    assert policy_for(_request("light", "hypothesis", present)).presence is Presence.present

@@ -6,12 +6,23 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from ..context import RunContext
 from .actions import DecisionEntry, InboxItem
 from .contract import ItemStatus
+from .host import HarnessHost
 
 STATE = "harness"  # the name the step saves its state under
 SNAPSHOT = "harness.json"  # the work step's final state, read by the review step
+
+
+class AttemptNote(BaseModel):
+    """What one finished repair task did to an item, shown to the item's next task."""
+
+    attempt: int
+    tools: list[str] = Field(default_factory=list)  # engine tools called, builtins excluded
+    state_after: str
+    reason_after: str = ""
+    #: The agent's last ``cannot_repair`` reason and its finish note, those it gave.
+    note: str = ""
 
 
 class HarnessState(BaseModel):
@@ -27,22 +38,27 @@ class HarnessState(BaseModel):
     tried: dict[str, list[str]] = Field(default_factory=dict)
     #: Repair tasks finished, by item key.
     attempts: dict[str, int] = Field(default_factory=dict)
+    #: One note per finished repair task, by item key, oldest first.
+    notes: dict[str, list[AttemptNote]] = Field(default_factory=dict)
     #: The repair task that started and has not ended: a rerun resumes it with the same inputs.
     pending: dict[str, Any] | None = None
+    #: Red items whose last repair task queued an action for the away researcher, with the
+    #: actions: they get no new task in this run, since only the researcher's answer can help.
+    waiting: dict[str, list[str]] = Field(default_factory=dict)
     review: dict[str, Any] | None = None
 
 
 class Journal:
     """Holds the state and saves it in the current step's directory after each change."""
 
-    def __init__(self, ctx: RunContext, state: HarnessState, *, persist: bool = True):
+    def __init__(self, ctx: HarnessHost, state: HarnessState, *, persist: bool = True):
         """``persist=False`` keeps the state in memory only (a host with no step directory)."""
         self._ctx = ctx
         self.state = state
         self._persist = persist
 
     @classmethod
-    def open(cls, ctx: RunContext, seed: HarnessState | None = None) -> "Journal":
+    def open(cls, ctx: HarnessHost, seed: HarnessState | None = None) -> "Journal":
         """The state this step saved before it stopped, else ``seed``, else an empty one."""
         saved = ctx.load_step_state(STATE)
         if saved is not None:

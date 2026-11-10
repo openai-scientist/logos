@@ -142,10 +142,47 @@ TOY_WITH_REVIEW = replace(
 )
 
 
+def _check_review(ws: Workspace) -> CheckResult:
+    review = ws.get("review")
+    if review is None:
+        return CheckResult(True, "the review runs after the work", not_applicable=True)
+    left = [risk["anchor"] for risk in review["known_risks"]]
+    return CheckResult(not left, "open after review: " + ", ".join(left))
+
+
+async def _review_from_workspace(ctx: Any, obj: Any) -> list[HarnessFinding]:
+    return await _review(ctx, current_workspace().get("greeting"))
+
+
+async def _fail_to_fix(ctx: Any, ws: Workspace, findings: list[HarnessFinding]) -> set[str]:
+    ws.put("greeting", {"text": "Hello world"}, Actor.agent)
+    return {"text"}
+
+
+def judged_review(fix: Any) -> HarnessSpec:
+    """A toy whose reviewer reads the bound workspace and whose contract judges the review."""
+    return replace(
+        TOY_WITH_REVIEW,
+        contract=[*TOY.contract, ContractItem("review", "review.known_risks", _check_review)],
+        reviewers=[Reviewer("wording", frozenset({"wording"}), _review_from_workspace, _verify)],
+        fix=fix,
+    )
+
+
+TOY_REVIEW_FIXED = judged_review(_fix)
+TOY_REVIEW_LEFT_OPEN = judged_review(_fail_to_fix)
+
+
 def published(h) -> tuple[list[str], dict]:
     """The gaps and the body of the primary artifact the Platform received."""
     meta, content = next(a for a in h.platform.artifacts.values() if a[0].primary)
     return meta.metadata["gaps"], json.loads(content)
+
+
+def review_complete(h) -> bool | None:
+    """The ``review_complete`` flag the Platform received with the primary artifact."""
+    meta, _ = next(a for a in h.platform.artifacts.values() if a[0].primary)
+    return meta.metadata["review_complete"]
 
 
 # -- scripted model replies -----------------------------------------------------------------------
@@ -230,6 +267,12 @@ class ToyCtx:
         self.events.append({"type": activity_type, **payload})
 
     async def ask_async(
-        self, question: str, options: list[AskOption], recommended: str, why: str
+        self,
+        question: str,
+        options: list[AskOption],
+        recommended: str,
+        why: str,
+        *,
+        counted: bool = True,
     ) -> Answer:
         return Answer(option_id=recommended, label=recommended, text="", by="researcher")

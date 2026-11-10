@@ -11,14 +11,15 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from logos_contract.actions import CATALOGUE, ActionType, Level
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..agent import AgentLimits, Finish, Tool, run_agent
 from ..context import RunContext
 from ..spec import SpecError
-from .actions import ActionPipeline, Outcome
+from .actions import ActionPipeline, InboxKind, Outcome
 from .contract import Actor, ContractItem, ItemState, ItemStatus, Workspace, evaluate
-from .journal import HarnessState, Journal
+from .journal import AttemptNote, HarnessState, Journal
+from .project import PROJECT_TOOL_NAMES, project_tools
 
 if TYPE_CHECKING:
     from .spec import HarnessSpec
@@ -31,6 +32,9 @@ class HarnessTool:
     #: The level this call needs at least, from its arguments and the workspace; ``None`` adds
     #: none. It runs before the call, inside the loop, so ``current_workspace`` works.
     hint: Callable[[Any], Level | None] | None = None
+    #: The call in plain words for the researcher who approves or reviews it; ``None`` shows the
+    #: action and its arguments as JSON.
+    describe: Callable[[Any], str] | None = None
 
 
 class Repaired(BaseModel):
@@ -38,9 +42,15 @@ class Repaired(BaseModel):
 
 
 #: Tools every repair task has, besides the engine's own. Engine tools may not use these names.
-BUILTIN_TOOLS = ("read_object", "contract_status", "cannot_repair")
+BUILTIN_TOOLS = ("read_object", "contract_status", "cannot_repair", *PROJECT_TOOL_NAMES)
 _SHOWN = 2_000  # characters of an object shown in a repair task
-_READ = 8_000  # characters of an object a read returns
+_READ = 8_000  # characters of an object one read returns
+_EARLIER = 1_500  # characters of the earlier-attempts section of a repair task
+_EARLIER_HEADER = "Earlier attempts at this item:"
+_EARLIER_RULE = (
+    "Do not repeat an approach that already failed; if no other approach is left, call "
+    "cannot_repair."
+)
 
 _workspace: ContextVar[Workspace | None] = ContextVar("harness_workspace", default=None)
 
@@ -63,6 +73,34 @@ def bound_workspace(ws: Workspace) -> Iterator[None]:
         yield
     finally:
         _workspace.reset(token)
+
+
+_tools: ContextVar[list[Tool[Any]] | None] = ContextVar("harness_tools", default=None)
+
+
+def current_tools() -> list[Tool[Any]]:
+    """The engine's tools as the running step routes them: every call through its action
+    pipeline, so the permission policy holds for code that runs an agent outside the loop. The
+    read-only project tools come last; they change nothing and pass no pipeline."""
+    found = _tools.get()
+    if found is None:
+        raise RuntimeError("no harness tools are bound: run inside bound_tools")
+    return list(found)
+
+
+@contextmanager
+def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]:
+    """Make the engine's tools, wrapped through ``pipeline``, what ``current_tools`` returns."""
+    token = _tools.set(
+        [
+            *(_wrapped(ht, action_of(spec, ht.action), pipeline) for ht in spec.tools),
+            *project_tools(),
+        ]
+    )
+    try:
+        yield
+    finally:
+        _tools.reset(token)
 
 
 def action_of(spec: "HarnessSpec", name: str) -> ActionType:
@@ -92,10 +130,19 @@ def _wrapped(ht: HarnessTool, action: ActionType, pipeline: ActionPipeline) -> T
 
         plain = args.model_dump(mode="json") if isinstance(args, BaseModel) else dict(args)
         hint = ht.hint(args) if ht.hint is not None else None
-        outcome = await pipeline.submit(action, plain, Actor.agent, do, hint)
+        text = ht.describe(args) if ht.describe is not None else None
+        outcome = await pipeline.submit(action, plain, Actor.agent, do, hint, text=text)
         if outcome is Outcome.done:
             return box[0]
         reason = pipeline.entries()[-1].reason
+        if outcome is Outcome.queued:
+            # a second call would put a second question to the researcher for the same action
+            return {
+                "outcome": outcome.value,
+                "reason": reason or "waiting for the researcher",
+                "next": "the researcher answers this question later; do not call it again; "
+                "call finish",
+            }
         return {"outcome": outcome.value, "reason": reason or "waiting for the researcher"}
 
     return replace(ht.tool, run=run)
@@ -123,6 +170,9 @@ def peek(items: Sequence[ContractItem], ws: Workspace) -> list[dict[str, str]]:
 
 class _ReadArgs(BaseModel):
     name: str
+    offset: int = Field(
+        default=0, ge=0, description="Where to start, for the next part of a long object."
+    )
 
 
 class _NoArgs(BaseModel):
@@ -133,6 +183,11 @@ class _GiveUpArgs(BaseModel):
     reason: str
 
 
+def _readable(spec: "HarnessSpec", ws: Workspace) -> list[str]:
+    """The names of the workspace objects an agent may read: all but the spec's hidden ones."""
+    return [name for name in ws.names() if name not in spec.hidden]
+
+
 def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[Tool[Any]]:
     """Read-only looks at the run, and the way to hand an item to the researcher. They change no
     research object, so they do not pass the action pipeline."""
@@ -140,15 +195,22 @@ def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[To
     contract_objects = {item.covers.partition(".")[0] for item in spec.contract}
 
     def read_object(ctx: Any, args: _ReadArgs) -> dict[str, Any]:
-        value = ws.get(args.name)
+        value = None if args.name in spec.hidden else ws.get(args.name)
         if value is None and args.name in contract_objects:
             return {"name": args.name, "version": 0, "value": None, "note": "not written yet"}
         if value is None:
-            return {"error": f"no object named {args.name!r}", "objects": ws.names()}
+            return {"error": f"no object named {args.name!r}", "objects": _readable(spec, ws)}
+        text = json.dumps(value, ensure_ascii=False, default=str)
+        end = args.offset + _READ
         return {
             "name": args.name,
             "version": ws.history(args.name)[-1],
-            "value": _json(value, _READ),
+            "value": text[args.offset : end],
+            **(
+                {"truncated": True, "next_offset": end, "total": len(text)}
+                if end < len(text)
+                else {}
+            ),
         }
 
     def contract_status(ctx: Any, args: _NoArgs) -> list[dict[str, str]]:
@@ -161,7 +223,8 @@ def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[To
     return [
         Tool(
             "read_object",
-            "Read the latest version of a workspace object by name.",
+            "Read the latest version of a workspace object by name. A long object comes in parts: "
+            "when the answer says truncated, read again with next_offset as the offset.",
             _ReadArgs,
             read_object,
             memo=False,
@@ -181,10 +244,41 @@ def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[To
             cannot_repair,
             mutates=True,
         ),
+        *project_tools(),
     ]
 
 
-def _task(spec: "HarnessSpec", item: ContractItem, status: ItemStatus, ws: Workspace) -> str:
+def _earlier_attempts(notes: Sequence[AttemptNote]) -> str:
+    """The section that tells a repair task what the item's earlier tasks tried, at most
+    ``_EARLIER`` characters: the most recent attempts stay when it must cut."""
+    if not notes:
+        return ""
+    fixed = f"{_EARLIER_HEADER}\n\n{_EARLIER_RULE}\n"
+    room = _EARLIER - len(fixed)
+    lines: list[str] = []
+    for n in reversed(notes):
+        reason = f" ({n.reason_after})" if n.reason_after else ""
+        line = (
+            f"- attempt {n.attempt}: tools {', '.join(n.tools) or 'none'}; "
+            f"after it the item was {n.state_after}{reason}; note: {n.note}"
+        )
+        if len(line) + 1 > room:
+            if not lines:  # even the latest attempt does not fit: keep its start
+                lines.append(line[: max(0, room - 4)] + "...")
+            break
+        lines.append(line)
+        room -= len(line) + 1
+    body = "\n".join(reversed(lines))
+    return f"{_EARLIER_HEADER}\n{body}\n{_EARLIER_RULE}\n"
+
+
+def _task(
+    spec: "HarnessSpec",
+    item: ContractItem,
+    status: ItemStatus,
+    ws: Workspace,
+    notes: Sequence[AttemptNote] = (),
+) -> str:
     obj = item.covers.partition(".")[0]
     value = ws.get(obj)
     shown = "(not written yet)" if value is None else _json(value, _SHOWN)
@@ -197,8 +291,9 @@ def _task(spec: "HarnessSpec", item: ContractItem, status: ItemStatus, ws: Works
         f"Reason it is not met: {status.reason or 'no reason given'}\n"
         f"Field it covers: {item.covers}\n"
         f"Current value of {obj}: {shown}\n"
-        f"Objects in the workspace: {', '.join(ws.names()) or 'none yet'}\n"
+        f"Objects in the workspace: {', '.join(_readable(spec, ws)) or 'none yet'}\n"
         f"Contract status:\n{rows}\n"
+        f"{_earlier_attempts(notes)}"
         "Use read_object and contract_status to look before you change anything. The answer is "
         "accepted only when the item's check passes. If your tools cannot repair it, call "
         "cannot_repair with the reason, then finish."
@@ -242,7 +337,8 @@ async def work(
 ) -> dict[str, ItemStatus]:
     """Run the prelude once, then repair red items one at a time until none is red or the run
     budget is spent. An item goes to the researcher when the agent says its tools cannot repair
-    it, when it has spent its share of the budget, or after ``item_max_attempts`` tasks.
+    it, when it has spent its share of the budget, or after ``item_max_attempts`` tasks. An item
+    whose task queued an action for the away researcher waits: it gets no further task.
 
     With a journal every step is saved, so a rerun after a pause or a restart continues: the
     prelude does not run again, and an interrupted repair task resumes from its log."""
@@ -255,6 +351,8 @@ async def work(
                 await asyncio.to_thread(prelude, ctx, ws)
             state.prelude_done = True
             journal.save()
+        if spec.recover is not None:
+            await asyncio.to_thread(spec.recover, ctx, ws)
         status = refresh(ctx, spec, ws, dict(state.status))
         if state.allowance is None:
             state.allowance = max(1, int(ctx.settings.item_budget_share * ctx.budget.remaining))
@@ -264,7 +362,8 @@ async def work(
         items = {item.key: item for item in spec.contract}
         state.status = status
         journal.save()
-        while not ctx.budget.exhausted:
+        while ctx.settings.repair_enabled and not ctx.budget.exhausted:
+            _release_answered(state, pipeline, status)
             pending = state.pending
             if pending is not None:
                 # A task cut by a pause or a restart resumes first, whatever its item's state now:
@@ -275,7 +374,9 @@ async def work(
                     (
                         s
                         for s in status.values()
-                        if s.state is ItemState.red and _ready(items[s.key], status)
+                        if s.state is ItemState.red
+                        and s.key not in state.waiting
+                        and _ready(items[s.key], status)
                     ),
                     None,
                 )
@@ -286,9 +387,10 @@ async def work(
                 pending = {
                     "item": item.key,
                     "attempt": state.attempts.get(item.key, 0) + 1,
-                    "task": _task(spec, item, red, ws),
+                    "task": _task(spec, item, red, ws, state.notes.get(item.key, [])),
                     "max_tokens": max(1, allowance - red.spent_tokens),
                     "used_before": ctx.budget.used,
+                    "entries_before": len(pipeline.entries()),
                 }
                 state.pending = pending
                 journal.save()
@@ -301,8 +403,17 @@ async def work(
                 system=spec.system_prompt,
                 task=pending["task"],
                 tools=[*wrapped, *_builtins(spec, ws, gave_up)],
-                finish=Finish(Repaired, _accepted(item, ws, gave_up)),
-                limits=AgentLimits(max_tokens=pending["max_tokens"]),
+                finish=Finish(
+                    Repaired,
+                    _accepted(
+                        item,
+                        ws,
+                        gave_up,
+                        pipeline,
+                        pending.get("entries_before", len(pipeline.entries())),
+                    ),
+                ),
+                limits=AgentLimits(max_turns=spec.repair_turns, max_tokens=pending["max_tokens"]),
             )
             spent = max(0, ctx.budget.used - pending["used_before"])
             called = {c.tool for c in result.trace.calls} - {*BUILTIN_TOOLS, "finish"}
@@ -312,8 +423,35 @@ async def work(
             status[item.key] = red.model_copy(update={"spent_tokens": red.spent_tokens + spent})
             status = refresh(ctx, spec, ws, status)
             now = status[item.key]
+            state.notes.setdefault(item.key, []).append(
+                AttemptNote(
+                    attempt=pending["attempt"],
+                    tools=sorted(called),
+                    state_after=now.state.value,
+                    reason_after=now.reason,
+                    note="; ".join(
+                        n
+                        for n in (
+                            f"cannot repair: {gave_up[-1]}" if gave_up else "",
+                            result.output.note if result.output is not None else "",
+                        )
+                        if n
+                    ),
+                )
+            )
+            queued = sorted(
+                {
+                    e.action
+                    for e in pipeline.entries()[
+                        pending.get("entries_before", len(pipeline.entries())) :
+                    ]
+                    if e.outcome is Outcome.queued
+                }
+            )
             cause = _stuck_cause(gave_up, now, allowance, pending["attempt"], max_attempts)
-            if cause:
+            if queued and now.state is ItemState.red:
+                state.waiting[item.key] = queued
+            elif cause:
                 reason = gave_up[-1] if gave_up else now.reason
                 stuck = now.model_copy(update={"state": ItemState.needs_you, "reason": reason})
                 _emit_change(ctx, now, stuck)
@@ -322,6 +460,17 @@ async def work(
             state.status = status
             journal.save()
     return status
+
+
+def _release_answered(
+    state: HarnessState, pipeline: ActionPipeline, status: dict[str, ItemStatus]
+) -> None:
+    """Drop the wait of an item that is no longer red, or whose queued actions have no open
+    question left in the inbox (the researcher answered them): it gets a task again."""
+    asked = {i.action for i in pipeline.inbox() if i.kind is InboxKind.question}
+    for key in list(state.waiting):
+        if status[key].state is not ItemState.red or not asked.intersection(state.waiting[key]):
+            del state.waiting[key]
 
 
 def _ready(item: ContractItem, status: dict[str, ItemStatus]) -> bool:
@@ -346,11 +495,18 @@ def _stuck_cause(
     return ""
 
 
-def _accepted(item: ContractItem, ws: Workspace, gave_up: list[str]):
-    """The finish check: accepted when the item's own check passes, or after ``cannot_repair``."""
+def _accepted(
+    item: ContractItem,
+    ws: Workspace,
+    gave_up: list[str],
+    pipeline: ActionPipeline,
+    entries_before: int,
+):
+    """The finish check: accepted when the item's own check passes, after ``cannot_repair``, or
+    when this task queued an action for the away researcher (the item waits for the answer)."""
 
     def check(_: Repaired, __: Any) -> list[str]:
-        if gave_up:
+        if gave_up or any(e.outcome is Outcome.queued for e in pipeline.entries()[entries_before:]):
             return []
         (row,) = peek([item], ws)
         return [] if row["state"] != "red" else [row["reason"] or f"{item.key} is red"]

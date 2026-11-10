@@ -2,18 +2,22 @@ from dataclasses import replace
 
 import pytest
 
-from logos_engine import SpecError
-from logos_engine.harness import HarnessTool, to_engine_spec
-from logos_engine.testing import EngineHarness, FakeLLMFactory
+from logos_engine import BudgetExhausted, SpecError, StageCapReached
+from logos_engine.harness import HarnessTool, Reviewer, no_fix, object_guard, to_engine_spec
+from logos_engine.testing import EngineHarness, FakeLLMFactory, tool_reply
 
 from .toy_engine import (
     GOOD_REPLIES,
     PINNED_REPLIES,
     STUBBORN_REPLIES,
     TOY,
+    TOY_REVIEW_FIXED,
+    TOY_REVIEW_LEFT_OPEN,
     TOY_WITH_PINNED,
     TOY_WITH_REVIEW,
+    _verify,
     published,
+    review_complete,
     set_greeting_tool,
 )
 
@@ -65,6 +69,31 @@ async def test_the_review_step_repairs_a_blocking_finding(tmp_path):
         assert [e.payload["round"] for e in h.platform.of_type("toy.review")] == [1, 2]
 
 
+@pytest.mark.parametrize(
+    ("spec", "gaps"),
+    [
+        (TOY_REVIEW_FIXED, []),
+        (
+            TOY_REVIEW_LEFT_OPEN,
+            [
+                "review: open after review: greeting.text",
+                "known risk at greeting.text: a reader sees no sign the greeting was chosen",
+            ],
+        ),
+    ],
+)
+async def test_a_contract_item_judges_the_review_and_reviewers_read_the_workspace(
+    tmp_path, spec, gaps
+):
+    async with EngineHarness(
+        to_engine_spec(spec), tmp_path, client_factory=_factory(GOOD_REPLIES)
+    ) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "published")
+        await h.wait_delivered(run)
+        assert published(h)[0] == gaps
+
+
 def test_the_adapter_declares_two_steps_and_the_harness_settings():
     spec = to_engine_spec(TOY)
     assert [(s.key, s.phase.value) for s in spec.steps] == [
@@ -95,3 +124,124 @@ def test_reviewers_without_a_fixer_are_refused():
 def test_two_contract_items_with_one_key_are_refused():
     with pytest.raises(SpecError, match="greeting"):
         to_engine_spec(replace(TOY, contract=[*TOY.contract, *TOY.contract]))
+
+
+def _guarded(render=lambda ws: ws.get("greeting")):
+    guard = object_guard(
+        "the Skeptic",
+        {"wording"},
+        "Look for a greeting that misleads.",
+        render,
+        object_name="greeting",
+        max_chars=1_000,
+    )
+    return replace(TOY, reviewers=[guard], review_object="greeting", fix=no_fix)
+
+
+async def test_a_reviewer_with_no_answer_is_a_gap_not_a_clean_review(tmp_path):
+    factory = FakeLLMFactory(
+        tool_replies={"stage": GOOD_REPLIES, "review": [tool_reply(content="not json")]}
+    )
+    async with EngineHarness(to_engine_spec(_guarded()), tmp_path, client_factory=factory) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "published")
+        await h.wait_delivered(run)
+        gaps, body = published(h)
+        complete = review_complete(h)
+    assert body == {"greeting": "Hello world"}
+    [gap] = gaps
+    assert gap.startswith("review by the Skeptic not done: ") and "scripted" not in gap
+    assert complete is False
+
+
+async def test_a_clean_review_has_no_review_gap(tmp_path):
+    factory = FakeLLMFactory(
+        tool_replies={"stage": GOOD_REPLIES, "review": [tool_reply(content='{"findings": []}')]}
+    )
+    async with EngineHarness(to_engine_spec(_guarded()), tmp_path, client_factory=factory) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "published")
+        await h.wait_delivered(run)
+        assert published(h)[0] == []
+        assert review_complete(h) is True
+
+
+def _reviewer_raising(error: Exception) -> Reviewer:
+    async def review(ctx, obj):
+        raise error
+
+    return Reviewer("wording", frozenset({"wording"}), review, _verify)
+
+
+async def test_a_stage_cap_reached_in_the_review_keeps_the_handoff_and_records_a_gap(tmp_path):
+    spec = replace(
+        TOY_WITH_REVIEW, reviewers=[_reviewer_raising(StageCapReached("the stage token cap"))]
+    )
+    async with EngineHarness(
+        to_engine_spec(spec), tmp_path, client_factory=_factory(GOOD_REPLIES)
+    ) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "published")
+        await h.wait_delivered(run)
+        gaps, body = published(h)
+        complete = review_complete(h)
+    assert body == {"greeting": "Hello world"}
+    assert gaps == ["review not completed: the stage token cap"]
+    assert complete is False
+
+
+async def test_the_run_budget_reached_in_the_review_still_pauses_the_run(tmp_path):
+    spec = replace(TOY_WITH_REVIEW, reviewers=[_reviewer_raising(BudgetExhausted("run budget"))])
+    async with EngineHarness(
+        to_engine_spec(spec), tmp_path, client_factory=_factory(GOOD_REPLIES)
+    ) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "paused")
+        state = await h.state(run)
+    assert state["pause_reason"] == "budget"
+
+
+async def _fix_that_stops(ctx, ws, findings):
+    raise StageCapReached("the stage token cap")
+
+
+async def test_a_stage_cap_reached_in_the_fix_keeps_the_pending_findings_as_known_risks(tmp_path):
+    spec = replace(TOY_WITH_REVIEW, fix=_fix_that_stops)
+    async with EngineHarness(
+        to_engine_spec(spec), tmp_path, client_factory=_factory(GOOD_REPLIES)
+    ) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "published")
+        await h.wait_delivered(run)
+        gaps, body = published(h)
+        complete = review_complete(h)
+    assert body == {"greeting": "Hello world"}
+    assert gaps == [
+        "known risk at greeting.text: a reader sees no sign the greeting was chosen",
+        "review not completed: the stage token cap",
+    ]
+    assert complete is False
+
+
+async def test_a_stage_cap_reached_in_the_work_step_still_writes_the_handoff_and_a_gap(tmp_path):
+    replies = [
+        tool_reply(("set_greeting", {"text": "Hi"})),
+        tool_reply(("finish", {"note": "done"}), usage=(400, 50)),
+    ]
+    spec = replace(TOY_WITH_REVIEW, fix=_fix_that_stops)
+    async with EngineHarness(
+        to_engine_spec(spec), tmp_path, client_factory=_factory(replies), token_cap=450
+    ) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "published")
+        await h.wait_delivered(run)
+        gaps, body = published(h)
+        complete = review_complete(h)
+        reviews = h.platform.of_type("toy.review")
+    assert body == {"greeting": "Hi"}
+    assert complete is False
+    assert gaps == [
+        "greeting: greeting must start with Hello",
+        "token cap 450 reached before step review",
+    ]
+    assert reviews == []  # no reviewer ran, and none could call the model

@@ -1,7 +1,7 @@
-from logos_contract.actions import CATALOGUE, ActionType
+from logos_contract.actions import CATALOGUE, ActionType, PermissionPolicy, Presence
 
 from logos_engine.context import Answer
-from logos_engine.harness import Actor, InboxKind, Outcome
+from logos_engine.harness import ActionPipeline, Actor, Checkpoint, InboxKind, Outcome
 
 
 def _action(group: str) -> ActionType:
@@ -105,3 +105,82 @@ async def test_the_decision_log_says_why_an_override_below_the_floor_was_not_use
     entry = pipeline.entries()[0]
     assert entry.level == "do_then_review" and entry.outcome is Outcome.done
     assert "below its floor do_then_review" in entry.reason
+
+
+async def test_the_question_shows_the_call_in_the_words_the_tool_gives(
+    pipeline, pipeline_away, ctx
+):
+    action = CATALOGUE["hypothesis.select_set"]
+    ctx.replies = ["approve"]
+    words = "these three hypotheses, the first one primary"
+    await pipeline.submit(action, {"ids": [1, 2, 3]}, Actor.agent, _noop, text=words)
+    await pipeline_away.submit(action, {"ids": [1, 2, 3]}, Actor.agent, _noop, text=words)
+    assert words in str(ctx.asked[-1]) and "ids" not in str(ctx.asked[-1])
+    assert pipeline_away.inbox()[0].question == f"Allow {words}?"
+
+
+_CHECK = Checkpoint(
+    decides="Pick the hypotheses to carry forward.",
+    why="Later stages test only the hypotheses you pick.",
+    if_approved="The run goes on with this choice.",
+    risk="A weak choice wastes the later stages.",
+)
+
+
+def _checked(ctx, ws, presence):
+    policy = PermissionPolicy(presets={"toy": "co_work"}, presence=presence)
+    action = CATALOGUE["hypothesis.select_set"]
+    return ActionPipeline(
+        ctx, ws, policy, "toy", [], lambda: None, checkpoints={action.name: _CHECK}
+    )
+
+
+async def test_a_question_with_a_checkpoint_leads_with_the_decision(ctx, ws):
+    action = CATALOGUE["hypothesis.select_set"]
+    ctx.replies = ["approve"]
+    pipeline = _checked(ctx, ws, Presence.present)
+    args = {"ids": ["h1", "h2"], "primary": "h1", "note": None, "object_ref": "x"}
+    await pipeline.submit(action, args, Actor.agent, _noop)
+    question = ctx.asked[-1]
+    lines = question.split("\n")
+    assert lines[0] == _CHECK.decides
+    assert lines[1] == "ids: h1, h2; primary: h1"
+    assert lines[2:] == [
+        f"Why: {_CHECK.why}",
+        f"If you approve: {_CHECK.if_approved}",
+        f"Risk: {_CHECK.risk}",
+    ]
+    assert action.name not in question and "{" not in question and "None" not in question
+
+
+async def test_the_text_of_a_call_is_the_content_line_of_a_checkpoint(ctx, ws):
+    action = CATALOGUE["hypothesis.select_set"]
+    ctx.replies = ["approve"]
+    pipeline = _checked(ctx, ws, Presence.present)
+    await pipeline.submit(action, {"ids": [1]}, Actor.agent, _noop, text="these two, in order")
+    assert ctx.asked[-1].split("\n")[1] == "these two, in order"
+
+
+async def test_the_inbox_item_of_a_checkpoint_has_the_same_words(ctx, ws):
+    action = CATALOGUE["hypothesis.select_set"]
+    pipeline = _checked(ctx, ws, Presence.away)
+    await pipeline.submit(action, {"ids": ["h1"]}, Actor.agent, _noop)
+    question = pipeline.inbox()[0].question
+    assert question.startswith(_CHECK.decides) and "ids: h1" in question
+    assert "Risk: " in question and action.name not in question and "{" not in question
+
+
+async def test_an_action_without_a_checkpoint_keeps_the_old_words(ctx, ws):
+    action = CATALOGUE["hypothesis.select_set"]
+    ctx.replies = ["approve"]
+    pipeline = ActionPipeline(
+        ctx,
+        ws,
+        PermissionPolicy(presets={"toy": "co_work"}),
+        "toy",
+        [],
+        lambda: None,
+        checkpoints={"toy.other": _CHECK},
+    )
+    await pipeline.submit(action, {"ids": [1]}, Actor.agent, _noop)
+    assert ctx.asked[-1] == 'Allow hypothesis.select_set {"ids": [1]}?'

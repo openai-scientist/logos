@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
-from ..context import RunContext
+from .host import HarnessHost
 
 if TYPE_CHECKING:
     from .journal import Journal
@@ -27,16 +27,16 @@ class Workspace:
     older versions stay. ``get`` returns the latest one. With a journal the versions live in it
     and survive a rerun of the step; values must then be JSON-able."""
 
-    def __init__(self, ctx: RunContext, journal: "Journal | None" = None):
+    def __init__(self, ctx: HarnessHost, journal: "Journal | None" = None):
         self._ctx = ctx
         self._journal = journal
         self._versions: dict[str, list[Any]] = journal.state.versions if journal else {}
         self._user_puts: list[str] = journal.state.user_puts if journal else []
 
     @property
-    def ctx(self) -> RunContext:
-        """The run context, for code that reads the run's stored files (a guard has no other
-        way to reach them)."""
+    def ctx(self) -> Any:  # a stage's host is its RunContext; its code reads the run's files
+        """The host, for code that reads the run's stored files (a guard has no other way to
+        reach them)."""
         return self._ctx
 
     def names(self) -> list[str]:

@@ -22,6 +22,8 @@ from logos_contract import (
     BundleSeal,
     BundleSealed,
     DatasetImport,
+    EnvelopeEntry,
+    EnvelopeReceipt,
     EventClass,
     Finding,
     GateAnswer,
@@ -39,6 +41,8 @@ from logos_contract import (
     RevisionItem,
     RevisionResponse,
     RunCreateRequest,
+    UnsealRequest,
+    UnsealResult,
 )
 from logos_contract.activity import CONTENT_RESET, ContentPayload, ContentReset
 from pydantic import BaseModel, SecretStr
@@ -574,6 +578,28 @@ class RunContext:
         self.checkpoint()
         return await platform.seal_bundles(seal)
 
+    async def envelope_post(self, entry: EnvelopeEntry) -> EnvelopeReceipt:
+        """Put one program result into the Platform's envelope; ``EnvelopeRefused`` on a 409."""
+        platform = self._require_platform("envelope_post")
+        self.checkpoint()
+        return await platform.post_envelope(entry)
+
+    def envelope_post_blocking(self, entry: EnvelopeEntry) -> EnvelopeReceipt:
+        """``envelope_post`` for sync steps (run in a worker thread); never call it from async
+        code."""
+        return self._blocking(self.envelope_post(entry))
+
+    async def unseal(self, request: UnsealRequest) -> UnsealResult:
+        """Ask the Platform to release every result of a lock at once; ``EnvelopeRefused`` on a
+        409."""
+        platform = self._require_platform("unseal")
+        self.checkpoint()
+        return await platform.unseal(request)
+
+    def unseal_blocking(self, request: UnsealRequest) -> UnsealResult:
+        """``unseal`` for sync steps (run in a worker thread); never call it from async code."""
+        return self._blocking(self.unseal(request))
+
     async def download(self, ref: ArtifactRef) -> bytes:
         """The bytes of a Platform artifact, checked against its sha256."""
         platform = self._require_platform("download")
@@ -826,12 +852,26 @@ class RunContext:
 
     # -- asking the researcher ----------------------------------------------------------
 
-    def ask(self, question: str, options: list[AskOption], recommended: str, why: str) -> Answer:
+    def ask(
+        self,
+        question: str,
+        options: list[AskOption],
+        recommended: str,
+        why: str,
+        *,
+        counted: bool = True,
+    ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
-        return self._blocking(self.ask_async(question, options, recommended, why))
+        return self._blocking(self.ask_async(question, options, recommended, why, counted=counted))
 
     async def ask_async(
-        self, question: str, options: list[AskOption], recommended: str, why: str
+        self,
+        question: str,
+        options: list[AskOption],
+        recommended: str,
+        why: str,
+        *,
+        counted: bool = True,
     ) -> Answer:
         """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other``).
         ``recommended`` is the id of the agent's own pick; ``why`` says why it is unsure.
@@ -840,7 +880,9 @@ class RunContext:
         auto mode no gate opens: the recommended option is applied and an assumption recorded.
         Questions and answers are stored in the step directory, so a rerun of the step gets the
         stored answer and never asks twice. Raises ``ValueError`` for bad options and
-        ``AskLimitReached`` after ``MAX_ASKS`` asks in the step."""
+        ``AskLimitReached`` after ``MAX_ASKS`` counted asks in the step. ``MAX_ASKS`` bounds the
+        questions an agent chooses to ask; the permission the researcher's own settings require
+        before an action is not counted, because a limit on it would refuse the action."""
         ids = [o.id for o in options]
         if not 2 <= len(ids) <= 3:
             raise ValueError(f"options must hold 2 or 3 entries, not {len(ids)}")
@@ -851,11 +893,12 @@ class RunContext:
         if recommended not in ids:
             raise ValueError("recommended must be the id of one of the options")
         async with self._ask_lock:
-            if self._asked >= MAX_ASKS:
-                raise AskLimitReached("limit reached: decide and say so in your output")
             n = self._asked
-            self._asked += 1
             entries = self._read_asked()
+            spent = sum(e.get("counted", True) for e in entries[:n])
+            if counted and spent >= MAX_ASKS:
+                raise AskLimitReached("limit reached: decide and say so in your output")
+            self._asked += 1
             fresh = n >= len(entries) or entries[n]["question"] != question
             if fresh:
                 entries = [
@@ -865,6 +908,7 @@ class RunContext:
                         "options": [o.model_dump() for o in options],
                         "recommended": recommended,
                         "why": why,
+                        "counted": counted,
                         "answer": None,
                     },
                 ]

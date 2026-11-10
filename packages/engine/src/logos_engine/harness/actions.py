@@ -3,7 +3,7 @@ a decision log entry and, when the researcher should look at it, an inbox item."
 
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -11,8 +11,10 @@ from typing import TYPE_CHECKING, Any
 from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
 
-from ..context import Answer, AskOption, RunContext
+from ..context import Answer, AskOption
+from .checkpoint import Checkpoint, render, words
 from .contract import Actor, Workspace
+from .host import HarnessHost
 from .permissions import effective_level, floor_note
 
 if TYPE_CHECKING:
@@ -87,15 +89,21 @@ def _digest(args: dict[str, Any]) -> str:
 class ActionPipeline:
     def __init__(
         self,
-        ctx: RunContext,
+        ctx: HarnessHost,
         ws: Workspace,
         policy: PermissionPolicy,
         stage_key: str,
         guards: Sequence[Guard],
         recheck: Callable[[], None],
         journal: "Journal | None" = None,
+        checkpoints: Mapping[str, Checkpoint] | None = None,
+        before_ask: Callable[[ActionType], Awaitable[str]] | None = None,
     ):
-        """With a journal, the decision log and the inbox live in it and survive a rerun."""
+        """With a journal, the decision log and the inbox live in it and survive a rerun.
+        ``checkpoints`` (action name to words) turns a question about that action into plain
+        sentences; an action without one is shown as its name and arguments. ``before_ask`` runs
+        before a question about an action is put or queued and returns words (the findings of a
+        review) that join the question. It reports its own failures in its words."""
         self._ctx = ctx
         self._ws = ws
         self._policy = policy
@@ -103,6 +111,8 @@ class ActionPipeline:
         self._guards = list(guards)
         self._recheck = recheck
         self._journal = journal
+        self._checkpoints = checkpoints or {}
+        self._before_ask = before_ask
         self._entries: list[DecisionEntry] = journal.state.entries if journal else []
         self._inbox: list[InboxItem] = journal.state.inbox if journal else []
 
@@ -124,11 +134,13 @@ class ActionPipeline:
         run: Callable[[], Awaitable[Any]],
         hint: Level | None = None,
         blocks: Sequence[str] = (),
+        text: str | None = None,
     ) -> Outcome:
         """Guards first: a refusal is logged and ``run`` is not called. Then by level: ``auto``
         runs; ``do_then_review`` runs and adds a review item; ``must_ask`` asks the present
         researcher (only ``approve`` runs it) or queues a question while the researcher is away.
-        A user actor is the one asking, so ``must_ask`` does not stop it."""
+        A user actor is the one asking, so ``must_ask`` does not stop it. ``text`` is the call in
+        plain words for the researcher; without it they see the action and its arguments."""
         level = effective_level(action, self._policy, self._stage_key, hint)
         note = floor_note(action, self._policy)
         for guard in self._guards:
@@ -136,21 +148,27 @@ class ActionPipeline:
             if reason:
                 return self._finish(action, level, args, actor, Outcome.refused, reason)
         if level is Level.must_ask and actor is not Actor.user:
+            notes = await self._before_ask(action) if self._before_ask is not None else ""
             if self._policy.presence is Presence.away:
-                self._add_item(InboxKind.question, action, args, blocks)
+                self._add_item(InboxKind.question, action, args, blocks, text, notes)
                 return self._finish(action, level, args, actor, Outcome.queued, note)
             answer = await self._ctx.ask_async(
-                f"Allow {describe(action, args)}?",
+                self._question(action, args, text, asking=True, notes=notes),
                 _OPTIONS,
                 APPROVE,
-                f"your permission settings ask before every {action.name} "
-                f"({action.group.value} action).",
+                (
+                    "your permission settings ask before every action of this kind."
+                    if action.name in self._checkpoints
+                    else f"your permission settings ask before every {action.name} "
+                    f"({action.group.value} action)."
+                ),
+                counted=False,
             )
             if answer.option_id != APPROVE:
                 return self._finish(action, level, args, actor, Outcome.refused, "not approved")
         await run()
         if level is Level.do_then_review:
-            self._add_item(InboxKind.review_batch, action, args, blocks)
+            self._add_item(InboxKind.review_batch, action, args, blocks, text)
         return self._finish(action, level, args, actor, Outcome.done, note)
 
     def overturn(self, entry_index: int, answer: Answer) -> None:
@@ -190,7 +208,13 @@ class ActionPipeline:
         return outcome
 
     def _add_item(
-        self, kind: InboxKind, action: ActionType, args: dict[str, Any], blocks: Sequence[str]
+        self,
+        kind: InboxKind,
+        action: ActionType,
+        args: dict[str, Any],
+        blocks: Sequence[str],
+        text: str | None = None,
+        notes: str = "",
     ) -> None:
         asking = kind is InboxKind.question
         item = InboxItem(
@@ -198,9 +222,7 @@ class ActionPipeline:
             kind=kind,
             action=action.name,
             object_ref=str(args.get("object_ref", "")),
-            question=(
-                f"Allow {describe(action, args)}?" if asking else f"Review {describe(action, args)}"
-            ),
+            question=self._question(action, args, text, asking, notes),
             options=list(_OPTIONS),
             recommended=APPROVE,
             why=(
@@ -211,6 +233,24 @@ class ActionPipeline:
             blocks=list(blocks),
         )
         self._publish(item)
+
+    def _question(
+        self,
+        action: ActionType,
+        args: dict[str, Any],
+        text: str | None,
+        asking: bool,
+        notes: str = "",
+    ) -> str:
+        checkpoint = self._checkpoints.get(action.name)
+        if checkpoint is not None:
+            content = text or words(args)
+            if notes:
+                content = f"{content}\n{notes}"
+            return render(checkpoint, content, reviewing=not asking)
+        shown = text or describe(action, args)
+        question = f"Allow {shown}?" if asking else f"Review {shown}"
+        return f"{question}\n{notes}" if notes else question
 
     def add_needs_you(self, item_key: str, reason: str, cause: str, tried: Sequence[str]) -> None:
         """Ask the researcher about a contract item the run could not repair; ``cause`` says why

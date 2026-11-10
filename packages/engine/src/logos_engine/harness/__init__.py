@@ -9,6 +9,7 @@ from .actions import (
     InboxKind,
     Outcome,
 )
+from .checkpoint import Checkpoint
 from .contract import (
     Actor,
     CheckResult,
@@ -20,19 +21,40 @@ from .contract import (
     no_unreferenced_digits,
     references_resolve,
 )
-from .loop import HarnessTool, bound_workspace, current_workspace, work
+from .guard import agent_fix, flatten, no_fix, object_guard
+from .host import HarnessHost
+from .loop import (
+    HarnessTool,
+    bound_tools,
+    bound_workspace,
+    current_tools,
+    current_workspace,
+    work,
+)
 from .permissions import effective_level, floor_note, policy_for
-from .review import HarnessFinding, Reviewer, ReviewOutcome, Verification, review_loop
+from .project import PROJECT_TOOL_NAMES, load_views, project_tools
+from .review import (
+    REVIEWERS_FAILED,
+    HarnessFinding,
+    Reviewer,
+    ReviewOutcome,
+    Verification,
+    review_loop,
+)
 from .spec import HarnessSettings, HarnessSpec, to_engine_spec
 
 __all__ = [
+    "PROJECT_TOOL_NAMES",
+    "REVIEWERS_FAILED",
     "ActionPipeline",
     "Actor",
     "CheckResult",
+    "Checkpoint",
     "ContractItem",
     "DecisionEntry",
     "Guard",
     "HarnessFinding",
+    "HarnessHost",
     "HarnessSettings",
     "HarnessSpec",
     "HarnessTool",
@@ -45,13 +67,21 @@ __all__ = [
     "Reviewer",
     "Verification",
     "Workspace",
+    "agent_fix",
     "bound_workspace",
+    "bound_tools",
+    "current_tools",
     "current_workspace",
     "effective_level",
     "floor_note",
     "evaluate",
+    "load_views",
+    "flatten",
+    "no_fix",
     "no_unreferenced_digits",
+    "object_guard",
     "policy_for",
+    "project_tools",
     "references_resolve",
     "review_loop",
     "to_engine_spec",

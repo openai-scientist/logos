@@ -16,12 +16,16 @@ from logos_contract.base import InteractionMode
 
 def policy_for(request: RunCreateRequest) -> PermissionPolicy:
     """The policy the request carries; without one, the policy of its interaction mode: ``light``
-    asks as ``co_work`` with the researcher present, ``auto`` assumes as ``autopilot`` while the
+    works as ``milestones`` with the researcher present (content and drafting run and go to a
+    review item; pinned and spending actions ask), ``auto`` assumes as ``autopilot`` while the
     researcher is away."""
     if request.permission_policy is not None:
+        if request.interaction_mode is InteractionMode.auto:
+            # auto mode opens no gate, so an ask would apply the agent's own pick as the reply
+            return request.permission_policy.model_copy(update={"presence": Presence.away})
         return request.permission_policy
     if request.interaction_mode is InteractionMode.light:
-        preset, presence = Preset.co_work, Presence.present
+        preset, presence = Preset.milestones, Presence.present
     else:
         preset, presence = Preset.autopilot, Presence.away
     return PermissionPolicy(presets={request.stage_key: preset}, presence=presence)
