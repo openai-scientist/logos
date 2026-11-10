@@ -42,12 +42,21 @@ def _spec(name: str, monkeypatch) -> HarnessSpec | None:
         module = importlib.import_module(STAGES[name])
     except ImportError:
         return None
-    monkeypatch.setattr(module, "to_engine_spec", lambda harness: harness, raising=False)
+    if hasattr(module, "harness_spec"):
+        built = module.harness_spec()
+        return built if isinstance(built, HarnessSpec) else None
+    # A stage with only ``build_spec`` may change the engine spec it gets (``replace``), so the
+    # real conversion runs and the ``HarnessSpec`` is caught on its way in.
+    seen: list[HarnessSpec] = []
+    convert = getattr(module, "to_engine_spec", None)
+    if convert is None:
+        return None
+    monkeypatch.setattr(module, "to_engine_spec", lambda h: (seen.append(h), convert(h))[1])
     try:
-        built = module.harness_spec() if hasattr(module, "harness_spec") else module.build_spec()
+        module.build_spec()
     except Exception:  # noqa: BLE001 - a report must not die on one stage
         return None
-    return built if isinstance(built, HarnessSpec) else None
+    return seen[-1] if seen else None
 
 
 def _call_sites(folder: Path) -> dict[str, int]:
@@ -146,3 +155,8 @@ def test_a_stage_that_has_not_been_upgraded_is_reported_not_failed(name, monkeyp
     spec = _spec(name, monkeypatch)
     if spec is not None:
         assert isinstance(violations_of(spec), list)
+
+
+def test_a_stage_that_changes_its_engine_spec_after_conversion_is_still_loaded(monkeypatch):
+    pytest.importorskip("logos_hypothesis.engine")
+    assert _spec("hypothesis", monkeypatch) is not None
