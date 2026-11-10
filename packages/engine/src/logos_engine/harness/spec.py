@@ -1,0 +1,188 @@
+"""A stage declared as a ``HarnessSpec`` runs as an ordinary ``EngineSpec``: a ``work`` step that
+repairs the contract and a ``review`` step that reviews the result and writes the hand-off."""
+
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from logos_contract import Phase
+from logos_contract.actions import CATALOGUE, ActionType
+from logos_contract.base import ContractModel
+from pydantic import BaseModel, Field, create_model
+
+from ..context import RunContext
+from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
+from .actions import ActionPipeline, Guard, Outcome
+from .contract import ContractItem, ItemState, Workspace
+from .journal import SNAPSHOT, HarnessState, Journal
+from .loop import BUILTIN_TOOLS, HarnessTool, refresh, work
+from .permissions import policy_for
+from .review import HarnessFinding, Reviewer, review_loop
+
+WORK = "work"
+REVIEW = "review"
+
+
+class HarnessSettings(BaseModel):
+    """Settings every harness engine has, merged into the engine's own settings model."""
+
+    #: The share of the stage token budget one contract item may spend before it goes to the
+    #: researcher.
+    item_budget_share: float = Field(0.2, gt=0, le=1)
+    #: The most repair tasks one contract item gets before it goes to the researcher.
+    item_max_attempts: int = Field(3, ge=1)
+    #: The most rounds of the independent review.
+    review_max_rounds: int = Field(2, ge=1)
+
+
+@dataclass(frozen=True)
+class HarnessSpec:
+    engine_key: str
+    version: str
+    contract: Sequence[ContractItem]
+    prelude: Sequence[Callable[[RunContext, Workspace], None]]
+    tools: Sequence[HarnessTool]
+    actions: Mapping[str, ActionType]
+    guards: Sequence[Guard]
+    reviewers: Sequence[Reviewer]
+    system_prompt: str
+    handoff: tuple[str, str]  # artifact name, schema id
+    build_handoff: Callable[[Workspace], ContractModel | OutputValue]
+    input_schemas: Sequence[str] = ()
+    settings_model: type[BaseModel] | None = None
+    #: The workspace object the reviewers judge, and how a blocking finding is repaired (it
+    #: returns the fields it changed). Both are needed when ``reviewers`` is not empty.
+    review_object: str = ""
+    fix: Callable[[RunContext, Workspace, list[HarnessFinding]], Awaitable[set[str]]] | None = None
+    #: Extra artifacts (file name, schema id, builder) the review step writes after the hand-off.
+    #: A builder that returns ``None`` writes nothing: that artifact does not exist for this run.
+    #: A builder returns a contract model, or text, bytes, a dict or a list written as they are.
+    outputs: Sequence[tuple[str, str, Callable[[Workspace], Any]]] = ()
+
+
+def _check(h: HarnessSpec) -> None:
+    keys = [item.key for item in h.contract]
+    if repeated := sorted({k for k in keys if keys.count(k) > 1}):
+        raise SpecError(f"contract item keys must be distinct: {', '.join(repeated)}")
+    for item in h.contract:
+        if unknown := sorted(set(item.requires) - set(keys)):
+            raise SpecError(f"item {item.key!r} requires unknown items: {', '.join(unknown)}")
+    prefix = h.engine_key + "."
+    for name, action in h.actions.items():
+        if not name.startswith(prefix) or not action.name.startswith(prefix):
+            raise SpecError(f"engine action {name!r} must start with {prefix!r}")
+    for ht in h.tools:
+        if ht.tool.name in BUILTIN_TOOLS:
+            raise SpecError(f"tool name {ht.tool.name!r} is reserved for the harness")
+        if ht.action not in h.actions and ht.action not in CATALOGUE:
+            raise SpecError(
+                f"tool {ht.tool.name!r} uses action {ht.action!r}, which the engine does not "
+                "declare and the catalogue does not list"
+            )
+    names = [h.handoff[0], *(name for name, _, _ in h.outputs)]
+    if repeated := sorted({n for n in names if names.count(n) > 1}):
+        raise SpecError(f"output file names must be distinct: {', '.join(repeated)}")
+    if h.reviewers and (not h.review_object or h.fix is None):
+        raise SpecError("reviewers need review_object and fix")
+
+
+def _gaps(state: HarnessState) -> list[str]:
+    """What the hand-off still lacks: open items, actions waiting for the researcher, and the
+    blocking review findings the bounded review left open."""
+    gaps = [
+        f"{s.key}: {s.reason}"
+        for s in state.status.values()
+        if s.state in (ItemState.red, ItemState.needs_you)
+    ]
+    gaps += [
+        f"ready_to_{entry.action.partition('.')[2]}"
+        for entry in state.entries
+        if entry.outcome is Outcome.queued
+    ]
+    for risk in (state.review or {}).get("known_risks", []):
+        gaps.append(f"known risk at {risk['anchor']}: {risk['failure_scenario']}")
+    return list(dict.fromkeys(gaps))
+
+
+def _settings_model(h: HarnessSpec) -> type[BaseModel]:
+    if h.settings_model is None:
+        return HarnessSettings
+    return create_model(  # type: ignore[call-overload]
+        f"{h.settings_model.__name__}WithHarness", __base__=(h.settings_model, HarnessSettings)
+    )
+
+
+def _body(built: ContractModel | OutputValue) -> OutputValue:
+    return built.model_dump(mode="json") if isinstance(built, ContractModel) else built
+
+
+def _write_records(ctx: RunContext, state: HarnessState) -> None:
+    """The run's own record next to the hand-off: what was decided, asked and checked."""
+    ctx.write("decisions.json", [e.model_dump(mode="json") for e in state.entries])
+    ctx.write("inbox.json", [i.model_dump(mode="json") for i in state.inbox])
+    ctx.write("contract.json", [s.model_dump(mode="json") for s in state.status.values()])
+
+
+def to_engine_spec(h: HarnessSpec) -> EngineSpec:
+    _check(h)
+
+    async def run_work(ctx: RunContext) -> StepResult:
+        journal = Journal.open(ctx)
+        ws = Workspace(ctx, journal)
+        # work() re-checks the contract after every repair, so the pipeline needs no callback.
+        pipeline = ActionPipeline(
+            ctx, ws, policy_for(ctx.request), h.engine_key, h.guards, lambda: None, journal
+        )
+        journal.state.status = await work(ctx, h, ws, pipeline, journal)
+        journal.save()
+        ctx.write(SNAPSHOT, journal.state.model_dump(mode="json"))
+        return StepResult()
+
+    async def run_review(ctx: RunContext) -> StepResult:
+        # The work step's final state seeds this step; this step's own saved state wins on a rerun.
+        seed = HarnessState.model_validate(ctx.read_json(WORK, SNAPSHOT))
+        journal = Journal.open(ctx, seed)
+        state = journal.state
+        ws = Workspace(ctx, journal)
+        if h.reviewers and state.review is None:
+            assert h.fix is not None  # checked by _check
+            fix = h.fix
+
+            async def repair(findings: list[HarnessFinding]) -> set[str]:
+                return await fix(ctx, ws, findings)
+
+            outcome = await review_loop(
+                ctx, h.review_object, ws, h.reviewers, repair, ctx.settings.review_max_rounds
+            )
+            state.review = {
+                "rounds": outcome.rounds,
+                "findings": [f.model_dump(mode="json") for f in outcome.findings],
+                "known_risks": [f.model_dump(mode="json") for f in outcome.known_risks],
+            }
+            state.status = refresh(ctx, h, ws, dict(state.status))
+            journal.save()
+        if state.review is not None:
+            ctx.write("review.json", state.review)
+        _write_records(ctx, state)
+        name, _ = h.handoff
+        ctx.write(name, _body(h.build_handoff(ws)))
+        for out_name, _, build in h.outputs:
+            built = build(ws)
+            if built is not None:
+                ctx.write(out_name, _body(built))
+        return StepResult(gaps=_gaps(state))
+
+    key = h.engine_key
+    return EngineSpec(
+        engine_key=key,
+        version=h.version,
+        steps=[
+            Step(WORK, "Repair the contract items", Phase.drafting, run_work),
+            Step(REVIEW, "Review and hand off", Phase.reviewing, run_review),
+        ],
+        primary_artifact=h.handoff[0],
+        output_schemas={h.handoff[0]: h.handoff[1], **{n: schema for n, schema, _ in h.outputs}},
+        input_schemas=h.input_schemas,
+        activity_types=[f"{key}.item", f"{key}.action", f"{key}.inbox_item", f"{key}.review"],
+        settings_model=_settings_model(h),
+    )

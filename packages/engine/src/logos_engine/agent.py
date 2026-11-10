@@ -49,7 +49,6 @@ if TYPE_CHECKING:
 
 FINISH_TOOL = "finish"
 ASK_USER_TOOL = "ask_user"
-RECALL_TOOL = "recall"
 ASK_USER_PROMPT = (
     "Ask only when you cannot settle it from your inputs, or when you are not sure your choice "
     "is right. Never ask what the inputs already answer."
@@ -135,8 +134,6 @@ class Tool[A: BaseModel]:
     #: True: the tool changes what other tools return, so earlier calls may run again; a call
     #: cut by a crash is not run again on resume (its outcome is unknown).
     mutates: bool = False
-    #: True: context clearing never removes this tool's results.
-    keep: bool = False
 
 
 @dataclass(frozen=True)
@@ -153,16 +150,6 @@ class AgentLimits:
 #: The name in the spec; ``logos_engine.Limits`` is the run's limits, so the root exports
 #: ``AgentLimits``.
 Limits = AgentLimits
-
-
-@dataclass(frozen=True)
-class ContextPolicy:
-    """When the projected prompt passes ``clear_over`` tokens, results of tool calls older than
-    the last ``keep_turns`` turns are replaced by a stored id, and the agent gets a ``recall``
-    tool that returns a stored result from the log (no tool runs again). None: never clear."""
-
-    clear_over: int | None = None
-    keep_turns: int = 2
 
 
 @dataclass(frozen=True)
@@ -277,7 +264,7 @@ class AgentObserver:
         return None
 
 
-# -- the ask_user and recall tools ------------------------------------------------------------
+# -- the ask_user tool ------------------------------------------------------------
 
 
 class _AskArgs(BaseModel):
@@ -308,14 +295,6 @@ _ASK_PARAMETERS: dict[str, Any] = {
     "required": ["question", "options", "recommended", "why"],
 }
 
-_RECALL_PARAMETERS: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "id": {"type": "string", "description": "The stored id, for example r3.0."},
-    },
-    "required": ["id"],
-}
-
 
 async def _ask_user(ctx: RunContext, args: dict[str, Any]) -> Any:
     parsed = _AskArgs.model_validate(args)  # a ValidationError goes back to the agent
@@ -337,20 +316,6 @@ def _ask_tool() -> Tool[Any]:
         dict,
         _ask_user,
         parameters=_ASK_PARAMETERS,
-        memo=False,
-        keep=True,
-    )
-
-
-def _recall_tool() -> Tool[Any]:
-    # ``run`` is never called: the loop answers recall from its state.
-    return Tool(
-        RECALL_TOOL,
-        "Read again a tool result that was removed from the context to save space; pass its "
-        "stored id. Nothing runs again.",
-        dict,
-        lambda ctx, args: None,
-        parameters=_RECALL_PARAMETERS,
         memo=False,
     )
 
@@ -628,7 +593,6 @@ def inputs_digest(
     tools: list[dict[str, Any]],
     finish_name: str,
     limits: AgentLimits,
-    context: ContextPolicy,
     request: dict[str, Any] | None = None,
     text_answer: bool = False,
 ) -> str:
@@ -642,7 +606,6 @@ def inputs_digest(
         "finish": finish_name,
         "max_calls_per_turn": limits.max_calls_per_turn,
         "max_result_chars": limits.max_result_chars,
-        "context": asdict(context),
     }
     if request:
         body["request"] = request
@@ -692,18 +655,6 @@ def _turn_of(ref: str) -> int:
     return int(ref[1:].split(".")[0])
 
 
-def _stored(ref: str, tool: str, chars: int) -> str:
-    return _dumps(
-        {
-            "stored": ref,
-            "tool": tool,
-            "chars": chars,
-            "note": f"removed from context to save space; call {RECALL_TOOL} with this id to "
-            "read it again",
-        }
-    )
-
-
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -741,11 +692,6 @@ class _State:
     accepted: Any = None  # the accepted output as logged (JSON); None until one is accepted
     open: _Turn | None = None
     memo: dict[str, str] = field(default_factory=dict)  # call key -> result ref
-    results: dict[str, tuple[str, str, int]] = field(
-        default_factory=dict
-    )  # ref -> tool, text, chars
-    at: dict[str, int] = field(default_factory=dict)  # ref -> message index
-    cleared: list[str] = field(default_factory=list)
     begun: set[tuple[int, int]] = field(default_factory=set)  # mutating calls started
     last_prompt: tuple[int, int] | None = None  # (prompt tokens, prompt chars) of the last call
     metrics: dict[str, int] = field(
@@ -753,8 +699,6 @@ class _State:
             "tool_calls": 0,
             "tool_errors": 0,
             "memo_hits": 0,
-            "recalls": 0,
-            "cleared": 0,
             "truncated_replies": 0,
             "cached_tokens": 0,
             "failed_calls": 0,
@@ -851,8 +795,6 @@ class _Fold:
             if record.get("memo_of"):
                 turn.repeats += 1
                 s.metrics["memo_hits"] += 1
-            if name == RECALL_TOOL:
-                s.metrics["recalls"] += 1
             if "asks_used" in record:
                 s.asks = record["asks_used"]
             if record.get("memo_reset"):
@@ -861,16 +803,6 @@ class _Fold:
                 s.memo.setdefault(record["memo_key"], ref)
         content = record["content"]
         s.messages.append({"role": "tool", "tool_call_id": record["call_id"], "content": content})
-        s.at[ref] = len(s.messages) - 1
-        s.results[ref] = (name, content, len(content))
-
-    def _clear(self, record: dict[str, Any]) -> None:
-        s = self.s
-        for ref in record["ids"]:
-            tool, _, chars = s.results[ref]
-            s.messages[s.at[ref]] = {**s.messages[s.at[ref]], "content": _stored(ref, tool, chars)}
-            s.cleared.append(ref)
-            s.metrics["cleared"] += 1
 
 
 # -- the loop ---------------------------------------------------------------------------------
@@ -894,7 +826,6 @@ class _Agent[T: BaseModel]:
         max_rejections: int | None,
         observer: AgentObserver,
         ask_user: bool,
-        context: ContextPolicy,
         resume: Resume,
         key: str | None,
         llm: Any,
@@ -905,15 +836,13 @@ class _Agent[T: BaseModel]:
         self.host, self.name, self.role, self.kind = host, name, role, kind
         self.finish, self.limits, self.finish_name = finish, limits, finish_name
         self.max_rejections, self.watch, self.ask_user = max_rejections, observer, ask_user
-        self.context, self.resume_mode = context, resume
+        self.resume_mode = resume
         self.text_answer = finish.from_text is not None
-        if self.text_answer and (tools or ask_user or context.clear_over is not None):
+        if self.text_answer and (tools or ask_user):
             raise SpecError(f"agent {name}: an answer read from the reply's text takes no tools")
         if ask_user:
             tools = [*tools, _ask_tool()]
             system = system + "\n\n" + ASK_USER_PROMPT
-        if context.clear_over is not None:
-            tools = [*tools, _recall_tool()]
         self.by_name = {t.name: t for t in tools}
         if finish_name in self.by_name or len(self.by_name) != len(tools):
             raise SpecError(f"agent {name}: tool names must be unique and not {finish_name!r}")
@@ -944,7 +873,6 @@ class _Agent[T: BaseModel]:
             tools=self.tools,
             finish_name=finish_name,
             limits=limits,
-            context=context,
             request={k: self.options[k] for k in _REQUEST_OPTIONS if k in self.options},
             text_answer=self.text_answer,
         )
@@ -1030,7 +958,6 @@ class _Agent[T: BaseModel]:
             "tools": [t["function"]["name"] for t in self.tools],
             "finish_name": self.finish_name,
             "limits": asdict(self.limits),
-            "context": asdict(self.context),
             "at": _now(),
         }
         if self.ask_user:
@@ -1061,29 +988,9 @@ class _Agent[T: BaseModel]:
         tokens, at_chars = self.state.last_prompt
         return max(0, tokens + (chars - at_chars) // 4)
 
-    def _clear_context(self, turn: int) -> None:
-        policy = self.context
-        if policy.clear_over is None or self._projected(self.state.messages) <= policy.clear_over:
-            return
-        s = self.state
-        keep_from = turn - policy.keep_turns
-        ids = [
-            ref
-            for ref, (tool, _, _) in s.results.items()
-            if ref not in s.cleared and _turn_of(ref) < keep_from and not self._keeps(tool)
-        ]
-        if ids:
-            self._write({"op": "clear", "turn": turn, "ids": ids})
-
-    def _keeps(self, tool: str) -> bool:
-        """Results that context clearing never removes: the terminal tool's and ``keep`` tools'."""
-        found = self.by_name.get(tool)
-        return tool == self.finish_name or (found is not None and found.keep)
-
     async def _call_model(self, budget: TokenBudget) -> None:
         s = self.state
         turn = s.turn + 1
-        self._clear_context(turn)
         send_tools = self.tools
         messages = s.messages
         choice: Any = None
@@ -1199,9 +1106,7 @@ class _Agent[T: BaseModel]:
         else:
             try:
                 try:
-                    if self.text_answer:
-                        if self.finish.from_text is None:
-                            raise RuntimeError("a text-answer agent needs finish.from_text")
+                    if self.finish.from_text is not None:  # the text-answer mode
                         args = self.finish.from_text(str(call.arguments))
                     else:
                         args = _parse(call.arguments)
@@ -1226,21 +1131,12 @@ class _Agent[T: BaseModel]:
                     if output is None:
                         ok = False
                         record["problems"] = result["problems"]
-                elif call.name == RECALL_TOOL and tool is not None:
-                    stored = s.results.get(str(args.get("id", "")))
-                    result = (
-                        stored[1] if stored else {"error": f"no stored result {args.get('id')!r}"}
-                    )
                 elif tool is not None:
                     memo_key = rules.CallMemo.key(call.name, args) if tool.memo else None
                     earlier = s.memo.get(memo_key) if memo_key else None
                     if earlier is not None:
                         record["memo_of"] = earlier
-                        result = (
-                            _stored(earlier, call.name, s.results[earlier][2])
-                            if earlier in s.cleared
-                            else rules.CallMemo.pointer(_turn_of(earlier))
-                        )
+                        result = rules.CallMemo.pointer(_turn_of(earlier))
                     else:
                         if tool.mutates:
                             self._write({"op": "tool_begin", "turn": turn.number, "index": index})
@@ -1527,7 +1423,6 @@ async def run_agent[T: BaseModel](
     max_rejections: int | None = None,
     observer: AgentObserver | None = None,
     ask_user: bool = False,
-    context: ContextPolicy = ContextPolicy(),  # noqa: B008 - frozen
     resume: Resume = "auto",
     key: str | None = None,
     llm: Any = None,
@@ -1554,8 +1449,7 @@ async def run_agent[T: BaseModel](
     names the log (default: ``name`` plus a hash of the inputs). ``llm`` replaces
     ``ctx.llm_tools(role)``; ``call_options`` go with every call the client accepts them for.
 
-    ``ask_user`` adds the tool that asks the researcher (``ctx.ask_async``); ``context`` sets when
-    old tool results leave the prompt (``ContextPolicy``)."""
+    ``ask_user`` adds the tool that asks the researcher (``ctx.ask_async``)."""
     agent = _Agent(
         ctx,
         name,
@@ -1569,7 +1463,6 @@ async def run_agent[T: BaseModel](
         max_rejections=max_rejections,
         observer=observer or AgentObserver(),
         ask_user=ask_user,
-        context=context,
         resume=resume,
         key=key,
         llm=llm,
@@ -1625,7 +1518,6 @@ async def run_call[T: BaseModel](
         max_rejections=repairs + 1,
         observer=AgentObserver(),
         ask_user=False,
-        context=ContextPolicy(),
         resume=resume,
         key=key,
         llm=llm,

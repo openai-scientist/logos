@@ -503,7 +503,7 @@ def model_client(
     key = model.api_key.get_secret_value() if model.api_key else ""
     if not key:
         raise StepError("VALIDATION_ERROR", f"missing api_key for the {role.value} model")
-    base = LLMConfig(base_url="http://unset.invalid", model="unset")
+    base = LLMConfig(base_url="https://unset.invalid", model="unset")
     if retry_base_delay is not None:
         base = base.model_copy(update={"retry_base_delay": retry_base_delay})
     try:

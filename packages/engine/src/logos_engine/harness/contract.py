@@ -1,0 +1,159 @@
+"""Contract items: the checks a stage output must pass, and the versioned workspace they read."""
+
+import json
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel
+
+from ..context import RunContext
+
+if TYPE_CHECKING:
+    from .journal import Journal
+
+
+class Actor(StrEnum):
+    user = "user"
+    agent = "agent"
+    pi = "pi"
+    code = "code"
+
+
+class Workspace:
+    """The objects of a stage run. Every ``put`` adds a version, saved as ``<name>.v<n>.json``;
+    older versions stay. ``get`` returns the latest one. With a journal the versions live in it
+    and survive a rerun of the step; values must then be JSON-able."""
+
+    def __init__(self, ctx: RunContext, journal: "Journal | None" = None):
+        self._ctx = ctx
+        self._journal = journal
+        self._versions: dict[str, list[Any]] = journal.state.versions if journal else {}
+        self._user_puts: list[str] = journal.state.user_puts if journal else []
+
+    @property
+    def ctx(self) -> RunContext:
+        """The run context, for code that reads the run's stored files (a guard has no other
+        way to reach them)."""
+        return self._ctx
+
+    def names(self) -> list[str]:
+        return sorted(self._versions)
+
+    def get(self, name: str) -> Any | None:
+        versions = self._versions.get(name)
+        return versions[-1] if versions else None
+
+    def put(self, name: str, value: Any, actor: Actor) -> int:
+        versions = self._versions.setdefault(name, [])
+        versions.append(value)
+        version = len(versions)
+        if actor is Actor.user and name not in self._user_puts:
+            self._user_puts.append(name)
+        self._save()
+        # A number, a bool or None is saved as its JSON text; the store writes a str as is.
+        saved = value if isinstance(value, dict | list) else json.dumps(value)
+        self._ctx.write(f"{name}.v{version}.json", saved)
+        return version
+
+    def history(self, name: str) -> list[int]:
+        return list(range(1, len(self._versions.get(name, [])) + 1))
+
+    def versions(self, name: str) -> list[Any]:
+        """Every version of ``name``, oldest first."""
+        return list(self._versions.get(name, []))
+
+    def take_user_put(self, name: str) -> bool:
+        """True once after a user put on ``name``."""
+        if name in self._user_puts:
+            self._user_puts.remove(name)
+            self._save()
+            return True
+        return False
+
+    def _save(self) -> None:
+        if self._journal is not None:
+            self._journal.save()
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    ok: bool
+    reason: str = ""
+    not_applicable: bool = False
+
+
+class ItemState(StrEnum):
+    red = "red"
+    green = "green"
+    not_applicable = "not_applicable"
+    needs_you = "needs_you"
+
+
+@dataclass(frozen=True)
+class ContractItem:
+    key: str
+    covers: str  # the object field the item checks
+    check: Callable[[Workspace], CheckResult]
+    #: Items that must be met (green or not applicable) before this one gets a repair task.
+    requires: tuple[str, ...] = ()
+
+
+class ItemStatus(BaseModel):
+    key: str
+    state: ItemState
+    reason: str = ""
+    spent_tokens: int = 0
+
+
+def evaluate(
+    items: Sequence[ContractItem], ws: Workspace, previous: Mapping[str, ItemStatus]
+) -> dict[str, ItemStatus]:
+    """Run every check. An item that needs the researcher stays so until the researcher puts a new
+    value in the field it covers. A check that raises turns its item red and the run goes on."""
+    result: dict[str, ItemStatus] = {}
+    for item in items:
+        before = previous.get(item.key)
+        spent = before.spent_tokens if before else 0
+        if before and before.state is ItemState.needs_you and not ws.take_user_put(item.covers):
+            result[item.key] = before
+            continue
+        try:
+            checked = item.check(ws)
+        except Exception as exc:
+            result[item.key] = ItemStatus(
+                key=item.key,
+                state=ItemState.red,
+                reason=f"check raised {type(exc).__name__}",
+                spent_tokens=spent,
+            )
+            continue
+        if checked.not_applicable:
+            state = ItemState.not_applicable
+        else:
+            state = ItemState.green if checked.ok else ItemState.red
+        result[item.key] = ItemStatus(
+            key=item.key, state=state, reason=checked.reason, spent_tokens=spent
+        )
+    return result
+
+
+_REF = re.compile(r"\{\{ref:[^}]*\}\}")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def no_unreferenced_digits(text: str, allowed: Callable[[str], bool]) -> CheckResult:
+    """Fail on a number in ``text`` that is outside a ``{{ref:...}}`` and ``allowed`` rejects."""
+    for number in _NUMBER.findall(_REF.sub(" ", text)):
+        if not allowed(number):
+            return CheckResult(False, f"number {number} is not taken from a computed value")
+    return CheckResult(True)
+
+
+def references_resolve(refs: Iterable[str], known: set[str]) -> CheckResult:
+    missing = sorted(set(refs) - known)
+    if missing:
+        return CheckResult(False, "unresolved references: " + ", ".join(missing))
+    return CheckResult(True)

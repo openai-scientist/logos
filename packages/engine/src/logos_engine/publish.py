@@ -9,17 +9,40 @@ from collections.abc import Awaitable, Callable
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-from logos_contract import ArtifactMeta, EventBatch, EventEnvelope
-from logos_contract.paths import CALLBACK_ARTIFACTS, CALLBACK_EVENTS, SERVICE_KEY_HEADER
+from logos_contract import (
+    ArtifactMeta,
+    ArtifactRef,
+    BundleSeal,
+    BundleSealed,
+    DatasetImport,
+    EventBatch,
+    EventEnvelope,
+    JobRequest,
+    JobState,
+)
+from logos_contract.paths import (
+    CALLBACK_ARTIFACTS,
+    CALLBACK_BUNDLE_SEAL,
+    CALLBACK_DATASET_IMPORT,
+    CALLBACK_EVENTS,
+    CALLBACK_JOB,
+    CALLBACK_JOBS,
+    SERVICE_KEY_HEADER,
+)
 
 from .store import sha256
 
+IMPORT_TIMEOUT_SECONDS = 300  # the Platform downloads the file before it answers
 STAGE_CLOSED = "STAGE_CLOSED"
 EVENT_GAP = "EVENT_GAP"
 
 
 class PlatformError(RuntimeError):
-    """The Platform could not be reached or refused a request."""
+    """The Platform could not be reached or refused a request; ``code`` is the refusal's code."""
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class PlatformClosed(PlatformError):
@@ -92,7 +115,9 @@ class PlatformClient:
         code = _code(response)
         if response.status_code == 409 and code == STAGE_CLOSED:
             return PlatformClosed("Platform closed the stage run")
-        return PlatformError(f"Platform rejected {path}: HTTP {response.status_code} {code or ''}")
+        return PlatformError(
+            f"Platform rejected {path}: HTTP {response.status_code} {code or ''}", code=code
+        )
 
     async def post_events(self, events: list[EventEnvelope]) -> int | None:
         """Deliver one ordered batch. None when accepted; the Platform's ``delivered_seq`` when
@@ -131,3 +156,53 @@ class PlatformClient:
         if sha256(response.content) != expected_sha256.lower():
             raise PlatformError("input artifact does not match its sha256")
         return response.content
+
+    async def import_dataset(self, body: DatasetImport) -> ArtifactRef:
+        """Ask the Platform to fetch a public dataset into this run. A refusal carries the
+        Platform's error code in the raised message (IMPORT_HOST_NOT_ALLOWED, RUN_HAS_DATASET)."""
+        response = await self._send(
+            "POST",
+            self.base + CALLBACK_DATASET_IMPORT,
+            json=body.model_dump(mode="json"),
+            timeout=IMPORT_TIMEOUT_SECONDS,
+        )
+        if response.status_code not in (200, 201):
+            raise self._reject(CALLBACK_DATASET_IMPORT, response)
+        try:
+            return ArtifactRef.model_validate(response.json())
+        except ValueError as exc:
+            raise PlatformError("Platform dataset import answer is malformed") from exc
+
+    async def submit_job(self, request: JobRequest) -> str:
+        """Queue a runner job under this stage run; returns the job id."""
+        body = request.model_dump(mode="json", by_alias=True)
+        response = await self._send("POST", self.base + CALLBACK_JOBS, json=body)
+        if response.status_code not in (200, 201, 202):
+            raise self._reject(CALLBACK_JOBS, response)
+        try:
+            return str(response.json()["job_id"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise PlatformError("Platform job response has no job_id") from exc
+
+    async def seal_bundles(self, seal: BundleSeal) -> BundleSealed:
+        """Ask the Platform to seal the digests of the coding agent's bundles. A refusal carries
+        the Platform's error code in the raised error (BUNDLE_AFTER_EXECUTE, ...)."""
+        body = seal.model_dump(mode="json", by_alias=True)
+        response = await self._send("POST", self.base + CALLBACK_BUNDLE_SEAL, json=body)
+        if response.status_code not in (200, 201):
+            raise self._reject(CALLBACK_BUNDLE_SEAL, response)
+        try:
+            return BundleSealed.model_validate(response.json())
+        except ValueError as exc:
+            raise PlatformError("Platform bundle seal answer is malformed") from exc
+
+    async def get_job(self, job_id: str) -> JobState:
+        """The state of a job this stage run submitted."""
+        path = CALLBACK_JOB.format(job_id=job_id)
+        response = await self._send("GET", self.base + path)
+        if response.status_code != 200:
+            raise self._reject(CALLBACK_JOB, response)
+        try:
+            return JobState.model_validate(response.json())
+        except ValueError as exc:
+            raise PlatformError("Platform job state is malformed") from exc

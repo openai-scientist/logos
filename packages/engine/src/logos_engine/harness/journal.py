@@ -1,0 +1,54 @@
+"""The durable state of a harness step: workspace versions, contract status, decision log and
+inbox. It is saved after every change, so a step that runs again after a pause, a crash or a
+restart continues from it instead of redoing finished work."""
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from ..context import RunContext
+from .actions import DecisionEntry, InboxItem
+from .contract import ItemStatus
+
+STATE = "harness"  # the name the step saves its state under
+SNAPSHOT = "harness.json"  # the work step's final state, read by the review step
+
+
+class HarnessState(BaseModel):
+    versions: dict[str, list[Any]] = Field(default_factory=dict)
+    user_puts: list[str] = Field(default_factory=list)
+    status: dict[str, ItemStatus] = Field(default_factory=dict)
+    entries: list[DecisionEntry] = Field(default_factory=list)
+    inbox: list[InboxItem] = Field(default_factory=list)
+    prelude_done: bool = False
+    #: Tokens one contract item may spend, fixed when the step first starts.
+    allowance: int | None = None
+    #: Tools each item's repair tasks called, by item key.
+    tried: dict[str, list[str]] = Field(default_factory=dict)
+    #: Repair tasks finished, by item key.
+    attempts: dict[str, int] = Field(default_factory=dict)
+    #: The repair task that started and has not ended: a rerun resumes it with the same inputs.
+    pending: dict[str, Any] | None = None
+    review: dict[str, Any] | None = None
+
+
+class Journal:
+    """Holds the state and saves it in the current step's directory after each change."""
+
+    def __init__(self, ctx: RunContext, state: HarnessState, *, persist: bool = True):
+        """``persist=False`` keeps the state in memory only (a host with no step directory)."""
+        self._ctx = ctx
+        self.state = state
+        self._persist = persist
+
+    @classmethod
+    def open(cls, ctx: RunContext, seed: HarnessState | None = None) -> "Journal":
+        """The state this step saved before it stopped, else ``seed``, else an empty one."""
+        saved = ctx.load_step_state(STATE)
+        if saved is not None:
+            return cls(ctx, HarnessState.model_validate(saved))
+        return cls(ctx, seed.model_copy(deep=True) if seed is not None else HarnessState())
+
+    def save(self) -> None:
+        if self._persist:
+            self._ctx.save_agent_state(STATE, self.state.model_dump(mode="json"))

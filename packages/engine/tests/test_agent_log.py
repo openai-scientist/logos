@@ -39,8 +39,6 @@ from logos_engine.budget import StageCapReached, TokenBudget
 from logos_engine.context import RunInterrupted
 from logos_engine.host import DirectoryLogStore, MemoryLogStore, StandaloneHost
 from logos_engine.provider import ProviderUnavailable
-from logos_engine.testing import TranscriptLLM
-from logos_engine.testing.replay import TranscriptMismatch
 
 
 def attempt(tokens: int, bound: str | None = None) -> dict:
@@ -580,21 +578,6 @@ async def test_a_reply_cut_at_the_output_limit_tells_the_model_so():
     await go(Host(llm, MemoryLogStore()))
     told = [m for m in llm.sent[1] if m["role"] == "tool"][-1]["content"]
     assert "output limit" not in told
-
-
-async def test_a_transcript_replays_a_logged_run_and_a_changed_prompt_fails_at_turn_1():
-    logs = MemoryLogStore()
-    original = await go(Host(ScriptLLM([*searches(2), accept()]), logs))
-    records = logs.read("a")
-
-    replayed = await go(Host(TranscriptLLM(records, strict=True), MemoryLogStore()))
-    assert replayed.stopped == "finished" and replayed.output == original.output
-
-    with pytest.raises(TranscriptMismatch, match="turn 1"):
-        await go(Host(TranscriptLLM(records, strict=True), MemoryLogStore()), system="changed")
-    # a loose transcript only replays the replies
-    loose = await go(Host(TranscriptLLM(records, strict=False), MemoryLogStore()), system="changed")
-    assert loose.stopped == "finished"
 
 
 # -- hosts --------------------------------------------------------------------------------------

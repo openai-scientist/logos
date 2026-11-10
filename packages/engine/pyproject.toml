@@ -28,6 +28,10 @@ logos-contract = { workspace = true }
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+addopts = "-ra -m 'not live'"
+markers = [
+    "live: calls a real LLM; needs keys; opt-in",
+]
 
 [tool.ruff]
 line-length = 100

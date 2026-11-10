@@ -19,10 +19,15 @@ from logos_contract import (
     REVISION_DIFF,
     REVISION_RESPONSE,
     ArtifactRef,
+    BundleSeal,
+    BundleSealed,
+    DatasetImport,
     EventClass,
     Finding,
     GateAnswer,
     InteractionMode,
+    JobRequest,
+    JobResult,
     ModelConfig,
     ModelRole,
     Models,
@@ -40,6 +45,8 @@ from pydantic import BaseModel, SecretStr
 
 from .budget import TokenBudget
 from .host import DirectoryLogStore, claim
+from .jobs import run_job
+from .publish import PlatformClient
 from .spec import OutputValue, SpecError
 from .store import Assumption, RunStore, encode, open_prior, sha256, write_atomic
 
@@ -362,6 +369,7 @@ class RunContext:
         self.step_key = ""
         self.new_assumptions: list[Assumption] = []
         self._uploader: Uploader | None = None
+        self._platform: PlatformClient | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._asker: Asker | None = None
         self._ask_close: Callable[[], None] | None = None
@@ -382,6 +390,10 @@ class RunContext:
         """Runner only: where ``upload`` sends artifacts, and the loop that owns the HTTP client."""
         self._uploader = uploader
         self._loop = loop
+
+    def bind_platform(self, platform: PlatformClient) -> None:
+        """Runner only: the Platform client that ``run_job`` submits and polls through."""
+        self._platform = platform
 
     def bind_asker(self, asker: Asker, close: Callable[[], None]) -> None:
         """Runner only: how ``ask`` opens a question gate and waits, and how it closes it."""
@@ -504,6 +516,77 @@ class RunContext:
     ) -> str:
         """``upload`` for sync steps (run in a worker thread); never call it from async code."""
         return self._blocking(self.upload(name, schema_id, body, primary))
+
+    async def run_job(
+        self,
+        request: JobRequest,
+        *,
+        poll_seconds: float = 5.0,
+        timeout_seconds: float,
+        fresh: bool = False,
+    ) -> JobResult:
+        """Run a job on the runner and wait for it. The job id is saved in the step directory
+        before the first poll, so a resumed step waits for the same job instead of submitting
+        again; ``fresh`` submits a new job instead (a retry after a failed one). A wait past
+        ``timeout_seconds`` returns a ``failed_technical`` result."""
+        if self._platform is None:
+            raise RuntimeError("run_job is only available while a run is being driven")
+        return await run_job(
+            self._platform,
+            self._store.step_dir(self.step_key),
+            request,
+            poll_seconds=poll_seconds,
+            timeout_seconds=timeout_seconds,
+            checkpoint=self.checkpoint,
+            request_pause=self._control.request_pause,
+            fresh=fresh,
+        )
+
+    def run_job_blocking(
+        self,
+        request: JobRequest,
+        *,
+        poll_seconds: float = 5.0,
+        timeout_seconds: float,
+        fresh: bool = False,
+    ) -> JobResult:
+        """``run_job`` for sync steps (run in a worker thread); never call it from async code."""
+        return self._blocking(
+            self.run_job(
+                request, poll_seconds=poll_seconds, timeout_seconds=timeout_seconds, fresh=fresh
+            )
+        )
+
+    async def import_dataset(self, body: DatasetImport) -> ArtifactRef:
+        """Import a public dataset into this run through the Platform; returns its artifact."""
+        platform = self._require_platform("import_dataset")
+        self.checkpoint()
+        return await platform.import_dataset(body)
+
+    def import_dataset_blocking(self, body: DatasetImport) -> ArtifactRef:
+        """``import_dataset`` for sync steps (run in a worker thread); never call it from async
+        code."""
+        return self._blocking(self.import_dataset(body))
+
+    async def seal_bundles(self, seal: BundleSeal) -> BundleSealed:
+        """Seal the digests of a coding agent's bundles through the Platform."""
+        platform = self._require_platform("seal_bundles")
+        self.checkpoint()
+        return await platform.seal_bundles(seal)
+
+    async def download(self, ref: ArtifactRef) -> bytes:
+        """The bytes of a Platform artifact, checked against its sha256."""
+        platform = self._require_platform("download")
+        return await platform.download(ref.download_url, ref.sha256)
+
+    def download_blocking(self, ref: ArtifactRef) -> bytes:
+        """``download`` for sync steps (run in a worker thread); never call it from async code."""
+        return self._blocking(self.download(ref))
+
+    def _require_platform(self, what: str) -> PlatformClient:
+        if self._platform is None:
+            raise RuntimeError(f"{what} is only available while a run is being driven")
+        return self._platform
 
     def _blocking(self, call: Coroutine[Any, Any, _T]) -> _T:
         if self._loop is None:
@@ -821,7 +904,7 @@ class RunContext:
             return Answer(option_id=recommended, label=labels[recommended], text="", by="agent")
         if self._asker is None:
             raise RuntimeError("ask is only available while a run is being driven")
-        prompt = f"{question}\n\nWhy the agent is unsure: {why}"
+        prompt = f"{question}\n\nWhy you are asked: {why}"
         given = await self._asker(prompt, [*options, OTHER_OPTION], recommended)
         option_id = given.option_id or recommended
         labels[OTHER_OPTION.id] = OTHER_OPTION.label
@@ -852,19 +935,6 @@ class RunContext:
         """The log key of the next agent or call named ``key`` in this step run: ``key``, then
         ``key~1``, ``key~2`` for repeats. A rerun of the step counts from the start again."""
         return claim(self._keys, self._keys_lock, key)
-
-    def key_mark(self) -> dict[str, int]:
-        """Where log key counting stands now; ``rewind_keys`` goes back to it."""
-        with self._keys_lock:
-            return dict(self._keys)
-
-    def rewind_keys(self, mark: dict[str, int] | None = None) -> None:
-        """Count log keys from ``mark`` (from ``key_mark``; default: the step's start) again.
-        Call it before a step runs part of its code again in the same step run (an in-step
-        retry), with the mark taken before that part, so its finished calls are replayed and
-        the calls made before the mark keep their own keys."""
-        with self._keys_lock:
-            self._keys = dict(mark or {})
 
     def _agent_state_path(self, agent: str) -> Path:
         safe = re.sub(r"[^A-Za-z0-9_.~-]", "_", agent)  # ``~`` marks a repeat, as in safe_key

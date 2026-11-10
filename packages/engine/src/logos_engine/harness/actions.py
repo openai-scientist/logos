@@ -1,0 +1,251 @@
+"""The action pipeline: every action of a stage passes guards and a permission level, then leaves
+a decision log entry and, when the researcher should look at it, an inbox item."""
+
+import hashlib
+import json
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any
+
+from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
+from pydantic import BaseModel, Field
+
+from ..context import Answer, AskOption, RunContext
+from .contract import Actor, Workspace
+from .permissions import effective_level, floor_note
+
+if TYPE_CHECKING:
+    from .journal import Journal
+
+Guard = Callable[[ActionType, dict[str, Any]], str | None]  # a refusal reason, or None
+
+APPROVE = "approve"
+REJECT = "reject"
+
+
+class Outcome(StrEnum):
+    done = "done"
+    queued = "queued"
+    refused = "refused"
+
+
+class DecisionEntry(BaseModel):
+    action: str
+    level: Level
+    policy_version: str
+    actor: Actor
+    presence: Presence
+    args_digest: str
+    outcome: Outcome
+    reason: str = ""
+    overturned: bool = False
+    at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class InboxKind(StrEnum):
+    question = "question"
+    review_batch = "review_batch"
+    tentative = "tentative"
+    deviation = "deviation"
+    candidate = "candidate"
+    needs_you = "needs_you"
+    release_review = "release_review"
+
+
+class InboxItem(BaseModel):
+    id: str
+    kind: InboxKind
+    action: str
+    object_ref: str
+    question: str
+    options: list[AskOption]
+    recommended: str
+    why: str
+    blocks: list[str] = Field(default_factory=list)
+
+
+_OPTIONS = [AskOption(id=APPROVE, label="Approve"), AskOption(id=REJECT, label="Reject")]
+
+
+def describe(action: ActionType, args: dict[str, Any], limit: int = 300) -> str:
+    """The action and its arguments in one line, so the researcher sees what they approve."""
+    shown = {k: v for k, v in args.items() if k != "object_ref"}
+    if not shown:
+        return action.name
+    text = json.dumps(shown, ensure_ascii=False, default=str, separators=(", ", ": "))
+    if len(text) > limit:
+        text = text[: limit - 3] + "..."
+    return f"{action.name} {text}"
+
+
+def _digest(args: dict[str, Any]) -> str:
+    text = json.dumps(args, sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+class ActionPipeline:
+    def __init__(
+        self,
+        ctx: RunContext,
+        ws: Workspace,
+        policy: PermissionPolicy,
+        stage_key: str,
+        guards: Sequence[Guard],
+        recheck: Callable[[], None],
+        journal: "Journal | None" = None,
+    ):
+        """With a journal, the decision log and the inbox live in it and survive a rerun."""
+        self._ctx = ctx
+        self._ws = ws
+        self._policy = policy
+        self._stage_key = stage_key
+        self._guards = list(guards)
+        self._recheck = recheck
+        self._journal = journal
+        self._entries: list[DecisionEntry] = journal.state.entries if journal else []
+        self._inbox: list[InboxItem] = journal.state.inbox if journal else []
+
+    @property
+    def policy(self) -> PermissionPolicy:
+        return self._policy
+
+    def entries(self) -> list[DecisionEntry]:
+        return list(self._entries)
+
+    def inbox(self) -> list[InboxItem]:
+        return list(self._inbox)
+
+    async def submit(
+        self,
+        action: ActionType,
+        args: dict[str, Any],
+        actor: Actor,
+        run: Callable[[], Awaitable[Any]],
+        hint: Level | None = None,
+        blocks: Sequence[str] = (),
+    ) -> Outcome:
+        """Guards first: a refusal is logged and ``run`` is not called. Then by level: ``auto``
+        runs; ``do_then_review`` runs and adds a review item; ``must_ask`` asks the present
+        researcher (only ``approve`` runs it) or queues a question while the researcher is away.
+        A user actor is the one asking, so ``must_ask`` does not stop it."""
+        level = effective_level(action, self._policy, self._stage_key, hint)
+        note = floor_note(action, self._policy)
+        for guard in self._guards:
+            reason = guard(action, args)
+            if reason:
+                return self._finish(action, level, args, actor, Outcome.refused, reason)
+        if level is Level.must_ask and actor is not Actor.user:
+            if self._policy.presence is Presence.away:
+                self._add_item(InboxKind.question, action, args, blocks)
+                return self._finish(action, level, args, actor, Outcome.queued, note)
+            answer = await self._ctx.ask_async(
+                f"Allow {describe(action, args)}?",
+                _OPTIONS,
+                APPROVE,
+                f"your permission settings ask before every {action.name} "
+                f"({action.group.value} action).",
+            )
+            if answer.option_id != APPROVE:
+                return self._finish(action, level, args, actor, Outcome.refused, "not approved")
+        await run()
+        if level is Level.do_then_review:
+            self._add_item(InboxKind.review_batch, action, args, blocks)
+        return self._finish(action, level, args, actor, Outcome.done, note)
+
+    def overturn(self, entry_index: int, answer: Answer) -> None:
+        """Record that the researcher rejected an action that already ran. The action is never
+        run again; undoing its effect is the caller's step."""
+        if answer.option_id != APPROVE:
+            self._entries[entry_index].overturned = True
+            self._save()
+
+    def _finish(
+        self,
+        action: ActionType,
+        level: Level,
+        args: dict[str, Any],
+        actor: Actor,
+        outcome: Outcome,
+        reason: str = "",
+    ) -> Outcome:
+        entry = DecisionEntry(
+            action=action.name,
+            level=level,
+            policy_version=self._policy.version(),
+            actor=actor,
+            presence=self._policy.presence,
+            args_digest=_digest(args),
+            outcome=outcome,
+            reason=reason,
+        )
+        self._entries.append(entry)
+        self._save()
+        self._recheck()
+        self._ctx.emit(
+            f"{self._ctx.engine_key}.action",
+            entry.model_dump(mode="json"),
+            summary=f"{action.name}: {outcome.value}",
+        )
+        return outcome
+
+    def _add_item(
+        self, kind: InboxKind, action: ActionType, args: dict[str, Any], blocks: Sequence[str]
+    ) -> None:
+        asking = kind is InboxKind.question
+        item = InboxItem(
+            id=self._next_id(),
+            kind=kind,
+            action=action.name,
+            object_ref=str(args.get("object_ref", "")),
+            question=(
+                f"Allow {describe(action, args)}?" if asking else f"Review {describe(action, args)}"
+            ),
+            options=list(_OPTIONS),
+            recommended=APPROVE,
+            why=(
+                "It needs your approval and you were away."
+                if asking
+                else "It ran on its own; reject it to overturn it."
+            ),
+            blocks=list(blocks),
+        )
+        self._publish(item)
+
+    def add_needs_you(self, item_key: str, reason: str, cause: str, tried: Sequence[str]) -> None:
+        """Ask the researcher about a contract item the run could not repair; ``cause`` says why
+        the run stopped trying. Such an item is ``must_ask`` at every preset: the run never
+        settles it alone."""
+        tools = ", ".join(tried) if tried else "none"
+        self._publish(
+            InboxItem(
+                id=self._next_id(),
+                kind=InboxKind.needs_you,
+                action=f"{self._stage_key}.repair",
+                object_ref=item_key,
+                question=f"Item {item_key} is not met: {reason}",
+                options=[
+                    AskOption(id="fix", label="I will fix it"),
+                    AskOption(id="leave", label="Leave it as a gap"),
+                ],
+                recommended="fix",
+                why=f"{cause} Tools tried: {tools}.",
+                blocks=[item_key],
+            )
+        )
+
+    def _save(self) -> None:
+        if self._journal is not None:
+            self._journal.save()
+
+    def _next_id(self) -> str:
+        return f"{self._stage_key}-inbox-{len(self._inbox) + 1}"
+
+    def _publish(self, item: InboxItem) -> None:
+        self._inbox.append(item)
+        self._save()
+        self._ctx.emit(
+            f"{self._ctx.engine_key}.inbox_item",
+            item.model_dump(mode="json"),
+            summary=item.question,
+        )

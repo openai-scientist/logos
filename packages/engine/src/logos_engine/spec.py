@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from logos_contract import (
+    EVIDENCE_RECORDS,
     REVIEW_FINDINGS,
     REVISION_DIFF,
     REVISION_RESPONSE,
@@ -29,11 +30,14 @@ if TYPE_CHECKING:
 OutputValue = bytes | str | dict[str, Any] | list[Any]
 KEY = re.compile(r"^[a-z][a-z0-9_]*$")
 OUTPUT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-# Auto never opens a mid-stage gate; light opens at most two.
+# Auto never opens a mid-stage gate. Light declares at most three; a stage keeps to two the
+# gates one run can open (a gate's `when` decides whether it opens).
 GATE_MODES = frozenset({InteractionMode.light})
-MAX_LIGHT_GATES = 2
+MAX_LIGHT_GATES = 3
 # Schemas the contract owns and the Platform reads; any engine may output them.
-CONTRACT_OUTPUT_SCHEMAS = frozenset({REVIEW_FINDINGS, REVISION_DIFF, REVISION_RESPONSE})
+CONTRACT_OUTPUT_SCHEMAS = frozenset(
+    {EVIDENCE_RECORDS, REVIEW_FINDINGS, REVISION_DIFF, REVISION_RESPONSE}
+)
 
 
 class SpecError(ValueError):
@@ -63,14 +67,12 @@ StepFn = Callable[["RunContext"], "StepResult | Awaitable[StepResult]"]
 
 @dataclass(frozen=True)
 class Step:
-    """``run`` may be sync (runs in a thread) or async. ``retryable`` allows one retry after an
-    exception."""
+    """``run`` may be sync (runs in a thread) or async."""
 
     key: str
     label: str
     phase: Phase
     run: StepFn
-    retryable: bool = False
 
 
 # question: (prompt, options) with the first option as the default.

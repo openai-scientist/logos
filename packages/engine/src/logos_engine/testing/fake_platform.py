@@ -1,4 +1,5 @@
-"""A Platform callback in memory: takes events and artifacts, serves input artifacts."""
+"""A Platform callback in memory: takes events and artifacts, serves input artifacts, runs jobs
+through a handler the test gives and imports public datasets from a table of files."""
 
 from __future__ import annotations
 
@@ -10,7 +11,14 @@ from email.parser import BytesParser
 from email.policy import default
 
 import httpx
-from logos_contract import ArtifactMeta, EventBatch, EventEnvelope
+from logos_contract import (
+    PLATFORM_DATASET,
+    ArtifactMeta,
+    EventBatch,
+    EventEnvelope,
+    JobRequest,
+    JobResult,
+)
 from logos_contract.paths import SERVICE_KEY_HEADER
 
 
@@ -30,6 +38,15 @@ class FakePlatform:
         self.fail_event_posts = 0  # answer this many event posts with 503
         self.stage_closed = False
         self.bad_key_requests = 0
+        #: Computes a job when it is submitted; without one a submitted job is refused.
+        self.job_handler: Callable[[JobRequest], JobResult] | None = None
+        self.jobs: list[JobRequest] = []
+        self._results: dict[str, JobResult] = {}
+        #: The files a dataset import may fetch, by ``file_url``; a missing one is refused with
+        #: ``IMPORT_DOWNLOAD_FAILED``. ``import_refusal`` refuses every import with that code.
+        self.importable: dict[str, bytes] = {}
+        self.import_refusal: str | None = None
+        self.imports: list[dict] = []
         self.transport = httpx.MockTransport(self._handle)
 
     # -- fixtures -----------------------------------------------------------------------
@@ -76,7 +93,40 @@ class FakePlatform:
             return self._events(request)
         if request.method == "POST" and path == "/artifacts":
             return self._artifact(request)
+        if request.method == "POST" and path == "/jobs":
+            return self._submit(request)
+        if request.method == "GET" and path.startswith("/jobs/"):
+            return self._job(path.removeprefix("/jobs/"))
+        if request.method == "POST" and path == "/dataset-import":
+            return self._import(request)
         return _json(404, {"code": "NOT_FOUND"})
+
+    def _submit(self, request: httpx.Request) -> httpx.Response:
+        if self.job_handler is None:
+            return _json(409, {"code": "JOB_NO_DATASET"})
+        job = JobRequest.model_validate(json.loads(request.content))
+        self.jobs.append(job)
+        job_id = f"job-{len(self.jobs)}"
+        self._results[job_id] = self.job_handler(job)
+        return _json(201, {"job_id": job_id})
+
+    def _job(self, job_id: str) -> httpx.Response:
+        result = self._results.get(job_id)
+        if result is None:
+            return _json(404, {"code": "JOB_NOT_FOUND"})
+        body = {"job_id": job_id, "state": "finished", "result": result.model_dump(mode="json")}
+        return _json(200, body)
+
+    def _import(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.imports.append(body)
+        if self.import_refusal is not None:
+            return _json(409, {"code": self.import_refusal})
+        content = self.importable.get(body["file_url"])
+        if content is None:
+            return _json(502, {"code": "IMPORT_DOWNLOAD_FAILED"})
+        artifact_id = f"import-{len(self.imports)}"
+        return _json(201, self.add_input(PLATFORM_DATASET, content, artifact_id))
 
     def _events(self, request: httpx.Request) -> httpx.Response:
         self.event_posts += 1

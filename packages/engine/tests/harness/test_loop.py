@@ -1,0 +1,266 @@
+from dataclasses import replace
+
+import pytest
+from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence, Preset
+from pydantic import BaseModel
+
+from logos_engine.agent import Tool
+from logos_engine.harness import (
+    ActionPipeline,
+    Actor,
+    CheckResult,
+    ContractItem,
+    HarnessSettings,
+    HarnessTool,
+    InboxKind,
+    ItemState,
+    Outcome,
+    Workspace,
+    current_workspace,
+    work,
+)
+from logos_engine.harness.journal import HarnessState, Journal
+from logos_engine.harness.spec import to_engine_spec
+from logos_engine.spec import SpecError
+from logos_engine.testing import tool_reply
+
+from .toy_engine import (
+    FINISH,
+    GIVE_UP_REPLIES,
+    GOOD_REPLIES,
+    PINNED_REPLIES,
+    SET_GREETING,
+    STUBBORN_REPLIES,
+    TOY,
+    TOY_SPEC_PRELUDE_ONLY,
+    TOY_WITH_PINNED,
+    ToyCtx,
+    set_greeting_tool,
+)
+
+
+def _pipeline(ctx, ws, preset=Preset.co_work, presence=Presence.present) -> ActionPipeline:
+    policy = PermissionPolicy(presets={"toy": preset}, presence=presence)
+    return ActionPipeline(ctx, ws, policy, "toy", [], lambda: None)
+
+
+@pytest.fixture
+def toy_ctx() -> ToyCtx:
+    return ToyCtx(GOOD_REPLIES)
+
+
+async def test_red_item_is_repaired_and_trace_shows_it(toy_ctx):
+    ws = Workspace(toy_ctx)
+    pipeline = _pipeline(toy_ctx, ws)
+    status = await work(toy_ctx, TOY, ws, pipeline)
+    assert status["greeting"].state is ItemState.green
+    assert [e["type"] for e in toy_ctx.events if e["type"].endswith(".item")] == [
+        "toy.item",
+        "toy.item",
+    ]
+    assert [e["state"] for e in toy_ctx.events if e["type"] == "toy.item"] == ["red", "green"]
+    assert status["greeting"].spent_tokens > 0
+    assert [(e.action, e.outcome) for e in pipeline.entries()] == [
+        ("toy.set_greeting", Outcome.done)
+    ]
+
+
+async def test_item_that_never_greens_goes_to_the_researcher_after_its_attempts():
+    ctx = ToyCtx(STUBBORN_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    status = await work(ctx, TOY, ws, pipeline, journal)
+    assert status["greeting"].state is ItemState.needs_you
+    assert journal.state.attempts == {"greeting": 3}
+    assert 0 < status["greeting"].spent_tokens < 200  # stopped before its 0.2 share of 1000
+    item = pipeline.inbox()[-1]
+    assert item.kind is InboxKind.needs_you and "greeting is missing" in item.question
+    assert item.why.startswith("It stayed unmet after 3 repair tasks.")
+    assert [e["type"] for e in ctx.events[-2:]] == ["toy.item", "toy.inbox_item"]
+    assert ctx.events[-2]["state"] == "needs_you"
+
+
+async def test_an_item_that_spends_its_share_goes_to_the_researcher():
+    ctx = ToyCtx(STUBBORN_REPLIES)
+    ctx.settings = HarnessSettings(item_max_attempts=100)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    status = await work(ctx, TOY, ws, pipeline)
+    assert status["greeting"].state is ItemState.needs_you
+    assert status["greeting"].spent_tokens >= 200
+    assert pipeline.inbox()[-1].why.startswith("It spent its share of the run budget.")
+
+
+async def test_the_agent_can_hand_an_item_to_the_researcher_at_once():
+    ctx = ToyCtx(GIVE_UP_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    status = await work(ctx, TOY, ws, pipeline)
+    reason = "no tool can write a greeting in this language"
+    assert status["greeting"].state is ItemState.needs_you and status["greeting"].reason == reason
+    assert ctx.llm_calls == 2
+    assert reason in pipeline.inbox()[-1].question
+    assert pipeline.inbox()[-1].why == (
+        "The agent said its tools cannot repair it. Tools tried: none."
+    )
+
+
+async def test_an_item_that_waits_for_an_unmet_item_gets_no_repair_task():
+    ctx = ToyCtx(GIVE_UP_REPLIES)
+    ws = Workspace(ctx)
+    waits = ContractItem(
+        "farewell", "farewell", lambda ws: CheckResult(False, "no greeting yet"), ("greeting",)
+    )
+    spec = replace(TOY, contract=[*TOY.contract, waits])
+    status = await work(ctx, spec, ws, _pipeline(ctx, ws))
+    assert status["greeting"].state is ItemState.needs_you
+    assert status["farewell"].state is ItemState.red
+    assert ctx.llm_calls == 2  # the give-up task of greeting only
+
+
+def test_an_item_may_not_require_an_unknown_item():
+    waits = ContractItem("farewell", "farewell", lambda ws: CheckResult(True), ("nothing",))
+    with pytest.raises(SpecError, match="requires unknown items: nothing"):
+        to_engine_spec(replace(TOY, contract=[*TOY.contract, waits]))
+
+
+async def test_a_repair_task_shows_the_object_the_contract_and_the_builtin_tools(toy_ctx):
+    ws = Workspace(toy_ctx)
+    ws.put("greeting", {"text": "Hi"}, Actor.code)
+    await work(toy_ctx, TOY, ws, _pipeline(toy_ctx, ws))
+    messages, tools = toy_ctx.llm.sent[0]
+    task = messages[-1]["content"]
+    assert 'Current value of greeting: {"text": "Hi"}' in task
+    assert "- greeting: red (greeting must start with Hello)" in task
+    assert "Objects in the workspace: greeting" in task
+    assert {"read_object", "contract_status", "cannot_repair", "set_greeting"} <= set(tools)
+
+
+async def test_the_prelude_runs_once_across_reruns():
+    ctx = ToyCtx(GOOD_REPLIES)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    for _ in range(2):
+        ws = Workspace(ctx, journal)
+        await work(ctx, TOY_SPEC_PRELUDE_ONLY, ws, _pipeline(ctx, ws), journal)
+    assert ws.history("greeting") == [1]
+
+
+async def test_prelude_alone_can_satisfy_the_contract(toy_ctx):
+    ws = Workspace(toy_ctx)
+    status = await work(toy_ctx, TOY_SPEC_PRELUDE_ONLY, ws, _pipeline(toy_ctx, ws))
+    assert all(s.state is ItemState.green for s in status.values()) and toy_ctx.llm_calls == 0
+
+
+async def test_the_prelude_runs_off_the_event_loop_so_it_may_wait_on_the_platform(toy_ctx):
+    """A prelude step may block on a Platform call (a runner job, an upload) that the event loop
+    serves; run on the loop, that wait would never end."""
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+
+    def waits_on_the_loop(ctx, ws):
+        async def platform_call():
+            return "answered"
+
+        found = asyncio.run_coroutine_threadsafe(platform_call(), loop).result(timeout=5)
+        ws.put("greeting", found, Actor.code)
+
+    spec = replace(TOY_SPEC_PRELUDE_ONLY, prelude=[waits_on_the_loop])
+    ws = Workspace(toy_ctx)
+    await asyncio.wait_for(work(toy_ctx, spec, ws, _pipeline(toy_ctx, ws)), timeout=10)
+    assert ws.get("greeting") == "answered"
+
+
+async def test_a_queued_pinned_action_returns_its_outcome_to_the_agent():
+    ctx = ToyCtx(PINNED_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws, Preset.milestones, Presence.away)
+    status = await work(ctx, TOY_WITH_PINNED, ws, pipeline)
+    assert status["greeting"].state is ItemState.green
+    assert ws.get("selection") is None  # queued: the tool body did not run
+    assert [e.outcome for e in pipeline.entries()] == [Outcome.done, Outcome.queued]
+    assert pipeline.inbox()[0].kind is InboxKind.question
+
+
+async def test_an_exhausted_run_budget_stops_the_loop():
+    ctx = ToyCtx(GOOD_REPLIES, budget=0)
+    ws = Workspace(ctx)
+    status = await work(ctx, TOY, ws, _pipeline(ctx, ws))
+    assert status["greeting"].state is ItemState.red and ctx.llm_calls == 0
+
+
+def test_reading_a_contract_object_not_yet_written_is_not_an_error(toy_ctx):
+    from logos_engine.harness.loop import _builtins, _ReadArgs
+
+    read = next(t for t in _builtins(TOY, Workspace(toy_ctx), []) if t.name == "read_object")
+    assert read.run(toy_ctx, _ReadArgs(name="greeting"))["value"] is None
+    assert "error" in read.run(toy_ctx, _ReadArgs(name="nothing"))
+
+
+class _PutArgs(BaseModel):
+    name: str
+
+
+def _put(ctx, args: _PutArgs) -> dict:
+    current_workspace().put(args.name, {"done": True}, Actor.agent)
+    return {"ok": True}
+
+
+def _present(name: str):
+    def check(ws: Workspace) -> CheckResult:
+        return CheckResult(ws.get(name) is not None, f"{name} is missing")
+
+    return check
+
+
+async def test_three_red_items_turn_green_with_one_repair_task_each():
+    put = ActionType(name="toy.put", group="read_compute")
+    spec = replace(
+        TOY,
+        contract=[ContractItem(n, n, _present(n)) for n in ("a", "b", "c")],
+        tools=[HarnessTool(Tool("put", "Write an object.", _PutArgs, _put), put.name)],
+        actions={put.name: put},
+    )
+    replies = []
+    for name in ("a", "b", "c"):
+        replies += [tool_reply(("put", {"name": name})), tool_reply(FINISH)]
+    ctx = ToyCtx(replies, budget=10_000)
+    ws = Workspace(ctx)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    status = await work(ctx, spec, ws, _pipeline(ctx, ws), journal)
+    assert {k: s.state for k, s in status.items()} == dict.fromkeys("abc", ItemState.green)
+    assert journal.state.attempts == {"a": 1, "b": 1, "c": 1}
+    items = [(e["key"], e["state"]) for e in ctx.events if e["type"] == "toy.item"]
+    assert items == [
+        ("a", "red"),
+        ("b", "red"),
+        ("c", "red"),
+        ("a", "green"),
+        ("b", "green"),
+        ("c", "green"),
+    ]
+
+
+async def test_a_tool_hint_raises_the_level_of_its_call():
+    ask = HarnessTool(set_greeting_tool, SET_GREETING.name, hint=lambda _: Level.must_ask)
+    hinted = replace(TOY, tools=[ask])
+    ctx = ToyCtx(GOOD_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws, Preset.autopilot, Presence.away)
+    status = await work(ctx, hinted, ws, pipeline)
+    assert ws.get("greeting") is None  # autopilot runs it alone; the hint made it a question
+    assert [e.outcome for e in pipeline.entries()][:1] == [Outcome.queued]
+    assert status["greeting"].state in (ItemState.red, ItemState.needs_you)
+
+
+async def test_a_call_without_a_hint_keeps_the_level_of_the_preset():
+    ctx = ToyCtx(GOOD_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws, Preset.autopilot, Presence.away)
+    await work(ctx, TOY, ws, pipeline)
+    assert ws.get("greeting") == {"text": "Hello world"}
+
+
+def test_the_workspace_exposes_the_context_of_its_run(toy_ctx):
+    assert Workspace(toy_ctx).ctx is toy_ctx

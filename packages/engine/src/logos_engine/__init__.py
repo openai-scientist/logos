@@ -5,7 +5,6 @@ from .agent import (
     AgentObserver,
     AgentResult,
     Call,
-    ContextPolicy,
     Finish,
     Reply,
     Tool,
@@ -40,6 +39,7 @@ from .context import (
     UsageMeter,
 )
 from .decide import Decision, Question, decide, decide_blocking
+from .harness import HarnessSpec, to_engine_spec
 from .host import AgentHost, AgentLogStore, DirectoryLogStore, MemoryLogStore, StandaloneHost
 from .llm import (
     ConfigError,
@@ -64,7 +64,6 @@ __all__ = [
     "AgentLogStore",
     "AgentObserver",
     "AgentResult",
-    "ContextPolicy",
     "DirectoryLogStore",
     "MemoryLogStore",
     "StandaloneHost",
@@ -109,6 +108,7 @@ __all__ = [
     "EngineBaseSettings",
     "EngineSpec",
     "GateSpec",
+    "HarnessSpec",
     "InputFile",
     "Limits",
     "PriorRun",
@@ -122,4 +122,5 @@ __all__ = [
     "StepResult",
     "TokenBudget",
     "UsageMeter",
+    "to_engine_spec",
 ]
