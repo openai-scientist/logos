@@ -25,6 +25,28 @@ def xlsx(rows: list[list]) -> bytes:
 
 
 @pytest.mark.asyncio
+async def test_an_upload_whose_quote_never_closes_is_refused_and_not_stored(
+    harness: Harness, tmp_path
+) -> None:
+    async with harness.client() as client:
+        session = await login(harness, client, uid="res", email="res@example.com")
+        project = await create_project(client, session)
+        before = len(stored_files(tmp_path))
+        broken = await upload_dataset(
+            client, session, project["id"], content=b'age,score\n30,"1\n40,2\n50,3\n'
+        )
+        assert code(broken) == (422, "INVALID_DATASET")
+        message = broken.json()["message"]
+        assert "Line 2 " in message and "never closed" in message and "upload" in message
+        assert len(stored_files(tmp_path)) == before
+        closed = await upload_dataset(
+            client, session, project["id"], content=b'age,score\n30,"1"\n40,2\n50,3\n'
+        )
+        assert closed.status_code == 201
+        assert closed.json()["data"]["latest_version"]["row_count"] == 3
+
+
+@pytest.mark.asyncio
 async def test_reviewers_lose_raw_data_while_the_setting_is_off(harness: Harness) -> None:
     async with (
         harness.client() as pm,

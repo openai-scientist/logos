@@ -222,6 +222,9 @@ async def test_the_seal_holds_the_hashes_of_the_plan_the_index_the_card_and_the_
         "snapshot_sha256": stored.sha256,
         "card_sha256": hashlib.sha256(CARD).hexdigest(),
         "storage": "platform",
+        "connection_kind": None,
+        "fetched_at": None,
+        "selection": None,
     }
 
 

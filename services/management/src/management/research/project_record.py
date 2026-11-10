@@ -26,6 +26,7 @@ from management.research.models import (
     StageDecision,
     StageRun,
 )
+from management.research.next_research import Proposal, build_proposals
 from management.research.pi.findings import ReviewUnreadable, latest_review
 from management.research.project_views import EXPOSURE_SCAN, EXPOSURE_SCREEN, SUBGROUP_SCAN
 
@@ -294,6 +295,66 @@ async def record_stage_tests(db, app_state, run: ResearchRun, stage: StageRun) -
             )
 
 
+async def _accepted_stages(db, run: ResearchRun) -> list[StageRun]:
+    """The newest accepted stage run of each stage of the run."""
+    rows = await db.scalars(
+        select(StageRun)
+        .where(StageRun.research_run_id == run.id, StageRun.status == "ACCEPTED")
+        .order_by(StageRun.created_at, StageRun.id)
+    )
+    return list({stage.stage_key: stage for stage in rows.all()}.values())
+
+
+async def run_proposals(db, app_state, run: ResearchRun) -> list[Proposal]:
+    """The next research list of a closed run, from the bundle of its accepted execution stage and
+    the signals its accepted stages left unresolved. An unreadable bundle gives no verdict or
+    candidate proposal."""
+    # stage_runs imports this module, and signal_loops imports stage_runs
+    from management.research.signal_loops import unresolved_signals  # noqa: PLC0415
+
+    stages = await _accepted_stages(db, run)
+    testing = [s for s in stages if s.engine_key in TESTING_ENGINES]
+    bundle = None
+    if testing:
+        artifact = await _latest(db, testing[-1], HANDOFF_SCHEMAS[EvidenceBundle])
+        try:
+            bundle = EvidenceBundle.model_validate_json(await _body(app_state, artifact) or b"")
+        except (OSError, ValueError, ValidationError):
+            bundle = None
+    signals = [s for stage in stages for s in await unresolved_signals(db, stage)]
+    return build_proposals(bundle, signals)
+
+
+async def record_run_close(db, app_state, run: ResearchRun) -> None:
+    """The next research list of a closed run: one `proposal` record per item, in code order, on
+    the stage run that closed it."""
+    if run.status != "completed":
+        return
+    stages = await _accepted_stages(db, run)
+    if not stages:
+        return
+    closing = max(stages, key=lambda s: (_utc(s.finished_at or s.updated_at), str(s.id)))
+    for index, proposal in enumerate(await run_proposals(db, app_state, run)):
+        await _add(
+            db,
+            _record(
+                run,
+                "proposal",
+                {
+                    "text": proposal.text,
+                    "status": "proposed",
+                    "proposal_source": proposal.source,
+                    "index": index,
+                },
+                stage_run_id=closing.id,
+                claim_key=proposal.claim_key,
+                snapshot_sha256=snapshot_of(run),
+                observed_at=closing.finished_at or closing.updated_at,
+                dedupe_key=f"proposal:{closing.id}:{index}",
+            ),
+        )
+
+
 def _texts(meta: dict[str, Any]) -> list[str]:
     """One line for each assumption a stage made, in words."""
     found = []
@@ -465,6 +526,12 @@ async def backfill_project(db, app_state, project_id: UUID) -> None:
                 await record_stage_tests(db, app_state, run, stage)
         except Exception:
             logger.exception("project record of stage run %s failed", stage.id)
+    for run in runs.values():
+        try:
+            async with db.begin_nested():
+                await record_run_close(db, app_state, run)
+        except Exception:
+            logger.exception("next research of run %s failed", run.id)
     await _backfill_notes(db, runs)
     if not by_id:
         return

@@ -81,7 +81,7 @@ async def test_an_unsupported_domain_sends_the_base_profile(api):
     assert fakes["hypothesis"].requests[0].profile == ResearchProfile()
 
 
-async def test_s1_flow_light_mode(api):
+async def test_a_run_in_light_mode_opens_on_the_hypothesis_review(api):
     harness, client, session, project, fakes = api
     run = await begin(client, session, project)
     assert run["pipeline_key"] == "default" and run["interaction_mode"] == "light"

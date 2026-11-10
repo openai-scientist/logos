@@ -6,17 +6,32 @@ words. `recovery_for` tells the researcher which of the two is happening.
 """
 
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Literal
+from uuid import UUID
 
-from logos_contract import FAILURE_ENGINE_RUN_LOST, FAILURE_STAGE_TIME_LIMIT
+from logos_contract import (
+    FAILURE_ENGINE_RUN_LOST,
+    FAILURE_STAGE_TIME_LIMIT,
+    PLATFORM_DATASET,
+    Inputs,
+    parse_schema_id,
+)
 from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
+from management.datasets.models import DatasetVersion
 from management.notifications.service import notify_project_members
 from management.research.engines.client import EngineContractMismatch, EngineUnavailable
-from management.research.models import PiConsultation, RunEvent, StageDecision, StageRun
+from management.research.models import (
+    PiConsultation,
+    RunArtifact,
+    RunEvent,
+    StageDecision,
+    StageRun,
+)
 from management.research.schemas.runs import Recovery
 from management.research.stage_runs import append_run_event
 
@@ -25,13 +40,21 @@ logger = logging.getLogger(__name__)
 FAILURE_ENGINE_EVENTS_LOST = "ENGINE_EVENTS_LOST"
 FAILURE_ENGINE_UNREACHABLE = "ENGINE_UNREACHABLE"
 FAILURE_ABANDONED = "ABANDONED"
+#: A stage ended because an earlier accepted stage never made an object it needs.
+FAILURE_STAGE_INPUT_MISSING = "STAGE_INPUT_MISSING"
+#: A stage ended because a stored input file is gone and cannot be found again.
+FAILURE_INPUT_ARTIFACT_MISSING = "INPUT_ARTIFACT_MISSING"
 # FAILURE_STAGE_TIME_LIMIT (the stage worked longer than the project's stage limit) is not
 # transient: a rerun would hang the same way, so `classify` leaves it a defect and the stage is
 # never rerun by itself.
 
-#: How long the Platform waits before each automatic rerun of one stage.
+#: How long the Platform waits before each automatic rerun of one stage. A bound above the number
+#: of waits repeats the last wait.
 HEAL_WAITS = (timedelta(minutes=1), timedelta(minutes=10), timedelta(minutes=60))
+#: The bound shown when a rerun does not record its own (the setting `stage_max_heals` decides).
 MAX_HEALS = len(HEAL_WAITS)
+#: The engine's words when a stage starts without an object it needs.
+_MISSING_INPUT = re.compile(r"The run needs (?P<what>.+?) as an input \((?P<schema>[^)\s]+)\)")
 
 TRANSIENT_CODES = frozenset(
     {
@@ -54,6 +77,7 @@ _PLAIN = {
     "PROVIDER_UNAVAILABLE": "The model provider is not answering.",
     "PLATFORM_ERROR": "The engine could not reach the Platform.",
     "ENGINE_ERROR": "The engine hit an internal error.",
+    "INVALID_PARAMS": "The stage started without an input it needs.",
 }
 
 Kind = Literal["transient", "needs_you", "defect"]
@@ -81,6 +105,10 @@ def classify(stage, previous_failed) -> Kind:
     ):
         return "defect"
     return "transient"
+
+
+def max_heals(app_state) -> int:
+    return int(app_state.settings.stage_max_heals)
 
 
 async def _previous_failed(db, stage) -> StageRun | None:
@@ -154,32 +182,20 @@ async def after_stage_failed(db, app_state, run, stage, *, was: str) -> bool:
         or await _stop_requested(db, run, stage)
     ):
         return False
+    limit = max_heals(app_state)
+    if limit > 0 and (problem := _input_problem(stage)) is not None:
+        return await _heal_inputs(db, app_state, run, stage, problem, limit)
     if classify(stage, await _previous_failed(db, stage)) != "transient":
         return False
     code, used = failure_code(stage), await heals_used(db, stage)
-    if used >= MAX_HEALS:
-        append_run_event(db, run, stage, "stage.heal_exhausted", {"attempts": used, "code": code})
-        app_state.alert_webhook.send_after_commit(
-            db,
-            "stage.heal_exhausted",
-            f"A stage failed again after {used} automatic reruns and now waits for a person.",
-            project_id=run.project_id,
-            stage_id=stage.id,
-        )
-        if run.interaction_mode == "auto":  # in light mode the caller raises the attention
-            await notify_project_members(
-                db,
-                run.project_id,
-                "run_awaiting_review",
-                run_id=run.id,
-                roles=(ProjectRole.MANAGER, ProjectRole.RESEARCHER),
-            )
+    if used >= limit:
+        await _hand_over(db, app_state, run, stage, used, code)
         return False
     failure = dict(stage.failure or {})
     try:
         # A savepoint: a rerun that breaks half way leaves nothing, and the failure still stands.
         async with db.begin_nested():
-            await _schedule_heal(db, app_state, run, stage, code, used)
+            await _schedule_heal(db, app_state, run, stage, code, used, limit)
     except Exception as exc:  # noqa: BLE001 - any error here must leave the failure to be reported
         if isinstance(exc, _HealBlocked):
             blocked = {"code": exc.code, "message": exc.message}
@@ -197,7 +213,169 @@ async def after_stage_failed(db, app_state, run, stage, *, was: str) -> bool:
     return True
 
 
-async def _schedule_heal(db, app_state, run, stage, code, used) -> None:
+async def _hand_over(db, app_state, run, stage, used: int, code: str) -> None:
+    """The Platform will not try again by itself: tell the people who can act."""
+    append_run_event(db, run, stage, "stage.heal_exhausted", {"attempts": used, "code": code})
+    app_state.alert_webhook.send_after_commit(
+        db,
+        "stage.heal_exhausted",
+        f"A stage failed again after {used} automatic reruns and now waits for a person.",
+        project_id=run.project_id,
+        stage_id=stage.id,
+    )
+    if run.interaction_mode == "auto":  # in light mode the caller raises the attention
+        await notify_project_members(
+            db,
+            run.project_id,
+            "run_awaiting_review",
+            run_id=run.id,
+            roles=(ProjectRole.MANAGER, ProjectRole.RESEARCHER),
+        )
+
+
+def _input_problem(stage) -> tuple[str, str | None] | None:
+    """`("missing_input", schema)` when the engine says the stage started without an object it
+    needs, `("artifact_404", None)` when an input file could not be downloaded."""
+    message = str((stage.failure or {}).get("message"))
+    if failure_code(stage) == "INVALID_PARAMS" and (found := _MISSING_INPUT.search(message)):
+        return "missing_input", found["schema"]
+    if failure_code(stage) == "PLATFORM_ERROR" and DOWNLOAD_MISSING in message:
+        return "artifact_404", None
+    return None
+
+
+def _ref_keys(refs) -> set[tuple[str, str]]:
+    return {(ref.artifact_id, ref.sha256) for ref in refs}
+
+
+async def _current_refs(db, app_state, run, stage, inputs: Inputs):
+    """The input files the stage would get if it started now, read from what the run holds.
+    None when they cannot be worked out (a revision starts from the run it revises)."""
+    from management.research import orchestrator  # noqa: PLC0415 - orchestrator imports this module
+
+    if inputs.revision:
+        return None
+    pipeline = app_state.settings.pipelines[run.pipeline_key]
+    index = next(i for i, config in enumerate(pipeline) if config.stage_key == stage.stage_key)
+    if index == 0:
+        return (await orchestrator.first_stage_inputs(db, app_state, run)).artifacts
+    previous = await db.scalar(
+        select(StageRun)
+        .where(
+            StageRun.research_run_id == run.id,
+            StageRun.stage_key == pipeline[index - 1].stage_key,
+            StageRun.status == "ACCEPTED",
+            StageRun.iteration <= stage.iteration,
+        )
+        .order_by(StageRun.iteration.desc(), StageRun.created_at.desc())
+        .limit(1)
+    )
+    primary_id = (previous.config_snapshot or {}).get("published_artifact_id") if previous else None
+    primary = await db.get(RunArtifact, UUID(primary_id)) if primary_id else None
+    if primary is None:
+        return None
+    extra = await orchestrator._extra_input_refs(  # noqa: SLF001
+        db, app_state, run, previous, primary, pipeline[index]
+    )
+    ref = orchestrator.artifact_ref(app_state, pipeline[index].engine, primary)
+    return [ref, *extra]
+
+
+async def _gone(db, app_state, refs) -> list:
+    """The refs whose record or stored file no longer exists."""
+    gone = []
+    for ref in refs:
+        model = DatasetVersion if ref.schema_id == PLATFORM_DATASET else RunArtifact
+        row = await db.get(model, UUID(ref.artifact_id))
+        if row is None or not await app_state.file_store.exists(row.storage_key):
+            gone.append(ref)
+    return gone
+
+
+async def _producer(app_state, run, stage, schema: str) -> str:
+    """The stage before this one that makes `schema`, for the message."""
+    from management.research import orchestrator  # noqa: PLC0415
+
+    name = parse_schema_id(schema)[0]
+    pipeline = app_state.settings.pipelines[run.pipeline_key]
+    index = next(i for i, config in enumerate(pipeline) if config.stage_key == stage.stage_key)
+    for config in reversed(pipeline[:index]):
+        try:
+            caps = await orchestrator.engine_capabilities(app_state, config.engine)
+        except APIError:
+            continue
+        if any(parse_schema_id(out.schema_id)[0] == name for out in caps.output_schemas):
+            return config.stage_key
+    return "earlier"
+
+
+async def _heal_inputs(db, app_state, run, stage, problem, limit: int) -> bool:
+    """Read the stage's input files again from what the run holds and start the stage with them
+    once. When they are the same files, or one is gone, the stage ends here with a stable code
+    that says what to do. Returns True when a rerun is scheduled."""
+    kind, schema = problem
+    used = await heals_used(db, stage)
+    inputs = Inputs.model_validate((stage.config_snapshot or {})["inputs"])
+    refs = await _current_refs(db, app_state, run, stage, inputs) if used < limit else None
+    gone = await _gone(db, app_state, refs if refs is not None else inputs.artifacts)
+    changed = refs is not None and _ref_keys(refs) != _ref_keys(inputs.artifacts)
+    if changed and kind == "missing_input":
+        needed = parse_schema_id(schema)[0]
+        changed = any(parse_schema_id(ref.schema_id)[0] == needed for ref in refs)
+    if changed and not gone:
+        return await _rebuild_rerun(db, app_state, run, stage, inputs, refs, used, limit)
+    if kind == "missing_input":
+        code = FAILURE_STAGE_INPUT_MISSING
+        what = _MISSING_INPUT.search(str(stage.failure.get("message")))["what"]
+        producer = await _producer(app_state, run, stage, schema)
+        message = (
+            f"The {stage.stage_key} stage needs {what}, and the {producer} stage was accepted "
+            "without making it. Send that stage back so it can finish what is missing."
+        )
+    else:
+        code = FAILURE_INPUT_ARTIFACT_MISSING
+        message = (
+            "A stored result of an earlier stage is gone. Send that stage back to make it again."
+            if gone and all(ref.schema_id != PLATFORM_DATASET for ref in gone)
+            else "A file the stage needs could not be found. Upload the dataset again."
+        )
+    stage.failure = {**stage.failure, "code": code, "message": message}
+    await _hand_over(db, app_state, run, stage, used, code)
+    return False
+
+
+async def _rebuild_rerun(db, app_state, run, stage, inputs, refs, used, limit) -> bool:
+    failure = dict(stage.failure)
+    try:
+        async with db.begin_nested():
+            await _schedule_heal(
+                db,
+                app_state,
+                run,
+                stage,
+                failure_code(stage),
+                used,
+                limit,
+                inputs=inputs.model_copy(update={"artifacts": refs}),
+            )
+    except Exception as exc:  # noqa: BLE001 - any error here must leave the failure to be reported
+        logger.exception("Scheduling a rerun of stage run %s failed", stage.id)
+        await db.refresh(run)  # the savepoint rolled back what the rerun touched
+        await db.refresh(stage)
+        stage.failure = failure | {
+            "heal_blocked": {
+                "code": getattr(exc, "code", None) or "HEAL_FAILED",
+                "message": getattr(exc, "message", None)
+                or "The Platform could not schedule another try.",
+            }
+        }
+        return False
+    return True
+
+
+async def _schedule_heal(
+    db, app_state, run, stage, code, used, limit, *, inputs: Inputs | None = None
+) -> None:
     from management.research import orchestrator  # noqa: PLC0415 - orchestrator imports this module
 
     config, _, _ = orchestrator._pipeline_config(app_state, run, stage.stage_key)  # noqa: SLF001
@@ -214,13 +392,15 @@ async def _schedule_heal(db, app_state, run, stage, code, used) -> None:
         raise _HealBlocked(
             "ENGINE_UNAVAILABLE", "The engine could not be reached to plan another try."
         ) from exc
-    next_try = datetime.now(UTC) + HEAL_WAITS[used]
+    next_try = datetime.now(UTC) + HEAL_WAITS[min(used, len(HEAL_WAITS) - 1)]
     keeps = (
         "starting the revision again from the accepted version"
         if (stage.config_snapshot or {}).get("inputs", {}).get("revision")
+        else "reading its input files again"
+        if inputs is not None
         else "keeping the steps that finished"
     )
-    reason = f"{_PLAIN[code]} Trying again by itself (try {used + 1} of {MAX_HEALS}), {keeps}."
+    reason = f"{_PLAIN[code]} Trying again by itself (try {used + 1} of {limit}), {keeps}."
     await orchestrator.rerun_stage(
         db,
         app_state,
@@ -229,6 +409,9 @@ async def _schedule_heal(db, app_state, run, stage, code, used) -> None:
         user_id=None,
         reason=reason,
         start_after=next_try,
+        inputs=inputs,
+        fresh=inputs is not None,
+        max_heals=limit,
     )
     append_run_event(
         db,
@@ -237,7 +420,7 @@ async def _schedule_heal(db, app_state, run, stage, code, used) -> None:
         "stage.healing",
         {
             "attempt": used + 1,
-            "max_attempts": MAX_HEALS,
+            "max_attempts": limit,
             "next_try_at": next_try.isoformat(),
             "code": code,
             "reason": reason,
@@ -260,6 +443,8 @@ def _failed_reason(stage, kind: Kind, used: int) -> str:
             f"{_PLAIN[code]} The Platform could not plan another try: {blocked['message']} "
             "Fix that, then rerun the stage."
         )
+    if code in {FAILURE_STAGE_INPUT_MISSING, FAILURE_INPUT_ARTIFACT_MISSING}:
+        return str((stage.failure or {}).get("message"))
     if code == FAILURE_ABANDONED:
         return "A project manager abandoned this run. Rerun the stage to continue."
     if code == FAILURE_STAGE_TIME_LIMIT:
@@ -388,13 +573,15 @@ async def _stage_recovery(db, run, stage) -> Recovery:
         attempt = await heals_used(db, stage)
         if not attempt:
             return none
+        origin = await db.get(StageDecision, stage.origin_decision_id)
+        limit = int((origin.payload or {}).get("max_heals", MAX_HEALS))
         previous = await db.get(StageRun, stage.prior_stage_run_id)
         return Recovery(
             state="healing",
             reason=f"{_PLAIN.get(failure_code(previous), 'The stage failed.')} "
-            f"Trying again by itself (try {attempt} of {MAX_HEALS}).",
+            f"Trying again by itself (try {attempt} of {limit}).",
             attempt=attempt,
-            max_attempts=MAX_HEALS,
+            max_attempts=limit,
             next_try_at=_start_after(stage) if stage.status == "PENDING" else None,
             action="wait",
         )

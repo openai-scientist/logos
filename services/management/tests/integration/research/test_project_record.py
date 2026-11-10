@@ -9,7 +9,12 @@ from uuid import UUID, uuid4
 import pytest
 from logos_contract import EvidenceRecord, EvidenceRecords, Inputs, Intent
 from logos_contract.artifacts import PROJECT_VIEWS, ProjectViews
-from logos_contract.handoff import HANDOFF_SCHEMAS, EvidenceBundle
+from logos_contract.handoff import (
+    HANDOFF_SCHEMAS,
+    ConfirmationTier,
+    EvidenceBundle,
+    LaneCandidate,
+)
 from sqlalchemy import select
 
 import management.research.project_artifact as project_artifact
@@ -525,3 +530,75 @@ async def test_a_bundle_without_a_lock_digest_keeps_the_seal_digest(world):
 
     views = await views_sent(harness, db, await start_design(harness, db, second), fakes)
     assert tried_on(views, "subgroup_scan", SPLIT) == 1
+
+
+async def closed_execution(harness, db, run, *, verdicts=(), candidates=()):
+    """An accepted execution stage whose bundle holds the given main verdicts and candidates."""
+    stage = StageRun(
+        research_run_id=run.id,
+        stage_key="execution",
+        engine_key="execution",
+        status="ACCEPTED",
+        finished_at=datetime.now(UTC),
+    )
+    db.add(stage)
+    await db.flush()
+    bundle = EvidenceBundle(
+        id="bundle",
+        version=1,
+        confirmatory_results=[{"experiment_id": v["experiment_id"]} for v in verdicts],
+        verdicts=list(verdicts),
+        candidates=list(candidates),
+    )
+    await publish_json(
+        harness,
+        db,
+        run,
+        stage,
+        HANDOFF_SCHEMAS[EvidenceBundle],
+        bundle.model_dump(mode="json", by_alias=True),
+    )
+    return stage
+
+
+def next_research_lines(views: ProjectViews) -> list[str]:
+    return [line for line in views.open_work if line.startswith("next research")]
+
+
+async def test_a_closed_run_with_a_write_paper_verdict_and_a_candidate_proposes_two_studies(world):
+    harness, db, first, second, _ = world
+    verdict = {
+        "experiment_id": "E1",
+        "hypothesis_id": "H1",
+        "claim_key": CLAIM,
+        "verdict": "supported",
+        "gate": "primary",
+        "next_step": "write_paper",
+    }
+    fork = verdict | {"experiment_id": "E1-fork", "next_step": "replicate"}
+    candidate = LaneCandidate(
+        claim_key="remote_work|burnout|<0",
+        confirmation_tier=ConfirmationTier.reserve,
+        details={"card": {"id": "C1", "modifier": "site", "level": "north"}},
+    )
+    await closed_execution(harness, db, first, verdicts=[verdict, fork], candidates=[candidate])
+
+    views = await build_project_views(db, harness.app.state, second)
+
+    lines = next_research_lines(views)
+    assert len(lines) == 2  # the fork is not a main verdict
+    assert f"proposed from claim {CLAIM}" in lines[0] and "Write up the claim" in lines[0]
+    assert "proposed from candidate C1" in lines[1] and "on new data" in lines[1]
+    assert all("the researcher picks" in line for line in lines)
+    assert "supported" not in " ".join(lines)  # no verdict word reaches a run on the same rows
+    assert lines[0] in views.brief  # the brief's open work section lists it
+
+
+async def test_a_closed_run_with_no_verdict_and_no_candidate_proposes_nothing(world):
+    harness, db, first, second, _ = world
+    await closed_execution(harness, db, first)
+
+    views = await build_project_views(db, harness.app.state, second)
+
+    assert views is not None and next_research_lines(views) == []
+    assert not [r for r in await records_of(db, first) if r.kind == "proposal"]

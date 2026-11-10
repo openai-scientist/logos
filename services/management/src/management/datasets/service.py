@@ -34,6 +34,7 @@ from management.core.sessions import Principal
 from management.datasets.csv_inspection import DuplicateColumns, InvalidCsv, check_header
 from management.datasets.dataset_ingest import (
     StoredCsv,
+    content_hash_of,
     ensure_file_type_allowed,
     storage_key,
     store_csv,
@@ -205,9 +206,12 @@ async def receive_csv(
         with await _workbook_csv(file, max_bytes) as handle:
             key = storage_key(project_id, dataset_id, version_id)
             summary, stored = await store_csv(handle, store, key)
+            digest = await content_hash_of(handle, ".csv")
         # What is stored and downloaded is the CSV, so the name says so.
         filename = filename[: -len(extension)] + ".csv"
-        return StoredCsv(version_id, key, filename, summary, stored, file_type="Excel")
+        return StoredCsv(
+            version_id, key, filename, summary, stored, file_type="Excel", content_sha256=digest
+        )
     key = storage_key(project_id, dataset_id, version_id, extension)
     try:
         if extension == ".zip":
@@ -223,7 +227,10 @@ async def receive_csv(
     # Checked before storing so a refused file is never stored; again under the lock.
     ensure_file_type_allowed(data, file_type)
     stored = await store_file(file, store, key)
-    return StoredCsv(version_id, key, filename, summary, stored, file_type=file_type)
+    digest = await content_hash_of(file, filename)
+    return StoredCsv(
+        version_id, key, filename, summary, stored, file_type=file_type, content_sha256=digest
+    )
 
 
 def _import_filename(source: Source) -> str:
@@ -366,6 +373,7 @@ async def _import_csv(
     )
     with handle:
         summary, stored = await store_csv(handle, store, key)
+        digest = await content_hash_of(handle, ".csv")
     details, audit = _import_source(body.connection_id, saved, body.source, fetched_at)
     return StoredCsv(
         version_id,
@@ -376,4 +384,5 @@ async def _import_csv(
         source_type="connection",
         source_details=details,
         audit_details=audit,
+        content_sha256=digest,
     )

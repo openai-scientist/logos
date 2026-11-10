@@ -92,6 +92,10 @@ class ResearchRun(Base):
     validation_dataset_version_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("dataset_versions.id", ondelete="RESTRICT"), nullable=True
     )
+    # Project files sent to the dataset stage as the documentation of the dataset.
+    documentation_file_ids: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
+    )
     research_context_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("research_contexts.id", ondelete="RESTRICT"), nullable=True
     )
@@ -549,7 +553,7 @@ class ProjectRecord(Base):
     __table_args__ = (
         CheckConstraint(
             "kind IN ('stage_outcome', 'test', 'decision', 'answer', 'assumption', 'finding', "
-            "'note')",
+            "'note', 'proposal')",
             name="ck_project_records_kind",
         ),
         CheckConstraint(

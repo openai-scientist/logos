@@ -158,9 +158,30 @@ def tried_counts(records: Sequence[Any], run_id: str) -> list[TriedCount]:
     ]
 
 
+def next_research(records: Sequence[Any]) -> list[str]:
+    """The proposals of the newest run close, in code order, each with what code built it from.
+    They are proposals for the researcher to pick from, never the researcher's question."""
+    found = [
+        r
+        for r in records
+        if r.kind == "proposal" and isinstance((r.payload or {}).get("text"), str)
+    ]
+    if not found:
+        return []
+    closing = found[-1].stage_run_id
+    newest = sorted(
+        (r for r in found if r.stage_run_id == closing), key=lambda r: r.payload.get("index", 0)
+    )
+    return [
+        f"next research, proposed from {r.payload.get('proposal_source') or 'the run'} (the "
+        f"researcher picks): {r.payload['text']}"
+        for r in newest
+    ]
+
+
 def open_work(records: Sequence[Any], claims: Sequence[ClaimView]) -> list[str]:
-    """The gaps of the newest outcome of each stage that a later outcome did not close, and the
-    claims that no test settled."""
+    """The gaps of the newest outcome of each stage that a later outcome did not close, the
+    claims that no test settled, and the next research proposals of the newest run close."""
     newest: dict[str, Any] = {}
     for r in records:
         if r.kind == "stage_outcome":
@@ -175,7 +196,7 @@ def open_work(records: Sequence[Any], claims: Sequence[ClaimView]) -> list[str]:
         for c in claims
         if c.status in ("contested", "unresolved")
     ]
-    return lines
+    return lines + next_research(records)
 
 
 def lessons(records: Sequence[Any], min_runs: int) -> list[str]:

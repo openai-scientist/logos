@@ -1,5 +1,7 @@
 import asyncio
 import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
@@ -31,6 +33,14 @@ from logos_contract import (
     parse_schema_id,
     paths,
 )
+from logos_contract.artifacts import (
+    BLIND_END_ACCEPTED_PARAM,
+    InfoTier,
+    Signal,
+    SignalKind,
+    SignalRefs,
+    SignalSeverity,
+)
 from sqlalchemy import func, or_, select, update
 
 from management.access.service import ensure_writable_project, lock_project_scope
@@ -40,9 +50,11 @@ from management.core.roles import ProjectRole
 from management.datasets.dataset_ingest import dataset_download_path
 from management.datasets.models import Dataset, DatasetVersion
 from management.notifications.service import notify_project_members
+from management.projects.models import ProjectFile
 from management.projects.project_status import refresh_project_status
 from management.projects.settings_service import effective_section
 from management.research.case import (
+    connection_provenance,
     explores_dataset,
     problem_from_brief,
     restate_problem,
@@ -67,6 +79,7 @@ from management.research.healing import (
     aware,
 )
 from management.research.jobs.prior_unseals import LABELLED_ENGINES, prior_unseals
+from management.research.jobs.stage_models import stage_models
 from management.research.model_profiles import load_integrations, load_models
 from management.research.models import (
     ResearchRun,
@@ -82,8 +95,10 @@ from management.research.pi.findings import ReviewUnreadable, latest_review
 from management.research.pi.guidance import build_guidance, with_guidance
 from management.research.pi.obligations import carry_forward
 from management.research.pi.service import (
+    add_note,
     emit_attention,
     flush_consultations,
+    info_attention,
     pi_active,
     request_consultation,
     run_active,
@@ -116,6 +131,11 @@ from management.research.sample_input import (
     sample_refs,
 )
 from management.research.seal import data_card, latest_seal, to_contract, write_seal
+from management.research.signal_loops import (
+    accepted_blind_end_reason,
+    close_on_accept,
+    route_signals,
+)
 from management.research.stage_runs import (
     append_run_event,
     has_evidence_records,
@@ -193,6 +213,7 @@ async def start_research_run(
     pipeline_key=None,
     dataset_version=None,
     validation_version=None,
+    documentation_files=(),
     sample_input=False,
 ):
     """Start a run from its draft research case. Without a dataset and without a PI there is
@@ -232,6 +253,7 @@ async def start_research_run(
         validation_dataset_version_id=(
             validation_version.id if validation_version is not None else None
         ),
+        documentation_file_ids=[str(item.id) for item in documentation_files],
         status="running",
         pipeline_key=pipeline_key,
         interaction_mode=interaction_mode,
@@ -293,6 +315,7 @@ async def first_stage_inputs(db, app_state, run) -> Inputs:
             "description": dataset.description,
             "storage": version.storage,
             "disclosure": version.disclosure,
+            **connection_provenance(version.source_type, version.source_details),
         },
     }
     validation = (
@@ -300,20 +323,29 @@ async def first_stage_inputs(db, app_state, run) -> Inputs:
         if run.validation_dataset_version_id is not None
         else None
     )
+    documents = [await db.get(ProjectFile, UUID(file_id)) for file_id in run.documentation_file_ids]
+    extras = [
+        ExtraSource(artifact_id=str(d.id), role="documentation", filename=d.original_filename)
+        for d in documents
+    ]
     if validation is not None:
-        params[EXTRA_SOURCES_PARAM] = [
+        extras.insert(
+            0,
             ExtraSource(
                 artifact_id=str(validation.id),
                 role="validation",
                 filename=validation.original_filename,
-            ).model_dump(mode="json")
-        ]
-    if version.storage == "local":
-        return Inputs(params=params)  # the file stays on the runner's machine
+            ),
+        )
+    if extras:
+        params[EXTRA_SOURCES_PARAM] = [extra.model_dump(mode="json") for extra in extras]
+    document_refs = [_document_ref(app_state, engine_key, d) for d in documents]
+    if version.storage == "local":  # the data file stays on the runner's machine
+        return Inputs(params=params, artifacts=document_refs)
     refs = [dataset_ref(app_state, engine_key, version, primary=True)]
     if validation is not None:
         refs.append(dataset_ref(app_state, engine_key, validation, primary=False))
-    return Inputs(params=params, artifacts=refs)
+    return Inputs(params=params, artifacts=[*refs, *document_refs])
 
 
 async def _settle_from_accepted_dataset(db, app_state, run, first_key) -> None:
@@ -479,6 +511,20 @@ async def start_stage(
     if pi:
         inputs = with_guidance(inputs, await build_guidance(db, run, stage.stage_key))
     models, integrations = await _engine_keys(db, app_state, caps)
+    if stage.engine == "execution":
+        if blind_reason := await accepted_blind_end_reason(db, run):
+            inputs = inputs.model_copy(
+                update={"params": {**inputs.params, BLIND_END_ACCEPTED_PARAM: blind_reason}}
+            )
+        inputs = inputs.model_copy(
+            update={
+                "stage_models": await stage_models(
+                    db,
+                    run,
+                    current=(stage.stage_key, {r: getattr(models, r) for r in ("stage", "review")}),
+                )
+            }
+        )
     platform = await load_platform_settings(db)
     remaining = tokens_left(run)
     engine_settings = {
@@ -765,6 +811,14 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
         except Exception:
             logger.warning("No iteration summary for stage run %s", stage_run.id, exc_info=True)
     if (
+        changed
+        and stage_run.status == "COMPLETED"
+        and app_state is not None
+        and await route_signals(db, app_state, run, stage_run)
+    ):
+        await db.flush()
+        return after_commit  # the Platform sent the stage back by the signal table: nobody is asked
+    if (
         event.type == "run.cost"
         and stage_run.status == "RUNNING"
         and app_state is not None
@@ -783,6 +837,11 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
         if opened_gate is not None:
             await _attention(db, run, stage_run)  # the researcher owns every gate
         elif changed and stage_run.status == "COMPLETED":
+            missing = await missing_next_input(db, app_state, run, stage_run)
+            if missing is not None:
+                await _end_on_missing_input(db, run, stage_run, missing)
+                await db.flush()
+                return after_commit
             await request_consultation(db, app_state, run, "stage_outcome", stage_run=stage_run)
             config = stage_config(app_state, run, stage_run.stage_key)
             if authority_for(run, "stage_outcome", config) == "researcher":
@@ -897,6 +956,18 @@ def dataset_ref(app_state, engine_key, version, *, primary) -> ArtifactRef:
     )
 
 
+def _document_ref(app_state, engine_key, document) -> ArtifactRef:
+    """A project file a run names as documentation: the input an extra source points at."""
+    return ArtifactRef(
+        artifact_id=str(document.id),
+        schema=PLATFORM_DATASET,
+        version=1,
+        sha256=document.sha256,
+        primary=False,
+        download_url=f"{_engine_api_base(app_state)}/internal/engines/{engine_key}/files/{document.id}",
+    )
+
+
 def artifact_ref(app_state, engine_key, artifact, *, primary=True):
     return ArtifactRef(
         artifact_id=str(artifact.id),
@@ -946,37 +1017,11 @@ async def accept_stage(
     artifact = await db.get(RunArtifact, UUID(primary_id)) if primary_id else None
     if artifact is None or artifact.stage_run_id != stage_run.id:
         raise APIError(409, "ARTIFACT_NOT_READY", "Published primary artifact is missing")
-    if next_config:
-        caps = await engine_capabilities(app_state, next_config.engine)
-        takes = {parse_schema_id(schema) for schema in caps.input_schemas}
-        # The next engine may read another artifact of this stage instead of its primary: the
-        # execution stage publishes its evidence bundle as primary and the result package that
-        # the writing stage reads beside it.
-        others = await _latest_by_schema(db, stage_run.id, skip_id=artifact.id)
-        if parse_schema_id(artifact.schema_id) not in takes and not any(
-            parse_schema_id(schema) in takes for schema in others
-        ):
-            raise APIError(
-                409,
-                "SCHEMA_MISMATCH",
-                "Next engine accepts neither the primary artifact schema nor any other artifact "
-                "of this stage",
-            )
-    extra_refs = await _extra_input_refs(db, app_state, run, stage_run, artifact, next_config)
-    if next_config:
-        have = {
-            parse_schema_id(artifact.schema_id),
-            *(parse_schema_id(r.schema_id) for r in extra_refs),
-        }
-        if missing := [s for s in caps.required_input_schemas if parse_schema_id(s) not in have]:
-            raise APIError(
-                409,
-                "NEXT_STAGE_INPUT_MISSING",
-                f"The {next_config.stage_key} stage cannot start: this stage did not produce "
-                f"{', '.join(missing)}. Send this stage back so it can finish what is missing; "
-                "accepting it now would only stop the next stage at once.",
-                reason="next_stage_input_missing",
-            )
+    extra_refs, missing = await _next_stage_inputs(
+        db, app_state, run, stage_run, artifact, pipeline, index, next_config
+    )
+    if missing is not None:
+        raise missing.error()
     # Accepting the dataset stage settles the case. When the researcher is exploring, the brief's
     # chosen question is the problem: read it before anything changes, so a missing one leaves the
     # stage completed. Otherwise the researcher's problem stands. A dataset stage redone after the
@@ -993,6 +1038,7 @@ async def accept_stage(
     # until the charter settles; the next stage waits with its inputs.
     holding = settling and from_brief and run.charter_status == "pending"
     transition(stage_run, "accept")
+    await close_on_accept(db, run, stage_run, reason)
     if holding:
         set_problem(run, problem)
     elif settling:
@@ -1015,6 +1061,7 @@ async def accept_stage(
                 snapshot_sha256=version.sha256,
                 card_sha256=card.sha256,
                 storage=version.storage,
+                **connection_provenance(version.source_type, version.source_details),
             ),
         )
     await write_seal(db, app_state, run, stage_run, artifact)
@@ -1097,6 +1144,209 @@ async def begin_after_charter(db, app_state, run, waiting=None) -> None:
     config, _, _ = _pipeline_config(app_state, run, waiting.stage_key)
     inputs = Inputs.model_validate(waiting.config_snapshot["inputs"])
     await start_stage(db, app_state, run, config, inputs=inputs, pending_row=waiting)
+
+
+@dataclass(frozen=True)
+class MissingInput:
+    """What the next stage lacks: the schemas, and the sentence that tells the user what to do."""
+
+    schemas: tuple[str, ...]
+    message: str
+
+    def error(self) -> APIError:
+        return APIError(
+            409, "NEXT_STAGE_INPUT_MISSING", self.message, reason="next_stage_input_missing"
+        )
+
+
+async def find_missing_input(
+    db,
+    app_state,
+    caps,
+    stage_key,
+    refs,
+    *,
+    accepting: str | None = None,
+    also: Sequence[str] = (),
+) -> MissingInput | None:
+    """What keeps `stage_key` from starting: an input its engine requires that `refs` do not hold,
+    or a stored file that is gone; None when it can start. `accepting` is the stage being accepted;
+    without it the refs are the stored inputs of a stage that starts again (send back, rerun).
+    `also` lists more schemas the refs must hold, beyond the engine's required inputs."""
+    store = app_state.file_store
+    by_schema: dict[tuple[str, int], list[ArtifactRef]] = {}
+    for ref in refs:
+        by_schema.setdefault(parse_schema_id(ref.schema_id), []).append(ref)
+    needed = [
+        *caps.required_input_schemas,
+        *(s for s in also if s not in caps.required_input_schemas),
+    ]
+    missing = [s for s in needed if parse_schema_id(s) not in by_schema]
+    if missing and accepting is not None:
+        return MissingInput(
+            tuple(missing),
+            f"The {stage_key} stage cannot start: this stage did not produce "
+            f"{', '.join(missing)}. Send this stage back so it can finish what is missing; "
+            "accepting it now would only stop the next stage at once.",
+        )
+    if missing:
+        return MissingInput(
+            tuple(missing),
+            f"The {stage_key} stage cannot start again: its inputs hold no {', '.join(missing)}. "
+            "Send back the stage that makes it, then try again.",
+        )
+    for schema in needed:
+        producer = accepting
+        for ref in by_schema[parse_schema_id(schema)]:
+            artifact = await db.get(RunArtifact, UUID(ref.artifact_id))
+            if artifact is not None and await store.exists(artifact.storage_key):
+                break
+            if artifact is not None and artifact.stage_run_id is not None:
+                made_by = await db.get(StageRun, artifact.stage_run_id)
+                producer = made_by.stage_key if made_by else producer
+        else:
+            made = f", made by the {producer} stage," if producer else ""
+            back = f"the {producer} stage" if producer else "the stage that made it"
+            return MissingInput(
+                (schema,),
+                f"The {stage_key} stage cannot start: {schema}{made} is no longer stored. "
+                f"Send {back} back so it makes the file again.",
+            )
+    return None
+
+
+async def require_stage_inputs(
+    db,
+    app_state,
+    caps,
+    stage_key,
+    refs,
+    *,
+    accepting: str | None = None,
+    also: Sequence[str] = (),
+) -> None:
+    """Refuse to start `stage_key` unless `refs` hold every input it needs."""
+    found = await find_missing_input(
+        db, app_state, caps, stage_key, refs, accepting=accepting, also=also
+    )
+    if found is not None:
+        raise found.error()
+
+
+async def _next_stage_inputs(
+    db, app_state, run, stage_run, artifact, pipeline, index, next_config
+) -> tuple[list[ArtifactRef], MissingInput | None]:
+    """The extra input refs of the next stage and what it would lack if this stage were accepted.
+    Raises when the next engine cannot be asked or takes no artifact of this stage."""
+    if not next_config:
+        return [], None
+    caps = await engine_capabilities(app_state, next_config.engine)
+    takes = {parse_schema_id(schema) for schema in caps.input_schemas}
+    # The next engine may read another artifact of this stage instead of its primary: the
+    # execution stage publishes its evidence bundle as primary and the result package that
+    # the writing stage reads beside it.
+    others = await _latest_by_schema(db, stage_run.id, skip_id=artifact.id)
+    if parse_schema_id(artifact.schema_id) not in takes and not any(
+        parse_schema_id(schema) in takes for schema in others
+    ):
+        raise APIError(
+            409,
+            "SCHEMA_MISMATCH",
+            "Next engine accepts neither the primary artifact schema nor any other artifact "
+            "of this stage",
+        )
+    extra_refs = await _extra_input_refs(db, app_state, run, stage_run, artifact, next_config)
+    missing = await find_missing_input(
+        db,
+        app_state,
+        caps,
+        next_config.stage_key,
+        [artifact_ref(app_state, next_config.engine, artifact), *extra_refs],
+        accepting=stage_run.stage_key,
+        also=await _read_from_this_stage(app_state, pipeline[index].engine, caps),
+    )
+    return extra_refs, missing
+
+
+async def missing_next_input(db, app_state, run, stage_run) -> MissingInput | None:
+    """What the next stage would lack if this completed stage were accepted, by the check
+    ``accept_stage`` makes. None when nothing is missing, and when the check cannot be made (the
+    engine is down, say): the usual path then handles the stage."""
+    pipeline = app_state.settings.pipelines[run.pipeline_key]
+    index = next(i for i, config in enumerate(pipeline) if config.stage_key == stage_run.stage_key)
+    next_config = pipeline[index + 1] if index + 1 < len(pipeline) else None
+    primary_id = stage_run.config_snapshot.get("published_artifact_id")
+    artifact = await db.get(RunArtifact, UUID(primary_id)) if primary_id else None
+    if next_config is None or artifact is None:
+        return None
+    try:
+        _, missing = await _next_stage_inputs(
+            db, app_state, run, stage_run, artifact, pipeline, index, next_config
+        )
+    except APIError:
+        return None
+    return missing
+
+
+async def _end_on_missing_input(db, run, stage_run, missing: MissingInput) -> None:
+    """A completed stage the next one cannot start from: nobody can accept it, so the PI is not
+    asked. The primary artifact carries a stage_gap signal. A researcher is told what is missing;
+    an automatic run ends here as completed with the gap recorded."""
+    artifact = await db.get(RunArtifact, UUID(stage_run.config_snapshot["published_artifact_id"]))
+    signal = Signal(
+        kind=SignalKind.stage_gap,
+        layer="L2",
+        severity=SignalSeverity.major,
+        stage=stage_run.stage_key,
+        refs=SignalRefs(object="next_stage_input"),
+        info_tier=InfoTier.i0,
+        detail=missing.message,
+    )
+    metadata = dict(artifact.artifact_metadata or {})
+    metadata["signals"] = [*(metadata.get("signals") or []), signal.model_dump(mode="json")]
+    artifact.artifact_metadata = metadata
+    words = {"missing": list(missing.schemas), "text": missing.message}
+    reason = {"kind": "stage_outcome", "reason": "next_stage_input_missing"}
+    if run.interaction_mode != "auto":
+        await emit_attention(db, run, stage_run, reason | words)
+        return
+    append_run_event(
+        db,
+        run,
+        stage_run,
+        "decision.recorded",
+        {
+            "action": "end",
+            "policy": "missing_next_stage_input",
+            "missing": list(missing.schemas),
+            "gap": missing.message,
+        },
+        actor="system",
+    )
+    add_note(db, run, "observation", missing.message, "pi", stage_key=stage_run.stage_key)
+    info_attention(db, run, stage_run, reason | words)
+    before = run.status
+    run.status, run.finished_at = "completed", datetime.now(UTC)
+    record_audit(
+        db,
+        actor_user_id=None,
+        action="run.status_changed",
+        resource_type="run",
+        resource_id=run.id,
+        project_id=run.project_id,
+        details={"before": before, "after": "completed"},
+    )
+
+
+async def _read_from_this_stage(app_state, engine, next_caps) -> list[str]:
+    """What the next engine reads from the stage before it and the engine of this stage makes."""
+    if not next_caps.reads_from_previous:
+        return []
+    made = {
+        parse_schema_id(o.schema_id)
+        for o in (await engine_capabilities(app_state, engine)).output_schemas
+    }
+    return [s for s in next_caps.reads_from_previous if parse_schema_id(s) in made]
 
 
 async def _latest_by_schema(db, stage_run_id, skip_id=None) -> dict[str, RunArtifact]:
@@ -1459,6 +1709,7 @@ async def send_back(
     consultation_id=None,
     mode: Literal["revise", "redo"] | None = None,
     findings=(),
+    start_after: datetime | None = None,
 ):
     """Send a COMPLETED or ACCEPTED stage back to `target_stage_key`: a new iteration.
 
@@ -1467,7 +1718,8 @@ async def send_back(
     is PENDING or RUNNING; a finished run is reopened.
     `redo` starts the target again with the note as feedback. `revise` asks it to change its
     last published artifact where `findings` (objects with locator, issue, suggestion, severity,
-    category) point; without `mode`, findings mean revise and none mean redo.
+    category) point; without `mode`, findings mean revise and none mean redo. With `start_after`
+    the new stage row waits for the sweep (see `start_stage`).
     Returns the decision; the new stage run has it as `origin_decision_id`.
     """
     findings = list(findings)
@@ -1510,6 +1762,13 @@ async def send_back(
     rows = await _stage_runs(db, run)
     same_target = [row for row in rows if row.stage_key == target_stage_key]
     last = same_target[-1]
+    await require_stage_inputs(
+        db,
+        app_state,
+        caps,
+        target_stage_key,
+        Inputs.model_validate(last.config_snapshot["inputs"]).artifacts,
+    )
     revision_findings: list[Finding] = []
     if mode == "redo" and findings:
         raise APIError(
@@ -1629,6 +1888,7 @@ async def send_back(
         inputs=inputs,
         prior_stage_run_id=last.id,
         origin_decision_id=decision.id,
+        start_after=start_after,
     )
     return decision
 
@@ -1645,10 +1905,13 @@ async def rerun_stage(
     consultation_id=None,
     start_after: datetime | None = None,
     fresh: bool = False,
+    inputs: Inputs | None = None,
+    max_heals: int | None = None,
 ):
-    """Start a FAILED or STOPPED stage again in the same iteration with the same inputs.
-    With `start_after` the new row waits for the sweep (see `start_stage`). With `fresh` the
-    engine starts from step 1 instead of keeping the finished steps."""
+    """Start a FAILED or STOPPED stage again in the same iteration with the same inputs, or with
+    `inputs` when the caller read them again. With `start_after` the new row waits for the sweep
+    (see `start_stage`). With `fresh` the engine starts from step 1 instead of keeping the
+    finished steps. `max_heals` is the automatic-rerun bound the decision records."""
     if stage_run.status not in {"FAILED", "STOPPED"}:
         raise APIError(409, "STAGE_STATE_CONFLICT", "Stage has not failed or stopped")
     run = await db.get(ResearchRun, stage_run.research_run_id)
@@ -1659,13 +1922,17 @@ async def rerun_stage(
         raise APIError(409, "STAGE_STATE_CONFLICT", "Stage was already started again")
     await _require_no_other_active_run(db, run)
     config, _, _ = _pipeline_config(app_state, run, stage_run.stage_key)
+    caps = None
     try:
-        reuses = (await engine_capabilities(app_state, config.engine)).reuses_prior_run
+        caps = await engine_capabilities(app_state, config.engine)
+        reuses = caps.reuses_prior_run
     except APIError as exc:
         if start_after is None or exc.code != "ENGINE_UNAVAILABLE":
             raise
         reuses = True  # the engine is down; an engine that reuses nothing ignores the prior run
-    inputs = Inputs.model_validate(stage_run.config_snapshot["inputs"])
+    inputs = inputs or Inputs.model_validate(stage_run.config_snapshot["inputs"])
+    if caps is not None:
+        await require_stage_inputs(db, app_state, caps, stage_run.stage_key, inputs.artifacts)
     lost = (stage_run.failure or {}).get("code") == FAILURE_ENGINE_RUN_LOST
     if fresh:
         inputs = inputs.model_copy(update={"prior_engine_run_id": None})
@@ -1681,6 +1948,7 @@ async def rerun_stage(
         reason=reason,
         payload=({"decided_by": decided_by} if decided_by else {})
         | ({"fresh": True} if fresh else {})
+        | ({"max_heals": max_heals} if max_heals is not None else {})
         | _consultation_payload(consultation_id),
     )
     db.add(decision)

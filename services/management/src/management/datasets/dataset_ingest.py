@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from fastapi.concurrency import run_in_threadpool
 from logos_contract import LocalDatasetRegistration
+from logos_contract.data_content import content_sha256_of_stream
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -51,6 +52,9 @@ class StoredCsv:
     # may leave it.
     runner_id: UUID | None = None
     disclosure: str = "standard"
+    # The normalised content hash of a delimited text file (`logos_contract.data_content`); None
+    # for any other format and for a local file, whose bytes the Platform does not read.
+    content_sha256: str | None = None
 
 
 def storage_key(
@@ -179,6 +183,12 @@ async def store_csv(handle: IO[bytes], store: FileStore, key: str) -> tuple[CsvS
     return summary, await store_file(handle, store, key)
 
 
+async def content_hash_of(handle: IO[bytes], filename: str) -> str | None:
+    """The content hash of a file that was already checked; None when its format has none."""
+    handle.seek(0)
+    return await run_in_threadpool(content_sha256_of_stream, handle, filename)
+
+
 async def store_file(handle: IO[bytes], store: FileStore, key: str) -> StoredFile:
     """Store a file that was already checked, byte for byte. Nothing is stored when it raises."""
     handle.seek(0)
@@ -242,6 +252,7 @@ def _version(dataset_id: UUID, number: int, csv: StoredCsv, user_id: UUID) -> Da
         original_filename=csv.filename,
         size_bytes=csv.stored.size_bytes,
         sha256=csv.stored.sha256,
+        content_sha256=csv.content_sha256,
         row_count=csv.summary.row_count,
         column_names=csv.summary.column_names,
         source_type=csv.source_type,

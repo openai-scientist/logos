@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
+from logos_contract import ConsultationResult, FailureInfo
 from sqlalchemy import select
 
 from management.core.errors import APIError
@@ -12,7 +13,7 @@ from management.research.orchestrator import resume_interrupted_runs
 from management.research.pi import apply as pi_apply
 from management.research.pi import service as pi_service
 from management.research.pi.service import PI_ANSWER_TIMEOUT, sweep
-from tests.helpers.pi_env import decided, next_outcome, pi_env
+from tests.helpers.pi_env import blocked_outcome, blocking, decided, next_outcome, pi_env
 
 pytestmark = pytest.mark.slow
 
@@ -173,6 +174,37 @@ async def test_auto_pi_failing_on_the_outcome_is_retried_then_the_fallback_accep
         assert len(env.fakes["experiment_design"].requests) == 1
         await sweep(env.harness.app.state)  # no third try
         assert len(await _kinds(env, "stage_outcome")) == 2
+
+
+async def test_auto_pi_answer_refused_at_its_one_step_ends_with_the_stage_accepted_and_the_risk(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(pi_service, "CHARTER_RETRY_DELAY", timedelta(0))
+    async with pi_env(tmp_path, "auto", scripted=False) as env:
+        findings = blocking("greeting.text", "F1", "A reader sees no sign the greeting was chosen")
+        outcome = await blocked_outcome(env, findings)
+        assert outcome.settings.pi_steps_by_kind["stage_outcome"] == 1
+        refused = FailureInfo(code="step_limit", message="pi did not call decide within 1 steps")
+        for _ in range(2):  # the first answer and the one retry are both refused by the guards
+            request = next_outcome(env)
+            result = ConsultationResult(
+                consultation_id=request.consultation_id, status="failed", failure=refused
+            )
+            assert (await env.pi.respond(request, result)).status_code == 200
+            await sweep(env.harness.app.state)
+        outcomes = await _kinds(env, "stage_outcome")
+        assert sorted(c.status for c in outcomes) == ["applied", "failed"]
+        (decision,) = await env.rows(StageDecision, StageDecision.action == "accept")
+        assert decision.actor == "system"
+        assert decision.reason == "auto fallback: the PI could not answer (pi_failed)"
+        (applied,) = [c for c in outcomes if c.status == "applied"]
+        assert "F1: A reader sees no sign the greeting was chosen" in applied.result["handoff"][1]
+        run = await _run(env)
+        assert run.status == "running"
+        (item,) = run.obligations
+        assert (item["finding_id"], item["status"]) == ("F1", "open")
+        assert item["target_stage_key"] == "experiment_design"
+        assert len(env.fakes["experiment_design"].requests) == 1
 
 
 async def test_auto_pi_failing_once_on_the_outcome_is_retried_and_decides(tmp_path, monkeypatch):

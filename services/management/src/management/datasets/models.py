@@ -81,6 +81,9 @@ class DatasetVersion(Base):
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Hash of the data, not of the bytes: a file saved again with its rows in another order, other
+    # line ends or another encoding keeps it. None when the format has none or the file is local.
+    content_sha256: Mapped[str | None] = mapped_column(String(64), index=True)
     row_count: Mapped[int] = mapped_column(Integer, nullable=False)
     column_names: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     source_type: Mapped[str] = mapped_column(

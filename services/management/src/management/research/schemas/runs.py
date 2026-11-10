@@ -93,6 +93,14 @@ class RunCreate(BaseModel):
             "on it. Needs dataset_version_id."
         ),
     )
+    documentation_file_ids: list[UUID] = Field(
+        default_factory=list,
+        max_length=10,
+        description=(
+            "PDF files of this project (POST /projects/{id}/files) that document the dataset, "
+            "such as a codebook. The dataset stage reads them. Needs dataset_version_id."
+        ),
+    )
     domains: list[str] = Field(
         default_factory=list,
         description="List of academic/scientific domains",

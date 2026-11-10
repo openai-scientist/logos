@@ -737,6 +737,103 @@ async def test_a_validation_version_that_cannot_be_used_is_refused_with_a_code(e
     assert code == "VALIDATION_SOURCE_NEEDS_DATASET"
 
 
+async def _project_file(client, session, project, filename="codebook.pdf", content=b"%PDF-1.7 x"):
+    uploaded = await client.post(
+        f"{PROJECTS}/{project['id']}/files",
+        files={"file": (filename, content)},
+        headers=_headers(session),
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    return uploaded.json()["data"]
+
+
+async def test_a_pdf_of_the_project_goes_to_the_dataset_stage_as_its_documentation(env):
+    harness, client, session, project, version, fakes = env
+    codebook = await _project_file(client, session, project)
+    started = await _start(
+        client,
+        session,
+        project,
+        dataset_version_id=version["id"],
+        documentation_file_ids=[codebook["id"]],
+        intent=EXPLORE,
+    )
+    assert started.status_code == 201, started.text
+    (request,) = fakes["dataset"].requests
+    assert request.inputs.params["extra_sources"] == [
+        {
+            "artifact_id": codebook["id"],
+            "role": "documentation",
+            "filename": "codebook.pdf",
+            "licence": None,
+        }
+    ]
+    assert [(a.artifact_id, a.primary) for a in request.inputs.artifacts] == [
+        (version["id"], True),
+        (codebook["id"], False),
+    ]
+    ref = request.inputs.artifacts[1]
+    assert ref.schema_id == PLATFORM_DATASET and ref.sha256 == codebook["sha256"]
+    path = ref.download_url[ref.download_url.index("/api/v1/") :]
+    assert path.endswith(f"/internal/engines/dataset/files/{codebook['id']}")
+    key = {"X-Service-Key": "test-service-key"}
+    downloaded = await client.get(path, headers=key)
+    assert downloaded.status_code == 200 and downloaded.content == b"%PDF-1.7 x"
+
+    other = await _project_file(client, session, project, filename="notes.pdf")
+    unnamed = path.replace(codebook["id"], other["id"])
+    assert (await client.get(unnamed, headers=key)).status_code == 404
+    other_stage = path.replace("/dataset/files/", "/hypothesis/files/")
+    assert (await client.get(other_stage, headers=key)).status_code == 404
+
+
+async def test_documentation_that_cannot_be_used_is_refused_with_a_code(env):
+    _, client, session, project, version, _ = env
+    other = await create_project(client, session, name="Other project")
+    foreign = await _project_file(client, session, other)
+    pdf = await _project_file(client, session, project)
+    table = await _project_file(
+        client, session, project, filename="codebook.csv", content=b"name,label\nage,Age\n"
+    )
+
+    async def refused(status, **body):
+        response = await _start(client, session, project, **body)
+        assert response.status_code == status, response.text
+        return response.json()["error"]["code"], response.json()["message"]
+
+    used = {"dataset_version_id": version["id"], "intent": EXPLORE}
+    code, _ = await refused(404, documentation_file_ids=[foreign["id"]], **used)
+    assert code == "NOT_FOUND"
+    code, message = await refused(422, documentation_file_ids=[table["id"]], **used)
+    assert code == "DOCUMENTATION_NOT_PDF"
+    assert ".zip" in message
+    code, _ = await refused(
+        422, documentation_file_ids=[pdf["id"]], problem="Does school explain scores?"
+    )
+    assert code == "DOCUMENTATION_NEEDS_DATASET"
+
+
+async def test_a_file_used_as_documentation_cannot_be_deleted(env):
+    _, client, session, project, version, _ = env
+    codebook = await _project_file(client, session, project)
+    free = await _project_file(client, session, project, filename="notes.pdf")
+    started = await _start(
+        client,
+        session,
+        project,
+        dataset_version_id=version["id"],
+        documentation_file_ids=[codebook["id"]],
+        intent=EXPLORE,
+    )
+    assert started.status_code == 201, started.text
+    files = f"{PROJECTS}/{project['id']}/files"
+    deleted = await client.delete(f"{files}/{codebook['id']}", headers=_headers(session))
+    assert deleted.status_code == 409
+    assert deleted.json()["error"]["code"] == "FILE_IN_USE"
+    unused = await client.delete(f"{files}/{free['id']}", headers=_headers(session))
+    assert unused.status_code == 200, unused.text
+
+
 async def test_a_dataset_used_as_a_validation_source_cannot_be_deleted(env):
     _, client, session, project, version, _ = env
     uploaded = await upload_dataset(

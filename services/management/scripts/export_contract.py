@@ -430,6 +430,13 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "known_risks": ["F2: leakage on H1; the next stage checks the split first."],
         },
         "NoteDraft": {"kind": "lesson", "text": "Name baselines early"},
+        "ResearchProposal": {
+            "proposal_id": "P1",
+            "text": "Test the claim remote_work|job_satisfaction|>0 again on new data: only a test "
+            "on an independent data file can settle it.",
+            "source": "claim remote_work|job_satisfaction|>0",
+            "reason": "It answers the case directly.",
+        },
         "TraceStep": pi_result["trace"][0],
         "ConsultationResult": pi_result,
         "ClaimSource": claim_source,
@@ -506,6 +513,12 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "claim_scope": "a1b2c3d4e5f6",
             "run_ids": ["r1"],
             "count": 1,
+        },
+        "StageModelUse": {
+            "stage_key": "dataset",
+            "role": "stage",
+            "provider": "openai",
+            "model": "gpt-5",
         },
         "ReviewPolicy": {"max_auto_revisions": 2},
         "ActionType": {"name": "experiment_design.lock_plan", "group": "pinned", "floor": None},

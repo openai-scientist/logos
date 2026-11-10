@@ -1,5 +1,5 @@
-"""A stage run of experiment design or execution is told which claims earlier runs of the same owner
-already unsealed on the same dataset file: run ids and counts, never a result."""
+"""A stage run of experiment design or execution is told which claims earlier runs already unsealed
+on the same data: the owner's own runs by id, other owners' runs as a count only, never a result."""
 
 import json
 from datetime import UTC, datetime
@@ -50,7 +50,9 @@ def shows_estimate(value) -> bool:
     return str(MARKER) in json.dumps(value, default=str)
 
 
-async def version_of(db, run, sha: str = FILE_SHA) -> DatasetVersion:
+async def version_of(
+    db, run, sha: str = FILE_SHA, content_sha: str | None = None
+) -> DatasetVersion:
     dataset = Dataset(
         project_id=run.project_id, name=f"d-{uuid4()}", created_by_user_id=run.created_by_user_id
     )
@@ -63,6 +65,7 @@ async def version_of(db, run, sha: str = FILE_SHA) -> DatasetVersion:
         original_filename="d.csv",
         size_bytes=1,
         sha256=sha,
+        content_sha256=content_sha,
         row_count=1,
         column_names=["a"],
         source_type="upload",
@@ -122,7 +125,9 @@ async def unseal_with_plan(harness, db, run, plan: dict | None) -> None:
     await db.flush()
 
 
-async def unsealed_run(harness, db, source, *, plan: dict | None, sha: str = FILE_SHA, owner=None):
+async def unsealed_run(
+    harness, db, source, *, plan: dict | None, sha: str = FILE_SHA, owner=None, content_sha=None
+):
     """A completed run of `source`'s project with an accepted plan and an unsealed envelope."""
     run = ResearchRun(
         project_id=source.project_id,
@@ -131,7 +136,7 @@ async def unsealed_run(harness, db, source, *, plan: dict | None, sha: str = FIL
         status="completed",
         pipeline_key="default",
         token_budget=1,
-        dataset_version_id=(await version_of(db, source, sha)).id,
+        dataset_version_id=(await version_of(db, source, sha, content_sha)).id,
     )
     db.add(run)
     await db.flush()
@@ -172,6 +177,13 @@ async def world(tmp_path):
         yield harness, db, first, second, fakes
 
 
+async def new_stranger(db) -> User:
+    stranger = User(email=f"s-{uuid4()}@example.com", email_normalized=f"s-{uuid4()}@example.com")
+    db.add(stranger)
+    await db.flush()
+    return stranger
+
+
 async def start_design(harness, db, run):
     config = harness.app.state.settings.pipelines["default"][1]
     assert config.engine in LABELLED_ENGINES
@@ -207,11 +219,9 @@ async def test_no_estimate_reaches_the_request_and_the_matcher_would_find_one(wo
     assert shows_estimate(leaked)
 
 
-async def test_only_unsealed_runs_of_the_same_owner_on_the_same_file_count(world):
+async def test_only_unsealed_runs_on_the_same_data_count(world):
     harness, db, first, second, _ = world
-    stranger = User(email="s@example.com", email_normalized="s@example.com")
-    db.add(stranger)
-    await db.flush()
+    stranger = await new_stranger(db)
     await unsealed_run(harness, db, first, plan=plan_body("x|y|>0"), owner=stranger.id)
     await unsealed_run(harness, db, first, plan=plan_body("o|p|>0"), sha="e" * 64)
     unsealed_not = await unsealed_run(harness, db, first, plan=plan_body("u|v|>0"))
@@ -223,7 +233,7 @@ async def test_only_unsealed_runs_of_the_same_owner_on_the_same_file_count(world
 
     found = await prior_unseals(db, harness.app.state, second)
 
-    assert sorted(p.claim_key for p in found) == ["b|c|<0", CLAIM]
+    assert sorted(p.claim_key for p in found) == ["b|c|<0", CLAIM, "x|y|>0"]
 
 
 async def test_a_run_whose_plan_cannot_be_read_is_counted_under_an_empty_key(world):
@@ -243,3 +253,85 @@ async def test_a_run_without_a_dataset_is_told_nothing(world):
     second.dataset_version_id = None
 
     assert await prior_unseals(db, harness.app.state, second) == []
+
+
+async def test_a_file_saved_again_counts_by_its_content_hash_and_a_changed_cell_does_not(world):
+    harness, db, first, second, _ = world
+    content = "c" * 64
+    saved_again = await unsealed_run(
+        harness, db, first, plan=plan_body("r|s|>0"), sha="d" * 64, content_sha=content
+    )
+    await unsealed_run(
+        harness, db, first, plan=plan_body("t|u|>0"), sha="e" * 64, content_sha="9" * 64
+    )
+    (await db.get(DatasetVersion, second.dataset_version_id)).content_sha256 = content
+    await db.flush()
+
+    found = await prior_unseals(db, harness.app.state, second)
+
+    assert sorted(p.claim_key for p in found) == ["b|c|<0", CLAIM, "r|s|>0"]
+    (again,) = [p for p in found if p.claim_key == "r|s|>0"]
+    assert again.run_ids == [str(saved_again.id)] and again.content_sha256 == content
+
+
+async def test_another_owners_run_on_a_saved_again_copy_counts_and_a_changed_cell_does_not(world):
+    harness, db, first, second, _ = world
+    content = "c" * 64
+    stranger = await new_stranger(db)
+    other = await unsealed_run(
+        harness,
+        db,
+        first,
+        plan=plan_body(CLAIM),
+        sha="d" * 64,
+        content_sha=content,
+        owner=stranger.id,
+    )
+    await unsealed_run(
+        harness,
+        db,
+        first,
+        plan=plan_body("t|u|>0"),
+        sha="e" * 64,
+        content_sha="9" * 64,
+        owner=stranger.id,
+    )
+    (await db.get(DatasetVersion, second.dataset_version_id)).content_sha256 = content
+    await db.flush()
+
+    found = await prior_unseals(db, harness.app.state, second)
+
+    assert sorted(p.claim_key for p in found) == ["b|c|<0", CLAIM]
+    (shared,) = [p for p in found if p.claim_key == CLAIM]
+    assert (shared.count, shared.other_owner_count, shared.run_ids) == (2, 1, [str(first.id)])
+    (own_only,) = [p for p in found if p.claim_key == "b|c|<0"]
+    assert (own_only.count, own_only.other_owner_count) == (1, 0)
+    assert str(other.id) not in json.dumps([p.model_dump(mode="json") for p in found])
+
+
+async def test_a_claim_only_other_owners_unsealed_is_counted_without_any_id(world):
+    harness, db, first, second, _ = world
+    stranger = await new_stranger(db)
+    await unsealed_run(harness, db, first, plan=plan_body("x|y|>0"), owner=stranger.id)
+
+    found = await prior_unseals(db, harness.app.state, second)
+
+    (only,) = [p for p in found if p.claim_key == "x|y|>0"]
+    assert (only.run_ids, only.count, only.other_owner_count) == ([], 1, 1)
+
+
+async def test_the_request_to_the_engine_holds_no_other_owner_id_email_or_run_id(world):
+    harness, db, first, second, fakes = world
+    stranger = await new_stranger(db)
+    other = await unsealed_run(harness, db, first, plan=plan_body("x|y|>0"), owner=stranger.id)
+
+    await start_design(harness, db, second)
+
+    wire = fakes[DESIGN].requests[-1].to_wire()
+    planted = [str(stranger.id), stranger.email, str(other.id)]
+    text = json.dumps(wire, default=str)
+    assert "x|y|>0" in text
+    assert not any(value in text for value in planted)
+    # Positive control: a list that carried the run id would show it.
+    leaked = wire | {"inputs": wire["inputs"] | {"prior_unseals": [{"run_ids": [str(other.id)]}]}}
+    assert str(other.id) in json.dumps(leaked, default=str)

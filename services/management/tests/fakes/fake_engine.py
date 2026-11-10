@@ -99,6 +99,8 @@ class FakeEngine:
         self.brief_chosen: dict | None = None
         # Further (schema, bytes) artifacts the engine publishes with its primary one.
         self.extra_artifacts: list[tuple[str, bytes]] = []
+        # The metadata the primary artifact carries (for example the stage's `signals`).
+        self.primary_metadata: dict = {}
         self._briefed: set[str] = set()
         self._by_stage: dict[str, str] = {}
         self._requests: dict[str, RunCreateRequest] = {}
@@ -413,7 +415,14 @@ class FakeEngine:
         await self.open_review_gate(engine_id)
 
     async def _upload(
-        self, engine_id: str, schema: str, content: bytes, *, primary=False, review_round=None
+        self,
+        engine_id: str,
+        schema: str,
+        content: bytes,
+        *,
+        primary=False,
+        review_round=None,
+        metadata: dict | None = None,
     ) -> str:
         key = (engine_id, schema)
         version = self._versions.get(key, 0) + 1
@@ -425,6 +434,7 @@ class FakeEngine:
             media_type="application/json",
             sha256=hashlib.sha256(content).hexdigest(),
             review_round=review_round,
+            metadata=metadata or {},
         )
         if self.callback_transport is not None:
             async with httpx.AsyncClient(transport=self.callback_transport) as client:
@@ -541,7 +551,11 @@ class FakeEngine:
             review_round=findings.round,
         )
         primary_id = await self._upload(
-            engine_run_id, self.output_schema, self.primary_content, primary=True
+            engine_run_id,
+            self.output_schema,
+            self.primary_content,
+            primary=True,
+            metadata=self.primary_metadata,
         )
         self._primary[engine_run_id] = primary_id
         await self._upload_brief(engine_run_id)
@@ -581,7 +595,11 @@ class FakeEngine:
     async def publish(self, engine_run_id: str) -> None:
         if engine_run_id not in self._primary:
             self._primary[engine_run_id] = await self._upload(
-                engine_run_id, self.output_schema, self.primary_content, primary=True
+                engine_run_id,
+                self.output_schema,
+                self.primary_content,
+                primary=True,
+                metadata=self.primary_metadata,
             )
         await self._upload_brief(engine_run_id)
         for schema, content in self.extra_artifacts:

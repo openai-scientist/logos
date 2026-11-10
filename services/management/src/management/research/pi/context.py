@@ -25,9 +25,11 @@ from sqlalchemy import select
 from management.research.case import load as load_case
 from management.research.case import profile_domain
 from management.research.models import PiNote, RunArtifact, StageRun
+from management.research.next_research import to_wire
 from management.research.pi.authority import run_mode
 from management.research.pi.obligations import load
 from management.research.platform_settings import load_platform_settings
+from management.research.project_record import run_proposals
 from management.research.service import case_version_of
 
 NOTEBOOK_LIMIT = 40
@@ -239,6 +241,7 @@ async def build_request(
         artifacts=await artifact_catalogue(db, app_state, run, stage_run, kind),
         notebook=await notebook_entries(db, run),
         obligations=run_obligations(run, kind, stage_run),
+        next_research=to_wire(await run_proposals(db, app_state, run)) if kind == "close" else [],
         models=models,
         # A consultation draws on the run's tokens like a stage; one token keeps the request valid
         # when the run has none left, and the PI then stops at once.
@@ -247,6 +250,8 @@ async def build_request(
             llm_timeout_seconds=platform.oversight_llm_timeout_seconds,
             contact_email=platform.oversight_contact_email,
             evalue_alpha=platform.oversight_evalue_alpha,
+            pi_steps_by_kind=platform.oversight_pi_steps_by_kind,
+            pi_proposal_steps=platform.oversight_pi_proposal_steps,
         ),
         callback_url=result_url(app_state, consultation_id),
     )

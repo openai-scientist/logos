@@ -155,6 +155,21 @@ def settle(run, *, problem: Problem | None = None, charter: Charter | None = Non
     _save(run, settled)
 
 
+def connection_provenance(source_type: str, details: dict | None) -> dict[str, str]:
+    """What the stages may know of the connection a dataset version was read through: its kind,
+    when it was read and whether the rows are a table, a query result or a series. The text of a
+    query, the names it reads and the name of the connection stay on the Platform: a model never
+    sees a statement the researcher wrote."""
+    if source_type != "connection" or not details:
+        return {}
+    found = {
+        "connection_kind": details.get("connection_kind"),
+        "fetched_at": details.get("fetched_at"),
+        "selection": (details.get("source") or {}).get("type"),
+    }
+    return {key: value for key, value in found.items() if value}
+
+
 def set_dataset(run, dataset: CaseDataset) -> None:
     """Bind the case to the dataset snapshot and data card the accepted dataset stage produced.
     This is the Platform's record, not a change of the question, so the version stays."""

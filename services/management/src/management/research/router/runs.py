@@ -29,6 +29,7 @@ from management.core.sessions import (
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
+from management.projects.models import ProjectFile
 from management.research.case import new_case
 from management.research.case import title as case_title
 from management.research.engines.client import EngineRejected, EngineUnavailable
@@ -174,7 +175,9 @@ async def list_runs(
         "CASE_DATASET_REQUIRED when the intent is explore_dataset without a dataset. "
         "validation_dataset_version_id names a second uploaded file of the project as the "
         "validation source; 422 VALIDATION_SOURCE_NEEDS_DATASET, VALIDATION_SOURCE_SAME_FILE or "
-        "VALIDATION_SOURCE_NOT_UPLOADED say what to change."
+        "VALIDATION_SOURCE_NOT_UPLOADED say what to change. documentation_file_ids names PDF "
+        "files of the project that document the dataset; 422 DOCUMENTATION_NEEDS_DATASET or "
+        "DOCUMENTATION_NOT_PDF say what to change."
     ),
     responses=RUN_ERRORS,
 )
@@ -303,6 +306,31 @@ async def create_run(
                 "runner cannot be a validation source.",
             )
 
+    documentation_files = []
+    if body.documentation_file_ids:
+        if dataset_version is None:
+            raise APIError(
+                422,
+                "DOCUMENTATION_NEEDS_DATASET",
+                "Name the dataset version (dataset_version_id) that these files document.",
+            )
+        for file_id in dict.fromkeys(body.documentation_file_ids):
+            found_file = await db.scalar(
+                select(ProjectFile).where(
+                    ProjectFile.id == file_id, ProjectFile.project_id == project_id
+                )
+            )
+            if found_file is None:
+                raise APIError(404, "NOT_FOUND", "Documentation file was not found")
+            if found_file.kind != "pdf":
+                raise APIError(
+                    422,
+                    "DOCUMENTATION_NOT_PDF",
+                    f"{found_file.original_filename} is not a PDF, and a table may hold data "
+                    "rows. Send a codebook table inside the .zip of the dataset instead.",
+                )
+            documentation_files.append(found_file)
+
     interaction_mode = body.interaction_mode or InteractionMode(body.review_mode)
     run = await start_research_run(
         db,
@@ -312,6 +340,7 @@ async def create_run(
         case=case,
         dataset_version=dataset_version,
         validation_version=validation_version,
+        documentation_files=documentation_files,
         interaction_mode=interaction_mode,
         token_budget=budget,
         pipeline_key=body.pipeline,
@@ -335,6 +364,7 @@ async def create_run(
                 if run.validation_dataset_version_id
                 else None
             ),
+            "documentation_file_ids": run.documentation_file_ids,
             "domains": cleaned_domains,
             "interaction_mode": str(interaction_mode),
             "token_budget": budget,

@@ -130,6 +130,27 @@ def render_report(report: PIReport, labels: Mapping[str, str] | None = None) -> 
         ]
         lines.append(f"- Jobs: {report.job_attempts} attempts, {report.failed_job_attempts} failed")
         lines.append("")
+    if report.next_research:
+        # A ranking gives every proposal a reason line, so a list without one was not ranked.
+        ranked = any(p.reason for p in report.next_research)
+        order = (
+            "the PI put them in order."
+            if ranked
+            else "the PI did not rank the list, so it is in the order code built."
+        )
+        lines += [
+            "## Next research",
+            "",
+            f"Code built these proposals from the run's results; {order} They are proposals: you "
+            "pick the next question.",
+            "",
+        ]
+        lines += [
+            f"- {_cell(p.text)} (from {_cell(p.source)})"
+            + (f" PI: {_cell(p.reason)}" if p.reason else "")
+            for p in report.next_research
+        ]
+        lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
 

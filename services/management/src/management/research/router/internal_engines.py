@@ -12,6 +12,7 @@ from management.datasets.dataset_ingest import dataset_is_local, media_type_for
 from management.datasets.models import DatasetVersion
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers, safe_filename
+from management.projects.models import ProjectFile
 from management.research.models import ResearchRun, RunArtifact, StageRun
 from management.research.orchestrator import apply_engine_event, engine_action_safely
 from management.research.pi.service import flush_consultations, pi_active
@@ -191,6 +192,43 @@ async def download(engine_key: str, artifact_id: UUID, request: Request, db=Depe
         headers={
             **attachment_headers(artifact.filename),
             "Content-Length": str(artifact.size_bytes),
+        },
+    )
+
+
+@router.get("/{engine_key}/files/{file_id}")
+async def download_documentation(
+    engine_key: str, file_id: UUID, request: Request, db=Depends(get_db)
+):
+    """A project file, for an engine with an open stage in a run that names it as documentation."""
+    row = await db.get(ProjectFile, file_id)
+    open_runs = (
+        await db.scalars(
+            select(ResearchRun)
+            .join(StageRun, StageRun.research_run_id == ResearchRun.id)
+            .where(
+                ResearchRun.project_id == row.project_id,
+                StageRun.engine_key == engine_key,
+                StageRun.status.not_in(CLOSED_STAGE_STATUSES),
+            )
+        )
+        if row is not None
+        else ()
+    )
+    store = request.app.state.file_store
+    if (
+        row is None
+        or not any(str(file_id) in run.documentation_file_ids for run in open_runs)
+        or not await store.exists(row.storage_key)
+    ):
+        raise APIError(404, "NOT_FOUND", "File was not found")
+    await db.commit()
+    return StreamingResponse(
+        store.open(row.storage_key),
+        media_type=row.content_type,
+        headers={
+            **attachment_headers(row.original_filename),
+            "Content-Length": str(row.size_bytes),
         },
     )
 
