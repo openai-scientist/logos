@@ -783,6 +783,22 @@ METHOD_CARDS = (
         ),
     ),
     MethodCard(
+        "gap_readings",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            Requirement(
+                "Say a reading of a gap as a reading: it names both columns and every level, "
+                "holds no number and is never a confirmed fact.",
+                "must",
+                "check",
+                "gaps:_known_gate",
+            ),
+        ),
+        roadmap="observed_data",
+        consumers=("logos_dataset.handoff:build_data_card",),
+    ),
+    MethodCard(
         "gap_search",
         _DATASHEETS,
         _DATASHEETS_SOURCE,

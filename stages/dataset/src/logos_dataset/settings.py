@@ -11,9 +11,6 @@ class DatasetSettings(BaseModel):
     # a model rewrites each question of a gate in plain words for a beginner; code keeps the rewrite
     # only when it says the same thing (numbers, column names, option ids), else the words of code
     plain_questions: bool = True
-    # a model reads why a column is empty at some levels of another; code keeps the sentence only
-    # when it names both columns and every level and holds no number the finding lacks
-    explain_gates: bool = True
     # a model drafts the link between the question and the columns before the agent starts, so
     # the researcher is asked the first questions early; code refuses a draft that breaks the rules
     draft_map: bool = True

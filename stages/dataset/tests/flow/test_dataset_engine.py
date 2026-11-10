@@ -26,6 +26,7 @@ from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness, RepairScript
 
 from logos_dataset.engine import build_spec
+from logos_dataset.screen import finding_id
 from tests.fakes import case_params
 from tests.fixtures import pair
 from tests.support import runner_jobs
@@ -94,6 +95,22 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
                 ),
             ],
         ],
+    ],
+    "gap_readings": [
+        [
+            [
+                (
+                    "explain_finding",
+                    {
+                        "finding": finding_id(
+                            "gated_missing", ["RemoteWork", "Employment"], "gated_share"
+                        ),
+                        "explanation": "RemoteWork is empty when Employment is Not employed, "
+                        "probably because it asks only people with a job.",
+                    },
+                )
+            ]
+        ]
     ],
     "question_map": [[[("map_question", MAP)], [("define_outcome", {"column": "JobSat"})]]],
     "data_checks": [
@@ -369,7 +386,7 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert meta.metadata["gaps"] == []
     states = last_states(h)
     assert states.pop("gap_search") == "not_applicable"  # every requirement has a column
-    assert len(states) == 11 and set(states.values()) == {"green"}, states
+    assert len(states) == 12 and set(states.values()) == {"green"}, states
     card = DataCard.model_validate(json.loads(body))
     assert card.split is not None and card.n_rows == pair.PRIMARY_ROWS
     snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
@@ -426,7 +443,7 @@ async def test_a_validation_file_sent_without_a_licence_does_not_stop_the_work_o
     files = uploaded(h)
     states = last_states(h)
     assert states.pop("gap_search") == "not_applicable"
-    assert len(states) == 11 and set(states.values()) == {"green"}, states
+    assert len(states) == 12 and set(states.values()) == {"green"}, states
     assert asked == 3  # the same three questions as a run whose files carry a licence
     card = DataCard.model_validate(json.loads(files["data_card.json"][1]))
     assert [g for g in card.gaps if "licence" in g] == [

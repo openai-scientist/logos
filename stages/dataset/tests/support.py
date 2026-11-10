@@ -243,7 +243,7 @@ def prepared(
     if shared and key in _after_prelude:
         return _thawed(_after_prelude[key], files, jobs)
     ctx = StubCtx(
-        DatasetSettings(split_effect_size=0.5, **{"explain_gates": False, **(settings or {})}),
+        DatasetSettings(split_effect_size=0.5, **(settings or {})),
         params,
         files,
     )

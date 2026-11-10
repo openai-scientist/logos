@@ -318,6 +318,7 @@ _AS_STORED = (
     "plan_requirements",
     "questions",
     "question_map",
+    "gap_readings",
     "population_answer",
     "sensitive",
     "survey_design",

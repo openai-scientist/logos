@@ -38,7 +38,7 @@ from logos_engine.harness import (
     to_engine_spec,
 )
 
-from logos_dataset import documents, handoff, items, mapping, names, plain, progress, story
+from logos_dataset import documents, gaps, handoff, items, mapping, names, plain, progress, story
 from logos_dataset.checkpoints import CHECKPOINTS, STAGE_REVIEW_HEADER
 from logos_dataset.guards import GUARDS
 from logos_dataset.prelude import PRELUDE
@@ -331,11 +331,15 @@ _ON_SOURCES = [
     ("question_map", "question_map", items.check_question_map),
     ("split", "split", items.check_split),
     ("data_checks", "data_checks", items.check_data_checks),
+    ("gap_readings", "gap_readings", gaps.check_gap_readings),
     ("fitness", "fitness", items.check_fitness),
     ("disclosure", "data_card", items.check_disclosure),
     ("harmonisation", "harmonisation", items.check_harmonisation),
     ("gap_search", "public_data", items.check_gap_search),
 ]
+#: Items that wait for more than the sources: the findings a reading is about exist only once the
+#: question and the split are settled.
+_REQUIRES = {"gap_readings": ("sources", "question_map", "split")}
 #: Items whose repair is one call that needs no judgment: code makes it, and no agent task starts.
 _BY_CODE = {
     "dictionary": items.dictionary_call,
@@ -362,6 +366,7 @@ _LABELS = {
     "disclosure": "the data card",
     "harmonisation": "the pairing of columns with the validation source",
     "gap_search": "the search for public data for the gaps",
+    "gap_readings": "the plain reading of each gap of the questionnaire",
 }
 #: Items one repair task owns together, each group with its goal: the agent may change any
 #: object of the group, so a red item whose repair needs another item's object is reachable.
@@ -391,7 +396,7 @@ CONTRACT = [
             key,
             covers,
             items.waits_for_a_source(check),
-            ("sources",),
+            _REQUIRES.get(key, ("sources",)),
             _BY_CODE.get(key),
             _LABELS.get(key, ""),
             last_resort=_LAST_RESORT.get(key),

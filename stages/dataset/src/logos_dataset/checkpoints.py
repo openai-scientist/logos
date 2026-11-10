@@ -167,6 +167,14 @@ _WORDS: dict[str, Checkpoint] = {
         if_approved="The links are saved and the columns take their roles from them.",
         risk="A stand-in column that measures something else can change what the question means.",
     ),
+    "dataset.explain_finding": Checkpoint(
+        decides="Put the reason a finding of the screening holds into words.",
+        why="Empty cells that follow the structure of the questionnaire mean something other than "
+        "missing answers.",
+        if_approved="The sentence is kept beside the finding as a reading of the file and goes "
+        "into the limits of the question. It is never taken as a fact.",
+        risk="A reading that sounds right can be wrong about why the people were not asked.",
+    ),
     "dataset.ask_population": Checkpoint(
         decides="Say who your question is about.",
         why="The result speaks only for the people you choose, so this choice sets whom every "
@@ -263,6 +271,7 @@ HEADERS: dict[str, str] = {
     "dataset.confirm_rule": "Rule",
     "dataset.propose_questions": "Questions",
     "dataset.map_question": "Question",
+    "dataset.explain_finding": "Finding",
     "dataset.ask_population": "Audience",
     "dataset.define_outcome": "Outcome",
     "dataset.join_public_data": "Join",
