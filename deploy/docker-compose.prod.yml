@@ -42,8 +42,11 @@ x-platform-environment: &platform-environment
   OTP_MAX_ATTEMPTS: ${OTP_MAX_ATTEMPTS:-5}
   OTP_RESEND_COOLDOWN_SECONDS: ${OTP_RESEND_COOLDOWN_SECONDS:-60}
   REQUEST_MAX_BODY_BYTES: ${REQUEST_MAX_BODY_BYTES:-1048576}
-  STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
+  # No silent default: r2, or local with ALLOW_LOCAL_STORAGE=true (the backup service copies it).
+  STORAGE_BACKEND: ${STORAGE_BACKEND:?Set STORAGE_BACKEND to r2, or to local with ALLOW_LOCAL_STORAGE=true}
+  ALLOW_LOCAL_STORAGE: ${ALLOW_LOCAL_STORAGE:-false}
   STORAGE_LOCAL_ROOT: /app/var/storage
+  ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
   R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
   R2_ENDPOINT_URL: ${R2_ENDPOINT_URL:-}
   R2_BUCKET: ${R2_BUCKET:-}
@@ -66,15 +69,18 @@ x-platform-environment: &platform-environment
   PROJECT_INVITE_TTL_HOURS: ${PROJECT_INVITE_TTL_HOURS:-720}
   INVITE_RESEND_COOLDOWN_SECONDS: ${INVITE_RESEND_COOLDOWN_SECONDS:-60}
   # Engines and the AI PI, as JSON. Their addresses are the service names below; the service
-  # keys must equal the *_SERVICE_KEY values given to each service.
-  ENGINES: ${ENGINES:?Set ENGINES}
-  PIPELINES: ${PIPELINES:?Set PIPELINES}
-  DEFAULT_PIPELINE: ${DEFAULT_PIPELINE:-default}
-  PI_SERVICE: ${PI_SERVICE:?Set PI_SERVICE}
+  # keys must equal the *_SERVICE_KEY values given to each service. Unset: the full stack.
+  ENGINES: ${ENGINES:-{"dataset":{"base_url":"http://dataset:8000","service_key":"${DATASET_SERVICE_KEY:?Set DATASET_SERVICE_KEY}","timeout_seconds":30},"hypothesis":{"base_url":"http://hypothesis:8000","service_key":"${HYPOTHESIS_SERVICE_KEY:?Set HYPOTHESIS_SERVICE_KEY}","timeout_seconds":30},"experiment_design":{"base_url":"http://experiment-design:8000","service_key":"${EXPERIMENT_DESIGN_SERVICE_KEY:?Set EXPERIMENT_DESIGN_SERVICE_KEY}","timeout_seconds":30},"execution":{"base_url":"http://execution:8000","service_key":"${EXECUTION_SERVICE_KEY:?Set EXECUTION_SERVICE_KEY}","timeout_seconds":30},"writing":{"base_url":"http://writing:8000","service_key":"${WRITING_SERVICE_KEY:?Set WRITING_SERVICE_KEY}","timeout_seconds":30}}}
+  PIPELINES: ${PIPELINES:-{"default":[{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]}],"dataset_first":[{"stage_key":"dataset","engine":"dataset"},{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]},{"stage_key":"execution","engine":"execution","loop_back_to":["hypothesis","experiment_design"]},{"stage_key":"writing","engine":"writing","loop_back_to":["execution"]}]}}
+  DEFAULT_PIPELINE: ${DEFAULT_PIPELINE:-dataset_first}
+  DATASET_PIPELINE: ${DATASET_PIPELINE:-dataset_first}
+  PI_SERVICE: ${PI_SERVICE:-{"base_url":"http://oversight:8003","service_key":"${OVERSIGHT_SERVICE_KEY:?Set OVERSIGHT_SERVICE_KEY}","timeout_seconds":30}}
+  # The Platform still reads this key for the runner routes and its feature check.
+  RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:?Set RUNNER_SERVICE_KEY}
   # Engines call back over the stack network, not through the public address.
   PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://api:8080}
   ENGINE_CALLBACK_BASE_URL: ${ENGINE_CALLBACK_BASE_URL:-http://api:8080}
-  CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-}
+  CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:?Set CONNECTION_SECRET_KEY}
   CONNECTION_CONNECT_TIMEOUT_SECONDS: ${CONNECTION_CONNECT_TIMEOUT_SECONDS:-10}
   CONNECTION_QUERY_TIMEOUT_SECONDS: ${CONNECTION_QUERY_TIMEOUT_SECONDS:-60}
   CONNECTION_IMPORT_TIMEOUT_SECONDS: ${CONNECTION_IMPORT_TIMEOUT_SECONDS:-300}
@@ -89,7 +95,7 @@ x-platform-image: &platform-image ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capsto
 
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
     restart: unless-stopped
     networks:
       - default
@@ -128,7 +134,11 @@ services:
     # this container is stopped and restarted; without one the whole host runs out of memory.
     mem_limit: ${API_MEMORY_LIMIT:-1g}
     stop_grace_period: 40s
-    environment: *platform-environment
+    environment:
+      <<: *platform-environment
+      # Uvicorn trusts X-Forwarded-For only from this address, so each user gets a sign-in
+      # throttle bucket of their own. See deploy/.env.example.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:?Set FORWARDED_ALLOW_IPS to the tunnel address}
     depends_on:
       db:
         condition: service_healthy
@@ -144,6 +154,49 @@ services:
       interval: 10s
       timeout: 3s
       retries: 10
+
+  # Every night: a pg_dump of the database, a copy of the stored files (local storage only), a
+  # manifest, an upload off the host with rclone, and the deletion of sets older than
+  # BACKUP_KEEP_DAYS. It never holds CONNECTION_SECRET_KEY: keep that key apart from the backup,
+  # or the backup opens every saved model key. Engine run volumes are not backed up.
+  backup:
+    <<: *service
+    pull_policy: build
+    build:
+      context: ./backup
+    networks:
+      - default
+    mem_limit: ${BACKUP_MEMORY_LIMIT:-256m}
+    stop_grace_period: 20s
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:?Set POSTGRES_DB}
+      STORAGE_BACKEND: ${STORAGE_BACKEND:?Set STORAGE_BACKEND to r2, or to local with ALLOW_LOCAL_STORAGE=true}
+      STORAGE_LOCAL_ROOT: /storage
+      BACKUP_REMOTE: ${BACKUP_REMOTE:?Set BACKUP_REMOTE to an rclone path such as offsite:bucket/logos}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-3}
+      BACKUP_WORK_DIR: /work
+      # The rclone remote named "offsite", configured from these variables.
+      RCLONE_CONFIG_OFFSITE_TYPE: ${RCLONE_CONFIG_OFFSITE_TYPE:-s3}
+      RCLONE_CONFIG_OFFSITE_PROVIDER: ${RCLONE_CONFIG_OFFSITE_PROVIDER:-}
+      RCLONE_CONFIG_OFFSITE_ENDPOINT: ${RCLONE_CONFIG_OFFSITE_ENDPOINT:-}
+      RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID: ${RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID:-}
+      RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY: ${RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - platform_storage:/storage:ro
+      - backup_work:/work
+    healthcheck:
+      # Healthy while a backup succeeded, or the job started, in the last 36 hours.
+      test: ["CMD-SHELL", "[ -n \"$$(find /work -maxdepth 1 \\( -name last_success -o -name started \\) -mmin -2160)\" ]"]
+      interval: 5m
+      timeout: 5s
+      retries: 1
 
   # Posts project events to Slack, Teams and Discord.
   integration-worker:
@@ -169,11 +222,15 @@ services:
   dataset:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-dataset:${IMAGE_TAG:-latest}
-    mem_limit: ${DATASET_MEMORY_LIMIT:-1g}
+    stop_grace_period: 60s
+    mem_limit: ${DATASET_MEMORY_LIMIT:-2g}
     environment:
       DATASET_SERVICE_KEY: ${DATASET_SERVICE_KEY:?Set DATASET_SERVICE_KEY}
       DATASET_PORT: "8000"
       DATASET_RUNS_ROOT: /app/project/runs
+      # the screening runs its checks in several threads: one BLAS thread each, not one per core
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     volumes:
       - dataset_runs:/app/project/runs
     healthcheck: *engine-health
@@ -181,6 +238,7 @@ services:
   hypothesis:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-hypothesis:${IMAGE_TAG:-latest}
+    stop_grace_period: 60s
     mem_limit: ${HYPOTHESIS_MEMORY_LIMIT:-1g}
     environment:
       HYPOTHESIS_SERVICE_KEY: ${HYPOTHESIS_SERVICE_KEY:?Set HYPOTHESIS_SERVICE_KEY}
@@ -193,6 +251,7 @@ services:
   experiment-design:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-experiment-design:${IMAGE_TAG:-latest}
+    stop_grace_period: 60s
     mem_limit: ${EXPERIMENT_DESIGN_MEMORY_LIMIT:-1g}
     environment:
       EXPERIMENT_DESIGN_SERVICE_KEY: ${EXPERIMENT_DESIGN_SERVICE_KEY:?Set EXPERIMENT_DESIGN_SERVICE_KEY}
@@ -202,9 +261,36 @@ services:
       - experiment_design_runs:/app/project/runs
     healthcheck: *engine-health
 
+  execution:
+    <<: *service
+    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-execution:${IMAGE_TAG:-latest}
+    stop_grace_period: 60s
+    mem_limit: ${EXECUTION_MEMORY_LIMIT:-512m}
+    environment:
+      EXECUTION_SERVICE_KEY: ${EXECUTION_SERVICE_KEY:?Set EXECUTION_SERVICE_KEY}
+      EXECUTION_PORT: "8000"
+      EXECUTION_RUNS_ROOT: /app/project/runs
+    volumes:
+      - execution_runs:/app/project/runs
+    healthcheck: *engine-health
+
+  writing:
+    <<: *service
+    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-writing:${IMAGE_TAG:-latest}
+    stop_grace_period: 60s
+    mem_limit: ${WRITING_MEMORY_LIMIT:-1g}
+    environment:
+      WRITING_SERVICE_KEY: ${WRITING_SERVICE_KEY:?Set WRITING_SERVICE_KEY}
+      WRITING_PORT: "8000"
+      WRITING_RUNS_ROOT: /app/project/runs
+    volumes:
+      - writing_runs:/app/project/runs
+    healthcheck: *engine-health
+
   oversight:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-oversight:${IMAGE_TAG:-latest}
+    stop_grace_period: 60s
     mem_limit: ${OVERSIGHT_MEMORY_LIMIT:-512m}
     environment:
       OVERSIGHT_SERVICE_KEY: ${OVERSIGHT_SERVICE_KEY:?Set OVERSIGHT_SERVICE_KEY}
@@ -227,7 +313,10 @@ networks:
 volumes:
   platform_db_data:
   platform_storage:
+  backup_work:
   dataset_runs:
   hypothesis_runs:
   experiment_design_runs:
+  execution_runs:
+  writing_runs:
   oversight_runs:

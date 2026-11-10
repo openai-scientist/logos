@@ -24,6 +24,7 @@ ignore = [
     "docs/**",
     "deploy/**",           # compose files; the images job builds the Dockerfiles
     "**/Dockerfile",
+    "stages/writing/docker/**",  # the TeX warm-up of the writing image; the images job builds it
     "**/.dockerignore",
     "**/.env.example",
     "LICENSE",
@@ -32,12 +33,12 @@ ignore = [
     "**/.gitignore",
     "**/Taskfile.yml",     # the root one is shared (above); project ones only name commands
     "eval/cases/**",       # scored-bench inputs, read only by `python -m logos_eval` against real models
+    "plans/**",            # local, gitignored working notes
 ]
 
 # Files that tests read at run time: the graph cannot see them. path glob -> lanes ("project:dir").
 [data_deps]
 "services/management/contract/**" = ["management:tests/unit/research/contracts", "logos-experiment-design:tests/contract"]
-"eval/flaws/**" = ["logos-eval:tests"]
 
 # One entry per workspace project. `roots` are composition roots (they import every feature):
 # the graph does not walk through them, and the tests that reach code only through them are
@@ -65,6 +66,9 @@ dir = "stages/hypothesis"
 [projects.logos-experiment-design]
 dir = "stages/experiment-design"
 
+[projects.logos-writing]
+dir = "stages/writing"
+
 [projects.logos-contract]
 dir = "packages/contract"
 
@@ -73,6 +77,21 @@ dir = "packages/engine"
 
 [projects.logos-eval]
 dir = "eval"
+
+[projects.logos-tables]
+dir = "packages/tables"
+
+[projects.logos-runner]
+dir = "services/runner"
+
+[projects.logos-execution]
+dir = "stages/execution"
+
+[projects.logos-discovery]
+dir = "packages/discovery"
+
+[projects.logos-analysis]
+dir = "packages/analysis"
 
 # The lane tool's own tests; they run in the workspace root environment (no package).
 [projects.tooling]

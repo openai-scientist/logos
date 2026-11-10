@@ -1,0 +1,41 @@
+name: Recovery bench
+
+on:
+  pull_request:
+    paths:
+      - 'packages/analysis/src/logos_analysis/registry/**'
+      - 'stages/execution/src/logos_execution/report/judge.py'
+      - 'stages/execution/tests/bench/**'
+  push:
+    paths:
+      - 'packages/analysis/src/logos_analysis/registry/**'
+      - 'stages/execution/src/logos_execution/report/judge.py'
+      - 'stages/execution/tests/bench/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  recovery:
+    name: recovery bench
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: true
+          python-version: '3.12'
+      - uses: go-task/setup-task@70f2430ad412f838533de8c0515c749ffb2b8bd3 # v1
+      - run: uv sync --locked --all-packages
+      - run: task bench:recovery
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recovery-report
+          path: .cache/bench/recovery.json
+          if-no-files-found: ignore

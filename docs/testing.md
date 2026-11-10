@@ -14,9 +14,13 @@ CI run test the same thing. Its map is `scripts/lanes.toml`.
 | critical | every test of every project | before a merge; CI on `main`, the merge queue, tags, nightly | `task test:critical` |
 
 light and impact read your uncommitted work: staged, unstaged and untracked files. Extra pytest
-arguments go after `--`, for example `task test:impact -- -k invite`. Set `N=4` for more xdist
-workers (default 2). A run of three test files or fewer uses one process, because starting
+arguments go after `--`, for example `task test:impact -- -k invite`. Set `N` for more or fewer xdist
+workers (default 4). A run of three test files or fewer uses one process, because starting
 workers costs more than it saves.
+
+While you implement, run light after each edit and impact once before a commit. CI runs the
+feature tier on a pull request with one job per project and management in four shards (about 4
+minutes; 20 or more on one machine), so a draft pull request is the cheaper place to run it.
 
 Two commands explain and check the selection:
 
@@ -72,8 +76,8 @@ open and fails when a change to one of them would not select the test.
 | `slow` | runs the whole engine, waits on real deadlines, or repeats a scenario | light, impact |
 | `second_loop` | management: the asyncio run of a test that runs on asyncio and uvloop | light, impact |
 | `db` | needs `PLATFORM_POSTGRES_TEST_URL` or `PLATFORM_MYSQL_TEST_URL` | light, impact |
-| `df` | dataset: runs the real Data Formulator analyst (also `slow`) | light, impact |
-| `live` | calls a real model or service; needs keys | every tier |
+| `live` | calls a real model or service; needs keys or a variable | every tier |
+| `bench` | the full recovery bench (`stages/execution/tests/bench`); `task bench:recovery` | every tier |
 
 In light and impact, when every selected test of a project is left out by the markers, the run
 passes with a note to run a wider tier. In feature and critical, collecting no test fails.
@@ -85,6 +89,70 @@ against the base branch; on every other event it plans critical. The test matrix
 per selected project from that saved plan (`lanes.py run --plan plan.json --project P`). The
 `gate` job is the one required check: a test job skipped because nothing was selected passes,
 a failed or cancelled job does not.
+
+## Analysis, runner, execution and tables
+
+`logos-analysis`, `logos-tables`, `logos-runner` and `logos-execution` have no `slow` or `db`
+tests (their `live` and `bench` tests run in no tier); `lanes.toml` maps them like the other
+projects. The registry tests of `logos-analysis` compare every family with R reference values in
+`packages/analysis/tests/fixtures/<name>_reference.json` (`means`, `regression`, `tables`,
+`survey`, `cluster`).
+
+R is a regeneration tool, never a CI dependency: CI reads the committed JSON and never runs R.
+
+Regenerate a fixture only when a family changes. From `packages/analysis`:
+
+```text
+"%LOCALAPPDATA%/Programs/R/bin/Rscript.exe" tests/fixtures/<name>_reference.R
+```
+
+Commit the `.R`, `.csv` and `.json` files together. The JSON records the hash of its generator and
+a test fails when it does not match. The header of the `regression`, `survey` and `tables` scripts
+gives the one-line command that writes the hash; the `means` and `cluster` scripts write it
+themselves.
+
+## Recovery bench
+
+The bench checks the registry and the judge rules on simulated data: it asks whether a wrong
+`supported` verdict is as rare as it should be and whether a true effect is found. It lives in
+`stages/execution/tests/bench` (helpers `scenarios.py`, `run.py`, `gates.py`, `report.py` and the
+tests in `test_recovery.py`). The quick tests (each gate on hand-made counts, seeds stable across
+processes, a 5-seed run of two families with every report field) run in the normal lane. One test
+is marked `bench`: it runs all 14 families on `LOGOS_BENCH_WORKERS` worker processes (default 4,
+about 150MB each) and takes about 10 minutes; the counts are those of one process.
+
+```text
+task bench:recovery
+```
+
+Env: `LOGOS_BENCH_NULL_SEEDS` (default 1000, the `null` scenario) and `LOGOS_BENCH_SEEDS` (default
+200, every other scenario). The test writes `.cache/bench/recovery.json` (per family and scenario:
+counts, rates, each gate's p-value) and prints the gate table. Run it after a change to
+`packages/analysis/src/logos_analysis/registry/` or to `report/judge.py`; `.github/workflows/bench.yml`
+runs it on a pull request or push that touches those paths or the bench.
+
+| Gate | Data | Passes when |
+|---|---|---|
+| false supported | `null`, target (the primary, tested at its own alpha) `supported` | binomial test against alpha / 2 for a family with a signed effect (the direction is predicted), against alpha for the others (`greater`): p >= 0.01 |
+| FWER | `positive`, any of the 2 null secondaries `supported` | binomial test against 0.05 (`greater`): p >= 0.01 |
+| wrong direction | `reverse`, target row `supported` | none of the seeds |
+| confounder adjusted | `confounded`, target `supported` | binomial test against alpha (`greater`): p >= 0.01 |
+| equivalence | `equivalence`, target `supported` | rate >= 0.90 |
+| survey coverage | `survey`, 95% interval covers the population value | binomial test against 0.95 (`less`): p >= 0.01 |
+
+Power and the other rates go in the report only. A failed gate is a finding about the registry or
+the judge: change the code, never the threshold, the seed rule or a scenario.
+
+## Discovery
+
+`logos-discovery` tests replay recorded JSON answers of each source through `httpx.MockTransport`
+and never touch the network; a request the recording does not cover fails the test. The one `live`
+test (`packages/discovery/tests/test_live.py`) calls the real sources with no model. It skips
+itself unless `LOGOS_LIVE_DISCOVERY=1` and no tier runs it:
+
+```text
+LOGOS_LIVE_DISCOVERY=1 uv run --package logos-discovery pytest packages/discovery/tests/test_live.py -m live -q
+```
 
 ## Management
 
