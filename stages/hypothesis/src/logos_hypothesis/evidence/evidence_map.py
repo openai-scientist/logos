@@ -89,9 +89,8 @@ def _read_sides(
     proposed for the outcome or the proposal agrees; when they differ the cell is not flipped and is
     marked unclear. A proposal alone, with no card side to meet it, changes nothing."""
     side = _card_side(cards, exposure, outcome)
-    if proposed is not None and side is not None and proposed != side:
-        return False, True
-    return side == "down", False
+    differs = proposed is not None and side is not None and proposed != side
+    return side == "down", differs
 
 
 def _testable(

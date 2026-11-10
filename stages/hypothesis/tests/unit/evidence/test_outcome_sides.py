@@ -9,6 +9,7 @@ from logos_hypothesis.evidence.evidence_map import (
     OutcomeSide,
     build_map,
     check_map,
+    literature_summary,
     map_tools,
 )
 from logos_hypothesis.evidence.models import (
@@ -55,10 +56,21 @@ def _cell(sides: dict[str, str] | None, cards: list[Card] = ATTRITION) -> MapCel
     return build_map(PROTOCOL, cards, [], None, outcome_sides=sides).cells[0]
 
 
-def test_a_proposal_that_differs_from_the_cards_marks_the_cell_unclear_and_does_not_flip_it():
+def test_a_proposal_that_differs_from_the_cards_marks_the_cell_unclear_and_keeps_the_cards_side():
     cell = _cell({"retention": "up"})  # the column counts people who stay; the studies, attrition
     assert cell.direction_unclear
-    assert not cell.falling_is_good
+    assert cell.falling_is_good  # the cards' side, as without a proposal
+
+
+def test_a_differing_proposal_leaves_the_share_in_the_planned_direction_as_without_one():
+    cards = [c.model_dump(mode="json") for c in ATTRITION]
+
+    def share(sides: dict[str, str] | None) -> float | None:
+        falling = _cell(sides).falling_is_good
+        found = literature_summary(cards, "remote", "retention", "< 0", falling_is_good=falling)
+        return found["share_in_planned_direction"]
+
+    assert share({"retention": "up"}) == share(None) == 1.0
 
 
 def test_a_proposal_that_agrees_with_the_cards_leaves_the_cell_as_the_cards_read_it():
