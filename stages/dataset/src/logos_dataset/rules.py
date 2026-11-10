@@ -815,6 +815,22 @@ METHOD_CARDS = (
         consumers=("logos_dataset.handoff:build_data_card",),
     ),
     MethodCard(
+        "label_groups",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            Requirement(
+                "Group many labels by meaning only as a proposal: every label in one group, "
+                "every group large enough.",
+                "should",
+                "check",
+                "label_groups:_each_once",
+            ),
+        ),
+        roadmap="observed_data",
+        consumers=("logos_dataset.handoff:build_data_card",),
+    ),
+    MethodCard(
         "gap_search",
         _DATASHEETS,
         _DATASHEETS_SOURCE,

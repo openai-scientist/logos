@@ -24,6 +24,7 @@ from logos_dataset.tools.dictionary import (
 )
 from logos_dataset.tools.fitness import fitness_tools
 from logos_dataset.tools.gaps import EXPLAIN_FINDING, gap_tools
+from logos_dataset.tools.label_groups import GROUP_LABELS, label_group_tools
 from logos_dataset.tools.method_notes import QUOTE_METHOD, method_tools
 from logos_dataset.tools.population import ASK_POPULATION, population_tools
 from logos_dataset.tools.provenance import SET_PROVENANCE, provenance_tools
@@ -55,6 +56,7 @@ ACTIONS = {
         MAP_QUESTION,
         EXPLAIN_FINDING,
         QUOTE_METHOD,
+        GROUP_LABELS,
         ASK_POPULATION,
         HARMONISE_PAIR,
         SEARCH_PUBLIC_DATA,
@@ -79,6 +81,7 @@ def dataset_tools() -> list[HarnessTool]:
         *public_tools(),
         *gap_tools(),
         *method_tools(),
+        *label_group_tools(),
         *reading_tools(),
         *blank_meaning_tools(),
     ]

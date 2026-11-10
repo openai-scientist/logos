@@ -20,6 +20,10 @@ class DatasetSettings(BaseModel):
     # an agent reads the documentation of a source for how people were recruited, when the data
     # were collected and how each column of the question is measured; each note needs its quote
     read_methods: bool = True
+    # an agent proposes groups for the many labels of a column of the question; code checks that
+    # every label is in one group and every group is large enough; the data do not change
+    group_labels: bool = True
+    group_levels_min: int = Field(8, ge=3)  # listed levels from which a column is offered
     top_findings: int = Field(5, ge=1)  # findings the data card puts first, ranked by their impact
     max_levels: int = Field(30, ge=2)  # values listed per variable
     text_codes_max: int = Field(5, ge=0)  # text codes allowed in an otherwise numeric column

@@ -43,6 +43,7 @@ from logos_dataset import (
     gaps,
     handoff,
     items,
+    label_groups,
     mapping,
     method_notes,
     names,
@@ -344,6 +345,7 @@ _ON_SOURCES = [
     ("data_checks", "data_checks", items.check_data_checks),
     ("gap_readings", "gap_readings", gaps.check_gap_readings),
     ("method_notes", "method_notes", method_notes.check_method_notes),
+    ("label_groups", "label_groups", label_groups.check_label_groups),
     ("fitness", "fitness", items.check_fitness),
     ("disclosure", "data_card", items.check_disclosure),
     ("harmonisation", "harmonisation", items.check_harmonisation),
@@ -354,6 +356,7 @@ _ON_SOURCES = [
 _REQUIRES = {
     "gap_readings": ("sources", "question_map", "split"),
     "method_notes": ("sources", "question_map"),
+    "label_groups": ("sources", "question_map"),
 }
 #: Items whose repair is one call that needs no judgment: code makes it, and no agent task starts.
 _BY_CODE = {
@@ -383,6 +386,7 @@ _LABELS = {
     "gap_search": "the search for public data for the gaps",
     "gap_readings": "the plain reading of each gap of the questionnaire",
     "method_notes": "what the documentation says of how the data were collected",
+    "label_groups": "the groups proposed for the many labels of a column",
 }
 #: Items one repair task owns together, each group with its goal: the agent may change any
 #: object of the group, so a red item whose repair needs another item's object is reachable.

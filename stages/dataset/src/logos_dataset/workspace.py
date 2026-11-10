@@ -321,6 +321,7 @@ _AS_STORED = (
     "gap_readings",
     "gap_tests",
     "method_notes",
+    "label_groups",
     "population_answer",
     "sensitive",
     "survey_design",

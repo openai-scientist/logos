@@ -183,6 +183,14 @@ _WORDS: dict[str, Checkpoint] = {
         "documents. No limit is removed.",
         risk="A passage can be read too widely, so a limit of the data may seem to be lifted.",
     ),
+    "dataset.group_labels": Checkpoint(
+        decides="Propose groups for the many labels of a column.",
+        why="Many labels with few people each are too thin to compare; grouping them by "
+        "meaning makes a comparison possible.",
+        if_approved="The groups go on the data card as a proposal. No column is made and the "
+        "data do not change.",
+        risk="A grouping can hide a difference between the labels that matters to your question.",
+    ),
     "dataset.ask_population": Checkpoint(
         decides="Say who your question is about.",
         why="The result speaks only for the people you choose, so this choice sets whom every "
@@ -281,6 +289,7 @@ HEADERS: dict[str, str] = {
     "dataset.map_question": "Question",
     "dataset.explain_finding": "Finding",
     "dataset.quote_method": "Method",
+    "dataset.group_labels": "Groups",
     "dataset.ask_population": "Audience",
     "dataset.define_outcome": "Outcome",
     "dataset.join_public_data": "Join",
