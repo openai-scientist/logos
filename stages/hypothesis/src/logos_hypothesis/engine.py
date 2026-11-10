@@ -1,270 +1,227 @@
-"""The hypothesis engine: what it does, step by step. Read this file to know the whole flow.
+"""The hypothesis engine: a rapid review on the common stage harness. Read this file to know the
+whole flow.
 
-    understand -> search -> screen -> extract -> synthesize -> hypothesize
-                                                                  |
-                          critique <-> critique  (revise while the review finds flaws)
-                                                                  |
-                                       verify -> lock             v
+    protocol -> search -> screen -> extract cards -> appraise -> evidence map -> hypotheses
+                                                                                   |
+                                                                            select the set
 
-Gates (opened in ``light`` mode only; ``auto`` opens none):
-
-    shortlist    after screen       light    approve, drop papers, or search again
-    hypotheses   after verify       light    approve (drop/keep) or comment (revise)
-
-The science of each step is in ``steps/``; the files the steps share are described in
-``workspace.py``. Wire names are in ``names.py``.
+Code runs the prelude (the question and the dataset snapshot); an agent then repairs one contract
+item at a time with the tools of ``evidence/`` and ``hypotheses.py``. Each item is a check on the
+workspace; the run ends when none is red or the budget is spent, and what is still open is
+published as a gap. ``handoff.py`` builds the published artifacts.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import json
+from dataclasses import replace
 from typing import Any
 
-from logos_contract import (
-    REVIEW_FINDINGS,
-    REVISION_DIFF,
-    REVISION_RESPONSE,
-    SELECTION_HYPOTHESIS_IDS,
-    GateAnswer,
-    GateKind,
-    GateOption,
-    GateSelection,
-    InteractionMode,
-    Phase,
+from logos_contract.artifacts import (
+    DATASET_BRIEF,
+    DATASET_DATA_CARD,
+    DATASET_DATA_SUGGESTIONS,
+    EVIDENCE_RECORDS,
 )
-from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
-from logos_engine import (
-    REVIEW_FINDINGS_FILE,
-    REVISION_DIFF_FILE,
-    REVISION_RESPONSE_FILE,
-    EngineSpec,
-    GateSpec,
-    RunContext,
-    Step,
-    StepError,
-    StepResult,
+from logos_contract.handoff import DatasetSnapshot
+from logos_engine import EngineSpec, RunContext, StepError
+from logos_engine.harness import (
+    Actor,
+    CheckResult,
+    ContractItem,
+    HarnessSpec,
+    Workspace,
+    to_engine_spec,
 )
 
 from logos_hypothesis import __version__, names
-from logos_hypothesis.kit import Kit
-from logos_hypothesis.pipeline import gates
-from logos_hypothesis.settings import HypothesisSettings
-from logos_hypothesis.steps import (
-    CRITIQUE,
-    EXTRACT,
-    HYPOTHESIZE,
-    LOCK,
-    SCREEN,
+from logos_hypothesis.evidence.appraisal import APPRAISE, appraisal_tools, check_appraisal
+from logos_hypothesis.evidence.cards import EXTRACT, card_tools, check_cards
+from logos_hypothesis.evidence.evidence_map import BUILD_MAP, check_map, map_tools
+from logos_hypothesis.evidence.protocol import DRAFT_PROTOCOL, check_protocol, protocol_tools
+from logos_hypothesis.evidence.screening import SCREEN, check_screening, screening_tools
+from logos_hypothesis.evidence.search import (
     SEARCH,
-    SYNTHESIZE,
-    UNDERSTAND,
-    VERIFY,
-    critique,
-    extract,
-    hypothesize,
-    lock,
-    screen,
-    search,
-    synthesize,
-    understand,
-    verify,
+    check_search_log,
+    check_stopping,
+    search_tools,
 )
-from logos_hypothesis.workspace import (
-    FEEDBACK,
-    SCREEN_DECISION,
-    feedback_findings,
-    read_doc,
-    read_rows,
-    replay,
+from logos_hypothesis.handoff import (
+    build_evidence,
+    build_hypotheses,
+    build_hypothesis_set,
+    build_literature_base,
 )
+from logos_hypothesis.hypotheses import (
+    CHECK_PRIOR_ART,
+    PROPOSE,
+    check_hypotheses,
+    check_selected_set,
+    hypothesis_tools,
+)
+from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
+from logos_hypothesis.settings import HypothesisSettings
 
 ENGINE_KEY = names.ENGINE_KEY
-GATE_SHORTLIST, GATE_HYPOTHESES = "shortlist", "hypotheses"
+SNAPSHOT_SCHEMA = "dataset.snapshot/v1"
+LITERATURE_BASE_FILE, LITERATURE_BASE = "literature_base.json", f"{ENGINE_KEY}.literature_base/v1"
+HYPOTHESIS_SET_FILE, HYPOTHESIS_SET = "hypothesis_set.json", f"{ENGINE_KEY}.set/v1"
 
-#: Passes through each back edge (an exhausted edge continues with the current
-#: result; the run ends, incomplete).
-#: The review revises at most ``review_policy.max_auto_revisions`` (default 2) times.
-MAX_REVISIONS = 2
-MAX_RESEARCHER_ROUNDS = 3
+SYSTEM_PROMPT = """\
+You run a rapid review that ends in hypotheses a later stage can test. You repair one contract
+item at a time with your tools; code checks every item and tells you what is missing. The flow:
+protocol, search, screening, evidence cards, appraisal, evidence map, hypotheses, selection.
 
-ANSWER = frozenset({InteractionMode.light})
+Read the objects "question" (topic, domains, constraints) and, when a dataset is given,
+"snapshot" (its dictionary lists the columns) with read_object before you write the protocol.
+
+- Protocol: write it, then lock it. Search and screening use only a locked protocol. A concept
+  lists dataset columns only when a snapshot is given, and only columns of its dictionary.
+  Rapid reviews draw on indirect evidence: the population criterion admits the target population
+  and comparable ones (for example other occupations or a general workforce when the target is
+  one profession); how well each study's population matches is judged in the appraisal and shown
+  as a gap of the evidence map, so do not exclude for population what can inform the question.
+  An edit after screening is an amendment; every version stays in the record. Lock it, then
+  screen: new search strings or sources keep the screening done so far, and a change of the
+  eligibility criteria screens every record again. Amend when screening keeps nothing, and add
+  search strings when the stopping rule asks for another round.
+- Search: run_search takes only search strings of the protocol. The PRISMA counts come from code.
+  After each round, screen the new records. Run another round while the last round added as many
+  eligible papers as saturation_k (an object "limits") or more; stop when it added fewer and
+  at least min_screened records are screened. After max_search_rounds rounds no round runs; if
+  the rule is still unmet, call cannot_repair on it.
+- Cards and appraisal: extract a card for every included record and appraise every card. Each
+  quote is copied from the abstract and each number is in its quote.
+- Evidence map: call build_map after the cards and appraisals are final. Counts, gaps and
+  testability come from code, never from your text.
+- Hypotheses: propose at least two with propose_hypothesis. Each one:
+  - sits on one cell of the evidence map, and every card it cites is in that cell;
+  - makes a claim (exposure, outcome, prediction) that no other hypothesis makes;
+  - names at least one confounder, and every confounder cites cards that exist;
+  - has a draft estimand with population, exposure contrast, outcome and summary measure, none
+    empty;
+  - has a falsification with a text and a zone of two values (an open end is null) and a unit;
+  - with a dataset, lists exposure and outcome columns of the dictionary (covariates too), and
+    its cell is testable with the dataset.
+  Code sets the id, the claim key, the contribution type and the prior effect range. Run
+  check_prior_art on a hypothesis to see whether a paper already tests it; a hit makes it a
+  replication and removes nothing.
+- Selection: select_set with at least two known hypotheses that make distinct claims, and one
+  of them as the primary. The researcher may be asked to approve it.
+
+When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item,
+say so with cannot_repair. Finish when the item you were given is met."""
 
 
-# -- gates --------------------------------------------------------------------------------
-
-
-def _ids(value: Any) -> list[str]:
-    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
-
-
-def _send_back(ctx: RunContext, **fields: Any) -> None:
-    """Tell the rerun why: ``gate_feedback`` shows it only to the pass right after this one."""
-    ctx.write(FEEDBACK, {"attempt": ctx.attempt, **fields})
-
-
-def _shortlist_payload(ctx: RunContext) -> tuple[str, list[GateOption]]:
-    prompt = gates.screen_prompt(read_rows(ctx, SCREEN, 5, "shortlist.jsonl"))
-    options = [
-        GateOption(option_id=gates.APPROVE, label="Approve"),
-        GateOption(option_id=gates.DROP, label="Drop selected papers"),
-    ]
-    if ctx.passes_left(SEARCH):  # past the last pass a reject would go forward unseen
-        options.append(GateOption(option_id=gates.REJECT, label="Reject"))
-    return prompt, options
-
-
-def _shortlist_selection(ctx: RunContext) -> GateSelection:
-    papers = read_rows(ctx, SCREEN, 5, "shortlist.jsonl")
-    return GateSelection(
-        key="paper_ids",
-        noun_singular="paper",
-        noun_plural="papers",
-        valid_ids=[str(r["paper_id"]) for r in papers],
+def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
+    job = read_job(ctx)
+    ws.put(
+        "question",
+        {"topic": job.topic, "domains": list(job.domains), "constraints": list(job.constraints)},
+        Actor.code,
+    )
+    # The stopping check reads the limit from the workspace: a check sees no settings.
+    ws.put(
+        "limits",
+        {
+            "saturation_k": ctx.settings.saturation_k,
+            "min_screened": ctx.settings.min_screened,
+            "max_search_rounds": ctx.settings.max_search_rounds,
+        },
+        Actor.code,
     )
 
 
-def _shortlist_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
-    if answer.option_id == gates.REJECT:
-        summary = read_doc(ctx, SCREEN, 5, "review.json")["summary"]
-        queries = read_doc(ctx, SEARCH, 3, "queries.json")["queries"]
-        _send_back(ctx, text=gates.screen_feedback(answer.text or "", summary, queries))
-        return SEARCH
-    known = {str(r["paper_id"]) for r in read_rows(ctx, SCREEN, 5, "shortlist.jsonl")}
-    asked = _ids(answer.params.get("dropped"))
-    dropped = [d for d in asked if d in known]
-    if len(dropped) < len(asked):
-        text = f"dropped papers are not in the shortlist: {sorted(set(asked) - known)}"
-        ctx.emit(names.WARNING, {"stage": 5, "text": text}, summary=text[:240])
-    if dropped and len(set(dropped)) == len(known):
-        raise StepError("EMPTY_SHORTLIST", "the reviewer dropped every shortlisted paper")
-    ctx.write(SCREEN_DECISION, {"dropped": dropped, "note": answer.text or ""})
-    return None
+def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
+    file = ctx.input(SNAPSHOT_SCHEMA)
+    if file is None:
+        return
+    try:
+        snapshot = DatasetSnapshot.model_validate(json.loads(file.path.read_bytes()))
+    except ValueError as exc:  # JSON errors and pydantic's ValidationError
+        raise StepError(INVALID_PARAMS, f"the dataset snapshot is not valid: {exc}") from exc
+    ws.put("snapshot", snapshot.model_dump(mode="json"), Actor.code)
 
 
-def _hypotheses_payload(ctx: RunContext) -> tuple[str, list[str]]:
-    return gates.HYPOTHESES_PROMPT, [names.HYPOTHESES_FILE]
-
-
-def _hypotheses_selection(ctx: RunContext) -> GateSelection:
-    shown = ctx.read_json(VERIFY, names.HYPOTHESES_FILE)["hypotheses"]
-    return GateSelection(
-        key=SELECTION_HYPOTHESIS_IDS,
-        noun_singular="hypothesis",
-        noun_plural="hypotheses",
-        valid_ids=[str(h["id"]) for h in shown],
+def _stopping(ws: Workspace) -> CheckResult:
+    limits: dict[str, Any] = ws.get("limits") or {}
+    defaults = HypothesisSettings()
+    return check_stopping(
+        ws,
+        limits.get("saturation_k", defaults.saturation_k),
+        limits.get("min_screened", defaults.min_screened),
+        limits.get("max_search_rounds", defaults.max_search_rounds),
     )
 
 
-def _final_selection(ctx: RunContext) -> GateSelection:
-    """What the Platform accepts: the published set, with a kept candidate under its new id."""
-    published = ctx.read_json(LOCK, names.HYPOTHESES_FILE)["hypotheses"]
-    return GateSelection(
-        key=SELECTION_HYPOTHESIS_IDS,
-        noun_singular="hypothesis",
-        noun_plural="hypotheses",
-        valid_ids=[str(h["id"]) for h in published],
+CONTRACT = [
+    ContractItem("protocol", "protocol", check_protocol),
+    ContractItem("search_log", "search_log", check_search_log),
+    ContractItem("stopping", "search_log", _stopping),
+    ContractItem("screening", "screening", check_screening),
+    ContractItem("cards", "cards", check_cards),
+    ContractItem("appraisal", "appraisals", check_appraisal),
+    ContractItem("evidence_map", "evidence_map", check_map),
+    ContractItem("hypotheses", "hypotheses", check_hypotheses),
+    ContractItem("selected_set", "selected_set", check_selected_set),
+]
+ACTIONS = {
+    a.name: a
+    for a in (
+        DRAFT_PROTOCOL,
+        SEARCH,
+        SCREEN,
+        EXTRACT,
+        APPRAISE,
+        BUILD_MAP,
+        PROPOSE,
+        CHECK_PRIOR_ART,
     )
+}
 
 
-def _hypotheses_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
-    if answer.action == "approve":
-        ctx.write(
-            lock.DECISION,
-            {
-                "dropped": _ids(answer.params.get("dropped")),
-                "kept": _ids(answer.params.get("kept")),
-                "note": answer.text or "",
-            },
-        )
-        return None
-    _send_back(ctx, findings=feedback_findings(answer.findings), note=answer.text or "")
-    return CRITIQUE
+def build_spec(kit: Kit | None = None) -> EngineSpec:
+    """The engine spec; ``kit`` carries the test seams into the tools."""
+    kit = kit or Kit()
 
+    def literature(ctx: RunContext):
+        return kit.literature(ctx, ctx.settings)
 
-# -- the engine ---------------------------------------------------------------------------
-
-
-def build_spec(kit: Kit) -> EngineSpec:
-    """The engine spec; ``kit`` carries the test seams into every step."""
-
-    def bind(
-        label: str, key: str, phase: Phase, run: Callable[[RunContext, Kit], Awaitable[StepResult]]
-    ) -> Step:
-        async def step(ctx: RunContext) -> StepResult:
-            return await run(ctx, kit)
-
-        return Step(key, label, phase, step)
-
-    return EngineSpec(
+    harness = HarnessSpec(
         engine_key=ENGINE_KEY,
         version=__version__,
-        steps=[
-            bind("Understand", UNDERSTAND, Phase.drafting, understand.run),
-            bind("Search", SEARCH, Phase.drafting, search.run),
-            bind("Screen", SCREEN, Phase.drafting, screen.run),
-            bind("Extract", EXTRACT, Phase.drafting, extract.run),
-            bind("Synthesize", SYNTHESIZE, Phase.drafting, synthesize.run),
-            bind("Hypothesize", HYPOTHESIZE, Phase.drafting, hypothesize.run),
-            bind("Critique & Refine", CRITIQUE, Phase.reviewing, critique.run),
-            bind("Novelty & argument map", VERIFY, Phase.reviewing, verify.run),
-            bind("Lock", LOCK, Phase.drafting, lock.run),
+        contract=CONTRACT,
+        prelude=[_prelude_question, _prelude_snapshot],
+        tools=[
+            *protocol_tools(),
+            *search_tools(literature),
+            *screening_tools(),
+            *card_tools(),
+            *appraisal_tools(),
+            *map_tools(),
+            *hypothesis_tools(literature),
         ],
-        edges={
-            SCREEN: [SEARCH],
-            CRITIQUE: [CRITIQUE],
-            VERIFY: [CRITIQUE],
-        },
-        max_loops={
-            (SCREEN, SEARCH): MAX_RESEARCHER_ROUNDS,
-            (CRITIQUE, CRITIQUE): MAX_REVISIONS,
-            (VERIFY, CRITIQUE): MAX_RESEARCHER_ROUNDS,
-        },
-        gates=[
-            GateSpec(
-                GATE_SHORTLIST,
-                GateKind.question,
-                SCREEN,
-                ANSWER,
-                _shortlist_payload,
-                _shortlist_apply,
-                _shortlist_selection,
-            ),  # fmt: skip
-            GateSpec(
-                GATE_HYPOTHESES,
-                GateKind.artifact_review,
-                VERIFY,
-                ANSWER,
-                _hypotheses_payload,
-                _hypotheses_apply,
-                _hypotheses_selection,
-            ),  # fmt: skip
+        actions=ACTIONS,
+        guards=[],
+        reviewers=[],
+        system_prompt=SYSTEM_PROMPT,
+        handoff=(names.HYPOTHESES_FILE, names.HYPOTHESES),
+        build_handoff=build_hypotheses,
+        # The dataset inputs of a run without a snapshot are read by ``read_job``.
+        input_schemas=[
+            SNAPSHOT_SCHEMA,
+            DATASET_BRIEF,
+            DATASET_DATA_CARD,
+            DATASET_DATA_SUGGESTIONS,
+            EVIDENCE_RECORDS,
         ],
-        # Both are optional: only a dataset run sends them (read in ``dataset_inputs``).
-        input_schemas=[DATASET_BRIEF, DATASET_DATA_CARD],
-        primary_artifact=names.HYPOTHESES_FILE,
-        output_schemas={
-            names.HYPOTHESES_FILE: names.HYPOTHESES,
-            names.EVIDENCE_FILE: names.EVIDENCE,
-            names.ARGUMENT_MAP_FILE: names.ARGUMENT_MAP,
-            REVIEW_FINDINGS_FILE: REVIEW_FINDINGS,
-            REVISION_DIFF_FILE: REVISION_DIFF,
-            REVISION_RESPONSE_FILE: REVISION_RESPONSE,
-        },
-        optional_integrations=["semantic_scholar", "openalex", "typesafe"],
-        activity_types=[
-            names.PROGRESS,
-            names.WARNING,
-            names.ADVISORY,
-            names.REVIEW_FINDING,
-            names.DECISION,
-            names.DECISION_USAGE_ASSUMED,
-            names.USAGE_ASSUMED,
-            *names.CONTENT,
-        ],
-        auto_revision=True,
-        reuses_prior_run=True,
-        revise_entry=CRITIQUE,
         settings_model=HypothesisSettings,
-        final_selection=_final_selection,
-        replay=lambda ctx, step_key: replay(ctx, kit, step_key),
+        outputs=[
+            (names.EVIDENCE_FILE, names.EVIDENCE, build_evidence),
+            (LITERATURE_BASE_FILE, LITERATURE_BASE, build_literature_base),
+            (HYPOTHESIS_SET_FILE, HYPOTHESIS_SET, build_hypothesis_set),
+        ],
+    )
+    return replace(
+        to_engine_spec(harness), optional_integrations=["semantic_scholar", "openalex", "typesafe"]
     )

@@ -1,0 +1,421 @@
+"""The rapid-review engine end to end on the harness: a fixture literature, a scripted model and
+the Stack Overflow 2025 snapshot as the dataset hand-off."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import pytest
+from logos_contract.artifacts.hypothesis import EvidenceArtifact, HypothesesArtifact
+from logos_contract.handoff import HypothesisSet, LiteratureBase
+from logos_engine.agent import Reply, ToolCall, Usage
+from logos_engine.testing import EngineHarness
+
+from logos_hypothesis.engine import build_spec
+from logos_hypothesis.evidence.models import EvidenceMap, Prisma
+from logos_hypothesis.evidence.search import check_prisma
+from logos_hypothesis.kit import Kit
+from logos_hypothesis.literature.models import Paper, SearchReport, make_paper_id
+
+pytestmark = pytest.mark.slow
+
+SNAPSHOT_FILE = Path(__file__).parents[4] / "eval" / "fixtures" / "so2025" / "dataset_snapshot.json"
+CASE = {
+    "status": "settled",
+    "intent": {"kind": "explain", "text": "Understand what drives developer satisfaction"},
+    "problem": {"text": "How does remote work relate to job satisfaction and pay of developers?"},
+    "domains": ["software engineering"],
+}
+POLICY = {"presets": {"hypothesis": "autopilot"}, "presence": "present"}
+ROUND_1 = "remote work job satisfaction developers"
+ROUND_2 = "remote work pay developers"
+
+# -- the literature -------------------------------------------------------------------------------
+
+# title -> (abstract, effects as (outcome, value, direction, quote), sample-size quote)
+STUDIES: dict[str, tuple[str, list[tuple[str, float, str, str]], str | None]] = {
+    "Remote work and job satisfaction among developers": (
+        "We surveyed 1200 software developers. Remote work was associated with higher job "
+        "satisfaction (r = 0.21).",
+        [
+            (
+                "satisfaction",
+                0.21,
+                "positive",
+                "Remote work was associated with higher job satisfaction (r = 0.21)",
+            )
+        ],
+        "We surveyed 1200 software developers",
+    ),
+    "Working from home and satisfaction: a cohort": (
+        "In a cohort of 800 developers, remote work lowered job satisfaction (r = -0.12).",
+        [("satisfaction", -0.12, "negative", "remote work lowered job satisfaction (r = -0.12)")],
+        None,
+    ),
+    "Remote work and yearly pay": (
+        "Across 5000 developers, remote work was associated with higher yearly pay (r = 0.08).",
+        [("pay", 0.08, "positive", "remote work was associated with higher yearly pay (r = 0.08)")],
+        None,
+    ),
+    "Telework and well-being in office staff": (
+        "Office staff who teleworked reported better well-being.",
+        [],
+        None,
+    ),
+    "Commute times of nurses": ("Nurses commute long distances to hospitals.", [], None),
+    "Remote work and yearly pay: a second look": (
+        "In a panel of 3000 developers, remote work was associated with higher yearly pay "
+        "(r = 0.10).",
+        [("pay", 0.10, "positive", "remote work was associated with higher yearly pay (r = 0.10)")],
+        None,
+    ),
+    "Editorial: the future of remote work": ("", [], None),
+    "Office layout and noise": ("Open offices are noisy places for programmers.", [], None),
+}
+TITLES = list(STUDIES)
+# title -> screeners as (include, score, reason)
+SCREENERS: dict[str, dict[str, tuple[bool, float, str | None]]] = {
+    TITLES[0]: {"first": (True, 0.95, None)},
+    TITLES[1]: {"first": (True, 0.9, None)},
+    TITLES[2]: {"first": (True, 0.6, None), "second": (True, 0.65, None)},
+    TITLES[3]: {
+        "first": (False, 0.45, "wrong_population"),
+        "second": (True, 0.55, None),
+        "third": (False, 0.3, "wrong_population"),
+    },
+    TITLES[4]: {"first": (False, 0.02, "wrong_population")},
+    TITLES[5]: {"first": (True, 0.55, None), "second": (True, 0.5, None)},
+    TITLES[7]: {"first": (False, 0.1, "wrong_exposure")},
+}
+INCLUDED = [TITLES[0], TITLES[1], TITLES[2], TITLES[5]]
+
+
+def paper(title: str) -> Paper:
+    doi = f"10.1000/so.{TITLES.index(title) + 1}"
+    return Paper(paper_id="", title=title, year=2021, abstract=STUDIES[title][0], doi=doi)
+
+
+def card_id(title: str) -> str:
+    p = paper(title)
+    return "card-" + make_paper_id(p.doi, "", p.title)
+
+
+class FixtureLiterature:
+    """Round 1 finds eight papers; round 2 finds three of them again and one new, off-topic one.
+    Any other query (the prior-art search) finds the first study."""
+
+    def __init__(self) -> None:
+        self.rounds = {
+            ROUND_1: [paper(t) for t in TITLES[:7]],
+            ROUND_2: [paper(t) for t in (TITLES[0], TITLES[1], TITLES[2], TITLES[7])],
+        }
+
+    async def search(self, queries: list[str], *, limit: int, year_min: int = 0) -> SearchReport:
+        found: list[Paper] = []
+        per_query: dict[str, dict[str, int]] = {}
+        for query in queries:
+            papers = self.rounds.get(query, [paper(TITLES[0])])
+            found += papers
+            per_query[query] = {"openalex": len(papers)}
+        return SearchReport(papers=found, per_query=per_query)
+
+
+# -- the scripted model ---------------------------------------------------------------------------
+
+PROTOCOL = {
+    "question": CASE["problem"]["text"],
+    "peco": {
+        "population": "professional software developers",
+        "exposure": "remote work",
+        "comparator": "working on site",
+        "outcome": "job satisfaction and pay",
+    },
+    "exposures": [{"key": "remote", "label": "Remote work", "columns": ["RemoteWork"]}],
+    "outcomes": [
+        {"key": "satisfaction", "label": "Job satisfaction", "columns": ["JobSat"]},
+        {"key": "pay", "label": "Yearly pay", "columns": ["ConvertedCompYearly"]},
+    ],
+    "inclusion": ["empirical study of developers"],
+    "exclusion": ["editorial", "not about developers"],
+    "sources": ["openalex"],
+    "search_strings": [ROUND_1, ROUND_2],
+}
+VARIABLES = {"exposure": ["RemoteWork"], "covariates": ["WorkExp"]}
+
+
+def hypothesis(statement: str, outcome: str, title_ids: list[str], column: str) -> dict[str, Any]:
+    cards = [card_id(t) for t in title_ids]
+    return {
+        "statement": statement,
+        "claim_type": "association",
+        "exposure": "remote",
+        "outcome": outcome,
+        "card_ids": cards,
+        "variables": {**VARIABLES, "outcome": [column]},
+        "draft_estimand": {
+            "population": "employed professional developers",
+            "exposure_contrast": "remote versus on site",
+            "outcome": outcome,
+            "summary_measure": "standardized mean difference",
+        },
+        "prediction": "> 0",
+        "falsify": {"text": "an effect at or below zero", "zone": [None, 0.0], "unit": "sd"},
+        "confounders": [{"name": "organisation size", "card_ids": cards[:1]}],
+        "constructs": [{"concept": "work setting", "variable": "RemoteWork", "fit": "direct"}],
+    }
+
+
+H1 = hypothesis("Remote developers are more satisfied.", "satisfaction", TITLES[:2], "JobSat")
+H2 = hypothesis(
+    "Remote developers earn more.", "pay", [TITLES[2], TITLES[5]], "ConvertedCompYearly"
+)
+
+# contract item -> the tool calls of each turn of its repair task
+SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
+    "protocol": [[("write_protocol", PROTOCOL)], [("lock_protocol", {})]],
+    "search_log": [[("run_search", {"queries": [ROUND_1]})]],
+    "stopping": [
+        [("screen", {})],
+        [("run_search", {"queries": [ROUND_2]})],
+        [("screen", {})],
+    ],
+    "cards": [[("extract_cards", {})]],
+    "appraisal": [[("appraise", {})]],
+    "evidence_map": [[("build_map", {})]],
+    "hypotheses": [
+        [("propose_hypothesis", H1)],
+        [("propose_hypothesis", H2)],
+        [("check_prior_art", {"hypothesis_id": "H1"})],
+    ],
+    "selected_set": [[("select_set", {"ids": ["H1", "H2"], "primary": "H1"})]],
+}
+
+
+class ScriptedReview:
+    """One model for both roles. A repair task follows ``SCRIPT``; a structured call is answered
+    from the task it is shown."""
+
+    max_tokens = 1
+
+    def __init__(self) -> None:
+        self._ids = 0
+        self.structured: Counter[str] = Counter()
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
+        names = {t.get("function", t)["name"] for t in tools}
+        if names == {"finish"}:
+            return self._reply(
+                ("finish", self._answer(messages[0]["content"], messages[1]["content"]))
+            )
+        return self._reply(*self._repair(messages))
+
+    def _reply(self, *calls: tuple[str, dict[str, Any]]) -> Reply:
+        built = []
+        for name, args in calls:
+            self._ids += 1
+            built.append(ToolCall(f"call-{self._ids}", name, json.dumps(args)))
+        return Reply(tool_calls=tuple(built), usage=Usage(10, 5))
+
+    def _repair(self, messages: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
+        item = re.match(r"Repair contract item (\w+)\.", messages[1]["content"]).group(1)
+        turn = sum(1 for m in messages if m["role"] == "assistant")
+        last = messages[-1]
+        if last["role"] == "tool" and any(w in last["content"] for w in ('"queued"', '"refused"')):
+            return [("cannot_repair", {"reason": "the researcher has to decide this"})]
+        steps = SCRIPT.get(item, [])
+        return list(steps[turn]) if turn < len(steps) else [("finish", {"note": "done"})]
+
+    def _answer(self, system: str, task: str) -> dict[str, Any]:
+        shown = json.loads(task)
+        if system.startswith("You fill one evidence card"):
+            return self._card(shown)
+        if system.startswith("You appraise studies"):
+            return {"appraisals": [self._appraisal(c) for c in shown["cards"]]}
+        if system.startswith("You check one hypothesis for prior art"):
+            first = shown["papers"][0]
+            return {
+                "paper_id": first["paper_id"],
+                "quote": "Remote work was associated with higher job satisfaction",
+            }
+        stage = next(
+            s
+            for s, prefix in (
+                ("first", "You are the first screener"),
+                ("second", "You are an independent second screener"),
+                ("third", "You settle a disagreement"),
+            )
+            if system.startswith(prefix)
+        )
+        self.structured[stage] += 1
+        decisions = []
+        for record in shown["records"]:
+            include, score, reason = SCREENERS[record["title"]][stage]
+            decisions.append(
+                {
+                    "record_id": record["record_id"],
+                    "include": include,
+                    "score": score,
+                    "reason": reason,
+                }
+            )
+        return {"decisions": decisions}
+
+    @staticmethod
+    def _card(shown: dict[str, Any]) -> dict[str, Any]:
+        _, effects, size_quote = STUDIES[shown["title"]]
+        empty = {"value": None, "quote": None}
+        return {
+            "sample_size": {"value": size_quote.split()[2], "quote": size_quote}
+            if size_quote
+            else empty,
+            "effects": [
+                {
+                    "exposure": "remote",
+                    "outcome": outcome,
+                    "measure": "correlation",
+                    "value": value,
+                    "direction": direction,
+                    "quote": quote,
+                }
+                for outcome, value, direction, quote in effects
+            ],
+        }
+
+    @staticmethod
+    def _appraisal(card: dict[str, Any]) -> dict[str, Any]:
+        negative = any(e["direction"] == "negative" for e in card["effects"])
+        return {
+            "card_id": card["card_id"],
+            "design": "cohort" if negative else "cross_sectional",
+            "risk_of_bias": "some_concerns",
+            "population_match": True,
+            "reason": "the abstract reports little about the sample",
+        }
+
+
+# -- the runs -------------------------------------------------------------------------------------
+
+
+def snapshot_bytes() -> bytes:
+    return SNAPSHOT_FILE.read_bytes()
+
+
+async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedReview]:
+    model = ScriptedReview()
+    kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
+    h = EngineHarness(
+        build_spec(kit),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        # The fixture search finds a handful of papers, fewer than the deployed floor, and the
+        # scripted second screener decides only the records near the threshold.
+        settings={"literature_inter_query_delay_sec": 0, "min_screened": 1, "screening_sample": 0},
+    )
+    return await h.start(), model
+
+
+def create_inputs(h: EngineHarness) -> dict[str, Any]:
+    ref = h.platform.add_input("dataset.snapshot/v1", snapshot_bytes(), "in-snapshot")
+    return {"params": {"case": CASE}, "artifacts": [ref]}
+
+
+def uploaded(h: EngineHarness) -> dict[str, tuple[Any, Any]]:
+    return {m.filename: (m, json.loads(c)) for m, c in h.platform.artifacts.values()}
+
+
+def last_states(h: EngineHarness) -> dict[str, str]:
+    return {e.payload["key"]: e.payload["state"] for e in h.platform.of_type("hypothesis.item")}
+
+
+async def run_light(h: EngineHarness) -> None:
+    run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
+    gate = (await h.wait_phase(run, "awaiting_researcher", timeout=60))["open_gate"]
+    answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
+    assert answered.status_code == 200, answered.text
+    await h.wait_phase(run, "published", timeout=60)
+    await h.wait_delivered(run)
+
+
+def assert_review(files: dict[str, tuple[Any, Any]]) -> None:
+    """What every run must hold, whatever the mode."""
+    base = LiteratureBase.model_validate(files["literature_base.json"][1])
+    prisma = Prisma.model_validate(base.prisma_flow)
+    assert (prisma.identified, prisma.duplicates_removed, prisma.screened) == (11, 3, 8)
+    assert (prisma.included, prisma.excluded) == (4, 4)
+    assert check_prisma(prisma, len(base.screening)) == []
+    assert {k.value: v for k, v in prisma.excluded_by_reason.items()} == {
+        "wrong_population": 2,
+        "no_abstract": 1,
+        "wrong_exposure": 1,
+    }
+    assert {e["round"] for e in base.search_log} == {1, 2}
+    reasons = [s["reason"] for s in base.screening if not s["include"]]
+    assert "no_abstract" in reasons and all(reasons)
+    assert sum(1 for s in base.screening if len(s["decisions"]) == 3) == 1
+    assert sorted(c["card_id"] for c in base.evidence_cards) == sorted(card_id(t) for t in INCLUDED)
+    evidence_map = EvidenceMap.model_validate(base.evidence_map)
+    assert [c.study_count for c in evidence_map.cells] == [2, 2]
+    assert all(c.study_count == len(c.card_ids) and c.testable for c in evidence_map.cells)
+    assert base.bibtex.count("@article{") == 4
+    evidence = EvidenceArtifact.model_validate(files["evidence.json"][1])
+    assert len(evidence.cards) == 4
+    assert files["hypotheses.json"][0].primary is True
+    assert {n: m.schema_id for n, (m, _) in files.items()} == {
+        "hypotheses.json": "hypothesis.hypotheses/v2",
+        "evidence.json": "hypothesis.evidence/v1",
+        "literature_base.json": "hypothesis.literature_base/v1",
+        **({"hypothesis_set.json": "hypothesis.set/v1"} if "hypothesis_set.json" in files else {}),
+    }
+
+
+async def test_light_run_publishes_four_artifacts_with_every_contract_item_green(tmp_path):
+    h, model = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        files = uploaded(h)
+        assert set(files) == {
+            "hypotheses.json",
+            "evidence.json",
+            "literature_base.json",
+            "hypothesis_set.json",
+        }
+        meta = files["hypotheses.json"][0]
+        assert meta.metadata["gaps"] == []
+        states = last_states(h)
+        assert set(states.values()) == {"green"} and len(states) == 9
+        assert_review(files)
+        artifact = HypothesesArtifact.model_validate(files["hypotheses.json"][1])
+        assert [x.id for x in artifact.hypotheses] == ["H1", "H2"]
+        selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
+        assert [(e.claim_key, e.primary) for e in selected.hypotheses] == [
+            ("remote|satisfaction|>0", True),
+            ("remote|pay|>0", False),
+        ]
+        assert selected.hypotheses[0].contribution_type.value == "replication"  # prior art found
+        assert (model.structured["second"], model.structured["third"]) == (1, 1)
+        assert h.platform.types().count("run.gate_opened") == 1
+
+
+async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_path):
+    h, _ = await start(tmp_path)
+    async with h:
+        run = await h.create("auto", inputs=create_inputs(h))
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        files = uploaded(h)
+        assert "hypothesis_set.json" not in files
+        gaps = files["hypotheses.json"][0].metadata["gaps"]
+        assert "ready_to_select_set" in gaps
+        assert any(g.startswith("selected_set:") for g in gaps)
+        assert last_states(h)["selected_set"] == "needs_you"
+        assert {k: v for k, v in last_states(h).items() if k != "selected_set"} == {
+            k: "green" for k in last_states(h) if k != "selected_set"
+        }
+        assert_review(files)
+        artifact = HypothesesArtifact.model_validate(files["hypotheses.json"][1])
+        assert [x.id for x in artifact.hypotheses] == ["H1", "H2"]  # all proposed ones
+        assert h.platform.types().count("run.gate_opened") == 0

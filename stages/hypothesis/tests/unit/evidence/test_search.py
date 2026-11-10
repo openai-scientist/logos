@@ -1,0 +1,271 @@
+import asyncio
+from typing import Any
+
+import pytest
+from logos_engine.harness import Actor, Workspace, bound_workspace
+
+from logos_hypothesis.evidence.models import ExclusionReason, Prisma
+from logos_hypothesis.evidence.search import (
+    build_prisma,
+    check_prisma,
+    check_search_log,
+    check_stopping,
+    search_tools,
+)
+from logos_hypothesis.literature.models import Paper, SearchReport
+from logos_hypothesis.settings import HypothesisSettings
+
+PROTOCOL = {"version": 1, "locked": True, "year_min": 2010, "search_strings": ["q one", "q two"]}
+
+
+class Ctx:
+    def __init__(self) -> None:
+        self.settings = HypothesisSettings(literature_max_results_per_query=7)
+        self.writes: dict[str, Any] = {}
+
+    def write(self, name: str, value: Any) -> None:
+        self.writes[name] = value
+
+
+class FakeLiterature:
+    def __init__(self, reports: list[SearchReport]):
+        self.reports = reports
+        self.calls: list[dict[str, Any]] = []
+
+    async def search(self, queries: list[str], *, limit: int, year_min: int = 0) -> SearchReport:
+        self.calls.append({"queries": queries, "limit": limit, "year_min": year_min})
+        return self.reports[len(self.calls) - 1]
+
+
+def _paper(title: str, doi: str = "") -> Paper:
+    return Paper(paper_id="", title=title, doi=doi, abstract="abstract", year=2020)
+
+
+def _setup(reports: list[SearchReport], protocol: dict[str, Any] | None = PROTOCOL):
+    ctx = Ctx()
+    ws = Workspace(ctx)  # type: ignore[arg-type]
+    if protocol is not None:
+        ws.put("protocol", protocol, Actor.agent)
+    literature = FakeLiterature(reports)
+    tool = search_tools(lambda _ctx: literature)[0].tool
+
+    def call(**args: Any) -> dict[str, Any]:
+        with bound_workspace(ws):
+            return asyncio.run(tool.run(ctx, tool.args(**args)))
+
+    return ws, literature, call
+
+
+def test_two_rounds_dedup_across_rounds_and_count_prisma() -> None:
+    round_one = SearchReport(
+        papers=[_paper("Alpha study", "10.1/a"), _paper("Beta study")],
+        per_query={"q one": {"openalex": 2, "arxiv": 1}},
+    )
+    round_two = SearchReport(
+        papers=[
+            _paper("Alpha study again", "https://doi.org/10.1/A"),  # same DOI as round one
+            _paper("BETA  study!"),  # same title as round one
+            _paper("Gamma study"),
+        ],
+        per_query={"q two": {"openalex": 3}},
+    )
+    ws, literature, call = _setup([round_one, round_two])
+
+    first = call(queries=["q one"])
+    assert first == {"round": 1, "hits": 3, "new_records": 2, "provider_errors": []}
+    second = call(queries=["q two"])
+    assert second["round"] == 2
+    assert second["new_records"] == 1
+
+    assert literature.calls[0] == {"queries": ["q one"], "limit": 7, "year_min": 2010}
+    log = ws.get("search_log")
+    assert [(e["round"], e["query"], e["source"], e["hits"]) for e in log] == [
+        (1, "q one", "openalex", 2),
+        (1, "q one", "arxiv", 1),
+        (2, "q two", "openalex", 3),
+    ]
+    records = ws.get("records")
+    assert [(r["title"], r["found_in_round"]) for r in records] == [
+        ("Alpha study", 1),
+        ("Beta study", 1),
+        ("Gamma study", 2),
+    ]
+    prisma = Prisma(**ws.get("prisma"))
+    assert (prisma.identified, prisma.duplicates_removed, prisma.screened) == (6, 3, 0)
+    assert check_search_log(ws).ok
+
+
+def test_provider_errors_are_reported() -> None:
+    from logos_hypothesis.literature.models import SourceStats
+
+    report = SearchReport(
+        per_query={"q one": {"openalex": 0}},
+        per_source={"arxiv": SourceStats(errors=["timeout"])},
+    )
+    _, _, call = _setup([report])
+    assert call(queries=["q one"])["provider_errors"] == ["arxiv: timeout"]
+
+
+def test_query_outside_the_protocol_is_refused_without_a_search() -> None:
+    ws, literature, call = _setup([SearchReport()])
+    assert "free text" in call(queries=["q one", "free text"])["error"]
+    assert literature.calls == []
+    assert ws.get("search_log") is None
+
+
+def test_search_needs_a_locked_protocol() -> None:
+    _, _, call = _setup([SearchReport()], protocol={**PROTOCOL, "locked": False})
+    assert "lock" in call(queries=["q one"])["error"]
+    _, _, call = _setup([SearchReport()], protocol=None)
+    assert "lock" in call(queries=["q one"])["error"]
+
+
+def test_search_log_is_red_before_any_round() -> None:
+    ws, _, _ = _setup([])
+    assert check_search_log(ws).ok is False
+
+
+def _screen(record_id: str, include: bool, reason: ExclusionReason | None = None) -> dict:
+    return {"record_id": record_id, "include": include, "reason": reason}
+
+
+def test_build_prisma_counts_from_the_stored_objects() -> None:
+    log = [{"hits": 4}, {"hits": 3}]
+    records = [{"record_id": f"r{i}"} for i in range(5)]
+    screening = [
+        _screen("r0", True),
+        _screen("r1", False, ExclusionReason.wrong_design),
+        _screen("r2", False, ExclusionReason.wrong_design),
+        _screen("r3", False, ExclusionReason.language),
+    ]
+    prisma = build_prisma(log, records, screening)
+    assert prisma.identified == 7
+    assert prisma.duplicates_removed == 2
+    assert (prisma.screened, prisma.excluded, prisma.included) == (4, 3, 1)
+    assert prisma.excluded_by_reason == {
+        ExclusionReason.wrong_design: 2,
+        ExclusionReason.language: 1,
+    }
+    assert check_prisma(prisma, 5) == []
+
+
+def test_duplicates_removed_never_goes_below_zero() -> None:
+    assert build_prisma([{"hits": 1}], [{}, {}], []).duplicates_removed == 0
+
+
+def _good() -> Prisma:
+    return Prisma(
+        identified=10,
+        duplicates_removed=2,
+        screened=8,
+        excluded=5,
+        included=3,
+        excluded_by_reason={ExclusionReason.language: 5},
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "record_count", "word"),
+    [
+        ({"identified": 11}, 8, "duplicates removed"),
+        (
+            {"screened": 9, "excluded": 6, "included": 3, "excluded_by_reason": {"language": 6}},
+            8,
+            "more than",
+        ),
+        ({"included": 2}, 8, "included"),
+        ({"excluded_by_reason": {"language": 4}}, 8, "reasons"),
+    ],
+)
+def test_check_prisma_catches_each_broken_sum(
+    change: dict[str, Any], record_count: int, word: str
+) -> None:
+    assert check_prisma(_good(), 8) == []
+    problems = check_prisma(_good().model_copy(update=change), record_count)
+    assert len(problems) == 1
+    assert word in problems[0]
+
+
+def _stopping_ws(screening: list[dict[str, Any]]) -> Workspace:
+    ws = Workspace(Ctx())  # type: ignore[arg-type]
+    ws.put("search_log", [{"round": 1, "hits": 3}, {"round": 2, "hits": 3}], Actor.agent)
+    ws.put(
+        "records",
+        [
+            {"record_id": "a", "found_in_round": 1},
+            {"record_id": "b", "found_in_round": 2},
+            {"record_id": "c", "found_in_round": 2},
+            {"record_id": "d", "found_in_round": 2},
+        ],
+        Actor.agent,
+    )
+    ws.put("screening", screening, Actor.agent)
+    return ws
+
+
+def test_stopping_is_red_while_the_last_round_is_unscreened() -> None:
+    result = check_stopping(_stopping_ws([_screen("a", True), _screen("b", True)]), 2)
+    assert not result.ok
+    assert result.reason == "screen the records of round 2 first"
+
+
+def test_stopping_is_red_when_the_last_round_added_k_eligible_papers() -> None:
+    screening = [_screen(r, True) for r in "abcd"]
+    result = check_stopping(_stopping_ws(screening), 2)
+    assert not result.ok
+    assert "added 3 eligible papers" in result.reason
+
+
+def test_stopping_is_green_when_the_last_round_added_fewer_than_k() -> None:
+    screening = [
+        _screen("a", True),
+        _screen("b", True),
+        _screen("c", False, ExclusionReason.language),
+        _screen("d", False, ExclusionReason.language),
+    ]
+    assert check_stopping(_stopping_ws(screening), 2).ok
+    assert not check_stopping(_stopping_ws(screening), 1).ok
+
+
+def test_stopping_is_red_while_no_record_is_eligible() -> None:
+    screening = [_screen(r, False, ExclusionReason.wrong_population) for r in "abcd"]
+    result = check_stopping(_stopping_ws(screening), 2)
+    assert not result.ok and "no record is eligible yet" in result.reason
+
+
+def test_stopping_is_red_before_any_round() -> None:
+    assert not check_stopping(Workspace(Ctx()), 2).ok  # type: ignore[arg-type]
+
+
+def test_stopping_is_red_below_the_floor_of_screened_records() -> None:
+    screening = [
+        _screen("a", True),
+        _screen("b", True),
+        _screen("c", False, ExclusionReason.language),
+        _screen("d", False, ExclusionReason.language),
+    ]
+    result = check_stopping(_stopping_ws(screening), 2, min_screened=5)
+    assert not result.ok and "4 records are screened" in result.reason
+    assert check_stopping(_stopping_ws(screening), 2, min_screened=4).ok
+
+
+def test_stopping_at_the_round_limit_names_the_gap_instead_of_asking_for_a_round() -> None:
+    screening = [_screen(r, True) for r in "abcd"]
+    result = check_stopping(_stopping_ws(screening), 2, max_rounds=2)
+    assert not result.ok
+    assert result.reason == (
+        "the search is not saturated: the last round added 3 eligible papers; the search ran "
+        "its limit of 2 rounds"
+    )
+    assert "run another round" in check_stopping(_stopping_ws(screening), 2, max_rounds=3).reason
+
+
+def test_a_round_past_the_limit_is_refused_without_a_search() -> None:
+    empty = SearchReport(papers=[], per_query={"q one": {"openalex": 0}})
+    ws, literature, call = _setup([empty] * 4)
+    limit = HypothesisSettings().max_search_rounds
+    for _ in range(limit):
+        assert "error" not in call(queries=["q one"])
+    refused = call(queries=["q one"])
+    assert f"limit of {limit} rounds" in refused["error"]
+    assert len(literature.calls) == limit
