@@ -320,6 +320,7 @@ _AS_STORED = (
     "question_map",
     "gap_readings",
     "gap_tests",
+    "method_notes",
     "population_answer",
     "sensitive",
     "survey_design",

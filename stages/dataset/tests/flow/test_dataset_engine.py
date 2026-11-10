@@ -386,6 +386,7 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert meta.metadata["gaps"] == []
     states = last_states(h)
     assert states.pop("gap_search") == "not_applicable"  # every requirement has a column
+    assert states.pop("method_notes") == "not_applicable"  # no documentation was read
     assert len(states) == 12 and set(states.values()) == {"green"}, states
     card = DataCard.model_validate(json.loads(body))
     assert card.split is not None and card.n_rows == pair.PRIMARY_ROWS
@@ -443,6 +444,7 @@ async def test_a_validation_file_sent_without_a_licence_does_not_stop_the_work_o
     files = uploaded(h)
     states = last_states(h)
     assert states.pop("gap_search") == "not_applicable"
+    assert states.pop("method_notes") == "not_applicable"  # no documentation was read
     assert len(states) == 12 and set(states.values()) == {"green"}, states
     assert asked == 3  # the same three questions as a run whose files carry a licence
     card = DataCard.model_validate(json.loads(files["data_card.json"][1]))

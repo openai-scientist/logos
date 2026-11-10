@@ -175,6 +175,14 @@ _WORDS: dict[str, Checkpoint] = {
         "into the limits of the question. It is never taken as a fact.",
         risk="A reading that sounds right can be wrong about why the people were not asked.",
     ),
+    "dataset.quote_method": Checkpoint(
+        decides="Note what the documentation says of how the data came to be.",
+        why="How people were recruited, when the data were collected and how a column is measured "
+        "decide whom a result can speak for.",
+        if_approved="The sentence and its passage go on the data card as a reading of the "
+        "documents. No limit is removed.",
+        risk="A passage can be read too widely, so a limit of the data may seem to be lifted.",
+    ),
     "dataset.ask_population": Checkpoint(
         decides="Say who your question is about.",
         why="The result speaks only for the people you choose, so this choice sets whom every "
@@ -272,6 +280,7 @@ HEADERS: dict[str, str] = {
     "dataset.propose_questions": "Questions",
     "dataset.map_question": "Question",
     "dataset.explain_finding": "Finding",
+    "dataset.quote_method": "Method",
     "dataset.ask_population": "Audience",
     "dataset.define_outcome": "Outcome",
     "dataset.join_public_data": "Join",

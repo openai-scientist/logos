@@ -17,6 +17,9 @@ class DatasetSettings(BaseModel):
     # a model phrases, for the question, the consequence the table gives each finding the card puts
     # first; code keeps a sentence only when it names a given finding and holds no number
     phrase_consequences: bool = True
+    # an agent reads the documentation of a source for how people were recruited, when the data
+    # were collected and how each column of the question is measured; each note needs its quote
+    read_methods: bool = True
     top_findings: int = Field(5, ge=1)  # findings the data card puts first, ranked by their impact
     max_levels: int = Field(30, ge=2)  # values listed per variable
     text_codes_max: int = Field(5, ge=0)  # text codes allowed in an otherwise numeric column

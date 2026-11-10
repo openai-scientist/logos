@@ -799,6 +799,22 @@ METHOD_CARDS = (
         consumers=("logos_dataset.handoff:build_data_card",),
     ),
     MethodCard(
+        "method_notes",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            Requirement(
+                "State how the data were collected from the documentation, each note on a "
+                "passage found in a document the run read.",
+                "should",
+                "check",
+                "method_notes:_stands",
+            ),
+        ),
+        roadmap="observed_data",
+        consumers=("logos_dataset.handoff:build_data_card",),
+    ),
+    MethodCard(
         "gap_search",
         _DATASHEETS,
         _DATASHEETS_SOURCE,
