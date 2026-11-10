@@ -16,22 +16,34 @@ LEAKAGE = "leakage"
 REGRESSION = "regression_to_the_mean"
 
 #: Words of a change score; the other words below are the baseline, the unit or the direction of
-#: a measure and never name what is measured.
-_CHANGE_WORDS = {"change", "delta", "diff", "difference", "gain", "improvement"}
-_NOT_MEASURE = _CHANGE_WORDS | {
-    "baseline",
-    "base",
-    "pre",
+#: a measure and never name what is measured. A duration is not among the units: hours of a thing
+#: are a dose of it, not a level of what it changes.
+_CHANGE_WORDS = {
+    "change",
+    "delta",
+    "diff",
+    "difference",
+    "gain",
+    "growth",
+    "improvement",
+    "increase",
+    "decrease",
+    "reduction",
+    "uplift",
+}
+#: Words that say a column holds the value at the start.
+_START_WORDS = {"baseline", "base", "pre", "initial", "start", "before", "prior", "previous"}
+#: Words of a column that names no measure of its own: alone they tell only that two columns are
+#: of the same kind.
+_GENERIC = {"score", "level", "value"}
+_NOT_MEASURE = (_CHANGE_WORDS | _START_WORDS | _GENERIC) | {
     "post",
-    "initial",
-    "start",
     "final",
     "end",
     "followup",
     "follow",
     "up",
     "after",
-    "before",
     "at",
     "of",
     "in",
@@ -40,9 +52,6 @@ _NOT_MEASURE = _CHANGE_WORDS | {
     "to",
     "the",
     "and",
-    "score",
-    "level",
-    "value",
     "mmhg",
     "mg",
     "kg",
@@ -74,9 +83,36 @@ def _measure_words(row: dict[str, Any]) -> set[str]:
 
 
 def _is_change_score(row: dict[str, Any]) -> bool:
-    name_words = set(_words(str(row.get("column") or "")))
+    """The name ends in a word of change (a unit or a generic word may follow it), has ``delta``,
+    or says ``change in``, or the label or meaning says so. A word of change at the start of a name
+    (``change_failure_rate``, ``diff_lines``) names the thing measured."""
+    words = _words(str(row.get("column") or ""))
+    last = next((w for w in reversed(words) if w not in _NOT_MEASURE or w in _CHANGE_WORDS), None)
+    follows = any(
+        w in _CHANGE_WORDS and n in ("in", "of", "from")
+        for w, n in zip(words, words[1:], strict=False)
+    )
     meaning = f"{row.get('label') or ''} {row.get('meaning') or ''}"
-    return bool(name_words & _CHANGE_WORDS) or bool(_MEANING_CHANGE.search(meaning))
+    return (
+        last in _CHANGE_WORDS
+        or "delta" in words
+        or follows
+        or bool(_MEANING_CHANGE.search(meaning))
+    )
+
+
+def _shared_measure(exposure_row: dict[str, Any], outcome_row: dict[str, Any]) -> set[str]:
+    """The words the two columns measure in common when the exposure reads as the start of the
+    change score: the same measure words, or a shared measure word on a column whose name says it
+    is the start. Two names with no measure word of their own are compared on their generic
+    words."""
+    exposure, outcome = _measure_words(exposure_row), _measure_words(outcome_row)
+    names = [set(_words(str(r.get("column") or ""))) for r in (exposure_row, outcome_row)]
+    if not exposure and not outcome:
+        return names[0] & names[1] & _GENERIC
+    if exposure == outcome:
+        return exposure
+    return exposure & outcome if names[0] & _START_WORDS else set()
 
 
 def refusals(
@@ -150,10 +186,7 @@ def risks(
         if row is None or not _is_change_score(row):
             continue
         for column in exposure:
-            shared = _measure_words(dictionary.get(column, {"column": column})) & _measure_words(
-                row
-            )
-            if shared:
+            if shared := _shared_measure(dictionary.get(column, {"column": column}), row):
                 found.append(
                     (
                         REGRESSION,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Protocol, runtime_checkable
@@ -256,7 +257,12 @@ class SearchReport:
 @runtime_checkable
 class LiteraturePort(Protocol):
     async def search(
-        self, queries: list[str], *, limit: int, year_min: int = 0
+        self,
+        queries: list[str],
+        *,
+        limit: int,
+        year_min: int = 0,
+        sources: Mapping[str, Collection[str]] | None = None,
     ) -> SearchReport: ...
 
     async def lookup(self, dois: list[str]) -> SearchReport: ...

@@ -1,0 +1,238 @@
+"""A hypothesis from the exploration rows: code writes it with origin data, basis data and a trace
+to the logged scan, and it says so to the researcher."""
+
+import json
+from typing import Any
+
+import pytest
+from logos_contract.handoff import ContributionType, HypothesisBasis, Origin
+from logos_engine.harness import Actor, Workspace, bound_workspace
+
+from logos_hypothesis.engine import _hypotheses_by_code
+from logos_hypothesis.evidence.evidence_map import cell_for_columns, contribution_type
+from logos_hypothesis.exploration import RECORD_TOOL, RECORDED, data_call, data_tools
+from logos_hypothesis.handoff import _entry
+from logos_hypothesis.hypotheses import (
+    DATA,
+    EXPLORATION_SCANS,
+    _cell,
+    _chosen_line,
+    check_hypotheses,
+    trace_problems,
+)
+from logos_hypothesis.settings import HypothesisSettings
+from tests.unit.test_student_claim import workspace
+
+SCAN = {
+    "scan_id": "scan-1",
+    "op": "exposure_scan",
+    "args_digest": "d" * 64,
+    "part": "exploration",
+    "status": "answered",
+    "level": 0.05,
+    "rows": 900,
+    "pairs_tested": 12,
+    "skipped": 1,
+}
+
+
+def _test(exposure: str, outcome: str, rank: int, q: float, negative: bool = False) -> dict:
+    return {
+        "exposure": exposure,
+        "outcome": outcome,
+        "estimate": {"abs": 0.4321, "negative": negative},
+        "se": 0.0123,
+        "p_value": 0.0001,
+        "n": 880,
+        "effect": 0.2468,
+        "q_value": q,
+        "rank": rank,
+    }
+
+
+class _Ctx:
+    settings = HypothesisSettings()
+
+
+def columns() -> tuple[str, str, str]:
+    """A column on a map cell with a card, a column off the map, and the outcome."""
+    return "OrgSize", "Age", "JobSat"
+
+
+def scanned(*tests: dict) -> Workspace:
+    ws = workspace()
+    ws.put(EXPLORATION_SCANS, [{**SCAN, "tests": list(tests)}], Actor.code)
+    return ws
+
+
+def record(ws: Workspace) -> dict[str, Any]:
+    tool = next(ht.tool for ht in data_tools() if ht.tool.name == RECORD_TOOL)
+    with bound_workspace(ws):
+        return tool.run(_Ctx(), tool.args())  # type: ignore[arg-type]
+
+
+def test_a_pair_that_clears_the_rate_becomes_a_hypothesis_with_its_trace():
+    exposure, _, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01, negative=True))
+    assert data_call(ws)[0] == RECORD_TOOL
+    assert record(ws) == {"ids": ["H1"]}
+    (h,) = ws.get("hypotheses")
+    assert (h["origin"], h["basis"]) == (DATA, HypothesisBasis.data.value)
+    assert h["prediction"] == "< 0"
+    assert h["variables"]["exposure"] == [exposure]
+    assert "From the exploration rows" in h["statement"]
+    assert h["exploration"] == {
+        "scan_id": "scan-1",
+        "op": "exposure_scan",
+        "args_digest": "d" * 64,
+        "part": "exploration",
+        "rows": 900,
+        "pairs_tested": 12,
+        "rank": 1,
+    }
+    assert trace_problems(h, ws) == []
+
+
+def test_no_estimate_of_the_exploration_rows_enters_a_hypothesis():
+    exposure, _, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01))
+    record(ws)
+    (h,) = ws.get("hypotheses")
+    assert h["prior_effect_range"] is None
+    assert "0.4321" in json.dumps(ws.get(EXPLORATION_SCANS))  # the log holds the estimate
+    written = json.dumps(h)
+    for number in ("0.4321", "0.0123", "0.2468", "0.0001"):
+        assert number not in written
+
+
+def test_a_pair_over_the_rate_gives_no_call_and_the_log_keeps_it():
+    exposure, _, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.5))
+    assert data_call(ws) is None
+    assert ws.get("hypotheses") is None
+    assert len(ws.get(EXPLORATION_SCANS)[0]["tests"]) == 1
+
+
+def test_the_best_ranks_are_kept_up_to_the_cap_and_the_call_runs_once():
+    first, second, outcome = columns()
+    ws = scanned(
+        _test(first, outcome, 1, 0.01),
+        _test(second, outcome, 2, 0.02),
+        _test("third", outcome, 3, 0.03),
+    )
+    assert HypothesisSettings().exploration_max_hypotheses == 2
+    assert record(ws) == {"ids": ["H1", "H2"]}
+    assert data_call(ws) is None
+    assert ws.get(RECORDED)["ids"] == ["H1", "H2"]
+
+
+def test_a_pair_a_hypothesis_already_claims_is_not_written_twice():
+    exposure, _, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01))
+    record(ws)
+    ws.put(RECORDED, None, Actor.code)
+    assert record(ws) == {"ids": []}
+    assert len(ws.get("hypotheses")) == 1
+    assert ws.get(RECORDED)["already_claimed"] == [ws.get("hypotheses")[0]["pair_key"]]
+
+
+def test_a_cell_with_prior_studies_labels_the_hypothesis_and_does_not_drop_it():
+    on_map, off_map, outcome = columns()
+    ws = scanned(_test(on_map, outcome, 1, 0.01), _test(off_map, outcome, 2, 0.02))
+    record(ws)
+    known, unknown = ws.get("hypotheses")
+    cell = _cell(ws, "size", "satisfaction")
+    assert cell is not None and cell.card_ids == ["c1"]  # prior studies stand on this pair
+    assert (known["exposure"], known["outcome"]) == ("size", "satisfaction")
+    expected = contribution_type(cell_for_columns(cell, known["variables"])).value
+    assert known["contribution_type"] == expected
+    assert unknown["contribution_type"] == ContributionType.search_limited.value
+    assert "H1:" not in check_hypotheses(ws).reason  # the label refuses nothing
+    assert known["known_gaps"] and "confounder" in known["known_gaps"][0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda h: h["exploration"].update(scan_id="scan-9"),
+        lambda h: h["exploration"].update(args_digest="e" * 64),
+        lambda h: h["exploration"].update(rank=9),
+        lambda h: h["exploration"].update(pairs_tested=1),
+        lambda h: h.update(variables={**h["variables"], "exposure": ["other"]}),
+        lambda h: h.update(basis="theory"),
+        lambda h: h.update(origin="model"),
+        lambda h: h.pop("exploration"),
+    ],
+)
+def test_a_trace_that_does_not_match_the_log_is_refused(change):
+    on_map, off_map, outcome = columns()
+    ws = scanned(_test(on_map, outcome, 1, 0.01), _test(off_map, outcome, 2, 0.02))
+    record(ws)
+    h, other = ws.get("hypotheses")
+    assert trace_problems(h, ws) == []  # the unchanged trace holds
+    assert "H1:" not in check_hypotheses(ws).reason
+    change(h)
+    assert len(trace_problems(h, ws)) == 1
+    ws.put("hypotheses", [h, other], Actor.code)
+    found = check_hypotheses(ws)
+    assert not found.ok and "H1:" in found.reason
+
+
+def test_a_pair_over_the_rate_cannot_stand_behind_a_trace():
+    exposure, _, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01))
+    record(ws)
+    (h,) = ws.get("hypotheses")
+    scan = ws.get(EXPLORATION_SCANS)[0]
+    scan["tests"][0]["q_value"] = 0.5
+    ws.put(EXPLORATION_SCANS, [scan], Actor.code)
+    assert "does not match" in trace_problems(h, ws)[0]
+
+
+def test_a_hypothesis_with_no_data_basis_needs_no_trace():
+    ws = workspace()
+    other = {"id": "H1", "origin": "literature", "basis": "gap", "variables": {}}
+    assert trace_problems(other, ws) == []
+
+
+def test_the_question_says_it_comes_from_exploration_data_and_counts_the_tests():
+    exposure, _, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01))
+    record(ws)
+    (h,) = ws.get("hypotheses")
+    with bound_workspace(ws):
+        line = _chosen_line(h, False, 200)
+    assert "From exploration data" in line
+    assert "scan of 900 rows" in line and "tested 12 column pairs" in line and "rank 1" in line
+    assert "Basis: the exploration rows of the table." in line
+    assert "0.4321" not in line
+
+
+def test_the_hand_off_carries_the_trace_and_the_data_origin():
+    exposure, _, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01))
+    record(ws)
+    (h,) = ws.get("hypotheses")
+    entry = _entry(ws, h, "H1", [], [])
+    assert entry.origin == Origin.data and entry.basis == HypothesisBasis.data
+    assert entry.exploration.rank == 1 and entry.exploration.part == "exploration"
+    assert entry.exploration.args_digest == "d" * 64
+
+
+def test_the_student_claim_is_stored_before_the_scan_hypotheses():
+    exposure, _, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01))
+    ws.put(
+        "student_claim",
+        {
+            "status": "stated",
+            "topic": "t",
+            "question": "q",
+            "why": "w",
+            "exposure": exposure,
+            "outcome": outcome,
+            "direction": "> 0",
+        },
+        Actor.user,
+    )
+    assert _hypotheses_by_code(ws)[0] == "record_student_claim"

@@ -19,6 +19,7 @@ from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.quotes import normalise_quote
 from logos_engine.testing import EngineHarness, RepairScript
 
+from logos_hypothesis import engine, exploration
 from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.models import EvidenceMap, Prisma
 from logos_hypothesis.evidence.search import check_prisma
@@ -129,7 +130,9 @@ class FixtureLiterature:
             ROUND_2: [paper(t) for t in (TITLES[0], TITLES[1], TITLES[2], TITLES[7])],
         }
 
-    async def search(self, queries: list[str], *, limit: int, year_min: int = 0) -> SearchReport:
+    async def search(
+        self, queries: list[str], *, limit: int, year_min: int = 0, sources: Any = None
+    ) -> SearchReport:
         found: list[Paper] = []
         per_query: dict[str, dict[str, int]] = {}
         for query in queries:
@@ -180,7 +183,6 @@ def hypothesis(statement: str, outcome: str, title_ids: list[str], column: str) 
             "summary_measure": "standardized mean difference",
         },
         "prediction": "> 0",
-        "falsify": {"text": "an effect at or below zero", "zone": [None, 0.0], "unit": "sd"},
         "confounders": [{"name": "organisation size", "card_ids": cards[:1]}],
         "constructs": [{"concept": "work setting", "variable": "RemoteWork", "fit": "direct"}],
     }
@@ -248,8 +250,9 @@ class ScriptedReview:
         self.repair: RepairScript | None = None
         self.review: dict[str, Any] = {"findings": []}  # the answer of the independent review
         self.reviewed: list[str] = []
+        self.protocol_answer: dict[str, Any] = {}  # the answer of the one call for the protocol
         self.anatomy_calls = 0
-        self.bad_anatomy = 0  # how many explanations come back with no id in sentence 1
+        self.bad_anatomy = 0  # how many explanations come back with a number in a sentence
         self.revise_tools: list[set[str]] = []  # the tools each revise task was offered
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
@@ -283,14 +286,16 @@ class ScriptedReview:
 
     def _answer(self, system: str, task: str) -> dict[str, Any]:
         shown = json.loads(task)
+        if "instruction" in shown and "review protocol" in shown["instruction"]:
+            return self.protocol_answer  # by default no valid answer, so the agent task follows
         if system.startswith("You fill one evidence card"):
             return self._card(shown)
         if system.startswith("You appraise studies"):
             return {"appraisals": [self._appraisal(c) for c in shown["cards"]]}
         if system.startswith("You check whether quotes support claims"):
             return {"judgments": [self._judgment(item) for item in shown["items"]]}
-        if system.startswith("You explain one gap"):
-            return self._anatomy(shown)
+        if system.startswith("You write two sentences"):
+            return self._anatomy()
         if system.startswith("You check one hypothesis for prior art"):
             first = shown["papers"][0]
             return {
@@ -320,25 +325,15 @@ class ScriptedReview:
             )
         return {"decisions": decisions}
 
-    def _anatomy(self, shown: dict[str, Any]) -> dict[str, Any]:
+    def _anatomy(self) -> dict[str, Any]:
         self.anatomy_calls += 1
-        source = (shown["cards"] or shown["records"])[0]
-        ident = source.get("card_id") or source["record_id"]
-        first = f"Studies such as {ident} report this relation."
+        needed = "A longitudinal study would fill it."
         if self.bad_anatomy > 0:
             self.bad_anatomy -= 1
-            first = "Studies report this relation."
+            needed = "A study of 3 waves would fill it."
         return {
-            "sentences": [
-                first,
-                f"The gap remains because {ident} is cross-sectional.",
-                "A longitudinal study would fill it.",
-                "The table gives `RemoteWork` and `JobSat`; the timing becomes a limitation.",
-                "A positive result would support it, a negative result would reverse it and a "
-                "null result would show no link.",
-                "The gap assumes remote work is not chosen by satisfaction.",
-            ],
-            "changes_understanding": True,
+            "evidence_needed": needed,
+            "assumption": "The gap assumes remote work is not chosen by satisfaction.",
         }
 
     @staticmethod
@@ -366,6 +361,11 @@ class ScriptedReview:
                     "value": value,
                     "direction": direction,
                     "quote": quote,
+                    "exposure_text": quote,
+                    "outcome_text": quote,
+                    "exposure_column": "RemoteWork",
+                    "kind": "association",
+                    "outcome_good": "up",
                 }
                 for outcome, value, direction, quote in effects
             ],
@@ -386,8 +386,46 @@ class ScriptedReview:
 # -- the runs -------------------------------------------------------------------------------------
 
 
+def assessed_snapshot() -> dict[str, Any]:
+    """The fixture of the dataset hand-off with a clear row of the dataset stage for each pair of
+    the exposure: the fixture was written before the stage wrote these rows, and its bytes are
+    pinned by a plan and a lock."""
+    snapshot = json.loads(SNAPSHOT_FILE.read_text(encoding="utf-8"))
+    clear = {"status": "ok", "reason": ""}
+    sides = (
+        "timing",
+        "measurement",
+        "sample_strength",
+        "missing",
+        "positivity",
+        "cluster",
+        "generalisation",
+    )
+    snapshot["pair_fitness"] = [
+        {
+            "exposure": "RemoteWork",
+            "outcome": row["column"],
+            "claim_ceiling": "association",
+            **dict.fromkeys(sides, clear),
+        }
+        for row in snapshot["dictionary"]
+        if row["column"] != "RemoteWork"
+    ]
+    return snapshot
+
+
+def agent_selects(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the selection with the agent, for a test about what the agent writes or what happens
+    before a question exists: with a pool at the floor, code would make the call first."""
+    items = [
+        dataclasses.replace(i, by_code=None) if i.key == "selected_set" else i
+        for i in engine.CONTRACT
+    ]
+    monkeypatch.setattr(engine, "CONTRACT", items)
+
+
 def snapshot_bytes() -> bytes:
-    return SNAPSHOT_FILE.read_bytes()
+    return json.dumps(assessed_snapshot()).encode()
 
 
 async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedReview]:
@@ -584,9 +622,10 @@ async def test_the_skeptic_reviews_the_candidates_once_and_a_quoted_finding_is_c
 
 
 async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_path, monkeypatch):
-    # the top gap alone is chosen: both hypotheses sit on its cell
+    # the top gap alone is chosen: the first hypothesis sits on its cell, the second is a theory
+    off_the_gap = {**H2, "basis": "theory", "mechanism": "Remote work widens the labour market."}
     monkeypatch.setitem(
-        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
+        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", off_the_gap)]]
     )
     h, _ = await start(tmp_path)
     async with h:
@@ -712,11 +751,12 @@ async def test_a_selection_must_account_for_every_testable_column_before_it_is_p
 ):
     """Age is a dictionary column that could be an exposure and is in no concept: the selection
     names it in not_studied with a reason, and the published set carries both."""
-    snapshot = json.loads(SNAPSHOT_FILE.read_text(encoding="utf-8"))
+    snapshot = assessed_snapshot()
     for row in snapshot["dictionary"]:
         if row["column"] == "Age":
             row["role"] = "covariate"
     monkeypatch.setitem(globals(), "snapshot_bytes", lambda: json.dumps(snapshot).encode())
+    agent_selects(monkeypatch)
     reason = "no card links age to satisfaction or pay"
     selection = {
         "ids": ["H1", "H2"],
@@ -733,24 +773,83 @@ async def test_a_selection_must_account_for_every_testable_column_before_it_is_p
         assert last_states(h)["selected_set"] == "green"
 
 
-async def test_a_hypothesis_whose_only_quote_contradicts_it_is_not_a_replication(
-    tmp_path, monkeypatch
-):
-    """H3 expects less satisfaction and cites a card that reports more: code answers no for the
-    quote, so the label is search_limited and no prior effect range is kept. H1 keeps the range of
-    the quote that supports it and drops the one that contradicts it."""
-    monkeypatch.setitem(SCRIPT, "hypotheses", [[("propose_hypothesis", h)] for h in (H1, H2, H3)])
-    selection = {"ids": ["H1", "H2", "H3"], "primary": "H1"}
+async def _first_of_a_set(tmp_path, monkeypatch, on_satisfaction):
+    """The first hypothesis of a published set that holds ``on_satisfaction`` and H2. Two claims on
+    one pair of columns are one claim, so a run holds one of H1 and H3."""
+    monkeypatch.setitem(
+        SCRIPT, "hypotheses", [[("propose_hypothesis", h)] for h in (on_satisfaction, H2)]
+    )
+    selection = {"ids": ["H1", "H2"], "primary": "H1"}
     monkeypatch.setitem(SCRIPT, "selected_set", [[("select_set", selection)]])
     h, _ = await start(tmp_path)
     async with h:
         await run_light(h)
-        selected = HypothesisSet.model_validate(uploaded(h)["hypothesis_set.json"][1])
-        first, _, third = selected.hypotheses
-        assert third.contribution_type.value == "search_limited"
-        assert third.prior_effect_range is None
-        assert first.contribution_type.value != "search_limited"
-        assert first.prior_effect_range["low"] == first.prior_effect_range["high"] == 0.21
+        return HypothesisSet.model_validate(uploaded(h)["hypothesis_set.json"][1]).hypotheses[0]
+
+
+async def test_a_hypothesis_whose_only_quote_contradicts_it_is_not_a_replication(
+    tmp_path, monkeypatch
+):
+    """H3 expects less satisfaction and cites a card that reports more: code answers no for the
+    quote, so the label is search_limited and no prior effect range is kept."""
+    first = await _first_of_a_set(tmp_path, monkeypatch, H3)
+    assert first.contribution_type.value == "search_limited"
+    assert first.prior_effect_range is None
+
+
+async def test_a_scan_of_the_exploration_rows_reaches_the_set_with_its_trace(tmp_path, monkeypatch):
+    """Code reads the exploration rows in the prelude and writes the pair that clears the rate as
+    the first hypothesis, with origin data, before the agent proposes."""
+    with_exploration = assessed_snapshot()
+    with_exploration["split"]["fractions"] = {
+        "exploration": 0.3,
+        "confirmation": 0.55,
+        "reserve": 0.15,
+    }
+    monkeypatch.setitem(globals(), "assessed_snapshot", lambda: with_exploration)
+    asked: list[dict[str, Any]] = []
+
+    def answer(_ctx: Any, _snapshot: Any, args: dict[str, Any]) -> dict[str, Any]:
+        asked.append(args)
+        tests = [
+            {
+                "exposure": exposure,
+                "outcome": "JobSat",
+                "estimate": {"abs": 0.4321, "negative": False},
+                "se": 0.05,
+                "p_value": 1e-6 if exposure == "ConvertedCompYearly" else 0.8,
+                "n": 900,
+                "effect": 0.2,
+            }
+            for exposure in args["exposures"]
+        ]
+        return {"exposure_scan": {"tests": tests, "skipped": 0, "n_rows": 900}}
+
+    monkeypatch.setattr(exploration, "_answer", answer)
+    monkeypatch.setitem(SCRIPT, "hypotheses", [[("propose_hypothesis", h)] for h in (H1, H2)])
+    selection = {"ids": ["H1", "H2", "H3"], "primary": "H2"}
+    monkeypatch.setitem(SCRIPT, "selected_set", [[("select_set", selection)]])
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        files = uploaded(h)
+        (args,) = asked
+        assert args["rows"]["parts"] == ["exploration"]
+        first = HypothesisSet.model_validate(files["hypothesis_set.json"][1]).hypotheses[0]
+        assert first.origin.value == "data" and first.basis.value == "data"
+        assert (first.exposure, first.outcome) == (["ConvertedCompYearly"], ["JobSat"])
+        assert (first.exploration.rank, first.exploration.rows) == (1, 900)
+        assert first.exploration.pairs_tested == len(args["exposures"])
+        assert first.prior_effect_range is None
+        published = HypothesesArtifact.model_validate(files["hypotheses.json"][1])
+        assert published.hypotheses[0].origin == "data"
+
+
+async def test_a_hypothesis_keeps_the_range_of_the_quote_that_supports_it(tmp_path, monkeypatch):
+    """H1 keeps the range of the quote that supports it and drops the one that contradicts it."""
+    first = await _first_of_a_set(tmp_path, monkeypatch, H1)
+    assert first.contribution_type.value != "search_limited"
+    assert first.prior_effect_range["low"] == first.prior_effect_range["high"] == 0.21
 
 
 async def test_the_paper_stage_reads_the_cards_with_findings_and_quotes_from_their_abstracts(
@@ -845,21 +944,31 @@ async def test_a_researcher_picks_two_of_three_gaps_and_only_they_get_hypotheses
         assert uploaded(h)["hypotheses.json"][0].metadata["gaps"] == []
 
 
+async def test_one_call_writes_and_locks_the_protocol_with_no_agent_task(tmp_path, monkeypatch):
+    # an agent task for the protocol would find no script, and the item would stay red
+    monkeypatch.setitem(SCRIPT, "protocol", [])
+    h, model = await start(tmp_path)
+    model.protocol_answer = PROTOCOL
+    async with h:
+        await run_light(h)
+        assert workspace_object(h, "protocol")["locked"] is True
+        assert workspace_object(h, "protocol_draft")["question"] == PROTOCOL["question"]
+        assert last_states(h)["protocol"] == "green"
+
+
 async def test_a_failed_anatomy_check_is_retried_once_then_kept_as_a_finding(tmp_path):
     h, model = await start(tmp_path)
-    model.bad_anatomy = 2  # both tries for the first gap cite no id in sentence 1
+    model.bad_anatomy = 2  # both tries for the first gap write a number
     async with h:
         await run_light(h)
         first, second = workspace_object(h, "gap_anatomy")
-        assert first["findings"] == [
-            "sentence 1 must cite the id of a stored card or search record"
-        ]
+        assert first["findings"] == ["evidence_needed holds a number; write it without one"]
         assert second["findings"] == []
         assert model.anatomy_calls == 3
         gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
         assert gaps == [
-            "gap Remote work x Job satisfaction: sentence 1 must cite the id of a stored card or "
-            "search record"
+            "gap Remote work x Job satisfaction: evidence_needed holds a number; write it "
+            "without one"
         ]
         assert last_states(h)["selected_gaps"] == "green"
 
@@ -879,10 +988,13 @@ async def test_auto_run_takes_the_top_gap_and_records_that_nobody_confirmed_it(
         assert [a["gap_id"] for a in workspace_object(h, "gap_anatomy")] == ["G1"]
 
 
-async def test_the_revise_agent_gets_the_stage_tools_and_the_two_read_only_looks(tmp_path):
+async def test_the_revise_agent_gets_the_stage_tools_and_the_two_read_only_looks(
+    tmp_path, monkeypatch
+):
     """A blocking finding on the candidates goes to the revise agent of an auto run. It holds the
     tools of the repair tasks that can change the review and the looks that read its objects, and
     not cannot_repair."""
+    agent_selects(monkeypatch)
     h, model = await start(tmp_path)
     model.review = {
         "findings": [

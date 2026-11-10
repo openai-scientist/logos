@@ -73,12 +73,25 @@ def build_prisma(
 #: the failure is outside the review, so code records it as a gap of the search and no agent
 #: repairs it.
 RATE_LIMIT = "429"
+#: What a source's error holds when the client stopped asking it.
+_BREAKER = "circuit breaker"
 #: What a source's error holds when it limits the rate, or when the client stopped asking it.
-_EXTERNAL = (RATE_LIMIT, "circuit breaker")
+_EXTERNAL = (RATE_LIMIT, _BREAKER)
 
 
 def _external(error: str) -> bool:
     return any(mark in error for mark in _EXTERNAL)
+
+
+def _unsent(error: str) -> bool:
+    """The client never sent the query. An error that also holds the rate limit was answered by
+    the source, and that answer is what stopped the client."""
+    return _BREAKER in error and RATE_LIMIT not in error
+
+
+def _latest(search_log: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """The last log entry of each source and query."""
+    return {(entry["source"], entry["query"]): entry for entry in search_log}
 
 
 def failed_sources(
@@ -87,15 +100,34 @@ def failed_sources(
     """The sources that failed, with the queries they failed for. A query that a later round
     answered without an error is no longer failed. ``rate_limited`` keeps only the failures that
     are external (a rate limit; True) or only the others (False); None keeps all."""
-    latest: dict[tuple[str, str], dict[str, Any]] = {}
-    for entry in search_log:
-        latest[(entry["source"], entry["query"])] = entry
     failed: dict[str, list[str]] = {}
-    for (source, query), entry in latest.items():
+    for (source, query), entry in _latest(search_log).items():
         error = entry.get("error")
         if error and (rate_limited is None or _external(error) == rate_limited):
             failed.setdefault(source, []).append(query)
     return failed
+
+
+def unsent_sources(search_log: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """The sources the client stopped asking, with the queries it never sent them: a source that
+    was not asked did not answer a rate limit."""
+    unsent: dict[str, list[str]] = {}
+    for (source, query), entry in _latest(search_log).items():
+        if _unsent(entry.get("error") or ""):
+            unsent.setdefault(source, []).append(query)
+    return unsent
+
+
+def _to_ask(
+    queries: list[str], search_log: list[dict[str, Any]], sources: list[str]
+) -> dict[str, list[str]]:
+    """Each query with the sources of the protocol still to ask, which may be none: each query and
+    source pair is asked once, and again only when its answer failed for a reason that asking again
+    can mend. A rate limit is outside the review, so it is not one."""
+    mendable = failed_sources(search_log, rate_limited=False)
+    repeat = {(source, query) for source, found in mendable.items() for query in found}
+    settled = {(entry["source"], entry["query"]) for entry in search_log} - repeat
+    return {q: [s for s in sources if (s, q) not in settled] for q in dict.fromkeys(queries)}
 
 
 def check_prisma(prisma: Prisma, record_count: int) -> list[str]:
@@ -455,11 +487,8 @@ def _run_search(
         log = ws.get("search_log") or []
         records = ws.get("records") or []
         round_number = max((entry["round"] for entry in log), default=0) + 1
-        to_repeat = {
-            q for queries in failed_sources(log, rate_limited=False).values() for q in queries
-        }
-        ran = {entry["query"] for entry in log} - to_repeat
-        if log and all(q in ran for q in args.queries):
+        asked = {q: s for q, s in _to_ask(args.queries, log, protocol["sources"]).items() if s}
+        if not asked:
             return {
                 "error": "every one of these queries already ran in an earlier round; a round "
                 "that repeats strings finds nothing new. Write a protocol version with a new term "
@@ -478,13 +507,11 @@ def _run_search(
                 "search round starts: the steps after the search need the rest. The stopping item "
                 "stays a gap of the review, so call cannot_repair on it"
             }
-        # A query that a source answered in an earlier round is not asked again: its records are
-        # stored. Each (query, source) pair is sent once per run unless its first answer failed.
-        fresh = [q for q in dict.fromkeys(args.queries) if q not in ran]
         report = await literature(ctx).search(
-            fresh,
+            list(asked),
             limit=ctx.settings.literature_max_results_per_query,
             year_min=protocol["year_min"],
+            sources=asked,
         )
         today = datetime.now(UTC).date().isoformat()
         limit = ctx.settings.literature_max_results_per_query
@@ -514,8 +541,10 @@ def _run_search(
 def search_tools(literature: Callable[[RunContext], LiteraturePort]) -> list[HarnessTool]:
     tool = Tool(
         "run_search",
-        "Run one search round with search strings of the locked protocol. New papers become "
-        "records; the search log and the PRISMA counts are updated.",
+        "Run one search round with search strings of the locked protocol. Code asks only the "
+        "sources the protocol names, and asks a source again only when its answer failed for a "
+        "reason other than a rate limit. New papers become records; the search log and the PRISMA "
+        "counts are updated.",
         RunSearchArgs,
         _run_search(literature),
         mutates=True,

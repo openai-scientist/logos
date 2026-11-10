@@ -10,12 +10,15 @@ from logos_hypothesis.evidence.evidence_map import (
     BUILD_MAP,
     _NoArgs,
     build_map,
+    cell_for_columns,
     cell_sentence,
     check_map,
     contribution_type,
+    gap_reasons,
     literature_summary,
     map_tools,
     measure_family,
+    pair_view,
     prior_effect_range,
 )
 from logos_hypothesis.evidence.models import (
@@ -51,7 +54,12 @@ PROTOCOL = Protocol(
 )
 
 
+#: The column each exposure key of the fixtures is measured by.
+COLUMN_OF = {"remote": "RemoteWork", "size": "OrgSize"}
+
+
 def effect(exposure: str, outcome: str, direction: str, **kw: Any) -> Effect:
+    kw.setdefault("exposure_column", COLUMN_OF[exposure])
     return Effect(
         exposure=exposure, outcome=outcome, measure="correlation", direction=direction,
         quote="r = 0.1", **kw,
@@ -85,24 +93,9 @@ APPRAISALS = [
 ]
 
 
-def snapshot(gap_column: str | None = None, columns: tuple[str, ...] = ()) -> dict:
+def snapshot(columns: tuple[str, ...] = ()) -> dict:
     names = columns or ("RemoteWork", "OrgSize", "JobSat")
-    return {
-        "dictionary": [{"column": n} for n in names],
-        "question_map": [
-            {
-                "requirements": [
-                    {
-                        "requirement": "x",
-                        "columns": [gap_column] if gap_column else [],
-                        "coverage": "gap",
-                    }
-                    if gap_column
-                    else {"requirement": "y", "columns": ["JobSat"], "coverage": "exact"}
-                ]
-            }
-        ],
-    }
+    return {"dictionary": [{"column": n} for n in names], "question_map": []}
 
 
 def cell_of(m: EvidenceMap, exposure: str, outcome: str) -> MapCell:
@@ -149,7 +142,6 @@ def test_build_map_marks_each_gap_type():
     assert cell_of(m, "remote", "hours").gaps == [
         GapType.only_cross_sectional,
         GapType.not_in_this_population,
-        GapType.abstract_only,
         GapType.magnitude_shape,
     ]
     assert cell_of(m, "size", "satisfaction").gaps == [GapType.magnitude_shape]
@@ -160,18 +152,31 @@ def test_build_map_testable_is_none_without_a_snapshot():
     assert {c.testable for c in m.cells} == {None}
 
 
-def test_build_map_testable_needs_columns_in_the_dictionary_and_no_gap_coverage():
+def test_build_map_testable_needs_the_columns_in_the_dictionary():
     m = build_map(PROTOCOL, CARDS, APPRAISALS, snapshot())
     assert cell_of(m, "remote", "satisfaction").testable is True
     assert cell_of(m, "size", "satisfaction").testable is True
     assert cell_of(m, "remote", "hours").testable is False  # no columns for the outcome
 
-    gap = build_map(PROTOCOL, CARDS, APPRAISALS, snapshot(gap_column="OrgSize"))
-    assert cell_of(gap, "size", "satisfaction").testable is False
-    assert cell_of(gap, "remote", "satisfaction").testable is True
-
     missing = build_map(PROTOCOL, CARDS, APPRAISALS, snapshot(columns=("RemoteWork",)))
     assert cell_of(missing, "remote", "satisfaction").testable is False
+
+
+def _with_ceilings(*rows: tuple[str, str, str]) -> dict:
+    pairs = [{"exposure": e, "outcome": o, "claim_ceiling": c} for e, o, c in rows]
+    return {**snapshot(), "pair_fitness": pairs}
+
+
+def test_a_cell_the_dataset_stage_can_only_describe_is_not_testable():
+    rows = _with_ceilings(("RemoteWork", "JobSat", "descriptive"))
+    described = build_map(PROTOCOL, CARDS, APPRAISALS, rows)
+    assert cell_of(described, "remote", "satisfaction").testable is False
+    # a pair the dataset stage wrote no row for is not known, so its cell stays testable
+    assert cell_of(described, "size", "satisfaction").testable is True
+    # positive control: the same pair at an association stays testable
+    rows = _with_ceilings(("RemoteWork", "JobSat", "association"))
+    held = build_map(PROTOCOL, CARDS, APPRAISALS, rows)
+    assert cell_of(held, "remote", "satisfaction").testable is True
 
 
 # -- contribution type ----------------------------------------------------------------------------
@@ -184,7 +189,6 @@ def test_build_map_testable_needs_columns_in_the_dictionary_and_no_gap_coverage(
         ([GapType.conflicting, GapType.only_cross_sectional], ContributionType.conflict_resolution),
         ([GapType.not_in_this_population], ContributionType.extension),
         ([GapType.only_cross_sectional], ContributionType.extension),
-        ([GapType.abstract_only], ContributionType.replication),
         ([], ContributionType.replication),
     ],
 )
@@ -341,6 +345,77 @@ def test_cards_of_one_direction_are_never_a_conflict():
     assert GapType.conflicting not in gaps_of(opposed(3, 0))
 
 
+def test_two_columns_of_one_concept_that_point_opposite_ways_are_not_a_conflict():
+    exposure = Concept(key="remote", label="Remote work", columns=["RemoteWork", "HybridDays"])
+    protocol = PROTOCOL.model_copy(update={"exposures": [exposure]})
+    cards = [
+        card("a", [effect("remote", "satisfaction", "positive", exposure_column="RemoteWork")]),
+        card("b", [effect("remote", "satisfaction", "negative", exposure_column="HybridDays")]),
+    ]
+    gaps = cell_of(build_map(protocol, cards, [], None), "remote", "satisfaction").gaps
+    assert GapType.conflicting not in gaps
+
+
+def test_an_effect_that_names_no_column_cannot_make_a_conflict():
+    cards = [
+        card("a", [effect("remote", "satisfaction", "positive", exposure_column=None)]),
+        card("b", [effect("remote", "satisfaction", "negative", exposure_column=None)]),
+    ]
+    assert GapType.conflicting not in gaps_of(cards)
+    # positive control: the same two cards on one column do conflict
+    assert GapType.conflicting in gaps_of(opposed(1, 1))
+
+
+def test_a_fall_of_a_bad_outcome_agrees_with_a_rise_of_a_good_one():
+    agreeing = [
+        card("a", [effect("remote", "satisfaction", "positive", outcome_good="up")]),
+        card("b", [effect("remote", "satisfaction", "negative", outcome_good="down")]),
+    ]
+    assert GapType.conflicting not in gaps_of(agreeing)
+    built = cell_of(build_map(PROTOCOL, agreeing, [], None), "remote", "satisfaction")
+    assert built.directions == {"positive": 2}
+
+
+def test_a_rise_of_a_bad_outcome_opposes_a_rise_of_a_good_one():
+    opposing = [
+        card("a", [effect("remote", "satisfaction", "positive", outcome_good="up")]),
+        card("b", [effect("remote", "satisfaction", "positive", outcome_good="down")]),
+    ]
+    assert GapType.conflicting in gaps_of(opposing)
+
+
+def test_a_descriptive_result_counts_as_no_direction():
+    cards = [
+        card("a", [effect("remote", "satisfaction", "positive")]),
+        card("b", [effect("remote", "satisfaction", "negative", kind="descriptive")]),
+    ]
+    built = cell_of(build_map(PROTOCOL, cards, [], None), "remote", "satisfaction")
+    assert built.directions == {"positive": 1} and built.study_count == 2
+    assert GapType.conflicting not in built.gaps
+
+
+def test_the_conflict_share_counts_only_the_cards_that_point_one_way_or_the_other():
+    nulls = [card(f"z{i}", [effect("remote", "satisfaction", "null")]) for i in range(21)]
+    # 14 of the 52 signed cards oppose the rest; over all 73 cards it would be under the 0.2 share
+    assert GapType.conflicting in gaps_of([*opposed(38, 14), *nulls])
+
+
+def test_a_conflict_is_not_called_inconsistency_in_the_reasons_of_the_certainty():
+    cell = _cell_of(["positive", "positive", "negative"], ["low"] * 3, Design.cohort)
+    assert GapType.conflicting in cell.gaps
+    assert not any("inconsistency" in r for r in cell.certainty_reasons)
+    assert any("opposite directions" in r for r in cell.certainty_reasons)
+
+
+def test_the_cell_says_when_most_of_its_cards_call_a_fall_good():
+    falling = [card("a", [effect("remote", "satisfaction", "positive", outcome_good="down")])]
+    rising = [card("a", [effect("remote", "satisfaction", "positive", outcome_good="up")])]
+    assert cell_of(build_map(PROTOCOL, falling, [], None), "remote", "satisfaction").falling_is_good
+    assert not cell_of(
+        build_map(PROTOCOL, rising, [], None), "remote", "satisfaction"
+    ).falling_is_good
+
+
 def test_the_tool_stores_the_minority_share_so_the_check_agrees_with_the_build():
     class Ctx(_Ctx):
         settings = HypothesisSettings(conflict_minority_share=0.5)
@@ -425,11 +500,108 @@ def test_a_log_of_one_source_at_the_cap_and_one_empty_is_search_limited():
     assert contribution_type(cell) == ContributionType.search_limited
 
 
-def test_a_full_page_at_any_source_stops_a_true_gap_even_with_two_sources():
+def test_a_full_page_does_not_stop_a_true_gap_because_every_page_of_a_wide_search_is_full():
     log = _log((QUERY, "openalex", ""), (QUERY, "arxiv", ""))
     log[0]["hits"] = log[0]["limit"]
-    assert _size_hours(log).sources_answered == 2
-    assert contribution_type(_size_hours(log)) == ContributionType.search_limited
+    cell = _size_hours(log)
+    assert cell.sources_answered == 2 and cell.search_capped is True
+    assert contribution_type(cell) == ContributionType.true_gap
+
+
+def _unplaced_card_of(record_id: str) -> Card:
+    return Card(card_id=f"card-{record_id}", record_id=record_id, effects=[])
+
+
+def test_a_card_without_an_effect_keeps_a_cell_open_only_when_its_search_named_the_cell():
+    log = _log((QUERY, "openalex", ""), (QUERY, "arxiv", ""))
+    log[0]["record_ids"] = ["r-mine"]
+    log.append({**log[0], "query": "Remote work and Job satisfaction", "record_ids": ["r-other"]})
+    of_cell = _size_hours(log, [*CARDS, _unplaced_card_of("r-mine")])
+    assert of_cell.gaps == [] and contribution_type(of_cell) == ContributionType.search_limited
+    # the card was found for another cell, so it cannot belong here
+    other = _size_hours(log, [*CARDS, _unplaced_card_of("r-other")])
+    assert other.gaps == [GapType.no_studies]
+    assert contribution_type(other) == ContributionType.true_gap
+
+
+def test_without_record_ids_in_the_log_any_card_without_an_effect_keeps_the_cell_open():
+    log = _log((QUERY, "openalex", ""), (QUERY, "arxiv", ""))
+    assert _size_hours(log, [*CARDS, _unplaced_card_of("r-any")]).gaps == []
+
+
+# -- column pairs ---------------------------------------------------------------------------------
+
+TWO_COLUMNS = PROTOCOL.model_copy(
+    update={
+        "exposures": [Concept(key="remote", label="Remote work", columns=["RemoteWork", "Hybrid"])],
+        "outcomes": [Concept(key="satisfaction", label="Job satisfaction", columns=["JobSat"])],
+    }
+)
+
+
+def _on(column: str | None, card_id: str, direction: str = "positive") -> Card:
+    return card(card_id, [effect("remote", "satisfaction", direction, exposure_column=column)])
+
+
+def _pairs(cards: list[Card]) -> dict[tuple[str, str], Any]:
+    built = cell_of(build_map(TWO_COLUMNS, cards, [], None), "remote", "satisfaction")
+    return {(p.exposure_column, p.outcome_column): p for p in built.pairs}
+
+
+def test_each_column_pair_of_a_cell_holds_only_the_cards_of_its_column():
+    pairs = _pairs([_on("RemoteWork", "a"), _on("Hybrid", "b", "negative")])
+    assert list(pairs) == [("RemoteWork", "JobSat"), ("Hybrid", "JobSat")]
+    assert pairs[("RemoteWork", "JobSat")].card_ids == ["a"]
+    assert pairs[("Hybrid", "JobSat")].directions == {"negative": 1}
+
+
+def test_a_pair_with_no_card_has_no_studies_unless_a_card_of_the_cell_names_no_column():
+    assert _pairs([_on("RemoteWork", "a")])[("Hybrid", "JobSat")].gaps == [GapType.no_studies]
+    # a card that names no column may be about this pair, so nobody can call it empty
+    named_none = _pairs([_on("RemoteWork", "a"), _on(None, "b")])
+    assert named_none[("Hybrid", "JobSat")].gaps == []
+
+
+def test_a_conflict_is_a_gap_of_its_own_pair_only():
+    pairs = _pairs([_on("RemoteWork", "a"), _on("RemoteWork", "b", "negative"), _on("Hybrid", "c")])
+    assert GapType.conflicting in pairs[("RemoteWork", "JobSat")].gaps
+    assert GapType.conflicting not in pairs[("Hybrid", "JobSat")].gaps
+
+
+def test_the_view_of_a_pair_counts_its_own_cards_and_keeps_the_search_of_the_cell():
+    built = cell_of(
+        build_map(TWO_COLUMNS, [_on("RemoteWork", "a")], [], None), "remote", "satisfaction"
+    )
+    view = pair_view(built, built.pairs[1])
+    assert (view.study_count, view.card_ids, view.pairs) == (0, [], [])
+    assert view.sources_answered == built.sources_answered
+
+
+def test_the_cell_of_a_hypothesis_is_the_pair_of_its_columns():
+    built = cell_of(
+        build_map(TWO_COLUMNS, [_on("RemoteWork", "a")], [], None), "remote", "satisfaction"
+    )
+    chosen = cell_for_columns(built, {"exposure": ["Hybrid"], "outcome": ["JobSat"]})
+    assert chosen.study_count == 0
+    assert cell_for_columns(built, {"exposure": ["Other"], "outcome": ["JobSat"]}) is built
+
+
+@pytest.mark.parametrize(
+    ("gaps", "count", "expected"),
+    [
+        ([GapType.no_studies], 0, ["insufficient"]),
+        ([GapType.magnitude_shape], 5, ["insufficient"]),
+        ([GapType.high_risk_of_bias], 5, ["biased"]),
+        ([GapType.only_cross_sectional], 5, ["biased"]),
+        ([GapType.conflicting], 5, ["inconsistent"]),
+        ([], 1, ["insufficient", "inconsistent"]),
+        ([GapType.not_in_this_population], 5, ["not_right"]),
+        ([], 5, []),
+    ],
+)
+def test_the_reason_of_a_gap_follows_the_four_reasons_a_gap_can_have(gaps, count, expected):
+    cell = MapCell(exposure="remote", outcome="satisfaction", study_count=count, gaps=gaps)
+    assert gap_reasons(cell) == expected
 
 
 def test_without_a_search_log_the_source_count_is_unknown():
@@ -531,6 +703,43 @@ def test_a_disagreeing_card_is_unclear_and_an_unread_prediction_has_no_share():
     assert found["share_in_planned_direction"] is None and found["interval"] is None
 
 
+def _good_side(card_id: str, direction: str, good: str) -> dict[str, Any]:
+    card = _directed(card_id, direction)
+    card["effects"][0]["outcome_good"] = good
+    return card
+
+
+def test_fewer_deaths_and_better_recovery_count_the_same_way_in_the_summary():
+    cards = [_good_side("deaths", "negative", "down"), _good_side("recovery", "positive", "up")]
+    found = literature_summary(cards, "remote", "satisfaction", "> 0")
+    assert found["counts"]["positive"] == 2 and found["counts"]["negative"] == 0
+    assert found["share_in_planned_direction"] == 1.0
+    # control: read as the studies measured them, the same two cards split
+    raw = [_directed("deaths", "negative"), _directed("recovery", "positive")]
+    assert literature_summary(raw, "remote", "satisfaction", "> 0")[
+        "share_in_planned_direction"
+    ] == pytest.approx(0.5)
+
+
+def test_where_a_fall_is_good_a_predicted_fall_is_in_the_planned_direction():
+    cards = [_good_side("deaths", "negative", "down")]
+    good = literature_summary(cards, "remote", "satisfaction", "< 0", falling_is_good=True)
+    assert good["share_in_planned_direction"] == 1.0
+    # control: without the reading of the cell the prediction points the other way
+    plain = literature_summary(cards, "remote", "satisfaction", "< 0")
+    assert plain["share_in_planned_direction"] == 0.0
+
+
+def test_a_card_with_only_a_descriptive_result_is_not_counted_in_the_summary():
+    described = _directed("d", "positive")
+    described["effects"][0]["kind"] = "descriptive"
+    found = literature_summary(
+        [described, _directed("p", "positive")], "remote", "satisfaction", "> 0"
+    )
+    assert found["card_ids"] == ["p"]  # the second card is the control
+    assert found["counts"]["positive"] == 1 and found["share_in_planned_direction"] == 1.0
+
+
 def test_a_p_value_card_gives_a_direction_but_no_size_and_an_odds_ratio_card_gives_one():
     p_only = [_directed("c1", "positive")]
     assert literature_summary(p_only, "remote", "satisfaction", "> 0")["counts"]["positive"] == 1
@@ -546,6 +755,21 @@ def test_a_measure_outside_the_allow_list_is_unclear_and_never_guessed():
     assert measure_family("hazard-ratio") == "hazard ratio"
     for text in ("t statistic", "p-value", "share of respondents", "mean difference"):
         assert measure_family(text) == "unclear"
+
+
+def test_the_prior_effect_range_leaves_out_an_effect_on_another_column_of_the_concept():
+    other = _numbered("c1", 0.9)
+    other["effects"][0]["exposure_column"] = "OfficeDays"
+    own = _numbered("c2", 0.2)
+    own["effects"][0]["exposure_column"] = "RemoteWork"
+    unnamed = _numbered("c3", 0.3)
+    found = prior_effect_range(
+        [other, own, unnamed], ["c1", "c2", "c3"], "remote", "satisfaction", None, ["RemoteWork"]
+    )
+    assert (found["low"], found["high"], found["card_ids"]) == (0.2, 0.3, ["c2", "c3"])
+    # control: without the columns of the hypothesis the other column's number is in the range
+    every = prior_effect_range([other, own, unnamed], ["c1", "c2", "c3"], "remote", "satisfaction")
+    assert every["high"] == 0.9
 
 
 def test_the_prior_effect_range_is_none_without_a_quoted_number_for_the_pair():
@@ -564,7 +788,10 @@ def _appraised(card_id: str, risk: str, design: Design = Design.cohort) -> Appra
 
 
 def _cell_of(directions: list[str], risks: list[str], design: Design) -> MapCell:
-    cards = [card(f"c{i}", [effect("remote", "satisfaction", d)]) for i, d in enumerate(directions)]
+    cards = [
+        card(f"c{i}", [effect("remote", "satisfaction", d)], "full_text")
+        for i, d in enumerate(directions)
+    ]
     appraisals = [_appraised(c.card_id, r, design) for c, r in zip(cards, risks, strict=True)]
     built = build_map(PROTOCOL, cards, appraisals, None)
     return next(c for c in built.cells if (c.exposure, c.outcome) == ("remote", "satisfaction"))
@@ -599,7 +826,9 @@ def test_a_cell_with_some_low_risk_cards_is_not_all_high_risk():
         (["positive", "positive", "negative"], ["high"] * 3, Design.cohort, "very_low", 2),
     ],
 )
-def test_the_certainty_floor_equals_the_hand_scored_cell(directions, risks, design, level, reasons):
+def test_the_certainty_ceiling_equals_the_hand_scored_cell(
+    directions, risks, design, level, reasons
+):
     cell = _cell_of(directions, risks, design)
     assert cell.certainty == level and len(cell.certainty_reasons) == reasons
 
@@ -611,4 +840,22 @@ def test_a_cell_without_a_study_has_no_certainty():
 
 def test_the_cell_sentence_counts_the_high_risk_cards():
     sentence = cell_sentence(_cell_of(["positive"] * 3, ["high", "low", "low"], Design.cohort))
-    assert sentence == "certainty floor low; 1 of 3 appraised cards high risk"
+    assert sentence == "certainty at most low; 1 of 3 appraised cards high risk"
+
+
+def test_a_cell_read_only_from_abstracts_loses_one_level_of_certainty_and_says_so():
+    read = [card(f"c{i}", [effect("remote", "satisfaction", "positive")]) for i in range(3)]
+    appraisals = [_appraised(c.card_id, "low", Design.rct) for c in read]
+    cell = cell_of(build_map(PROTOCOL, read, appraisals, None), "remote", "satisfaction")
+    assert cell.certainty == "moderate"
+    assert any("abstract" in r for r in cell.certainty_reasons)
+    # positive control: the same cards read from the full text keep the level
+    full = [c.model_copy(update={"scope": "full_text"}) for c in read]
+    kept = cell_of(build_map(PROTOCOL, full, appraisals, None), "remote", "satisfaction")
+    assert kept.certainty == "high" and kept.certainty_reasons == []
+
+
+def test_reading_only_abstracts_is_a_limit_of_the_review_and_not_a_gap_of_a_cell():
+    built = build_map(PROTOCOL, CARDS, APPRAISALS, None)
+    assert "abstract_only" not in {g.value for c in built.cells for g in c.gaps}
+    assert "abstract_only" not in {g.value for g in GapType}

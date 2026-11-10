@@ -142,7 +142,6 @@ def agent_claim(ws: Workspace) -> dict[str, Any]:
                     "summary_measure": "mean difference",
                 },
                 "prediction": "< 0",
-                "falsify": {"text": "no difference", "zone": [0.0, None], "unit": "points"},
                 "confounders": [{"name": "age", "card_ids": ["c1"]}],
             }
         ),

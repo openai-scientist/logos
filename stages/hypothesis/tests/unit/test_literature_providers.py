@@ -3,12 +3,17 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
+from logos_contract import Phase
+from logos_engine import Step
 
+from logos_hypothesis.engine import _closes_search
 from logos_hypothesis.evidence.search import _new_records
+from logos_hypothesis.kit import Kit
 from logos_hypothesis.literature.models import Paper
 from logos_hypothesis.literature.providers.arxiv import ArxivProvider, build_search_query
 from logos_hypothesis.literature.providers.crossref import CrossrefProvider
@@ -242,13 +247,116 @@ async def test_semantic_scholar_circuit_breaker_stops_requests() -> None:
         max_retries=5,
         breaker=CircuitBreaker("s2", threshold=2, cooldown_sec=1000),
     )
-    with pytest.raises(ProviderError, match="circuit breaker"):
-        await provider.search("q", limit=5)
+    with pytest.raises(ProviderError, match="after 5 attempts"):
+        await provider.search("first", limit=5)
+    assert calls["n"] == 5  # one query is one failure, however many attempts it takes
+    with pytest.raises(ProviderError, match="circuit breaker opened"):
+        await provider.search("second", limit=5)
     first_calls = calls["n"]
-    assert first_calls == 2
+    assert first_calls == 6
     with pytest.raises(ProviderError, match="circuit breaker open"):
-        await provider.search("q", limit=5)
+        await provider.search("third", limit=5)
     assert calls["n"] == first_calls  # no request while the breaker is open
+
+
+async def test_a_retry_that_succeeds_clears_the_count_of_the_breaker() -> None:
+    answers = iter([429, 200, 429, 200, 429, 200])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        status = next(answers)
+        return httpx.Response(status, json={"data": []} if status == 200 else None)
+
+    provider = SemanticScholarProvider(
+        client_for(handler),
+        sleep=no_sleep,
+        min_interval=0,
+        max_retries=2,
+        breaker=CircuitBreaker("s2", threshold=2, cooldown_sec=1000),
+    )
+    for query in ("a", "b", "c"):
+        assert await provider.search(query, limit=5) == []
+    assert provider.breaker.state == "closed"
+
+
+async def test_a_search_asks_only_the_sources_named_for_each_query() -> None:
+    first, second = StubProvider("openalex"), StubProvider("arxiv")
+    search = MultiSourceSearch([first, second], inter_query_delay=0, sleep=no_sleep)
+    report = await search.search(
+        ["q1", "q2"], limit=5, sources={"q1": ["openalex"], "q2": ["arxiv"]}
+    )
+    assert first.calls == ["q1"] and second.calls == ["q2"]
+    assert report.per_query == {"q1": {"openalex": 0}, "q2": {"arxiv": 0}}
+    # positive control: without the argument every source is asked for every query
+    await search.search(["q3"], limit=5)
+    assert first.calls[-1] == second.calls[-1] == "q3"
+
+
+async def test_a_search_closes_the_client_it_made_and_not_one_it_was_given() -> None:
+    made = build_literature(HypothesisSettings(literature_sources=["crossref"]))
+    client = made._providers[0]._client  # type: ignore[attr-defined]
+    assert not client.is_closed  # positive control: it is open until it is closed
+    await made.aclose()
+    assert client.is_closed
+    given = client_for(lambda _request: httpx.Response(200))
+    await build_literature(
+        HypothesisSettings(literature_sources=["crossref"]), client=given
+    ).aclose()
+    assert not given.is_closed
+
+
+def _run(run_id: str) -> SimpleNamespace:
+    return SimpleNamespace(run_id=run_id, settings=HypothesisSettings())
+
+
+async def test_a_run_keeps_one_search_until_it_is_closed() -> None:
+    made: list[MultiSourceSearch] = []
+
+    def factory(_ctx: Any, _settings: HypothesisSettings) -> MultiSourceSearch:
+        made.append(MultiSourceSearch([StubProvider("openalex")], close=_closer(made)))
+        return made[-1]
+
+    closed: list[int] = []
+
+    def _closer(_made: list[MultiSourceSearch]) -> Any:
+        async def close() -> None:
+            closed.append(len(_made))
+
+        return close
+
+    kit = Kit(literature=factory)
+    first = kit.literature_of(_run("a"))  # type: ignore[arg-type]
+    assert kit.literature_of(_run("a")) is first  # type: ignore[arg-type]
+    assert kit.literature_of(_run("b")) is not first  # type: ignore[arg-type]
+    await kit.close_literature("a")
+    assert closed == [2]
+    assert kit.literature_of(_run("a")) is not first  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("last", "fails", "closes"),
+    [(False, False, False), (True, False, True), (False, True, True), (True, True, True)],
+)
+async def test_the_search_closes_when_the_run_ends_or_stops(last, fails, closes) -> None:
+    closed: list[str] = []
+
+    class _Kit:
+        async def close_literature(self, run_id: str) -> None:
+            closed.append(run_id)
+
+    async def work(_ctx: Any) -> str:
+        if fails:
+            raise RuntimeError("stopped")
+        return "done"
+
+    step = Step("work", "Work", Phase.drafting, work)
+    wrapped = _closes_search(step, _Kit(), last)  # type: ignore[arg-type]
+    ctx = SimpleNamespace(run_id="r")
+    if fails:
+        with pytest.raises(RuntimeError):
+            await wrapped.run(ctx)  # type: ignore[arg-type]
+    else:
+        assert await wrapped.run(ctx) == "done"  # type: ignore[arg-type]
+    assert closed == (["r"] if closes else [])
 
 
 async def test_a_quota_that_resets_much_later_stops_further_requests() -> None:

@@ -10,15 +10,18 @@ from typing import Any
 from logos_engine.harness import Workspace, object_guard
 
 from logos_hypothesis.handoff import cards_with_support
+from logos_hypothesis.hypotheses import hypotheses_view
 
 OBJECT = "hypotheses"
 #: The most characters of the object the reviewer is shown.
 MAX_CHARS = 60_000
 _PAPER_FIELDS = ("title", "abstract", "year", "doi")
 DUTY = (
-    "Check each candidate hypothesis against the evidence cards it cites (abstract-level quotes "
-    "and effects): a hypothesis stronger than its cards support; a falsification zone that no "
-    "result could fall outside of, so the hypothesis cannot fail; a confounder that the cards "
+    "Check each candidate hypothesis against the evidence cards it cites and the other cards of "
+    "its cell, listed after them (abstract-level quotes and effects): a hypothesis stronger than "
+    "its cards support; a hypothesis the other cards of its cell contradict and that does not "
+    "say so; a statement so vague that no "
+    "result could contradict it, so the hypothesis cannot fail; a confounder that the cards "
     "name but the hypothesis leaves out; causal words (causes, raises, leads to) for a claim "
     "type that is an association; a hypothesis that rests on an effect whose quote_support "
     "verdict is partial or no (its quote may not say what the card says)."
@@ -26,15 +29,25 @@ DUTY = (
 
 
 def reviewed(ws: Workspace) -> dict[str, Any] | None:
-    """The stored candidate hypotheses and the cards they cite; ``None`` while none is stored."""
+    """The stored candidate hypotheses, the cards they cite and then the other cards of their
+    cells, so a hypothesis that cites no card still has something to be read against and the cited
+    cards survive a cut for length; ``None`` while none is stored."""
     candidates = ws.get(OBJECT)
     if not candidates:
         return None
     cited = {
         c for h in candidates for step in h["evidence_trail"] for c in step.get("card_ids") or []
     }
-    cards = [c for c in cards_with_support(ws) if c["card_id"] in cited]
-    return {"candidates": candidates, "evidence_cards": cards}
+    pairs = {(h.get("exposure"), h.get("outcome")) for h in candidates}
+    of_cells = {
+        c
+        for cell in (ws.get("evidence_map") or {}).get("cells") or []
+        if (cell["exposure"], cell["outcome"]) in pairs
+        for c in cell["card_ids"]
+    }
+    cards = [c for c in cards_with_support(ws) if c["card_id"] in cited | of_cells]
+    cards.sort(key=lambda c: c["card_id"] not in cited)
+    return {"candidates": hypotheses_view(ws, candidates), "evidence_cards": cards}
 
 
 def readable(ws: Workspace) -> dict[str, Any]:

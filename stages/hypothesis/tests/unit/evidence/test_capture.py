@@ -150,7 +150,9 @@ class _Literature:
     def __init__(self, report: SearchReport) -> None:
         self.report = report
 
-    async def search(self, queries: list[str], *, limit: int, year_min: int = 0) -> SearchReport:
+    async def search(
+        self, queries: list[str], *, limit: int, year_min: int = 0, sources: Any = None
+    ) -> SearchReport:
         return self.report
 
 

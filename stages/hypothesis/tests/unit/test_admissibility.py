@@ -4,12 +4,14 @@ dictionary of the table."""
 
 from typing import Any
 
+import pytest
 from logos_contract.handoff import ContributionType, HypothesisEntry, MapLabel, Origin
 from logos_engine.harness import Actor, Workspace, bound_workspace
+from pydantic import ValidationError
 
 from logos_hypothesis import gaps
 from logos_hypothesis.evidence.models import Card, Concept, Effect, GapType, MapCell, Peco, Protocol
-from logos_hypothesis.handoff import build_hypothesis_set
+from logos_hypothesis.handoff import build_hypotheses, build_hypothesis_set
 from logos_hypothesis.hypotheses import (
     SELECT_SET,
     ProposeArgs,
@@ -41,7 +43,7 @@ DICTIONARY = [
     {"column": "RehabIntensity", "type": "numeric", "role": "exposure"},
     {"column": "Recovery", "type": "numeric", "role": "outcome"},
     {"column": "Readmitted", "type": "boolean", "role": "outcome"},
-    {"column": "Age", "type": "numeric", "role": "other"},
+    {"column": "Age", "type": "numeric", "role": "covariate"},
     {"column": "AdmitDate", "type": "date", "role": "other"},
 ]
 # The question names readmission as an outcome; the researcher chose only the recovery gap.
@@ -128,8 +130,7 @@ def proposal(
                 "summary_measure": "risk difference",
             },
             "prediction": "< 0",
-            "falsify": {"text": "no difference", "zone": [0.0, None], "unit": "points"},
-            "confounders": [{"name": "age", "card_ids": [CARD]}],
+            "confounders": [{"name": "age", "column": "Age"}],
             **over,
         }
     )
@@ -141,12 +142,15 @@ def proposal(
 def test_a_question_hypothesis_on_an_outcome_outside_the_chosen_gap_is_kept_and_selected():
     ws = workspace()
     with bound_workspace(ws):
-        assert record_hypothesis(ws, proposal("recovery", "Recovery", "gap"))["id"] == "H1"
+        gap = proposal("recovery", "Recovery", "gap", card_ids=[CARD])
+        assert record_hypothesis(ws, gap)["id"] == "H1"
         # positive control: a set without the named outcome is sent back towards basis question
-        refusal = select_guard(_select_action(), {"ids": ["H1"], "primary": "H1"})
+        left_out = [{"target": "Age", "reason": "a covariate"}]
+        one = {"ids": ["H1"], "primary": "H1", "not_studied": left_out}
+        refusal = select_guard(_select_action(), one)
         assert refusal and "basis question whose outcome column is Readmitted" in refusal
         assert record_hypothesis(ws, proposal())["id"] == "H2"
-        args = {"ids": ["H1", "H2"], "primary": "H1"}
+        args = {"ids": ["H1", "H2"], "primary": "H1", "not_studied": left_out}
         assert select_guard(_select_action(), args) is None
         assert _select_set(None, SelectArgs.model_validate(args))["ok"]  # type: ignore[arg-type]
     stored = ws.get("hypotheses")[1]
@@ -155,12 +159,39 @@ def test_a_question_hypothesis_on_an_outcome_outside_the_chosen_gap_is_kept_and_
     assert (entry.basis, entry.map_label) == ("question", MapLabel.no_prior)
 
 
+def test_a_proposal_that_cites_no_card_says_it_comes_from_the_model():
+    ws = workspace()
+    with bound_workspace(ws):
+        cited = record_hypothesis(ws, proposal("recovery", "Recovery", "gap", card_ids=[CARD]))
+        assert "id" in cited, cited  # positive control: the same tool writes literature with a card
+        assert record_hypothesis(ws, proposal())["id"] == "H2"
+    assert [h["origin"] for h in ws.get("hypotheses")] == ["literature", "model"]
+    assert build_hypotheses(ws).hypotheses[1].origin == "model"
+
+
+def test_a_tool_call_cannot_claim_a_basis_that_only_an_exploration_scan_may_write():
+    assert proposal(basis="question").basis == "question"  # positive control: the call is valid
+    with pytest.raises(ValidationError, match="basis"):
+        proposal(basis="data")
+
+
 def test_the_same_hypothesis_with_basis_gap_is_refused_off_the_chosen_gap():
     ws = workspace()
     with bound_workspace(ws):
         refused = record_hypothesis(ws, proposal(basis="gap"))
     assert "is not a gap the researcher chose" in refused["error"]
     assert "basis question" in refused["error"]
+
+
+def test_a_gap_hypothesis_with_an_empty_trail_is_refused_by_code():
+    ws = workspace()
+    with bound_workspace(ws):
+        refused = record_hypothesis(ws, proposal("recovery", "Recovery", "gap"))
+        assert "rests on at least one card" in refused["error"]
+        # control: the same hypothesis with a card of its cell is stored
+        made = record_hypothesis(ws, proposal("recovery", "Recovery", "gap", card_ids=[CARD]))
+    assert made["id"] == "H1"
+    assert ws.get("hypotheses")[0]["evidence_trail"][0]["card_ids"] == [CARD]
 
 
 def test_a_question_hypothesis_needs_a_column_the_question_names():
@@ -177,31 +208,28 @@ def _select_action():
     return ActionType(name=SELECT_SET, group=ActionGroup.object_drafting)
 
 
-# -- theory: a mechanism and a falsification that names the columns -----------------------------
-
-_THEORY_TEXT = "A difference in Recovery between high and low Age of zero or below refutes it"
+# -- theory: a mechanism ------------------------------------------------------------------------
 
 
 def theory(basis: str = "theory", **over: Any) -> ProposeArgs:
     fields = {
         "mechanism": "Older patients heal more slowly, so recovery falls with age.",
-        "falsify": {"text": _THEORY_TEXT, "zone": [0.0, None], "unit": "points"},
+        # off the map any stored card may back a confounder
+        "confounders": [{"name": "sex", "card_ids": [CARD]}],
     }
     return proposal("recovery", "Recovery", basis, "age", "Age", **{**fields, **over})
 
 
-def test_a_theory_hypothesis_without_a_mechanism_or_a_naming_falsification_is_refused():
+def test_a_theory_hypothesis_without_a_mechanism_is_refused_and_code_writes_its_falsification():
     ws = workspace()
     with bound_workspace(ws):
         no_mechanism = record_hypothesis(ws, theory(mechanism=""))
         assert "basis theory needs a mechanism" in no_mechanism["error"]
-        vague = {"text": "no difference refutes it", "zone": [0.0, None], "unit": "points"}
-        unnamed = record_hypothesis(ws, theory(falsify=vague))
-        assert "names the exposure and the outcome column" in unnamed["error"]
         stored = record_hypothesis(ws, theory())
     assert stored["id"] == "H1"
     h = ws.get("hypotheses")[0]
     assert (h["basis"], h["mechanism"]) == ("theory", theory().mechanism)
+    assert "Age" in h["falsify"]["text"] and "Recovery" in h["falsify"]["text"]
     # off the map: no cell was searched for the pair, so code labels it and keeps it
     assert map_label(ws, h) == MapLabel.unmapped
     assert h["contribution_type"] == ContributionType.search_limited.value

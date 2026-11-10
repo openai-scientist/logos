@@ -138,18 +138,18 @@ def test_without_a_dataset_there_is_nothing_to_account_for():
     assert select(ws)["ok"]
 
 
-def test_a_selection_that_leaves_a_target_unaccounted_is_refused_naming_it():
+def test_a_target_the_selection_leaves_out_is_listed_by_code_with_a_reason():
     ws = workspace()
-    refused = select(ws, [LEFT[0]])
-    assert "neither studied nor in not_studied" in refused["error"]
-    assert "tutoring_attended; coffee_cups" in refused["error"]
-    assert CELL not in refused["error"]
-    assert ws.get("selected_set") is None
+    assert select(ws, [LEFT[0]])["ok"]
+    rows = {r["target"]: r["reason"] for r in ws.get("selected_set")["not_studied"]}
+    assert "no hypothesis was proposed" in rows["tutoring_attended"]
+    assert "no hypothesis was proposed" in rows["coffee_cups"]
+    assert rows[CELL] == LEFT[0]["reason"]  # control: the reason the agent gave stays
 
 
-def test_a_refusal_names_at_most_twelve_missing_targets():
+def test_the_check_names_at_most_twelve_missing_targets():
     ws = workspace(extra=20)
-    error = select(ws)["error"]
+    error = coverage.problems(ws, [], ["H1", "H2", "H3"])[0]
     assert "23 testable targets" in error
     assert error.count("extra_") == 9 and "and 11 more" in error  # 3 other targets come first
 
@@ -184,13 +184,14 @@ def test_a_name_that_is_no_target_an_empty_reason_and_a_studied_target_are_refus
     assert "a selected hypothesis studies: Study x Exam" in studied["error"]
 
 
-def test_the_guard_refuses_before_the_researcher_is_asked():
+def test_the_guard_refuses_a_name_that_is_no_target_before_the_researcher_is_asked():
     ws = workspace()
     action = ActionType(name=SELECT_SET, group=ActionGroup.object_drafting)
     args = {"ids": ["H1", "H2", "H3"], "primary": "H1", "not_studied": []}
+    wrong = [{"target": "no such thing", "reason": "r"}]
     with bound_workspace(ws):
-        assert "neither studied nor in not_studied" in (select_guard(action, args) or "")
-        assert select_guard(action, {**args, "not_studied": LEFT}) is None
+        assert "not targets" in (select_guard(action, {**args, "not_studied": wrong}) or "")
+        assert select_guard(action, args) is None  # control: code accounts for the rest
 
 
 def test_the_selected_set_turns_red_when_a_new_target_appears():

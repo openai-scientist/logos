@@ -1,7 +1,8 @@
 """The hypothesis stage orders columns only through a confirmed timeline, and reads the ceiling of
 each pair from the dataset stage. A snapshot without a timeline orders nothing.
 
-The snapshots are written by hand: the dataset stage does not publish a timeline yet."""
+The snapshots are written by hand, so a test can also hold a confirmed tier, which the dataset
+stage does not write yet."""
 
 from __future__ import annotations
 
@@ -10,12 +11,28 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from logos_contract.handoff_dataset import NO_TIMELINE, Claim, ClaimEvidence, Timeline
+from logos_contract.handoff_dataset import (
+    FLOOR_CEILING,
+    LEAKAGE_FLAG,
+    NO_TIMELINE,
+    RARE_EVENT,
+    SCALE_SHIFT,
+    UNIT_BREAK,
+    Claim,
+    ClaimEvidence,
+    Timeline,
+)
 from logos_engine import StepError
 
 from logos_hypothesis import column_logic, exposure_listing, time_order
-from logos_hypothesis.engine import SNAPSHOT_SCHEMA, SNAPSHOT_WITHOUT_SPLIT, _prelude_snapshot
-from logos_hypothesis.hypotheses import _after_outcome
+from logos_hypothesis.engine import (
+    SNAPSHOT_SCHEMA,
+    SNAPSHOT_WITHOUT_SPLIT,
+    _prelude_snapshot,
+    build_harness,
+)
+from logos_hypothesis.hypotheses import _after_outcome, _column_risks
+from logos_hypothesis.review import reviewed
 
 _QUOTE = ClaimEvidence(quote="asked at the end of the survey", locator="codebook, page 2")
 TIERS = ["background", "work", "result"]
@@ -109,6 +126,29 @@ def test_a_model_reads_the_tier_and_its_status_and_not_the_time_axis():
     }
 
 
+def test_an_exposure_on_the_last_proposed_tier_is_a_risk_and_refuses_nothing():
+    timeline = _timeline(remote=_guessed("result"))
+    (found,) = time_order.time_risks(VARIABLES, timeline)
+    assert found[0] == time_order.UNCONFIRMED_TIME and "remote" in found[1]
+    assert found[0] in time_order.SHOWN_ONLY
+    assert column_logic.refusals(VARIABLES, {}, timeline) == []
+
+
+def test_an_exposure_proposed_later_than_its_outcome_is_a_risk():
+    timeline = _timeline(remote=_guessed("work"), pay=_guessed("background"))
+    assert time_order.time_risks(VARIABLES, timeline)
+
+
+def test_an_exposure_proposed_before_its_outcome_is_no_risk():
+    timeline = _timeline(remote=_guessed("background"), pay=_guessed("work"))
+    assert time_order.time_risks(VARIABLES, timeline) == []
+
+
+def test_a_confirmed_tier_and_no_tier_are_no_unconfirmed_risk():
+    assert time_order.time_risks(VARIABLES, _timeline(remote=_confirmed("result"))) == []
+    assert time_order.time_risks(VARIABLES, NO_TIMELINE) == []
+
+
 def _pair(ceiling: str, timing: str = "ok", reason: str = "too few events") -> dict[str, Any]:
     ok = {"status": "ok", "reason": ""}
     return {
@@ -164,6 +204,68 @@ def test_another_pair_of_the_table_is_no_risk_of_this_claim():
     assert time_order.ceiling_risks(VARIABLES, "association", [other]) == []
 
 
+def test_a_pair_with_no_row_is_not_known_and_a_pair_with_a_row_is_no_such_risk():
+    (found,) = time_order.unassessed_risks(VARIABLES, [{**_pair("association"), "exposure": "age"}])
+    assert found[0] == time_order.UNASSESSED_PAIR and "not known" in found[1]
+    assert time_order.unassessed_risks(VARIABLES, [_pair("association")]) == []
+
+
+@pytest.mark.parametrize("snapshot", [{}, {"pair_fitness": []}])
+def test_a_snapshot_with_no_pair_row_leaves_every_pair_of_the_claim_unknown(snapshot):
+    kinds = [kind for kind, _ in time_order.table_risks(VARIABLES, "association", snapshot)]
+    assert kinds == [time_order.UNASSESSED_PAIR]
+
+
+def test_a_side_the_dataset_stage_limits_is_named_without_its_reason():
+    reason = "only 37 events"
+    assert reason in json.dumps(_pair("association", reason=reason))  # positive control
+    (found,) = time_order.ceiling_risks(
+        VARIABLES, "association", [_pair("association", reason=reason)]
+    )
+    assert found[0] == time_order.PAIR_LIMIT and "sample_strength" in found[1]
+    assert "37" not in found[1]
+
+
+def test_a_pair_already_held_by_its_ceiling_is_not_reported_twice():
+    found = time_order.ceiling_risks(VARIABLES, "causal", [_pair("association")])
+    assert [kind for kind, _ in found] == [time_order.CEILING]
+
+
+@pytest.mark.parametrize(
+    ("check", "column", "named"),
+    [
+        (FLOOR_CEILING, "pay", True),
+        (RARE_EVENT, "remote", True),
+        (UNIT_BREAK, "pay", True),
+        (SCALE_SHIFT, "pay", True),
+        (FLOOR_CEILING, "age", False),
+        ("zero_inflation", "pay", False),
+    ],
+)
+def test_a_measured_finding_on_a_named_column_is_a_risk_without_its_number(check, column, named):
+    finding = {"check_id": check, "columns": [column], "statistic": {"value": 0.6183}}
+    found = time_order.finding_risks(VARIABLES, [finding, finding])
+    assert len(found) == (1 if named else 0)
+    assert all("0.6183" not in text for _, text in found)
+
+
+def test_a_finding_judges_its_first_column_and_not_what_it_was_compared_with():
+    finding = {"check_id": SCALE_SHIFT, "columns": ["age", "pay"]}
+    assert time_order.finding_risks(VARIABLES, [finding]) == []
+
+
+def test_what_code_measured_is_written_on_the_hypothesis_and_never_sent_back():
+    ws = _Workspace()
+    ws.objects["snapshot"] = {
+        "findings": [{"check_id": RARE_EVENT, "columns": ["pay"]}],
+        "pair_fitness": [{**_pair("association"), "exposure": "age"}],
+    }
+    stored = _stored()
+    assert _column_risks(ws, stored, user=False) is None  # type: ignore[arg-type]
+    assert any("rare" in text for text in stored["risks"])
+    assert any("not known" in text for text in stored["risks"])
+
+
 def _ctx(
     tmp_path,
     pairs: list[dict[str, Any]],
@@ -188,6 +290,57 @@ class _Workspace:
 
     def put(self, name: str, value: object, actor: object) -> None:
         self.objects[name] = value
+
+    def get(self, name: str) -> Any:
+        return self.objects.get(name)
+
+
+def _stored() -> dict[str, Any]:
+    return {"claim_key": "k", "claim_type": "association", "variables": VARIABLES}
+
+
+def test_an_unconfirmed_tier_is_written_on_the_hypothesis_and_never_sent_back():
+    ws = _Workspace()
+    ws.objects["snapshot"] = {
+        "timeline": _timeline(remote=_guessed("result")).model_dump(mode="json")
+    }
+    stored = _stored()
+    assert _column_risks(ws, stored, user=False) is None  # type: ignore[arg-type]
+    assert any("proposed and not confirmed" in risk for risk in stored["risks"])
+
+
+#: A reason of the shape the dataset stage writes: it quotes counts of the table.
+COUNTED = "fewer than 5 of 812 rows are not complete"
+
+
+@pytest.mark.parametrize(
+    ("ceiling", "claim"), [("descriptive", "association"), ("association", "causal")]
+)
+def test_a_risk_sent_back_names_the_side_and_no_count_of_the_dataset_stage(ceiling, claim):
+    ws = _Workspace()
+    ws.objects["snapshot"] = {"pair_fitness": [_pair(ceiling, reason=COUNTED)]}
+    stored = {**_stored(), "claim_type": claim}
+    refusal = _column_risks(ws, stored, user=False)  # type: ignore[arg-type]
+    assert COUNTED in stored["risks"][0]  # positive control: the researcher reads the count
+    assert refusal is not None and "sample_strength" in refusal
+    assert "812" not in refusal and "fewer than" not in refusal
+
+
+def test_a_model_reads_no_risk_of_a_stored_hypothesis_and_the_skeptic_neither():
+    stored = {"id": "H1", "evidence_trail": [], "risks": [COUNTED]}
+    assert COUNTED in json.dumps(stored)  # positive control: the matcher finds it when present
+    view = build_harness().agent_views["hypotheses"]
+    assert COUNTED not in json.dumps(view(None, [stored]))
+    assert view(None, [stored])[0]["id"] == "H1"
+    ws = _Workspace()
+    ws.objects["hypotheses"] = [stored]
+    assert COUNTED not in json.dumps(reviewed(ws))  # type: ignore[arg-type]
+
+
+def test_a_risk_that_is_not_a_tier_is_still_sent_back():
+    ws = _Workspace()
+    ws.objects["snapshot"] = {"data_checks": [{"kind": LEAKAGE_FLAG, "columns": ["remote"]}]}
+    assert "possible leakage" in (_column_risks(ws, _stored(), user=False) or "")  # type: ignore[arg-type]
 
 
 def test_no_split_and_only_descriptive_pairs_ends_the_run(tmp_path):

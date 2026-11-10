@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_contract.actions import CATALOGUE, ActionGroup, ActionType, Presence
-from logos_contract.artifacts.evidence import claim_key
+from logos_contract.artifacts.evidence import claim_key, pair_key
 from logos_engine import Tool
 from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
@@ -22,15 +22,16 @@ from pydantic import BaseModel
 
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.models import Protocol
+from logos_hypothesis.falsification import falsification, sesoi_suggestion
 from logos_hypothesis.hypotheses import (
     DIRECTION_WORDS,
     STUDENT,
     _column_risks,
-    _dictionary,
     _hypotheses,
     known_gaps,
     student_ids,
 )
+from logos_hypothesis.snapshot_view import dictionary as dictionary_rows
 
 STATE_CLAIM = CATALOGUE["hypothesis.state_claim"]
 RECORD_CLAIM = ActionType(name="hypothesis.record_claim", group=ActionGroup.read_compute)
@@ -92,7 +93,7 @@ def claim_refusal(claim: dict[str, Any], dictionary: dict[str, dict[str, Any]]) 
 def ask_claim(ctx: RunContext, ws: Workspace) -> None:
     """Ask for the claim once. It runs in the prelude, off the event loop, as a question does."""
     snapshot = ws.get("snapshot")
-    dictionary = _dictionary(snapshot) if snapshot is not None else {}
+    dictionary = dictionary_rows(snapshot) if snapshot is not None else {}
     if not dictionary:
         return
     if policy_for(ctx.request).presence is Presence.away:
@@ -140,25 +141,6 @@ def _cell_keys(ws: Workspace, protocol: Protocol | None, exposure: str, outcome:
     return None
 
 
-def _falsify(direction: str) -> dict[str, Any]:
-    """What would show the claim wrong, from its direction alone. The margin of "no meaningful
-    difference" is the design stage's, so that zone stays open."""
-    text = {
-        "> 0": "The claim is wrong if the effect is zero or below zero.",
-        "< 0": "The claim is wrong if the effect is zero or above zero.",
-        "!= 0": "The claim is wrong if the effect is zero.",
-        "≈ 0": "The claim is wrong if the effect is larger than the smallest effect of interest, "
-        "which the design stage sets.",
-    }[direction]
-    zone: list[float | None] = {
-        "> 0": [None, 0.0],
-        "< 0": [0.0, None],
-        "!= 0": [0.0, 0.0],
-        "≈ 0": [None, None],
-    }[direction]
-    return {"text": text, "zone": zone, "unit": "the unit of the effect set at design"}
-
-
 def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
     """The first hypothesis from the student's claim. Code writes every field. It cites no card and
     names no confounder, since nothing in the literature backs it yet: those checks fail and stay
@@ -186,12 +168,14 @@ def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
             "summary_measure": "set in the design stage",
         },
         "prediction": direction,
-        "falsify": _falsify(direction),
+        "falsify": falsification(direction, [exposure], [outcome]),
         "confounders": [],
         "constructs": [],
         "contribution_type": "user_defined",
         "claim_key": claim_key([exposure_key], [outcome_key], direction),
+        "pair_key": pair_key([exposure], [outcome]),
         "prior_effect_range": None,
+        "sesoi_suggestion": sesoi_suggestion(None),
         "evidence_trail": [
             {"cell": {"exposure": exposure_key, "outcome": outcome_key}, "card_ids": []}
         ],

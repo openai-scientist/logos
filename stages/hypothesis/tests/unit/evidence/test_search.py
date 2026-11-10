@@ -29,11 +29,18 @@ from logos_hypothesis.evidence.search import (
     refuse_early_give_up,
     search_limit,
     search_tools,
+    unsent_sources,
 )
 from logos_hypothesis.literature.models import Paper, SearchReport, SourceStats
 from logos_hypothesis.settings import HypothesisSettings
 
-PROTOCOL = {"version": 1, "locked": True, "year_min": 2010, "search_strings": ["q one", "q two"]}
+PROTOCOL = {
+    "version": 1,
+    "locked": True,
+    "year_min": 2010,
+    "search_strings": ["q one", "q two"],
+    "sources": ["openalex"],
+}
 
 
 class Ctx:
@@ -51,8 +58,12 @@ class FakeLiterature:
         self.reports = reports
         self.calls: list[dict[str, Any]] = []
 
-    async def search(self, queries: list[str], *, limit: int, year_min: int = 0) -> SearchReport:
-        self.calls.append({"queries": queries, "limit": limit, "year_min": year_min})
+    async def search(
+        self, queries: list[str], *, limit: int, year_min: int = 0, sources: Any = None
+    ) -> SearchReport:
+        self.calls.append(
+            {"queries": queries, "limit": limit, "year_min": year_min, "sources": sources}
+        )
         return self.reports[len(self.calls) - 1]
 
 
@@ -102,7 +113,12 @@ def test_two_rounds_dedup_across_rounds_and_count_prisma() -> None:
     assert second["round"] == 2
     assert second["new_records"] == 1
 
-    assert literature.calls[0] == {"queries": ["q one"], "limit": 7, "year_min": 2010}
+    assert literature.calls[0] == {
+        "queries": ["q one"],
+        "limit": 7,
+        "year_min": 2010,
+        "sources": {"q one": ["openalex"]},
+    }
     log = ws.get("search_log")
     assert {e["limit"] for e in log} == {7}
     assert [(e["round"], e["query"], e["source"], e["hits"]) for e in log] == [
@@ -522,12 +538,40 @@ def test_a_source_that_failed_makes_the_search_log_red_and_a_clean_rerun_clears_
     clean = SearchReport(
         papers=[_paper("Alpha study")], per_query={"q one": {"openalex": 1, "arxiv": 2}}
     )
-    ws, _, call = _setup([_failed_arxiv(), clean])
+    ws, _, call = _setup([_failed_arxiv(), clean], {**PROTOCOL, "sources": ["openalex", "arxiv"]})
     call(queries=["q one"])
     got = check_search_log(ws)
     assert got.ok is False and "arxiv failed for 1 query" in got.reason
     call(queries=["q one"])
     assert check_search_log(ws).ok
+
+
+def test_a_round_asks_only_the_sources_the_protocol_names() -> None:
+    report = SearchReport(per_query={"q one": {"openalex": 0}})
+    _, literature, call = _setup([report], {**PROTOCOL, "sources": ["openalex"]})
+    call(queries=["q one"])
+    assert literature.calls[0]["sources"] == {"q one": ["openalex"]}
+
+
+def test_a_rerun_asks_only_the_source_that_failed() -> None:
+    clean = SearchReport(per_query={"q one": {"arxiv": 2}})
+    _, literature, call = _setup(
+        [_failed_arxiv(), clean], {**PROTOCOL, "sources": ["openalex", "arxiv"]}
+    )
+    call(queries=["q one"])
+    # positive control: the first round asks both sources
+    assert literature.calls[0]["sources"] == {"q one": ["openalex", "arxiv"]}
+    call(queries=["q one"])
+    assert literature.calls[1]["sources"] == {"q one": ["arxiv"]}
+
+
+def test_a_source_the_protocol_adds_later_is_asked_for_a_string_that_ran_before() -> None:
+    report = SearchReport(per_query={"q one": {"openalex": 0}})
+    ws, literature, call = _setup([report, report], {**PROTOCOL, "sources": ["openalex"]})
+    call(queries=["q one"])
+    ws.put("protocol", {**PROTOCOL, "sources": ["openalex", "arxiv"]}, Actor.agent)
+    call(queries=["q one"])
+    assert literature.calls[1]["sources"] == {"q one": ["arxiv"]}
 
 
 def test_a_round_whose_queries_all_ran_before_is_refused_and_a_new_string_is_not() -> None:
@@ -557,7 +601,8 @@ def _rate_limited() -> SearchReport:
 
 
 def test_a_source_that_answers_429_is_an_external_gap_and_not_an_item_to_repair() -> None:
-    ws, literature, call = _setup([_rate_limited()])
+    named = {**PROTOCOL, "sources": ["openalex", "semantic_scholar"]}
+    ws, literature, call = _setup([_rate_limited()], named)
     call(queries=["q one"])
     assert check_search_log(ws).ok
     assert failed_sources(ws.get("search_log"), rate_limited=True) == {
@@ -566,6 +611,25 @@ def test_a_source_that_answers_429_is_an_external_gap_and_not_an_item_to_repair(
     assert failed_sources(ws.get("search_log"), rate_limited=False) == {}
     assert "error" in call(queries=["q one"])  # asking the limited source again is refused
     assert len(literature.calls) == 1
+
+
+def test_a_query_the_client_never_sent_is_told_apart_from_a_rate_limit_answered() -> None:
+    def entry(query: str, error: str) -> dict[str, Any]:
+        return {"source": "semantic_scholar", "query": query, "error": error}
+
+    log = [
+        entry(
+            "answered",
+            "'answered': semantic_scholar: HTTP 429 (rate limited); circuit breaker opened",
+        ),
+        entry("never sent", "'never sent': semantic_scholar: circuit breaker open"),
+    ]
+    assert unsent_sources(log) == {"semantic_scholar": ["never sent"]}
+    # both stay external: neither is a failure code asks an agent to repair
+    assert failed_sources(log, rate_limited=True) == {
+        "semantic_scholar": ["answered", "never sent"]
+    }
+    assert failed_sources(log, rate_limited=False) == {}
 
 
 def test_a_true_zero_without_an_error_keeps_the_search_log_green() -> None:

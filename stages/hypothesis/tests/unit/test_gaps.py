@@ -9,7 +9,7 @@ from logos_contract.base import InteractionMode
 from logos_engine.context import Answer
 from logos_engine.harness import Actor, Workspace, bound_workspace
 
-from logos_hypothesis import coverage, gaps
+from logos_hypothesis import coverage, gap_choice, gaps
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.evidence_map import build_map
 from logos_hypothesis.evidence.models import (
@@ -18,6 +18,7 @@ from logos_hypothesis.evidence.models import (
     Concept,
     Design,
     Effect,
+    MapCell,
     Peco,
     Protocol,
 )
@@ -26,10 +27,16 @@ from logos_hypothesis.gap_choice import (
     SELECT_GAPS,
     TOP,
     _decide,
+    _selection,
     gaps_call,
     question,
 )
-from logos_hypothesis.hypotheses import ProposeArgs, check_hypotheses, record_hypothesis
+from logos_hypothesis.hypotheses import (
+    ProposeArgs,
+    check_hypotheses,
+    map_label,
+    record_hypothesis,
+)
 
 CARD = "card-p-0123456789ab"
 RECORD = "p-0123456789ab"
@@ -66,6 +73,7 @@ def study(card_id: str, record_id: str, direction: str) -> Card:
         measure="correlation",
         direction=direction,
         quote="r",
+        exposure_column="OrgSize",
     )
     return Card(card_id=card_id, record_id=record_id, effects=[effect])
 
@@ -163,6 +171,198 @@ def test_a_pick_is_one_to_three_known_gaps_and_none_is_allowed_beside_a_student_
     assert "not one of the gaps" in gaps.pick_refusal(["G1"], own)  # G1 is the student's own
 
 
+# -- what the table can answer ------------------------------------------------------------------
+
+_SIDES = ("timing", "measurement", "sample_strength", "missing", "positivity", "cluster")
+
+
+def fit(exposure: str, ceiling: str = "association", **sides: str) -> dict[str, Any]:
+    """A dataset row for a pair on the outcome column; a named side takes that status."""
+    row = {side: {"status": sides.get(side, "ok"), "reason": "r"} for side in _SIDES}
+    return {"exposure": exposure, "outcome": "JobSat", "claim_ceiling": ceiling, **row}
+
+
+def on_table(**fields: Any) -> Workspace:
+    ws = workspace()
+    ws.put("snapshot", {**SNAPSHOT, **fields}, Actor.code)
+    return ws
+
+
+def ranked_columns(ws: Workspace) -> list[tuple[str, str]]:
+    return [(g["exposure"], g["feasibility"]) for g in gaps.candidates(ws)["ranked"]]
+
+
+def test_a_pair_the_table_can_answer_goes_before_one_it_limits():
+    ws = on_table(pair_fitness=[fit("OrgSize", missing="limited"), fit("RemoteWork")])
+    # size has conflicting studies and would come first if the table were not read
+    assert ranked_columns(ws) == [("remote", "answerable"), ("size", "partial")]
+
+
+def test_positive_control_with_both_pairs_answerable_the_conflicting_cell_comes_first():
+    ws = on_table(pair_fitness=[fit("OrgSize"), fit("RemoteWork")])
+    assert ranked_columns(ws) == [("size", "answerable"), ("remote", "answerable")]
+
+
+def test_a_pair_with_no_row_of_the_dataset_stage_is_not_known_and_comes_after_a_limited_one():
+    ws = on_table(pair_fitness=[fit("OrgSize", cluster="limited")])
+    assert ranked_columns(ws) == [("size", "partial"), ("remote", "unknown")]
+
+
+def _cut(ws: Workspace) -> list[dict[str, str]]:
+    return gaps.candidates(ws)["left_out"]
+
+
+def test_a_near_copy_of_the_outcome_is_not_ranked():
+    near = {"id": "f", "check_id": "near_copy", "columns": ["OrgSize", "JobSat"]}
+    ws = on_table(findings=[near])
+    assert ("size", "not_answerable") not in ranked_columns(ws)
+    assert any("Organisation size" in c["label"] and "near copy" in c["reason"] for c in _cut(ws))
+    # positive control: without the finding the pair is ranked
+    assert any(e == "size" for e, _ in ranked_columns(on_table()))
+
+
+def test_an_exposure_a_data_check_flags_as_carrying_the_outcome_is_not_ranked():
+    ws = on_table(data_checks=[{"kind": "leakage_flag", "columns": ["OrgSize"]}])
+    assert not any(e == "size" for e, _ in ranked_columns(ws))
+    assert any("carry the outcome" in c["reason"] for c in _cut(ws))
+
+
+def _tiers(status: str) -> dict[str, Any]:
+    claim = {"value": "before", "source": "researcher", "status": status}
+    return {
+        "tiers": ["before", "after"],
+        "columns": {"JobSat": claim, "OrgSize": {**claim, "value": "after"}},
+    }
+
+
+def test_an_exposure_confirmed_to_come_after_the_outcome_is_not_ranked():
+    assert not any(e == "size" for e, _ in ranked_columns(on_table(timeline=_tiers("confirmed"))))
+    # positive control: a late tier nobody confirmed orders nothing, so the pair stays
+    assert any(e == "size" for e, _ in ranked_columns(on_table(timeline=_tiers("proposed"))))
+
+
+def test_a_doubt_about_the_values_of_a_column_limits_the_pair():
+    request = {"id": "s", "column": "OrgSize", "kind": "suspect_code", "reason": "r"}
+    ws = on_table(pair_fitness=[fit("OrgSize")], sensitivity_requests=[request])
+    assert ("size", "partial") in ranked_columns(ws)
+
+
+def test_a_weak_sample_limits_the_pair():
+    ws = on_table(pair_fitness=[fit("OrgSize", sample_strength="unknown")])
+    assert ("size", "partial") in ranked_columns(ws)
+
+
+def test_the_claim_of_a_student_stays_first_even_when_the_table_cannot_answer_it():
+    near = {"id": "f", "check_id": "near_copy", "columns": ["OrgSize", "JobSat"]}
+    found = gaps.candidates(on_table(findings=[near]), ("size", "satisfaction"))
+    first = found["ranked"][0]
+    assert (first["exposure"], first["student"], first["feasibility"]) == (
+        "size",
+        True,
+        "not_answerable",
+    )
+
+
+def test_the_question_says_what_the_table_can_answer_for_each_gap():
+    ws = on_table(pair_fitness=[fit("OrgSize", missing="limited"), fit("RemoteWork")])
+    text = question(gaps.candidates(ws))
+    assert "gaps the dataset can answer" not in text
+    assert "the table can test this pair" in text
+    assert "the table can test this pair only in part (missing)" in text
+
+
+# -- the unit of a gap is a column pair ---------------------------------------------------------
+
+_PAIR_PROTOCOL = PROTOCOL.model_copy(
+    update={
+        "exposures": [Concept(key="size", label="Size", columns=["OrgSize", "Staff"])],
+        "outcomes": [Concept(key="satisfaction", label="Job satisfaction", columns=["JobSat"])],
+    }
+)
+
+
+def on_pairs(fits: list[dict[str, Any]] | None = None) -> Workspace:
+    cards = [
+        c.model_copy(
+            update={"effects": [c.effects[0].model_copy(update={"exposure_column": "OrgSize"})]}
+        )
+        for c in CARDS
+    ]
+    snapshot = {
+        **SNAPSHOT,
+        "dictionary": [{"column": c} for c in ("OrgSize", "Staff", "JobSat")],
+        "pair_fitness": fits or [],
+    }
+    ws = workspace()
+    ws.put("protocol", _PAIR_PROTOCOL.model_dump(mode="json"), Actor.code)
+    ws.put("snapshot", snapshot, Actor.code)
+    built = build_map(_PAIR_PROTOCOL, cards, APPRAISALS, snapshot).model_dump(mode="json")
+    ws.put("evidence_map", built, Actor.code)
+    return ws
+
+
+def test_each_column_pair_of_a_cell_is_its_own_gap_with_its_own_studies():
+    ranked = gaps.candidates(on_pairs())["ranked"]
+    assert [(g["exposure_column"], g["outcome_column"], g["studies"]) for g in ranked] == [
+        ("OrgSize", "JobSat", 2),
+        ("Staff", "JobSat", 0),
+    ]
+    assert ranked[0]["kind"] == "conflict_resolution" and ranked[0]["card_ids"] == [CARD, SECOND]
+    assert ranked[1]["kind"] != "conflict_resolution" and ranked[1]["card_ids"] == []
+
+
+def test_a_gap_says_which_columns_it_is_when_the_cell_has_several():
+    ranked = gaps.candidates(on_pairs())["ranked"]
+    assert ranked[0]["label"] == "Size x Job satisfaction (OrgSize x JobSat)"
+
+
+def test_one_pair_of_a_cell_can_be_left_out_while_another_is_ranked():
+    fits = [fit("OrgSize", ceiling="descriptive"), fit("Staff")]
+    found = gaps.candidates(on_pairs(fits))
+    assert [g["exposure_column"] for g in found["ranked"]] == ["Staff"]
+    assert [c["label"] for c in found["left_out"]] == ["Size x Job satisfaction (OrgSize x JobSat)"]
+
+
+def test_the_claim_of_a_student_is_only_the_pair_of_its_columns():
+    found = gaps.candidates(on_pairs(), ("size", "satisfaction"), ("Staff", "JobSat"))
+    assert [(g["exposure_column"], g["student"]) for g in found["ranked"]] == [
+        ("Staff", True),
+        ("OrgSize", False),
+    ]
+
+
+def test_a_gap_names_why_it_is_open():
+    ranked = gaps.candidates(on_pairs())["ranked"]
+    assert "inconsistent" in ranked[0]["reasons"]
+    assert "the results disagree" in question(gaps.candidates(on_pairs()))
+
+
+def test_a_choice_keeps_the_columns_of_each_pair():
+    ranked = gaps.candidates(on_pairs())["ranked"]
+    chosen_cells = _selection(ranked, ["G1"], True, "researcher")["cells"]
+    assert chosen_cells == [
+        {
+            "exposure": "size",
+            "outcome": "satisfaction",
+            "exposure_column": "OrgSize",
+            "outcome_column": "JobSat",
+        }
+    ]
+
+
+async def test_two_chosen_pairs_of_one_cell_each_get_an_explanation(monkeypatch):
+    async def explained(ctx: Any, ws: Workspace, gap: dict[str, Any]) -> dict[str, Any]:
+        return {"gap_id": gap["id"], "exposure": gap["exposure"], "outcome": gap["outcome"]}
+
+    monkeypatch.setattr(gap_choice, "_explain", explained)
+    ws = on_pairs()
+    ctx = _Asking([researcher(CHOOSE, ids=["G1", "G2"])])
+    ctx.asked = []
+    with bound_workspace(ws):
+        await gap_choice._choose(ctx, gap_choice._NoArgs())  # type: ignore[arg-type]
+    assert [a["gap_id"] for a in ws.get(gaps.ANATOMY)] == ["G1", "G2"]
+
+
 # -- the answer ---------------------------------------------------------------------------------
 
 
@@ -255,53 +455,101 @@ def test_a_chosen_cell_that_left_the_map_makes_the_item_red_again():
 
 # -- the six sentences --------------------------------------------------------------------------
 
-KNOWN = {CARD, RECORD}
-COLUMNS = {"RemoteWork", "JobSat"}
-GOOD = [
-    f"Studies such as {CARD} report a link.",
-    f"The gap remains because {RECORD} is cross-sectional.",
-    "A longitudinal study would fill it.",
-    "The table gives `RemoteWork` and `JobSat`; the timing is a limitation.",
-    "A positive result would support it, a negative one would reverse it, a null one is no link.",
-    "The gap assumes remote work is not chosen by satisfaction.",
-]
+
+def _gap(index: int) -> dict[str, Any]:
+    return gaps.candidates(on_pairs())["ranked"][index]
 
 
-def with_sentence(index: int, text: str) -> list[str]:
-    return [*GOOD[:index], text, *GOOD[index + 1 :]]
+def test_code_writes_what_is_known_from_the_cards_of_the_pair():
+    known = gaps.built_sentences(_gap(0))[0]
+    assert CARD in known and SECOND in known
+    assert "1 point to a better outcome" in known and "1 to a worse one" in known
 
 
-def test_six_sentences_that_cite_a_card_name_columns_and_say_all_three_results_pass():
-    assert gaps.anatomy_problems(GOOD, KNOWN, COLUMNS) == []
+def test_code_says_when_no_study_reports_a_pair():
+    assert gaps.built_sentences(_gap(1))[0].startswith("No included study reports")
 
 
-def test_a_first_sentence_without_a_card_or_record_id_is_refused():
-    problems = gaps.anatomy_problems(with_sentence(0, "Studies report a link."), KNOWN, COLUMNS)
-    assert problems == ["sentence 1 must cite the id of a stored card or search record"]
-    assert gaps.anatomy_problems(with_sentence(1, "It is unclear."), KNOWN, COLUMNS) == [
-        "sentence 2 must cite the id of a stored card or search record"
+def test_code_says_why_the_gap_exists_from_its_kind_and_reasons():
+    why = gaps.built_sentences(_gap(0))[1]
+    assert "studies disagree" in why and "the results disagree" in why
+
+
+def test_code_says_what_the_table_can_give_with_the_columns_in_backticks():
+    fits = [fit("OrgSize", missing="limited"), fit("Staff")]
+    table = gaps.built_sentences(gaps.candidates(on_pairs(fits))["ranked"][0])[2]
+    assert "`Staff`" in table and "`JobSat`" in table and "can test this pair" in table
+
+
+def test_code_says_what_each_result_would_mean():
+    results = gaps.built_sentences(_gap(0))[3]
+    assert all(word in results for word in ("positive", "negative", "null"))
+    assert "`OrgSize`" in results and "`JobSat`" in results
+
+
+def test_the_six_sentences_put_the_two_of_the_model_third_and_last():
+    built = ["known", "why", "table", "results"]
+    assert gaps.six_sentences(built, "needed", "assumed") == [
+        "known",
+        "why",
+        "needed",
+        "table",
+        "results",
+        "assumed",
     ]
 
 
-def test_a_sentence_that_cites_an_id_that_is_not_stored_is_refused():
-    text = f"{CARD} and card-p-ffffffffffff report a link."
-    problems = gaps.anatomy_problems(with_sentence(0, text), KNOWN, COLUMNS)
-    assert problems == ["sentence 1 cites ids that are not stored: ['card-p-ffffffffffff']"]
+def test_the_two_sentences_of_the_model_must_be_written():
+    assert gaps.anatomy_problems(" ", "assumed") == ["evidence_needed is empty; write the sentence"]
+    assert gaps.anatomy_problems("needed", "") == ["assumption is empty; write the sentence"]
 
 
-def test_the_fourth_sentence_names_only_columns_of_the_data_card():
-    text = "The table gives `RemoteWork` and `Salary`."
-    problems = gaps.anatomy_problems(with_sentence(3, text), KNOWN, COLUMNS)
-    assert problems == ["sentence 4 names columns that are not in the data card: ['Salary']"]
-    assert gaps.anatomy_problems(with_sentence(3, text), KNOWN, None) == []  # no dataset
+def test_a_sentence_of_the_model_holds_no_number():
+    assert gaps.anatomy_problems("Run 12 more studies.", "assumed") == [
+        "evidence_needed holds a number; write it without one"
+    ]
+    # positive control: the same sentence in words passes
+    assert gaps.anatomy_problems("Run more studies.", "assumed") == []
 
 
-def test_the_fifth_sentence_needs_all_three_branches_and_the_count_is_six():
-    text = "A positive result would support it and a negative one would not."
-    problems = gaps.anatomy_problems(with_sentence(4, text), KNOWN, COLUMNS)
-    assert "lacks: ['null']" in problems[0]
-    assert "exactly 6" in gaps.anatomy_problems(GOOD[:5], KNOWN, COLUMNS)[0]
-    assert "exactly 6" in gaps.anatomy_problems(with_sentence(2, " "), KNOWN, COLUMNS)[0]
+# -- the label of a hypothesis on the map -------------------------------------------------------
+
+
+def _map_with(directions: dict[str, int], falling_is_good: bool = False) -> Workspace:
+    ws = Workspace(_Host())  # type: ignore[arg-type]
+    cell = MapCell(
+        exposure="size",
+        outcome="satisfaction",
+        study_count=sum(directions.values()),
+        directions=directions,
+        falling_is_good=falling_is_good,
+    )
+    ws.put("evidence_map", {"cells": [cell.model_dump(mode="json")]}, Actor.code)
+    return ws
+
+
+def _label(ws: Workspace, prediction: str) -> str:
+    claim = {"exposure": "size", "outcome": "satisfaction", "prediction": prediction}
+    return map_label(ws, claim).value
+
+
+def test_a_prediction_most_studies_do_not_share_is_contested():
+    # one fifth of the cards point the predicted way: the audited cell read "prior studies agree"
+    ws = _map_with({"positive": 14, "negative": 38, "null": 21})
+    assert _label(ws, "> 0") == "contested"
+    # positive control: the prediction that most of those cards do share
+    assert _label(_map_with({"positive": 38, "negative": 4, "null": 3}), "> 0") == "supported_prior"
+
+
+def test_a_prediction_on_an_outcome_where_a_fall_is_good_is_read_on_the_good_side():
+    # the cards say the exposure goes with a better outcome, which here means the column falls
+    ws = _map_with({"positive": 9}, falling_is_good=True)
+    assert _label(ws, "< 0") == "supported_prior"
+    assert _label(ws, "> 0") == "contested"
+
+
+def test_a_cell_whose_cards_give_no_direction_does_not_read_as_agreement():
+    assert _label(_map_with({"mixed": 3}), "> 0") == "contested"
 
 
 # -- the hypotheses stay on the chosen cells ----------------------------------------------------
@@ -323,7 +571,6 @@ def proposal(exposure: str, column: str, prediction: str = "< 0") -> ProposeArgs
                 "summary_measure": "mean difference",
             },
             "prediction": prediction,
-            "falsify": {"text": "no difference", "zone": [0.0, None], "unit": "points"},
             "confounders": [{"name": "age", "card_ids": [CARD]}],
         }
     )
@@ -342,7 +589,7 @@ def test_a_hypothesis_on_a_cell_the_researcher_did_not_choose_is_refused():
 def test_a_hypothesis_on_any_cell_is_stored_while_no_gap_is_chosen():
     ws = workspace()
     with bound_workspace(ws):
-        assert record_hypothesis(ws, proposal("remote", "RemoteWork"))["id"] == "H1"
+        assert record_hypothesis(ws, proposal("size", "OrgSize"))["id"] == "H1"
 
 
 def test_the_pool_floor_counts_only_the_chosen_cells():
@@ -350,8 +597,7 @@ def test_the_pool_floor_counts_only_the_chosen_cells():
     ws.put("limits", {"hypotheses_min": 2}, Actor.code)
     with bound_workspace(ws):
         record_hypothesis(ws, proposal("size", "OrgSize"))
-        record_hypothesis(ws, proposal("size", "OrgSize", "> 0"))
-    assert "1 distinct exposure-outcome pairs" in check_hypotheses(ws).reason
+    assert "propose at least 2" in check_hypotheses(ws).reason
     chosen(ws, ("size", "satisfaction"))
     assert check_hypotheses(ws).ok
 

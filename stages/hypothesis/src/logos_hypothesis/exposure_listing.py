@@ -12,29 +12,16 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any
 
-from logos_contract.handoff_dataset import NEAR_COPY, Timeline
+from logos_contract.handoff_dataset import Timeline
 
-from logos_hypothesis.coverage import EXPOSURE_ROLES, leaking
+from logos_hypothesis.coverage import EXPOSURE_ROLES
+from logos_hypothesis.snapshot_view import leaking, near_copies
 
 NAMED, CANDIDATE, LEFT_OUT = "named", "candidate", "left_out"
 #: The roles that put a column on the list; a filter, a date or free text is not a candidate.
 #: A row with no role is listed: nothing says it is not one.
 LISTED_ROLES = (*EXPOSURE_ROLES, "key", "outcome", None)
 FULL_LIST_NOTE = "The full list is in the published record."
-
-
-def near_copies(snapshot: dict[str, Any], outcomes: Collection[str]) -> dict[str, str]:
-    """The columns that a ``near_copy`` finding pairs with an outcome, each with the outcome it
-    copies."""
-    found: dict[str, str] = {}
-    for finding in snapshot.get("findings") or []:
-        pair = list(finding.get("columns") or []) if finding.get("check_id") == NEAR_COPY else []
-        if len(pair) != 2:
-            continue
-        for column, other in ((pair[0], pair[1]), (pair[1], pair[0])):
-            if other in outcomes and column not in outcomes:
-                found.setdefault(column, other)
-    return found
 
 
 def build(

@@ -68,6 +68,10 @@ def _effect(**kw: Any) -> Effect:
         "ci_high": 1.83,
         "direction": "positive",
         "quote": QUOTE,
+        "exposure_text": "Remote work",
+        "outcome_text": "job satisfaction",
+        "kind": "association",
+        "outcome_good": "up",
     }
     return Effect(**{**base, **kw})
 

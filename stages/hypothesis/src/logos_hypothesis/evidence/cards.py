@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
@@ -48,12 +49,24 @@ Rules, all checked by code:
   of kind "exposure" and outcome a key of a concept of kind "outcome" in the task; use no other
   key. Skip a result that fits no pair.
 - Each effect has a measure (for example "odds ratio", "mean difference", "correlation"), a
-  direction (positive, negative, null or mixed), and a quote copied from the abstract.
+  direction, and a quote copied from the abstract.
+- direction says what happens to the outcome as the study measured it when the exposure rises or
+  is present: positive (it goes up), negative (it goes down), null (no change) or mixed. Say what
+  the numbers say, whether that is good or bad.
+- exposure_text and outcome_text are the study's own words for the exposure and the outcome of
+  this result, copied from the abstract word for word. Each effect has both.
+- Each effect has a kind: contrast (groups or conditions compared), association (a relation along
+  a measure) or descriptive (a level in one group, with no relation).
+- Each effect has an outcome_good: up when a rise of outcome_text is good for those studied (for
+  example recovery), down when a fall is good (for example mortality), neither when it is neither.
+- exposure_column is the one column listed under the exposure concept in the task that measures
+  exposure_text. Give null when no listed column does; never give a column that is not listed.
 - value, ci_low and ci_high are numbers that appear in that effect's quote. If the quote says
   "decreased by 0.3", the value may be -0.3. Leave a number null when the abstract does not give it.
 - value is the effect itself, never a sample size, a year or a p-value. ci_low is not above
   ci_high, and value lies between them. For a difference, correlation or coefficient the sign of
-  value matches the direction and the words of the quote.
+  value matches the direction and the words of the quote. For a ratio, a value above 1 is positive
+  and a value below 1 is negative.
 - An abstract with no effect gives an empty effects list.
 
 {RULE} A quote never contains a marker."""
@@ -95,9 +108,40 @@ def _found(quote: str, source: str) -> bool:
     return bool(norm) and norm in source
 
 
-def card_problems(card: Card, abstract: str, exposures: set[str], outcomes: set[str]) -> list[str]:
+def _meaning_problems(effect: Effect, source: str, columns: Collection[str] | None) -> list[str]:
+    """Why an effect does not say what it is about: words that are not in the abstract, a kind or
+    a good side it left out, or a column its exposure concept does not list."""
+    problems: list[str] = []
+    for label, text in (
+        ("exposure_text", effect.exposure_text),
+        ("outcome_text", effect.outcome_text),
+    ):
+        if not text.strip():
+            problems.append(f"{label} is empty; copy the study's words for it from the abstract")
+        elif not _found(text, source):
+            problems.append(f"{label} {text[:80]!r} is not in the abstract word for word")
+    if effect.kind is None:
+        problems.append("kind is empty; use contrast, association or descriptive")
+    if effect.outcome_good is None:
+        problems.append("outcome_good is empty; use up, down or neither")
+    listed = sorted(columns or ())
+    if effect.exposure_column is not None and effect.exposure_column not in listed:
+        problems.append(
+            f"exposure_column {effect.exposure_column!r} is not a column of this exposure; use "
+            f"one of {listed} or null"
+        )
+    return problems
+
+
+def card_problems(
+    card: Card,
+    abstract: str,
+    exposures: set[str],
+    outcomes: set[str],
+    columns: Mapping[str, Collection[str]] | None = None,
+) -> list[str]:
     """Why a card is not backed by its abstract or names a concept in the wrong role (empty when
-    it is neither)."""
+    it is neither). ``columns`` holds the columns each exposure concept lists."""
     source = normalise_quote(abstract)
     problems: list[str] = []
     for name in _QUOTED_FIELDS:
@@ -119,6 +163,10 @@ def card_problems(card: Card, abstract: str, exposures: set[str], outcomes: set[
                 problems.append(
                     f"effect {i}: {role} {key!r} is not an {role} key; use one of {sorted(allowed)}"
                 )
+        problems += [
+            f"effect {i}: {p}"
+            for p in _meaning_problems(effect, source, (columns or {}).get(effect.exposure))
+        ]
         if not _found(effect.quote, source):
             problems.append(
                 f"effect {i}: quote {effect.quote[:80]!r} is not in the abstract word for word"
@@ -212,11 +260,20 @@ def _interval_and_sign_problems(effect: Effect) -> list[str]:
                     f"value {value:g} is positive but the quote says the outcome went down; "
                     "give a negative value"
                 )
+        elif "ratio" in effect.measure.lower():
+            if value > 1 and effect.direction == "negative":
+                problems.append(f"value {value:g} is a ratio above 1 but the direction is negative")
+            elif value < 1 and effect.direction == "positive":
+                problems.append(f"value {value:g} is a ratio below 1 but the direction is positive")
     return problems
 
 
 def _concepts(protocol: Protocol) -> tuple[set[str], set[str]]:
     return {c.key for c in protocol.exposures}, {c.key for c in protocol.outcomes}
+
+
+def _exposure_columns(protocol: Protocol) -> dict[str, list[str]]:
+    return {c.key: c.columns for c in protocol.exposures}
 
 
 def _included_ids(ws: Workspace) -> list[str]:
@@ -233,7 +290,12 @@ def _card_task(record: Record, protocol: Protocol, nonce: str) -> dict[str, Any]
         "abstract": frame(record.abstract, nonce),
         "review_population": protocol.peco.population,
         "concepts": [
-            {"key": c.key, "label": c.label, "kind": kind}
+            {
+                "key": c.key,
+                "label": c.label,
+                "kind": kind,
+                **({"columns": c.columns} if kind == "exposure" else {}),
+            }
             for kind, group in (("exposure", protocol.exposures), ("outcome", protocol.outcomes))
             for c in group
         ],
@@ -263,6 +325,7 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
     else:
         wanted = [r for r in included if r not in have]
     exposures, outcomes = _concepts(protocol)
+    columns = _exposure_columns(protocol)
     new: dict[str, Card] = {}
     failed: list[dict[str, str]] = []
     for record_id in wanted:
@@ -274,7 +337,7 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
 
         def check(draft: CardDraft, trace: Any, _id: str = card_id, _rec: Record = record):
             card = _build(_id, _rec.record_id, draft)
-            return card_problems(card, _rec.abstract, exposures, outcomes)
+            return card_problems(card, _rec.abstract, exposures, outcomes, columns)
 
         result = await run_call(
             ctx,
@@ -326,7 +389,9 @@ def check_cards(ws: Workspace) -> CheckResult:
     raw = ws.get("protocol")
     if raw is None:
         return CheckResult(False, "there is no protocol, so the cards cannot be checked")
-    exposures, outcomes = _concepts(Protocol.model_validate(raw))
+    protocol = Protocol.model_validate(raw)
+    exposures, outcomes = _concepts(protocol)
+    columns = _exposure_columns(protocol)
     records = {r.record_id: r for r in (Record.model_validate(x) for x in ws.get("records") or [])}
     cards = [Card.model_validate(x) for x in ws.get("cards") or []]
     have = {c.record_id for c in cards}
@@ -347,7 +412,7 @@ def check_cards(ws: Workspace) -> CheckResult:
             continue
         problems += [
             f"{card.card_id}: {p}"
-            for p in card_problems(card, record.abstract, exposures, outcomes)
+            for p in card_problems(card, record.abstract, exposures, outcomes, columns)
         ]
     if not problems:
         return CheckResult(True)

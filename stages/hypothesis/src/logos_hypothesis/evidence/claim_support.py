@@ -127,9 +127,10 @@ def supported_effects(summary: dict[str, Any]) -> set[tuple[str, int]]:
 
 
 def all_refuted(summary: dict[str, Any]) -> bool:
-    """True when the claim was judged and no cited effect is left after the ``no`` answers
-    (including the case of no cited effect at all)."""
-    return summary["judged"] and all(v["verdict"] == "no" for v in summary["verdicts"])
+    """True when the claim was judged, at least one cited effect was, and every answer is ``no``.
+    A claim that cites no effect is not refuted by anything."""
+    verdicts = summary["verdicts"]
+    return summary["judged"] and bool(verdicts) and all(v["verdict"] == "no" for v in verdicts)
 
 
 def sentence(summary: dict[str, Any]) -> str:

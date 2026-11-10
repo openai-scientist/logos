@@ -8,7 +8,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -92,6 +92,7 @@ class MultiSourceSearch:
         cache: FileCache | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         published_before: date | None = None,
+        close: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         if not providers:
             raise ValueError("at least one literature provider is required")
@@ -100,6 +101,12 @@ class MultiSourceSearch:
         self._cache = cache
         self._sleep = sleep
         self._published_before = published_before
+        self._close = close
+
+    async def aclose(self) -> None:
+        """Close the HTTP client this search made; one it was given stays open for its owner."""
+        if self._close is not None:
+            await self._close()
 
     async def search(
         self,
@@ -108,9 +115,11 @@ class MultiSourceSearch:
         limit: int,
         year_min: int = 0,
         published_before: date | None = None,
+        sources: Mapping[str, Collection[str]] | None = None,
     ) -> SearchReport:
         """``published_before`` (inclusive) keeps papers dated on or before it; it defaults to the
-        value the search was built with."""
+        value the search was built with. ``sources`` names the sources to ask for each query, and
+        a source it does not name for a query is not asked and not reported; None asks them all."""
         before = published_before or self._published_before
         report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
         collected: list[Paper] = []
@@ -119,6 +128,8 @@ class MultiSourceSearch:
                 await self._sleep(self._delay)
             counts = report.per_query.setdefault(query, {})
             for provider in self._providers:
+                if sources is not None and provider.name not in sources.get(query, ()):
+                    continue
                 papers = await self._query_provider(
                     provider, query, limit, year_min, before, report
                 )
@@ -350,4 +361,5 @@ def build_literature(
         cache=cache,
         sleep=sleep,
         published_before=settings.literature_published_before,
+        close=None if client is not None else http.aclose,
     )

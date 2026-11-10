@@ -39,7 +39,7 @@ def test_a_snapshot_with_no_split_ends_the_run_in_plain_words(tmp_path):
         _prelude_snapshot(_ctx(tmp_path, split={}), ws)  # type: ignore[arg-type]
     assert raised.value.code == SNAPSHOT_WITHOUT_SPLIT
     message = str(raised.value)
-    assert "ended before it decided a split" in message
+    assert "states no split" in message and "no longer holds" in message
     assert "run the dataset stage again" in message and "open items" in message
     assert ws.objects == {}
 
