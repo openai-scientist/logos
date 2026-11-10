@@ -48,6 +48,10 @@ class Design(StrEnum):
 
 DESIGN_ORDER: tuple[Design, ...] = tuple(Design)
 
+RISK_OF_BIAS_LABEL = (
+    "Rapid appraisal: one quick judgment from the abstract, not a validated risk-of-bias tool."
+)
+
 Direction = Literal["positive", "negative", "null", "mixed"]
 Screener = Literal["first", "second", "third", "user"]
 
@@ -97,7 +101,13 @@ class SearchEntry(_Record):
     query: str
     source: str
     date: str  # ISO date the query ran
+    #: Records the source returned for the query, at most ``limit``.
     hits: int = Field(ge=0)
+    #: The most records the query asked of the source; ``hits`` equal to it means the source may
+    #: have had more.
+    limit: int = Field(0, ge=0)
+    #: Why the source failed for this query; empty when it answered (a true zero has no error).
+    error: str = ""
 
 
 class Record(_Record):
@@ -120,6 +130,8 @@ class Prisma(_Record):
     excluded: int = Field(ge=0)
     included: int = Field(ge=0)
     excluded_by_reason: dict[ExclusionReason, int] = Field(default_factory=dict)
+    #: ``identified`` split by the source that returned the records (before deduplication).
+    identified_by_source: dict[str, int] = Field(default_factory=dict)
 
 
 # -- screening ------------------------------------------------------------------------------------
@@ -190,6 +202,28 @@ class Appraisal(_Record):
     label: Literal["rapid appraisal"] = "rapid appraisal"
 
 
+Support = Literal["supports", "partial", "no"]
+
+
+class EffectSupport(_Record):
+    """Whether the quote of one effect supports what its card says."""
+
+    #: The position of the effect in the card, counted from 1.
+    effect: int = Field(ge=1)
+    verdict: Support
+    reason: str
+
+
+class QuoteSupport(_Record):
+    """The support check of one card. A check that did not run says why in ``gap``; it is a known
+    risk of the card, never a reason to drop it."""
+
+    card_id: str
+    checked: bool
+    effects: list[EffectSupport] = Field(default_factory=list)
+    gap: str = ""
+
+
 # -- evidence map ---------------------------------------------------------------------------------
 
 
@@ -202,6 +236,11 @@ class MapCell(_Record):
     study_count: int = Field(ge=0)
     directions: dict[str, int] = Field(default_factory=dict)
     strongest_design: Design | None = None
+    #: Cards of the cell by risk-of-bias level, from the rapid appraisal.
+    risk_of_bias: dict[str, int] = Field(default_factory=dict)
+    #: Share of the cell's appraised cards whose population is not the protocol's original
+    #: population; None when no card of the cell is appraised.
+    population_mismatch_share: float | None = None
     #: True when the snapshot measures both concepts, None when no snapshot was given.
     testable: bool | None = None
     gaps: list[GapType] = Field(default_factory=list)
@@ -209,3 +248,13 @@ class MapCell(_Record):
 
 class EvidenceMap(_Record):
     cells: list[MapCell]
+    #: What ``risk_of_bias`` in the cells is: a quick judgment from the abstract, not a tool.
+    risk_of_bias_label: str = RISK_OF_BIAS_LABEL
+    #: Share of all appraised cards whose population is not the protocol's original population.
+    population_mismatch_share: float | None = None
+    #: Cards with no effect. They cannot be placed in a cell, so a cell with no placed card is not
+    #: called empty while any of them exists.
+    unplaced_card_ids: list[str] = Field(default_factory=list)
+    #: What restricts the review, written by code when the hand-off is built (empty in the
+    #: workspace).
+    restrictions: list[str] = Field(default_factory=list)

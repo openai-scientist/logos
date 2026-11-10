@@ -6,6 +6,7 @@ import pytest
 from logos_contract.artifacts.hypothesis import EvidenceArtifact, HypothesesArtifact
 from logos_contract.handoff import (
     DatasetSnapshot,
+    HypothesisEntry,
     HypothesisSet,
     LiteratureBase,
     content_hash,
@@ -19,6 +20,7 @@ from logos_hypothesis.evidence.models import (
     Concept,
     Design,
     Effect,
+    EvidenceMap,
     ExclusionReason,
     Peco,
     Prisma,
@@ -165,7 +167,8 @@ def args(**over: Any) -> ProposeArgs:
         "confounders": [{"name": "age", "card_ids": ["card-p-1"]}],
         "constructs": [{"concept": "work setting", "variable": "RemoteWork", "fit": "direct"}],
     }
-    return ProposeArgs.model_validate({**base, **over})
+    merged = {**base, **over}
+    return ProposeArgs.model_validate(merged)
 
 
 def with_hypotheses(ws: Workspace) -> Workspace:
@@ -268,6 +271,50 @@ def test_the_literature_base_carries_the_review_and_its_prisma_adds_up():
     assert len(base.screening) == 3 and len(base.evidence_map["cells"]) == 2
 
 
+def test_the_published_map_states_that_the_review_is_restricted_and_which_sources_it_used():
+    ws = workspace()
+    ws.put(
+        "search_log",
+        [
+            SearchEntry(
+                round=1, query="q", source="openalex", date="2026-01-01", hits=4, limit=20
+            ).model_dump(mode="json"),
+            SearchEntry(
+                round=1,
+                query="q",
+                source="arxiv",
+                date="2026-01-01",
+                hits=0,
+                limit=20,
+                error="'q': timeout",
+            ).model_dump(mode="json"),
+        ],
+        Actor.code,
+    )
+    base = build_literature_base(ws)
+    EvidenceMap.model_validate(base.evidence_map)
+    text = " ".join(base.evidence_map["restrictions"])
+    assert "Rapid review" in text and "Abstracts only: 2 of 2" in text
+    assert "openalex returned 4 records for 1 queries" in text
+    assert "arxiv returned 0 records for 1 queries, 1 of them failed" in text
+    assert base.prisma_flow["identified_by_source"] == {"openalex": 4, "arxiv": 0}
+    assert base.pooled_priors == []
+
+
+def test_the_restrictions_name_a_protocol_source_that_was_never_searched():
+    ws = workspace()  # the protocol names openalex only; the log holds openalex
+    protocol = PROTOCOL.model_copy(update={"sources": ["openalex", "semantic_scholar"]})
+    ws.put("protocol", protocol.model_dump(mode="json"), Actor.code)
+    text = " ".join(build_literature_base(ws).evidence_map["restrictions"])
+    assert "not searched: semantic_scholar" in text
+
+
+def test_a_review_without_a_map_still_states_its_restrictions():
+    ws = Workspace(_Ctx())  # type: ignore[arg-type]
+    base = build_literature_base(ws)
+    assert base.evidence_map["cells"] == [] and len(base.evidence_map["restrictions"]) == 3
+
+
 def test_the_literature_base_keeps_every_protocol_version_and_the_screening_agreement():
     ws = workspace()
     first = PROTOCOL.model_copy(update={"version": 1, "locked": False})
@@ -307,6 +354,8 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     assert (first.primary, other.primary) == (False, True)
     assert first.claim_key == "remote|satisfaction|>0"
     assert first.variables == ["RemoteWork", "JobSat", "Age"]
+    assert first.exposure == ["RemoteWork"] and first.outcome == ["JobSat"]
+    assert first.covariates == ["Age"] and first.prediction == "> 0"
     assert first.constructs == ["work setting"] and first.falsification == "a difference below zero"
     assert (
         first.contribution_type.value == "conflict_resolution"
@@ -324,3 +373,13 @@ def test_no_set_is_built_without_a_valid_selection(ids):
     if ids is not None:
         ws.put("selected_set", {"ids": ids, "primary": ids[0]}, Actor.agent)
     assert build_hypothesis_set(ws) is None
+
+
+def test_an_entry_of_the_set_has_no_accounting_of_the_other_columns():
+    ws = selected(with_hypotheses(workspace()), ["H1", "H2"], "H1")
+    result = build_hypothesis_set(ws)
+    assert result is not None
+    assert all(
+        "covariates_set_aside" not in e for e in result.model_dump(mode="json")["hypotheses"]
+    )
+    assert "covariates_set_aside" not in HypothesisEntry.model_fields

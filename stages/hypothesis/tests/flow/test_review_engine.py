@@ -195,6 +195,12 @@ SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
 }
 
 
+def unframed(text: str) -> str:
+    """The text between the markers that frame text from outside (a title, an abstract)."""
+    found = re.fullmatch(r"<<outside:(\w+)>>\n(.*)\n<<end:\1>>", text, re.DOTALL)
+    return found.group(2) if found else text
+
+
 class ScriptedReview:
     """One model for both roles. A repair task follows ``SCRIPT``; a structured call is answered
     from the task it is shown."""
@@ -204,8 +210,13 @@ class ScriptedReview:
     def __init__(self) -> None:
         self._ids = 0
         self.structured: Counter[str] = Counter()
+        self.review: dict[str, Any] = {"findings": []}  # the answer of the independent review
+        self.reviewed: list[str] = []
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
+        if "an independent reviewer" in messages[0]["content"]:
+            self.reviewed.append(messages[1]["content"])
+            return Reply(content=json.dumps(self.review), usage=Usage(10, 5))
         names = {t.get("function", t)["name"] for t in tools}
         if names == {"finish"}:
             return self._reply(
@@ -253,7 +264,7 @@ class ScriptedReview:
         self.structured[stage] += 1
         decisions = []
         for record in shown["records"]:
-            include, score, reason = SCREENERS[record["title"]][stage]
+            include, score, reason = SCREENERS[unframed(record["title"])][stage]
             decisions.append(
                 {
                     "record_id": record["record_id"],
@@ -266,7 +277,7 @@ class ScriptedReview:
 
     @staticmethod
     def _card(shown: dict[str, Any]) -> dict[str, Any]:
-        _, effects, size_quote = STUDIES[shown["title"]]
+        _, effects, size_quote = STUDIES[unframed(shown["title"])]
         empty = {"value": None, "quote": None}
         return {
             "sample_size": {"value": size_quote.split()[2], "quote": size_quote}
@@ -312,8 +323,14 @@ async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedReview]:
         tmp_path / "runs",
         client_factory=lambda role, _config, _usage, _settings: model,
         # The fixture search finds a handful of papers, fewer than the deployed floor, and the
-        # scripted second screener decides only the records near the threshold.
-        settings={"literature_inter_query_delay_sec": 0, "min_screened": 1, "screening_sample": 0},
+        # scripted second screener decides only the records near the threshold, so the target of
+        # agreement stays out of this flow; the unit tests of screening cover it.
+        settings={
+            "literature_inter_query_delay_sec": 0,
+            "min_screened": 1,
+            "screening_sample": 0,
+            "screening_kappa_target": -1,
+        },
     )
     return await h.start(), model
 
@@ -400,6 +417,42 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
         assert h.platform.types().count("run.gate_opened") == 1
 
 
+async def test_the_skeptic_reviews_the_candidates_once_and_a_quoted_finding_is_confirmed(
+    tmp_path,
+):
+    h, model = await start(tmp_path)
+    model.review = {
+        "findings": [
+            {
+                "category": "overclaim",
+                "severity": "major",
+                "anchor": "[candidates.0.statement]",
+                "evidence": "Remote developers are more satisfied.",
+                "failure_scenario": "the cards report an association, not a cause",
+                "fix": "say 'report higher satisfaction'",
+            },
+            {
+                "category": "testability",
+                "severity": "minor",
+                "anchor": "candidates.1.falsify.text",
+                "evidence": "a quote the text does not hold",
+                "failure_scenario": "the zone cannot fail",
+                "fix": "narrow the zone",
+            },
+        ]
+    }
+    async with h:
+        await run_light(h)
+    [path] = list(h.runs_root.rglob("review.json"))
+    review = json.loads(path.read_text(encoding="utf-8"))
+    assert [(f["anchor"], f["verification"]) for f in review["findings"]] == [
+        ("hypotheses.candidates.0.statement", "confirmed"),
+        ("hypotheses.candidates.1.falsify.text", "plausible"),
+    ]
+    [shown] = model.reviewed
+    assert "[evidence_cards.0.card_id] " in shown and "[candidates.0.statement] " in shown
+
+
 async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_path):
     h, _ = await start(tmp_path)
     async with h:
@@ -411,7 +464,8 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         gaps = files["hypotheses.json"][0].metadata["gaps"]
         assert "ready_to_select_set" in gaps
         assert any(g.startswith("selected_set:") for g in gaps)
-        assert last_states(h)["selected_set"] == "needs_you"
+        # it waits for the away researcher: one repair task, then no more
+        assert last_states(h)["selected_set"] == "red"
         assert {k: v for k, v in last_states(h).items() if k != "selected_set"} == {
             k: "green" for k in last_states(h) if k != "selected_set"
         }
@@ -419,3 +473,73 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         artifact = HypothesesArtifact.model_validate(files["hypotheses.json"][1])
         assert [x.id for x in artifact.hypotheses] == ["H1", "H2"]  # all proposed ones
         assert h.platform.types().count("run.gate_opened") == 0
+
+
+async def test_candidates_are_reviewed_before_the_question_and_a_blocking_finding_reaches_it(
+    tmp_path,
+):
+    h, model = await start(tmp_path)
+    model.review = {
+        "findings": [
+            {
+                "category": "overclaim",
+                "severity": "blocking",
+                "anchor": "candidates.0.statement",
+                "evidence": "Remote developers are more satisfied.",
+                "failure_scenario": "THE-CARDS-REPORT-AN-ASSOCIATION-ONLY",
+                "fix": "say 'report higher satisfaction'",
+            }
+        ]
+    }
+    async with h:
+        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
+        gate = (await h.wait_phase(run, "awaiting_researcher", timeout=60))["open_gate"]
+        assert "THE-CARDS-REPORT-AN-ASSOCIATION-ONLY" in gate["prompt"]
+        types = h.platform.types()
+        assert types.index("hypothesis.review") < types.index("run.gate_opened")
+        [event] = h.platform.of_type("hypothesis.review")
+        assert event.payload["object"] == "hypotheses" and event.payload["blocking"] == 1
+        await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
+        assert gaps == [
+            "known risk at hypotheses.candidates.0.statement: THE-CARDS-REPORT-AN-ASSOCIATION-ONLY"
+        ]
+        assert (
+            len(model.reviewed) == 1
+        )  # the final review step does not read the same version again
+
+
+async def test_a_pool_below_the_floor_ends_as_a_gap_when_the_agent_cannot_repair_it(
+    tmp_path, monkeypatch
+):
+    wide = {
+        **PROTOCOL,
+        "outcomes": [
+            *PROTOCOL["outcomes"],
+            {"key": "country", "label": "Country of work", "columns": ["Country"]},
+        ],
+    }
+    monkeypatch.setitem(SCRIPT, "protocol", [[("write_protocol", wide)], [("lock_protocol", {})]])
+    monkeypatch.setitem(
+        SCRIPT,
+        "hypotheses",
+        [
+            [("propose_hypothesis", H1)],
+            [("propose_hypothesis", H2)],
+            [("cannot_repair", {"reason": "the question names remote work and two outcomes"})],
+        ],
+    )
+    monkeypatch.setitem(
+        SCRIPT, "selected_set", [[("select_set", {"ids": ["H1", "H2"], "primary": "H1"})]]
+    )
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        files = uploaded(h)
+        gaps = files["hypotheses.json"][0].metadata["gaps"]
+        assert gaps == ["hypotheses: the question names remote work and two outcomes"]
+        assert last_states(h)["hypotheses"] == "needs_you"
+        selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
+        assert len(selected.hypotheses) == 2

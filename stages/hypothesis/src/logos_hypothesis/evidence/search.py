@@ -18,6 +18,8 @@ from logos_hypothesis.evidence.models import Prisma, Record, SearchEntry
 from logos_hypothesis.literature.models import (
     LiteraturePort,
     Paper,
+    SearchReport,
+    SourceStats,
     make_paper_id,
     normalise_doi,
     title_key,
@@ -37,6 +39,9 @@ def build_prisma(
 ) -> Prisma:
     """The PRISMA counts of the run, all taken from the stored objects."""
     identified = sum(entry["hits"] for entry in search_log)
+    by_source: dict[str, int] = {}
+    for entry in search_log:
+        by_source[entry["source"]] = by_source.get(entry["source"], 0) + entry["hits"]
     excluded = [s for s in screening if not s["include"]]
     return Prisma(
         identified=identified,
@@ -45,7 +50,21 @@ def build_prisma(
         excluded=len(excluded),
         included=len(screening) - len(excluded),
         excluded_by_reason=dict(Counter(s["reason"] for s in excluded if s.get("reason"))),
+        identified_by_source=by_source,
     )
+
+
+def failed_sources(search_log: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """The sources that failed, with the queries they failed for. A query that a later round
+    answered without an error is no longer failed."""
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
+    for entry in search_log:
+        latest[(entry["source"], entry["query"])] = entry
+    failed: dict[str, list[str]] = {}
+    for (source, query), entry in latest.items():
+        if entry.get("error"):
+            failed.setdefault(source, []).append(query)
+    return failed
 
 
 def check_prisma(prisma: Prisma, record_count: int) -> list[str]:
@@ -83,6 +102,17 @@ def check_search_log(ws: Workspace) -> CheckResult:
     problems = check_prisma(_prisma_from(ws), len(ws.get("records") or []))
     if problems:
         return CheckResult(False, "the PRISMA counts do not add up: " + "; ".join(problems))
+    failed = failed_sources(ws.get("search_log") or [])
+    if failed:
+        named = "; ".join(
+            f"{source} failed for {len(queries)} quer{'y' if len(queries) == 1 else 'ies'}"
+            for source, queries in sorted(failed.items())
+        )
+        return CheckResult(
+            False,
+            f"a source did not answer ({named}), so its zero hits are not a finding; run the "
+            "queries again, or call cannot_repair to keep the failure as a gap of the review",
+        )
     return CheckResult(True)
 
 
@@ -167,6 +197,49 @@ def _new_records(
     return added
 
 
+def _entries(
+    report: SearchReport, round_number: int, today: str, limit: int
+) -> list[dict[str, Any]]:
+    """One log entry per query and source with its returned hits and its error. A provider error
+    names its query in front (``'query': reason``); one that names none is kept on its own entry
+    so no failure is lost."""
+    unmatched = {(name, err) for name, stats in report.per_source.items() for err in stats.errors}
+    entries: list[SearchEntry] = []
+    for query, by_source in report.per_query.items():
+        for source, hits in by_source.items():
+            prefix = f"{query!r}: "
+            mine = [
+                err
+                for err in report.per_source.get(source, SourceStats()).errors
+                if err.startswith(prefix)
+            ]
+            unmatched -= {(source, err) for err in mine}
+            entries.append(
+                SearchEntry(
+                    round=round_number,
+                    query=query,
+                    source=source,
+                    date=today,
+                    hits=hits,
+                    limit=limit,
+                    error="; ".join(mine),
+                )
+            )
+    entries.extend(
+        SearchEntry(
+            round=round_number,
+            query="",
+            source=source,
+            date=today,
+            hits=0,
+            limit=limit,
+            error=err,
+        )
+        for source, err in sorted(unmatched)
+    )
+    return [e.model_dump(mode="json") for e in entries]
+
+
 def _run_search(
     literature: Callable[[RunContext], LiteraturePort],
 ) -> Callable[[RunContext, RunSearchArgs], Awaitable[dict[str, Any]]]:
@@ -197,13 +270,8 @@ def _run_search(
             year_min=protocol["year_min"],
         )
         today = datetime.now(UTC).date().isoformat()
-        entries = [
-            SearchEntry(
-                round=round_number, query=query, source=source, date=today, hits=hits
-            ).model_dump(mode="json")
-            for query, by_source in report.per_query.items()
-            for source, hits in by_source.items()
-        ]
+        limit = ctx.settings.literature_max_results_per_query
+        entries = _entries(report, round_number, today, limit)
         added = _new_records(report.papers, records, round_number)
         ws.put("search_log", [*log, *entries], Actor.agent)
         ws.put("records", [*records, *(r.model_dump(mode="json") for r in added)], Actor.agent)
@@ -212,6 +280,7 @@ def _run_search(
             "round": round_number,
             "hits": sum(e["hits"] for e in entries),
             "new_records": len(added),
+            "hits_by_source": _prisma_from(ws).identified_by_source,
             "provider_errors": report.errors,
         }
 

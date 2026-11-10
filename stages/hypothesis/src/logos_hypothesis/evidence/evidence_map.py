@@ -1,10 +1,10 @@
 """The evidence map of a rapid review: one cell per exposure x outcome of the protocol, its gaps,
-the contribution a hypothesis in the cell would make, and exploratory pooled priors. Pure code:
-every count and every number is computed from the cards and appraisals."""
+its risk-of-bias counts and the contribution a hypothesis in the cell would make. Pure code: every
+count and every number is computed from the cards and appraisals."""
 
 from __future__ import annotations
 
-import math
+from collections import Counter
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
@@ -12,6 +12,8 @@ from logos_contract.handoff import ContributionType
 from logos_engine import Tool
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel
+
+from logos_hypothesis.settings import HypothesisSettings
 
 from .models import (
     DESIGN_ORDER,
@@ -27,9 +29,6 @@ from .models import (
 
 BUILD_MAP = ActionType(name="hypothesis.build_map", group=ActionGroup.read_compute)
 
-_Z = 1.959964
-_MIN_POOLED = 3
-_RATIO_MEASURES = frozenset({"odds ratio", "risk ratio", "hazard ratio"})
 _CROSS_SECTIONAL_RANK = DESIGN_ORDER.index(Design.cross_sectional)
 
 
@@ -62,13 +61,26 @@ def _testable(
     return needed <= known and not (needed & gap_columns)
 
 
+def _conflicting(directions: dict[str, int], minority_share: float) -> bool:
+    """Both directions occur and the less common one is at least ``minority_share`` of the
+    cards of the cell."""
+    cards = sum(directions.values())
+    minority = min(directions.get("positive", 0), directions.get("negative", 0))
+    return minority > 0 and minority / cards >= minority_share
+
+
 def _gaps(
-    cards: list[Card], appraisals: list[Appraisal], directions: dict[str, int]
+    cards: list[Card],
+    appraisals: list[Appraisal],
+    directions: dict[str, int],
+    minority_share: float,
+    unplaced: bool,
 ) -> list[GapType]:
     if not cards:
-        return [GapType.no_studies]
+        # A card with no effect may belong to this cell, so the cell is empty only without one.
+        return [] if unplaced else [GapType.no_studies]
     gaps: list[GapType] = []
-    if directions.get("positive") and directions.get("negative"):
+    if _conflicting(directions, minority_share):
         gaps.append(GapType.conflicting)
     if all(DESIGN_ORDER.index(a.design) >= _CROSS_SECTIONAL_RANK for a in appraisals):
         gaps.append(GapType.only_cross_sectional)
@@ -79,13 +91,21 @@ def _gaps(
     return gaps
 
 
+def _mismatch_share(appraisals: list[Appraisal]) -> float | None:
+    if not appraisals:
+        return None
+    return sum(1 for a in appraisals if not a.population_match) / len(appraisals)
+
+
 def build_map(
     protocol: Protocol,
     cards: list[Card],
     appraisals: list[Appraisal],
     snapshot: dict | None,
+    conflict_minority_share: float = HypothesisSettings().conflict_minority_share,
 ) -> EvidenceMap:
     appraisal_of = {a.card_id: a for a in appraisals}
+    unplaced = sorted(c.card_id for c in cards if not c.effects)
     cells: list[MapCell] = []
     for exposure in protocol.exposures:
         for outcome in protocol.outcomes:
@@ -122,16 +142,32 @@ def build_map(
                     study_count=len(members),
                     directions=directions,
                     strongest_design=strongest,
+                    risk_of_bias=dict(Counter(a.risk_of_bias for a in cell_appraisals)),
+                    population_mismatch_share=_mismatch_share(cell_appraisals),
                     testable=_testable(protocol, exposure.key, outcome.key, snapshot),
-                    gaps=_gaps(members, cell_appraisals, directions),
+                    gaps=_gaps(
+                        members,
+                        cell_appraisals,
+                        directions,
+                        conflict_minority_share,
+                        bool(unplaced),
+                    ),
                 )
             )
-    return EvidenceMap(cells=cells)
+    return EvidenceMap(
+        cells=cells,
+        population_mismatch_share=_mismatch_share(
+            [appraisal_of[c.card_id] for c in cards if c.card_id in appraisal_of]
+        ),
+        unplaced_card_ids=unplaced,
+    )
 
 
 def contribution_type(cell: MapCell) -> ContributionType:
     gaps = set(cell.gaps)
-    if GapType.no_studies in gaps:
+    # A cell without a card has no gaps listed when a card with no effect might belong to it;
+    # it is still a cell nobody studied.
+    if GapType.no_studies in gaps or cell.study_count == 0:
         return ContributionType.true_gap
     if GapType.conflicting in gaps:
         return ContributionType.conflict_resolution
@@ -140,66 +176,10 @@ def contribution_type(cell: MapCell) -> ContributionType:
     return ContributionType.replication
 
 
-# -- pooled priors --------------------------------------------------------------------------------
-
-
-def pooled_priors(evidence_map: EvidenceMap, cards: list[Card]) -> list[dict[str, Any]]:
-    """Fixed-effect inverse-variance pooling per cell and measure, from three studies up. A study
-    gives one estimate per measure (its first one), so the estimates stay independent."""
-    card_of = {c.card_id: c for c in cards}
-    priors: list[dict[str, Any]] = []
-    for cell in evidence_map.cells:
-        by_measure: dict[str, list[tuple[float, float, str]]] = {}
-        for card_id in cell.card_ids:
-            for e in card_of[card_id].effects:
-                if e.exposure != cell.exposure or e.outcome != cell.outcome:
-                    continue
-                if e.value is None or e.ci_low is None or e.ci_high is None:
-                    continue
-                measure = e.measure.strip().lower()
-                ratio = measure in _RATIO_MEASURES
-                if ratio and min(e.value, e.ci_low, e.ci_high) <= 0:
-                    continue
-                y, low, high = (
-                    (math.log(e.value), math.log(e.ci_low), math.log(e.ci_high))
-                    if ratio
-                    else (e.value, e.ci_low, e.ci_high)
-                )
-                se = (high - low) / (2 * _Z)
-                rows = by_measure.setdefault(measure, [])
-                if se <= 0 or any(card_id == seen for _, _, seen in rows):
-                    continue
-                rows.append((y, se, card_id))
-        for measure, rows in by_measure.items():
-            if len(rows) < _MIN_POOLED:
-                continue
-            weights = [1 / se**2 for _, se, _ in rows]
-            total = sum(weights)
-            mean = sum(w * y for w, (y, _, _) in zip(weights, rows, strict=True)) / total
-            half = _Z / math.sqrt(total)
-            low, high = mean - half, mean + half
-            if measure in _RATIO_MEASURES:
-                mean, low, high = math.exp(mean), math.exp(low), math.exp(high)
-            priors.append(
-                {
-                    "exposure": cell.exposure,
-                    "outcome": cell.outcome,
-                    "measure": measure,
-                    "k": len(rows),
-                    "estimate": mean,
-                    "ci_low": low,
-                    "ci_high": high,
-                    "card_ids": sorted(card_id for _, _, card_id in rows),
-                    "label": "exploratory",
-                }
-            )
-    return priors
-
-
 # -- harness: tool and contract check -------------------------------------------------------------
 
 
-def _from_workspace(ws: Workspace) -> tuple[EvidenceMap, list[Card]] | str:
+def _from_workspace(ws: Workspace) -> EvidenceMap | str:
     protocol, cards, appraisals = ws.get("protocol"), ws.get("cards"), ws.get("appraisals")
     missing = [
         name
@@ -209,13 +189,17 @@ def _from_workspace(ws: Workspace) -> tuple[EvidenceMap, list[Card]] | str:
     if missing:
         return "Cannot build the map: " + ", ".join(missing) + " not stored yet."
     card_models = [Card.model_validate(c) for c in cards]
-    evidence_map = build_map(
+    # A check sees no settings, so the build stores the share it used.
+    share = (ws.get("map_rules") or {}).get(
+        "conflict_minority_share", HypothesisSettings().conflict_minority_share
+    )
+    return build_map(
         Protocol.model_validate(protocol),
         card_models,
         [Appraisal.model_validate(a) for a in appraisals],
         ws.get("snapshot"),
+        share,
     )
-    return evidence_map, card_models
 
 
 class _NoArgs(BaseModel):
@@ -224,13 +208,15 @@ class _NoArgs(BaseModel):
 
 def _build_map_tool(ctx: Any, args: _NoArgs) -> dict[str, Any]:
     ws = current_workspace()
-    built = _from_workspace(ws)
-    if isinstance(built, str):
-        return {"error": built}
-    evidence_map, cards = built
-    priors = pooled_priors(evidence_map, cards)
+    ws.put(
+        "map_rules",
+        {"conflict_minority_share": ctx.settings.conflict_minority_share},
+        Actor.code,
+    )
+    evidence_map = _from_workspace(ws)
+    if isinstance(evidence_map, str):
+        return {"error": evidence_map}
     ws.put("evidence_map", evidence_map.model_dump(mode="json"), Actor.agent)
-    ws.put("pooled_priors", priors, Actor.agent)
     return {
         "cells": [
             {
@@ -239,10 +225,13 @@ def _build_map_tool(ctx: Any, args: _NoArgs) -> dict[str, Any]:
                 "study_count": c.study_count,
                 "directions": c.directions,
                 "gaps": [g.value for g in c.gaps],
+                "risk_of_bias": c.risk_of_bias,
+                "population_mismatch_share": c.population_mismatch_share,
             }
             for c in evidence_map.cells
         ],
-        "pooled_priors": len(priors),
+        "population_mismatch_share": evidence_map.population_mismatch_share,
+        "cards_without_an_effect": len(evidence_map.unplaced_card_ids),
     }
 
 
@@ -251,8 +240,9 @@ def map_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "build_map",
-                "Build the evidence map and the pooled priors from the protocol, cards and "
-                "appraisals. Counts and gaps come from code; call it again after the cards change.",
+                "Build the evidence map from the protocol, cards and appraisals. Counts, gaps, "
+                "risk-of-bias counts and population mismatch come from code; call it again after "
+                "the cards change.",
                 _NoArgs,
                 _build_map_tool,
             ),
@@ -268,7 +258,7 @@ def check_map(ws: Workspace) -> CheckResult:
     built = _from_workspace(ws)
     if isinstance(built, str):
         return CheckResult(False, built)
-    fresh = built[0].model_dump(mode="json")
+    fresh = built.model_dump(mode="json")
     if stored == fresh:
         return CheckResult(True)
     stored_cells, fresh_cells = stored.get("cells", []), fresh["cells"]
@@ -279,8 +269,10 @@ def check_map(ws: Workspace) -> CheckResult:
                 f"the cell {new['exposure']} x {new['outcome']} differs from the cards; "
                 "call build_map again",
             )
-    return CheckResult(
-        False,
-        f"the map has {len(stored_cells)} cells but the protocol has {len(fresh_cells)}; "
-        "call build_map again",
-    )
+    if len(stored_cells) != len(fresh_cells):
+        return CheckResult(
+            False,
+            f"the map has {len(stored_cells)} cells but the protocol has {len(fresh_cells)}; "
+            "call build_map again",
+        )
+    return CheckResult(False, "the map differs from the cards; call build_map again")

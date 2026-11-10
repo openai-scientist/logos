@@ -1,5 +1,6 @@
 from typing import Any
 
+import pytest
 from logos_engine.harness import Actor, Workspace, bound_workspace
 
 from logos_hypothesis.evidence.protocol import check_protocol, protocol_tools
@@ -118,3 +119,21 @@ def test_an_edit_after_screening_is_an_amendment_that_keeps_every_version() -> N
     result = run.call("write_protocol", **_args(year_min=2020))
     assert result["version"] == 2 and "screens every record again" in result["note"]
     assert [p["version"] for p in run.ws.versions("protocol")] == [1, 2]
+
+
+@pytest.mark.parametrize("element", ["population", "exposure", "comparator", "outcome"])
+@pytest.mark.parametrize("value", ["", "   "])
+def test_an_empty_or_blank_peco_element_is_refused_and_named(element: str, value: str) -> None:
+    run = Run()
+    peco = _args()["peco"] | {element: value}
+    result = run.call("write_protocol", **_args(peco=peco))
+    assert element in result["error"] and "write" in result["error"]
+    assert run.ws.get("protocol") is None
+
+
+def test_every_empty_peco_element_is_named_at_once() -> None:
+    run = Run()
+    peco = {"population": "", "exposure": " ", "comparator": "no use", "outcome": ""}
+    error = run.call("write_protocol", **_args(peco=peco))["error"]
+    assert all(name in error for name in ("population", "exposure", "outcome"))
+    assert "comparator" not in error

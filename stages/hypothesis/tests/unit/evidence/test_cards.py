@@ -210,7 +210,8 @@ class _Ctx:
         self.llm = _LLM(replies)
         self.budget = TokenBudget(1_000_000, name="stage")
         self.usage = UsageMeter(budget=self.budget)
-        self.settings = HypothesisSettings()
+        # extraction is tested alone; test_support.py covers the support check
+        self.settings = HypothesisSettings(check_quote_support=False)
         self.writes: dict[str, Any] = {}
         self._keys: dict[str, int] = {}
         self._lock = threading.Lock()

@@ -1,0 +1,90 @@
+"""The words of each question the researcher meets in the hypothesis stage."""
+
+from logos_engine.harness import Checkpoint
+
+CHECKPOINTS: dict[str, Checkpoint] = {
+    "hypothesis.draft_protocol": Checkpoint(
+        decides="Write the plan for the literature review: the question, what counts as a match "
+        "and where to search.",
+        why="A written plan keeps the search honest. You can show later why a paper was kept or "
+        "left out.",
+        if_approved="The plan is saved as a new version. You can change it until it is locked.",
+        risk="Criteria that are too narrow or too wide leave out useful papers or let in weak "
+        "ones.",
+    ),
+    "hypothesis.accept_protocol": Checkpoint(
+        decides="Lock the plan for the literature review.",
+        why="The search and the screening start only from a locked plan, so the plan cannot be "
+        "bent to fit the papers found.",
+        if_approved="The latest version is locked and the search can start. A later change is "
+        "recorded as an amendment.",
+        risk="If the plan has a weakness, every search and screening step that follows "
+        "inherits it.",
+    ),
+    "hypothesis.search": Checkpoint(
+        decides="Run a search of the literature with the search strings of the locked plan.",
+        why="The papers it finds are the evidence the hypotheses are built on.",
+        if_approved="New papers are added as records. The search log and the counts are updated.",
+        risk="The strings can miss relevant papers, and a gap in the search becomes a gap in the "
+        "evidence.",
+    ),
+    "hypothesis.screen": Checkpoint(
+        decides="Screen papers against the rules of the locked plan.",
+        why="Screening decides which papers count as evidence and which are left out.",
+        if_approved="Each paper is marked as included, or as excluded with a reason. Code keeps "
+        "the counts.",
+        risk="A paper wrongly excluded is lost from the evidence, and one wrongly included "
+        "adds noise.",
+    ),
+    "hypothesis.extract_cards": Checkpoint(
+        decides="Fill an evidence card from the abstract of each included paper.",
+        why="A card holds what a paper found, in a quote you can check, so later claims point back "
+        "to the source.",
+        if_approved="A model writes a card for each included paper that has none. Code checks that "
+        "each quote is in the abstract.",
+        risk="A card reads only the abstract, so it can miss details that the full paper gives.",
+    ),
+    "hypothesis.appraise": Checkpoint(
+        decides="Judge the quality of the evidence cards.",
+        why="A weak study should count for less than a strong one.",
+        if_approved="A model rates the design, the risk of bias and how well the population "
+        "matches yours, for each card that has no rating.",
+        risk="A rating from an abstract can be too kind or too harsh to a study.",
+    ),
+    "hypothesis.build_map": Checkpoint(
+        decides="Build the map of the evidence.",
+        why="The map shows which exposures and outcomes have studies and where there are gaps.",
+        if_approved="Code counts the cards by topic and finds the gaps. It can be run again.",
+        risk="A map built on few or weak cards can show a gap that is only a gap in your search.",
+    ),
+    "hypothesis.dictionary_columns": Checkpoint(
+        decides="List the columns of the data dictionary.",
+        why="The names, types, time axes and roles of the columns guide which exposures, outcomes "
+        "and covariates a hypothesis names.",
+        if_approved="The list is read from the data dictionary. Nothing is changed.",
+        risk="None beyond the cost of reading; no data row is shown.",
+    ),
+    "hypothesis.propose": Checkpoint(
+        decides="Propose a hypothesis on one cell of the evidence map.",
+        why="A hypothesis is a claim that your data can test. It must rest on the cards.",
+        if_approved="The hypothesis is saved. Code sets its id, its type and the range of "
+        "effect that earlier studies suggest.",
+        risk="A hypothesis can sound plausible but rest on thin evidence or on columns that "
+        "measure something else.",
+    ),
+    "hypothesis.check_prior_art": Checkpoint(
+        decides="Search for a paper that already tests this hypothesis.",
+        why="If a paper already tests it in the same population, your study is a replication.",
+        if_approved="Code searches the literature. A paper that is confirmed marks the hypothesis "
+        "as a replication. The hypothesis stays.",
+        risk="The search can miss a paper, or find one that does not really test the same thing.",
+    ),
+    "hypothesis.select_set": Checkpoint(
+        decides="Choose which hypotheses go on to experiment design, and which one is primary.",
+        why="Only the chosen hypotheses are designed and tested. The primary one carries the "
+        "main claim of the study.",
+        if_approved="The set is handed to the next stage.",
+        risk="A choice made because a result looks promising, or one that is too wide, weakens "
+        "what the study can claim.",
+    ),
+}

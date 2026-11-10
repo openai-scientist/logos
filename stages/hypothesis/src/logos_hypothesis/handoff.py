@@ -27,8 +27,8 @@ from logos_contract.handoff import (
 )
 from logos_engine.harness import Workspace
 
-from logos_hypothesis.evidence.models import Card, Protocol, Record
-from logos_hypothesis.evidence.search import build_prisma
+from logos_hypothesis.evidence.models import Card, EvidenceMap, Protocol, Record
+from logos_hypothesis.evidence.search import build_prisma, failed_sources
 from logos_hypothesis.hypotheses import check_selected_set
 
 LITERATURE_BASE_ID = "literature-base"
@@ -48,6 +48,18 @@ def _selected(ws: Workspace) -> list[dict[str, Any]]:
         if chosen:
             return chosen
     return found
+
+
+def cards_with_support(ws: Workspace) -> list[dict[str, Any]]:
+    """The stored cards; a card whose quotes were checked for support carries the result as
+    ``quote_support``, a known risk for the researcher and the reviewer."""
+    support = {s["card_id"]: s for s in ws.get("quote_support") or []}
+    return [
+        {**c, "quote_support": {k: v for k, v in support[c["card_id"]].items() if k != "card_id"}}
+        if c["card_id"] in support
+        else c
+        for c in ws.get("cards") or []
+    ]
 
 
 def _protocol(ws: Workspace) -> Protocol | None:
@@ -175,6 +187,43 @@ def _protocol_versions(ws: Workspace) -> list[dict[str, Any]]:
     return [by_version[v] for v in sorted(by_version)]
 
 
+def review_restrictions(ws: Workspace) -> list[str]:
+    """What restricts this review, in words written by code: it is a rapid review, it read
+    abstracts only, and it searched the sources that the search log shows."""
+    log = ws.get("search_log") or []
+    hits: dict[str, int] = {}
+    queries: dict[str, int] = {}
+    for entry in log:
+        hits[entry["source"]] = hits.get(entry["source"], 0) + entry["hits"]
+        queries[entry["source"]] = queries.get(entry["source"], 0) + 1
+    failed = failed_sources(log)
+    searched = [
+        f"{source} returned {hits[source]} records for {queries[source]} queries"
+        + (f", {len(failed[source])} of them failed" if source in failed else "")
+        for source in sorted(hits)
+    ]
+    protocol = _protocol(ws)
+    unsearched = sorted(set(protocol.sources) - set(hits)) if protocol else []
+    scopes = [c.get("scope", "abstract") for c in ws.get("cards") or []]
+    restrictions = [
+        "Rapid review: the methods of a systematic review were restricted to fit the time and "
+        "cost of one run (model screeners, a quick appraisal, no pooled estimate).",
+        f"Abstracts only: {scopes.count('abstract')} of {len(scopes)} evidence cards were read "
+        "from the title and abstract; no full text was read.",
+        "Sources searched: " + ("; ".join(searched) if searched else "none") + ".",
+    ]
+    if unsearched:
+        restrictions.append(
+            "Named in the protocol but not searched: " + ", ".join(unsearched) + "."
+        )
+    return restrictions
+
+
+def _published_map(ws: Workspace) -> EvidenceMap:
+    stored = ws.get("evidence_map") or {"cells": []}
+    return EvidenceMap.model_validate({**stored, "restrictions": review_restrictions(ws)})
+
+
 def build_literature_base(ws: Workspace) -> LiteratureBase:
     search_log = ws.get("search_log") or []
     records = ws.get("records") or []
@@ -189,10 +238,9 @@ def build_literature_base(ws: Workspace) -> LiteratureBase:
         prisma_flow=build_prisma(search_log, records, screening).model_dump(mode="json"),
         screening=screening,
         screening_agreement=ws.get("kappa"),
-        evidence_cards=ws.get("cards") or [],
+        evidence_cards=cards_with_support(ws),
         appraisals=ws.get("appraisals") or [],
-        evidence_map=ws.get("evidence_map") or {},
-        pooled_priors=ws.get("pooled_priors") or [],
+        evidence_map=_published_map(ws).model_dump(mode="json"),
         bibtex=_bibtex([Record.model_validate(r) for r in records if r["record_id"] in included]),
     )
 
@@ -210,6 +258,10 @@ def _entry(h: dict[str, Any], primary: str) -> HypothesisEntry:
         primary=h["id"] == primary,
         draft_estimand=h["draft_estimand"],
         variables=list(dict.fromkeys(columns)),
+        exposure=list(variables["exposure"]),
+        outcome=list(variables["outcome"]),
+        covariates=list(variables["covariates"]),
+        prediction=h["prediction"],
         constructs=[c["concept"] for c in h["constructs"]],
         confounders=h["confounders"],
         prior_effect_range=h["prior_effect_range"],

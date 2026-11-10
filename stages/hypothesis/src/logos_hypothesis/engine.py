@@ -31,10 +31,12 @@ from logos_engine.harness import (
     ContractItem,
     HarnessSpec,
     Workspace,
+    agent_fix,
     to_engine_spec,
 )
 
 from logos_hypothesis import __version__, names
+from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.appraisal import APPRAISE, appraisal_tools, check_appraisal
 from logos_hypothesis.evidence.cards import EXTRACT, card_tools, check_cards
 from logos_hypothesis.evidence.evidence_map import BUILD_MAP, check_map, map_tools
@@ -54,16 +56,22 @@ from logos_hypothesis.handoff import (
 )
 from logos_hypothesis.hypotheses import (
     CHECK_PRIOR_ART,
+    DICTIONARY_COLUMNS,
+    GUARDS,
     PROPOSE,
+    SELECT_SET,
     check_hypotheses,
     check_selected_set,
     hypothesis_tools,
 )
 from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
+from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
 from logos_hypothesis.settings import HypothesisSettings
 
 ENGINE_KEY = names.ENGINE_KEY
 SNAPSHOT_SCHEMA = "dataset.snapshot/v1"
+#: The most turns of a repair task: a contract item or a blocking review finding.
+REPAIR_TURNS = 12
 LITERATURE_BASE_FILE, LITERATURE_BASE = "literature_base.json", f"{ENGINE_KEY}.literature_base/v1"
 HYPOTHESIS_SET_FILE, HYPOTHESIS_SET = "hypothesis_set.json", f"{ENGINE_KEY}.set/v1"
 
@@ -74,8 +82,13 @@ protocol, search, screening, evidence cards, appraisal, evidence map, hypotheses
 
 Read the objects "question" (topic, domains, constraints) and, when a dataset is given,
 "snapshot" (its dictionary lists the columns) with read_object before you write the protocol.
+When a dataset is given, call dictionary_columns first: it lists every column of the dictionary
+(name, type, time axis, role) in one answer, without paging. Do not page through the snapshot
+to count the columns.
 
-- Protocol: write it, then lock it. Search and screening use only a locked protocol. A concept
+- Protocol: write it, then lock it. Each of the four PECO elements (population, exposure,
+  comparator, outcome) needs a phrase; an empty or blank one is refused. Search and screening
+  use only a locked protocol. A concept
   lists dataset columns only when a snapshot is given, and only columns of its dictionary.
   Rapid reviews draw on indirect evidence: the population criterion admits the target population
   and comparable ones (for example other occupations or a general workforce when the target is
@@ -89,28 +102,51 @@ Read the objects "question" (topic, domains, constraints) and, when a dataset is
   After each round, screen the new records. Run another round while the last round added as many
   eligible papers as saturation_k (an object "limits") or more; stop when it added fewer and
   at least min_screened records are screened. After max_search_rounds rounds no round runs; if
-  the rule is still unmet, call cannot_repair on it.
+  the rule is still unmet, call cannot_repair on it. A source that failed has no finding: run its
+  queries again, or call cannot_repair to keep the failure as a gap of the review.
+- Screening: agreement below screening_kappa_target makes the second screener decide every other
+  record of the call. If kappa stays below the target, call cannot_repair to keep it as a gap.
 - Cards and appraisal: extract a card for every included record and appraise every card. Each
   quote is copied from the abstract and each number is in its quote.
 - Evidence map: call build_map after the cards and appraisals are final. Counts, gaps and
   testability come from code, never from your text.
-- Hypotheses: propose at least two with propose_hypothesis. Each one:
+- Hypotheses: propose hypotheses on at least hypotheses_min distinct exposure-outcome pairs (an
+  object "limits"), fewer only when the dictionary offers fewer testable pairs. Search the
+  literature for each candidate exposure among the dictionary columns, not only the first idea.
+  Call cannot_repair when the question names one exposure and one outcome and no other pair
+  fits. Use propose_hypothesis; each one:
   - sits on one cell of the evidence map, and every card it cites is in that cell;
   - makes a claim (exposure, outcome, prediction) that no other hypothesis makes;
-  - names at least one confounder, and every confounder cites cards that exist;
+  - names at least one confounder, and every confounder cites cards that exist. A claim_type
+    "causal" is an effect under stated assumptions, because the data are observational: it needs
+    its confounders, and code refuses it without them;
   - has a draft estimand with population, exposure contrast, outcome and summary measure, none
     empty;
   - has a falsification with a text and a zone of two values (an open end is null) and a unit;
-  - with a dataset, lists exposure and outcome columns of the dictionary (covariates too), and
-    its cell is testable with the dataset.
+  - with a dataset, lists exposure and outcome columns of the dictionary, and its cell is
+    testable with the dataset;
+  - with a dataset, names covariates that are columns of the dictionary; code refuses a column
+    the dictionary places after the outcome.
+  Choose covariates by this principle: a covariate is a measured cause of the exposure, of the
+  outcome or of both, measured before the exposure. It is not a variable the exposure could
+  cause (a mediator or a descendant of the exposure), and not a known instrument (a cause of
+  the exposure that reaches the outcome only through it). It is not every column: list the few
+  columns you can argue for from the cards, and do not account for the rest. Code does not test
+  this principle; it is your guidance.
   Code sets the id, the claim key, the contribution type and the prior effect range. Run
   check_prior_art on a hypothesis to see whether a paper already tests it; a hit makes it a
   replication and removes nothing.
 - Selection: select_set with at least two known hypotheses that make distinct claims, and one
-  of them as the primary. The researcher may be asked to approve it.
+  of them as the primary. Include every distinct proposed pair unless the researcher drops one;
+  the selection holds at least hypotheses_min distinct pairs, or all pairs proposed when there
+  are fewer. The researcher may be asked to approve it.
 
 When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item,
-say so with cannot_repair. Finish when the item you were given is met."""
+say so with cannot_repair. Finish when the item you were given is met.
+
+The task for "hypotheses" asks you to write proposals: call propose_hypothesis. A red
+search_log or a failed source does not stop you. A failed source is a recorded gap of the
+review, and you work from the records you have."""
 
 
 def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
@@ -127,6 +163,7 @@ def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
             "saturation_k": ctx.settings.saturation_k,
             "min_screened": ctx.settings.min_screened,
             "max_search_rounds": ctx.settings.max_search_rounds,
+            "hypotheses_min": ctx.settings.hypotheses_min,
         },
         Actor.code,
     )
@@ -176,6 +213,7 @@ ACTIONS = {
         BUILD_MAP,
         PROPOSE,
         CHECK_PRIOR_ART,
+        DICTIONARY_COLUMNS,
     )
 }
 
@@ -202,8 +240,9 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
             *hypothesis_tools(literature),
         ],
         actions=ACTIONS,
-        guards=[],
-        reviewers=[],
+        checkpoints=CHECKPOINTS,
+        guards=GUARDS,
+        reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.HYPOTHESES_FILE, names.HYPOTHESES),
         build_handoff=build_hypotheses,
@@ -216,6 +255,11 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
             EVIDENCE_RECORDS,
         ],
         settings_model=HypothesisSettings,
+        review_object=OBJECT,
+        # the candidates are reviewed before the researcher picks the set from them
+        reviewed_actions={SELECT_SET: OBJECT},
+        fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS),
+        repair_turns=REPAIR_TURNS,
         outputs=[
             (names.EVIDENCE_FILE, names.EVIDENCE, build_evidence),
             (LITERATURE_BASE_FILE, LITERATURE_BASE, build_literature_base),

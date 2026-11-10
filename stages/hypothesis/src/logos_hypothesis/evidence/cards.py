@@ -19,7 +19,10 @@ from logos_engine.harness import (
 from logos_engine.quotes import normalise_quote
 from pydantic import BaseModel, ConfigDict, Field
 
+from logos_hypothesis.framing import RULE, frame, nonce_for
+
 from .models import Card, Effect, Protocol, Quoted, Record, Screening
+from .support import check_cards_support
 
 EXTRACT = ActionType(name="hypothesis.extract_cards", group=ActionGroup.object_drafting)
 
@@ -32,7 +35,7 @@ _NUMBER = re.compile(
     r"(?<![\w.])-?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)",
 )
 
-SYSTEM = """\
+SYSTEM = f"""\
 You fill one evidence card from the title and abstract of one study. Use only the abstract; never
 add what it does not say. Answer by calling finish.
 
@@ -48,7 +51,9 @@ Rules, all checked by code:
   direction (positive, negative, null or mixed), and a quote copied from the abstract.
 - value, ci_low and ci_high are numbers that appear in that effect's quote. If the quote says
   "decreased by 0.3", the value may be -0.3. Leave a number null when the abstract does not give it.
-- An abstract with no effect gives an empty effects list."""
+- An abstract with no effect gives an empty effects list.
+
+{RULE} A quote never contains a marker."""
 
 
 class CardDraft(BaseModel):
@@ -139,10 +144,10 @@ def _included_ids(ws: Workspace) -> list[str]:
     ]
 
 
-def _card_task(record: Record, protocol: Protocol) -> dict[str, Any]:
+def _card_task(record: Record, protocol: Protocol, nonce: str) -> dict[str, Any]:
     return {
-        "title": record.title,
-        "abstract": record.abstract,
+        "title": frame(record.title, nonce),
+        "abstract": frame(record.abstract, nonce),
         "review_population": protocol.peco.population,
         "concepts": [
             {"key": c.key, "label": c.label, "kind": kind}
@@ -192,7 +197,7 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
             f"extract-{record_id}",
             role="stage",
             system=SYSTEM,
-            task=_card_task(record, protocol),
+            task=_card_task(record, protocol, nonce_for(ctx, f"extract-{record_id}")),
             finish=Finish(CardDraft, check),
         )
         if result.output is None:
@@ -202,6 +207,7 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
     if new:
         kept = [c for c in cards if c.record_id not in new]
         ws.put("cards", [c.model_dump(mode="json") for c in (*kept, *new.values())], Actor.agent)
+        await check_cards_support(ctx, ws, list(new.values()), protocol)
     return {"extracted": [c.card_id for c in new.values()], "failed": failed}
 
 

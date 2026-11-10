@@ -46,9 +46,9 @@ class Job:
 
 
 DATASET_RULE = (
-    "Dataset: hypotheses must be testable with the variables of the dataset; the "
-    "data are observational, so a claim is an association or a group difference, not an effect "
-    "of an intervention."
+    "Dataset: hypotheses must be testable with the variables of the dataset. The data are "
+    "observational: a causal claim is allowed only as an effect under stated assumptions, and you "
+    "name the confounders you know."
 )
 
 
