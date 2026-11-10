@@ -34,7 +34,7 @@ from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import open_harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
-from tests.helpers.research import make_scheduled_stages_due
+from tests.helpers.research import RUN_BUDGET, make_scheduled_stages_due
 
 PROFILE = "dataset.profile/v1"
 HYPOTHESES = "hypothesis.hypotheses/v2"
@@ -375,9 +375,9 @@ async def abandon(ctx, key):
 
 async def budget(ctx, key):
     row = await newest(ctx, key)
-    await ctx.fakes[key].report_usage(row.engine_run_id, tokens=4_000_000)
+    await ctx.fakes[key].report_usage(row.engine_run_id, tokens=RUN_BUDGET)
     assert (await run_data(ctx))["status"] == "budget_exceeded"
-    await act(ctx, "POST", "/budget", token_budget=8_000_000)
+    await act(ctx, "POST", "/budget", token_budget=2 * RUN_BUDGET)
     after = await assert_running_again(ctx, key)
     assert after.id == row.id
 

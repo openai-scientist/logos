@@ -21,12 +21,12 @@ FRONTEND_DEFAULTS = {
     },
     "runs": {
         "mode": "light",
-        "token_budget": 4_000_000,
+        "token_budget": 30_000_000,
         "fields": [],
         "starters": "researchers",
         "concurrent": "2",
         "rounds": "3",
-        "stage_limit": "60",
+        "stage_limit": "120",
         "retry": True,
         "pause_on_failure": True,
     },
@@ -70,8 +70,8 @@ FRONTEND_DEFAULTS = {
         "region": "auto",
     },
     "spending": {
-        "capped": False,
-        "token_limit": 40_000_000,
+        "capped": True,
+        "token_limit": 120_000_000,
         "warn_at": "80",
         "at_limit": "stop",
         "billing_email": "",
@@ -205,7 +205,7 @@ async def test_settings_reject_stale_versions_and_values_the_web_app_cannot_send
         unchanged = await patch("runs", {"token_budget": 6_000_000}, version=1)
         assert unchanged.json()["data"]["version"] == 1
 
-        invalid = await patch("runs", {"token_budget": 20_000_001}, version=1)
+        invalid = await patch("runs", {"token_budget": 60_000_001}, version=1)
         assert code(invalid) == (422, "VALIDATION_ERROR")
         assert invalid.json()["error"]["details"][0]["field"] == "body.values.token_budget"
         for section, values in (

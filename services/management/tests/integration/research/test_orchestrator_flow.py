@@ -1,8 +1,12 @@
+from uuid import uuid4
+
 import pytest
+from logos_contract import PLATFORM_EXPERIMENT_RESULT
 from sqlalchemy import select
 
 from management.audit.models import AuditEvent
 from management.core.errors import APIError
+from management.research.models import RunArtifact
 from management.research.orchestrator import accept_stage, apply_engine_event
 from tests.helpers.research import lifecycle, open_pipeline, publish
 
@@ -35,6 +39,62 @@ async def test_schema_mismatch_rejected(pipeline):
         )
     assert info.value.code == "SCHEMA_MISMATCH"
     assert stage.status == "COMPLETED"
+
+
+def _accepts(harness, fakes, schemas):
+    """The next engine takes these input schemas (the client caches capabilities)."""
+    fakes["experiment_design"].capabilities.input_schemas = schemas
+    harness.app.state.engines.get("experiment_design")._capabilities = None
+
+
+async def _beside(db, run, stage, schema):
+    """A second artifact of the stage, as the engine publishes it next to its primary."""
+    db.add(
+        RunArtifact(
+            id=uuid4(),
+            run_id=run.id,
+            stage_run_id=stage.id,
+            schema_id=schema,
+            version=1,
+            is_primary=False,
+            kind="other",
+            filename="experiment_result.json",
+            content_type="application/json",
+            storage_key=uuid4().hex,
+            size_bytes=2,
+            sha256="1" * 64,
+        )
+    )
+    await db.flush()
+
+
+async def test_the_result_package_reaches_the_next_stage_beside_the_primary(pipeline):
+    harness, db, run, stage, fakes = pipeline
+    _accepts(harness, fakes, [PLATFORM_EXPERIMENT_RESULT])
+    await publish(db, run, stage, schema="execution.bundle/v1")
+    await _beside(db, run, stage, PLATFORM_EXPERIMENT_RESULT)
+    await accept_stage(
+        db, harness.app.state, stage, selection={}, note=None, actor="user", user_id=None
+    )
+    assert stage.status == "ACCEPTED"
+    (sent,) = fakes["experiment_design"].requests
+    assert [(a.schema_id, a.primary) for a in sent.inputs.artifacts] == [
+        ("execution.bundle/v1", True),
+        (PLATFORM_EXPERIMENT_RESULT, False),
+    ]
+
+
+async def test_a_stage_with_no_result_package_is_not_handed_to_the_next_stage(pipeline):
+    harness, db, run, stage, fakes = pipeline
+    _accepts(harness, fakes, [PLATFORM_EXPERIMENT_RESULT])
+    await publish(db, run, stage, schema="execution.bundle/v1")
+    with pytest.raises(APIError) as info:
+        await accept_stage(
+            db, harness.app.state, stage, selection={}, note=None, actor="user", user_id=None
+        )
+    assert info.value.code == "SCHEMA_MISMATCH"
+    assert "any other artifact of this stage" in info.value.message
+    assert stage.status == "COMPLETED" and fakes["experiment_design"].requests == []
 
 
 def _require(harness, fakes, schemas):

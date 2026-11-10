@@ -13,12 +13,17 @@ from management.projects.models import Project
 from management.research.case import new_case
 from management.research.models import ModelProfile, ResearchRun, RunArtifact, StageRun
 from management.research.orchestrator import apply_engine_event, start_research_run
+from management.research.platform_settings import PlatformSettings
 from management.research.service import apply_run_status
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import open_harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
+
+#: A new run's token budget and the most a run may have: the Platform's defaults.
+RUN_BUDGET = PlatformSettings().run_default_token_budget
+MAX_BUDGET = PlatformSettings().run_max_token_budget
 
 
 def case_dict(problem: str | None = "Compare two retrieval methods", **more) -> dict:
@@ -131,6 +136,12 @@ def lifecycle(kind, *, phase=None, payload=None, seq=1):
         payload=payload or {},
         occurred_at=datetime.now(UTC),
     )
+
+
+async def spend(db, stage, total, seq):
+    """The stage reports a running total of `total` tokens."""
+    payload = {"usage": {"stage": {"input_tokens": total, "output_tokens": 0}}}
+    await apply_engine_event(db, stage, lifecycle("run.cost", payload=payload, seq=seq))
 
 
 @asynccontextmanager

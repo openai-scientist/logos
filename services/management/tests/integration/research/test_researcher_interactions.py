@@ -53,6 +53,8 @@ async def test_light_answers_question_gate(interaction):
     async with interaction[0].factory() as db:
         decision = (await db.scalars(select(StageDecision))).one()
         assert decision.action == "answer_gate" and decision.payload["option_id"] == "b"
+        # the answer keeps the decision it answered, so the project record can say what was decided
+        assert decision.payload["question"] == gate.prompt.splitlines()[0]
 
 
 async def test_invalid_option_422(interaction):

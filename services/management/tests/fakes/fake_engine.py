@@ -30,6 +30,7 @@ from logos_contract import (
     ReviewFindings,
     RunCreateRequest,
     RunCreateResponse,
+    RunFinishRequest,
     RunResumeRequest,
     RunState,
     RunUsage,
@@ -109,6 +110,8 @@ class FakeEngine:
         self._paused: dict[str, Phase] = {}
         self.resumes: list[RunResumeRequest | None] = []
         self.pauses: list[str] = []
+        self.finishes: list[tuple[str, str]] = []  # (engine run id, gap) of each finish request
+        self.deleted: list[str] = []
         self._scripted = False
         self._unreachable = False
         self._health: Literal["ok", "degraded", "down"] = "ok"
@@ -265,6 +268,29 @@ class FakeEngine:
                 await self.to_phase(engine_run_id, self._paused.pop(engine_run_id))
                 if self._scripted and state.open_gate is None:
                     await self._script(engine_run_id)
+            return state
+
+        @self.app.delete("/runs/{engine_run_id}")
+        async def delete(engine_run_id: str):
+            state = self.states.get(engine_run_id)
+            if state is None:
+                return self._error(404, "RUN_NOT_FOUND", "Run not found")
+            if state.phase not in TERMINAL_PHASES:
+                state.phase = Phase.cancelled  # the real engine cancels first; nobody is told
+            self.deleted.append(engine_run_id)
+            del self.states[engine_run_id]
+            del self.events[engine_run_id]
+            self._by_stage.pop(state.stage_run_id, None)
+            return state
+
+        @self.app.post("/runs/{engine_run_id}/finish")
+        async def finish(engine_run_id: str, body: RunFinishRequest):
+            state = self.states.get(engine_run_id)
+            if state is None:
+                return self._error(404, "RUN_NOT_FOUND", "Run not found")
+            if state.phase in TERMINAL_PHASES:
+                return self._error(409, "RUN_CLOSED", "Run has ended")
+            self.finishes.append((engine_run_id, body.gap))
             return state
 
         @self.app.post("/runs/{engine_run_id}/cancel")

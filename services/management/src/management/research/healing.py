@@ -9,7 +9,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from logos_contract import FAILURE_ENGINE_RUN_LOST
+from logos_contract import FAILURE_ENGINE_RUN_LOST, FAILURE_STAGE_TIME_LIMIT
 from sqlalchemy import select
 
 from management.core.errors import APIError
@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 FAILURE_ENGINE_EVENTS_LOST = "ENGINE_EVENTS_LOST"
 FAILURE_ENGINE_UNREACHABLE = "ENGINE_UNREACHABLE"
 FAILURE_ABANDONED = "ABANDONED"
+# FAILURE_STAGE_TIME_LIMIT (the stage worked longer than the project's stage limit) is not
+# transient: a rerun would hang the same way, so `classify` leaves it a defect and the stage is
+# never rerun by itself.
 
 #: How long the Platform waits before each automatic rerun of one stage.
 HEAL_WAITS = (timedelta(minutes=1), timedelta(minutes=10), timedelta(minutes=60))
@@ -156,6 +159,13 @@ async def after_stage_failed(db, app_state, run, stage, *, was: str) -> bool:
     code, used = failure_code(stage), await heals_used(db, stage)
     if used >= MAX_HEALS:
         append_run_event(db, run, stage, "stage.heal_exhausted", {"attempts": used, "code": code})
+        app_state.alert_webhook.send_after_commit(
+            db,
+            "stage.heal_exhausted",
+            f"A stage failed again after {used} automatic reruns and now waits for a person.",
+            project_id=run.project_id,
+            stage_id=stage.id,
+        )
         if run.interaction_mode == "auto":  # in light mode the caller raises the attention
             await notify_project_members(
                 db,
@@ -252,6 +262,8 @@ def _failed_reason(stage, kind: Kind, used: int) -> str:
         )
     if code == FAILURE_ABANDONED:
         return "A project manager abandoned this run. Rerun the stage to continue."
+    if code == FAILURE_STAGE_TIME_LIMIT:
+        return str((stage.failure or {}).get("message"))
     if kind == "defect":
         return (
             f"The {stage.stage_key} stage failed with {code}{where}. This is a defect, not a "

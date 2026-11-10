@@ -23,7 +23,7 @@ from management.research.pi.service import PI_ANSWER_TIMEOUT, sweep
 from tests.helpers.identity import mutation_headers
 from tests.helpers.pi_env import CHARTER, pi_env
 from tests.helpers.projects import PROJECTS
-from tests.helpers.research import open_pipeline_api
+from tests.helpers.research import RUN_BUDGET, open_pipeline_api
 
 
 @pytest.fixture
@@ -299,7 +299,7 @@ async def test_stop_works_when_the_engine_run_already_ended(api, monkeypatch):
 async def test_a_budget_exceeded_run_blocks_the_project_but_can_be_ended(api):
     harness, client, session, project, run, fakes = api
     stage = await stage_row(harness, run)
-    await fakes["hypothesis"].report_usage(stage.engine_run_id, tokens=4_000_000)
+    await fakes["hypothesis"].report_usage(stage.engine_run_id, tokens=RUN_BUDGET)
     assert (await run_row(harness, run)).status == "budget_exceeded"
     blocked = await start_run(client, session, project)
     assert blocked.status_code == 409  # the project has an active run

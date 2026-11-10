@@ -1,13 +1,16 @@
+import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Request, Response, UploadFile
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import lock_user
 from management.audit.service import record_audit
+from management.connections.models import GoogleConnectionGrant
 from management.core.config import Settings
+from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.sessions import (
     Principal,
@@ -26,7 +29,13 @@ from management.identity.avatars import (
     remove_avatar,
     replace_avatar,
 )
-from management.identity.models import AuthSession, User, UserStatus
+from management.identity.models import (
+    AuthSession,
+    EmailOtp,
+    User,
+    UserPlatformRole,
+    UserStatus,
+)
 from management.identity.one_time_codes import (
     OtpPurpose,
     check_code,
@@ -48,20 +57,32 @@ from management.identity.schemas.auth import (
     VerificationPending,
 )
 from management.identity.service import (
+    _active_platform_admin_count,
     _fail_after_commit,
     _find_user,
     _invalid_code,
+    _lock_platform_admin_set,
     _pending,
     _send_code,
     _session_details,
     _user_profile,
     masked_email,
+    may_sign_up,
     record_profile_update,
     start_session,
 )
 from management.infra.email_sender import EmailSender, get_email_sender
 from management.infra.file_store import FileStore, get_file_store
-from management.projects.models import Project, ProjectMembership
+from management.projects.models import (
+    Notification,
+    NotificationEmail,
+    NotificationPreference,
+    Project,
+    ProjectMembership,
+)
+from management.runners.models import Runner
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 
@@ -163,6 +184,8 @@ async def start_email_sign_in(
     answer = ok(_pending(settings, body.email), "If the address can sign in, a code is on its way")
     user = await _find_user(db, body.email)
     if user is None:
+        if not await may_sign_up(db, body.email):
+            return answer  # no account and no code; the answer is the same for every address
         user = User(
             email=body.email,
             email_normalized=normalize_email(body.email),
@@ -384,6 +407,100 @@ async def delete_my_avatar(
         db, store, request, actor_user_id=principal.user.id, user_id=principal.user.id
     )
     return ok(await _user_profile(db, user, prefix), "Picture removed")
+
+
+@router.delete(
+    "/me",
+    response_model=ApiResponse[None],
+    summary="Delete your account",
+    description=(
+        "Erases your email, name, picture and Google link, ends every session and removes you "
+        "from the projects you joined. What you added to other people's projects stays there "
+        "under 'Deleted user'. It cannot be undone. Refused with `ACCOUNT_OWNS_PROJECTS` while "
+        "you own a project: delete it or hand it over first. Requires the X-CSRF-Token header."
+    ),
+    responses={
+        **CSRF_ERRORS,
+        409: {
+            "model": ErrorResponse,
+            "description": (
+                "`ACCOUNT_OWNS_PROJECTS`: delete or hand over your projects first. "
+                "`LAST_PLATFORM_ADMIN`: the last active Platform Admin cannot leave."
+            ),
+        },
+    },
+)
+async def delete_my_account(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_csrf),
+    store: FileStore = Depends(get_file_store),
+) -> ApiResponse[None]:
+    await _lock_platform_admin_set(db)
+    user = await lock_user(db, principal.user.id)
+    owned = await db.scalar(select(Project.id).where(Project.owner_user_id == user.id).limit(1))
+    if owned is not None:
+        raise APIError(
+            409,
+            "ACCOUNT_OWNS_PROJECTS",
+            "You still own a project. Delete the project or hand it over to another member, "
+            "then delete your account.",
+        )
+    if (
+        await db.get(UserPlatformRole, user.id) is not None
+        and await _active_platform_admin_count(db) <= 1
+    ):
+        raise APIError(
+            409,
+            "LAST_PLATFORM_ADMIN",
+            "You are the last active Platform Admin. Make another user an admin first.",
+        )
+    avatar_key = user.avatar_storage_key
+    db.expunge(principal.session)  # its row goes below; a pending touch of it would fail
+    for statement in (
+        delete(AuthSession).where(AuthSession.user_id == user.id),
+        delete(EmailOtp).where(EmailOtp.user_id == user.id),
+        delete(UserPlatformRole).where(UserPlatformRole.user_id == user.id),
+        delete(GoogleConnectionGrant).where(GoogleConnectionGrant.user_id == user.id),
+        delete(ProjectMembership).where(ProjectMembership.user_id == user.id),
+        delete(Notification).where(Notification.recipient_user_id == user.id),
+        delete(NotificationEmail).where(NotificationEmail.recipient_user_id == user.id),
+        delete(NotificationPreference).where(NotificationPreference.user_id == user.id),
+    ):
+        await db.execute(statement.execution_options(synchronize_session=False))
+    # A runner the user registered must stop working with the account.
+    await db.execute(
+        update(Runner)
+        .where(Runner.created_by_user_id == user.id, Runner.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
+    # The row stays so that what the user made in other people's projects, and the audit log,
+    # keep pointing at an id. Nothing that names the person stays on it.
+    anonymous = f"deleted-{user.id.hex}@deleted.invalid"
+    user.email = user.email_normalized = anonymous
+    user.display_name = "Deleted user"
+    user.status = UserStatus.SUSPENDED
+    user.google_subject = None
+    user.email_verified_at = user.onboarded_at = user.last_login_at = user.invite_sent_at = None
+    user.avatar_storage_key = user.avatar_content_type = None
+    record_audit(
+        db,
+        actor_user_id=user.id,
+        action="user.deleted",
+        resource_type="user",
+        resource_id=user.id,
+        request_id=getattr(request.state, "request_id", None),
+    )
+    await db.commit()
+    if avatar_key:
+        try:
+            await store.delete(avatar_key)
+        except Exception:
+            logger.warning("avatar file was not removed", exc_info=True)
+    clear_session_cookie(response, request.app.state.settings)
+    return ok(None, "Account deleted")
 
 
 @router.get(

@@ -580,3 +580,26 @@ async def test_a_picture_that_cannot_be_used_does_not_stop_the_sign_in(
         assert signed_in(await google_sign_in(harness, client, WITH_PICTURE))
         profile = (await client.get(f"{AUTH}/me")).json()["data"]["user"]
         assert profile["avatar_url"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_new_google_address_outside_the_allowed_domains_gets_no_account(
+    google_harness: Harness,
+) -> None:
+    harness = google_harness
+    async with harness.client() as laptop:  # an account made before the domain list existed
+        await login(harness, laptop, uid="old", email="old.user@gmail.com")
+    await harness.set_platform(allowed_signup_domains=["uni.edu"])
+    before = await user_count(harness)
+    async with harness.client() as client:
+        done = await google_sign_in(harness, client, DAT)
+        assert refused(done, "SIGN_UP_NOT_ALLOWED"), done.headers
+    assert await user_count(harness) == before
+
+    # An allowed domain signs up; an account that exists signs in whatever its domain.
+    campus = replace(DAT, email="dat@uni.edu", hosted_domain="uni.edu", subject="uni-subject")
+    async with harness.client() as client:
+        assert signed_in(await google_sign_in(harness, client, campus))
+    old = replace(DAT, email="old.user@gmail.com", subject="old-subject")
+    async with harness.client() as client:
+        assert signed_in(await google_sign_in(harness, client, old))

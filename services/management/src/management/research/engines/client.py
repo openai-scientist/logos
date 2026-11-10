@@ -7,6 +7,7 @@ from logos_contract import (
     GateAnswer,
     RunCreateRequest,
     RunCreateResponse,
+    RunFinishRequest,
     RunResumeRequest,
     RunState,
     is_compatible,
@@ -119,6 +120,22 @@ class EngineClient(ServiceClient):
             paths.ENGINE_RUN_RESUME.format(engine_run_id=engine_run_id),
             RunState,
             json=req.to_wire() if req is not None else None,
+        )
+
+    async def delete_run(self, engine_run_id: str) -> RunState:
+        """Delete the run and its stored files. A live run is cancelled first."""
+        return await self._request(
+            "DELETE", paths.ENGINE_RUN.format(engine_run_id=engine_run_id), RunState
+        )
+
+    async def finish(self, engine_run_id: str, gap: str) -> RunState:
+        """Ask the stage to end on the best output it has; the engine records `gap`. Repeating
+        the call is safe."""
+        return await self._request(
+            "POST",
+            paths.ENGINE_RUN_FINISH.format(engine_run_id=engine_run_id),
+            RunState,
+            json=RunFinishRequest(gap=gap).model_dump(mode="json"),
         )
 
     async def cancel(self, engine_run_id: str) -> RunState:

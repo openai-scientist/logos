@@ -25,8 +25,18 @@ class PlatformSettings(BaseModel):
     # Evidence rounds a run may use: a send-back out of a stage that published records starts one.
     max_rounds: int = Field(3, ge=1)
     # Tokens (input + output) a run may spend: the default for a new run and the most it may have.
-    run_default_token_budget: int = Field(4_000_000, gt=0)
-    run_max_token_budget: int = Field(20_000_000, gt=0)
+    run_default_token_budget: int = Field(30_000_000, gt=0)
+    run_max_token_budget: int = Field(60_000_000, gt=0)
+    # Who may sign up: an address on none of these domains gets no account and no code. Empty
+    # means any domain. An existing user signs in whatever the list says.
+    allowed_signup_domains: list[str] = []
+    # Runs in progress (not finished or stopped) one user may have, and the Platform may have.
+    max_active_runs_per_user: int = Field(2, ge=1)
+    max_active_runs_total: int = Field(10, ge=1)
+    # Tokens (input + output) the ledger may hold in a calendar month (UTC) for one user's runs
+    # and for the whole Platform. Four default runs per user.
+    user_monthly_token_limit: int = Field(120_000_000, gt=0)
+    platform_monthly_token_limit: int = Field(1_000_000_000, gt=0)
     # Sent to the PI service with each consultation.
     oversight_llm_timeout_seconds: float = Field(180, gt=0)
     # Sent to OpenAlex as `mailto` by the PI literature search.
@@ -37,6 +47,19 @@ class PlatformSettings(BaseModel):
     project_brief_chars: int = Field(6000, ge=500)
     # Stage runs in which a review finding kind recurs before the brief lists it as a lesson.
     project_lesson_min_runs: int = Field(3, ge=2)
+    # Stages of one engine that run at once; a stage past this stays PENDING until a slot opens.
+    # A stage at a researcher gate holds no slot.
+    max_active_runs_per_engine: int = Field(3, ge=1)
+    # Days after a research run ends before its engines delete their copy of each stage run
+    # (inputs, step outputs, logs). The Platform keeps the record and the published artifacts.
+    engine_run_retention_days: int = Field(90, ge=1)
+    # The watchdog sweep asks at most this many stage runs of one engine at a time, and ends a
+    # pass after this many seconds; what it did not reach waits for the next pass.
+    sweep_engine_concurrency: int = Field(5, ge=1)
+    sweep_pass_seconds: int = Field(60, ge=1)
+    # Seconds a stage over its time limit has to end on its best output after the engine is asked;
+    # past that the Platform fails it with STAGE_TIME_LIMIT and cancels the engine run.
+    stage_finish_grace_seconds: int = Field(300, ge=1)
 
     @model_validator(mode="after")
     def validate_budgets(self) -> Self:

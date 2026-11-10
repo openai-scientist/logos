@@ -14,6 +14,7 @@ from management.monitoring.queries import (
     request_events,
 )
 from management.monitoring.stream import MonitoringHub, monitoring_changed
+from management.monitoring.webhook import AlertWebhook
 
 logger = logging.getLogger("management.monitoring.alerts")
 ALERT_EVALUATOR_LOCK_ID = 7_481_026_232
@@ -32,6 +33,7 @@ class MonitoringAlertEvaluator:
         lookback_seconds: int = 300,
         stale_allowance_seconds: int = 45,
         stream_hub: MonitoringHub | None = None,
+        alert_webhook: AlertWebhook | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._environment = environment
@@ -41,6 +43,7 @@ class MonitoringAlertEvaluator:
         self._lookback_seconds = lookback_seconds
         self._stale_allowance_seconds = stale_allowance_seconds
         self._stream_hub = stream_hub
+        self._alert_webhook = alert_webhook
 
     @property
     def enabled(self) -> bool:
@@ -117,6 +120,14 @@ class MonitoringAlertEvaluator:
                     )
                     db.add(active)
                     monitoring_changed(db)
+                    if self._alert_webhook is not None:
+                        self._alert_webhook.send_after_commit(
+                            db,
+                            ALERT_CODE,
+                            f"The API error rate is {round(aggregate.error_rate_percent, 1)}% "
+                            f"over the last {self._lookback_seconds // 60} minutes, above the "
+                            f"{self._threshold}% limit.",
+                        )
             elif aggregate.error_rate_percent <= self._recovery and active is not None:
                 active.status = "resolved"
                 active.resolved_at = now

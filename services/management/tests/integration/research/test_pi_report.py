@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 from logos_contract import PI_REPORT, PIReport
+from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan
 from sqlalchemy import select
 
 from management.research.models import ResearchRun, RunArtifact, StageRun
@@ -212,8 +213,93 @@ def test_report_md_states_the_e_bh_decision_as_evidence_beside_the_product():
 def test_report_md_prints_only_numbers_of_the_report_json():
     report = PIReport.model_validate(_report("run-1"))
     markdown = render_report(report)
-    assert "| R1 | A1 | supported | B | yes | sample cut to 80 |" in markdown
+    assert "| R1 | A1 | supported | B | not known |  | sample cut to 80 |" in markdown
     assert "H1: 2 analyses, 1 not tested" in markdown
     assert "Jobs: 3 attempts, 1 failed" in markdown
     empty = render_report(PIReport.model_validate(_report("run-1", claims=[], records=[])))
     assert "## Unsourced" not in empty and "## Evidence" not in empty
+
+
+def test_report_md_prints_the_plan_label_not_whether_the_record_is_a_main_program():
+    report = PIReport.model_validate(_report("run-1"))
+    assert report.records[0].confirmatory is True
+    labelled = render_report(report, {"H1": "exploratory"})
+    assert "| R1 | A1 | supported | B | exploratory |  | sample cut to 80 |" in labelled
+    assert "| yes |" not in labelled and "Confirmatory" not in labelled
+    confirmed = render_report(report, {"H1": "confirmatory"})
+    assert "| B | confirmatory |" in confirmed
+
+
+def test_report_md_calls_a_fork_exploratory_whatever_the_plan_says():
+    data = _report("run-1")
+    data["records"][0] |= {"role": "exploratory", "confirmatory": False}
+    assert "| B | exploratory |" in render_report(
+        PIReport.model_validate(data), {"H1": "confirmatory"}
+    )
+
+
+def test_report_md_shows_the_flags_of_a_record_in_words():
+    data = _report("run-1")
+    data["records"][0] |= {"flags": ["not_robust", "adjustment_dependent"]}
+    markdown = render_report(PIReport.model_validate(data))
+    assert "another reasonable analysis reaches a different answer; the answer changes" in markdown
+    assert "adjustment_dependent" not in markdown
+
+
+def test_report_md_gives_one_plain_line_to_e_value_e_bh_and_grade():
+    data = _report("run-1")
+    data["claims"][0] |= {"e_product": 40.0, "e_bh_groups": 3, "e_bh_alpha": 0.05}
+    markdown = render_report(PIReport.model_validate(data))
+    section = markdown.split("## How to read this report")[1].split("## Attempts")[0]
+    assert len([line for line in section.splitlines() if line.startswith("- ")]) == 3
+    assert "- E-value:" in section and "- e-BH:" in section and "- Grade:" in section
+    bare = render_report(PIReport.model_validate(_report("run-1", claims=[], records=[])))
+    assert "How to read" not in bare
+
+
+async def test_the_stored_report_reads_the_label_from_the_accepted_plan(tmp_path):
+    plan = AnalysisPlan(
+        id="plan-1",
+        version=1,
+        hypotheses=[{"id": "H1", "label": "exploratory", "decision_rule": {}}],
+    )
+    body = plan.model_dump_json(by_alias=True).encode()
+    async with pi_env(tmp_path, "auto") as env:
+        close = await _reach_close(env)
+        report = PIReport.model_validate(_report(close.platform_run_id))
+        async with env.harness.factory() as db:
+            run = await db.get(ResearchRun, env.run_id)
+            design = await db.scalar(
+                select(StageRun).where(
+                    StageRun.research_run_id == env.run_id,
+                    StageRun.engine_key == "experiment_design",
+                )
+            )
+            key = f"test/{uuid4().hex}/plan.json"
+
+            async def chunks():
+                yield body
+
+            stored = await env.harness.app.state.file_store.put(key, chunks())
+            design.status = "ACCEPTED"
+            db.add(
+                RunArtifact(
+                    run_id=env.run_id,
+                    stage_run_id=design.id,
+                    schema_id=HANDOFF_SCHEMAS[AnalysisPlan],
+                    version=1,
+                    is_primary=False,
+                    kind="other",
+                    filename="plan.json",
+                    content_type="application/json",
+                    storage_key=key,
+                    size_bytes=stored.size_bytes,
+                    sha256=stored.sha256,
+                )
+            )
+            await db.flush()
+            await store_report(db, env.harness.app.state, run, design, report)
+            await db.commit()
+        [md] = [a for a in await _artifacts(env) if a.filename == "report.md"]
+        text = b"".join([c async for c in env.harness.app.state.file_store.open(md.storage_key)])
+        assert b"| R1 | A1 | supported | B | exploratory |" in text

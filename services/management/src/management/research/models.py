@@ -303,6 +303,10 @@ class StageRun(Base):
         onupdate=lambda: datetime.now(UTC),
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the engine was told to delete this run's directory (retention); the row stays.
+    engine_purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the sweep asked the engine to end this stage on its best output at its time limit.
+    finish_asked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class StageDecision(Base):
@@ -594,3 +598,24 @@ def _refuse_update(*_args: Any) -> None:
 @event.listens_for(ProjectRecord, "before_delete")
 def _refuse_delete(*_args: Any) -> None:
     raise ValueError("a project record is never deleted")
+
+
+OVERSIGHT_TARGET = "oversight"
+
+
+class PendingPurge(Base):
+    """A stored run that a service still has to delete. The row goes once the service says it is
+    gone. ``engine_key`` is an engine key, or ``oversight`` for a consultation of the AI PI (then
+    ``engine_run_id`` is the consultation id)."""
+
+    __tablename__ = "pending_purges"
+    __table_args__ = (
+        UniqueConstraint("engine_key", "engine_run_id", name="uq_pending_purges_target"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    engine_key: Mapped[str] = mapped_column(String(100), nullable=False)
+    engine_run_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )

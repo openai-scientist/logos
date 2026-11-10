@@ -457,6 +457,19 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "findings": [finding],
             "passed": True,
         },
+        "RevisionItem": {"finding_id": "F1-1", "outcome": "fixed"},
+        "RevisionResponse": {
+            "round": 1,
+            "artifact_before": "a1",
+            "artifact_after": "a2",
+            "items": [{"finding_id": "F1-1", "outcome": "fixed"}],
+        },
+        "RevisionDiff": {
+            "round": 1,
+            "artifact_before": "a1",
+            "artifact_after": "a2",
+            "patch": "-old\n+new",
+        },
         "DatasetDescriptor": {
             "dataset_version_id": "d1",
             "version_number": 1,
@@ -503,6 +516,9 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         },
         "RunCreateRequest": request,
         "RunResumeRequest": {"models": models, "integrations": {}, "token_budget": 8000000},
+        "RunFinishRequest": {
+            "gap": "This stage reached its time limit, so it ended on what it had finished."
+        },
         "RunCreateResponse": {"engine_run_id": "e1", "phase": "drafting", "created": True},
         "GateOption": {"option_id": "yes", "label": "Yes"},
         "Gate": gate,

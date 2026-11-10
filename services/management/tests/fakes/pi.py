@@ -33,8 +33,10 @@ class FakePI:
         self.wire: list[dict] = []
         self.results: dict[str, ConsultationResult] = {}
         self.unreachable = False
+        self.deleted: list[str] = []
         self.app = FastAPI()
         self._routes()
+        self._delete_route()
 
     def _routes(self) -> None:
         @self.app.middleware("http")
@@ -74,6 +76,16 @@ class FakePI:
                 status="decided" if result else "running",
                 result=result,
             )
+
+    def _delete_route(self) -> None:
+        @self.app.delete("/consultations/{consultation_id}")
+        async def delete(consultation_id: str):
+            if consultation_id not in {r.consultation_id for r in self.requests} or (
+                consultation_id in self.deleted
+            ):
+                return JSONResponse(status_code=404, content={"code": "NOT_FOUND"})
+            self.deleted.append(consultation_id)
+            return ConsultationState(consultation_id=consultation_id, status="decided")
 
     def install(self) -> "FakePI":
         settings = EngineSettings(**pi_overrides()["pi_service"])

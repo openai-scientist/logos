@@ -322,7 +322,7 @@ async def apply_decision(
             await db.flush()
             return row.id
         row = await stop_research_run(db, app_state, run, **common)
-        return row.id
+        return row.id if row else None
     if action == "rerun":
         row = await rerun_stage(db, app_state, stage_run, **common)
         return row.id

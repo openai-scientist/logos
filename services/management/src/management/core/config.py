@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     # Uploaded and produced files live in a file store: a local directory or a Cloudflare R2 bucket.
     storage_backend: Literal["local", "r2"] = "local"
     storage_local_root: str = "var/storage"
+    # Production refuses the local store unless the operator accepts it: a local volume dies with
+    # its host, and only the backup service in deploy/ copies it off the host.
+    allow_local_storage: bool = False
+    # Readiness answers 503 when the disk holding the local store has less free space than this.
+    readiness_min_free_bytes: int = Field(default=1024**3, ge=0)
     r2_account_id: str | None = None
     # Only for buckets with a jurisdiction (EU, FedRAMP), whose endpoint differs from the default.
     r2_endpoint_url: str | None = None
@@ -66,6 +71,11 @@ class Settings(BaseSettings):
     default_pipeline: str = "dataset_first"
     # The pipeline a run with a dataset starts.
     dataset_pipeline: str = "dataset_first"
+    # A pipeline that starts from an experiment's results, asked for without them, takes the
+    # sample results of the student-dropout study (its case and literature cards with it), so
+    # the writing stage can be shown without an experiment. For development only: off, such a
+    # run is refused.
+    writing_sample_input: bool = False
     # Email goes through Resend. Without a key, local and test write each message to the log.
     resend_api_key: SecretStr | None = None
     email_from: str = "AI Research Platform <no-reply@beyond8.io.vn>"
@@ -95,6 +105,9 @@ class Settings(BaseSettings):
     # Data connections to external databases. Without a key the feature is off: nothing can be
     # stored or tested, but existing rows can still be listed.
     connection_secret_key: SecretStr | None = None
+    # Where the Platform posts one JSON body when a stage stalls, a stage runs out of automatic
+    # reruns or the API error rate is high. It holds a token, so it is never logged or returned.
+    alert_webhook_url: SecretStr | None = None
     # Lets a connection point at a loopback or private address. Local development and tests only.
     connection_allow_private_hosts: bool = False
     connection_connect_timeout_seconds: float = Field(default=10, ge=1, le=60)
@@ -161,6 +174,7 @@ class Settings(BaseSettings):
         "google_picker_app_id",
         "default_admin_email",
         "connection_secret_key",
+        "alert_webhook_url",
         "monitoring_error_rate_alert_threshold_percent",
         "monitoring_error_rate_alert_recovery_percent",
         "monitoring_error_rate_alert_min_samples",
@@ -233,6 +247,16 @@ class Settings(BaseSettings):
                 raise ValueError("Production CORS origins must use HTTPS")
             if self.app_url and not self.app_url.startswith("https://"):
                 raise ValueError("Production app_url must use HTTPS")
+            if self.connection_secret_key is None:
+                raise ValueError(
+                    "connection_secret_key is required in production: it seals every saved model "
+                    "key and connection. Keep it apart from the database backup."
+                )
+            if self.storage_backend == "local" and not self.allow_local_storage:
+                raise ValueError(
+                    "Production needs storage_backend=r2, or allow_local_storage=true to keep "
+                    "files in a local volume that is backed up off the host"
+                )
         return self
 
     @property

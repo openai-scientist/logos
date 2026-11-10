@@ -5,7 +5,14 @@ from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
-from tests.helpers.research import ready_project, report, seed_artifact, start_run
+from tests.helpers.research import (
+    MAX_BUDGET,
+    RUN_BUDGET,
+    ready_project,
+    report,
+    seed_artifact,
+    start_run,
+)
 
 
 async def project_status(client: AsyncClient, project_id: str) -> str:
@@ -23,7 +30,7 @@ async def test_run_goes_from_start_through_review_to_results(harness: Harness) -
         assert started.status_code == 201, started.text
         run = started.json()["data"]
         assert run["status"] == "running"
-        assert run["token_budget"] == 4_000_000 and run["tokens_used"] == 0
+        assert run["token_budget"] == RUN_BUDGET and run["tokens_used"] == 0
         assert run["pipeline_key"] == "default"
         assert run["current_stage"]["engine_key"] == "hypothesis"
         assert await project_status(client, project["id"]) == "researching"
@@ -72,7 +79,7 @@ async def test_run_inputs_are_checked_and_a_server_without_engines_answers_503(
         assert no_domains.json()["error"]["code"] == "VALIDATION_ERROR"
 
         over = await start_run(
-            client, session, project["id"], version["id"], token_budget=20_000_001
+            client, session, project["id"], version["id"], token_budget=MAX_BUDGET + 1
         )
         assert over.status_code == 422
         assert over.json()["error"]["code"] == "BUDGET_OUT_OF_RANGE"

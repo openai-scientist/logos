@@ -99,6 +99,8 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
         storage_backend="local",
         app_env="test",
         storage_local_root=str(tmp_path / "storage"),
+        # A test machine with a nearly full disk must not fail every test through readiness.
+        readiness_min_free_bytes=0,
         connection_secret_key=CONNECTION_KEY,
         database_url="sqlite+aiosqlite:///:memory:",
         cors_allowed_origins=ORIGIN,
