@@ -3,7 +3,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import (
@@ -32,10 +32,11 @@ from management.datasets.dataset_ingest import (
     UploadOutcome,
     append_version,
     create_dataset_with_version,
-    dataset_by_name,
+    dataset_is_local,
     media_type_for,
     name_exists,
     name_taken,
+    upload_target,
 )
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.preview import mask, read_rows
@@ -56,8 +57,8 @@ from management.datasets.service import (
     _get_dataset,
     _import_csv,
     _latest_versions,
-    _receive_csv,
     _version_item,
+    receive_csv,
     require_dataset_reader,
 )
 from management.db.session import get_db
@@ -107,19 +108,6 @@ UPLOAD_ERRORS = {
 READ_ERRORS_403 = {403: DATASET_ERRORS[403], 404: DATASET_ERRORS[404]}
 # Raw rows and files are never kept by a browser or a proxy cache.
 NO_STORE = {"Cache-Control": "private, no-store"}
-
-
-async def _upload_target(db: AsyncSession, project_id: UUID, name: str) -> tuple[dict, UUID]:
-    """The project's data settings, and the dataset id the new file is stored under.
-
-    That is the dataset of the same name when `same_name` is `version`; the final answer is
-    given under the project lock, where this is checked again.
-    """
-    data = await effective_section(db, project_id, "data")
-    existing = await dataset_by_name(db, project_id, name)
-    if existing is not None and data["same_name"] == "version":
-        return data, existing.id
-    return data, uuid4()
 
 
 def _upload_response(
@@ -239,12 +227,13 @@ async def create_dataset(
         raise APIError(422, "VALIDATION_ERROR", str(exc)) from exc
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
-    data, dataset_id = await _upload_target(db, project_id, name)
+    data, dataset_id = await upload_target(db, project_id, name)
 
     # The file is stored before any lock is taken, so a slow upload never blocks the project.
     version_id = uuid4()
-    csv = await _receive_csv(
-        file,
+    csv = await receive_csv(
+        file.filename,
+        file.file,
         store,
         version_id,
         project_id,
@@ -295,7 +284,7 @@ async def import_dataset(
     factory: ConnectorFactory = Depends(get_connector_factory),
 ) -> DatasetUploadResponse:
     saved = await saved_connection(db, principal, project_id, body.connection_id, box, gate)
-    _, dataset_id = await _upload_target(db, project_id, body.name)
+    _, dataset_id = await upload_target(db, project_id, body.name)
 
     csv = await _import_csv(
         request, db, store, gate, factory, project_id, dataset_id, principal, body, saved
@@ -399,11 +388,17 @@ async def delete_dataset(
     versions = (
         await db.scalars(select(DatasetVersion).where(DatasetVersion.dataset_id == dataset.id))
     ).all()
+    version_ids = [version.id for version in versions]
     runs = int(
         await db.scalar(
             select(func.count())
             .select_from(ResearchRun)
-            .where(ResearchRun.dataset_version_id.in_([version.id for version in versions]))
+            .where(
+                or_(
+                    ResearchRun.dataset_version_id.in_(version_ids),
+                    ResearchRun.validation_dataset_version_id.in_(version_ids),
+                )
+            )
         )
         or 0
     )
@@ -414,7 +409,7 @@ async def delete_dataset(
             f"{dataset.name} is used by {runs} research run{'s' if runs != 1 else ''} "
             "and can't be deleted",
         )
-    storage_keys = [version.storage_key for version in versions]
+    storage_keys = [version.storage_key for version in versions if version.storage_key]
     for version in versions:
         await db.delete(version)
     await db.flush()
@@ -506,8 +501,9 @@ async def add_dataset_version(
     await _get_dataset(db, project_id, dataset_id)
 
     version_id = uuid4()
-    csv = await _receive_csv(
-        file,
+    csv = await receive_csv(
+        file.filename,
+        file.file,
         store,
         version_id,
         project_id,
@@ -589,6 +585,8 @@ async def download_dataset_version(
 ) -> StreamingResponse:
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
+    if version.storage == "local":
+        raise dataset_is_local()
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
     # End the transaction now so a slow download does not hold a database connection.
@@ -647,6 +645,8 @@ async def preview_dataset_version(
 ) -> ApiResponse[DatasetPreview]:
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
+    if version.storage == "local":
+        raise dataset_is_local()
     data = await effective_section(db, project_id, "data")
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")

@@ -4,14 +4,15 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, Up
 from fastapi.responses import JSONResponse, StreamingResponse
 from logos_contract import ArtifactMeta, EventBatch
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from management.core.engine_auth import require_engine_service
 from management.core.errors import APIError
-from management.datasets.dataset_ingest import media_type_for
+from management.datasets.dataset_ingest import dataset_is_local, media_type_for
 from management.datasets.models import DatasetVersion
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers, safe_filename
+from management.projects.models import ProjectFile
 from management.research.models import ResearchRun, RunArtifact, StageRun
 from management.research.orchestrator import apply_engine_event, engine_action_safely
 from management.research.pi.service import flush_consultations, pi_active
@@ -195,9 +196,47 @@ async def download(engine_key: str, artifact_id: UUID, request: Request, db=Depe
     )
 
 
+@router.get("/{engine_key}/files/{file_id}")
+async def download_documentation(
+    engine_key: str, file_id: UUID, request: Request, db=Depends(get_db)
+):
+    """A project file, for an engine with an open stage in a run that names it as documentation."""
+    row = await db.get(ProjectFile, file_id)
+    open_runs = (
+        await db.scalars(
+            select(ResearchRun)
+            .join(StageRun, StageRun.research_run_id == ResearchRun.id)
+            .where(
+                ResearchRun.project_id == row.project_id,
+                StageRun.engine_key == engine_key,
+                StageRun.status.not_in(CLOSED_STAGE_STATUSES),
+            )
+        )
+        if row is not None
+        else ()
+    )
+    store = request.app.state.file_store
+    if (
+        row is None
+        or not any(str(file_id) in run.documentation_file_ids for run in open_runs)
+        or not await store.exists(row.storage_key)
+    ):
+        raise APIError(404, "NOT_FOUND", "File was not found")
+    await db.commit()
+    return StreamingResponse(
+        store.open(row.storage_key),
+        media_type=row.content_type,
+        headers={
+            **attachment_headers(row.original_filename),
+            "Content-Length": str(row.size_bytes),
+        },
+    )
+
+
 @router.get("/{engine_key}/datasets/{version_id}")
 async def download_dataset(engine_key: str, version_id: UUID, request: Request, db=Depends(get_db)):
-    """The stored file of a dataset version, for an engine with an open stage in a run using it."""
+    """The stored file of a dataset version, for an engine with an open stage in a run that uses
+    it as its dataset or as its validation file."""
     version = await db.get(DatasetVersion, version_id)
     if (
         version is None
@@ -205,7 +244,10 @@ async def download_dataset(engine_key: str, version_id: UUID, request: Request, 
             select(ResearchRun.id)
             .join(StageRun, StageRun.research_run_id == ResearchRun.id)
             .where(
-                ResearchRun.dataset_version_id == version_id,
+                or_(
+                    ResearchRun.dataset_version_id == version_id,
+                    ResearchRun.validation_dataset_version_id == version_id,
+                ),
                 StageRun.engine_key == engine_key,
                 StageRun.status.not_in(CLOSED_STAGE_STATUSES),
             )
@@ -214,6 +256,8 @@ async def download_dataset(engine_key: str, version_id: UUID, request: Request, 
         is None
     ):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    if version.storage == "local":
+        raise dataset_is_local()
     store = request.app.state.file_store
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")

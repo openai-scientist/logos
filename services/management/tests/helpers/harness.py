@@ -99,6 +99,8 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
         storage_backend="local",
         app_env="test",
         storage_local_root=str(tmp_path / "storage"),
+        # A test machine with a nearly full disk must not fail every test through readiness.
+        readiness_min_free_bytes=0,
         connection_secret_key=CONNECTION_KEY,
         database_url="sqlite+aiosqlite:///:memory:",
         cors_allowed_origins=ORIGIN,
@@ -139,3 +141,5 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
         await app.state.notification_hub.close()
         await app.state.invite_candidates_hub.close()
         await engine.dispose()
+    # Tests share route handlers across apps (tests/conftest.py), and those see no overrides.
+    assert not app.dependency_overrides, "set fakes on app.state; dependency_overrides is ignored"

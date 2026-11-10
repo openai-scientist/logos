@@ -1,0 +1,260 @@
+"""The envelope and unseal routes: results held per lock, released together after one unseal."""
+
+from uuid import uuid4
+
+import pytest
+from logos_contract import EXPERIMENT_DESIGN_EXP_PLAN, EnvelopeEntry, UnsealRequest, result_sha256
+from logos_contract.handoff import HANDOFF_SCHEMAS, Lock
+from pydantic import SecretStr
+from sqlalchemy import select
+
+from management.core.engine_settings import EngineSettings
+from management.infra.file_store import put_json
+from management.research.jobs.envelope_models import EnvelopeEntryRow, EnvelopeUnseal
+from management.research.models import RunArtifact, RunEvent, StageRun
+from tests.helpers.research import open_pipeline
+
+KEY = {"X-Service-Key": "execution-test-key"}
+SPEC_HASH = "s" * 64
+LOCK = Lock(
+    id="lock-1",
+    version=1,
+    spec_hash=SPEC_HASH,
+    program_hash="p" * 64,
+    golden_outputs_hash="g" * 64,
+    snapshot_version=1,
+    split_digest="d" * 64,
+    locked_by="engine",
+    locked_at="2026-11-01T00:00:00.000000Z",
+)
+#: A value no response or event may show before the unseal.
+MARKER = 0.123456789
+DESIGN = EXPERIMENT_DESIGN_EXP_PLAN.split(".")[0]
+
+
+@pytest.fixture
+async def envelope(tmp_path):
+    """A run with an accepted experiment design stage that holds the lock, and a running
+    execution stage run."""
+    async with open_pipeline(tmp_path) as (harness, db, run, _first, _):
+        harness.app.state.settings.engines["execution"] = EngineSettings(
+            base_url="http://execution.test", service_key=SecretStr(KEY["X-Service-Key"])
+        )
+        design = StageRun(
+            research_run_id=run.id, stage_key=DESIGN, engine_key=DESIGN, status="ACCEPTED"
+        )
+        execution = StageRun(
+            research_run_id=run.id, stage_key="execution", engine_key="execution", status="RUNNING"
+        )
+        db.add_all([design, execution])
+        await db.flush()
+        await store_lock(harness, db, run, design, LOCK)
+        await db.commit()
+        yield harness, db, run, execution
+
+
+async def store_lock(harness, db, run, design, lock: Lock) -> None:
+    key = f"runs/{run.id}/{uuid4()}.json"
+    stored = await put_json(harness.app.state.file_store, key, lock.model_dump(mode="json"))
+    db.add(
+        RunArtifact(
+            run_id=run.id,
+            stage_run_id=design.id,
+            schema_id=HANDOFF_SCHEMAS[Lock],
+            version=1,
+            kind="other",
+            filename="lock.json",
+            content_type="application/json",
+            storage_key=key,
+            size_bytes=stored.size_bytes,
+            sha256=stored.sha256,
+        )
+    )
+
+
+def url(stage, word: str) -> str:
+    return f"/api/v1/internal/engines/{stage.engine_key}/runs/{stage.id}/{word}"
+
+
+def entry(entry_id: str, kind: str = "confirmatory", **more) -> dict:
+    result = more.pop("result", {"estimate": MARKER, "id": entry_id})
+    body = EnvelopeEntry(
+        lock_id="lock-1",
+        spec_hash=SPEC_HASH,
+        entry_id=entry_id,
+        kind=kind,
+        job_id="job-1",
+        finished_at="2026-11-01T00:00:00.000000Z",
+        result=result,
+        result_sha256=result_sha256(result),
+    ).model_dump(mode="json")
+    return body | more
+
+
+def unseal_body(entry_ids=("H1-main", "H2-main", "H1-fork"), **more) -> dict:
+    return (
+        UnsealRequest(
+            lock_id="lock-1",
+            spec_hash=SPEC_HASH,
+            entry_ids=list(entry_ids),
+            approved_by="auto",
+            contract_status={},
+        ).model_dump(mode="json")
+        | more
+    )
+
+
+async def post(client, stage, body, headers=KEY):
+    return await client.post(url(stage, "envelope"), json=body, headers=headers)
+
+
+async def unseal(client, stage, body=None, headers=KEY):
+    return await client.post(url(stage, "unseal"), json=body or unseal_body(), headers=headers)
+
+
+async def post_all(client, stage) -> list:
+    return [
+        await post(client, stage, entry("H1-main")),
+        await post(client, stage, entry("H2-main")),
+        await post(client, stage, entry("H1-fork", kind="robustness")),
+    ]
+
+
+async def test_a_post_is_idempotent_and_another_digest_for_the_entry_is_refused(envelope):
+    harness, db, _, stage = envelope
+    async with harness.client() as client:
+        first = await post(client, stage, entry("H1-main"))
+        again = await post(client, stage, entry("H1-main"))
+        changed = await post(client, stage, entry("H1-main", result={"estimate": 9}))
+    assert first.status_code == 200, first.text
+    assert first.json()["entry_id"] == "H1-main" and first.json()["received_at"].endswith("Z")
+    assert again.json() == first.json()
+    assert changed.status_code == 409 and changed.json()["code"] == "ENVELOPE_ENTRY_CONFLICT"
+    (row,) = (await db.scalars(select(EnvelopeEntryRow))).all()
+    assert row.result == {"estimate": MARKER, "id": "H1-main"}
+
+
+async def test_a_post_for_a_lock_the_run_does_not_have_is_refused(envelope):
+    harness, _, _, stage = envelope
+    async with harness.client() as client:
+        other_lock = await post(client, stage, entry("H1-main", lock_id="other"))
+        other_spec = await post(client, stage, entry("H1-main", spec_hash="x" * 64))
+    for refused in (other_lock, other_spec):
+        assert refused.status_code == 409 and refused.json()["code"] == "LOCK_UNKNOWN"
+
+
+async def test_a_post_for_a_run_without_an_accepted_design_has_no_lock(envelope):
+    harness, db, _, stage = envelope
+    design = await db.scalar(select(StageRun).where(StageRun.engine_key == DESIGN))
+    design.status = "COMPLETED"
+    await db.commit()
+    async with harness.client() as client:
+        refused = await post(client, stage, entry("H1-main"))
+    assert refused.status_code == 409 and refused.json()["code"] == "LOCK_UNKNOWN"
+
+
+async def test_an_unseal_is_refused_without_a_lock_a_matching_spec_or_every_entry(envelope):
+    harness, _, _, stage = envelope
+    async with harness.client() as client:
+        await post_all(client, stage)
+        no_lock = await unseal(client, stage, unseal_body(lock_id="other"))
+        wrong_spec = await unseal(client, stage, unseal_body(spec_hash="x" * 64))
+        missing = await unseal(client, stage, unseal_body(("H1-main", "H2-main", "H1-fork", "H3")))
+        subset = await unseal(client, stage, unseal_body(("H1-main", "H2-main")))
+    assert [r.status_code for r in (no_lock, wrong_spec, missing, subset)] == [409] * 4
+    assert no_lock.json()["code"] == "LOCK_UNKNOWN"
+    assert wrong_spec.json()["code"] == "LOCK_UNKNOWN"
+    assert missing.json()["code"] == "ENTRIES_MISSING"
+    assert "H3" in missing.json()["message"]
+    assert subset.json()["code"] == "ENTRIES_LEFT_OUT"
+    assert "H1-fork" in subset.json()["message"]
+
+
+async def test_an_unseal_without_a_confirmatory_entry_is_refused(envelope):
+    harness, _, _, stage = envelope
+    async with harness.client() as client:
+        await post(client, stage, entry("H1-fork", kind="robustness"))
+        refused = await unseal(client, stage, unseal_body(("H1-fork",)))
+    assert refused.status_code == 409 and refused.json()["code"] == "ENTRIES_MISSING"
+
+
+async def test_an_unseal_the_user_approves_releases_the_results_and_records_who_approved(envelope):
+    harness, db, _, stage = envelope
+    marker = repr(MARKER)
+    async with harness.client() as client:
+        posted = await post_all(client, stage)
+        released = await unseal(client, stage, unseal_body(approved_by="user"))
+        again = await unseal(client, stage)
+    assert released.status_code == 200, released.text
+    assert released.json()["approved_by"] == "user"
+    # the first answer stands: a later request does not change who approved
+    assert again.json() == released.json()
+    assert (await db.scalars(select(EnvelopeUnseal))).one().approved_by == "user"
+    # nothing showed the value before the approval, and the release does
+    assert not any(marker in response.text for response in posted)
+    assert marker in released.text
+
+
+async def test_no_response_or_event_shows_a_result_before_the_unseal_and_the_unseal_does(envelope):
+    harness, db, run, stage = envelope
+    marker = repr(MARKER)
+    async with harness.client() as client:
+        before = await post_all(client, stage)
+        before.append(await unseal(client, stage, unseal_body(("H1-main",))))
+        before.append(await post(client, stage, entry("H1-main", result={"other": 1})))
+        released = await unseal(client, stage)
+    events = (await db.scalars(select(RunEvent).where(RunEvent.run_id == run.id))).all()
+    shown = [response.text for response in before] + [
+        f"{event.summary} {event.payload} {event.refs}" for event in events
+    ]
+    assert before and events
+    assert not any(marker in text for text in shown)
+    # Positive control: the same matcher finds the value where it is released.
+    assert marker in released.text
+    body = released.json()
+    results = {e["entry_id"]: e["result"] for e in body["entries"]}
+    assert results["H1-main"] == {"estimate": MARKER, "id": "H1-main"}
+    assert set(results) == {"H1-main", "H2-main", "H1-fork"}
+    receipts = {r.json()["entry_id"]: r.json()["received_at"] for r in before[:3]}
+    assert body["last_confirmatory_at"] == max(receipts["H1-main"], receipts["H2-main"])
+    assert body["unsealed_at"] > body["last_confirmatory_at"]
+    assert body["approved_by"] == "auto" and body["lock_id"] == "lock-1"
+
+
+async def test_a_second_unseal_returns_the_first_answer_and_a_new_entry_is_closed_out(envelope):
+    harness, db, _, stage = envelope
+    async with harness.client() as client:
+        receipts = await post_all(client, stage)
+        first = await unseal(client, stage)
+        second = await unseal(client, stage)
+        late = await post(client, stage, entry("H2-fork", kind="robustness"))
+        retried = await post(client, stage, entry("H1-main"))
+    assert first.status_code == 200, first.text
+    assert second.json() == first.json()
+    assert len((await db.scalars(select(EnvelopeUnseal))).all()) == 1
+    assert late.status_code == 409 and late.json()["code"] == "ENVELOPE_CLOSED"
+    assert retried.json() == receipts[0].json()
+
+
+async def test_the_routes_need_the_engines_service_key(envelope):
+    harness, db, _, stage = envelope
+    async with harness.client() as client:
+        for headers in ({}, {"X-Service-Key": "wrong"}):
+            assert (await post(client, stage, entry("H1-main"), headers)).status_code == 401
+            assert (await unseal(client, stage, None, headers)).status_code == 401
+    assert not (await db.scalars(select(EnvelopeEntryRow))).all()
+
+
+async def test_a_stage_run_that_is_closed_or_unknown_takes_no_result(envelope):
+    harness, db, _, stage = envelope
+    async with harness.client() as client:
+        wrong_engine = await client.post(
+            f"/api/v1/internal/engines/hypothesis/runs/{stage.id}/envelope",
+            json=entry("H1-main"),
+            headers={"X-Service-Key": "test-service-key"},
+        )
+        stage.status = "STOPPED"
+        await db.commit()
+        closed = await post(client, stage, entry("H1-main"))
+    assert wrong_engine.status_code == 404
+    assert closed.status_code == 409 and closed.json()["code"] == "STAGE_CLOSED"

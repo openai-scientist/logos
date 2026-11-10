@@ -70,12 +70,12 @@ class AccessSettings(_Section):
 
 class RunsSettings(_Section):
     mode: Literal["light", "auto"] = "light"
-    token_budget: int = Field(4_000_000, strict=True, gt=0, le=20_000_000)
+    token_budget: int = Field(30_000_000, strict=True, gt=0, le=60_000_000)
     fields: Tags = []
     starters: Literal["researchers", "managers"] = "researchers"
     concurrent: Count = "2"
     rounds: Count = "3"
-    stage_limit: Literal["30", "60", "120", "none"] = "60"
+    stage_limit: Literal["30", "60", "120", "none"] = "120"
     retry: bool = True
     pause_on_failure: bool = True
 
@@ -152,9 +152,9 @@ def _billing_email(value: str) -> str:
 
 
 class SpendingSettings(_Section):
-    capped: bool = False
+    capped: bool = True
     # Tokens all of the project's runs may use in one month (input and output).
-    token_limit: int = Field(40_000_000, strict=True, gt=0, le=1_000_000_000)
+    token_limit: int = Field(120_000_000, strict=True, gt=0, le=1_000_000_000)
     warn_at: Literal["50", "75", "80", "90"] = "80"
     at_limit: Literal["stop", "pause", "notify"] = "stop"
     billing_email: Annotated[str, Field(max_length=320), AfterValidator(_billing_email)] = ""

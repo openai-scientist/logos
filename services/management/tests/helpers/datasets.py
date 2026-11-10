@@ -60,3 +60,14 @@ async def import_version(
         json={"connection_id": connection_id, "source": source},
         headers=mutation_headers(session["csrf_token"]),
     )
+
+
+async def save(client: AsyncClient, session: dict, project_id: str, section: str, **values):
+    url = f"{PROJECTS}/{project_id}/settings"
+    version = (await client.get(url)).json()["data"]["version"]
+    response = await client.patch(
+        f"{url}/{section}",
+        json={"version": version, "values": values},
+        headers=mutation_headers(session["csrf_token"]),
+    )
+    assert response.status_code == 200, response.text

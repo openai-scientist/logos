@@ -2,9 +2,8 @@ import io
 
 import openpyxl
 import pytest
-from httpx import AsyncClient
 
-from tests.helpers.datasets import CSV, stored_files, upload_dataset
+from tests.helpers.datasets import CSV, save, stored_files, upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
@@ -16,17 +15,6 @@ PEOPLE = (
 )
 
 
-async def save(client: AsyncClient, session: dict, project_id: str, section: str, **values):
-    url = f"{PROJECTS}/{project_id}/settings"
-    version = (await client.get(url)).json()["data"]["version"]
-    response = await client.patch(
-        f"{url}/{section}",
-        json={"version": version, "values": values},
-        headers=mutation_headers(session["csrf_token"]),
-    )
-    assert response.status_code == 200, response.text
-
-
 def xlsx(rows: list[list]) -> bytes:
     book = openpyxl.Workbook()
     for row in rows:
@@ -34,6 +22,28 @@ def xlsx(rows: list[list]) -> bytes:
     buffer = io.BytesIO()
     book.save(buffer)
     return buffer.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_an_upload_whose_quote_never_closes_is_refused_and_not_stored(
+    harness: Harness, tmp_path
+) -> None:
+    async with harness.client() as client:
+        session = await login(harness, client, uid="res", email="res@example.com")
+        project = await create_project(client, session)
+        before = len(stored_files(tmp_path))
+        broken = await upload_dataset(
+            client, session, project["id"], content=b'age,score\n30,"1\n40,2\n50,3\n'
+        )
+        assert code(broken) == (422, "INVALID_DATASET")
+        message = broken.json()["message"]
+        assert "Line 2 " in message and "never closed" in message and "upload" in message
+        assert len(stored_files(tmp_path)) == before
+        closed = await upload_dataset(
+            client, session, project["id"], content=b'age,score\n30,"1"\n40,2\n50,3\n'
+        )
+        assert closed.status_code == 201
+        assert closed.json()["data"]["latest_version"]["row_count"] == 3
 
 
 @pytest.mark.asyncio

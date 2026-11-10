@@ -1,10 +1,15 @@
+import logging
 from datetime import UTC, datetime
 
+from logos_contract import EVIDENCE_RECORDS
 from sqlalchemy import func, select, update
 
 from management.audit.service import record_audit
-from management.research.models import PiConsultation, RunEvent, RunGate, StageRun
+from management.research.models import PiConsultation, RunArtifact, RunEvent, RunGate, StageRun
+from management.research.project_record import record_stage_end
 from management.research.run_event_stream import run_events_changed
+
+logger = logging.getLogger(__name__)
 
 
 def previous_published_artifact(by_id: dict, stage) -> str | None:
@@ -18,6 +23,20 @@ def previous_published_artifact(by_id: dict, stage) -> str | None:
         seen.add(prior_id)
         prior_id = row.prior_stage_run_id
     return None
+
+
+async def has_evidence_records(db, stage_run) -> bool:
+    """Whether the stage run published `evidence.records/v1`."""
+    return bool(
+        await db.scalar(
+            select(RunArtifact.id)
+            .where(
+                RunArtifact.stage_run_id == stage_run.id,
+                RunArtifact.schema_id == EVIDENCE_RECORDS,
+            )
+            .limit(1)
+        )
+    )
 
 
 def append_run_event(
@@ -67,6 +86,11 @@ async def sync_run_status(db, run, *, stage=None) -> None:
         )
     if stage is None:
         return
+    try:
+        async with db.begin_nested():
+            await record_stage_end(db, run, stage)
+    except Exception:  # the record is written again by the next backfill; the run goes on
+        logger.exception("project record of stage run %s failed", stage.id)
     before = run.status
     if stage.status in {"FAILED", "STOPPED", "SUPERSEDED"}:
         await db.execute(

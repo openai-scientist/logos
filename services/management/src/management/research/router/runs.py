@@ -29,6 +29,7 @@ from management.core.sessions import (
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
+from management.projects.models import ProjectFile
 from management.research.case import new_case
 from management.research.case import title as case_title
 from management.research.engines.client import EngineRejected, EngineUnavailable
@@ -44,6 +45,7 @@ from management.research.models import (
 from management.research.orchestrator import (
     build_resume_request,
     current_stage,
+    engine_capabilities,
     engine_pause_resume,
     raise_run_budget,
     run_advice,
@@ -54,9 +56,10 @@ from management.research.orchestrator import (
 )
 from management.research.pi.service import flush_consultations, mark_overridden, run_active
 from management.research.platform_settings import load_platform_settings
-from management.research.project_budget import ensure_within_budget
+from management.research.project_budget import ensure_can_start_run, ensure_within_budget
 from management.research.quality import run_quality
 from management.research.run_event_stream import RunEventHub, event_item, run_events_changed
+from management.research.sample_input import sample_artifacts, sample_case, starts_from_results
 from management.research.schemas.runs import (
     RUN_ERRORS,
     GateAnswer,
@@ -85,6 +88,7 @@ router = APIRouter(prefix="/projects/{project_id}/runs", tags=["runs"])
 
 async def _item(db: AsyncSession, run: ResearchRun, app_state) -> RunItem:
     item = await _base_item(db, run)
+    item.sample_input = bool(await sample_artifacts(db, run))
     item.quality = await run_quality(db, app_state, run)
     item.recovery = await recovery_for(db, run)
     item.recovery.advice = await run_advice(db, run)
@@ -168,7 +172,12 @@ async def list_runs(
         "Starts a research run from a research case on the configured engines. Answers "
         "503 ENGINE_NOT_CONFIGURED when the server has none, 422 CASE_PROBLEM_REQUIRED when "
         "the case has no problem and the intent is not explore_dataset, and 422 "
-        "CASE_DATASET_REQUIRED when the intent is explore_dataset without a dataset."
+        "CASE_DATASET_REQUIRED when the intent is explore_dataset without a dataset. "
+        "validation_dataset_version_id names a second uploaded file of the project as the "
+        "validation source; 422 VALIDATION_SOURCE_NEEDS_DATASET, VALIDATION_SOURCE_SAME_FILE or "
+        "VALIDATION_SOURCE_NOT_UPLOADED say what to change. documentation_file_ids names PDF "
+        "files of the project that document the dataset; 422 DOCUMENTATION_NEEDS_DATASET or "
+        "DOCUMENTATION_NOT_PDF say what to change."
     ),
     responses=RUN_ERRORS,
 )
@@ -192,6 +201,7 @@ async def create_run(
     if project.status == "completed":
         raise APIError(409, "PROJECT_COMPLETED", "Reopen the project before starting a run")
     await ensure_within_budget(db, project_id)
+    await ensure_can_start_run(db, principal.user.id)
 
     platform = await load_platform_settings(db)
     budget = (
@@ -204,22 +214,47 @@ async def create_run(
             f"The budget must be above 0 and at most {platform.run_max_token_budget} tokens",
         )
 
-    cleaned_domains: list[str] = []
-    for domain in body.domains:
-        domain = domain.strip()
-        if domain and domain.lower() not in {d.lower() for d in cleaned_domains}:
-            cleaned_domains.append(domain)
-    case = new_case(
-        intent=Intent(kind=body.intent.kind, text=body.intent.text),
-        problem=body.problem,
-        context=body.context,
-        constraints=body.constraints,
-        references=[Reference(citation=r.citation, note=r.note) for r in body.references],
-        domains=cleaned_domains,
-        dataset_version_id=body.dataset_version_id,
-    )
-    if not cleaned_domains and body.dataset_version_id is None:
-        raise APIError(422, "VALIDATION_ERROR", "At least one research domain is required")
+    sample_input = False
+    if body.pipeline is not None:
+        pipeline = settings.pipelines.get(body.pipeline)
+        if not pipeline:
+            raise APIError(422, "PIPELINE_NOT_FOUND", "Unknown pipeline")
+        caps = await engine_capabilities(request.app.state, pipeline[0].engine)
+        if starts_from_results(caps):
+            # No upload of results exists yet: the run takes the sample's, where allowed.
+            if not settings.writing_sample_input:
+                raise APIError(
+                    422,
+                    "ERP_REQUIRED",
+                    "This pipeline starts from an experiment's results, and none were given",
+                )
+            if body.dataset_version_id is not None:
+                raise APIError(
+                    422, "VALIDATION_ERROR", "A run from sample results takes no dataset"
+                )
+            sample_input = True
+    if sample_input:
+        case = sample_case()
+        cleaned_domains = list(case.domains)
+    else:
+        if body.intent is None:
+            raise APIError(422, "VALIDATION_ERROR", "State what the run is for (intent)")
+        cleaned_domains = []
+        for domain in body.domains:
+            domain = domain.strip()
+            if domain and domain.lower() not in {d.lower() for d in cleaned_domains}:
+                cleaned_domains.append(domain)
+        case = new_case(
+            intent=Intent(kind=body.intent.kind, text=body.intent.text),
+            problem=body.problem,
+            context=body.context,
+            constraints=body.constraints,
+            references=[Reference(citation=r.citation, note=r.note) for r in body.references],
+            domains=cleaned_domains,
+            dataset_version_id=body.dataset_version_id,
+        )
+        if not cleaned_domains and body.dataset_version_id is None:
+            raise APIError(422, "VALIDATION_ERROR", "At least one research domain is required")
 
     dataset_version = dataset = None
     if body.dataset_version_id is not None:
@@ -237,6 +272,65 @@ async def create_run(
             raise APIError(404, "NOT_FOUND", "Dataset version was not found")
         dataset_version, dataset = found
 
+    validation_version = None
+    if body.validation_dataset_version_id is not None:
+        if dataset_version is None:
+            raise APIError(
+                422,
+                "VALIDATION_SOURCE_NEEDS_DATASET",
+                "Name the dataset version to analyse (dataset_version_id) as well as the "
+                "validation version.",
+            )
+        if body.validation_dataset_version_id == dataset_version.id:
+            raise APIError(
+                422,
+                "VALIDATION_SOURCE_SAME_FILE",
+                "The validation version must be another file than the dataset version. Upload "
+                "the second file as a new dataset and use its version.",
+            )
+        validation_version = await db.scalar(
+            select(DatasetVersion)
+            .join(Dataset, Dataset.id == DatasetVersion.dataset_id)
+            .where(
+                DatasetVersion.id == body.validation_dataset_version_id,
+                Dataset.project_id == project_id,
+            )
+        )
+        if validation_version is None:
+            raise APIError(404, "NOT_FOUND", "Validation dataset version was not found")
+        if validation_version.storage != "platform" or dataset_version.storage != "platform":
+            raise APIError(
+                422,
+                "VALIDATION_SOURCE_NOT_UPLOADED",
+                "Both files must be uploaded to the Platform: a file that stays on a local "
+                "runner cannot be a validation source.",
+            )
+
+    documentation_files = []
+    if body.documentation_file_ids:
+        if dataset_version is None:
+            raise APIError(
+                422,
+                "DOCUMENTATION_NEEDS_DATASET",
+                "Name the dataset version (dataset_version_id) that these files document.",
+            )
+        for file_id in dict.fromkeys(body.documentation_file_ids):
+            found_file = await db.scalar(
+                select(ProjectFile).where(
+                    ProjectFile.id == file_id, ProjectFile.project_id == project_id
+                )
+            )
+            if found_file is None:
+                raise APIError(404, "NOT_FOUND", "Documentation file was not found")
+            if found_file.kind != "pdf":
+                raise APIError(
+                    422,
+                    "DOCUMENTATION_NOT_PDF",
+                    f"{found_file.original_filename} is not a PDF, and a table may hold data "
+                    "rows. Send a codebook table inside the .zip of the dataset instead.",
+                )
+            documentation_files.append(found_file)
+
     interaction_mode = body.interaction_mode or InteractionMode(body.review_mode)
     run = await start_research_run(
         db,
@@ -245,8 +339,12 @@ async def create_run(
         principal=principal,
         case=case,
         dataset_version=dataset_version,
+        validation_version=validation_version,
+        documentation_files=documentation_files,
         interaction_mode=interaction_mode,
         token_budget=budget,
+        pipeline_key=body.pipeline,
+        sample_input=sample_input,
     )
     record_audit(
         db,
@@ -261,6 +359,12 @@ async def create_run(
             "intent": case.intent.kind,
             "case_status": run.research_case["status"],
             "dataset_version_id": str(run.dataset_version_id) if run.dataset_version_id else None,
+            "validation_dataset_version_id": (
+                str(run.validation_dataset_version_id)
+                if run.validation_dataset_version_id
+                else None
+            ),
+            "documentation_file_ids": run.documentation_file_ids,
             "domains": cleaned_domains,
             "interaction_mode": str(interaction_mode),
             "token_budget": budget,
@@ -543,9 +647,7 @@ async def answer_gate(
             "kept": body.kept,
             "note": clean_note,
             "answer": dict(gate.answer),
-            "summary": gate_answer_summary(
-                spec.get("selection"), body.option_id, body.dropped, body.kept
-            ),
+            "summary": gate_answer_summary(spec.get("selection"), body.option_id, body.dropped),
         },
         created_at=now,
     )
@@ -757,9 +859,6 @@ async def stop_run(
         run,
         kinds=(
             "charter",
-            "gate_question",
-            "gate_review",
-            "stage_review",
             "stage_outcome",
             "failure",
         ),

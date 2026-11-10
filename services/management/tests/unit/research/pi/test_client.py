@@ -41,7 +41,7 @@ async def test_capabilities_reject_another_major_version():
 
     with pytest.raises(PIRejected):
         await client(handler).capabilities()
-    assert CONTRACT_VERSION.startswith("4.")
+    assert not CONTRACT_VERSION.startswith("9.")
 
 
 @pytest.mark.parametrize("status", [500, 503])

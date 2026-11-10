@@ -79,6 +79,11 @@ class Env(SimpleNamespace):
         tail = f"/stages/{stage['stage_run_id']}/gates/{stage['open_gate']['gate_id']}"
         return await self.client.post(self.url(tail), json=body, headers=self.csrf())
 
+    async def send_back(self, request, target="hypothesis", note=None):
+        """The researcher sends the stage of `request` back; only the researcher does."""
+        tail = f"/stages/{request.situation.stage_run_id}/send-back"
+        return await self.post(tail, target_stage_key=target, note=note, artifact_ids=[])
+
     async def start_run(self, mode="light"):
         response = await self.client.post(
             f"{PROJECTS}/{self.project['id']}/runs",
@@ -144,50 +149,8 @@ async def pi_env(tmp_path, mode="light", *, scripted=True, start=True, enabled=T
             yield env
 
 
-def critic_result(
-    request, verdict="sound", points=(), obligations=(), summary="Fits the charter.", **fields
-):
-    """A `stage_review` result: the Critic report and the `report` decision."""
-    return ConsultationResult.model_validate(
-        {
-            "consultation_id": request.consultation_id,
-            "status": "decided",
-            "decision": {"action": "report", "note": summary},
-            "rationale": summary,
-            "brief": "The Critic reviewed the stage.",
-            "report": {
-                "verdict": verdict,
-                "summary": summary,
-                "points": list(points),
-                "obligations": list(obligations),
-                "model": "openai_compatible/review",
-            },
-            **fields,
-        }
-    )
-
-
-def serious_point(point_id="C1", **fields):
-    return {
-        "point_id": point_id,
-        "severity": "serious",
-        "lens": "charter",
-        "ref": "charter:objectives[0]",
-        "point": "The result does not address the objective",
-    } | fields
-
-
-async def critic_reply(env, **fields):
-    """Answer the latest `stage_review` request; returns it."""
-    request = env.pi.of_kind("stage_review")[-1]
-    response = await env.pi.respond(request, critic_result(request, **fields))
-    assert response.status_code == 200, response.text
-    return request
-
-
-async def next_outcome(env, **fields):
-    """Let the Critic answer the finished stage; returns the `stage_outcome` request."""
-    await critic_reply(env, **fields)
+def next_outcome(env):
+    """The `stage_outcome` request the finished stage queued."""
     return env.pi.of_kind("stage_outcome")[-1]
 
 
@@ -215,4 +178,4 @@ async def blocked_outcome(env, findings):
     await env.settle_charter()
     (engine_run_id,) = env.fakes["hypothesis"].states
     await env.fakes["hypothesis"].open_review_gate(engine_run_id, findings=findings)
-    return await next_outcome(env)
+    return next_outcome(env)

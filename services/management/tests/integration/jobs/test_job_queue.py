@@ -1,0 +1,332 @@
+import asyncio
+import io
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+import pytest
+from logos_contract import JobRequest, JobResult, JobState
+from pydantic import SecretStr
+from sqlalchemy import func, select
+
+from management.datasets.models import Dataset, DatasetVersion
+from management.infra.file_store import iter_file
+from management.projects.removal import delete_project_rows
+from management.research.jobs.models import ResearchSeal, RunnerJob
+from management.research.models import ResearchRun
+from tests.helpers.research import open_pipeline
+
+ENGINE_KEY = {"X-Service-Key": "test-service-key"}
+RUNNER_KEY = {"X-Service-Key": "runner-service-key-for-tests"}
+CONTENT = b"a,b\n1,2\n"
+SHA = "a" * 64
+REQUEST_LIMIT = 1800
+RESULT = {"status": "done", "runner_version": "1.0"}
+REQUEST = {
+    "kind": "table",
+    "dataset_version_id": "",
+    "snapshot_sha256": SHA,
+    "table": {"filename": "d.csv", "calls": [{"op": "hash"}]},
+}
+
+
+CLAIM = "/api/v1/internal/runner/jobs/claim"
+
+
+@pytest.fixture
+async def queue(tmp_path):
+    """A stage run whose run uses a stored dataset version; the runner key is set."""
+    async with open_pipeline(tmp_path) as (harness, db, run, stage, _):
+        harness.app.state.settings.runner_service_key = SecretStr(RUNNER_KEY["X-Service-Key"])
+        harness.app.state.settings.job_long_poll_seconds = 0
+        key = f"projects/{run.project_id}/datasets/x/{uuid4()}/original.csv"
+        stored = await harness.app.state.file_store.put(key, iter_file(io.BytesIO(CONTENT)))
+        dataset = Dataset(
+            project_id=run.project_id, name="d", created_by_user_id=run.created_by_user_id
+        )
+        db.add(dataset)
+        await db.flush()
+        version = DatasetVersion(
+            dataset_id=dataset.id,
+            version_number=1,
+            storage_key=key,
+            original_filename="d.csv",
+            size_bytes=stored.size_bytes,
+            sha256=stored.sha256,
+            row_count=1,
+            column_names=["a", "b"],
+            source_type="upload",
+            created_by_user_id=run.created_by_user_id,
+        )
+        db.add(version)
+        await db.flush()
+        run.dataset_version_id = version.id
+        db.add(
+            ResearchSeal(
+                id=UUID(int=9),
+                research_run_id=run.id,
+                stage_key=stage.stage_key,
+                plan_sha256=SHA,
+                spec_sha256=SHA,
+                case_version=1,
+                dataset_version_id=version.id,
+                snapshot_sha256=SHA,
+                card_sha256=SHA,
+                split_mask_sha256=None,
+                confirmatory=True,
+            )
+        )
+        await db.commit()
+        yield harness, db, stage, version
+
+
+def jobs_path(stage, engine=None):
+    return f"/api/v1/internal/engines/{engine or stage.engine_key}/runs/{stage.id}/jobs"
+
+
+def request_for(version, **more):
+    return REQUEST | {"dataset_version_id": str(version.id)} | more
+
+
+async def submit(client, stage, version, **more):
+    return await client.post(
+        jobs_path(stage), json=request_for(version, **more), headers=ENGINE_KEY
+    )
+
+
+def runner_path(job_id, tail):
+    return f"/api/v1/internal/runner/jobs/{job_id}/{tail}"
+
+
+async def test_submit_poll_claim_and_result_round_trip(queue):
+    harness, _, stage, version = queue
+    async with harness.client() as client:
+        sent = await submit(client, stage, version)
+        assert sent.status_code == 201, sent.text
+        job_id = sent.json()["job_id"]
+        polled = await client.get(f"{jobs_path(stage)}/{job_id}", headers=ENGINE_KEY)
+        state = JobState.model_validate(polled.json())
+        assert (state.state, state.result) == ("queued", None)
+
+        claimed = await client.post(CLAIM, headers=RUNNER_KEY)
+        assert claimed.status_code == 200
+        assert claimed.json()["job_id"] == job_id
+        JobRequest.model_validate(claimed.json()["request"])
+        running = await client.get(f"{jobs_path(stage)}/{job_id}", headers=ENGINE_KEY)
+        assert running.json()["state"] == "running"
+
+        done = await client.post(runner_path(job_id, "result"), json=RESULT, headers=RUNNER_KEY)
+        assert done.status_code == 200, done.text
+        finished = JobState.model_validate(
+            (await client.get(f"{jobs_path(stage)}/{job_id}", headers=ENGINE_KEY)).json()
+        )
+        assert finished.state == "finished"
+        assert finished.result == JobResult.model_validate(RESULT)
+
+
+async def test_submit_refuses_wrong_key_other_engine_and_unknown_stage(queue):
+    harness, _, stage, version = queue
+    async with harness.client() as client:
+        wrong = await client.post(
+            jobs_path(stage), json=request_for(version), headers={"X-Service-Key": "wrong"}
+        )
+        assert wrong.status_code == 401 and wrong.json()["code"] == "SERVICE_KEY_INVALID"
+        other = await client.post(
+            jobs_path(stage, "experiment_design"), json=request_for(version), headers=ENGINE_KEY
+        )
+        assert other.status_code == 404
+        missing = await client.post(
+            f"/api/v1/internal/engines/{stage.engine_key}/runs/{uuid4()}/jobs",
+            json=request_for(version),
+            headers=ENGINE_KEY,
+        )
+        assert missing.status_code == 404 and missing.json()["code"] == "NOT_FOUND"
+
+
+async def test_submit_refuses_closed_stage_other_dataset_and_bad_body(queue):
+    harness, db, stage, version = queue
+    async with harness.client() as client:
+        other = await submit(client, stage, version, dataset_version_id=str(uuid4()))
+        assert other.status_code == 409 and other.json()["code"] == "JOB_DATASET_MISMATCH"
+        for kind in ("other", "execute", "dry_run", "count", "explore", "agent_trial"):
+            assert (await submit(client, stage, version, kind=kind)).status_code == 422
+        await db.refresh(stage)
+        stage.status = "STOPPED"
+        await db.commit()
+        closed = await submit(client, stage, version)
+        assert closed.status_code == 409 and closed.json()["code"] == "STAGE_CLOSED"
+
+
+async def test_poll_is_limited_to_the_job_of_that_stage_and_engine(queue):
+    harness, _, stage, version = queue
+    async with harness.client() as client:
+        job_id = (await submit(client, stage, version)).json()["job_id"]
+        wrong_stage = f"/api/v1/internal/engines/{stage.engine_key}/runs/{uuid4()}/jobs/{job_id}"
+        assert (await client.get(wrong_stage, headers=ENGINE_KEY)).status_code == 404
+        other_engine = f"{jobs_path(stage, 'experiment_design')}/{job_id}"
+        assert (await client.get(other_engine, headers=ENGINE_KEY)).status_code == 404
+        unknown = await client.get(f"{jobs_path(stage)}/{uuid4()}", headers=ENGINE_KEY)
+        assert unknown.status_code == 404 and unknown.json()["code"] == "JOB_NOT_FOUND"
+
+
+async def test_runner_routes_need_the_runner_key(queue):
+    harness, _, stage, version = queue
+    async with harness.client() as client:
+        job_id = (await submit(client, stage, version)).json()["job_id"]
+        for key in ({}, {"X-Service-Key": "wrong"}, ENGINE_KEY):
+            assert (await client.post(CLAIM, headers=key)).status_code == 401
+            result = await client.post(runner_path(job_id, "result"), json=RESULT, headers=key)
+            assert result.status_code == 401
+            dataset = await client.get(runner_path(job_id, "dataset"), headers=key)
+            assert dataset.status_code == 401
+        harness.app.state.settings.runner_service_key = None
+        assert (await client.post(CLAIM, headers=RUNNER_KEY)).status_code == 401
+
+
+async def test_claim_answers_204_when_the_queue_is_empty(queue):
+    harness, _, _, _ = queue
+    async with harness.client() as client:
+        assert (await client.post(CLAIM, headers=RUNNER_KEY)).status_code == 204
+
+
+async def test_claim_waits_for_a_job_that_arrives(queue):
+    harness, _, stage, version = queue
+    harness.app.state.settings.job_long_poll_seconds = 5
+    async with harness.client() as client:
+        waiting = asyncio.create_task(client.post(CLAIM, headers=RUNNER_KEY))
+        await asyncio.sleep(0.2)
+        job_id = (await submit(client, stage, version)).json()["job_id"]
+        claimed = await asyncio.wait_for(waiting, timeout=5)
+        assert claimed.status_code == 200 and claimed.json()["job_id"] == job_id
+
+
+async def test_claim_hands_each_job_out_once_oldest_first(queue):
+    harness, _, stage, version = queue
+    async with harness.client() as client:
+        first = (await submit(client, stage, version)).json()["job_id"]
+        second = (await submit(client, stage, version, snapshot_sha256="b" * 64)).json()["job_id"]
+        got = [(await client.post(CLAIM, headers=RUNNER_KEY)).json()["job_id"] for _ in range(2)]
+        assert got == [first, second]
+        assert (await client.post(CLAIM, headers=RUNNER_KEY)).status_code == 204
+
+
+async def test_running_job_past_the_timeout_is_queued_again(queue):
+    harness, db, stage, version = queue
+    async with harness.client() as client:
+        job_id = (await submit(client, stage, version)).json()["job_id"]
+        assert (await client.post(CLAIM, headers=RUNNER_KEY)).status_code == 200
+        assert (await client.post(CLAIM, headers=RUNNER_KEY)).status_code == 204
+        job = await db.scalar(select(RunnerJob).where(RunnerJob.id == UUID(job_id)))
+        await db.refresh(job)
+        job.claimed_at = datetime.now(UTC) - timedelta(
+            seconds=REQUEST_LIMIT + harness.settings.job_claim_margin_seconds + 5
+        )
+        await db.commit()
+        again = await client.post(CLAIM, headers=RUNNER_KEY)
+        assert again.status_code == 200 and again.json()["job_id"] == job_id
+
+
+async def test_second_result_is_refused_and_the_first_stays(queue):
+    harness, _, stage, version = queue
+    async with harness.client() as client:
+        job_id = (await submit(client, stage, version)).json()["job_id"]
+        await client.post(CLAIM, headers=RUNNER_KEY)
+        path = runner_path(job_id, "result")
+        assert (await client.post(path, json=RESULT, headers=RUNNER_KEY)).status_code == 200
+        second = await client.post(
+            path, json=RESULT | {"status": "failed_technical", "error": "x"}, headers=RUNNER_KEY
+        )
+        assert second.status_code == 409 and second.json()["code"] == "JOB_FINISHED"
+        stored = (await client.get(f"{jobs_path(stage)}/{job_id}", headers=ENGINE_KEY)).json()
+        assert stored["result"]["status"] == "done"
+        invalid = await client.post(path, json={"status": "bogus"}, headers=RUNNER_KEY)
+        assert invalid.status_code == 422
+        unknown = await client.post(runner_path(uuid4(), "result"), json=RESULT, headers=RUNNER_KEY)
+        assert unknown.status_code == 404 and unknown.json()["code"] == "JOB_NOT_FOUND"
+
+
+async def test_dataset_streams_only_for_a_running_job(queue):
+    harness, _, stage, version = queue
+    async with harness.client() as client:
+        job_id = (await submit(client, stage, version)).json()["job_id"]
+        path = runner_path(job_id, "dataset")
+        queued = await client.get(path, headers=RUNNER_KEY)
+        assert queued.status_code == 409 and queued.json()["code"] == "JOB_NOT_RUNNING"
+        await client.post(CLAIM, headers=RUNNER_KEY)
+        ok = await client.get(path, headers=RUNNER_KEY)
+        assert ok.status_code == 200 and ok.content == CONTENT
+        await client.post(runner_path(job_id, "result"), json=RESULT, headers=RUNNER_KEY)
+        done = await client.get(path, headers=RUNNER_KEY)
+        assert done.status_code == 409 and done.json()["code"] == "JOB_NOT_RUNNING"
+        unknown = await client.get(runner_path(uuid4(), "dataset"), headers=RUNNER_KEY)
+        assert unknown.status_code == 404
+
+
+async def test_a_job_takes_its_disclosure_from_the_dataset_version(queue):
+    harness, db, stage, version = queue
+    async with harness.client() as client:
+        sent = await submit(client, stage, version, disclosure="strict")
+        assert sent.status_code == 201, sent.text
+        job = await db.get(RunnerJob, UUID(sent.json()["job_id"]))
+    stored = JobRequest.model_validate(job.request)
+    assert stored.disclosure == version.disclosure != "strict"
+    assert stored.dataset_version_id == str(version.id)
+
+
+async def test_a_job_is_not_stale_inside_its_own_time_limit(queue):
+    harness, db, stage, version = queue
+    async with harness.client() as client:
+        job_id = (await submit(client, stage, version)).json()["job_id"]
+        await client.post(CLAIM, headers=RUNNER_KEY)
+        job = await db.get(RunnerJob, UUID(job_id))
+        await db.refresh(job)
+        # Past the margin alone, inside the job's own limit plus the margin.
+        job.claimed_at = datetime.now(UTC) - timedelta(seconds=REQUEST_LIMIT - 60)
+        await db.commit()
+        assert (await client.post(CLAIM, headers=RUNNER_KEY)).status_code == 204
+
+
+async def test_a_job_claimed_too_often_is_finished_as_failed_not_handed_out(queue):
+    harness, db, stage, version = queue
+    harness.app.state.settings.job_max_claims = 2
+    past = REQUEST_LIMIT + harness.settings.job_claim_margin_seconds + 5
+    async with harness.client() as client:
+        job_id = (await submit(client, stage, version)).json()["job_id"]
+        for _ in range(2):
+            assert (await client.post(CLAIM, headers=RUNNER_KEY)).status_code == 200
+            job = await db.get(RunnerJob, UUID(job_id))
+            await db.refresh(job)
+            job.claimed_at = datetime.now(UTC) - timedelta(seconds=past)
+            await db.commit()
+        assert (await client.post(CLAIM, headers=RUNNER_KEY)).status_code == 204
+        state = JobState.model_validate(
+            (await client.get(f"{jobs_path(stage)}/{job_id}", headers=ENGINE_KEY)).json()
+        )
+    assert state.state == "finished"
+    assert state.result == JobResult(
+        status="failed_technical", error="StaleClaim in claim", runner_version="platform"
+    )
+    job = await db.get(RunnerJob, UUID(job_id))
+    await db.refresh(job)
+    assert job.attempts == 2
+
+
+async def test_a_result_for_a_job_that_was_never_claimed_is_refused(queue):
+    harness, db, stage, version = queue
+    async with harness.client() as client:
+        job_id = (await submit(client, stage, version)).json()["job_id"]
+        refused = await client.post(runner_path(job_id, "result"), json=RESULT, headers=RUNNER_KEY)
+    assert refused.status_code == 409 and refused.json()["code"] == "JOB_NOT_CLAIMED"
+    job = await db.get(RunnerJob, UUID(job_id))
+    await db.refresh(job)
+    assert job.state == "queued"
+
+
+async def test_removing_a_project_removes_its_jobs_and_seals(queue):
+    harness, db, stage, version = queue
+    async with harness.client() as client:
+        assert (await submit(client, stage, version)).status_code == 201
+    run = await db.get(ResearchRun, stage.research_run_id)
+    await delete_project_rows(db, run.project_id)
+    await db.commit()
+    assert await db.scalar(select(func.count(RunnerJob.id))) == 0
+    assert await db.scalar(select(func.count(ResearchSeal.id))) == 0

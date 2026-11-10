@@ -82,7 +82,7 @@ name = "Feature layering"
 type = "layers"
 layers = [
     "management.research | management.monitoring",
-    "management.datasets",
+    "management.datasets | management.runners",
     "management.connections",
     "management.projects",
     "management.integrations",
@@ -92,6 +92,8 @@ layers = [
 ]
 ignore_imports = [
     "management.** -> management.*.models",
+    "management.** -> management.research.jobs.models",
+    "management.db.models_registry -> management.research.jobs.models",
 ]
 
 # No module imports a router of another feature, or of its own. `management.main` mounts the
@@ -113,6 +115,7 @@ source_modules = [
     "management.notifications",
     "management.projects",
     "management.research",
+    "management.runners",
 ]
 forbidden_modules = [
     "management.*.router",

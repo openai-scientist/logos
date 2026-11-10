@@ -65,7 +65,11 @@ class RunCreate(BaseModel):
             "dataset stage proposes it."
         ),
     )
-    intent: IntentIn
+    intent: IntentIn | None = Field(
+        default=None,
+        description="What the run is for. Required, except for a pipeline that starts from "
+        "sample results, whose case comes with them.",
+    )
     context: str = Field(
         default="", max_length=4000, description="Background the stages should know."
     )
@@ -80,6 +84,22 @@ class RunCreate(BaseModel):
     dataset_version_id: UUID | None = Field(
         default=None,
         description="A dataset version of this project. The run then uses the dataset pipeline.",
+    )
+    validation_dataset_version_id: UUID | None = Field(
+        default=None,
+        description=(
+            "A second dataset version of this project, another file than dataset_version_id. "
+            "The dataset stage gets it as a validation source, so a candidate can be replicated "
+            "on it. Needs dataset_version_id."
+        ),
+    )
+    documentation_file_ids: list[UUID] = Field(
+        default_factory=list,
+        max_length=10,
+        description=(
+            "PDF files of this project (POST /projects/{id}/files) that document the dataset, "
+            "such as a codebook. The dataset stage reads them. Needs dataset_version_id."
+        ),
     )
     domains: list[str] = Field(
         default_factory=list,
@@ -97,6 +117,13 @@ class RunCreate(BaseModel):
         default=None,
         gt=0,
         description="Tokens (input + output) the run may spend. Defaults to the server's standard.",
+    )
+    pipeline: str | None = Field(
+        default=None,
+        pattern=r"^[a-z][a-z0-9_]*$",
+        description="The pipeline to run, by key. Unset: the dataset pipeline with a dataset, "
+        "else the default one. A pipeline that starts from an experiment's results "
+        "(writing_outline) takes the sample results where the server allows it.",
     )
 
     @field_validator("problem", mode="before")
@@ -181,6 +208,11 @@ class RunItem(BaseModel):
     domains: list[str] = Field(default_factory=list)
     review_mode: str | None = None
     pipeline_key: str | None = None
+    sample_input: bool = Field(
+        default=False,
+        description="The run writes from the sample results (the student-dropout study), not "
+        "from an experiment of its own. Sent on single-run reads; false in the run list.",
+    )
     iteration: int = 1
     interaction_mode: str | None = None
     current_stage: CurrentStage | None = None
@@ -228,6 +260,6 @@ class RunEventItem(BaseModel):
 class GateAnswer(BaseModel):
     option_id: str = Field(min_length=1, max_length=64)
     dropped: list[str] = Field(default_factory=list)
-    # Held-back hypotheses the reviewer keeps despite their objection (hypotheses gate only).
+    # Accepted and recorded for older clients; no stage acts on it.
     kept: list[str] = Field(default_factory=list)
     note: str | None = Field(default=None, max_length=2000)

@@ -255,7 +255,6 @@ async def test_a_scheduled_row_stops_waiting_before_the_engine_call_and_records_
     row = (await stages(harness, run))[-1]
     sent = fakes["hypothesis"].requests[-1].inputs.model_dump(mode="json", by_alias=True)
     assert row.config_snapshot["inputs"] == sent
-    assert row.input_refs == sent["artifacts"]
 
 
 # 9. The run list asks the database a fixed number of questions

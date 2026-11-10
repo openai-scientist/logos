@@ -1,11 +1,12 @@
 import pytest
 from httpx import AsyncClient
 
+from management.research import service as research_service
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.notifications import NOTIFICATIONS, kinds, team, unread
 from tests.helpers.projects import PROJECTS, add_member
-from tests.helpers.research import REVIEW, ready_project, report, seed_artifact, start_run
+from tests.helpers.research import ready_project, report, seed_artifact, start_run
 
 
 @pytest.mark.asyncio
@@ -138,9 +139,9 @@ async def test_notifications_reach_the_right_people(harness: Harness) -> None:
         run = (await start_run(researcher_client, researcher, project["id"], version["id"])).json()[
             "data"
         ]
-        await report(manager_client, run["id"], status="awaiting_review", review=REVIEW)
+        await report(manager_client, run["id"], status="awaiting_review")
         # A repeated callback does not notify twice.
-        await report(manager_client, run["id"], status="awaiting_review", review=REVIEW)
+        await report(manager_client, run["id"], status="awaiting_review")
         assert (await kinds(manager_client))[0] == "run_awaiting_review"
         assert (await kinds(manager_client)).count("run_awaiting_review") == 1
         assert await kinds(researcher_client) == ["run_awaiting_review"]
@@ -196,7 +197,9 @@ async def test_notifications_reach_the_right_people(harness: Harness) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_callback_leaves_no_notification(harness: Harness) -> None:
+async def test_a_failed_callback_leaves_no_notification(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
     async with harness.client() as manager_client, harness.client() as researcher_client:
         manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
         await login(harness, researcher_client, uid="researcher", email="researcher@example.com")
@@ -209,17 +212,15 @@ async def test_a_failed_callback_leaves_no_notification(harness: Harness) -> Non
         ]
         runs = f"{PROJECTS}/{project['id']}/runs"
 
-        # The status change and its notifications are made, then storing the review fails.
-        async def broken_put(key, chunks):
-            raise OSError("disk full")
+        # The status change and its notifications are made, then the project refresh fails.
+        async def broken_refresh(db, project):
+            raise OSError("database went away")
 
-        store = harness.app.state.file_store
-        working_put, store.put = store.put, broken_put
-        try:
-            with pytest.raises(OSError):
-                await report(manager_client, run["id"], status="awaiting_review", review=REVIEW)
-        finally:
-            store.put = working_put
+        working_refresh = research_service.refresh_project_status
+        monkeypatch.setattr(research_service, "refresh_project_status", broken_refresh)
+        with pytest.raises(OSError):
+            await report(manager_client, run["id"], status="awaiting_review")
+        monkeypatch.setattr(research_service, "refresh_project_status", working_refresh)
 
         assert await kinds(researcher_client) == []
         assert await kinds(manager_client) == ["invite_accepted"]
@@ -228,5 +229,5 @@ async def test_a_failed_callback_leaves_no_notification(harness: Harness) -> Non
         ] == "running"
 
         # The engine retries and this time everything is recorded once.
-        await report(manager_client, run["id"], status="awaiting_review", review=REVIEW)
+        await report(manager_client, run["id"], status="awaiting_review")
         assert await kinds(manager_client) == ["run_awaiting_review", "invite_accepted"]

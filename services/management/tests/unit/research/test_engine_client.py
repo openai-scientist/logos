@@ -1,5 +1,6 @@
 import httpx
 import pytest
+from logos_contract import CONTRACT_VERSION
 
 from management.core.engine_settings import EngineSettings
 from management.core.responses import request_id_context
@@ -76,6 +77,6 @@ async def test_base_prefix_preserved_and_events_page():
 
 async def test_contract_major_mismatch_rejected():
     fake = FakeEngine()
-    fake.capabilities.contract_version = "5.0.0"
+    fake.capabilities.contract_version = f"{int(CONTRACT_VERSION.split('.')[0]) + 1}.0.0"
     with pytest.raises(EngineContractMismatch):
         await client(fake).capabilities()
