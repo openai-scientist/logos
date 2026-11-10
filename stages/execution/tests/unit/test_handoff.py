@@ -101,8 +101,8 @@ def test_the_records_validate_and_cover_mains_forks_validation_and_candidates(do
     assert by_id["H1-fork-1"].evidence_rows == f"confirmatory:{primary}:{split}"
     (candidate,) = handoff.build_bundle(ws).candidates
     one_sided = candidate.details["card"]["confirmation"]["test"]["p_one_sided"]
-    most = limits_of(ws).explore_max_candidates
-    assert by_id["C1"].e_value == pytest.approx(0.5 * one_sided**-0.5 / most)
+    family = limits_of(ws).explore_max_candidates + limits_of(ws).redesigns_on_reserve
+    assert by_id["C1"].e_value == pytest.approx(0.5 * one_sided**-0.5 / family)
     assert by_id["C1-validation"].evidence_rows == by_id["H1-validation"].evidence_rows
     assert by_id["C1-validation"].evidence_rows.startswith("validation:")
 
@@ -127,7 +127,9 @@ def test_a_candidate_that_failed_the_reserve_test_still_gets_a_record(tmp_path):
     by_id = {r.analysis_id: r for r in records}
     assert by_id["C1"].e_value is not None and by_id["C9"].e_value is not None
     assert by_id["C9"].e_value == pytest.approx(
-        0.5 * 0.8**-0.5 / limits_of(ws).explore_max_candidates
+        0.5
+        * 0.8**-0.5
+        / (limits_of(ws).explore_max_candidates + limits_of(ws).redesigns_on_reserve)
     )
     assert by_id["C9"].e_value < 1 and by_id["C9"].evidence_rows == by_id["C1"].evidence_rows
     assert [c.details["experiment_id"] for c in handoff.build_bundle(ws).candidates] == ["C1"]

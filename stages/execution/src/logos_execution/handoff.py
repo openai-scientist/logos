@@ -23,6 +23,7 @@ from logos_engine.harness import Workspace, story_decisions
 from logos_execution import names, programs, screening, table_one
 from logos_execution.data import tables
 from logos_execution.data.screen import KIND as SCREEN_KIND
+from logos_execution.redesign import KIND as REDESIGN_KIND
 from logos_execution.report.bundle import build_bundle as assemble_bundle
 from logos_execution.report.figures import figure_data
 from logos_execution.report.grade import grade
@@ -43,7 +44,7 @@ from logos_execution.workspace import (
 BUNDLE_ID = "evidence-bundle"
 _FRESH = (ConfirmationTier.reserve.value, ConfirmationTier.replicated.value)
 #: The offsets from the base seed of the steps that are not a program or an exploration procedure.
-RESERVE_OFFSET, VALIDATION_OFFSET, POST_HOC_OFFSET = 2000, 3000, 4000
+RESERVE_OFFSET, VALIDATION_OFFSET, POST_HOC_OFFSET, REDESIGN_OFFSET = 2000, 3000, 4000, 5000
 
 
 def seeds_of(ws: Workspace) -> dict[str, Any]:
@@ -61,6 +62,9 @@ def seeds_of(ws: Workspace) -> dict[str, Any]:
         "candidate_reserve": base + RESERVE_OFFSET,
         "validation": base + VALIDATION_OFFSET,
         "post_hoc": {e["experiment_id"]: e["seed"] for e in listing(ws, "post_hoc") if "seed" in e},
+        "redesign": {
+            e["experiment_id"]: e["confirmation"]["seed"] for e in listing(ws, "redesigns")
+        },
     }
 
 
@@ -91,15 +95,18 @@ def candidate_result(card: dict[str, Any]) -> dict[str, Any]:
     test = (card.get("confirmation") or {}).get("test") or {}
     estimate = None
     if test.get("computed"):
+        redesigned = card.get("kind") == REDESIGN_KIND
         estimate = {
             "metric": (
-                "association_coefficient"
+                test["metric"]
+                if redesigned
+                else "association_coefficient"
                 if card.get("kind") == SCREEN_KIND
                 else "interaction_coefficient"
             ),
             "value": test["estimate"],
-            "ci_low": None,
-            "ci_high": None,
+            "ci_low": test["ci_low"] if redesigned else None,
+            "ci_high": test["ci_high"] if redesigned else None,
             "p_value": test["p_one_sided"],
             "n_used": test["n"],
         }
@@ -123,7 +130,12 @@ def _lane(ws: Workspace, card: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     hypothesis = next(h for h in plan.hypotheses if h["id"] == card["hypothesis_id"])
     program = hypothesis["program"]
     direction = ">0" if card["direction"] == "positive" else "<0"
-    if card.get("kind") == SCREEN_KIND:
+    adjustment = "bonferroni over explore_max_candidates = " + str(most)
+    if card.get("kind") == REDESIGN_KIND:
+        key = claim_key(program["exposure"], program["outcome"], card["rule_direction"])
+        family = card["confirmation"]["test"]["family"]
+        adjustment = f"bonferroni over the {family} tests the reserve rows may see"
+    elif card.get("kind") == SCREEN_KIND:
         key = claim_key([card["exposure"]], [card["outcome"]], direction)
     else:
         key = claim_key(
@@ -135,7 +147,7 @@ def _lane(ws: Workspace, card: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         "result": candidate_result(card),
         "p_adjusted": ((card.get("confirmation") or {}).get("test") or {}).get("p_adjusted"),
         "card": card,
-        "adjustment": "bonferroni over explore_max_candidates = " + str(most),
+        "adjustment": adjustment,
     }
     return key, details
 
@@ -149,11 +161,16 @@ def _grade_of(card: dict[str, Any], estimate: Any) -> dict[str, Any]:
     return grade(name, [], True, True)
 
 
+def cards_of(ws: Workspace) -> list[dict[str, Any]]:
+    """Every card tested on the held-back rows: the candidate cards, then the redesigns."""
+    return [*mapping(ws, "candidates").get("cards", []), *listing(ws, "redesigns")]
+
+
 def candidates_of(ws: Workspace) -> tuple[list[LaneCandidate], dict[str, dict[str, Any]]]:
     """The candidates that have a tier, and their grades by candidate id."""
     found: list[LaneCandidate] = []
     grades: dict[str, dict[str, Any]] = {}
-    for card in mapping(ws, "candidates").get("cards", []):
+    for card in cards_of(ws):
         if card.get("tier") is None:
             continue
         key, details = _lane(ws, card)
@@ -174,7 +191,7 @@ def unconfirmed_of(ws: Workspace) -> tuple[list[Unconfirmed], dict[str, dict[str
     inflated."""
     found: list[Unconfirmed] = []
     grades: dict[str, dict[str, Any]] = {}
-    for card in mapping(ws, "candidates").get("cards", []):
+    for card in cards_of(ws):
         confirmation = card.get("confirmation") or {}
         if card.get("tier") is not None or confirmation.get("part") != names.RESERVE:
             continue
@@ -250,7 +267,7 @@ def build_records(ws: Workspace) -> dict[str, Any]:
         found,
         content_hash(snapshot),
         validation_digests(ws),
-        limits_of(ws).explore_max_candidates,
+        limits_of(ws).explore_max_candidates + limits_of(ws).redesigns_on_reserve,
         primary_digest(snapshot),
         failed,
     )

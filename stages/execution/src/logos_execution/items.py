@@ -1,4 +1,4 @@
-"""The eleven contract items: one check per item, each over the workspace only.
+"""The twelve contract items: one check per item, each over the workspace only.
 
 A check never reads a table or a setting. It compares what the prelude and the tools stored with
 what the plan implies. A reason names the program or the hypothesis and says which tool repairs
@@ -13,6 +13,7 @@ from logos_engine.harness import CheckResult, ContractItem, Workspace
 
 from logos_execution import exploration, handoff, programs
 from logos_execution.data.subgroups import LINEAR_FAMILIES
+from logos_execution.tools.interpret import check_interpretation, interpretation_call
 from logos_execution.workspace import limits_of, listing, mapping, plan_of
 
 _SHOWN = 3
@@ -205,6 +206,13 @@ _ITEMS = [
         requires=("verdicts", "replication", "exploration"),
     ),
     ContractItem("replicator", "replicator", check_replicator, requires=("unseal",)),
+    ContractItem(
+        "interpretation",
+        "interpretation",
+        check_interpretation,
+        requires=("verdicts", "replication", "exploration"),
+        by_code=interpretation_call,
+    ),
 ]
 
 

@@ -175,6 +175,95 @@ def _realised_power_lines(verdict: dict[str, Any]) -> list[str]:
     ]
 
 
+def _share(value: float) -> str:
+    return f"{value:.1%}"
+
+
+def _unmeasured_robustness_lines(found: dict[str, Any], association: bool) -> list[str]:
+    if found["status"] != "computed":
+        return [f"- Robustness value: not computed ({fmt(found.get('reason'))})."]
+    rv_q, rv_qa = found["rv_q"], found["rv_qa"]
+    subject = "the association after adjustment" if association else "the exposure coefficient"
+    lines = [
+        f"- Robustness value: an unmeasured confounder that explains {_share(rv_q)} of the "
+        f"remaining variance of both the exposure and the outcome would bring {subject} "
+        + (
+            f"to zero; {_share(rv_qa)} would make it insignificant at the 5% level."
+            if rv_qa > 0
+            else f"to zero. {subject[0].upper()}{subject[1:]} is already insignificant at the 5% "
+            "level on this fit."
+        ),
+        f"  It is read on the classical least-squares fit ({fmt(found['estimate'])} per unit of "
+        "the exposure, usual standard errors), not on the robust standard errors of the "
+        "estimate above.",
+    ]
+    bounds = found["bounds"]
+    if not bounds:
+        return lines + ["- Benchmark: the program adjusts for no measured covariate."]
+    rows = [
+        [b["covariate"], f"not computed ({b['gap']})", "", ""]
+        if "gap" in b
+        else [
+            b["covariate"],
+            b["adjusted_estimate"],
+            f"[{fmt(b['adjusted_lower'])}, {fmt(b['adjusted_upper'])}]",
+            "crosses zero" if b["reaches_zero"] else "stays on the same side of zero",
+        ]
+        for b in bounds
+    ]
+    lines.append(
+        "- Benchmark: the coefficient if an unmeasured confounder were as strong with the exposure "
+        "and with the outcome as each measured covariate:"
+    )
+    lines += ["", *_table(["Covariate", "Coefficient", "95% interval", "Against zero"], rows), ""]
+    if found.get("largest"):
+        lines.append(f"  The measured covariate that moves it most is {found['largest']}.")
+    return lines
+
+
+def _unmeasured_benchmark_lines(found: dict[str, Any]) -> list[str]:
+    if found["status"] != "computed":
+        return [f"- Observed-covariate E-value: not computed ({fmt(found.get('reason'))})."]
+    largest = found["largest"]
+    each = ", ".join(
+        f"{v['covariate']} {fmt(v['evalue'])}" for v in found["by_covariate"] if "gap" not in v
+    )
+    return [
+        f"- Observed-covariate E-value: an unmeasured confounder would need a risk ratio of "
+        f"{fmt(largest['evalue'])} with both the exposure and the outcome to move the estimate as "
+        f"far as leaving out the measured covariate {largest['covariate']} does (the largest "
+        f"such shift). By covariate: {each}.",
+    ]
+
+
+def _confounding_sensitivity_lines(
+    verdict: dict[str, Any], claim_type: str | None = None
+) -> list[str]:
+    """How strong an unmeasured confounder would have to be to change the conclusion, against the
+    measured covariates. The verdict does not read it; the grade of a causal claim reads its
+    identification line."""
+    block = verdict.get("confounding_sensitivity")
+    if not block:
+        return []
+    lines = [
+        "",
+        "Unmeasured confounding (the verdict does not use it; only the identification of a causal "
+        "claim enters the grade):",
+        "",
+    ]
+    found = verdict.get("identification")
+    if found:
+        lines.append(f"- Identification: {found['reason']}.")
+    if block["status"] != "computed":
+        reasons = {fmt(block[k].get("reason")) for k in ("robustness", "benchmark_evalue")}
+        return lines + [f"- Not computed: {'; '.join(sorted(reasons))}."]
+    return (
+        lines
+        + _unmeasured_robustness_lines(block["robustness"], claim_type == "association")
+        + _unmeasured_benchmark_lines(block["benchmark_evalue"])
+    )
+
+
 def _not_fresh_lines(verdict: dict[str, Any]) -> list[str]:
     """Earlier runs on this dataset file that unsealed the claim; nothing on a first run."""
     label = verdict.get("not_fresh")
@@ -221,6 +310,7 @@ def _hypothesis_lines(
     lines += comparisons or []
     lines += _sensitivity_lines(verdict, item)
     lines += _realised_power_lines(verdict)
+    lines += _confounding_sensitivity_lines(verdict, item.get("claim_type"))
     lines += _not_fresh_lines(verdict)
     if result.get("not_computed"):
         lines += ["", f"Not computed: {result['not_computed']}"]
@@ -429,6 +519,17 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
             lines.append(f"- Complete rows against incomplete rows: {d['covariate_sentence']}")
     for e in (e for e in entries if e.get("kind") == "missing_data_sensitivity"):
         lines += _sensitivity_entry_lines(e)
+    for e in (e for e in entries if e.get("kind") == "freedman_lane"):
+        if e.get("status") == "computed":
+            lines.append(
+                f"- Freedman-Lane permutation test for {e['hypothesis_id']}: t {fmt(e['t'])}, "
+                f"permutation p {fmt_p(e['p_value'])} from {fmt(e['permutations'])} permutations."
+            )
+        else:
+            lines.append(
+                f"- Freedman-Lane permutation test for {e['hypothesis_id']}: not available, "
+                f"gap: {fmt(e.get('gap'))}."
+            )
     for e in (e for e in entries if e.get("kind") == "post_hoc"):
         if e.get("analysis") == "dominance" and (text := _dominance_line(e)):
             lines.append(f"- Post hoc (not part of the plan): {e['experiment_id']}. {text}")
@@ -610,7 +711,9 @@ def _candidate_lines(bundle: EvidenceBundle) -> list[str]:
         where = (
             f"{card['modifier']} = {card['level']}" if card.get("modifier") else candidate.claim_key
         )
-        measure = "association" if card.get("kind") == "screen" else "interaction"
+        measure = {"screen": "association", "redesign": "estimate"}.get(
+            card.get("kind") or "", "interaction"
+        )
         if card.get("direction"):
             where += f", {card['direction']}"
         lines.append(

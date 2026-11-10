@@ -3,6 +3,7 @@
 import pytest
 from logos_contract.actions import Level
 from logos_contract.artifacts import StageStory, marks_of
+from logos_contract.artifacts.evidence import CERTAINTY_OF_GRADE
 from logos_engine.harness import Actor, DecisionEntry, Workspace
 from logos_engine.harness.journal import HarnessState, Journal
 
@@ -51,6 +52,7 @@ def test_the_story_holds_verdicts_grades_certainty_table_one_and_candidates(done
         "not_computed",
     }
     assert facts["v.H1.grade"].value in {"A", "B", "C", "D"}
+    assert facts["v.H1.certainty"].value == CERTAINTY_OF_GRADE[facts["v.H1.grade"].value]
     assert facts["v.H1.value"].source == "verdict:H1-main"
     assert any(k.startswith("v.H1.grade_reason.") for k in facts)
     assert any(k.startswith("table_one.H1.g") for k in facts)

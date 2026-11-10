@@ -12,6 +12,7 @@ from logos_execution.report.claims import (
     POPULATION_LIMITED,
     PRIOR_KNOWLEDGE_NOT_RECORDED,
     FailedMust,
+    assumption_notes,
     data_limits,
     failed_musts,
 )
@@ -120,6 +121,68 @@ def test_an_anomaly_on_a_column_the_hypothesis_reads_fails_a_requirement_and_one
     elsewhere = COPY | {"columns": ["Country2", "Age2"]}
     other = COPIED.model_copy(update={"profile": {"anomalies": [elsewhere]}})
     assert failed_musts(other, item()) == []
+
+
+ASSUMED = {
+    "kind": "measure_assumed",
+    "columns": ["Age"],
+    "text": "Age holds whole numbers and is read as a count",
+}
+
+
+@pytest.mark.parametrize("kind", ["near_copy", "scale_shift", "unit_break", "outside_scope"])
+def test_a_defect_on_a_column_the_hypothesis_reads_still_fails_the_requirement(kind):
+    snapshot = LIMITED.model_copy(
+        update={"profile": {"anomalies": [{**COPY, "kind": kind, "text": "defect"}]}}
+    )
+    (found,) = failed_musts(snapshot, item())
+    assert found.kind == DATASET_FITNESS and found.reason == "defect"
+
+
+EXAM_COPY = {
+    "kind": "near_copy",
+    "columns": ["exam_score", "final_course_mark"],
+    "text": "exam_score and final_course_mark move almost together",
+}
+EXAM_PROGRAM = {"outcome": ["exam_score"], "exposure": ["RemoteWork"], "covariates": ["Age"]}
+
+
+def _exam_item(**program):
+    base = item()
+    return {**base, "program": {**base["program"], **EXAM_PROGRAM, "transforms": [], **program}}
+
+
+def test_a_near_copy_with_one_column_read_is_a_note_and_the_next_step_stays(monkeypatch):
+    snapshot = LIMITED.model_copy(update={"profile": {"anomalies": [EXAM_COPY]}})
+    one_read = _exam_item()
+    assert failed_musts(snapshot, one_read) == []
+    assert assumption_notes(snapshot, one_read) == [EXAM_COPY["text"]]
+    verdict, got = judged(monkeypatch, snapshot, {"program": one_read["program"]})
+    assert "failed_musts" not in got
+    unflagged = judged(monkeypatch, LIMITED, {"program": one_read["program"]})[1]
+    assert got["points"] == unflagged["points"]
+    assert verdict["next_step"] == "write_paper"
+    assert EXAM_COPY["text"] in got["notes"]
+
+
+def test_a_near_copy_with_both_columns_read_still_fails_the_requirement(monkeypatch):
+    snapshot = LIMITED.model_copy(update={"profile": {"anomalies": [EXAM_COPY]}})
+    both = _exam_item(covariates=["final_course_mark"])
+    (found,) = failed_musts(snapshot, both)
+    assert found.kind == DATASET_FITNESS and found.reason == EXAM_COPY["text"]
+    assert assumption_notes(snapshot, both) == []
+    verdict, _ = judged(monkeypatch, snapshot, {"program": both["program"]})
+    assert verdict["next_step"] == "replicate"
+
+
+def test_an_assumed_measure_is_a_note_and_fails_no_requirement():
+    snapshot = LIMITED.model_copy(update={"profile": {"anomalies": [ASSUMED]}})
+    assert failed_musts(snapshot, item()) == []
+    assert assumption_notes(snapshot, item()) == [ASSUMED["text"]]
+    elsewhere = snapshot.model_copy(
+        update={"profile": {"anomalies": [ASSUMED | {"columns": ["Other9"]}]}}
+    )
+    assert assumption_notes(elsewhere, item()) == []
 
 
 def test_all_kinds_together_are_one_failure_each():

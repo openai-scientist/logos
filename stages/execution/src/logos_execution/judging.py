@@ -1,32 +1,38 @@
 """What code does once the Platform has released the results: check each result against its
-receipt, run the external validation, judge, flag, grade, compute the confounding E-value, and
-rerun every program for the replicator. No model text enters a number here."""
+receipt, run the external validation, judge, flag, grade, compute the confounding E-value and the
+sensitivity block of each main verdict, and rerun every program for the replicator. No model text
+enters a number here."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
 import pandas as pd
 from logos_analysis.program import prepare
 from logos_analysis.registry import Analysis
+from logos_analysis.sensitivity import confounding_block
 from logos_contract.artifacts import AnalysisFamily
 from logos_contract.envelope import UnsealResult
 from logos_engine import RunContext
 from logos_engine.harness import Workspace
 
-from logos_execution import handoff, names, programs
+from logos_execution import branches, handoff, names, programs
 from logos_execution.data.controls import control_problem
 from logos_execution.data.missingness import limitation_of
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
 from logos_execution.report.certainty_words import cell_key
-from logos_execution.report.claims import data_limits, failed_musts
-from logos_execution.report.evalue import Contrast, confounding_evalue
+from logos_execution.report.claims import assumption_notes, data_limits, failed_musts
+from logos_execution.report.evalue import COMMON_OUTCOME, Contrast, confounding_evalue
 from logos_execution.report.grade import (
+    UNCONFIRMED_LABEL_NOTE,
     UNCONFIRMED_LABEL_REASON,
     grade,
+    identification,
+    identification_reason,
     imprecision_reason,
     inconsistency_reason,
     lose_not_fresh_point,
@@ -35,6 +41,7 @@ from logos_execution.report.judge import (
     ADJUSTMENT_DEPENDENT,
     ADJUSTMENT_FLIPS,
     COMPARISON,
+    UNCONFIRMED_TIMING,
     adjustment_comparisons,
     adjustment_flip_note,
     depends_on_adjustment,
@@ -47,6 +54,7 @@ from logos_execution.report.judge import (
     next_step_after_flags,
     other_sign_forks,
     realised_power,
+    same_margin_claim,
     sesoi_sensitivity,
     verdict_moves,
     withhold_for_timing,
@@ -195,11 +203,15 @@ def _contrast(analysis: Analysis) -> Contrast | None:
 
 
 def exposure_contrasts(ctx: RunContext, ws: Workspace) -> dict[str, Contrast | None]:
-    """For each hypothesis with a causal claim, the contrast of its main program (None when the
-    rows cannot be rebuilt). The E-value is stated on this contrast."""
+    """For each hypothesis with a causal claim, or an association claim whose program adjusts for
+    covariates, the contrast of its main program (None when the rows cannot be rebuilt). The
+    E-value and the sensitivity block are stated on this contrast."""
     plan, found = plan_of(ws), {}
     for hypothesis in plan.hypotheses:
-        if hypothesis["claim_type"] != "causal":
+        adjusted = hypothesis["claim_type"] == "association" and hypothesis["program"].get(
+            "covariates"
+        )
+        if hypothesis["claim_type"] != "causal" and not adjusted:
             continue
         slot = programs.slot_of(plan, hypothesis["program"]["experiment_id"])
         found[hypothesis["id"]] = None
@@ -230,26 +242,70 @@ def _margin_estimate(result: dict[str, Any], rule: dict[str, Any]) -> dict[str, 
     return estimate
 
 
+def _label_unconfirmed(plan: Any, hid: str) -> bool:
+    """True when the main program of ``hid`` adjusts for covariates and the plan leaves their
+    timing label unconfirmed."""
+    covariates = (hypothesis_of(plan, hid) or {}).get("program", {}).get("covariates")
+    return bool(covariates) and (plan.robustness.get(hid) or {}).get("timing_confirmed") is False
+
+
+def _timing_fork_disagrees(
+    plan: Any, verdict: dict[str, Any], forks: Sequence[dict[str, Any]]
+) -> bool:
+    """True when the comparison fork that adds the columns of unconfirmed timing computed a verdict
+    that places the effect elsewhere against the margin than the planned verdict of the main
+    program (``trivial`` and ``equivalent`` agree); False without that fork or result."""
+    entry = plan.robustness.get(verdict["hypothesis_id"]) or {}
+    fork = next(
+        (f for f in entry.get("forks") or [] if f.get(COMPARISON) == UNCONFIRMED_TIMING), None
+    )
+    found = fork and next(
+        (v for v in forks if v["experiment_id"] == fork["program"]["experiment_id"]), None
+    )
+    if not found or found["verdict"] == "not_computed":
+        return False
+    return not same_margin_claim(
+        found["verdict"], verdict.get("planned_verdict", verdict["verdict"])
+    )
+
+
+def _assumed(plan: Any, verdict: dict[str, Any], forks: Sequence[dict[str, Any]]) -> list[str]:
+    """The note of an unconfirmed timing label that costs no point: its fork agrees with the main
+    program, or the plan holds no fork that computed."""
+    if _label_unconfirmed(plan, verdict["hypothesis_id"]) and not _timing_fork_disagrees(
+        plan, verdict, forks
+    ):
+        return [UNCONFIRMED_LABEL_NOTE]
+    return []
+
+
 def _weaknesses(
     plan: Any,
     verdict: dict[str, Any],
     results: dict[str, Any],
     margin: dict[str, Any] | None,
     sesoi: float | None,
+    forks: Sequence[dict[str, Any]],
 ) -> list[str]:
     """The reasons of the grade points a main program loses beyond its flags: an interval that
-    crosses the margin, a timing label the plan leaves unconfirmed for an adjusted program, and a
-    comparison fork with the other sign. A fork that ``adjustment_flips`` already costs is not
-    counted again."""
+    crosses the margin, a timing label the plan leaves unconfirmed for an adjusted program when the
+    timing fork reaches another verdict than the main program (without that, the label is a note,
+    see ``_assumed``), a comparison fork with the other sign, and, for a causal claim, an
+    identification that is fragile. A fork that ``adjustment_flips`` already costs is not counted
+    again."""
     hid = verdict["hypothesis_id"]
     found: list[str | None] = []
     if margin is not None and sesoi is not None:
         found.append(imprecision_reason(margin, sesoi))
-    covariates = (hypothesis_of(plan, hid) or {}).get("program", {}).get("covariates")
-    if covariates and (plan.robustness.get(hid) or {}).get("timing_confirmed") is False:
+    if _label_unconfirmed(plan, hid) and _timing_fork_disagrees(plan, verdict, forks):
         found.append(UNCONFIRMED_LABEL_REASON)
     if ADJUSTMENT_FLIPS not in (verdict.get("flags") or []):
         found.append(inconsistency_reason(other_sign_forks(plan, hid, results)))
+    found.append(
+        identification_reason(
+            verdict.get("identification"), (hypothesis_of(plan, hid) or {}).get("claim_type", "")
+        )
+    )
     return [reason for reason in found if reason]
 
 
@@ -329,6 +385,22 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
         if withhold_for_timing(plan, verdict, forks):
             next_step_after_flags(verdict)
             next_step_after_failed_musts(verdict, unmet[verdict["hypothesis_id"]])
+    # No verdict or flag reads the block; the grade of a causal claim reads its identification.
+    for verdict in verdicts:
+        result = results.get(verdict["experiment_id"]) or {}
+        contrast = (contrasts or {}).get(verdict["hypothesis_id"])
+        rare = None
+        if contrast is not None and contrast.event_rate is not None:
+            rare = contrast.event_rate < COMMON_OUTCOME
+        verdict["confounding_sensitivity"] = confounding_block(
+            result.get("unmeasured_confounding"),
+            result.get("estimate"),
+            claim_type=(hypothesis_of(plan, verdict["hypothesis_id"]) or {}).get("claim_type", ""),
+            outcome_sd=result.get("outcome_sd"),
+            scale=None if contrast is None else contrast.scale,
+            rare=rare,
+        )
+        verdict["identification"] = identification(verdict["confounding_sensitivity"])
     mains = {v["experiment_id"] for v in verdicts}
     grades: dict[str, Any] = {}
     for verdict in [*verdicts, *forks, *validations]:
@@ -340,7 +412,7 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
         rule = hypothesis.get("decision_rule") or {}
         margin = _margin_estimate(result, rule)
         weaknesses = (
-            _weaknesses(plan, verdict, results, margin, rule["sesoi"] if margin else None)
+            _weaknesses(plan, verdict, results, margin, rule["sesoi"] if margin else None, forks)
             if verdict["experiment_id"] in mains
             else []
         )
@@ -358,7 +430,13 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
             failed_musts=unmet[verdict["hypothesis_id"]]
             if verdict["experiment_id"] in mains
             else (),
-            notes=limits if verdict["experiment_id"] in mains else (),
+            notes=[
+                *limits,
+                *assumption_notes(snapshot, hypothesis),
+                *_assumed(plan, verdict, forks),
+            ]
+            if verdict["experiment_id"] in mains
+            else (),
             flag_reasons={ADJUSTMENT_FLIPS: verdict["adjustment_note"]}
             if verdict.get("adjustment_note")
             else None,
@@ -447,6 +525,7 @@ def derive(ctx: RunContext, ws: Workspace) -> None:
     if ws.get("replication") is None:
         validate_externally(ctx, ws)
     if ws.get("evalues") is None:  # the last object ``judge_results`` saves
+        branches.record_fallbacks(ws, handoff.all_results(ws))
         judge_results(ws, exposure_contrasts(ctx, ws))
     label_not_fresh(ctx, ws)
     if ws.get("replicator") is None:

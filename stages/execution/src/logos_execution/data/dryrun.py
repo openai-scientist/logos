@@ -35,6 +35,35 @@ def _steps(steps: list[dict[str, Any]], min_cell: int) -> list[dict[str, Any]]:
     return shown
 
 
+def _sparse_levels(
+    analysis_frame: pd.DataFrame, program: IndexedExperiment, below: int, min_cell: int
+) -> list[dict[str, Any]]:
+    """The categorical variables of the exposure and the covariates with a level of fewer than
+    ``below`` rows: ``{"variable", "levels", "levels_total", "smallest_other"}``. Each small level
+    is ``[name, rows]``; ``levels_total`` counts all the levels; ``smallest_other`` names the level
+    with the fewest rows among the others (None when every level is small). The outcome is never
+    read here. A row count under ``min_cell`` shows as a bound."""
+    found = []
+    for name in dict.fromkeys([*program.exposure, *program.covariates]):
+        if name not in analysis_frame.columns or pd.api.types.is_numeric_dtype(
+            analysis_frame[name]
+        ):
+            continue
+        counts = analysis_frame[name].astype(str).value_counts()
+        small = [[str(level), _count(int(n), min_cell)] for level, n in counts.items() if n < below]
+        if small:
+            others = counts[counts >= below]
+            found.append(
+                {
+                    "variable": name,
+                    "levels": small,
+                    "levels_total": int(len(counts)),
+                    "smallest_other": str(others.idxmin()) if len(others) else None,
+                }
+            )
+    return found
+
+
 def dry_run(
     program: IndexedExperiment,
     card: DataCard,
@@ -44,13 +73,17 @@ def dry_run(
     min_cell: int,
     planned_n: int,
     differential_missing_flag: float = ExecutionSettings().differential_missing_flag,
+    sparse_below: int | None = None,
 ) -> dict[str, Any]:
     """How ``program`` runs on the rows ``keep`` selects, without its estimate.
 
     ``drift`` is the share by which the analysed rows differ from ``planned_n``, the size the
     design diagnosis planned for. A count under ``min_cell`` shows as ``"<min_cell"``.
     ``missingness`` holds the missing share per exposure arm before the rows are reduced to
-    complete cases, flagged when the arms differ by ``differential_missing_flag`` or more."""
+    complete cases, flagged when the arms differ by ``differential_missing_flag`` or more.
+    ``signals`` holds the facts the if-then tree answers: ``incomplete_share`` (the share of rows
+    with a missing cell in a variable of the program) and, when ``sparse_below`` is given,
+    ``sparse`` (the levels with fewer rows than that)."""
     started = time.monotonic()
     steps: list[dict[str, Any]] = []
     report: dict[str, Any] = {
@@ -60,6 +93,7 @@ def dry_run(
         "flags": {"not_computed": None},
         "seconds": 0.0,
         "drift": None,
+        "signals": {"incomplete_share": None, "sparse": []},
     }
     try:
         prepared: list[pd.DataFrame] = []
@@ -92,6 +126,13 @@ def dry_run(
         )
         if planned_n > 0:
             report["drift"] = significant((rows - planned_n) / planned_n)
+        report["signals"]["incomplete_share"] = (
+            round(float(prepared[0].isna().any(axis=1).mean()), 4) if len(prepared[0]) else None
+        )
+        if sparse_below is not None:
+            report["signals"]["sparse"] = _sparse_levels(
+                analysis.frame, program, sparse_below, min_cell
+            )
     report["steps"] = _steps(steps, min_cell)
     report["seconds"] = round(time.monotonic() - started, 3)
     return require_blind(report)

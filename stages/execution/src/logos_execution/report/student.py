@@ -11,8 +11,10 @@ from typing import Any
 
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract.artifacts import StoryDecision
+from logos_contract.artifacts.evidence import CERTAINTY, CERTAINTY_OF_GRADE
 from logos_contract.handoff import AnalysisPlan, EvidenceBundle
 
+from logos_execution.report.bundle import METHOD_VERSION
 from logos_execution.report.contribution import contribution
 from logos_execution.report.grade import _GRADES
 from logos_execution.report.render import _PLAIN_VERDICT, ASSOCIATION_NOTE, _table, fmt
@@ -68,8 +70,13 @@ def _literature(hypothesis: Mapping[str, Any]) -> str:
     return f"{fmt(found['low'])} to {fmt(found['high'])} ({found['measure']})"
 
 
+def _word(certainty: str) -> str:
+    return certainty.replace("_", " ")
+
+
 def _certainty(grade: Mapping[str, Any]) -> str:
-    head = f"Grade {grade['grade']} ({grade['points']} points)."
+    word = _word(CERTAINTY_OF_GRADE[grade["grade"]])
+    head = f"Certainty: {word} (grade {grade['grade']}, {grade['points']} points)."
     reasons = grade.get("reasons") or []
     if not reasons:
         return f"{head} Nothing lowered it."
@@ -78,12 +85,16 @@ def _certainty(grade: Mapping[str, Any]) -> str:
 
 def _how_certainty_is_computed() -> str:
     top = max(_GRADES)
-    scale = ", ".join(f"grade {letter} is {points} points" for points, letter in _GRADES.items())
+    scale = ", ".join(
+        f"grade {letter} is {points} points ({_word(CERTAINTY_OF_GRADE[letter])})"
+        for points, letter in _GRADES.items()
+    )
     return (
         f"How certainty is computed: a result starts at {top} points. Code takes one point away "
         "for each weakness it finds, and no step adds a point back. "
-        f"On that scale {scale}, and fewer points is grade D. Each weakness is listed beside "
-        "the grade."
+        f"On that scale {scale}, and fewer points is grade D "
+        f"({_word(CERTAINTY_OF_GRADE['D'])}). The four certainty words are those of GRADE: "
+        f"{', '.join(_word(c) for c in CERTAINTY)}. Each weakness is listed beside the grade."
     )
 
 
@@ -127,6 +138,9 @@ def summary_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
     lines += ["", _how_certainty_is_computed(), ""]
     if any(h.get("claim_type") != "causal" for h in plan.hypotheses):
         lines += [ASSOCIATION_NOTE, ""]
+    for entry in bundle.deviation_log:
+        if entry.get("kind") == METHOD_VERSION:
+            lines += [f"Method changed after the lock: {entry['reason']}", ""]
     return lines
 
 

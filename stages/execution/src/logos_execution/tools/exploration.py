@@ -41,6 +41,7 @@ from logos_execution.data.subgroups import (
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
 from logos_execution.report.iceman import rate
+from logos_execution.sensitive import framing_fields
 from logos_execution.tools.common import refuse, sealed_refusal
 from logos_execution.validation import pairs, prepared, renames, validation_card
 from logos_execution.workspace import (
@@ -264,6 +265,7 @@ def _propose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
         "statement": args.statement,
         "tier": None,
         "confirmation": None,
+        **framing_fields(ws, cell["modifier"]),
     }
     put(ws, "candidates", {**found, "cards": [*cards, card]})
     _note(ws, entry["index"], {"candidate": card["id"]})

@@ -74,7 +74,39 @@ _FLAG_NEXT_STEP = (
 ADJUSTMENT_DEPENDENT = "adjustment_dependent"
 #: The flag for a comparison fork whose estimate lies outside the interval of the planned set, so
 #: the planned result may not hold. It costs a grade point and still never changes the verdict.
+#: When the planned interval and the fork's interval both lie wholly inside the margin, both sets
+#: say the difference is smaller than the margin, so the move is not a flip (GRADE judges
+#: inconsistency against the decision threshold: Hultcrantz et al. 2017).
 ADJUSTMENT_FLIPS = "adjustment_flips"
+
+#: Where each verdict word places the effect against the margin. Two words with one place make the
+#: same claim about the margin: ``trivial`` (differs from zero) and ``equivalent`` (does not) both
+#: say the effect is smaller than the margin.
+_MARGIN_PLACE = {
+    "supported": "beyond, predicted side",
+    "contradicted": "beyond, other side",
+    "trivial": "inside",
+    "equivalent": "inside",
+    "inconclusive": "crossing",
+}
+
+
+def same_margin_claim(first: str, second: str) -> bool:
+    """Whether two verdict words place the effect at the same place against the margin; a word
+    outside the table only agrees with itself."""
+    return _MARGIN_PLACE.get(first, first) == _MARGIN_PLACE.get(second, second)
+
+
+def both_inside_margin(
+    planned: Mapping[str, Any], other: Mapping[str, Any], sesoi: float | None
+) -> bool:
+    """Whether the intervals of two estimates both lie wholly between ``-sesoi`` and ``sesoi``;
+    False without a margin."""
+    if not sesoi:
+        return False
+    return all(-sesoi < e["ci_low"] and e["ci_high"] < sesoi for e in (planned, other))
+
+
 #: The key code gives a comparison fork in the plan (see the experiment design stage).
 COMPARISON = "comparison"
 NO_COMPARISON = (
@@ -511,17 +543,21 @@ def other_sign_forks(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> list[str]:
     """The names of the comparison forks of ``hid`` whose estimate has the other sign than the
-    planned one. A fork outside the planned interval is already the ``adjustment_flips`` flag, so
-    the caller counts these only when that flag is absent."""
+    planned one, except a fork whose interval lies inside the margin with the planned interval. A
+    fork outside the planned interval is already the ``adjustment_flips`` flag, so the caller
+    counts these only when that flag is absent."""
     hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
     main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
     planned = main.get("estimate")
-    if planned is None:
+    if hypothesis is None or planned is None:
         return []
+    sesoi = hypothesis["program"].get("sesoi")
     return [
         name
         for name, result in adjustment_comparisons(plan, hid, results)
-        if result.get("estimate") is not None and result["estimate"]["value"] * planned["value"] < 0
+        if (other := result.get("estimate")) is not None
+        and other["value"] * planned["value"] < 0
+        and not both_inside_margin(planned, other, sesoi)
     ]
 
 
@@ -541,7 +577,8 @@ def adjustment_flip_note(
     """The sentence for a hypothesis whose comparison fork has an estimate outside the interval of
     the planned set (the other sign, or the same sign and further out): the planned set and each
     such fork with their covariates, estimates and intervals, and the advice that the planned
-    result may not hold. None when no fork lies outside. Every number comes from the results."""
+    result may not hold. None when no fork lies outside, or when every fork that does keeps its
+    interval inside the margin with the planned interval. Every number comes from the results."""
     hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
     main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
     planned = main.get("estimate")
@@ -556,6 +593,7 @@ def adjustment_flip_note(
         (name, result["estimate"])
         for name, result in adjustment_comparisons(plan, hid, results)
         if depends_on_adjustment(main, [(name, result)])
+        and not both_inside_margin(planned, result["estimate"], hypothesis["program"].get("sesoi"))
     ]
     if not outside:
         return None
@@ -588,24 +626,59 @@ def verdict_moves(main_verdict: str, comparisons: Sequence[Mapping[str, Any]]) -
     )
 
 
-#: The kind of the comparison fork that adds every unconfirmed impact column to the planned set
-#: (see the experiment design stage).
+#: The kind of the comparison fork that adds every unconfirmed impact column to the planned set, and
+#: the kind of the comparison fork that moves one such column (see the experiment design stage).
 UNCONFIRMED_TIMING = "unconfirmed_timing"
+UNCONFIRMED_COLUMN = "unconfirmed_timing_column"
+
+
+def _timing_columns_moving(
+    plan: AnalysisPlan, verdict: Mapping[str, Any], forks: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    """The columns of unconfirmed timing whose comparison fork computed a verdict other than the
+    verdict of the main program: the fork that adds them all names them in ``timing_unconfirmed``,
+    a fork that moves one column names it in ``column``."""
+    entry = plan.robustness.get(verdict["hypothesis_id"]) or {}
+    found: list[str] = []
+    for fork in entry.get("forks") or []:
+        kind = fork.get(COMPARISON)
+        if kind not in (UNCONFIRMED_TIMING, UNCONFIRMED_COLUMN):
+            continue
+        result = next(
+            (v for v in forks if v["experiment_id"] == fork["program"]["experiment_id"]), None
+        )
+        if (
+            result is None
+            or result["verdict"] == "not_computed"
+            or same_margin_claim(result["verdict"], verdict["verdict"])
+        ):
+            continue
+        named = (
+            entry.get("timing_unconfirmed") if kind == UNCONFIRMED_TIMING else [fork.get("column")]
+        )
+        found.extend(c for c in named or [] if c and c not in found)
+    return found
 
 
 def timing_withheld(
     plan: AnalysisPlan, verdict: Mapping[str, Any], forks: Sequence[Mapping[str, Any]]
 ) -> str | None:
-    """The word that replaces ``supported`` when the planned set and the planned set plus the
-    columns of unconfirmed timing give different verdicts; None when the verdict stands.
+    """The word that replaces the main verdict when the planned set and a set that moves columns of
+    unconfirmed timing give different verdicts; None when the verdict stands.
 
-    The plan names those columns (``timing_unconfirmed``) and holds the comparison fork that adds
-    them. ``forks`` are the fork verdicts of the run. A verdict other than ``supported`` stands,
-    a fork that computed nothing says nothing, and equal verdicts stand. Otherwise the verdict is
-    the weaker of the two, which is the verdict of the fork, except that ``contradicted`` becomes
-    ``inconclusive``: an unconfirmed set may not carry a claim of the opposite effect either."""
-    if verdict["verdict"] != "supported":
+    ``supported`` is withheld when the fork that adds the unconfirmed columns
+    (``timing_unconfirmed`` in the plan) reaches another verdict. The word is the weaker of the
+    two, which is the verdict of the fork, except that ``contradicted`` becomes ``inconclusive``:
+    an unconfirmed set may not carry a claim of the opposite effect either. ``equivalent`` is
+    withheld as ``inconclusive`` when any fork that moves a column of unconfirmed timing, in or out
+    of the planned set, places the effect elsewhere against the margin: a mediator or a collider
+    in the planned set can hide an effect. A fork that says ``trivial`` agrees, since it too puts
+    the effect inside the margin. A fork that computed nothing says nothing, equal verdicts stand,
+    and every other verdict stands."""
+    if verdict["verdict"] not in ("supported", "equivalent"):
         return None
+    if verdict["verdict"] == "equivalent":
+        return "inconclusive" if _timing_columns_moving(plan, verdict, forks) else None
     entry = plan.robustness.get(verdict["hypothesis_id"]) or {}
     fork = next(
         (f for f in entry.get("forks") or [] if f.get(COMPARISON) == UNCONFIRMED_TIMING), None
@@ -621,18 +694,26 @@ def timing_withheld(
 def withhold_for_timing(
     plan: AnalysisPlan, verdict: dict[str, Any], forks: Sequence[Mapping[str, Any]]
 ) -> bool:
-    """Replace a ``supported`` main verdict in place when ``timing_withheld`` says so. The planned
-    word stays as ``planned_verdict``; ``timing_withheld_reason`` names the columns; the statement
-    is that reason, and the row and the next step are those of the table for the new word. Flags
-    are computed before and keep the planned verdict. Returns whether the verdict changed."""
+    """Replace a ``supported`` or ``equivalent`` main verdict in place when ``timing_withheld`` says
+    so. The planned word stays as ``planned_verdict``; ``timing_withheld_reason`` names the columns;
+    the statement is that reason, and the row and the next step are those of the table for the new
+    word. Flags are computed before and keep the planned verdict. Returns whether the verdict
+    changed."""
     word = timing_withheld(plan, verdict, forks)
     if word is None:
         return False
     hid = verdict["hypothesis_id"]
-    columns = ", ".join(plan.robustness[hid]["timing_unconfirmed"])
+    planned = verdict["verdict"]
+    names = (
+        plan.robustness[hid]["timing_unconfirmed"]
+        if planned == "supported"
+        else _timing_columns_moving(plan, verdict, forks)
+    )
+    columns = ", ".join(names)
     reason = (
-        f"The timing of {columns} is not confirmed; adjusting for it changes the verdict from "
-        f"supported to {word}."
+        f"The timing of {columns} is not confirmed; the comparison set that moves it into or out "
+        f"of the planned set reaches another verdict, so the planned verdict {planned} is withheld "
+        f"as {word}."
     )
     table = _hypotheses(plan)[hid].get("interpretation") or []
     index = next((i for i, row in enumerate(table) if row["verdict"] == word), None)

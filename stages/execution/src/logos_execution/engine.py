@@ -47,21 +47,30 @@ text. You never see a data row.
 
 The objects are "snapshot", "plan", "lock", "files", "lock_check", "rehearsal", "skipped",
 "dry_runs" (how each program runs: row counts, variable kinds, missing share per exposure arm,
-never an estimate or a diagnostic), "drift" (programs whose rows differ from the plan by more
-than the tolerance),
+never an estimate or a diagnostic), "branches" (the if-then branches that fired), "drift"
+(programs whose rows differ from the plan by more than the tolerance),
 "envelope" (one receipt per posted program, or an error), "deviations", and after the unseal
 "unseal", "results", "verdicts", "flags", "grades", "evalues", "replication", "replicator",
-"screen", "ledger", "candidates" and "post_hoc". Read with read_object only what the item at hand
-needs; contract_status tells what is missing.
+"screen", "ledger", "candidates", "redesigns", "post_hoc" and "interpretation". Read with
+read_object only what the item at hand needs; contract_status tells what is missing.
 
 Order of work:
 - Before the unseal, an entry of the envelope with an error is repaired with rerun_program; a
   posted result is final. A lock or rehearsal problem, or a program that does not build, ends
   the run in code before any post ("blind_end"): the researcher takes the stage back to the
   design, and no repair task follows. Drift and differing missing shares only warn.
+- The plan carries an if-then tree. Code measures each signal of the tree before the unseal
+  (a sparse level, a difference of the row count from the plan, a share of missing values) and
+  runs the branch the plan registered for it. A merge of sparse levels changes the program as the
+  plan's rule states. When the power of the design at the analysed rows is below the floor of the
+  plan, the run ends in code as a blind end. The object "branches" lists each branch that fired;
+  a signal with no registered branch is a deviation that code records. You neither start nor
+  change a branch.
 - request_unseal opens the results once the lock, the rehearsal and every posted program are in
   order. Code then judges, validates and reruns. A flag never changes a verdict; it lowers the
-  grade. Do not argue with a verdict: report it.
+  grade. A causal claim whose identification is fragile (its robustness value is not larger than
+  the partial R2 bound of the strongest measured covariate) loses one grade point; an association
+  or prediction claim loses none. Do not argue with a verdict: report it.
 - Right after the unseal, code screens the table without a choice of yours. It fits each outcome of
   the plan on every other column of the exploration rows that is a number or has two values (not
   an identifier, not an outcome, not a column the dictionary places after the outcome), with the
@@ -102,6 +111,11 @@ Order of work:
 - post_hoc runs a variant of a main program after the unseal. It changes the covariates or the
   population. It is labelled post hoc and is never a verdict or a record. Its reason may hold no
   number except in a plan identifier such as H1.
+- redesign tests one changed design of a main program (other covariates or population) on the
+  reserve rows only, after the unseal, and the researcher approves the call. The settings cap the
+  redesigns of a run, and a redesign past the cap is refused. It is a candidate with a tier from
+  code and is never a verdict. Its adjusted p is its one-sided p times the tests the reserve rows
+  may see: explore_max_candidates plus redesigns_on_reserve plus the earlier runs' tests.
 - dominance, after the unseal, names between 2 and 8 blocks of columns and has code report which
   block explains most of one outcome on the exploration rows. It is exploratory and post hoc,
   never a verdict. Then call propose_dominance with one sentence that names the block with the
@@ -110,12 +124,19 @@ Order of work:
   When the interval of that block overlaps the next block, the sentence says the two blocks
   cannot be told apart. Code prints the fit, the unexplained share and every overlap in the
   report.
+- interpret writes the competing explanations of each main result in one model call. Code calls it
+  once the exploration is done; call it yourself only when code has not. The reference of an
+  explanation names a record of its own hypothesis, and no explanation holds a number outside a
+  mark of a fact. It changes no verdict, grade or tier.
 - Record every departure from the plan with deviate; the researcher approves it. Its text may
   hold no number except in a plan identifier such as H1: numbers come from code. The tools record
   a rerun for you.
 
 When a tool refuses with a reason, act on that reason. When no tool of yours can repair an item,
-say so with cannot_repair. Finish when the item you were given is met."""
+say so with cannot_repair; in a task for an outcome, name that item. Finish when the item or
+the outcome you were given is met: an outcome is met when each of its items is green or not
+applicable. In a task for an outcome, finish also when code has a call ready for a red item
+of it: code makes that call next, not you."""
 
 
 def _version() -> str:

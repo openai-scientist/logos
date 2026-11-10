@@ -14,6 +14,15 @@ class Rule(NamedTuple):
 
 
 ENGINE = (
+    Rule(
+        "When the power of the design at the analysed rows is below the floor of the plan, the run "
+        "ends in code as a blind end.",
+        "branches:follow",
+    ),
+    Rule(
+        "A merge of sparse levels changes the program as the plan's rule states.",
+        "branches:merge_of",
+    ),
     Rule("A scan already in the ledger is refused.", "tools.exploration:_same_scan"),
     Rule(
         "Right after the unseal, code screens the table without a choice of yours.",
@@ -50,6 +59,12 @@ ENGINE = (
         "tools.unseal:unseal_refusal",
     ),
     Rule("A flag never changes a verdict; it lowers the grade.", "report.grade:grade"),
+    Rule(
+        "A causal claim whose identification is fragile (its robustness value is not larger than "
+        "the partial R2 bound of the strongest measured covariate) loses one grade point; an "
+        "association or prediction claim loses none.",
+        "report.grade:identification_reason",
+    ),
     Rule("Do not argue with a verdict: report it.", "content"),
     Rule(
         "the streak rule below does not end the exploration before every hypothesis has a scan.",
@@ -92,6 +107,12 @@ ENGINE = (
         "tools.exploration:_confirm",
     ),
     Rule("It changes the covariates or the population.", "tools.analysis:_post_hoc"),
+    Rule("a redesign past the cap is refused.", "tools.redesign:_redesign"),
+    Rule("on the reserve rows only, after the unseal", "tools.redesign:_redesign"),
+    Rule(
+        "Its adjusted p is its one-sided p times the tests the reserve rows may see",
+        "redesign:try_variant",
+    ),
     Rule(
         "Its reason may hold no number except in a plan identifier such as H1.",
         "tools.common:number_refusal",
@@ -113,6 +134,14 @@ ENGINE = (
         "code.",
         "tools.analysis:_deviate",
     ),
+    Rule(
+        "The reference of an explanation names a record of its own hypothesis",
+        "tools.interpret:answer_problems",
+    ),
+    Rule(
+        "no explanation holds a number outside a mark of a fact",
+        "tools.interpret:answer_problems",
+    ),
     Rule("Record every departure from the plan with deviate", "content"),
 )
 
@@ -130,6 +159,10 @@ class MethodCard(NamedTuple):
     standard: str
     source: str  # DOI or URL
     requirements: tuple[Requirement, ...]
+    roadmap: str = ""  # the step of ROADMAP the contract item serves
+    #: Who reads the step's output: "module:function", "wire:<schema id>.<field>" that a later stage
+    #: reads, or "report:<section>" of a student report.
+    consumers: tuple[str, ...] = ()
 
 
 class Boundary(NamedTuple):
@@ -147,6 +180,26 @@ STATUSES = ("check", "guidance", "different", "missing")
 #: against evidence in the workspace. judge: only a reviewer reads it, and a finding is not a
 #: rejection.
 CONTROLS = ("derive", "bound", "check", "judge")
+
+#: The steps of the Causal Roadmap, in its order. Petersen and van der Laan 2014, "Causal models and
+#: learning from data" (Epidemiology 25(3):418-426, doi:10.1097/EDE.0000000000000078): specify the
+#: knowledge of the system as a causal model, the observed data and their link to it, and the target
+#: causal quantity; assess identifiability; commit to a statistical model and estimand; estimate;
+#: interpret. Dang et al. 2023, "A causal roadmap for generating high-quality real-world evidence"
+#: (J Clin Transl Sci 7, doi:10.1017/cts.2023.635): causal question, causal model and causal
+#: estimand; observed data; identifiability; statistical estimand; statistical model and estimator;
+#: sensitivity analysis. Their seventh step, comparing whole analytic designs, has no card here: a
+#: run plans one design. Each method card names the one step its contract item serves.
+ROADMAP = (
+    "question_and_causal_model",
+    "causal_estimand",
+    "observed_data",
+    "identifiability",
+    "statistical_estimand",
+    "estimation",
+    "sensitivity_analysis",
+    "interpretation",
+)
 
 # Levels. Willroth and Atherton word their asks with "should": their own level, "should".
 # Klein and Roodman, Roodman, Lakens and ICEMAN give no shall, must or should for what a step
@@ -191,6 +244,11 @@ _SURVEY_SOURCE = "https://cran.r-project.org/web/packages/survey/vignettes/domai
 _TARMOS = "TARMOS (Lee 2021) and Sterne et al. 2009, adapted"
 _TARMOS_SOURCE = "https://arxiv.org/abs/2004.14066; doi:10.1136/bmj.b2393"
 _DEVIATIONS = "Preregistration deviations table (Willroth and Atherton 2024), adapted"
+_STROBE = "STROBE statement, item 19 on limitations (von Elm et al. 2007), adapted"
+_STROBE_SOURCE = "doi:10.1371/journal.pmed.0040296"
+_OVB = "Making sense of sensitivity (Cinelli and Hazlett 2020), robustness value and bounds"
+_OVB_SOURCE = "doi:10.1111/rssb.12348"
+_IDENTIFICATION_PROOF = "stages/execution/tests/report/test_report_identification.py::"
 
 METHOD_CARDS = (
     MethodCard(
@@ -225,6 +283,11 @@ METHOD_CARDS = (
                 "data.lockcheck:problems",
             ),
         ),
+        roadmap="estimation",
+        consumers=(
+            "logos_execution.prelude:prelude_rehearsal",
+            "logos_execution.prelude:_problems",
+        ),
     ),
     MethodCard(
         "rehearsal",
@@ -241,6 +304,8 @@ METHOD_CARDS = (
                 "prelude:_clean",
             ),
         ),
+        roadmap="estimation",
+        consumers=("logos_execution.prelude:clean_rehearsal", "logos_execution.prelude:_problems"),
     ),
     MethodCard(
         "dry_run",
@@ -262,6 +327,8 @@ METHOD_CARDS = (
                 "blind:require_blind",
             ),
         ),
+        roadmap="estimation",
+        consumers=("logos_execution.branches:follow", "logos_execution.handoff:build_bundle"),
     ),
     MethodCard(
         "confirmatory",
@@ -277,6 +344,8 @@ METHOD_CARDS = (
                 "programs:post",
             ),
         ),
+        roadmap="estimation",
+        consumers=("logos_execution.programs:receipts", "logos_execution.judging:store_results"),
     ),
     MethodCard(
         "robustness",
@@ -291,6 +360,8 @@ METHOD_CARDS = (
                 "tools.unseal:unseal_refusal",
             ),
         ),
+        roadmap="sensitivity_analysis",
+        consumers=("logos_execution.programs:receipts", "logos_execution.tools.unseal:_unseal"),
     ),
     MethodCard(
         "robustness",
@@ -345,6 +416,11 @@ METHOD_CARDS = (
                 "report.grade:grade",
             ),
         ),
+        roadmap="sensitivity_analysis",
+        consumers=(
+            "logos_execution.report.render:_robustness_lines",
+            "logos_execution.report.grade:grade",
+        ),
     ),
     MethodCard(
         "unseal",
@@ -381,6 +457,11 @@ METHOD_CARDS = (
                 "variant, but no corrected result stands beside the original.",
             ),
         ),
+        roadmap="estimation",
+        consumers=(
+            "logos_execution.workspace:sealed",
+            "logos_execution.tools.interpret:check_interpretation",
+        ),
     ),
     MethodCard(
         "verdicts",
@@ -409,6 +490,12 @@ METHOD_CARDS = (
                 "check",
                 "report.judge:judge",
             ),
+        ),
+        roadmap="interpretation",
+        consumers=(
+            "wire:execution.bundle/v1.verdicts",
+            "logos_execution.report.student:summary_rows",
+            "report:Summary of findings",
         ),
     ),
     MethodCard(
@@ -453,6 +540,69 @@ METHOD_CARDS = (
                 "text; the plan sets the margin with its source before the lock.",
             ),
         ),
+        roadmap="interpretation",
+        consumers=(
+            "wire:execution.bundle/v1.verdicts",
+            "logos_execution.report.student:summary_rows",
+            "logos_execution.story:build_story",
+        ),
+    ),
+    # Cinelli and Hazlett: a confounder whose partial R2 with the exposure and with the outcome are
+    # both below RV_q,alpha cannot bring the estimate to insignificance at alpha; a measured
+    # covariate bounds a confounder as strong as it (kd = ky = 1). The numbers are those of
+    # logos_analysis.sensitivity, tested against sensemakr of R. The article gives no level word:
+    # both levels are assigned, and the grade point is our own rule.
+    MethodCard(
+        "verdicts",
+        _OVB,
+        _OVB_SOURCE,
+        (
+            # (level assigned) The word lowers the grade of a causal claim.
+            Requirement(
+                "Each main verdict carries an identification: robust when the robustness value "
+                "at the test level (q = 1) is larger than the partial R2 bound, the larger of its "
+                "bounds with the exposure and with the outcome, of the strongest measured "
+                "covariate (kd = ky = 1); fragile when it is not; not assessed when the "
+                "sensitivity block gives no robustness value or no bound.",
+                "must",
+                "check",
+                "report.grade:identification",
+                _IDENTIFICATION_PROOF
+                + "test_a_large_robustness_value_is_robust_and_costs_no_point",
+            ),
+            Requirement(
+                "The reason of the identification names the benchmark covariate.",
+                "should",
+                "check",
+                "report.grade:identification",
+                _IDENTIFICATION_PROOF + "test_a_causal_claim_below_the_benchmark_loses_one_point",
+            ),
+            Requirement(
+                "A causal claim whose identification is fragile loses one grade point, counted "
+                "once; an association or prediction claim loses none.",
+                "should",
+                "check",
+                "report.grade:identification_reason",
+                _IDENTIFICATION_PROOF
+                + "test_the_same_numbers_on_an_association_claim_cost_no_point",
+            ),
+            Requirement(
+                "Read the strength of a benchmark against the whole contour of the adjusted "
+                "estimate, not one cutoff.",
+                "should",
+                "different",
+                "The word reads only the sufficient condition that both bounds lie below the "
+                "robustness value. A covariate with one bound above it is called fragile even "
+                "when the adjusted interval at its bound stays away from zero; the report prints "
+                "that interval beside the word.",
+            ),
+        ),
+        roadmap="sensitivity_analysis",
+        consumers=(
+            "wire:execution.bundle/v1.grade",
+            "logos_execution.report.render:_unmeasured_robustness_lines",
+            "report:Summary of findings",
+        ),
     ),
     MethodCard(
         "replication",
@@ -470,6 +620,8 @@ METHOD_CARDS = (
                 "asks for one for an equivalence verdict.",
             ),
         ),
+        roadmap="interpretation",
+        consumers=("logos_execution.handoff:all_results", "logos_execution.judging:derive"),
     ),
     MethodCard(
         "exploration",
@@ -563,6 +715,11 @@ METHOD_CARDS = (
                 "report.iceman:rate",
             ),
         ),
+        roadmap="interpretation",
+        consumers=(
+            "logos_execution.report.render:_iceman_lines",
+            "logos_execution.handoff:cards_of",
+        ),
     ),
     MethodCard(
         "exploration",
@@ -578,6 +735,8 @@ METHOD_CARDS = (
                 "tools.analysis:_post_hoc",
             ),
         ),
+        roadmap="interpretation",
+        consumers=("wire:execution.bundle/v1.tried_ledger", "logos_execution.handoff:build_bundle"),
     ),
     MethodCard(
         "exploration",
@@ -613,6 +772,11 @@ METHOD_CARDS = (
                 "screening:screen_exposures",
             ),
         ),
+        roadmap="estimation",
+        consumers=(
+            "logos_execution.screening:summary",
+            "logos_execution.report.render:_screen_lines",
+        ),
     ),
     MethodCard(
         "confirmatory",
@@ -630,6 +794,11 @@ METHOD_CARDS = (
                 "check",
                 "data.subgroups:prepare",
             ),
+        ),
+        roadmap="estimation",
+        consumers=(
+            "wire:execution.bundle/v1.confirmatory_results",
+            "logos_execution.programs:receipts",
         ),
     ),
     MethodCard(
@@ -656,6 +825,8 @@ METHOD_CARDS = (
                 "(data.subgroups.NO_BAR_UNDER_DESIGN); no candidate gains a tier from it.",
             ),
         ),
+        roadmap="estimation",
+        consumers=("logos_execution.exploration:stop_reason", "logos_execution.handoff:seeds_of"),
     ),
     MethodCard(
         "packaging",
@@ -733,6 +904,11 @@ METHOD_CARDS = (
                 "the lock with what ran.",
             ),
         ),
+        roadmap="interpretation",
+        consumers=(
+            "logos_execution.handoff:build_bundle",
+            "logos_execution.report.render:results_md",
+        ),
     ),
     MethodCard(
         "replicator",
@@ -750,6 +926,41 @@ METHOD_CARDS = (
                 "a gap; the result still travels with that gap.",
             ),
         ),
+        roadmap="estimation",
+        consumers=(
+            "logos_execution.handoff:build_bundle",
+            "logos_execution.report.render:_replicator_lines",
+        ),
+    ),
+    # STROBE item 19 says "Discuss": it gives no must or should, so both levels are assigned by us.
+    # It asks for limitations of the study, taking into account the sources of potential bias or
+    # imprecision, and for the direction and magnitude of any potential bias. "Adapted" here: one
+    # model call lists the explanations of each main result and code checks what it cites; the
+    # researcher's own reasons from the lock are set against the results.
+    MethodCard(
+        "interpretation",
+        _STROBE,
+        _STROBE_SOURCE,
+        (
+            Requirement(
+                "Name, for each main result, the sources of bias or imprecision that could "
+                "explain it, each with the test that tells it from the others, and cite only "
+                "records of the run.",
+                "should",
+                "check",
+                "tools.interpret:answer_problems",
+            ),
+            Requirement(
+                "State the direction and the size of a potential bias.",
+                "should",
+                "different",
+                "The explanations name no size. The package states the size of unmeasured "
+                "confounding as an E-value, computed by code in a separate field; a model never "
+                "types a number.",
+            ),
+        ),
+        roadmap="interpretation",
+        consumers=("logos_execution.report.result_package:build_package",),
     ),
 )
 

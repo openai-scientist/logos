@@ -5,6 +5,7 @@ import copy
 import re
 
 from logos_contract.artifacts import StoryDecision
+from logos_contract.artifacts.evidence import CERTAINTY_OF_GRADE
 from logos_contract.handoff import AnalysisPlan, EvidenceBundle
 
 from logos_execution.report.render import ASSOCIATION_NOTE, fmt
@@ -107,10 +108,25 @@ def test_certainty_is_the_grade_with_every_reason_it_was_lowered():
     rows = {r[0]: r for r in summary_rows(bundle, parts["plan"])}
     grade = bundle.grade["H1"]
     assert grade["reasons"]
-    assert rows["H1"][7].startswith(f"Grade {grade['grade']} ({grade['points']} points).")
+    assert rows["H1"][7].startswith(
+        f"Certainty: {CERTAINTY_OF_GRADE[grade['grade']].replace('_', ' ')} "
+        f"(grade {grade['grade']}, {grade['points']} points)."
+    )
     assert all(reason in rows["H1"][7] for reason in grade["reasons"])
     text = student_report_md(bundle, parts["plan"], [])
     assert "How certainty is computed" in text and "no step adds a point back" in text
+
+
+def test_a_grade_c_reads_low_certainty_and_the_note_names_the_four_words():
+    bundle, parts = scenario.bundle()
+    grades = {**bundle.grade, "H1": {**bundle.grade["H1"], "grade": "C", "points": 2}}
+    graded = bundle.model_copy(update={"grade": grades})
+    rows = {r[0]: r for r in summary_rows(graded, parts["plan"])}
+    assert rows["H1"][7].startswith("Certainty: low (grade C, 2 points).")
+    text = student_report_md(graded, parts["plan"], [])
+    note = next(line for line in text.splitlines() if line.startswith("How certainty"))
+    assert "grade C is 2 points (low)" in note
+    assert "high, moderate, low, very low" in note
 
 
 def test_an_association_report_names_no_cause_and_says_so():

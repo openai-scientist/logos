@@ -39,8 +39,90 @@ def lose_not_fresh_point(found: Mapping[str, Any]) -> dict[str, Any]:
 
 UNCONFIRMED_LABEL_REASON = (
     "unconfirmed timing label: the plan does not confirm that the adjustment variables were "
-    "measured before the exposure"
+    "measured before the exposure, and adding the unconfirmed columns changes the verdict"
 )
+#: The same label when no fork shows a different verdict: an assumption, a note on the grade.
+UNCONFIRMED_LABEL_NOTE = (
+    "unconfirmed timing label: the plan does not confirm that the adjustment variables were "
+    "measured before the exposure; no comparison fork reaches another verdict"
+)
+
+
+ROBUST = "robust"
+FRAGILE = "fragile"
+NOT_ASSESSED = "not_assessed"
+#: The claim whose grade an identification that is fragile lowers; an unmeasured confounder does
+#: not make an association false, and a prediction has no exposure to confound.
+_IDENTIFIED_CLAIM = "causal"
+
+
+def _not_assessed(reason: str) -> dict[str, Any]:
+    return {"status": NOT_ASSESSED, "reason": f"not assessed: {reason}"}
+
+
+def identification(block: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Whether an unmeasured confounder as strong as the strongest measured covariate could
+    remove the main effect, read from the sensitivity block of the verdict.
+
+    Cinelli and Hazlett (2020): a confounder whose partial R2 with the exposure and with the
+    outcome are both below the robustness value RV_q,alpha (q = 1) cannot bring the estimate to
+    insignificance at alpha. The benchmark is each measured covariate's bound (kd = ky = 1); the
+    strongest is the one with the largest of its two partial R2. ``robust`` when the robustness
+    value is larger than that bound, ``fragile`` when it is not, ``not_assessed`` when the block
+    gives no robustness value, no covariate bound, or an interval that already holds zero."""
+    if not block or block.get("status") != "computed":
+        return _not_assessed("the sensitivity block of the result was not computed")
+    robustness = block.get("robustness") or {}
+    if robustness.get("status") != "computed":
+        reason = robustness.get("reason") or "no robustness value was recorded"
+        return _not_assessed(f"the robustness value was not computed ({reason})")
+    rv = robustness["rv_qa"]
+    if not rv > 0:
+        return _not_assessed(
+            "the interval of the least-squares fit already holds zero, so there is no estimate for "
+            "a confounder to explain away"
+        )
+    bounds = [b for b in robustness.get("bounds") or [] if "gap" not in b]
+    if not bounds:
+        return _not_assessed("no measured covariate gives a benchmark bound")
+    strongest = max(bounds, key=lambda b: max(b["r2dz_x"], b["r2yz_dx"]))
+    bound = max(strongest["r2dz_x"], strongest["r2yz_dx"])
+    name = strongest["covariate"]
+    numbers = (
+        f"the robustness value {rv:.3g} against the partial R2 bound {bound:.3g} of {name} "
+        f"(exposure {strongest['r2dz_x']:.3g}, outcome {strongest['r2yz_dx']:.3g})"
+    )
+    if rv > bound:
+        status = ROBUST
+        reason = (
+            f"robust: an unmeasured confounder as strong as {name}, the strongest measured "
+            f"covariate, could not explain the estimate away; {numbers}"
+        )
+    else:
+        status = FRAGILE
+        reason = (
+            f"fragile: an unmeasured confounder as strong as {name}, the strongest measured "
+            f"covariate, could explain the estimate away; {numbers}"
+        )
+    return {
+        "status": status,
+        "reason": reason,
+        "covariate": name,
+        "robustness_value": rv,
+        "benchmark_r2": bound,
+    }
+
+
+def identification_reason(found: Mapping[str, Any] | None, claim_type: str) -> str | None:
+    """The reason of the grade point that a causal claim with a fragile identification loses;
+    None for any other claim or identification."""
+    if claim_type != _IDENTIFIED_CLAIM or not found or found.get("status") != FRAGILE:
+        return None
+    return (
+        f"fragile identification: an unmeasured confounder as strong as {found['covariate']} "
+        f"could remove the effect (robustness value {found['robustness_value']:.3g}, not larger "
+        f"than the partial R2 bound {found['benchmark_r2']:.3g} of {found['covariate']})"
+    )
 
 
 def imprecision_reason(estimate: Mapping[str, Any], sesoi: float) -> str | None:
@@ -87,9 +169,10 @@ def grade(
     costs a point and its reason is its own line; the grade then lists them under
     ``failed_musts``. A limit of the data that fails no requirement is a note: it costs no point
     and the grade lists it under ``notes``. Each of ``weaknesses`` (imprecision, an unconfirmed
-    timing label, a comparison fork with the other sign; the reasons come from the functions
-    above) costs a point and is its own reason. A verdict that is not
-    computed has no result to rest on and is grade D."""
+    timing label whose fork reaches another verdict, a comparison fork with the other sign, a
+    fragile identification of a causal claim; the reasons come from the functions above) costs a
+    point and is its own reason. A verdict that is
+    not computed has no result to rest on and is grade D."""
     if verdict == "not_computed":
         return {
             "grade": "D",

@@ -21,6 +21,8 @@ from logos_engine.testing.harness import keys
 
 from logos_execution import judging, names
 from logos_execution.engine import build_spec
+from logos_execution.tools.interpret import KINDS
+from logos_execution.tools.interpret import SYSTEM_PROMPT as INTERPRETER
 from tests.support import world
 
 POLICY = {"presets": {"execution": "autopilot"}, "presence": "present"}
@@ -40,6 +42,7 @@ AFTER_THE_UNSEAL = {
     "ledger",
     "candidates",
     "post_hoc",
+    "interpretation",
 }
 
 
@@ -60,6 +63,30 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
     ],
 }
 GIVE_UP = [[turn(("cannot_repair", {"reason": "only the researcher can repair this"}))]]
+
+
+def interpretation_answer(task: str) -> dict[str, Any]:
+    """A valid interpretation of the task the single call is shown: every kind of explanation for
+    each hypothesis, citing the first record of its own hypothesis."""
+    hypotheses = json.loads(task[task.index("{") :])["hypotheses"]
+    return {
+        "readings": [
+            {
+                "hypothesis_id": h["hypothesis_id"],
+                "explanations": [
+                    {
+                        "kind": kind,
+                        "statement": "Another factor could sit behind the gap.",
+                        "test": "Check the gap where that factor cannot act.",
+                        "refs": [h["records"][0]["id"]],
+                    }
+                    for kind in KINDS
+                ],
+            }
+            for h in hypotheses
+        ],
+        "premortem": [],
+    }
 
 
 class ScriptedModel:
@@ -85,6 +112,10 @@ class ScriptedModel:
             self.reviewed.append(shown)
             answer = self.review(shown) if callable(self.review) else self.review
             return Reply(content=json.dumps(answer), usage=Usage(10, 5))
+        if messages[0]["content"].startswith(INTERPRETER[:40]):
+            answer = interpretation_answer(messages[1]["content"])
+            call = ToolCall("call-interpretation", "finish", json.dumps(answer))
+            return Reply(tool_calls=(call,), usage=Usage(10, 5))
         item = re.match(r"Repair contract item (\w+)\.", messages[1]["content"]).group(1)
         position = sum(1 for m in messages if m["role"] == "assistant")
         if position == 0:
@@ -185,7 +216,7 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         assert len(h.platform.unseal_log) == 1
         assert h.platform.unseal_log[0].approved_by == "user"
         states = last_states(h)
-        assert len(states) == 11 and set(states.values()) == {"green"}, states
+        assert len(states) == 12 and set(states.values()) == {"green"}, states
         files = uploaded(h)
         # the skeptic's review reaches the Platform too
         assert set(files) == {
@@ -240,6 +271,12 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
             else:
                 score = "not scored"
             assert f"| {hid} | {probability} | {main_verdict[hid]} | {score} |" in section
+        # one call after the exploration wrote the explanations of both main results, and the
+        # package carries them
+        written = json.loads(files["experiment_result.json"][1])["results"]["interpretation"]
+        assert written["findings"] == []
+        assert [r["hypothesis_id"] for r in written["readings"]] == ["H1", "H2"]
+        assert sum(INTERPRETER[:40] in m for m in model.seen) == 1
         # the Engineer saw a receipt, never an estimate, before it opened the results
         sealed_task = next(m for m in model.seen if "Repair contract item unseal" in m)
         assert not any(f'"{k}":' in sealed_task for k in ESTIMATE_KEYS)

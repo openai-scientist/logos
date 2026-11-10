@@ -8,7 +8,7 @@ from logos_contract.handoff import AnalysisPlan
 
 from logos_execution import judging
 from logos_execution.report import certainty_words
-from logos_execution.report.grade import UNCONFIRMED_LABEL_REASON, grade
+from logos_execution.report.grade import UNCONFIRMED_LABEL_NOTE, UNCONFIRMED_LABEL_REASON, grade
 from tests.report import support as s
 
 CAUSAL = re.compile(
@@ -71,22 +71,66 @@ def test_an_interval_that_crosses_the_margin_costs_a_point(monkeypatch):
     assert not any(r.startswith("imprecise") for r in base["reasons"])
 
 
-def test_an_unconfirmed_timing_label_costs_a_point_and_a_confirmed_one_does_not(monkeypatch):
+def timing_plan(timing_confirmed=False) -> AnalysisPlan:
+    raw = s.plan_json()
+    main = raw["hypotheses"][0]["program"]
+    raw["robustness"]["H1"]["timing_confirmed"] = timing_confirmed
+    raw["robustness"]["H1"]["timing_unconfirmed"] = ["WorkExp"]
+    raw["robustness"]["H1"]["forks"].append(
+        {
+            "name": "timing_unconfirmed_set",
+            "change": "adds the unconfirmed columns",
+            "program": {**main, "experiment_id": "H1-fork-no_adjustment"},
+            "comparison": "unconfirmed_timing",
+        }
+    )
+    return AnalysisPlan.model_validate(raw)
+
+
+def test_an_unconfirmed_label_whose_fork_agrees_is_a_note_and_costs_no_point(monkeypatch):
+    _, base = judged(monkeypatch, s.SUPPORTED, timing_plan(True), fork=s.SUPPORTED)
+    _, got = judged(monkeypatch, s.SUPPORTED, timing_plan(), fork=s.SUPPORTED)
+    assert got["points"] == base["points"]
+    assert UNCONFIRMED_LABEL_REASON not in got["reasons"]
+    assert UNCONFIRMED_LABEL_NOTE in got["notes"]
+
+
+def test_an_unconfirmed_label_without_a_fork_result_is_a_note(monkeypatch):
     _, base = judged(monkeypatch, s.SUPPORTED, plan_with(timing_confirmed=True))
     _, got = judged(monkeypatch, s.SUPPORTED, plan_with(timing_confirmed=False))
+    assert got["points"] == base["points"]
+    assert UNCONFIRMED_LABEL_REASON not in got["reasons"] and UNCONFIRMED_LABEL_NOTE in got["notes"]
+
+
+def test_an_unconfirmed_label_whose_fork_disagrees_costs_a_point(monkeypatch):
+    # positive control: the same plan costs a point once the fork reaches another verdict
+    _, base = judged(monkeypatch, s.SUPPORTED, timing_plan(True), fork=s.INCONCLUSIVE)
+    verdict, got = judged(monkeypatch, s.SUPPORTED, timing_plan(), fork=s.INCONCLUSIVE)
+    assert verdict["planned_verdict"] == "supported" and verdict["verdict"] == "inconclusive"
     assert UNCONFIRMED_LABEL_REASON in got["reasons"]
     assert got["points"] == base["points"] - 1
-    assert UNCONFIRMED_LABEL_REASON not in base["reasons"]
+    assert UNCONFIRMED_LABEL_NOTE not in got.get("notes", [])
 
 
 def test_a_fork_with_the_other_sign_inside_the_interval_costs_one_point(monkeypatch):
+    # the fork's interval reaches past the margin of 0.5, so its other sign is a real disagreement
     same = s.estimate(0.05, -0.4, 0.4, 0.5)
-    other = s.estimate(-0.05, -0.4, 0.4, 0.5)
+    other = s.estimate(-0.05, -0.6, 0.5, 0.5)
     _, base = judged(monkeypatch, NARROW, plan_with(fork=True), fork=same)
     verdict, got = judged(monkeypatch, NARROW, plan_with(fork=True), fork=other)
     assert "adjustment_flips" not in verdict["flags"]
     assert got["points"] == base["points"] - 1
     assert any(r.startswith("inconsistent") and "no_adjustment" in r for r in got["reasons"])
+
+
+def test_a_fork_with_the_other_sign_inside_the_margin_costs_no_point(monkeypatch):
+    # both intervals lie inside the margin of 0.5: both sets say the difference is smaller than it
+    same = s.estimate(0.05, -0.4, 0.4, 0.5)
+    other = s.estimate(-0.05, -0.4, 0.4, 0.5)
+    _, base = judged(monkeypatch, NARROW, plan_with(fork=True), fork=same)
+    _, got = judged(monkeypatch, NARROW, plan_with(fork=True), fork=other)
+    assert got["points"] == base["points"]
+    assert not any(r.startswith("inconsistent") for r in got["reasons"])
 
 
 def test_a_flip_is_counted_once(monkeypatch):

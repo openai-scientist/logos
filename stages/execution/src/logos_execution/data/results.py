@@ -10,9 +10,12 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from logos_analysis.freedman_lane import freedman_lane
+from logos_analysis.marginal import average_marginal_effect
 from logos_analysis.program import estimate_program, prepare, significant
-from logos_analysis.registry import Analysis, NotComputedError, diagnose, estimate
+from logos_analysis.registry import CI_LEVEL, Analysis, NotComputedError, diagnose, estimate
 from logos_analysis.registry.regression import se_method
+from logos_analysis.sensitivity import unmeasured_confounding
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
 from logos_contract.jobs import Estimate
 
@@ -117,6 +120,63 @@ def _outcome_sd(analysis: Analysis) -> float | None:
     return float(outcome.std(ddof=1))
 
 
+def marginal_effect_of(analysis: Analysis) -> dict[str, Any] | None:
+    """The average marginal effect of the exposure of a logistic regression as plain JSON, or None
+    when the analysis has none (a survey design, or a model that does not fit again)."""
+    try:
+        found = average_marginal_effect(analysis)
+    except NotComputedError:
+        return None
+    return rounded({**dataclasses.asdict(found), "ci_level": CI_LEVEL})
+
+
+def _unmeasured_confounding_of(analysis: Analysis, family: AnalysisFamily) -> dict[str, Any]:
+    """The numbers of the sensitivity to unmeasured confounding that need the rows, as plain JSON.
+    They travel with the estimate and stay sealed with it. A computation that raises is a gap
+    there, never a failed program."""
+    try:
+        return rounded(unmeasured_confounding(analysis, family))
+    except Exception as error:  # noqa: BLE001 - a failed sensitivity is a recorded gap
+        gap = {"gap": f"the sensitivity raised {type(error).__name__}"}
+        return {"linear": gap, "without": gap}
+
+
+def freedman_lane_body(
+    program: IndexedExperiment,
+    card: DataCard,
+    frame: pd.DataFrame,
+    keep: np.ndarray,
+    seed: int,
+    permutations: int,
+) -> dict[str, Any]:
+    """The Freedman-Lane test of the exposure of a linear main program on the rows ``keep``
+    selects: ``status`` is ``computed`` with the t, the permutation p and the smallest p that the
+    draws can give, or ``gap`` with the reason. A table that repeats a unit is a gap: the residuals
+    are not exchangeable."""
+    analysis = prepare(program, card, frame, seed, keep, unit_column=unit_column(frame))
+    if isinstance(analysis, str):
+        return {"status": "gap", "gap": f"the program does not build ({analysis})"}
+    if unit_codes(frame, analysis.frame.index) is not None:
+        return {
+            "status": "gap",
+            "gap": "the rows repeat a unit, so the residuals are not exchangeable",
+        }
+    try:
+        found = freedman_lane(analysis, permutations, seed)
+    except NotComputedError as error:
+        return {"status": "gap", "gap": f"the test does not compute ({error.reason})"}
+    return rounded(
+        {
+            "status": "computed",
+            "t": found.t,
+            "p_value": found.p_value,
+            "permutations": found.permutations,
+            "permutation_floor": 1 / (found.permutations + 1),
+            "n_used": found.n_used,
+        }
+    )
+
+
 def program_result(
     program: IndexedExperiment,
     card: DataCard,
@@ -133,7 +193,8 @@ def program_result(
     repeats a unit, the permutation moves the exposure between whole units and
     ``permutation_units`` names the unit column and the units. The regression families then
     cluster their standard errors by that unit; ``se_method`` names how the standard errors of the
-    estimate were computed."""
+    estimate were computed. A main program also carries ``unmeasured_confounding``, the numbers of
+    its sensitivity to an unmeasured confounder that need the rows."""
     started = time.monotonic()
     result: dict[str, Any] = {
         "experiment_id": program.experiment_id,
@@ -175,6 +236,18 @@ def program_result(
             )
             result["permutation_p"] = None if permutation_p is None else significant(permutation_p)
             result["permutation_floor"] = significant(1 / (permutation_k + 1))
+            if (
+                kind == "main"
+                and not result["fallback"]
+                and (program.family == AnalysisFamily.logistic_regression)
+            ):
+                margin = marginal_effect_of(analysis)
+                if margin is not None:
+                    result["marginal_effect"] = margin
+            if kind == "main":
+                result["unmeasured_confounding"] = _unmeasured_confounding_of(
+                    analysis, AnalysisFamily(result["fallback"] or program.family)
+                )
             result["n_used"] = found.n_used
         used = AnalysisFamily(result["fallback"]) if result["fallback"] else None
         result["diagnostics"] = diagnostics_of(analysis, used)

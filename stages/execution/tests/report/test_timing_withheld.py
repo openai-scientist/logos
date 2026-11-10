@@ -49,7 +49,9 @@ def test_a_supported_verdict_that_the_unconfirmed_columns_change_is_withheld(mon
     assert verdict["planned_verdict"] == "supported"
     assert verdict["verdict"] == "inconclusive"
     assert "tenure, income" in verdict["timing_withheld_reason"]
-    assert "not confirmed" in verdict["statement"] and "changes the verdict" in verdict["statement"]
+    assert "not confirmed" in verdict["statement"]
+    assert "reaches another verdict" in verdict["statement"]
+    assert "supported is withheld as inconclusive" in verdict["statement"]
     assert verdict["next_step"] != "write_paper"
     # the grade sees the withheld verdict, and carries the unconfirmed-label point only once
     assert stored["grades"]["H1-main"]["grade"] != "A"
@@ -90,3 +92,84 @@ def test_only_a_supported_verdict_is_withheld():
     fork = {"experiment_id": FORK_ID, "verdict": "supported"}
     other = {"hypothesis_id": "H1", "verdict": "inconclusive"}
     assert timing_withheld(plan, other, [fork]) is None
+
+
+COLUMN_FORK_ID = "H1-fork-timing_tenure"
+
+
+def plan_with_column_fork(kind="unconfirmed_timing_column"):
+    """The main program holds ``tenure`` (a mediator the dictionary labels before); the fork takes
+    it out."""
+    raw = s.plan_json()
+    main = next(h for h in raw["hypotheses"] if h["id"] == "H1")["program"]
+    fork = {
+        "name": "timing_tenure",
+        "change": "tenure taken out of the planned set",
+        "comparison": kind,
+        "column": "tenure",
+        "program": {**main, "experiment_id": COLUMN_FORK_ID, "covariates": []},
+    }
+    raw["robustness"] = {"H1": {"timing_confirmed": False, "forks": [fork]}}
+    return AnalysisPlan.model_validate(raw)
+
+
+def judged_column(monkeypatch, plan, fork_estimate):
+    results = {
+        "H1-main": s.result("H1-main", "H1", s.EQUIVALENT),
+        "H2-main": s.result("H2-main", "H2", None),
+        "H3-main": s.result("H3-main", "H3", None),
+        COLUMN_FORK_ID: s.result(COLUMN_FORK_ID, "H1", fork_estimate, kind="fork"),
+    }
+    stored = {}
+    monkeypatch.setattr(judging, "plan_of", lambda _ws: plan)
+    monkeypatch.setattr(judging.handoff, "all_results", lambda _ws: results)
+    monkeypatch.setattr(judging, "put", lambda _ws, name, value: stored.update({name: value}))
+    judging.judge_results(None)
+    return next(v for v in stored["verdicts"] if v["experiment_id"] == "H1-main")
+
+
+def test_an_equivalent_verdict_that_the_column_fork_changes_is_withheld(monkeypatch):
+    verdict = judged_column(monkeypatch, plan_with_column_fork(), s.SUPPORTED)
+    assert verdict["planned_verdict"] == "equivalent"
+    assert verdict["verdict"] == "inconclusive"
+    assert "tenure" in verdict["timing_withheld_reason"]
+    assert "equivalent is withheld as inconclusive" in verdict["statement"]
+    # the column is in the planned set and the fork takes it out: the reason says "adjusting for
+    # it" for neither direction
+    assert "adjusting for it" not in verdict["statement"]
+
+
+def test_a_fork_that_puts_the_effect_inside_the_margin_agrees_with_equivalent(monkeypatch):
+    # trivial differs from zero, yet places the effect inside the margin as equivalent does
+    trivial = judged_column(monkeypatch, plan_with_column_fork(), s.TRIVIAL)
+    assert trivial["verdict"] == "equivalent"
+    assert "timing_withheld_reason" not in trivial
+    # positive control: a fork whose interval crosses the margin withholds the same verdict
+    crossing = judged_column(monkeypatch, plan_with_column_fork(), s.INCONCLUSIVE)
+    assert crossing["verdict"] == "inconclusive"
+    assert crossing["planned_verdict"] == "equivalent"
+
+
+def test_an_equivalent_verdict_that_the_timing_fork_agrees_with_is_not_withheld(monkeypatch):
+    # positive control: the same plan withholds once the fork reaches another verdict
+    agreeing = judged_column(monkeypatch, plan_with_column_fork(), s.EQUIVALENT)
+    assert agreeing["verdict"] == "equivalent"
+    assert "timing_withheld_reason" not in agreeing
+    assert (
+        judged_column(monkeypatch, plan_with_column_fork(), s.SUPPORTED)["verdict"] != "equivalent"
+    )
+    silent = judged_column(monkeypatch, plan_with_column_fork(), None)
+    assert silent["verdict"] == "equivalent"
+
+
+def test_an_equivalent_verdict_is_withheld_by_the_fork_that_adds_the_unconfirmed_columns(
+    monkeypatch,
+):
+    verdict, _ = judged(monkeypatch, plan_with(UNCONFIRMED), s.SUPPORTED, main=s.EQUIVALENT)
+    assert verdict["verdict"] == "inconclusive"
+    assert "tenure, income" in verdict["timing_withheld_reason"]
+
+
+def test_a_comparison_fork_of_another_kind_withholds_nothing(monkeypatch):
+    plan = plan_with_column_fork(kind="adjustment_set")
+    assert judged_column(monkeypatch, plan, s.SUPPORTED)["verdict"] == "equivalent"

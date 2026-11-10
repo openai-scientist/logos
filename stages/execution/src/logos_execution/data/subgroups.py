@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 from logos_analysis.program import prepare, significant
 from logos_analysis.registry import Analysis, NotComputedError
+from logos_analysis.registry.contract import differs_in_outcome_units, having
 from logos_analysis.registry.survey import linear_coefficient
 from logos_contract.artifacts import (
     AnalysisFamily,
@@ -26,7 +27,9 @@ from logos_contract.artifacts import (
 from logos_tables.profiling import repeated_units
 
 PROCEDURE = "subgroup_scan"
-LINEAR_FAMILIES = (AnalysisFamily.linear_regression, AnalysisFamily.mean_difference)
+#: The families the scan fits as a linear model: the contract families whose estimate is a
+#: difference in outcome units, plus mean_difference.
+LINEAR_FAMILIES = (*sorted(having(differs_in_outcome_units)), AnalysisFamily.mean_difference)
 NOISE_QUANTILE = 0.95
 NO_BAR_UNDER_DESIGN = (
     "the data card names a survey design. A permutation of the outcome does not follow the "

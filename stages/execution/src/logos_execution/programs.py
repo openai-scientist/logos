@@ -10,17 +10,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from logos_contract.artifacts import DataCard, IndexedExperiment
+from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
 from logos_contract.envelope import EnvelopeEntry, result_sha256
 from logos_contract.handoff import AnalysisPlan
 from logos_engine import EnvelopeRefused, RunContext
 from logos_engine.harness import Workspace
 from logos_engine.publish import PlatformClosed, PlatformError
 
-from logos_execution import names, run_record
+from logos_execution import branches, names, run_record
 from logos_execution.data.controls import control_problem, negative_control_program
 from logos_execution.data.missingness import sensitivity_result
-from logos_execution.data.results import program_result
+from logos_execution.data.results import freedman_lane_body, program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.workspace import (
     DataUnavailable,
@@ -39,6 +39,7 @@ from logos_execution.workspace import (
 )
 
 MAIN, FORK, NEGATIVE_CONTROL, SENSITIVITY = "main", "fork", "negative_control", "sensitivity"
+FREEDMAN_LANE = "freedman_lane"
 CONFIRMATORY, ROBUSTNESS = "confirmatory", "robustness"
 
 
@@ -62,9 +63,10 @@ class Slot:
 def slots(plan: AnalysisPlan, *, sensitivity: bool = False) -> list[Slot]:
     """Per hypothesis in plan order: the main program (confirmatory), its forks, its negative
     control (robustness). With ``sensitivity``, after them and in the same order, the missing-data
-    sensitivity analysis of each main program (robustness); it comes last so that it moves no
-    seed of the programs before it. It is not a program of the plan, so the callers that run or
-    list the plan's programs leave it out."""
+    sensitivity analysis of each main program (robustness), then the Freedman-Lane test of each
+    linear main program with a covariate when the plan registers it (robustness); they come last
+    so that they move no seed of the programs before them. They are not programs of the plan, so
+    the callers that run or list the plan's programs leave them out."""
     found: list[Slot] = []
 
     def add(entry_id: str, hid: str, kind: str, envelope_kind: str, program, variable=None) -> None:
@@ -83,6 +85,18 @@ def slots(plan: AnalysisPlan, *, sensitivity: bool = False) -> list[Slot]:
     for hypothesis in plan.hypotheses if sensitivity else []:
         hid = hypothesis["id"]
         add(f"{hid}-sensitivity", hid, SENSITIVITY, ROBUSTNESS, hypothesis["program"])
+    for hypothesis in (
+        plan.hypotheses if sensitivity and branches.freedman_lane_registered(plan) else []
+    ):
+        main = hypothesis["program"]
+        if main.get("family") == AnalysisFamily.linear_regression and main.get("covariates"):
+            add(
+                f"{hypothesis['id']}-freedman-lane",
+                hypothesis["id"],
+                FREEDMAN_LANE,
+                ROBUSTNESS,
+                main,
+            )
     return found
 
 
@@ -170,12 +184,53 @@ def sensitivity(
     }
 
 
+def freedman_lane(
+    ctx: RunContext, ws: Workspace, slot: Slot, program: IndexedExperiment, card: DataCard
+) -> dict[str, Any]:
+    """The result of the Freedman-Lane test of a linear main program. It has no estimate of its
+    own (``estimate`` is None, so it is no program result); the test sits under
+    ``freedman_lane``. A computation that raises is a gap there, never a failed run."""
+    found = held(ctx, ws)
+    try:
+        body = freedman_lane_body(
+            program,
+            card,
+            found.primary,
+            part_rows(found.labels, names.CONFIRMATION),
+            seed_of(ws, slot),
+            limits_of(ws).permutation_k,
+        )
+    except Exception as error:  # noqa: BLE001 - a failed test is a recorded gap
+        body = {"status": "gap", "gap": f"the test raised {type(error).__name__}"}
+    return {
+        "experiment_id": slot.entry_id,
+        "hypothesis_id": slot.hypothesis_id,
+        "kind": slot.kind,
+        "estimate": None,
+        "not_computed": None,
+        "fallback": None,
+        "diagnostics": [],
+        "permutation_p": None,
+        "permutation_floor": None,
+        "outcome_sd": None,
+        "n_used": 0,
+        "freedman_lane": body,
+    }
+
+
 def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
     """The result of the slot's program on the confirmation part, without its run time."""
     program, card = resolve(ctx, ws, slot)
+    # the merge the sparse branch chose for this program (an extra analysis runs the main program)
+    extra = slot.kind in (SENSITIVITY, FREEDMAN_LANE)
+    program = branches.merged(
+        ws, slot.program["experiment_id"] if extra else slot.entry_id, program
+    )
     found = held(ctx, ws)
     if slot.kind == SENSITIVITY:
         return sensitivity(ctx, ws, slot, program, card)
+    if slot.kind == FREEDMAN_LANE:
+        return freedman_lane(ctx, ws, slot, program, card)
     result = program_result(
         program,
         card,

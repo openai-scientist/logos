@@ -11,13 +11,20 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from logos_contract.artifacts import InfoTier, Signal, SignalKind, SignalRefs, SignalSeverity
+from logos_contract.artifacts import (
+    BLIND_END_ACCEPTED_PARAM,
+    InfoTier,
+    Signal,
+    SignalKind,
+    SignalRefs,
+    SignalSeverity,
+)
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Lock
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Workspace, add_signal
 from pydantic import ValidationError
 
-from logos_execution import names, programs, run_record
+from logos_execution import branches, names, programs, run_record
 from logos_execution.data import lockcheck
 from logos_execution.data.dryrun import dry_run
 from logos_execution.data.missingness import FLAG
@@ -43,7 +50,7 @@ DATASET_ADVICE = "Run the dataset stage first."
 DESIGN_ADVICE = "Run the experiment design stage first."
 #: The run parameter that holds the researcher's reason to run the locked plan as it is although
 #: the stage ended before the unseal on an earlier run.
-ACCEPTED_REASON_PARAM = "blind_end_accepted"
+ACCEPTED_REASON_PARAM = BLIND_END_ACCEPTED_PARAM
 _SHOWN = 3  # problems named in one reason
 NO_LOCK_ADVICE = (
     "The experiment design stage ended without a locked plan. Go back to that stage, finish the "
@@ -170,7 +177,10 @@ def prelude_dry_runs(ctx: RunContext, ws: Workspace) -> None:
     keep = part_rows(found.labels, names.CONFIRMATION)
     cards_of(ctx, ws)
     runs: dict[str, Any] = {}
+    ran: dict[str, Any] = {}
     drift: list[dict[str, Any]] = []
+    tolerance = branches.drift_tolerance(plan, limits.drift_tolerance)
+    sparse_below = branches.sparse_threshold(plan)
     for slot in programs.slots(plan):
         try:
             program, card = programs.resolve(ctx, ws, slot)
@@ -188,19 +198,22 @@ def prelude_dry_runs(ctx: RunContext, ws: Workspace) -> None:
             limits.min_cell,
             planned,
             limits.differential_missing_flag,
+            sparse_below,
         )
         runs[slot.entry_id] = run
-        if run["drift"] is not None and abs(run["drift"]) > limits.drift_tolerance:
+        ran[slot.entry_id] = program
+        if run["drift"] is not None and abs(run["drift"]) > tolerance:
             drift.append(
                 {
                     "experiment_id": slot.entry_id,
                     "drift": run["drift"],
-                    "drift_tolerance": limits.drift_tolerance,
+                    "drift_tolerance": tolerance,
                     "planned_n": planned,
                 }
             )
     put(ws, "dry_runs", runs)
     put(ws, "drift", drift)
+    branches.follow(ws, {s.entry_id: s.hypothesis_id for s in programs.slots(plan)}, ran)
 
 
 def _problems(ws: Workspace) -> list[str]:
@@ -219,6 +232,7 @@ def _problems(ws: Workspace) -> list[str]:
                 if not (e["answer_equal"] and e["golden_equal"])
             )
         )
+    found += [f"the if-then tree sends the stage back: {s}" for s in listing(ws, branches.PROBLEMS)]
     for entry_id, run in mapping(ws, "dry_runs").items():
         reason = run.get("not_derived") or (run.get("flags") or {}).get("not_computed")
         if reason:
@@ -229,11 +243,13 @@ def _problems(ws: Workspace) -> list[str]:
 
 
 def _warnings(ws: Workspace) -> list[tuple[str, str, str]]:
-    """Drift and differential missingness: (object, hypothesis id, sentence). They also occur on
-    sound plans, so they warn and never end the run."""
+    """Drift that no registered branch answered and differential missingness: (object, hypothesis
+    id, sentence). They also occur on sound plans, so they warn and never end the run."""
     hypothesis_of = {s.entry_id: s.hypothesis_id for s in programs.slots(plan_of(ws))}
     found: list[tuple[str, str, str]] = []
     for item in listing(ws, "drift"):
+        if item.get("branch"):
+            continue  # a registered branch answered it
         found.append(
             (
                 "drift",

@@ -14,8 +14,12 @@ from typing import Any
 
 #: The fields a dry-run report may hold: row counts per step, variable kinds with their missing
 #: counts, the missing share per exposure arm (a missing cell, never an outcome value), the drift
-#: of the row count and the run time. ``flags`` holds only why a program could not be built.
-ALLOWED_FIELDS = frozenset({"steps", "variables", "missingness", "flags", "seconds", "drift"})
+#: of the row count, the signals of the if-then tree (the share of incomplete rows and the sparse
+#: levels of the exposure and the covariates) and the run time. ``flags`` holds only why a program
+#: could not be built.
+ALLOWED_FIELDS = frozenset(
+    {"steps", "variables", "missingness", "flags", "seconds", "drift", "signals"}
+)
 #: The only flag a pre-unseal report may carry: the program does not build on these rows.
 ALLOWED_FLAGS = frozenset({"not_computed"})
 #: Names that carry a result or a reading of a model with outcome and exposure, at any depth.

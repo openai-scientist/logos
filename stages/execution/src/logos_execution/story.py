@@ -1,13 +1,15 @@
-"""The story of the stage: the verdict of each hypothesis with its estimate, its grade and the
-reasons for the grade, the certainty cell, Table 1 and the candidates with their tier. Code builds
-it from the objects the judging steps saved. Before the unseal there is no verdict and no
-estimate in the workspace, so the story then holds the decisions and nothing else."""
+"""The story of the stage: the verdict of each hypothesis with its estimate, its grade, the
+certainty word of the grade and the reasons for the grade, the certainty cell, Table 1 and the
+candidates with their tier. Code builds it from the objects the judging steps saved. Before the
+unseal there is no verdict and no estimate in the workspace, so the story then holds the
+decisions and nothing else."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from logos_contract.artifacts import StageStory, Validity
+from logos_contract.artifacts.evidence import CERTAINTY_OF_GRADE
 from logos_engine.harness import StoryBuilder, Workspace
 
 from logos_execution import handoff
@@ -41,6 +43,8 @@ def _verdict(b: StoryBuilder, verdict: dict[str, Any], grade: dict[str, Any], re
     b.fact(f"{p}.verdict", verdict["verdict"], source)
     if cell := verdict.get("certainty_cell"):
         b.fact(f"{p}.certainty_cell", cell, source)
+    if grade:
+        b.fact(f"{p}.certainty", CERTAINTY_OF_GRADE[grade["grade"]], source)
     if estimate := result.get("estimate"):
         for field in _ESTIMATE_FIELDS:
             b.fact(f"{p}.{field}", estimate.get(field), source)

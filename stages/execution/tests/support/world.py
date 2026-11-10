@@ -227,11 +227,14 @@ def build(
     exploration: float = 0.2,
     comparison: bool = False,
     extra: str | None = None,
+    if_then: list[dict[str, Any]] | None = None,
+    power: float = 1.0,
 ) -> World:
     """The world; ``reserve`` is the share of rows held back (0 gives a split with no reserve) and
     ``exploration`` the share the scan reads (0 with no reserve gives a split of kind none).
     With ``comparison`` the plan holds the two adjustment-set forks that the design stage adds to
-    H1; ``extra`` adds the column ``pilot`` (see ``make_frame``)."""
+    H1; ``extra`` adds the column ``pilot`` (see ``make_frame``). ``if_then`` is the tree of the
+    plan and ``power`` the diagnosed power of every hypothesis."""
     folder.mkdir(parents=True, exist_ok=True)
     frame = make_frame(extra=extra)
     primary_csv = frame.to_csv(index=False).encode()
@@ -346,7 +349,7 @@ def build(
         diagnosed[hid] = {
             "twin": {"releases": [f"release-{number}"], "n": TWIN_N, "seed": TWIN_SEED},
             "golden": golden(main, card, drawn, TWIN_SEED),
-            "power": {"n": confirmation_rows, "value": 1.0},
+            "power": {"n": confirmation_rows, "value": power},
         }
         hypotheses.append(
             {
@@ -410,6 +413,7 @@ def build(
         hypotheses=hypotheses,
         robustness=robustness,
         design_diagnosis={"releases": releases, "hypotheses": diagnosed},
+        if_then=if_then or [],
         external_validation={
             "H1": {
                 "column_map": {"group": "grp", "y": "yv", "age": "agev"},

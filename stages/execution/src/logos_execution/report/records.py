@@ -119,9 +119,14 @@ def _scope(
     card: Mapping[str, Any] | None = None,
 ) -> str:
     """The claim scope of a record: the estimand of its hypothesis and the population filters of
-    its program. A candidate card adds its subgroup as one more filter on the modifier."""
+    its program. A candidate card adds its subgroup as one more filter on the modifier; a redesign
+    card names the population of its changed design."""
     estimand = hypothesis.get("estimand") or {}
-    population = list(program.get("population") or [])
+    population = list(
+        (card or {}).get("population")
+        if (card or {}).get("population") is not None
+        else program.get("population") or []
+    )
     if card is not None and card.get("modifier"):
         population.append({"variable": card["modifier"], "levels": [str(card.get("level"))]})
     return claim_scope(estimand.get("effect_measure"), estimand.get("summary_measure"), population)

@@ -22,6 +22,7 @@ from typing import Any
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract import PLATFORM_EXPERIMENT_RESULT, StageModelUse
 from logos_contract.artifacts import ExperimentResultPackage, check_result_package
+from logos_contract.artifacts.experiment_result import Interpretation
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
@@ -32,6 +33,10 @@ from logos_execution.programs import MAIN, slots
 from logos_execution.report.contribution import contribution, contribution_findings, differences
 from logos_execution.report.render import _FLAG_WORDS
 from logos_execution.report.sensitivity import confounding_sensitivity
+from logos_execution.report.strobe import strobe_coverage
+from logos_execution.report.student_loops import forecast_scores, next_study
+from logos_execution.sensitive import FLAG as SENSITIVE_FLAG
+from logos_execution.sensitive import FRAMING
 from logos_execution.workspace import base_seed, lock_of, mapping, plan_of, snapshot_of
 
 PACKAGE_FILE = "experiment_result.json"
@@ -477,7 +482,11 @@ def _added_analyses(
             continue
         program = hypotheses[hid]["program"]
         outcome = _text(program["outcome"])
-        if card.get("kind") == "screen":
+        if card.get("kind") == "redesign":
+            estimand = f"{_text(program['exposure'])} on {outcome}, redesigned"
+            comparison = "the main comparison with the covariates or population the redesign set"
+            method = str(card["confirmation"]["test"].get("metric"))
+        elif card.get("kind") == "screen":
             exposure = _text(card["exposure"])
             estimand = f"association of {outcome} with {exposure}"
             comparison = (
@@ -508,7 +517,8 @@ def _added_analyses(
                 "decision": None,
                 "added_at": (_when(card.get("added_at")) or clock).isoformat(),
                 "reason": "found after the unseal as a post hoc analysis; confirmation tier "
-                f"{candidate.confirmation_tier.value}",
+                f"{candidate.confirmation_tier.value}"
+                + (f"; {card['framing']}" if card.get("framing") else ""),
             }
         )
     return found
@@ -793,6 +803,8 @@ def result_package(
         eid = result["experiment_id"]
         if eid in run_ids and (result.get("estimate") or {}).get("value") is not None:
             comparison(eid, result["estimate"], "primary", f"{eid}", None, result.get("se_method"))
+            if result.get("marginal_effect"):
+                comparisons[-1]["marginal_effect"] = result["marginal_effect"]
         elif eid in run_ids and result.get("not_computed"):
             failed[eid] = _failure(eid, result["not_computed"], attempts, "data")
     for entry in bundle.robustness:
@@ -847,6 +859,30 @@ def result_package(
                 }
             )
 
+    main_p = {
+        r["hypothesis_id"]: (r.get("estimate") or {}).get("p_value")
+        for r in bundle.confirmatory_results
+    }
+    alpha_of = {h["id"]: (h.get("decision_rule") or {}).get("alpha", 0.05) for h in plan.hypotheses}
+    for entry in bundle.robustness:
+        if entry.get("kind") != "freedman_lane":
+            continue
+        hid = entry["hypothesis_id"]
+        found = entry.get("status") == "computed" and main_p.get(hid) is not None
+        agree = found and (entry["p_value"] <= alpha_of[hid]) == (main_p[hid] <= alpha_of[hid])
+        checks.append(
+            {
+                "check_id": entry["experiment_id"],
+                "analysis_id": f"{hid}-analysis",
+                "assumption": "the model's p value and the Freedman-Lane permutation p value of "
+                "the exposure lie on the same side of the level alpha",
+                "status": "not_checked" if not found else ("met" if agree else "violated"),
+                "evidence": f"permutation p {entry['p_value']}, model p {main_p[hid]}"
+                if found
+                else str(entry.get("gap") or "no estimate to compare with"),
+            }
+        )
+
     main_of = {s.hypothesis_id: s.entry_id for s in slots(plan) if s.kind == MAIN}
     compared = {c["comparison_id"] for c in comparisons}
     verdicts: list[dict[str, Any]] = []
@@ -874,6 +910,8 @@ def result_package(
             "analysis_ids": [f"{hid}-analysis"],
             "comparison_ids": [v["experiment_id"]] if v["experiment_id"] in compared else [],
         }
+        if v.get("identification"):  # absent on a bundle judged before identification existed
+            entry["identification"] = v["identification"]
         shown_estimate = (estimates.get(v["experiment_id"]) or {}).get("estimate")
         # absent when the plan hypothesis carries no prior-art summary
         lines = differences(
@@ -914,6 +952,19 @@ def result_package(
             "stamp each candidate with the time it was added",
         )
     added = _added_analyses(bundle, plan, snapshot, clock, missing)
+    flags += [
+        {
+            "flag_id": f"{a['analysis_id']}-{SENSITIVE_FLAG}",
+            "affected_ids": [a["analysis_id"]],
+            "severity": "info",
+            "rationale": FRAMING,
+        }
+        for a in added
+        if any(
+            f"cand-{c.claim_key}" == a["analysis_id"] and c.details.get("card", {}).get("framing")
+            for c in bundle.candidates
+        )
+    ]
 
     # provenance
     data: list[dict[str, Any]] = []
@@ -1029,6 +1080,8 @@ def result_package(
             "added_analyses": added,
             "verdicts": verdicts,
             "confounding_sensitivity": confounding_sensitivity(plan, bundle, compared),
+            "forecast_scores": forecast_scores(plan, lock, bundle),
+            "next_study": next_study(plan, snapshot, bundle),
         },
         "artifacts": [],
         "figures": _figures(plan, bundle, flow, compared, units, hypothesis_of),
@@ -1054,6 +1107,9 @@ def result_package(
             "checksum_failures": [],
             "warnings": warnings,
         },
+        "strobe": strobe_coverage(
+            package, plan.model_dump(mode="json"), snapshot.model_dump(mode="json")
+        ),
     }
     return _finish(ExperimentResultPackage.model_validate(package))
 
@@ -1262,6 +1318,10 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
             question,
             models=ws.ctx.request.inputs.stage_models,
         )
+        if built is not None and (written := ws.get("interpretation")) is not None:
+            reading = Interpretation.model_validate(written)
+            results = built.results.model_copy(update={"interpretation": reading})
+            built = built.model_copy(update={"results": results})
     except (KeyError, TypeError, ValueError) as exc:
         reason = f"no result package for the writing stage: {type(exc).__name__}: {str(exc)[:300]}"
         ws.put(_PACKAGE_GAP, reason, Actor.code)

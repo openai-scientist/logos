@@ -105,6 +105,25 @@ def test_a_fork_inside_the_planned_interval_changes_nothing(monkeypatch):
     assert got == grade0
 
 
+def test_a_flip_that_keeps_both_intervals_inside_the_margin_costs_no_point(monkeypatch):
+    # the margin of H1 is 0.5; the planned interval and the fork's both lie inside it, on
+    # opposite signs and apart, so both sets say the difference is smaller than the margin
+    plan = plan_with(wide_adjustment=1)
+    inside = s.estimate(-0.3, -0.45, -0.2, 0.001)
+    no_fork, grade0 = judged(monkeypatch, results_of(s.EQUIVALENT), plan_with())
+    verdict, got = judged(monkeypatch, results_of(s.EQUIVALENT, wide_adjustment=inside), plan)
+    assert ADJUSTMENT_FLIPS not in verdict["flags"] and "adjustment_note" not in verdict
+    assert "adjustment_dependent" in verdict["flags"]
+    assert got["points"] == grade0["points"]
+    assert not any("inconsistent" in r for r in got["reasons"])
+    # positive control: the same planned set against a fork whose interval crosses the margin
+    crossing = s.estimate(-0.4, -0.7, -0.1, 0.01)
+    verdict, got = judged(monkeypatch, results_of(s.EQUIVALENT, wide_adjustment=crossing), plan)
+    assert ADJUSTMENT_FLIPS in verdict["flags"]
+    assert got["points"] == grade0["points"] - 1
+    assert no_fork["verdict"] == "equivalent"
+
+
 def test_a_flag_of_the_old_kind_alone_costs_no_point(monkeypatch):
     # the fork reaches another verdict (trivial) while its estimate stays inside the interval
     verdict0, grade0 = baseline(monkeypatch)

@@ -29,3 +29,6 @@ class ExecutionSettings(BaseModel):
     # a screened pair is a candidate only above this effect, in standard deviations of the outcome
     scan_margin: float = Field(0.2, ge=0)
     scan_min_rows: int = Field(30, ge=5)  # complete rows a screened test needs
+    # redesigns of a main analysis that a run may test on the reserve rows; the e-Bonferroni family
+    # of the reserve rows counts them in advance (a starting value until calibration)
+    redesigns_on_reserve: int = Field(1, ge=0)

@@ -55,6 +55,26 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A variant picked after seeing the results can be bent toward a wanted answer. Read "
         "it as a lead only.",
     ),
+    "execution.interpret": Checkpoint(
+        decides="Write the competing explanations of each main result.",
+        why="A result can have several explanations besides the one you hoped for. Naming them, "
+        "with the test that tells them apart, shows what to check before you believe it.",
+        if_approved="One model call writes the explanations, and code checks that each one cites "
+        "records of the run and holds no number of its own. If a check still fails after one "
+        "retry, the failure is kept as a finding and no explanation is stored.",
+        risk="The explanations are the model's reading, not a result. They change no verdict, "
+        "grade or next step.",
+    ),
+    "execution.redesign": Checkpoint(
+        decides="Test a changed design of a main analysis on the rows kept in reserve.",
+        why="After the results are open you may see a better way to ask the same question. The "
+        "reserve rows are the only rows no one has looked at.",
+        if_approved="Code runs the changed design once on the reserve rows and corrects the "
+        "result for every test that the reserve rows may see. It gets a tier like a candidate. "
+        "It is a lead, never a confirmatory verdict.",
+        risk="The reserve rows are used up by this test, and the run may redesign only as often "
+        "as the settings allow. A weak design cannot be tried again on fresh rows.",
+    ),
     "execution.deviate": Checkpoint(
         decides="Record a departure from the locked plan.",
         why="A plan that changes silently cannot be trusted. A recorded departure keeps the "

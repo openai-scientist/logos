@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from logos_analysis.registry.contract import version_of
 from logos_contract.handoff import (
     AnalysisPlan,
     DatasetSnapshot,
@@ -91,6 +92,56 @@ def _describe_deviation(
     return described
 
 
+#: The type of the deviation code records when a program's family runs another method version
+#: than the plan was locked on.
+METHOD_VERSION = "method_version"
+
+
+def method_version_deviations(plan: AnalysisPlan) -> list[dict[str, Any]]:
+    """One deviation per family and locked method version that differs from the version the
+    registry runs now, naming every program that recorded it. A program that recorded no version
+    is not compared: its family has no method contract, or the plan predates method versions."""
+    programs = [
+        program
+        for hypothesis in plan.hypotheses
+        for program in [
+            hypothesis["program"],
+            *(
+                f["program"]
+                for f in (plan.robustness.get(hypothesis["id"]) or {}).get("forks") or []
+            ),
+        ]
+    ]
+    changed: dict[tuple[str, int], list[str]] = {}
+    for program in programs:
+        locked = program.get("method_version")
+        if locked is not None and locked != version_of(program.get("family")):
+            changed.setdefault((program["family"], locked), []).append(program["experiment_id"])
+    found: list[dict[str, Any]] = []
+    for (family, locked), ids in changed.items():
+        current = version_of(family)
+        now = (
+            f"the registry now runs version {current}"
+            if current is not None
+            else "the registry no longer has a method contract for it"
+        )
+        found.append(
+            {
+                "kind": METHOD_VERSION,
+                "type": METHOD_VERSION,
+                "family": family,
+                "locked_version": locked,
+                "registry_version": current,
+                "programs": ids,
+                "reason": (
+                    f"The plan was locked on method version {locked} of {family} "
+                    f"({', '.join(ids)}); {now}, and the programs ran on it."
+                ),
+            }
+        )
+    return found
+
+
 def _robustness(
     verdicts: Sequence[Mapping[str, Any]],
     results: Mapping[str, Mapping[str, Any]],
@@ -139,6 +190,15 @@ def _robustness(
                     "kind": "missing_data_sensitivity",
                     "hypothesis_id": result["hypothesis_id"],
                     **result["sensitivity"],
+                }
+            )
+        if result.get("kind") == "freedman_lane":
+            entries.append(
+                {
+                    "kind": "freedman_lane",
+                    "hypothesis_id": result["hypothesis_id"],
+                    "experiment_id": result["experiment_id"],
+                    **result["freedman_lane"],
                 }
             )
     for hid, evalue in evalues.items():
@@ -205,6 +265,7 @@ def build_bundle(
     deviations = [_describe_deviation(e, wording, verdict_of, grades_of) for e in deviation_log]
     if why is not None:
         deviations.append({"kind": "next_step", "type": "next_step", "reason": why})
+    deviations += method_version_deviations(plan)
     return EvidenceBundle(
         id=bundle_id,
         version=version,
