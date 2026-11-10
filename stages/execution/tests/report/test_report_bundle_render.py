@@ -7,8 +7,15 @@ from logos_contract.handoff import EvidenceBundle, NextStepKind, content_hash
 
 from logos_execution.report.bundle import _robustness
 from logos_execution.report.iceman import rate
+from logos_execution.report.judge import _WITHOUT_MARGIN
 from logos_execution.report.package import replicator_report
-from logos_execution.report.render import fmt, results_md
+from logos_execution.report.render import (
+    _PLAIN_VERDICT,
+    _margin_note,
+    _plain_claim,
+    fmt,
+    results_md,
+)
 from tests.report import scenario
 from tests.report import support as s
 
@@ -107,7 +114,7 @@ def test_the_report_names_every_hypothesis_verdict_and_grade():
     assert "Confounding E-value for H1" in text and "explain the estimate away" in text
     assert "Negative control for H1" in text
     assert "age tertiles" in text and "rank_family used" in text
-    assert "Next step: write the paper (write_paper)" in text
+    assert "Next step: Write the paper." in text
 
 
 def test_the_report_opens_with_one_summary_row_per_hypothesis():
@@ -119,7 +126,7 @@ def test_the_report_opens_with_one_summary_row_per_hypothesis():
         hid = verdict["hypothesis_id"]
         row = next(line for line in summary.splitlines() if line.startswith(f"| {hid} |"))
         assert f"| {verdict['verdict']} |" in row and f"| {bundle.grade[hid]['grade']} |" in row
-    assert "- Replicator:" in summary and "- Next step: write the paper" in summary
+    assert "- Replicator:" in summary and "- Next step: Write the paper." in summary
     validations = [e for e in bundle.robustness if e.get("kind") == "validation"]
     assert validations
     for entry in validations:
@@ -148,11 +155,15 @@ def test_the_report_says_plainly_that_an_unsealed_tier_is_weaker():
     assert "weaker" not in reserve and "weaker than a reserve or replicated" in touched
 
 
-def test_every_number_in_the_report_is_a_number_of_the_bundle():
+def test_every_number_in_the_report_is_a_number_of_the_bundle_or_the_plan():
     bundle, _ = scenario.bundle()
-    text = results_md(bundle, s.plan())
-    # the confidence level of the registry, printed in the interval headers
-    allowed = bundle_numbers(bundle) | {f"{CI_LEVEL * 100:.0f}"}
+    plan = s.plan()
+    text = results_md(bundle, plan)
+    # the confidence level of the registry, printed in the interval headers; the margins and the
+    # size of the family, which the plan fixed before any result
+    margins = {fmt(h["decision_rule"].get("sesoi")) for h in plan.hypotheses}
+    family = {fmt(len(plan.family_structure.get("order") or []))}
+    allowed = bundle_numbers(bundle) | {f"{CI_LEVEL * 100:.0f}"} | margins | family
     stray = [n for n in NUMBER.findall(text) if n not in allowed]
     assert stray == []
     assert NUMBER.findall(text)  # the check saw numbers
@@ -229,13 +240,46 @@ def test_a_signal_set_aside_shows_its_reason_in_the_ledger_table():
     assert "| set aside: the level merges many small countries |" in text
 
 
-def test_only_reserve_and_replicated_candidates_count_as_confirmed():
+def test_only_reserve_and_replicated_candidates_are_called_held_back():
     bundle, _ = scenario.bundle()
     summary = results_md(bundle, s.plan()).split("## Summary", 1)[1].split("\n## ", 1)[0]
     line = next(x for x in summary.splitlines() if x.startswith("- Candidates from the"))
-    confirmed, weaker = line.split("weaker tier", 1)
-    assert "1 confirmed" in confirmed and "remotework*country|jobsat|>0" in confirmed
-    assert "remotework*orgsize" not in confirmed and "remotework*orgsize" in weaker
+    strong, weaker = line.split("checked only on rows already opened", 1)
+    assert "confirmed" not in line and "|" not in line
+    assert "1 held on rows kept back" in strong and "remotework*country and jobsat" in strong
+    assert "remotework*orgsize" not in strong and "remotework*orgsize" in weaker
+
+
+def test_the_exploration_findings_are_grouped_by_how_strongly_they_hold():
+    bundle, _ = scenario.bundle()
+    found = results_md(bundle, s.plan()).split("## What this study found", 1)[1]
+    found = found.split("## Summary", 1)[0]
+    held, weaker = (
+        next(x for x in found.splitlines() if x.startswith(f"- {head}"))
+        for head in ("Held on rows kept back", "Checked only on rows already opened")
+    )
+    assert "remotework*country and jobsat (higher with higher)" in held
+    assert "remotework*orgsize" in weaker and "remotework*orgsize" not in held
+    assert "|" not in found.split("worth a new study", 1)[1]
+    assert "none of them shows that one causes the other" in found
+
+
+def test_a_p_value_below_one_in_a_thousand_reads_as_a_bound_and_the_stored_number_is_kept():
+    from logos_execution.report.judge import p_text
+    from logos_execution.report.render import fmt_p
+
+    assert p_text(0.0) == "< 0.001" and p_text(8.4e-90) == "< 0.001"
+    assert p_text(0.0214) == "0.0214" and p_text(0.001) == "0.001"
+    assert fmt_p(0.0) == "< 0.001" and fmt_p(3.373e-156) == "< 0.001"
+    assert fmt_p(0.02145) == "0.02145" and fmt_p(None) == "none"
+    bundle, _ = scenario.bundle()
+    results = [dict(r) for r in bundle.confirmatory_results]
+    results[0]["estimate"] = {**results[0]["estimate"], "p_value": 0.0}
+    tiny = bundle.model_copy(update={"confirmatory_results": results})
+    text = results_md(tiny, s.plan())
+    row = next(x for x in text.splitlines() if x.startswith("| H1-main |"))
+    assert "| < 0.001 |" in row and "| 0 |" not in row
+    assert tiny.confirmatory_results[0]["estimate"]["p_value"] == 0.0
 
 
 def test_a_replicator_that_did_not_run_is_not_presented_as_a_run():
@@ -379,6 +423,26 @@ def test_the_report_says_when_a_flag_changed_the_next_step():
     assert "the flag x changes it to revise_plan" in results_md(bundle, p["plan"])
 
 
+def test_the_next_step_reads_as_advice_with_the_reason_from_the_note():
+    verdicts = scenario.parts()["verdicts"]
+    primary = next(
+        v for v in verdicts if v["gate"] == "primary" and v["experiment_id"] == "H1-main"
+    )
+    primary["next_step"] = "replicate"
+    primary["next_step_note"] = (
+        "the table of the hypothesis gives write_paper; the failed requirement dataset_fitness "
+        "changes it to replicate: the claim rests on a requirement that was not met"
+    )
+    bundle, p = scenario.bundle(verdicts=verdicts)
+    text = results_md(bundle, p["plan"])
+    line = next(x for x in text.splitlines() if x.startswith("- Next step:"))
+    assert line == (
+        "- Next step: Replicate the result on new data. The table alone would say to write the "
+        "paper, but the claim rests on a requirement that was not met."
+    )
+    assert bundle.next_step is NextStepKind.replicate and "(replicate)" not in text
+
+
 def _with_sensitivity(entry):
     bundle, p = scenario.bundle()
     robustness = [*bundle.robustness, {"kind": "missing_data_sensitivity", **entry}]
@@ -409,6 +473,31 @@ def test_the_report_prints_the_pooled_grid_beside_the_complete_case_estimate_and
     assert "Tipping point: the estimate no longer reaches" in text
 
 
+def test_with_no_tipping_point_the_report_states_the_range_tried_against_the_margin():
+    grid = [
+        {"delta_sd": d, "estimate": e, "ci_low": 0, "ci_high": 1, "p_value": 0.01}
+        for d, e in ((-1.0, 0.36), (0.0, 0.40), (1.0, 0.42))
+    ]
+    bundle, p = _with_sensitivity(
+        {
+            "hypothesis_id": "H1",
+            "status": "done",
+            "incomplete_share": 0.35,
+            "imputations": 20,
+            "outcome_sd": 1.1,
+            "sesoi": 0.2,
+            "complete_case": {"estimate": 0.4},
+            "grid": grid,
+            "tipping_point_sd": None,
+        }
+    )
+    text = results_md(bundle, p["plan"])
+    line = next(r for r in text.splitlines() if "Tipping point:" in r)
+    assert "shifts of -1 to 1 standard deviations" in line
+    assert "between 0.36 and 0.42" in line and "spread of 0.3 of the margin 0.2" in line
+    assert "none in the grid" not in text
+
+
 def test_the_report_says_why_a_sensitivity_analysis_did_not_run():
     for entry, words in (
         ({"status": "not_needed", "incomplete_share": 0.01, "share_at": 0.05}, "not run"),
@@ -430,3 +519,118 @@ def test_a_covariate_difference_of_the_incomplete_rows_is_printed():
     assert "Complete rows against incomplete rows: rows left out differ on 'age'." in results_md(
         bundle, p["plan"]
     )
+
+
+def test_the_report_opens_with_the_answer_in_plain_words():
+    bundle, _ = scenario.bundle()
+    plan = s.plan()
+    text = results_md(bundle, plan)
+    found = text.split("## What this study found", 1)[1].split("## Summary", 1)[0]
+    statement = plan.hypotheses[0]["statement"]
+    assert statement and statement in found
+    assert any(words in found for words in _PLAIN_VERDICT.values())
+    assert text.index("## What this study found") < text.index("## Summary")
+    assert found.count("Requirements of earlier stages") <= 1
+
+
+def test_an_equivalence_verdict_is_worded_as_an_association_within_the_plan_margin():
+    words = _PLAIN_VERDICT["equivalent"]
+    assert "within the margin the plan set" in words and "not adjusted for unmeasured" in words
+    assert "no effect that matters" not in words
+    convention = {"decision_rule": {"sesoi_source_kind": "convention"}}
+    assert "generic convention" in _margin_note("equivalent", convention)
+    assert _margin_note("equivalent", {"decision_rule": {"sesoi_source_kind": "literature"}}) == ""
+    assert _margin_note("supported", convention) == ""
+
+
+def test_a_trivial_verdict_is_not_worded_as_a_real_effect():
+    words = _PLAIN_VERDICT["trivial"]
+    assert "differs from zero" in words and "whole interval lies inside the margin" in words
+    assert "too small to matter" in words and "real" not in words
+    assert "There is an effect" not in words
+
+
+def test_every_verdict_of_the_tables_has_plain_words():
+    assert {*_WITHOUT_MARGIN, "not_computed"} <= set(_PLAIN_VERDICT)
+
+
+def test_a_claim_key_reads_as_words():
+    assert _plain_claim("sleep|wellbeing|<0") == "sleep and wellbeing (higher with lower)"
+    assert _plain_claim("tutoring|exam|>0") == "tutoring and exam (higher with higher)"
+    assert _plain_claim("remote*country|jobsat") == "remote*country and jobsat"
+    assert _plain_claim("alone") == "alone"
+
+
+def test_the_report_states_once_how_the_standard_errors_were_computed():
+    bundle, _ = scenario.bundle()
+    assert "## Standard errors" not in results_md(bundle, s.plan())
+    clustered = [
+        {**r, "se_method": "cluster_cr1", "permutation_units": {"column": "pupil", "n_units": 41}}
+        for r in bundle.confirmatory_results
+    ]
+    text = results_md(bundle.model_copy(update={"confirmatory_results": clustered}), s.plan())
+    assert text.count("## Standard errors") == 1
+    assert "clustered by pupil (41 units)" in text
+
+
+REPEAT_NOTE = (
+    "rows repeat one unit: student_id (7879 units in 8000 rows), so the table is in long or panel "
+    "format; the linear and logistic regressions cluster their standard errors by the unit"
+)
+
+
+def _with_repeat_note(bundle, results):
+    grade = {key: {**g, "notes": [REPEAT_NOTE]} for key, g in bundle.grade.items()}
+    return bundle.model_copy(update={"grade": grade, "confirmatory_results": results})
+
+
+def test_the_repeat_note_gives_way_when_the_analysed_rows_hold_each_unit_once():
+    bundle, _ = scenario.bundle()
+    robust = [{**r, "se_method": "hc3"} for r in bundle.confirmatory_results]
+    text = results_md(_with_repeat_note(bundle, robust), s.plan())
+    assert "after the cleaning recipe each student_id has one row" in text
+    assert "so standard errors do not need clustering" in text
+    assert "rows repeat one unit" not in text and "cluster their standard errors" not in text
+
+
+def test_the_repeat_note_stays_when_the_analysis_clustered_or_did_not_say():
+    bundle, _ = scenario.bundle()
+    clustered = [
+        {**r, "se_method": "cluster_cr1", "permutation_units": {"column": "pupil", "n_units": 41}}
+        for r in bundle.confirmatory_results
+    ]
+    unsaid = [{**r, "se_method": "model"} for r in bundle.confirmatory_results]
+    for results in (clustered, unsaid):
+        text = results_md(_with_repeat_note(bundle, results), s.plan())
+        assert "rows repeat one unit: student_id (7879 units in 8000 rows)" in text
+        assert "do not need clustering" not in text
+
+
+def test_the_report_names_what_the_hypothesis_stage_did_not_study():
+    bundle, _ = scenario.bundle()
+    plan = s.plan().model_copy(
+        update={
+            "not_studied": [
+                {"target": "sleep x wellbeing", "reason": "the researcher cared about exams"},
+                {"target": "tutoring_attended", "reason": "no card links it to an outcome"},
+            ]
+        }
+    )
+    text = results_md(bundle, plan)
+    section = text.split("## Not studied", 1)[1].split("\n## ", 1)[0]
+    assert "- sleep x wellbeing: the researcher cared about exams" in section
+    assert "- tutoring_attended: no card links it to an outcome" in section
+    assert text.index("## Not studied") < text.index("## Next step")
+
+
+def test_a_plan_with_nothing_left_out_has_no_not_studied_section():
+    bundle, _ = scenario.bundle()
+    assert "Not studied" not in results_md(bundle, s.plan())
+
+
+def test_a_long_not_studied_list_is_cut_and_says_how_many_more():
+    bundle, _ = scenario.bundle()
+    items = [{"target": f"col{i}", "reason": "left out"} for i in range(15)]
+    text = results_md(bundle, s.plan().model_copy(update={"not_studied": items}))
+    assert "- col11: left out" in text and "col12" not in text
+    assert "- and 3 more, listed in the hypothesis set" in text

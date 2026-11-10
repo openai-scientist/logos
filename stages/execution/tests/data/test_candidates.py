@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from logos_execution.data.candidates import confirm, replicate, untouched
+from logos_execution.data.candidates import confirm, replicate, reserve_only, untouched
 from logos_execution.data.subgroups import interaction_scan
 from tests.data.builders import clustered, program, survey, survey_card
 
@@ -107,6 +107,20 @@ def test_a_candidate_replicates_when_the_validation_rows_agree():
     fake = replicate(this, survey(n=4000, seed=9), this["program"], **kwargs)
     assert real["tier"] == "replicated"
     assert fake["tier"] is None
+
+
+def test_a_validation_model_missing_a_covariate_cannot_set_the_replicated_tier():
+    kwargs = dict(card=survey_card(), modifier="site", level="s", alpha=ALPHA, seed=1)
+    this = _candidate()
+    real = replicate(
+        this, survey(n=4000, interaction=("s", 0.8), seed=9), this["program"], **kwargs
+    )
+    assert real["tier"] == "replicated"
+    assert reserve_only(real, [])["tier"] == "replicated"
+    held = reserve_only(real, ["age"])
+    assert held["tier"] is None and held["p_one_sided"] == real["p_one_sided"]
+    assert "leaves out age" in held["reason"] and "stays reserve" in held["reason"]
+    assert reserve_only({"tier": None}, ["age"]) == {"tier": None}
 
 
 RELEASES = [

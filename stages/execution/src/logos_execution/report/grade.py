@@ -25,6 +25,7 @@ def grade(
     exploratory: bool,
     limitations: Sequence[str] = (),
     failed_musts: Sequence[FailedMust] = (),
+    notes: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The grade, its points and one reason for every point lost. A flag costs a point except
     ``fallback_used``, which is a declared, planned step, and ``adjustment_dependent``, a
@@ -32,7 +33,9 @@ def grade(
     tipping point of the missing-data sensitivity analysis, or an imputation that failed) costs a
     point and its reason is the limitation's own text. Each failed requirement of an earlier stage
     costs a point and its reason is its own line; the grade then lists them under
-    ``failed_musts``. A verdict that is not computed has no result to rest on and is grade D."""
+    ``failed_musts``. A limit of the data that fails no requirement is a note: it costs no point
+    and the grade lists it under ``notes``. A verdict that is not
+    computed has no result to rest on and is grade D."""
     if verdict == "not_computed":
         return {
             "grade": "D",
@@ -64,6 +67,8 @@ def grade(
         "points": points,
         "reasons": reasons,
     }
+    if notes:
+        result["notes"] = list(notes)
     if failed_musts:
         result["failed_musts"] = [must.as_dict() for must in failed_musts]
     return result

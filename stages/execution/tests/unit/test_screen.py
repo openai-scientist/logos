@@ -1,15 +1,19 @@
 """The exposure screen: code tests every column against each outcome of the plan right after the
 unseal, controls the false discovery rate, and makes a candidate of what stays under it."""
 
+import copy
 import json
 
+import numpy as np
 import pytest
 from logos_contract.artifacts.project import ProjectViews, TriedCount
+from logos_contract.handoff import AnalysisPlan, DatasetSnapshot
 
 from logos_execution import screening
-from logos_execution.data.screen import SCREEN, level_of
+from logos_execution.data.screen import SCREEN, adjustment, level_of, reaches_margin, screen
 from logos_execution.data.subgroups import PROCEDURE
 from logos_execution.workspace import lock_of, mapping, put
+from tests.data.builders import clustered
 from tests.support import world
 
 
@@ -81,12 +85,20 @@ def test_the_screen_runs_only_after_the_unseal_and_only_once(planted):
     assert ws.get("screen")["mark"] == 1 and json.loads(first)["tests"] == ws.get("screen")["tests"]
 
 
+def test_exploring_runs_a_screen_that_is_missing_after_a_restart(planted):
+    ctx, ws = unsealed(planted)
+    put(ws, "screen", None)
+    world.call(ctx, ws, "explore", hypothesis_id="H1")
+    assert ws.get("screen")["ran"] is True
+
+
 def test_the_record_holds_names_numbers_and_levels_of_candidates_only(planted):
     ctx, ws = unsealed(planted)
     screen = ws.get("screen")
     assert set(screen) == {
         "ran", "fdr", "prior_scans", "level", "margin", "rows", "outcomes", "adjusted_for",
-        "cluster", "exposures", "tests", "skipped", "in_plan", "candidates", "room",
+        "cluster", "exposures", "tests", "skipped", "in_plan", "near_copy_pairs",
+        "explained_pairs", "candidates", "room",
     }  # fmt: skip
     for entry in [*screen["in_plan"], *screen["candidates"]]:
         assert {"estimate", "p_value", "q_value", "n", "effect"} <= set(entry)
@@ -215,3 +227,128 @@ def test_the_bundle_lists_the_screen_under_the_exploration(planted):
     assert "Exposure screen." in text and "pilot and y" in text
     assert "association" in text and "post hoc" in text
     assert [c.confirmation_tier.value for c in bundle.candidates] == ["replicated"]
+
+
+def test_an_effect_is_ruled_out_only_when_its_whole_interval_is_below_the_margin():
+    near = {"estimate": 2.0, "se": 0.2, "effect": 0.19}
+    assert reaches_margin(near, 0.2)
+    assert not reaches_margin({"estimate": 2.0, "se": 0.02, "effect": 0.15}, 0.2)
+    assert reaches_margin({"estimate": -2.0, "se": 0.2, "effect": 0.19}, 0.2)
+
+
+def _copy_plan(w, fork_covariates):
+    """The plan of ``w`` with a comparison fork of H1 that adjusts for ``fork_covariates``."""
+    plan = AnalysisPlan.model_validate(copy.deepcopy(w.plan))
+    fork = copy.deepcopy(plan.robustness["H1"]["forks"][0])
+    fork.update({"name": "wide_adjustment", "comparison": "adjustment_set"})
+    fork["program"]["covariates"] = fork_covariates
+    plan.robustness["H1"]["forks"].append(fork)
+    return plan
+
+
+def test_the_adjustment_leaves_out_the_covariates_of_a_comparison_fork(planted):
+    without = adjustment(AnalysisPlan.model_validate(planted.plan), planted.frame)
+    plan = _copy_plan(planted, ["age", "site", "w"])
+    assert adjustment(plan, planted.frame) == without == {"y": ["age"], "z": []}
+    # positive control: a fork of the agent without the key still counts
+    del plan.robustness["H1"]["forks"][-1]["comparison"]
+    assert adjustment(plan, planted.frame)["y"] == ["age", "site", "w"]
+
+
+def test_a_real_effect_is_a_candidate_although_a_comparison_fork_holds_a_copy_of_the_outcome(
+    planted,
+):
+    frame = planted.frame.copy()
+    noise = np.random.default_rng(3).normal(0, 0.02, len(frame))
+    frame["y_copy"] = (frame["y"] + noise).round(4)
+    plan = _copy_plan(planted, ["age", "y_copy"])
+    keep = np.ones(len(frame), dtype=bool)
+    snapshot = DatasetSnapshot.model_validate(planted.snapshot)
+    found = screen(
+        frame, keep, plan, snapshot, fdr=0.05, margin=0.2, min_rows=30, min_cell=5, prior_scans=0
+    )
+    assert found["adjusted_for"]["y"] == ["age"]
+    assert any(c["exposure"] == "pilot" and c["outcome"] == "y" for c in found["candidates"])
+
+
+def _with_near_copy(w, frame):
+    snapshot = DatasetSnapshot.model_validate(
+        {
+            **w.snapshot,
+            "profile": {
+                "anomalies": [
+                    {"id": "near_copy:y+y_copy", "kind": "near_copy", "columns": ["y_copy", "y"]}
+                ]
+            },
+        }
+    )
+    plan = AnalysisPlan.model_validate(copy.deepcopy(w.plan))
+    keep = np.ones(len(frame), dtype=bool)
+    return screen(
+        frame, keep, plan, snapshot, fdr=0.05, margin=0.2, min_rows=30, min_cell=5, prior_scans=0
+    )
+
+
+def test_an_outcome_and_its_near_copy_are_listed_and_never_a_candidate(planted):
+    frame = planted.frame.copy()
+    frame["y_copy"] = (frame["y"] + np.random.default_rng(3).normal(0, 0.02, len(frame))).round(4)
+    frame["y_lookalike"] = (
+        frame["y"] + np.random.default_rng(4).normal(0, 0.02, len(frame))
+    ).round(4)
+    found = _with_near_copy(planted, frame)
+    assert [(r["exposure"], r["outcome"]) for r in found["near_copy_pairs"]] == [("y_copy", "y")]
+    pairs = {(c["exposure"], c["outcome"]) for c in found["candidates"]}
+    assert ("y_copy", "y") not in pairs
+    # positive controls: the same copy not named by the snapshot, and the planted effect, stay
+    assert ("y_lookalike", "y") in pairs and ("pilot", "y") in pairs
+
+
+def _with_common_cause(w, frame):
+    snapshot = DatasetSnapshot.model_validate(copy.deepcopy(w.snapshot))
+    plan = AnalysisPlan.model_validate(copy.deepcopy(w.plan))
+    keep = np.ones(len(frame), dtype=bool)
+    return screen(
+        frame, keep, plan, snapshot, fdr=0.05, margin=0.2, min_rows=30, min_cell=5, prior_scans=0
+    )
+
+
+def test_a_pair_a_measured_common_cause_explains_is_listed_and_a_real_effect_stays(planted):
+    rng = np.random.default_rng(5)
+    frame = planted.frame.copy()
+    # the outcome moves with the common cause, the fake exposure follows it and does nothing
+    cause = (frame["y"] - frame["y"].mean()) / frame["y"].std()
+    frame["cause"] = (cause + rng.normal(0, 1.0, len(frame))).round(4)
+    frame["follows"] = (frame["cause"] + rng.normal(0, 1.0, len(frame))).round(4)
+    record = _with_common_cause(planted, frame)
+    explained = {(p["exposure"], p["outcome"]): p for p in record["explained_pairs"]}
+    pairs = {(c["exposure"], c["outcome"]) for c in record["candidates"]}
+    assert ("follows", "y") in explained and ("follows", "y") not in pairs
+    assert "cause" in explained[("follows", "y")]["tied_columns"]
+    assert abs(explained[("follows", "y")]["refit_estimate"]) < abs(
+        explained[("follows", "y")]["estimate"]
+    )
+    # positive controls: the cause itself and the planted effect stay candidates
+    assert ("cause", "y") in pairs and ("pilot", "y") in pairs
+
+
+def test_results_name_a_pair_that_a_common_cause_explains():
+    from logos_execution.report.render import _screen_lines
+
+    pair = {
+        "exposure": "visits", "outcome": "change", "estimate": -1.1, "q_value": 1e-5, "n": 900,
+        "tied_columns": ["baseline"], "refit_estimate": -0.01, "refit_p_value": 0.8, "refit_n": 900,
+    }  # fmt: skip
+    bundle = type(
+        "Bundle",
+        (),
+        {"diagnostics": [{"kind": "exposure_screen", "ran": True, "explained_pairs": [pair]}]},
+    )()
+    text = "\n".join(_screen_lines(bundle))
+    assert "visits and change (estimate -1.1, then -0.01 with baseline)" in text
+
+
+def test_the_validation_test_clusters_by_the_unit_the_table_repeats():
+    frame = clustered(3, clusters=20, size=5)
+    assert screening.validation_cluster(frame, {"group", "y"}) == "school_id"
+    assert screening.validation_cluster(frame, {"school_id", "y"}) is None
+    assert screening.validation_cluster(frame.drop(columns="school_id"), {"y"}) is None

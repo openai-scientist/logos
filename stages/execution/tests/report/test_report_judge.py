@@ -145,6 +145,13 @@ def test_placeholders_are_filled_with_three_significant_digits():
     assert "{{" not in h1["statement"] and h1["unresolved"] == []
 
 
+def test_a_p_value_below_one_in_a_thousand_reads_as_a_bound_in_the_statement():
+    est = s.estimate(0.81234, 0.61234, 1.01234, 0.0)
+    [h1, *_] = judge(s.plan(), results_with(est))
+    assert "< 0.001" in h1["statement"] and "p value 0 " not in h1["statement"]
+    assert h1["p"] == 0.0
+
+
 def test_an_unknown_placeholder_stays_as_written_and_is_listed():
     raw = s.plan_json()
     raw["hypotheses"][0]["interpretation"][0]["statement"] = "est {{ref:H1.estimate}} {{ref:H9.x}}"
@@ -546,10 +553,30 @@ def test_the_negative_control_wins_over_not_robust():
     assert flagged(["not_robust", "negative_control_associated"])["next_step"] == "revise_plan"
 
 
-@pytest.mark.parametrize("flag_names", [[], ["bad_diagnostic"], ["permutation_disagrees"]])
+@pytest.mark.parametrize("flag_names", [[], ["fallback_used"], ["adjustment_dependent"]])
 def test_other_flags_leave_the_next_step(flag_names):
     got = flagged(flag_names)
     assert got["next_step"] == "write_paper" and "next_step_note" not in got
+
+
+# The rule: the table of the plan gives the step of the verdict; a flag changes a write_paper
+# step, the strongest flag first. Rows are (verdict step from the table, flags, step after).
+NEXT_STEP_RULE = [
+    ("write_paper", [], "write_paper"),
+    ("write_paper", ["negative_control_associated"], "revise_plan"),
+    ("write_paper", ["bad_diagnostic"], "revise_plan"),
+    ("write_paper", ["not_robust"], "replicate"),
+    ("write_paper", ["permutation_disagrees"], "replicate"),
+    ("write_paper", ["permutation_disagrees", "bad_diagnostic"], "revise_plan"),
+    ("write_paper", ["not_robust", "permutation_disagrees"], "replicate"),
+    ("collect_more_data", ["not_robust", "bad_diagnostic"], "collect_more_data"),
+    ("revise_plan", ["not_robust"], "revise_plan"),
+]
+
+
+@pytest.mark.parametrize(("table_step", "flag_names", "expected"), NEXT_STEP_RULE)
+def test_the_next_step_rule_table(table_step, flag_names, expected):
+    assert flagged(flag_names, table_step)["next_step"] == expected
 
 
 @pytest.mark.parametrize("step", ["collect_more_data", "replicate", "revise_plan"])

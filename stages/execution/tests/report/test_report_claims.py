@@ -6,35 +6,49 @@ from logos_contract.handoff import AnalysisPlan, Fitness
 from logos_execution import judging
 from logos_execution.report import render
 from logos_execution.report.claims import (
+    COVARIATE_WAIVED,
     DATASET_FITNESS,
     EMULATION_NOT_HELD,
     POPULATION_LIMITED,
     PRIOR_KNOWLEDGE_NOT_RECORDED,
     FailedMust,
+    data_limits,
     failed_musts,
 )
 from logos_execution.report.grade import grade
 from logos_execution.report.judge import next_step_after_failed_musts
+from tests.report import scenario
 from tests.report import support as s
 
 FIT = s.snapshot().model_copy(update={"fitness": Fitness.fit, "fitness_reasons": []})
 LIMITED = FIT.model_copy(
     update={"fitness": Fitness.fit_with_limits, "fitness_reasons": ["one cross-section", "bias"]}
 )
+UNFIT = FIT.model_copy(
+    update={"fitness": Fitness.not_fit, "fitness_reasons": ["one cross-section", "bias"]}
+)
+COPY = {
+    "kind": "near_copy",
+    "columns": ["WorkExp", "Age"],
+    "text": "WorkExp and Age move almost together",
+}
+COPIED = LIMITED.model_copy(update={"profile": {"anomalies": [COPY]}})
 EMULATION = {
     "limitations": [
         {"kind": "emulation_not_held", "text": "The target trial emulation does not hold."}
     ]
 }
 POPULATION = [{"column": "JobSat_score", "requirement": "Population: developers in US"}]
+WAIVED = {"Age": 'the researcher wrote: "drop the last variable"'}
 NOT_RECORDED = {"status": "not_recorded", "text": "", "reason": "the researcher chose not to say"}
 
 # What each failed requirement changes in the plan item or the snapshot.
 KINDS = {
-    DATASET_FITNESS: {"snapshot": LIMITED},
+    DATASET_FITNESS: {"snapshot": UNFIT},
     EMULATION_NOT_HELD: {"item": {"dag": EMULATION}},
     POPULATION_LIMITED: {"item": {"population_limitations": POPULATION}},
     PRIOR_KNOWLEDGE_NOT_RECORDED: {"item": {"prior_knowledge": NOT_RECORDED}},
+    COVARIATE_WAIVED: {"item": {"waived_covariates": WAIVED}},
 }
 
 
@@ -79,11 +93,14 @@ def test_a_failed_must_is_found_once_by_its_kind(kind):
 
 
 def test_the_reasons_of_each_kind_say_what_failed():
-    assert failed_musts(LIMITED, item())[0].reason == "one cross-section; bias"
-    assert failed_musts(LIMITED, item())[0].source == "dataset"
+    assert failed_musts(UNFIT, item())[0].reason == "one cross-section; bias"
+    assert failed_musts(UNFIT, item())[0].source == "dataset"
     assert failed_musts(FIT, item(dag=EMULATION))[0].reason.startswith("The target trial")
     assert "JobSat_score" in failed_musts(FIT, item(population_limitations=POPULATION))[0].reason
     assert "chose not to say" in failed_musts(FIT, item(prior_knowledge=NOT_RECORDED))[0].reason
+    waived = failed_musts(FIT, item(waived_covariates=WAIVED))[0]
+    assert waived.source == "experiment_design" and "Age" in waived.reason
+    assert "drop the last variable" in waived.reason
 
 
 def test_a_population_limit_on_another_column_or_a_recorded_prior_is_not_a_failure():
@@ -92,9 +109,22 @@ def test_a_population_limit_on_another_column_or_a_recorded_prior_is_not_a_failu
     assert failed_musts(FIT, item(population_limitations=other, prior_knowledge=recorded)) == []
 
 
-def test_all_kinds_together_are_four_failures():
+def test_a_limit_of_the_data_is_a_note_and_fails_no_requirement():
+    assert failed_musts(LIMITED, item()) == []
+    assert data_limits(LIMITED) == ["one cross-section", "bias"] and data_limits(FIT) == []
+
+
+def test_an_anomaly_on_a_column_the_hypothesis_reads_fails_a_requirement_and_one_elsewhere_not():
+    (found,) = failed_musts(COPIED, item())
+    assert found.kind == DATASET_FITNESS and found.reason == COPY["text"]
+    elsewhere = COPY | {"columns": ["Country2", "Age2"]}
+    other = COPIED.model_copy(update={"profile": {"anomalies": [elsewhere]}})
+    assert failed_musts(other, item()) == []
+
+
+def test_all_kinds_together_are_one_failure_each():
     both = {k: v for change in KINDS.values() for k, v in change.get("item", {}).items()}
-    assert len(failed_musts(LIMITED, item(**both))) == 4
+    assert len(failed_musts(UNFIT, item(**both))) == len(KINDS)
 
 
 @pytest.mark.parametrize("kind", list(KINDS))
@@ -146,5 +176,26 @@ def test_the_report_shows_the_failed_musts_beside_the_grade():
     text = "\n".join(
         render._hypothesis_lines(verdict, s.result("H1-main", "H1", s.SUPPORTED), got, {})
     )
-    assert "Requirements of earlier stages not met:" in text
-    assert "- dataset_fitness (dataset): one cross-section" in text
+    assert "- required step not met (dataset_fitness, dataset): one cross-section" in text
+
+
+def test_a_limit_of_the_data_costs_no_point_and_the_report_lists_it_once(monkeypatch):
+    verdict, got = judged(monkeypatch, LIMITED)
+    _, plain = judged(monkeypatch)
+    assert got["points"] == plain["points"] and got["notes"] == ["one cross-section", "bias"]
+    assert verdict["next_step"] == "write_paper"
+    bundle, _ = scenario.bundle()
+    grades = {hid: {**g, "notes": got["notes"]} for hid, g in bundle.grade.items()}
+    text = render.results_md(bundle.model_copy(update={"grade": grades}), s.plan())
+    assert text.count("- one cross-section") == 1
+    assert text.index("- one cross-section") < text.index("## Summary")
+
+
+def test_a_failed_must_shared_by_hypotheses_opens_the_report_once():
+    bundle, _ = scenario.bundle()
+    must = {"kind": DATASET_FITNESS, "source": "dataset", "reason": "one cross-section"}
+    grades = {hid: {**g, "failed_musts": [must]} for hid, g in bundle.grade.items()}
+    grades["H9"] = {**next(iter(grades.values())), "failed_musts": [must]}
+    text = render.results_md(bundle.model_copy(update={"grade": grades}), s.plan())
+    assert text.count("- dataset_fitness (dataset): one cross-section") == 1
+    assert text.index("one cross-section") < text.index("## Summary")

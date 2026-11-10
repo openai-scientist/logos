@@ -256,4 +256,4 @@ def build_records(ws: Workspace) -> dict[str, Any]:
 
 
 def build_results_md(ws: Workspace) -> str:
-    return results_md(build_bundle(ws), plan_of(ws))
+    return results_md(build_bundle(ws), plan_of(ws), snapshot_of(ws).split, lock_of(ws))

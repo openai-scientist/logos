@@ -130,6 +130,20 @@ def replicate(
     return {**test, "tier": REPLICATED_TIER if agrees else None}
 
 
+def reserve_only(result: dict[str, Any], left_out: list[str]) -> dict[str, Any]:
+    """``result`` of a validation test with the tier withdrawn when the validation model leaves out
+    covariates that the test on the reserve rows adjusts for: it estimates another quantity, so
+    it cannot replicate the candidate and the tier stays ``reserve``. The reason says why."""
+    if not left_out or result.get("tier") is None:
+        return result
+    return {
+        **result,
+        "tier": None,
+        "reason": f"the validation model leaves out {', '.join(left_out)}, which the test on the "
+        "reserve rows adjusts for; it cannot replicate the candidate and the tier stays reserve",
+    }
+
+
 def _derived_from(program: IndexedExperiment, names: list[str]) -> set[str]:
     """``names`` and the table columns that the transforms made them from."""
     found = set(names)

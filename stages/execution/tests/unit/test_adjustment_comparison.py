@@ -19,6 +19,7 @@ from logos_execution.report.judge import (
     flags,
     fork_verdict,
     judge,
+    verdict_moves,
 )
 from logos_execution.report.records import wire_flags
 from logos_execution.report.render import results_md
@@ -114,7 +115,7 @@ def test_a_table_without_a_confounder_does_not_raise_it():
     assert not _flag_on_no_adjustment(_frame(confounded=False))
 
 
-def test_the_flag_needs_a_sign_change_or_an_estimate_outside_the_interval():
+def test_the_flag_needs_an_estimate_outside_the_interval():
     main = s.result("H1-main", "H1", s.estimate(0.5, 0.3, 0.7, 0.001))
 
     def other(value):
@@ -122,9 +123,10 @@ def test_the_flag_needs_a_sign_change_or_an_estimate_outside_the_interval():
 
     assert not depends_on_adjustment(main, other(0.4))
     assert depends_on_adjustment(main, other(0.9))  # outside the interval, same sign
+    assert depends_on_adjustment(main, other(-0.1))  # the other sign is outside this interval
     low = s.result("H1-main", "H1", s.estimate(0.05, -0.2, 0.3, 0.6))
     assert not depends_on_adjustment(low, other(0.1))  # inside the interval, same sign
-    assert depends_on_adjustment(low, other(-0.1))  # the other sign
+    assert not depends_on_adjustment(low, other(-0.1))  # noise around zero, inside the interval
     assert depends_on_adjustment(low, [("x", s.result("f", "H1", s.estimate(-0.5, -1, 0, 0.1)))])
     assert not depends_on_adjustment(main, [("x", s.result("f", "H1", None, kind="fork"))])
     assert not depends_on_adjustment(s.result("H1-main", "H1", None), other(0.4))
@@ -146,3 +148,11 @@ def test_a_record_holds_only_flags_the_wire_allows():
     allowed = typing.get_args(typing.get_args(EvidenceRecord.model_fields["flags"].annotation)[0])
     assert ADJUSTMENT_DEPENDENT not in allowed and "not_robust" in allowed
     assert wire_flags({"flags": [ADJUSTMENT_DEPENDENT, "not_robust"]}) == ["not_robust"]
+
+
+def test_a_verdict_that_moves_under_a_comparison_set_is_found():
+    assert verdict_moves("supported", [{"verdict": "trivial"}])
+    assert verdict_moves("equivalent", [{"verdict": "supported"}])
+    assert not verdict_moves("equivalent", [{"verdict": "trivial"}])
+    assert not verdict_moves("supported", [{"verdict": "supported"}])
+    assert not verdict_moves("supported", [{"verdict": "not_computed"}])

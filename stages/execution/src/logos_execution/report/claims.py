@@ -13,6 +13,7 @@ DATASET_FITNESS = "dataset_fitness"
 EMULATION_NOT_HELD = "emulation_not_held"
 POPULATION_LIMITED = "population_limited"
 PRIOR_KNOWLEDGE_NOT_RECORDED = "prior_knowledge_not_recorded"
+COVARIATE_WAIVED = "covariate_waived"
 
 
 @dataclass(frozen=True)
@@ -27,15 +28,57 @@ class FailedMust:
         return {"kind": self.kind, "source": self.source, "reason": self.reason}
 
 
+#: Anomalies of the data that a column of a hypothesis can carry: they can be repaired, or they
+#: change what that column measures. Any other limit of the data (self-report, one cross-section)
+#: is a note on the grade and fails nothing.
+_COLUMN_ANOMALIES = ("near_copy", "scale_shift", "outside_scope", "measure_assumed")
+
+
+def hypothesis_columns(hypothesis: dict[str, Any]) -> set[str]:
+    """The columns the program of a hypothesis reads, a derived column through its sources."""
+    program = hypothesis.get("program") or {}
+    names = {
+        *(program.get("exposure") or []),
+        *(program.get("outcome") or []),
+        *(program.get("covariates") or []),
+    }
+    for transform in program.get("transforms") or []:
+        if transform.get("into") in names:
+            names |= set(transform.get("variables") or [])
+    return names
+
+
+def _named_anomalies(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[str]:
+    """One line for each anomaly of the data that names a column the hypothesis reads."""
+    columns = hypothesis_columns(hypothesis)
+    return [
+        a.get("text") or f"{a['kind']} on {', '.join(a['columns'])}"
+        for a in snapshot.profile.get("anomalies") or []
+        if a.get("kind") in _COLUMN_ANOMALIES and columns & set(a.get("columns") or [])
+    ]
+
+
+def data_limits(snapshot: DatasetSnapshot) -> list[str]:
+    """The limits of the data as notes for a grade: the dataset stage's reasons, shown once in the
+    results. A snapshot that is fit has none."""
+    if snapshot.fitness == Fitness.fit:
+        return []
+    return list(snapshot.fitness_reasons) or [f"the data are {snapshot.fitness.value}"]
+
+
 def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[FailedMust]:
     """The failed requirements of one hypothesis, at most one of each kind. ``hypothesis`` is its
-    item of the plan. A requirement that already costs a point elsewhere is not counted here: a
+    item of the plan. The data fail a requirement only when they are not fit, or when an anomaly
+    names a column the hypothesis reads; the other limits of the data are notes (``data_limits``).
+    A requirement that already costs a point elsewhere is not counted here: a
     label limit makes the hypothesis exploratory. The requirements of the hypothesis stage do not
     reach execution (the plan carries none), so none is read."""
     found: list[FailedMust] = []
-    if snapshot.fitness != Fitness.fit:
-        reason = "; ".join(snapshot.fitness_reasons) or f"the data are {snapshot.fitness.value}"
+    if snapshot.fitness == Fitness.not_fit:
+        reason = "; ".join(snapshot.fitness_reasons) or "the data are not fit for the question"
         found.append(FailedMust(DATASET_FITNESS, "dataset", reason))
+    elif touching := _named_anomalies(snapshot, hypothesis):
+        found.append(FailedMust(DATASET_FITNESS, "dataset", "; ".join(touching)))
     for limit in (hypothesis.get("dag") or {}).get("limitations") or []:
         if limit.get("kind") == EMULATION_NOT_HELD:
             found.append(FailedMust(EMULATION_NOT_HELD, "experiment_design", limit["text"]))
@@ -51,6 +94,16 @@ def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[
                 "experiment_design",
                 "the population requirement on the outcome cannot be a filter and stays a "
                 "limitation: " + "; ".join(f"{r['column']}: {r['requirement']}" for r in named),
+            )
+        )
+    if waived := hypothesis.get("waived_covariates") or {}:
+        found.append(
+            FailedMust(
+                COVARIATE_WAIVED,
+                "experiment_design",
+                "the researcher asked to leave covariates out of the adjustment, so the estimate "
+                "is not adjusted for them: "
+                + "; ".join(f"{name} ({reason})" for name, reason in sorted(waived.items())),
             )
         )
     prior = hypothesis.get("prior_knowledge") or {}

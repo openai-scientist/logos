@@ -28,14 +28,22 @@ SCREEN = "exposure_scan"
 KIND = "screen"
 RESERVE_TIER = "reserve"
 REPLICATED_TIER = "replicated"
+#: The refit of a candidate adds at most this many columns, each tied to the exposure and to the
+#: outcome by at least this absolute correlation. A column above the last value is nearly a copy of
+#: one side, and adjusting for a copy removes any effect, so it stays out.
+WIDER_COLUMNS = 5
+WIDER_MIN_R = 0.1
+WIDER_MAX_R = 0.9
 
 
-def programs_of(plan: AnalysisPlan) -> list[IndexedExperiment]:
-    """The main program of each hypothesis and each robustness fork, in plan order."""
+def programs_of(plan: AnalysisPlan, *, comparisons: bool = True) -> list[IndexedExperiment]:
+    """The main program of each hypothesis and each robustness fork, in plan order. A comparison
+    fork (the key ``comparison``) is left out when ``comparisons`` is false."""
     found = [IndexedExperiment.model_validate(h["program"]) for h in plan.hypotheses]
     for hypothesis in plan.hypotheses:
         for fork in (plan.robustness.get(hypothesis["id"]) or {}).get("forks") or []:
-            found.append(IndexedExperiment.model_validate(fork["program"]))
+            if comparisons or "comparison" not in fork:
+                found.append(IndexedExperiment.model_validate(fork["program"]))
     return found
 
 
@@ -60,19 +68,31 @@ def plan_pairs(plan: AnalysisPlan) -> set[tuple[str, str]]:
 
 def adjustment(plan: AnalysisPlan, frame: pd.DataFrame) -> dict[str, list[str]]:
     """For each outcome column of the plan's main programs, the union of the covariates of every
-    program of the plan with that outcome, in plan order, as far as the table has them."""
+    program of the plan with that outcome, in plan order, as far as the table has them. The
+    comparison forks are left out: their wide set holds nearly every column, a copy of the
+    outcome among them, and an exposure adjusted for that loses its effect."""
     found: dict[str, list[str]] = {}
     mains = [IndexedExperiment.model_validate(h["program"]) for h in plan.hypotheses]
     for outcome in dict.fromkeys(o for p in mains for o in p.outcome):
         covariates = [
             c
-            for p in programs_of(plan)
+            for p in programs_of(plan, comparisons=False)
             if outcome in p.outcome
             for c in p.covariates
             if c in frame.columns and c != outcome
         ]
         found[outcome] = list(dict.fromkeys(covariates))
     return found
+
+
+def near_copy_pairs(snapshot: DatasetSnapshot) -> set[frozenset[str]]:
+    """The pairs of columns that the anomalies of the snapshot's profile (kind ``near_copy``) call
+    a near copy of each other: one is derived from the other or recorded after it."""
+    return {
+        frozenset(anomaly["columns"])
+        for anomaly in snapshot.profile.get("anomalies") or []
+        if anomaly.get("kind") == "near_copy" and len(anomaly.get("columns") or []) == 2
+    }
 
 
 def categorical_columns(snapshot: DatasetSnapshot) -> set[str]:
@@ -207,6 +227,90 @@ def one_sided(test: Mapping[str, Any], direction: str) -> dict[str, Any]:
     }
 
 
+def reaches_margin(row: Mapping[str, Any], margin: float) -> bool:
+    """Whether the 95% interval of the effect, in standard deviations, reaches ``margin``. Only an
+    effect whose whole interval lies below the margin is ruled out: a cut on the estimate alone
+    keeps or drops a real effect near the margin by chance."""
+    if not row["estimate"]:
+        return row["effect"] > margin
+    return row["effect"] * (1 + 1.96 * row["se"] / abs(row["estimate"])) > margin
+
+
+def tied_columns(
+    part: pd.DataFrame, exposure: str, outcome: str, others: list[str]
+) -> list[str]:
+    """Up to ``WIDER_COLUMNS`` of ``others`` tied to both ``exposure`` and ``outcome``: an absolute
+    correlation from ``WIDER_MIN_R`` to ``WIDER_MAX_R`` with each, the strongest first. Such a
+    column may be a common cause that the one fixed adjustment of the screen left out."""
+    ties = part[others].corrwith(part[exposure]).abs().fillna(0.0)
+    outcome_ties = part[others].corrwith(part[outcome]).abs().fillna(0.0)
+    tied = [
+        c
+        for c in others
+        if WIDER_MIN_R <= ties[c] <= WIDER_MAX_R and WIDER_MIN_R <= outcome_ties[c] <= WIDER_MAX_R
+    ]
+    return sorted(tied, key=lambda c: (-ties[c] * outcome_ties[c], c))[:WIDER_COLUMNS]
+
+
+def explained_by(
+    frame: pd.DataFrame,
+    candidate: Mapping[str, Any],
+    *,
+    adjust: list[str],
+    others: list[str],
+    exposures: Mapping[str, Any],
+    categorical: set[str],
+    cluster: str | None,
+    level: float,
+    margin: float,
+    min_rows: int,
+    min_cell: int,
+) -> dict[str, Any] | None:
+    """The refit of ``candidate`` that also adjusts for the columns tied to both sides, when that
+    refit takes the pair away: the sign turns, the p passes ``level``, or the interval no longer
+    reaches ``margin``. None when no column is tied, the refit cannot run, or the pair stays."""
+    exposure, outcome = candidate["exposure"], candidate["outcome"]
+    usable = [c for c in others if c != exposure]
+    part = _frame(
+        frame,
+        np.ones(len(frame), dtype=bool),
+        [exposure, outcome, *usable],
+        {c: exposures[c] for c in [exposure, *usable]},
+        categorical,
+        None,
+    )
+    tied = tied_columns(part, exposure, outcome, usable)
+    if not tied:
+        return None
+    refit = fit_pair(
+        frame,
+        exposure=exposure,
+        outcome=outcome,
+        one=exposures[exposure],
+        adjust=[*adjust, *tied],
+        categorical=categorical,
+        cluster=cluster,
+        min_rows=min_rows,
+        min_cell=min_cell,
+    )
+    if refit is None:
+        return None
+    same_sign = refit["estimate"] * candidate["estimate"] > 0
+    if same_sign and refit["p_value"] <= level and reaches_margin(refit, margin):
+        return None
+    return {
+        "exposure": exposure,
+        "outcome": outcome,
+        "estimate": candidate["estimate"],
+        "q_value": candidate["q_value"],
+        "n": candidate["n"],
+        "tied_columns": tied,
+        "refit_estimate": significant(refit["estimate"]),
+        "refit_p_value": significant(refit["p_value"]),
+        "refit_n": refit["n"],
+    }
+
+
 def level_of(fdr: float, prior_scans: int) -> float:
     """The false discovery level of this screen. Each scan that earlier runs made on the same
     snapshot and rows is one more family tried on the same null, so the level is shared among
@@ -227,11 +331,13 @@ def screen(
     prior_scans: int,
 ) -> dict[str, Any]:
     """The screen on the rows ``keep`` selects: its record, with the tests run and skipped, the
-    pairs of the plan (listed, never candidates) and the candidates, strongest first. A candidate
-    is a pair outside the plan whose Benjamini-Hochberg adjusted p is at most the level and whose
-    effect is above ``margin`` standard deviations. A candidate's ``one`` is the value of a
-    two-valued exposure that it counts as 1 (None for a column of numbers). The record names
-    columns, signs and sizes; it holds no row."""
+    pairs of the plan (listed, never candidates), the pairs of an outcome and its near copy (listed
+    under ``near_copy_pairs``, never candidates) and the candidates, strongest first. A candidate
+    is a pair outside the plan, and not a near copy, whose Benjamini-Hochberg adjusted p is at
+    most the level and whose interval reaches ``margin`` standard deviations (``reaches_margin``).
+    A pair that a refit with the columns tied to both sides takes away is listed under
+    ``explained_pairs`` and is no candidate (``explained_by``). A candidate's ``one`` is the value of a two-valued exposure that it counts as 1 (None for a
+    column of numbers). The record names columns, signs and sizes; it holds no row."""
     cluster = unit_column(frame)
     categorical = categorical_columns(snapshot)
     adjust = adjustment(plan, frame)
@@ -272,17 +378,52 @@ def screen(
         }
         for test, adjusted in zip(tests, q, strict=True)
     ]
+    copies = near_copy_pairs(snapshot)
     in_plan = [r for r in rows if (r["exposure"], r["outcome"]) in listed]
+    near_copies = [
+        r
+        for r in rows
+        if frozenset((r["exposure"], r["outcome"])) in copies
+        and (r["exposure"], r["outcome"]) not in listed
+    ]
     found = sorted(
         (
             {**r, "one": exposures[r["exposure"]]}
             for r in rows
             if (r["exposure"], r["outcome"]) not in listed
+            and frozenset((r["exposure"], r["outcome"])) not in copies
             and r["q_value"] <= level
-            and r["effect"] > margin
+            and reaches_margin(r, margin)
         ),
         key=lambda r: (r["p_value"], r["exposure"], r["outcome"]),
     )
+    explained: list[dict[str, Any]] = []
+    kept: list[dict[str, Any]] = []
+    for candidate in found:
+        fixed = adjust[candidate["outcome"]]
+        near = {
+            c
+            for c in exposures
+            if frozenset((c, candidate["exposure"])) in copies
+            or frozenset((c, candidate["outcome"])) in copies
+        }
+        refit = explained_by(
+            frame.loc[keep],
+            candidate,
+            adjust=fixed,
+            others=[c for c in exposures if c not in fixed and c not in near],
+            exposures=exposures,
+            categorical=categorical,
+            cluster=cluster,
+            level=level,
+            margin=margin,
+            min_rows=min_rows,
+            min_cell=min_cell,
+        )
+        if refit is None:
+            kept.append(candidate)
+        else:
+            explained.append(refit)
     return {
         "ran": True,
         "fdr": fdr,
@@ -297,5 +438,7 @@ def screen(
         "tests": len(tests),
         "skipped": answer["skipped"],
         "in_plan": in_plan,
-        "candidates": found,
+        "near_copy_pairs": near_copies,
+        "explained_pairs": explained,
+        "candidates": kept,
     }

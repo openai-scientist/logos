@@ -20,11 +20,12 @@ from logos_execution.data.missingness import limitation_of
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
-from logos_execution.report.claims import failed_musts
+from logos_execution.report.claims import data_limits, failed_musts
 from logos_execution.report.evalue import Contrast, confounding_evalue
 from logos_execution.report.grade import grade
 from logos_execution.report.judge import (
     ADJUSTMENT_DEPENDENT,
+    COMPARISON,
     adjustment_comparisons,
     depends_on_adjustment,
     flags,
@@ -34,6 +35,7 @@ from logos_execution.report.judge import (
     next_step_after_failed_musts,
     next_step_after_flags,
     sesoi_sensitivity,
+    verdict_moves,
 )
 from logos_execution.report.package import replicator_report
 from logos_execution.screening import screen_exposures
@@ -51,6 +53,7 @@ from logos_execution.workspace import (
     mapping,
     plan_of,
     put,
+    sealed,
     snapshot_of,
     validation_frame,
 )
@@ -225,6 +228,7 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
     ]
     validations = [fork_verdict(plan, r) for r in results.values() if r.get("kind") == "validation"]
     snapshot = snapshot_of(ws)
+    limits = data_limits(snapshot)
     unmet = {
         v["hypothesis_id"]: failed_musts(snapshot, hypothesis_of(plan, v["hypothesis_id"]) or {})
         for v in verdicts
@@ -250,6 +254,9 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
         )
         if depends_on_adjustment(
             results.get(verdict["experiment_id"]), adjustment_comparisons(plan, hid, results)
+        ) or verdict_moves(
+            verdict["verdict"],
+            [f for f in forks if f["hypothesis_id"] == hid and f.get(COMPARISON)],
         ):
             verdict["flags"].append(ADJUSTMENT_DEPENDENT)
         raised[hid] = verdict["flags"]
@@ -280,6 +287,7 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
             failed_musts=unmet[verdict["hypothesis_id"]]
             if verdict["experiment_id"] in mains
             else (),
+            notes=limits if verdict["experiment_id"] in mains else (),
         )
     evalues = {}
     for hypothesis in plan.hypotheses:
@@ -344,9 +352,24 @@ def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
 
 
 def derive(ctx: RunContext, ws: Workspace) -> None:
-    """Everything that follows from the released results, in order."""
-    validate_externally(ctx, ws)
-    judge_results(ws, exposure_contrasts(ctx, ws))
+    """Everything that follows from the released results, in order. A step whose last object is
+    saved is not run again, so a run that a stop cut in the middle finishes only what is missing.
+    Nothing here posts to the Platform."""
+    if ws.get("replication") is None:
+        validate_externally(ctx, ws)
+    if ws.get("evalues") is None:  # the last object ``judge_results`` saves
+        judge_results(ws, exposure_contrasts(ctx, ws))
     label_not_fresh(ctx, ws)
-    rerun(ctx, ws)
+    if ws.get("replicator") is None:
+        rerun(ctx, ws)
     screen_exposures(ctx, ws)
+
+
+def finish_derivation(ctx: RunContext, ws: Workspace) -> None:
+    """On every start of the work step: finish the derivation that a stop cut after the Platform
+    released the results. ``request_unseal`` runs it, and a tool call that a stop cut is never run
+    again, so without this the replicator, and any judging after the cut, would stay undone. Does
+    nothing while the results are sealed or when the derivation is complete."""
+    if sealed(ws) or ws.get("results") is None:
+        return
+    derive(ctx, ws)

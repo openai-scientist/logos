@@ -20,6 +20,15 @@ _PLACEHOLDER = re.compile(r"\{\{ref:([^}]*)\}\}")
 # Rows that are never matched by their conditions: the first two are fallbacks, the third is the
 # row of a result without an estimate.
 _UNMATCHED_KEYS = ("never", "otherwise", "estimate_available")
+#: A p value below this reads as "< 0.001" wherever a person reads it; the stored number is kept.
+P_FLOOR = 0.001
+
+
+def p_text(p: float) -> str:
+    """A p value as a person reads it: ``< 0.001`` below the floor, else three digits."""
+    return f"< {P_FLOOR}" if p < P_FLOOR else f"{p:.3g}"
+
+
 HOLM = "Holm across the family of {n} hypotheses adjusts this p value"
 NO_ADJUSTMENT = "judged by its own p value, with no Holm adjustment"
 #: A flag that changes a ``write_paper`` next step, strongest first, with the step and the reason.
@@ -35,10 +44,22 @@ _FLAG_NEXT_STEP = (
         "bias that a new test of the same design would repeat",
     ),
     (
+        "bad_diagnostic",
+        "revise_plan",
+        "a model diagnostic is bad, so the model of the plan does not fit these data and a new "
+        "test of the same model would repeat the misfit",
+    ),
+    (
         "not_robust",
         "replicate",
         "a robustness fork reaches another verdict, so the answer depends on an analysis choice "
         "that only a new test of the locked plan on new rows can settle",
+    ),
+    (
+        "permutation_disagrees",
+        "replicate",
+        "the permutation p value and the model p value reach different sides of alpha, so the "
+        "model's p value is not trusted until new rows confirm it",
     ),
 )
 
@@ -49,6 +70,10 @@ _FLAG_NEXT_STEP = (
 ADJUSTMENT_DEPENDENT = "adjustment_dependent"
 #: The key code gives a comparison fork in the plan (see the experiment design stage).
 COMPARISON = "comparison"
+NO_COMPARISON = (
+    "This comparison set gave no estimate, so it says nothing either way; the verdict of the "
+    "planned set stands."
+)
 
 #: A fork on another scale: the sentence code writes, as no margin can be named in it.
 OWN_SCALE = (
@@ -138,7 +163,7 @@ def _fill(
         if field == "interval90":
             return f"[{estimate['ci90_low']:.3g}, {estimate['ci90_high']:.3g}]"
         if field == "p_value":
-            return f"{estimate['p_value']:.3g}"
+            return p_text(estimate["p_value"])
         return None
 
     def replace(match: re.Match[str]) -> str:
@@ -324,6 +349,9 @@ def fork_verdict(
     )
     if _is_comparison(plan, result):
         verdict[COMPARISON] = True
+        if verdict["verdict"] == "not_computed":
+            verdict["statement"] = NO_COMPARISON
+            verdict["next_step"] = "write_paper"
     if own_scale:
         verdict["own_scale"] = True
         verdict["unresolved"] = []
@@ -332,7 +360,7 @@ def fork_verdict(
             value=f"{estimate['value']:.3g}",
             low=f"{estimate['ci_low']:.3g}",
             high=f"{estimate['ci_high']:.3g}",
-            p=f"{estimate['p_value']:.3g}",
+            p=p_text(estimate["p_value"]),
         )
     return verdict
 
@@ -365,22 +393,28 @@ def depends_on_adjustment(
     main_result: Mapping[str, Any] | None,
     comparisons: Sequence[tuple[str, Mapping[str, Any]]],
 ) -> bool:
-    """Whether a computed comparison fork has the other sign than the planned set, or an estimate
-    outside the interval of the planned set. A fork or a main program without an estimate is no
-    evidence either way."""
+    """Whether a computed comparison fork has an estimate outside the interval of the planned set.
+    A change of sign inside that interval is noise around zero, and a change of sign against an
+    interval that excludes zero lies outside it. A fork or a main program without an estimate is
+    no evidence either way."""
     main = (main_result or {}).get("estimate")
     if main is None:
         return False
-    for _, result in comparisons:
-        other = result.get("estimate")
-        if other is None:
-            continue
-        if (
-            other["value"] * main["value"] < 0
-            or not main["ci_low"] <= other["value"] <= main["ci_high"]
-        ):
-            return True
-    return False
+    return any(
+        not main["ci_low"] <= other["value"] <= main["ci_high"]
+        for other in (result.get("estimate") for _, result in comparisons)
+        if other is not None
+    )
+
+
+def verdict_moves(main_verdict: str, comparisons: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether a comparison fork that computed says an effect beyond the margin exists when the
+    planned set says it does not, or the reverse."""
+    beyond = {"supported", "contradicted"}
+    return any(
+        c["verdict"] != "not_computed" and (c["verdict"] in beyond) != (main_verdict in beyond)
+        for c in comparisons
+    )
 
 
 def _on_another_scale(
@@ -440,8 +474,9 @@ def main_adjustment(verdict: Mapping[str, Any]) -> float:
     return max(1.0, adjusted / p)
 
 
-#: Diagnostics the estimate already allows for: the linear families use HC3 standard errors, so
-#: unequal variance does not bias the interval. They are reported and cost no grade point.
+#: Diagnostics the estimate already allows for: the linear families use robust (HC3 or clustered)
+#: standard errors, so unequal variance does not bias the interval. They are reported and cost no
+#: grade point.
 REPORTED_ONLY = frozenset({"heteroscedasticity"})
 
 

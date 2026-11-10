@@ -26,7 +26,7 @@ from importlib import metadata
 from logos_engine import EngineSpec
 from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
 
-from logos_execution import handoff, names
+from logos_execution import handoff, judging, names
 from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
@@ -65,7 +65,9 @@ Order of work:
   same adjustment for every column: the covariates of that outcome. It holds the false discovery
   rate at scan_fdr across all its tests (Benjamini-Hochberg), shared with the screens and scans
   that earlier runs made on the same rows. A pair the plan already tests is listed, never a
-  candidate. Code proposes every other pair under that level with an effect above scan_margin
+  candidate. A pair that goes away when code also adjusts for up to five other columns tied to both
+  sides is listed as explained, never a candidate: such a column may be a common cause.
+  Code proposes every other pair under that level with an effect above scan_margin
   standard deviations of the outcome as a candidate while the settings leave room, and you cannot
   drop one. Read the object "screen" and its candidates first. Its candidates take the same
   confirm_candidates test as the others, and they are post hoc: never a verdict.
@@ -118,6 +120,7 @@ def build_spec() -> EngineSpec:
         version=_version(),
         contract=CONTRACT,
         prelude=PRELUDE,
+        recover=judging.finish_derivation,
         tools=engineer_tools(),
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
@@ -127,6 +130,7 @@ def build_spec() -> EngineSpec:
         handoff=(names.BUNDLE_FILE, names.BUNDLE),
         build_handoff=handoff.build_bundle,
         input_schemas=[names.SNAPSHOT, names.PLAN, names.LOCK, names.EXP_PLAN, names.DATASET_FILE],
+        required_input_schemas=[names.SNAPSHOT, names.PLAN, names.LOCK],
         settings_model=ExecutionSettings,
         review_object=OBJECT,
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk

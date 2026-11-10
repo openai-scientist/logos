@@ -271,6 +271,7 @@ def sensitivity_result(
         "imputations": imputations,
         "deltas_sd": deltas,
         "sesoi": program.sesoi,
+        "se_method": "hc3",
         "method": (
             "chained equations with predictive mean matching under missing at random, a shift of "
             "the imputed outcome in standard deviations of the observed outcome, Rubin's rules"

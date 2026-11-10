@@ -23,7 +23,7 @@ from logos_tables.split import RESERVE as RESERVE_PART
 from pydantic import BaseModel, Field
 
 from logos_execution import exploration, handoff, names, programs, screening
-from logos_execution.data.candidates import confirm, replicate, untouched
+from logos_execution.data.candidates import confirm, replicate, reserve_only, untouched
 from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.data.subgroups import (
     PROCEDURE,
@@ -73,6 +73,7 @@ def _explore(ctx: RunContext, args: ExploreArgs) -> dict[str, Any]:
     ws = current_workspace()
     if reason := sealed_refusal(ws) or exploration.stop_reason(ws):
         return refuse(reason)
+    screening.screen_exposures(ctx, ws)
     plan, limits = plan_of(ws), limits_of(ws)
     if not any(h["id"] == args.hypothesis_id for h in plan.hypotheses):
         known = ", ".join(h["id"] for h in plan.hypotheses)
@@ -332,7 +333,7 @@ def _replicate(
             for k, v in ((pair or {}).get("value_map") or {}).items()
         }
         level = normalise_text(candidate["level"])
-        return replicate(
+        replicated = replicate(
             candidate,
             frame,
             mapped,
@@ -342,6 +343,7 @@ def _replicate(
             alpha=alpha,
             seed=base_seed(lock_of(ws)) + handoff.VALIDATION_OFFSET,
         )
+        return reserve_only(replicated, [c for c in widened.covariates if c in unadjusted])
     except Exception as error:  # noqa: BLE001 - a replication that fails is a recorded reason
         return {"tier": None, "reason": f"the replication raised {type(error).__name__}"}
 

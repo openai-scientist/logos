@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -13,10 +14,12 @@ from typing import Any
 import pytest
 from logos_contract.artifacts.evidence import EvidenceRecords
 from logos_contract.handoff import EvidenceBundle
+from logos_engine import RunInterrupted
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness
+from logos_engine.testing.harness import keys
 
-from logos_execution import names
+from logos_execution import judging, names
 from logos_execution.engine import build_spec
 from tests.support import world
 
@@ -184,7 +187,15 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         states = last_states(h)
         assert len(states) == 11 and set(states.values()) == {"green"}, states
         files = uploaded(h)
-        assert set(files) == {"evidence_bundle.json", "records.json", "results.md"}
+        # the skeptic's review reaches the Platform too
+        assert set(files) == {
+            "evidence_bundle.json",
+            "records.json",
+            "results.md",
+            "review_findings.json",
+            "reviewed.json",
+        }
+        assert files["review_findings.json"][0].schema_id == "review.findings/v1"
         meta, body = files["evidence_bundle.json"]
         assert meta.primary and meta.schema_id == names.BUNDLE and meta.metadata["gaps"] == []
         bundle = EvidenceBundle.model_validate(json.loads(body))
@@ -204,7 +215,22 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         assert files["records.json"][0].schema_id == names.RECORDS
         assert {r.analysis_id for r in records.records} >= {"H1-main", "H1-validation", "C1"}
         assert files["results.md"][0].schema_id == names.RESULTS
-        assert "H1" in files["results.md"][1].decode()
+        results_text = files["results.md"][1].decode()
+        assert "H1" in results_text
+        # each forecast of the lock is scored against the verdict of its main program
+        main_verdict = {
+            v["hypothesis_id"]: v["verdict"]
+            for v in bundle.verdicts
+            if v["experiment_id"] == f"{v['hypothesis_id']}-main"
+        }
+        section = results_text.split("## Model forecasts", 1)[1].split("\n## ", 1)[0]
+        for hid, probability in (("H1", 0.7), ("H2", 0.25)):
+            settled = {"supported": 1.0, "contradicted": 0.0, "trivial": 0.0, "equivalent": 0.0}
+            if main_verdict[hid] in settled:
+                score = f"{(probability - settled[main_verdict[hid]]) ** 2:.4g}"
+            else:
+                score = "not scored"
+            assert f"| {hid} | {probability} | {main_verdict[hid]} | {score} |" in section
         # the Engineer saw a receipt, never an estimate, before it opened the results
         sealed_task = next(m for m in model.seen if "Repair contract item unseal" in m)
         assert not any(f'"{k}":' in sealed_task for k in ESTIMATE_KEYS)
@@ -305,6 +331,25 @@ async def test_the_unseal_asks_the_present_researcher_at_every_preset(tmp_path):
             assert [a for a in asked if "Open the results" in a], (preset, asked)
             assert len(h.platform.unseal_log) == 1
             assert h.platform.unseal_log[0].approved_by == "user"
+
+
+MILESTONES = {"presets": {"execution": "milestones"}, "presence": "present"}
+STAGE_QUESTION = "The agent did this for you without asking first:"
+
+
+async def test_execution_asks_no_stage_question_and_the_unseal_is_the_review(tmp_path):
+    asked: list[str] = []
+    h, _, made = await start(tmp_path)
+    async with h:
+        state = await drive(h, made, MILESTONES, asked=asked)
+        assert state["phase"] == "published", state
+        numbers = _estimate_texts(h.platform.envelope)
+        bundle = uploaded(h)["evidence_bundle.json"][1].decode()
+    assert any("Open the results" in a for a in asked)
+    assert not [a for a in asked if a.startswith(STAGE_QUESTION)]
+    # no question shows an estimate; the matcher finds the numbers where they are written
+    assert [n for n in numbers if n in bundle]
+    assert not [n for n in numbers if any(n in a for a in asked)]
 
 
 async def test_a_refused_unseal_opens_nothing_and_the_run_ends_with_the_gap(tmp_path):
@@ -450,3 +495,84 @@ async def test_nothing_the_model_sees_before_the_unseal_holds_an_estimate(tmp_pa
     for seen in before:
         assert not any(_has_key(seen, k) for k in ("ci_low", "ci_high", "p_value", "estimate"))
         assert not [n for n in numbers if n in seen]
+
+
+class Cut:
+    """Stops the process at a call: the call signals that it was reached and waits, so the test
+    can restart the engine while it is in the middle of the work."""
+
+    def __init__(self) -> None:
+        self.reached = threading.Event()
+        self.release = threading.Event()
+        self.calls = 0
+
+    def wrap(self, original: Any) -> Any:
+        def cut_once(*args: Any, **kwargs: Any) -> Any:
+            self.calls += 1
+            if self.calls > 1:
+                return original(*args, **kwargs)
+            self.reached.set()
+            self.release.wait(10)
+            raise RunInterrupted("the engine stopped while it derived the results")
+
+        return cut_once
+
+
+async def drive_through_a_restart(
+    h: EngineHarness, made: world.World, cut: Cut, asked: list[str]
+) -> tuple[dict[str, Any], int]:
+    """Like ``drive``; when the run reaches ``cut`` restart the engine process and resume the
+    run. Returns the final state and the number of resumes."""
+    run = await h.create("light", inputs=create_inputs(h, made), permission_policy=POLICY)
+    resumes = 0
+    for _ in range(900):
+        if cut.reached.is_set() and not resumes:
+            await h.restart()
+            cut.release.set()  # the old process's call ends without a write
+            await h.wait_phase(run, "paused")
+            assert (await h.resume(run, keys())).status_code == 200
+            resumes += 1
+        state = await h.state(run)
+        if state["phase"] in ("published", "failed", "cancelled"):
+            break
+        if state["phase"] == "awaiting_researcher":
+            gate = state["open_gate"]
+            asked.append(gate["prompt"])
+            reply = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
+            assert reply.status_code == 200, reply.text
+        await asyncio.sleep(0.02)
+    else:
+        pytest.fail("the run did not end")
+    await h.wait_delivered(run)
+    return state, resumes
+
+
+@pytest.mark.parametrize(
+    "where", ["validate_externally", "judge_results", "rerun", "screen_exposures"]
+)
+async def test_a_run_stopped_inside_the_unseal_finishes_the_derivation_on_resume(
+    tmp_path, monkeypatch, where
+):
+    """The engine stops after the Platform released the results and before the judging, the
+    replicator or the screen finished. The resume completes what is missing: the replicator ran,
+    the unseal was posted and asked once, and nothing is judged twice."""
+    cut = Cut()
+    monkeypatch.setattr(judging, where, cut.wrap(getattr(judging, where)))
+    h, _, made = await start(tmp_path)
+    asked: list[str] = []
+    try:
+        async with h:
+            state, resumes = await drive_through_a_restart(h, made, cut, asked)
+            assert resumes == 1 and state["phase"] == "published", (resumes, state)
+            assert len(h.platform.unseal_log) == 1
+            assert len([a for a in asked if "Open the results" in a]) == 1
+            meta, body = uploaded(h)["evidence_bundle.json"]
+            bundle = EvidenceBundle.model_validate(json.loads(body))
+            report = bundle.replicator_report
+            assert report["all_equal"] is True, report
+            assert report["entries"] and all(e["now"] == e["then"] for e in report["entries"])
+            assert not any(g.startswith("replicator: ") for g in meta.metadata["gaps"])
+            assert last_states(h)["replicator"] == "green"
+            assert {v["hypothesis_id"] for v in bundle.verdicts} >= {"H1", "H2"}
+    finally:
+        cut.release.set()

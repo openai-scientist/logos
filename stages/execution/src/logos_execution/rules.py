@@ -28,6 +28,11 @@ ENGINE = (
         "data.screen:plan_pairs",
     ),
     Rule(
+        "A pair that goes away when code also adjusts for up to five other columns tied to both "
+        "sides is listed as explained, never a candidate",
+        "data.screen:explained_by",
+    ),
+    Rule(
         "Code proposes every other pair under that level with an effect above scan_margin "
         "standard deviations of the outcome as a candidate while the settings leave room, and "
         "you cannot drop one.",
@@ -157,8 +162,9 @@ CONTROLS = ("derive", "bound", "check", "judge")
 # us, as the vignette gives no shall, must or should.
 #
 # Present state. When a table repeats a unit, the split keeps each unit in one part, the scan
-# clusters its standard errors by unit and it permutes whole units of the same size. A snapshot
-# written before the split by unit records as a gap how many units cross the parts.
+# clusters its standard errors by unit and it permutes whole units of the same size; the linear and
+# logistic regression families of every program cluster theirs too (Cameron and Miller 2015). A
+# snapshot written before the split by unit records as a gap how many units cross the parts.
 
 _BLIND = "Blind analysis (Klein and Roodman 2005; Roodman 2003), adapted from particle physics"
 _BLIND_SOURCE = "doi:10.1146/annurev.nucl.55.090704.151521; arXiv:physics/0312102"

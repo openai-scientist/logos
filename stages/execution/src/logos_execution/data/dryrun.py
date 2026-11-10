@@ -16,6 +16,7 @@ from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
 
 from logos_execution.data.missingness import missingness_by_arm
 from logos_execution.data.results import diagnostics_of, fallback_used
+from logos_execution.data.subgroups import unit_column
 from logos_execution.settings import ExecutionSettings
 
 
@@ -62,7 +63,9 @@ def dry_run(
     }
     try:
         prepared: list[pd.DataFrame] = []
-        analysis = build_analysis(frame, card, program, keep, seed, steps=steps, prepared=prepared)
+        analysis = build_analysis(
+            frame, card, program, keep, seed, steps, prepared, unit_column(frame)
+        )
     except NotComputedError as error:
         report["flags"]["not_computed"] = error.reason
     except Exception:  # a library failure on this data is a program that cannot be computed
