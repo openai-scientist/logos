@@ -39,9 +39,9 @@ _STATED = ("measurement", "design", "sampling", "represents")
 
 
 def _repeat_reason(repeated: Mapping[str, Any]) -> str:
-    named = "; ".join(
-        f"{u['column']} ({u['n_units']} units in {u['n_rows']} rows)" for u in repeated["units"]
-    )
+    """The note on rows that repeat a unit. It names the number of units and not the filled rows
+    of the column: those are the card's counts again, which it may withhold."""
+    named = "; ".join(f"{u['column']} ({u['n_units']} units)" for u in repeated["units"])
     shape = (
         "with a time column, so the table looks longitudinal"
         if repeated.get("time_columns")
@@ -93,7 +93,7 @@ def fitness(
     ``column`` and ``coverage_by``, who answered for the coverage: a model's coverage removes no
     limit. A map with no exposure or no outcome row is not fit, as is one whose exposure or
     outcome is a gap. A plan requirement carries the ``column`` it concerns. ``repeated`` lists the
-    ``units`` (``column``, ``n_units``, ``n_rows``) whose values repeat and the ``time_columns``;
+    ``units`` (``column``, ``n_units``) whose values repeat and the ``time_columns``;
     a repeat is a limit, never a rejection. ``anomalies`` are those code found: a ``near_copy``
     or ``scale_shift`` (``columns``, and for a shift the ``levels``) is a limit too, and so is an
     ``outside_scope``, ``measure_assumed`` or ``unconfirmed_rule`` anomaly of a question column.

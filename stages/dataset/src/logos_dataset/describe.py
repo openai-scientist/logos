@@ -16,7 +16,6 @@ from logos_engine import (
     run_call_blocking,
 )
 from logos_engine.framing import RULE, frame, nonce_for
-from logos_tables.profiling import is_merged
 from pydantic import BaseModel, Field
 
 from logos_dataset.ask import (
@@ -31,8 +30,9 @@ from logos_dataset.ask import (
     repair_problems,
     strings,
 )
+from logos_dataset.card import listed_levels
 from logos_dataset.prompts import load, render
-from logos_dataset.workspace import TIME_AXES, row_counts_shown
+from logos_dataset.workspace import TIME_AXES, variable_shown
 
 #: Every measure a variable may hold, as the contract names them. A model may send ``count`` only
 #: back unchanged: the only change it may propose is a nominal text variable to ordinal, and that
@@ -93,7 +93,7 @@ def variable_view(v: dict[str, Any]) -> dict[str, Any]:
 
 def listed(v: dict[str, Any]) -> list[str]:
     # The merged entry of rare levels is not a level: it has no place in an order.
-    return [x["value"] for x in v["values"] if not x.get("missing") and not is_merged(x["value"])]
+    return listed_levels(v)
 
 
 def check_order(v: dict[str, Any], order: Any) -> list[str]:
@@ -318,12 +318,6 @@ def _batch_check(by_name: dict[str, dict[str, Any]], allowed: set[str], repair: 
     return validate
 
 
-def _counts_withheld(v: dict[str, Any], min_cell: int) -> dict[str, Any]:
-    summary = v["summary"]
-    shown = row_counts_shown(summary.get("n_valid"), summary.get("n_missing"), min_cell)
-    return {**v, "summary": {**summary, **shown}}
-
-
 def describe_batch(
     ctx: Any,
     client: Any,
@@ -336,7 +330,7 @@ def describe_batch(
     by_name = {v["name"]: v for v in data["variables"]}
     label = f"describe {names[0]}..{names[-1]}"
     min_cell = ctx.settings.min_cell
-    views = [variable_view(_counts_withheld(by_name[n], min_cell)) for n in names]
+    views = [variable_view(variable_shown(by_name[n], min_cell)) for n in names]
     nonce = nonce_for(ctx, label)
     user = render(
         template["user"],

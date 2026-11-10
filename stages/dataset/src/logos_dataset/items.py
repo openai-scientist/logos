@@ -20,6 +20,7 @@ from logos_dataset.data.recipe import CUT_BY, recipe_refusal
 from logos_dataset.derived import decide, digest, split_inputs, stale_steps, verdict
 from logos_dataset.handoff import build_data_card, build_snapshot
 from logos_dataset.tools.cleaning import RequirementArgs
+from logos_dataset.tools.common import numeric_columns
 from logos_dataset.tools.dictionary import DescribeArgs, undescribed
 from logos_dataset.tools.fitness import AcceptArgs
 from logos_dataset.tools.public import gap_labels, searched_gaps, searches
@@ -126,6 +127,7 @@ def check_dictionary(ws: Workspace) -> CheckResult:
     if not rows or primary is None or len(rows) != primary["columns"]:
         return CheckResult(False, "the dictionary does not list every column of the primary table")
     marks = lambda r, attr: r.get("source_marks", {}).get(attr) in MARKS  # noqa: E731
+    numeric = numeric_columns(ws)
     no_unit = {
         (w["kind"], frozenset(w["columns"]))
         for w in ws.get("check_waivers") or []
@@ -141,7 +143,7 @@ def check_dictionary(ws: Workspace) -> CheckResult:
             [
                 r["column"]
                 for r in rows
-                if r.get("type") == "numeric"
+                if r["column"] in numeric
                 and r.get("role") != "key"
                 and not (
                     ((r.get("unit") or "").strip() and marks(r, "unit"))
@@ -246,7 +248,7 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
         if reason:
             problems.append(
                 f"step {number} ({raw['kind']} on {raw['column']}) is refused: {reason}; to "
-                "withdraw it, send the same step again with write_recipe_step"
+                "withdraw it, send it to write_recipe_step with withdraw true"
             )
     if recipe.get("hash") != recipe.get("replayed_hash"):
         problems.append("the replay of the recipe does not give the same table")
@@ -256,7 +258,7 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
         problems.append(
             _named(
                 "these steps cut by a rule that changed or lost its authority after they were "
-                "written; send each again with write_recipe_step to withdraw it",
+                "written; send each to write_recipe_step with withdraw true to withdraw it",
                 [f"{s.kind} on {s.column}" for s in stale],
             )
             or ""
@@ -355,10 +357,11 @@ def _reads_no_row(ws: Workspace, entry: dict[str, Any]) -> bool:
 def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None]:
     """Numeric question columns without a two-sided range, unless a "no bound" entry with a reason
     says why. A question variable (exposure or outcome) can have no "no bound" entry."""
+    numeric = numeric_columns(ws)
     rows = [
         r
         for r in dictionary_of(ws)
-        if r.get("type") == "numeric" and r.get("role") in ("exposure", "outcome", "covariate")
+        if r["column"] in numeric and r.get("role") in ("exposure", "outcome", "covariate")
     ]
     roles = roles_of(ws)
     waived = {

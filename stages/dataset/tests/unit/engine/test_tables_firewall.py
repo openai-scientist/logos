@@ -9,7 +9,7 @@ from logos_tables.firewall import WITHHELD
 
 from logos_dataset import derived, handoff, prelude, screen, tables
 from logos_dataset.workspace import PRIMARY, put, sources_of
-from tests.support import call, mapped, prepared
+from tests.support import as_researcher, call, mapped, prepared
 
 TOKEN = "Zq7-cell-token-4417"
 
@@ -86,7 +86,8 @@ def test_a_withheld_missingness_answer_marks_the_measurement_anomalies_unchecked
     monkeypatch.setitem(ops.OPS, "missingness", lambda _frame, _args: {"first": TOKEN})
     ctx, ws = prepared(tmp_path, validation=False)
     assert {"near_copy", "scale_shift", "unit_break"} <= set(_unchecked(ws))
-    mapped(ctx, ws)
+    with as_researcher():
+        mapped(ctx, ws)
     screen.record(ws, {"screening": {"findings": [], "not_applicable": []}})
     assert {"near_copy", "scale_shift", "unit_break"} <= set(_unchecked(ws))  # a new screening too
     put(ws, "findings", [])  # a finding of the fixture limits the pair before the unknown is read
@@ -123,4 +124,4 @@ def test_an_error_answer_of_the_recipe_still_reaches_the_caller(tmp_path, monkey
     mapped(ctx, ws)
     failing = {"error": "the recipe cannot be applied (ValueError)"}
     monkeypatch.setitem(ops.OPS, "complete", lambda _frame, _args: failing)
-    derived.refresh_split(ctx, ws)  # reports nothing and raises nothing
+    assert derived.refresh_split(ctx, ws) == failing["error"]  # says why and raises nothing

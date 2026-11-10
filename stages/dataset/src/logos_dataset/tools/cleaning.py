@@ -17,6 +17,8 @@ from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, answered_by, current_workspace
 from logos_tables.checks import DataCheck, level_text
+from logos_tables.masks import TOKEN_ANOMALY
+from logos_tables.quality import names_small, suppress_together
 from logos_tables.recipe import DROP_DUPLICATES, KEEP_WORD, RecipeStep
 from pydantic import BaseModel, Field, ValidationError
 
@@ -35,10 +37,10 @@ from logos_dataset.tools.common import (
     batch_outcome,
     check_name_refusal,
     has_codebook,
+    numeric_columns,
     refusal_of,
     refuse,
     rule_refusal,
-    small_counts_hidden,
     unknown_columns,
 )
 from logos_dataset.workspace import (
@@ -48,7 +50,6 @@ from logos_dataset.workspace import (
     limits_of,
     put,
     roles_of,
-    row_of,
 )
 
 PROPOSE_CHECK = ActionType(name="dataset.propose_check", group=ActionGroup.content_judgment)
@@ -250,14 +251,11 @@ def _propose_check(ctx: RunContext, args: ChecksArgs) -> dict[str, Any]:
 
 
 def shown_run(run: dict[str, Any], min_cell: int) -> dict[str, Any]:
-    """The counts of a check run the agent sees. A count under ``min_cell`` is hidden, and so is
-    the other side of the range, since the failing rows less one side give the other."""
-    shown = small_counts_hidden(
+    """The counts of a check run the agent sees: those that name no small count, by themselves or
+    by subtraction."""
+    return suppress_together(
         {k: run.get(k) for k in ("rows_checked", "failing", "below", "above", "status")}, min_cell
     )
-    if shown["failing"] is not None and (shown["below"] is None) != (shown["above"] is None):
-        shown["below"] = shown["above"] = None
-    return shown
 
 
 _SOURCES = {"file": "the data file", "codebook": "the codebook", "model": "the assistant's reading"}
@@ -453,9 +451,47 @@ class StepArgs(BaseModel):
     codes: list[str] = Field(default_factory=list)
     type: str | None = Field(None, description="int, float, string, category or datetime.")
     check_id: str | None = None
+    withdraw: bool = Field(
+        False,
+        description="true takes this step out of the recipe instead of adding it: send the step "
+        "as it stands in the recipe. Only a cast, a set_missing_codes step for a "
+        "token_as_missing word, a step the stage now refuses and a step whose rule changed can "
+        "be withdrawn.",
+    )
+
+
+def _after_withdrawal(kind: str, cited: dict[str, Any]) -> str:
+    """What is true of the cleaned table once a step of ``kind`` has left the recipe, in plain
+    words: the file reader had already emptied the cells of a word read as missing, so taking its
+    step back fills none of them."""
+    if kind == "cast":
+        return "The step leaves the recipe and the column keeps the type the file gave it."
+    if kind == "set_invalid_missing" or (
+        kind == "set_missing_codes" and cited.get("kind") == SUSPECT_CODE
+    ):
+        return "The step leaves the recipe and the values it set to missing are back."
+    if kind == "set_missing_codes":
+        return (
+            "The step leaves the recipe. The cells of that word stay empty, as the file reader "
+            "read them, until the word is kept as an answer."
+        )
+    if kind == KEEP_WORD:
+        return "The step leaves the recipe and the cells of that word are empty again."
+    return "The step leaves the recipe and the text reads as the file spells it."
 
 
 def _describe_step(args: StepArgs) -> str:
+    if not args.withdraw:
+        return _step_line(args)
+    by_id = {a["id"]: a for a in anomalies_of(current_workspace())}
+    cited = by_id.get(args.cites, {})
+    return (
+        f"Take this step out of the cleaning recipe: {_step_line(args)} "
+        f"{_after_withdrawal(args.kind, cited)}"
+    )
+
+
+def _step_line(args: StepArgs) -> str:
     match args.kind:
         case "set_missing_codes":
             return f"Read {', '.join(args.codes)} as missing in {args.column}."
@@ -473,14 +509,14 @@ def _describe_step(args: StepArgs) -> str:
 
 def _share_refusal(ws: Workspace, column: str, what: str, cut: int, filled: int) -> str | None:
     """Why a cut takes more of a column's filled values than a rule may."""
-    row = row_of(ws, column) or {}
     limits = limits_of(ws)
-    numeric = row.get("type") == "numeric"
+    numeric = column in numeric_columns(ws)
     share_max = limits.numeric_cut_share_max if numeric else limits.cut_share_max
     if not filled or cut / filled <= share_max:
         return None
+    said = "some" if names_small(cut, filled, limits.min_cell) else f"{cut / filled:.0%}"
     return (
-        f"{what} would set {cut / filled:.0%} of the filled values of {column} to missing, more "
+        f"{what} would set {said} of the filled values of {column} to missing, more "
         f"than the {share_max:.0%} a rule may cut from a "
         f"{'numeric' if numeric else 'categorical'} column: the rule is probably wrong, so the "
         "values stay; correct the rule with replace_check, or leave them as a finding"
@@ -549,6 +585,66 @@ def _cut_refusal(ctx: RunContext, ws: Workspace, args: StepArgs, step: RecipeSte
     return _share_refusal(ws, args.column, str(args.check_id), failing, checked)
 
 
+_WITHDRAW_REFUSED_STEP = (
+    "this step is in the recipe and the stage now refuses it: send it with withdraw true to take "
+    "it out"
+)
+_STANDS = (
+    "this step stands and stays in the recipe: a cut leaves the recipe when the rule it cuts by "
+    "is corrected, and only a cast, a set_missing_codes step for a token_as_missing word, a step "
+    "the stage now refuses and a step whose rule changed can be withdrawn"
+)
+
+
+def _on_no_rule(step: RecipeStep, cited: dict[str, Any]) -> bool:
+    """Whether the step stands on no rule. A cast and a missing code for a word read as missing
+    have none, so no correction of a rule can ever take them out."""
+    return step.kind == "cast" or (
+        step.kind == "set_missing_codes" and cited.get("kind") == TOKEN_ANOMALY
+    )
+
+
+def _withdraw_refusal(
+    ws: Workspace, step: RecipeStep, by_id: dict[str, dict[str, Any]]
+) -> str | None:
+    """Why ``step`` cannot leave the recipe: it is not there, or it stands. What is judged is the
+    step as the recipe holds it, not the spelling this call sent."""
+    stored = next((s for s in derived.recipe_steps(ws) if _same_step(s, step)), None)
+    if stored is None:
+        return "this step is not in the recipe, so nothing is withdrawn: send it as it stands there"
+    cited = by_id.get(stored.cites, {})
+    refused_now = recipe_refusal(stored, set(by_id), roles_of(ws), by_id) is not None
+    stale = any(_same_step(s, stored) for s in derived.stale_steps(ws))
+    return None if refused_now or stale or _on_no_rule(stored, cited) else _STANDS
+
+
+def withdraw_refusal(ws: Workspace, args: dict[str, Any]) -> str | None:
+    """Why a withdrawal cannot happen; the guard asks it before the researcher is asked, so the
+    decision log never records an approved removal that code then refuses."""
+    if not args.get("withdraw"):
+        return None
+    step = RecipeStep(**{k: v for k, v in args.items() if k != "withdraw"})
+    return _withdraw_refusal(ws, step, {a["id"]: a for a in anomalies_of(ws)})
+
+
+def _withdraw_step(
+    ctx: RunContext, ws: Workspace, step: RecipeStep, by_id: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """Take ``step`` out of the recipe, when it is there and nothing else may take it out."""
+    if reason := _withdraw_refusal(ws, step, by_id):
+        return refuse(reason)
+    steps = derived.recipe_steps(ws)
+    kept = [s for s in steps if not _same_step(s, step)]
+    stored = next(s for s in steps if _same_step(s, step))
+    cited = by_id.get(stored.cites, {})
+    answer = (
+        " Answer its anomaly again, with a step or with record_requirement."
+        if cited.get("kind") in CUT_BY
+        else ""
+    )
+    return _store_recipe(ctx, ws, kept, withdrawn=_after_withdrawal(stored.kind, cited) + answer)
+
+
 def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
     ws = current_workspace()
     if args.column not in columns_of(ws):
@@ -557,24 +653,22 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
     known = set(by_id)
     if args.kind == DROP_DUPLICATES:
         return refuse("a duplicate is a finding for the researcher; cleaning never drops rows")
-    step = RecipeStep(**args.model_dump())
+    step = RecipeStep(**args.model_dump(exclude={"withdraw"}))
+    if args.withdraw:
+        return _withdraw_step(ctx, ws, step, by_id)
+    in_recipe = any(_same_step(s, step) for s in derived.recipe_steps(ws))
     if reason := recipe_refusal(step, known, roles_of(ws), by_id):
-        kept = [s for s in derived.recipe_steps(ws) if not _same_step(s, step)]
-        if len(kept) < len(derived.recipe_steps(ws)):
-            # The step was accepted before and is refused now, say because the column became a
-            # question variable or its anomaly is gone: sending it again takes it out.
-            return _store_recipe(ctx, ws, kept, withdrawn=True)
         if args.cites not in known:
             reason = f"anomaly {args.cites} does not exist; the anomalies are: {sorted(known)}"
-        return refuse(reason)
+        return refuse(f"{reason}; {_WITHDRAW_REFUSED_STEP}" if in_recipe else reason)
+    if in_recipe:
+        return refuse("this step is already in the recipe")
     if step.kind == "set_missing_codes":
         step = step.model_copy(update={"codes": named_values(by_id[args.cites])})
     if reason := _cut_refusal(ctx, ws, args, step):
         return refuse(reason)
     if step.kind == "cast" and (reason := _cast_loss(ctx, ws, step)):
         return refuse(reason)
-    if any(_same_step(s, step) for s in derived.recipe_steps(ws)):
-        return refuse("this step is already in the recipe")
     return _store_recipe(ctx, ws, [*derived.recipe_steps(ws), step])
 
 
@@ -606,7 +700,7 @@ def _cast_loss(ctx: RunContext, ws: Workspace, step: RecipeStep) -> str | None:
     """Why a cast would change data: it would empty a filled cell it cannot parse, or read a number
     as a date, which parses every cell and gives dates in 1970. A cast that cannot apply at all is
     reported when the recipe is stored."""
-    if step.type == "datetime" and (row_of(ws, step.column) or {}).get("type") == "numeric":
+    if step.type == "datetime" and step.column in numeric_columns(ws):
         return (
             f"{step.column} holds numbers: reading them as dates changes what they mean, so the "
             "column keeps its type and the concern stays a finding"
@@ -631,7 +725,7 @@ def _same_step(left: RecipeStep, right: RecipeStep) -> bool:
 
 
 def _store_recipe(
-    ctx: RunContext, ws: Workspace, steps: list[RecipeStep], withdrawn: bool = False
+    ctx: RunContext, ws: Workspace, steps: list[RecipeStep], withdrawn: str | None = None
 ) -> dict[str, Any]:
     if reason := derived.store_recipe(ctx, ws, steps):
         return refuse(f"the step cannot be applied: {reason}")
@@ -642,7 +736,7 @@ def _store_recipe(
         "replay_hash_equal": recipe["hash"] == recipe["replayed_hash"],
     }
     if withdrawn:
-        result["withdrawn"] = "the step left the recipe; record_requirement answers the anomaly"
+        result["withdrawn"] = withdrawn
     return result
 
 
@@ -796,7 +890,9 @@ def cleaning_tools() -> list[HarnessTool]:
                 "Add one step to the cleaning recipe. It must cite an existing anomaly. "
                 "Cleaning fixes wrong values only. A step that selects rows, or sets a value of "
                 "a question variable (exposure or outcome) to missing, is refused. Only a failing "
-                "rule the researcher confirmed can cut a value.",
+                "rule the researcher confirmed can cut a value. A cast, or a set_missing_codes "
+                "step for a token_as_missing word, leaves the recipe when you send it with "
+                "withdraw true; sent again without it, a step in the recipe is refused.",
                 StepArgs,
                 _write_recipe_step,
                 mutates=True,

@@ -8,6 +8,7 @@ from typing import Any
 from logos_contract.actions import ActionType
 from logos_engine.harness import current_workspace
 
+from logos_dataset.tools.cleaning import WRITE_RECIPE_STEP, withdraw_refusal
 from logos_dataset.tools.public import (
     IMPORT_PUBLIC_DATA,
     SEARCH_PUBLIC_DATA,
@@ -43,4 +44,11 @@ def public_data_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     return None
 
 
-GUARDS = [join_guard, outcome_guard, public_data_guard]
+def withdraw_guard(action: ActionType, args: dict[str, Any]) -> str | None:
+    """A withdrawal of a step that is not in the recipe or that stands."""
+    if action.name != WRITE_RECIPE_STEP.name:
+        return None
+    return withdraw_refusal(current_workspace(), args)
+
+
+GUARDS = [join_guard, outcome_guard, public_data_guard, withdraw_guard]

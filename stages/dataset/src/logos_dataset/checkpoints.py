@@ -103,12 +103,13 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="If a range or unit does exist, skipping it lets wrong values pass unchecked.",
     ),
     "dataset.write_recipe_step": Checkpoint(
-        decides="Add one step to the cleaning recipe.",
+        decides="Change one step of the cleaning recipe: add it or take it back, as shown.",
         why="Cleaning fixes values that are plainly wrong, and each step answers an anomaly found "
         "in the data.",
-        if_approved="The step joins the recipe and changes the cleaned table of every later "
-        "stage. It never selects rows.",
-        risk="A step that fixes a value that was in fact correct changes your results.",
+        if_approved="A step added joins the recipe, a step taken back leaves it, and the cleaned "
+        "table of every later stage follows. No step ever selects rows.",
+        risk="A step that fixes a value that was in fact correct changes your results, and "
+        "taking back a step that fixed a wrong value leaves that value wrong.",
     ),
     "dataset.record_requirement": Checkpoint(
         decides="Tell the analysis plan that a stated rule rules out some values of a column.",

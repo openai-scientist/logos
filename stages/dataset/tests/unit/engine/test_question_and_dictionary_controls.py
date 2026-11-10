@@ -99,7 +99,7 @@ def _fake_questions(monkeypatch, counts):
 
     def ask_one(ctx, ws, source, op, recipe=None, **args):
         seen.append(recipe)
-        return {"complete": counts}
+        return {"complete": counts, "rows": 1000}
 
     monkeypatch.setattr(question.tables, "ask_one", ask_one)
     monkeypatch.setattr(question, "with_lead_feedback", lambda notes, ctx: notes)
@@ -114,6 +114,18 @@ def test_questions_cannot_be_renumbered_under_a_chosen_outcome(tmp_path, monkeyp
     assert "already chosen" in call(ctx, ws, "propose_questions")["error"]
 
 
+def test_questions_are_refused_with_the_reason_a_table_cannot_be_built(tmp_path, monkeypatch):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset", validation=False)
+    meanings(ws)
+    _fake_questions(monkeypatch, [100])
+    monkeypatch.setattr(question.tables, "ask_one", lambda *a, **k: {"error": "the recipe broke"})
+    assert "the recipe broke" in call(ctx, ws, "propose_questions")["error"]
+
+
+def test_the_prompt_does_not_say_a_value_outside_the_levels_is_dropped():
+    assert "counts as missing" not in _phrase(engine.SYSTEM_PROMPT)
+
+
 def test_a_small_complete_count_is_not_shown_or_stored(tmp_path, monkeypatch):
     ctx, ws = prepared(tmp_path, kind="explore_dataset", validation=False)
     meanings(ws)
@@ -121,6 +133,34 @@ def test_a_small_complete_count_is_not_shown_or_stored(tmp_path, monkeypatch):
     result = call(ctx, ws, "propose_questions")
     assert result["questions"][0]["n_complete"] is None
     assert ws.get("questions")["questions"][0]["n_complete"] is None
+
+
+def test_a_proposed_question_shows_no_small_count_in_its_concerns(tmp_path, monkeypatch):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset", validation=False)
+    meanings(ws)
+    card = ws.get("data_card")
+    variables = [
+        {
+            **v,
+            "summary": {**v["summary"], "n_valid": 3, "n_missing": 597},
+            "flags": [*v["flags"], "high_missing"],
+        }
+        if v["name"] == "JobSat"
+        else v
+        for v in card["variables"]
+    ]
+    put(ws, "data_card", {**card, "variables": variables})
+    _fake_questions(monkeypatch, [100])
+    concerns = call(ctx, ws, "propose_questions")["questions"][0]["concerns"]
+    assert "JobSat is missing in most of its rows" in concerns
+    assert not any("597" in c for c in concerns)
+
+
+def test_a_complete_count_that_leaves_few_rows_out_is_not_shown(tmp_path, monkeypatch):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset", validation=False)
+    meanings(ws)
+    _fake_questions(monkeypatch, [997])
+    assert call(ctx, ws, "propose_questions")["questions"][0]["n_complete"] is None
 
 
 def test_complete_counts_of_questions_read_the_cleaned_table(tmp_path, monkeypatch):

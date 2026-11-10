@@ -16,20 +16,23 @@ from logos_contract.artifacts import (
     DataCard,
     DatasetBrief,
     Question,
+    Split,
     SurveyDesign,
 )
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine import StepError
 from logos_engine.harness import Workspace
 from logos_engine.store import encode, sha256
-from logos_tables.quality import suppress_counts
+from logos_tables.quality import suppress_together
+from logos_tables.split import split_seed
 
 from logos_dataset.brief import render_brief
-from logos_dataset.card import render_markdown
+from logos_dataset.card import render_markdown, without_small_changes
 from logos_dataset.derived import (
     cleaned_card,
     pair_fitness_of,
     sensitivity_requests,
+    split_inputs,
     timeline_of,
     verdict,
 )
@@ -40,13 +43,14 @@ from logos_dataset.tools.public import search_gaps
 from logos_dataset.workspace import (
     DESIGN_FLAGS,
     PRIMARY,
+    card_shown,
     dictionary_of,
     findings_of,
     is_exploring,
     limits_of,
     outcome_column,
+    published_split,
     question_rows,
-    row_counts_shown,
     sources_of,
     survey_answers,
     survey_design,
@@ -58,6 +62,10 @@ _CARD_ROLE = {"outcome": "target", "exposure": "input", "covariate": "input", "f
 _SMALL = ("failing", "below", "above", "n_missing", "n_changed", "rows_checked")
 #: What of a dictionary row stays in the workspace: the timeline publishes the time order.
 _WORKING_FIELDS = ("time_axis", "time_claim", "source_marks")
+_STALE_SPLIT_GAP = (
+    "split: the split of this run was drawn for a table or a question that no longer stands, so "
+    "none is published and the later stages have no parts to read"
+)
 
 
 # -- data_card.json and data_card.md ----------------------------------------------------------
@@ -81,6 +89,35 @@ def _attributes_of(snapshot: DatasetSnapshot) -> dict[str, Any]:
     return next((s.get("attributes") or {} for s in snapshot.sources if s["id"] == PRIMARY), {})
 
 
+def _standing_split(ws: Workspace) -> dict[str, Any]:
+    """The split the run stands on; empty before the run decides one and when it was drawn for a
+    table or a question that no longer stands. The card and the snapshot both read this one, so no
+    later stage draws from a split the card does not state."""
+    stored: dict[str, Any] = ws.get("split") or {}
+    return stored if stored.get("inputs") == split_inputs(ws) else {}
+
+
+def _run_split(ws: Workspace) -> Split | None:
+    """The split the run uses, as the card states it: the seal records this digest. None when none
+    stands or when its counts are withheld and the card cannot state them."""
+    stored = _standing_split(ws)
+    if not stored:
+        return None
+    published = published_split(stored, limits_of(ws).min_cell)
+    if not published["parts"]:
+        return None
+    sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
+    return Split(
+        method=stored["method"],
+        unit_column=stored.get("unit_column"),
+        seed=split_seed(sha),
+        exploration_fraction=stored["fractions"].get("exploration", 0.0),
+        n_exploration=published["parts"].get("exploration", 0),
+        n_confirmation=published["parts"].get("confirmation", 0),
+        mask_sha256=stored["mask_digest"],
+    )
+
+
 def _card(ws: Workspace) -> DataCard:
     if ws.get("data_card") is None:
         # The run came without data and imported none: there is nothing to hand off.
@@ -95,7 +132,9 @@ def _card(ws: Workspace) -> DataCard:
                 else "Upload a dataset, then start a new run."
             ),
         )
-    card = DataCard.model_validate(cleaned_card(ws))
+    cleaned = without_small_changes(cleaned_card(ws), ws.get("data_card"), limits_of(ws).min_cell)
+    card = DataCard.model_validate(card_shown(ws, cleaned))
+    card.split = _run_split(ws)
     snapshot = build_snapshot(ws)
     rows = {r["column"]: r for r in snapshot.dictionary}
     for v in card.variables:
@@ -112,6 +151,8 @@ def _card(ws: Workspace) -> DataCard:
         for column, claim in placed.items()
         if claim.status == "unknown" and rows[column].get("role") != "key"
     ]
+    if ws.get("split") and not _standing_split(ws):
+        gaps.append(_STALE_SPLIT_GAP)
     gaps += validation_licence_gaps(ws)
     gaps += search_gaps(ws)
     requirements = snapshot.cleaning_recipe.get("plan_requirements") or []
@@ -136,10 +177,6 @@ def _card(ws: Workspace) -> DataCard:
             )
     if design := survey_design(ws):
         card.design = SurveyDesign(**design)
-    min_cell = limits_of(ws).min_cell
-    for v in card.variables:
-        counts = row_counts_shown(v.summary.n_valid, v.summary.n_missing, min_cell)
-        v.summary.n_valid, v.summary.n_missing = counts["n_valid"], counts["n_missing"]
     card.sensitive = marks_of(ws)
     card.gaps = list(dict.fromkeys([*card.gaps, *gaps]))
     for record in (ws.get("questions") or {}).get("access", []):
@@ -193,7 +230,7 @@ def _scrub(node: Any, min_cell: int) -> Any:
     """``node`` with every small count in ``_SMALL`` replaced by None."""
     if isinstance(node, dict):
         scrubbed = {k: _scrub(v, min_cell) for k, v in node.items()}
-        small = suppress_counts({k: v for k, v in scrubbed.items() if k in _SMALL}, min_cell)
+        small = suppress_together({k: v for k, v in scrubbed.items() if k in _SMALL}, min_cell)
         return {**scrubbed, **small}
     if isinstance(node, list):
         return [_scrub(v, min_cell) for v in node]
@@ -237,7 +274,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         if harmonisation
         else {}
     )
-    accepted = (ws.get("fitness") or {}).get("accepted_by") == "researcher"
+    accepted = (_accepted(ws, verdict(ws)) or {}).get("accepted_by") == "researcher"
     sources = [
         {
             **s,
@@ -270,7 +307,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
             "plan_requirements": ws.get("plan_requirements") or [],
         },
         "question_map": rows,
-        "split": ws.get("split") or {},
+        "split": published_split(_standing_split(ws), min_cell),
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
         "table_limits": computed[1] if (computed := verdict(ws)) else [],
         "data_checks": _data_checks(ws),

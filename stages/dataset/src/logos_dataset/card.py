@@ -10,8 +10,8 @@ from logos_contract.artifacts import AccessRecord, DataCard, Disclosure, Split, 
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import Fitness
 from logos_tables.harmonise import normalise_text
-from logos_tables.profiling import is_merged, repeated_units
-from logos_tables.recipe import kept_words
+from logos_tables.profiling import is_merged, merged_value, repeated_units
+from logos_tables.recipe import DROP_DUPLICATES, kept_words
 from logos_tables.split import coarsest_unit, make_split
 
 if TYPE_CHECKING:
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 SOURCE_MARKS = {"file": "ᶠ", "codebook": "ᶜᵇ", "code": "ᶜ", "llm": "ᵐ", "researcher": "ʳ"}
 LEGEND = "Source of an attribute: ᶠ data file, ᶜᵇ codebook, ᶜ rule in code, ᵐ model, ʳ researcher."
 _VALUES_SHOWN = 6
+_CARD_STATISTICS = ("mean", "sd", "min", "p25", "median", "p75", "max")
 IMPORTED_AWAY_CAVEAT = (
     "this public dataset was imported while the researcher was away: the researcher did not "
     "confirm the import"
@@ -113,6 +114,68 @@ def _with_tidied_text(variable: dict[str, Any]) -> dict[str, Any]:
     return {**variable, "values": list(entries.values()), "missing_values": codes}
 
 
+def columns_recounted(steps: Sequence[Mapping[str, Any]], counted: Sequence[str]) -> list[str]:
+    """The columns of ``counted`` whose values the recipe changes: those a step names, and all of
+    them when a step drops rows."""
+    if any(step["kind"] == DROP_DUPLICATES for step in steps):
+        return list(counted)
+    stepped = {step["column"] for step in steps}
+    return [column for column in counted if column in stepped]
+
+
+def listed_levels(variable: Mapping[str, Any]) -> list[str]:
+    """The levels a card entry lists by name; the merged entry of rare levels is not a level."""
+    values = variable["values"]
+    return [x["value"] for x in values if not x.get("missing") and not is_merged(x["value"])]
+
+
+def _signed_number(number: Mapping[str, Any] | None) -> float | None:
+    """A number a table answer gives as a size and a sign."""
+    if number is None:
+        return None
+    return -number["abs"] if number["negative"] else number["abs"]
+
+
+def _with_level_rows(
+    values: Sequence[Mapping[str, Any]], rows: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """``values`` with the rows of the cleaned table: a level no cell holds goes, the merged entry
+    says how many levels are not listed, and the missing codes stay as they are."""
+    counts = rows["counts"]
+    levels = [
+        {**x, "count": counts.get(x["value"], x.get("count"))}
+        for x in values
+        if not x.get("missing") and not is_merged(x["value"]) and counts.get(x["value"]) != 0
+    ]
+    unlisted = rows["unlisted"]
+    merged = (
+        [{"value": merged_value(unlisted), "label": None, "count": None, "missing": False}]
+        if unlisted
+        else []
+    )
+    return [*levels, *merged, *(dict(x) for x in values if x.get("missing"))]
+
+
+def _recounted_row(
+    variable: dict[str, Any], counted: Mapping[str, Any], changed: bool
+) -> dict[str, Any]:
+    """``variable`` with what ``counted`` recomputed for it on the cleaned table: its statistics
+    and the rows of its levels. The tokens of a multi-response column are not counted there, so
+    a count the recipe may have changed is withheld."""
+    name = variable["name"]
+    statistics = counted.get("statistics") or {}
+    if name in statistics:
+        found = statistics[name] or {}
+        numbers = {key: _signed_number(found.get(key)) for key in _CARD_STATISTICS}
+        variable = {**variable, "summary": {**variable["summary"], **numbers}}
+    rows = (counted.get("level_rows") or {}).get(name)
+    if rows is not None:
+        return {**variable, "values": _with_level_rows(variable["values"], rows)}
+    if changed and variable.get("kind") == "multi_response":
+        return {**variable, "values": [{**x, "count": None} for x in variable["values"]]}
+    return variable
+
+
 def _with_counts(
     variable: dict[str, Any], counted: Mapping[str, Any], high_missing: float
 ) -> dict[str, Any]:
@@ -139,20 +202,70 @@ def after_recipe(
 ) -> dict[str, Any]:
     """``card`` as the table the recipe leaves reads: the card an analysis of that table needs.
     ``counted`` holds the rows, and per column the filled cells and the levels, of that table for
-    the columns the question map or a recipe step names; the others keep the counts of the file."""
+    the columns the question map or a recipe step names, and the statistics and the rows of each
+    level of the columns the recipe changes, so one row of the card describes one table; the
+    others keep the counts of the file."""
     kept = kept_words(steps)
     tidied = {s["column"] for s in steps if s["kind"] == "normalise_text"}
     columns = (counted or {}).get("columns") or {}
+    changed = set(columns_recounted(steps, list(columns)))
     variables = []
     for variable in card.get("variables", []):
-        for word in kept.get(variable["name"], []):
+        name = variable["name"]
+        for word in kept.get(name, []):
             variable = _with_kept_word(variable, word)  # noqa: PLW2901
-        if variable["name"] in tidied:
+        if name in tidied:
             variable = _with_tidied_text(variable)  # noqa: PLW2901
-        if counted and variable["name"] in columns:
+        if counted and name in columns:
             variable = _with_counts(variable, counted, high_missing)  # noqa: PLW2901
+            variable = _recounted_row(variable, counted, name in changed)  # noqa: PLW2901
         variables.append(variable)
     return {**card, "variables": variables}
+
+
+def _few_apart(before: float | None, after: float | None, min_cell: int) -> bool:
+    return before is not None and after is not None and 0 < abs(before - after) < min_cell
+
+
+def _changed_by_few(stored: Mapping[str, Any], after: Mapping[str, Any], min_cell: int) -> bool:
+    """Whether the filled cells, or the rows of one level, differ between two cards of a column by
+    fewer than ``min_cell``."""
+    filled = stored["summary"].get("n_valid"), after["summary"].get("n_valid")
+    if _few_apart(*filled, min_cell):
+        return True
+    counts = {x["value"]: x.get("count") for x in stored.get("values") or []}
+    return any(
+        _few_apart(counts.get(x["value"]), x.get("count"), min_cell)
+        for x in after.get("values") or []
+    )
+
+
+def _without_numbers(variable: dict[str, Any]) -> dict[str, Any]:
+    summary = {
+        k: None if k in ("n_valid", "n_missing", *_CARD_STATISTICS) else v
+        for k, v in variable["summary"].items()
+    }
+    values = [{**x, "count": None} for x in variable.get("values") or []]
+    return {**variable, "summary": summary, "values": values}
+
+
+def without_small_changes(
+    card: Mapping[str, Any], file_card: Mapping[str, Any], min_cell: int
+) -> dict[str, Any]:
+    """``card`` with no count and no statistic of a column the recipe changed by fewer than
+    ``min_cell`` cells. A model reads the card of the file and a rerun of the stage publishes a
+    second card, so the difference between two cards would give those cells and their count back,
+    whatever each card withholds alone."""
+    stored = {v["name"]: v for v in file_card.get("variables", [])}
+    return {
+        **card,
+        "variables": [
+            _without_numbers(v)
+            if v["name"] in stored and _changed_by_few(stored[v["name"]], v, min_cell)
+            else v
+            for v in card.get("variables", [])
+        ],
+    }
 
 
 # -- Markdown ----------------------------------------------------------------------------
@@ -166,7 +279,7 @@ def _mark(source: str | None) -> str:
     return SOURCE_MARKS.get(source or "", "")
 
 
-def _values_cell(v: Variable, min_cell: int) -> str:
+def _values_cell(v: Variable) -> str:
     shown = [x for x in v.values if not x.missing]
     parts = []
     for x in shown[:_VALUES_SHOWN]:
@@ -174,8 +287,8 @@ def _values_cell(v: Variable, min_cell: int) -> str:
             parts.append(x.value)
             continue
         label = f" ({x.label})" if x.label else ""
-        count = f" {x.count}" if x.count is not None else f" <{min_cell}"
-        parts.append(f"{x.value}{label}{count}")
+        # a count can be withheld because it would give a small one back, whatever its own size
+        parts.append(f"{x.value}{label} {_count(x.count)}")
     if len(shown) > _VALUES_SHOWN:
         parts.append(f"+{len(shown) - _VALUES_SHOWN} more")
     return ("; ".join(parts) + _mark(v.values_source)) if parts else ""
@@ -263,8 +376,11 @@ def render_markdown(
     ]
     if card.split:
         by_unit = f"; by unit of {card.split.unit_column}" if card.split.unit_column else ""
+        explored = (
+            f"{card.split.n_exploration} exploration rows, " if card.split.n_exploration else ""
+        )
         facts.append(
-            f"Split: seed {card.split.seed}; {card.split.n_exploration} exploration rows, "
+            f"Split: seed {card.split.seed}; {explored}"
             f"{card.split.n_confirmation} confirmation rows{by_unit}"
         )
     lines = [f"# {_cell(card.title)}", ""]
@@ -304,7 +420,7 @@ def render_markdown(
             v.type,
             f"{v.measure}{_mark(v.measure_source)}",
             v.role,
-            _values_cell(v, card.min_cell),
+            _values_cell(v),
             _missing_cell(v),
             _count(v.summary.n_valid),
             ", ".join(v.flags),

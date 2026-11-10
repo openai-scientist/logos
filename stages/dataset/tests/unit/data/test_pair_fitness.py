@@ -32,7 +32,16 @@ def _levels(measure: str, **counts: int) -> dict:
 
 def _map(*extra: tuple[str, str, str]) -> list[dict]:
     rows = [("exposure", "x", "exact"), ("outcome", "y", "exact"), ("covariate", "z", "exact")]
-    return [{"kind": k, "column": c, "coverage": v} for k, c, v in [*rows, *extra]]
+    return [
+        {"kind": k, "column": c, "coverage": v, "coverage_by": "researcher"}
+        for k, c, v in [*rows, *extra]
+    ]
+
+
+def _map_with(column: str, coverage: str, by: str | None) -> list[dict]:
+    """The map of the pair with ``column`` covered as ``coverage`` on the word of ``by``."""
+    changed = {"coverage": coverage, "coverage_by": by}
+    return [{**r, **changed} if r["column"] == column else r for r in _map()]
 
 
 def _finding(check_id: str, *columns: str) -> Finding:
@@ -115,7 +124,7 @@ def test_a_screening_that_has_not_run_gives_no_ok(dimension):
         ("floor_ceiling", "measurement", ["y"], "check_failed"),
         ("floor_ceiling", "measurement", [], "check_failed"),
         ("shapes", "measurement", [], "check_failed"),
-        ("leakage", "measurement", ["y", "z"], "check_failed"),
+        ("leakage", "measurement", ["y", "x"], "many_levels"),
         ("value_completeness", "missing", ["x"], "check_failed"),
         ("missing_model", "missing", ["x", "z"], "too_few_rows"),
         ("little_mcar", "missing", ["x", "y"], "not_estimable"),
@@ -133,6 +142,27 @@ def test_a_skipped_check_leaves_every_dimension_that_reads_it_unknown(
     assert getattr(pair, dimension).status == "unknown"
     assert reason in getattr(pair, dimension).reason and check_id in getattr(pair, dimension).reason
     assert pair.claim_ceiling == "association"
+
+
+def test_a_column_the_leakage_check_could_not_read_leaves_other_pairs_of_its_outcome_judged():
+    other = [{"check_id": "leakage", "columns": ["y", "comments"], "reason": "many_levels"}]
+    assert _one(_facts(skipped_checks=other)).measurement.status == "ok"
+    near = [{"check_id": "near_copy", "columns": ["x"], "reason": "too_few_rows"}]
+    assert _one(_facts(skipped_checks=near)).measurement.status == "unknown"  # one column is enough
+
+
+def test_a_predictor_past_the_limit_of_the_missing_model_leaves_the_column_judged():
+    past = [{"check_id": "missing_model", "columns": ["x"], "reason": "too_many_columns"}]
+    assert _one(_facts(skipped_checks=past)).missing.status == "ok"
+    thin = [{"check_id": "missing_model", "columns": ["x"], "reason": "too_few_rows"}]
+    assert _one(_facts(skipped_checks=thin)).missing.status == "unknown"  # positive control
+
+
+def test_a_column_little_cannot_read_is_still_judged_by_the_model_of_its_empty_cells():
+    unread = [{"check_id": "little_mcar", "columns": ["x"], "reason": "not_read"}]
+    assert _one(_facts(skipped_checks=unread)).missing.status == "ok"
+    both = [*unread, {"check_id": "missing_model", "columns": ["x"], "reason": "too_few_rows"}]
+    assert _one(_facts(skipped_checks=both)).missing.status == "unknown"  # positive control
 
 
 @pytest.mark.parametrize("anomaly", ["near_copy", "scale_shift", "unit_break"])
@@ -510,6 +540,12 @@ def test_a_small_count_is_not_written_in_a_reason():
     assert "fewer than 5 of 1000" in _one(_facts(complete={("x", "y"): 997})).missing.reason
 
 
+def test_a_reason_does_not_name_the_few_complete_rows_by_their_complement():
+    reason = _one(_facts(complete={("x", "y"): 3})).missing.reason
+    assert "more than 995 of 1000" in reason and "997" not in reason
+    assert "900 of 1000" in _one(_facts(complete={("x", "y"): 100})).missing.reason  # control
+
+
 def test_no_count_of_complete_rows_leaves_the_dimensions_unknown_and_the_pair_descriptive():
     pair = _one(_facts(complete={}, n_rows=None))
     assert pair.sample_strength.status == "unknown" and pair.missing.status == "unknown"
@@ -556,6 +592,39 @@ def test_a_time_column_with_repeated_rows_reads_as_longitudinal():
         )
     )
     assert "cross-sections only" in pair.generalisation.reason
+
+
+@pytest.mark.parametrize("coverage", ["exact", "derived"])
+@pytest.mark.parametrize("by", ["agent", None])
+@pytest.mark.parametrize("column", ["x", "y"])
+def test_a_coverage_no_researcher_confirmed_limits_the_measurement(column, coverage, by):
+    pair = _one(_facts(question_map=_map_with(column, coverage, by)))
+    assert pair.measurement.status == "limited"
+    assert column in pair.measurement.reason and "researcher" in pair.measurement.reason
+    assert pair.claim_ceiling == "association"
+
+
+@pytest.mark.parametrize("coverage", ["exact", "derived"])
+def test_a_coverage_the_researcher_confirmed_leaves_the_measurement_ok(coverage):
+    pair = _one(_facts(question_map=_map_with("x", coverage, "researcher")))
+    assert pair.measurement.status == "ok"
+
+
+def test_the_coverage_of_a_covariate_does_not_limit_the_measurement_of_the_pair():
+    assert _one(_facts(question_map=_map_with("z", "exact", "agent"))).measurement.status == "ok"
+
+
+def test_a_number_of_levels_not_shown_leaves_the_contrast_to_the_rows_per_level():
+    exposure = _levels("nominal", no=500, yes=500)
+    exposure["summary"]["n_distinct"] = None
+    variables = {"x": exposure, "y": _scale(), "z": _scale()}
+    pair = _one(_facts(variables=variables))
+    assert "no contrast" not in (pair.positivity.reason or "")
+    assert pair.claim_ceiling == "association"
+    # positive control: the rows per level still show a column with one usable level
+    lopsided = _one(_facts(variables=variables, level_counts={"x": [1000, None]}))
+    assert "no contrast" in lopsided.positivity.reason
+    assert lopsided.claim_ceiling == "descriptive"
 
 
 def test_every_exposure_is_paired_with_every_outcome_and_a_gap_gives_no_pair():

@@ -156,7 +156,7 @@ def test_a_repeating_id_with_a_date_is_a_limit_that_names_the_column_and_the_con
     verdict, reasons, rules = fitness(qmap(), SETTLED, [], OK, WAVES)
     assert verdict == Fitness.fit_with_limits and rules == ["repeated_units"]
     (reason,) = reasons
-    assert "user_id (5 units in 20 rows)" in reason and "longitudinal" in reason
+    assert "user_id (5 units)" in reason and "longitudinal" in reason
     assert "cluster their standard errors by the unit" in reason
     assert "treat rows as independent" in reason and "too narrow" in reason
     assert "varies within a unit" in reason

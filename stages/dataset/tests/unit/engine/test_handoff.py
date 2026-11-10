@@ -280,6 +280,74 @@ def _with_summary(ws, column: str, **summary) -> None:
     put(ws, "data_card", card)
 
 
+def test_a_split_that_no_longer_stands_is_published_nowhere_and_leaves_a_gap(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    assert handoff._card(ws).split is not None  # positive control: the split of the run is there
+    assert handoff.build_snapshot(ws).split["fractions"]
+    call(
+        ctx,
+        ws,
+        "map_question",
+        question="How does a thing nobody measured relate to another one?",
+        requirements=[
+            {"label": "exposure", "kind": "exposure", "columns": [], "coverage": "gap"},
+            {"label": "outcome", "kind": "outcome", "columns": [], "coverage": "gap"},
+        ],
+    )
+    assert ws.get("split")  # the split of the earlier question is still stored
+    assert handoff.build_snapshot(ws).split == {}
+    card = handoff._card(ws)
+    assert card.split is None
+    assert any(g.startswith("split:") and "no longer stands" in g for g in card.gaps)
+
+
+def test_the_published_card_carries_the_split_the_run_uses(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    stored = ws.get("split")
+    sha = next(s["sha256"] for s in ws.get("sources") if s["id"] == "primary")
+    built = handoff.build_data_card(ws)["split"]
+    assert built["mask_sha256"] == stored["mask_digest"]
+    assert built["seed"] == int(sha[:8], 16)
+    assert built["n_confirmation"] == stored["parts"]["confirmation"]
+    assert built["method"] == stored["method"]
+    # the prelude's draft of the split digests another mask, which no later stage uses
+    assert ws.get("data_card")["split"]["mask_sha256"] != built["mask_sha256"]
+
+
+def test_a_run_with_no_exploration_part_says_no_exploration_rows(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    stored = ws.get("split")
+    assert "exploration" not in stored["fractions"]
+    built = handoff.build_data_card(ws)["split"]
+    assert (built["exploration_fraction"], built["n_exploration"]) == (0.0, 0)
+    assert "exploration rows" not in handoff.build_data_card_markdown(ws)
+
+
+def test_a_run_split_whose_counts_are_withheld_is_not_on_the_card(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    split = {**ws.get("split"), "n_complete": 3, "parts": {"confirmation": 3}}
+    put(ws, "split", {**split, "sizes": {"confirmation": 3}})
+    assert handoff.build_data_card(ws)["split"] is None
+
+
+def test_a_split_older_than_what_it_depends_on_is_not_on_the_card(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    assert handoff.build_data_card(ws)["split"] is not None  # positive control: a current split
+    put(ws, "cleaning_recipe", {**ws.get("cleaning_recipe"), "hash": "another table"})
+    assert handoff.build_data_card(ws)["split"] is None
+
+
+def test_the_draft_split_is_not_published_before_the_run_decides_one(tmp_path):
+    _, ws = prepared(tmp_path)
+    assert ws.get("split") is None and ws.get("data_card")["split"]  # the draft exists
+    assert handoff.build_data_card(ws)["split"] is None
+
+
 def test_a_small_count_of_empty_cells_is_withheld_on_the_card(tmp_path):
     ctx, ws = prepared(tmp_path)
     mapped(ctx, ws)

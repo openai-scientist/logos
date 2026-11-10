@@ -22,6 +22,7 @@ from logos_engine.harness import (
     add_signal,
     answered_by,
     current_workspace,
+    withdraw_signals,
 )
 from pydantic import BaseModel
 
@@ -66,8 +67,7 @@ def _accept_fitness(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
             "accepted_by": answered_by(),
         },
     )
-    if kind is Fitness.not_fit:
-        raise_fitness_signal(ws, ctx.engine_key, reasons)
+    signal_not_fit(ws)
     return {"ok": True, "verdict": kind.value, "reasons": reasons, "rules": rules}
 
 
@@ -88,11 +88,14 @@ def raise_fitness_signal(ws: Workspace, engine_key: str, reasons: list[str]) -> 
 
 
 def signal_not_fit(ws: Workspace) -> None:
-    """Put the ``dataset_fitness`` signal in the ledger when code computes a not_fit verdict,
-    whether or not the verdict was accepted. With no verdict yet nothing is raised: the
-    snapshot then names the missing inputs."""
+    """Keep the ``dataset_fitness`` signal in step with the verdict code computes now: there when
+    it is not_fit, whether or not it was accepted, and gone when it changed. With no verdict yet
+    nothing changes: the snapshot then names the missing inputs."""
     computed = verdict(ws)
-    if computed is not None and computed[0] is Fitness.not_fit:
+    if computed is None:
+        return
+    withdraw_signals(ws, SignalKind.dataset_fitness, ws.ctx.engine_key)
+    if computed[0] is Fitness.not_fit:
         raise_fitness_signal(ws, ws.ctx.engine_key, computed[1])
 
 

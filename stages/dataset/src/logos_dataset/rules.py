@@ -64,6 +64,10 @@ ENGINE = (
         "A count between 1 and min_cell minus 1 is never shown.", "tools.common:small_counts_hidden"
     ),
     Rule(
+        "A count or a share that would give one back by subtraction is withheld too.",
+        "workspace:shown_to_a_model",
+    ),
+    Rule(
         "A source that is not the primary or a validation source has a licence",
         "items:check_sources",
     ),
@@ -268,6 +272,20 @@ ENGINE = (
         "A step that cut by a check that is replaced, or whose rule changes or loses the "
         "researcher, leaves the recipe",
         "derived:withdraw_stale_steps",
+    ),
+    Rule(
+        "A cast, or a set_missing_codes step for a token_as_missing word, leaves the recipe when "
+        "you send it to write_recipe_step with withdraw true.",
+        "tools.cleaning:_withdraw_step",
+    ),
+    Rule(
+        "A step sent again without withdraw is refused and stays in the recipe.",
+        "tools.cleaning:_write_recipe_step",
+    ),
+    Rule(
+        "A column with a step that can turn a value into missing cannot become an exposure or an "
+        "outcome until that step has left the recipe.",
+        "tools.common:cut_columns",
     ),
     Rule(
         "replace_check never cuts a value of a question variable.",

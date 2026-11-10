@@ -18,8 +18,16 @@ from pydantic import BaseModel, Field
 from logos_dataset import tables
 from logos_dataset.data.sources import SourceInfo
 from logos_dataset.data.table_model import evaluate_join
-from logos_dataset.tools.common import refuse, small_counts_hidden
-from logos_dataset.workspace import PRIMARY, columns_of, limits_of, put, source_ids, sources_of
+from logos_dataset.tools.common import refuse
+from logos_dataset.workspace import (
+    PRIMARY,
+    columns_of,
+    join_shown,
+    limits_of,
+    put,
+    source_ids,
+    sources_of,
+)
 
 JOIN_PUBLIC_DATA = "dataset.join_public_data"
 HARMONISE_PAIR = ActionType(name="dataset.harmonise_pair", group=ActionGroup.content_judgment)
@@ -65,7 +73,7 @@ def _propose_join(ctx: RunContext, args: JoinArgs) -> dict[str, Any]:
         {k: verdict[k] for k in ("cardinality", "match_rate", "orphans_left", "orphans_right")}
     )
     put(ws, "table_model", {**model, "joins": joins}, Actor.agent)
-    return {"ok": True, **small_counts_hidden(verdict, limits_of(ws).min_cell)}
+    return {"ok": True, **join_shown(ws, {**verdict, "left": args.left})}
 
 
 class HarmoniseArgs(BaseModel):
@@ -124,7 +132,7 @@ def _harmonise_pair(ctx: RunContext, args: HarmoniseArgs) -> dict[str, Any]:
         )
     # The validation source is a Platform file: its levels are read here and sent to the primary.
     theirs = tables.read_table(ctx, state["source_id"])[args.validation_column]
-    overlap = tables.ask_one(
+    answer = tables.ask_one(
         ctx,
         ws,
         PRIMARY,
@@ -133,7 +141,10 @@ def _harmonise_pair(ctx: RunContext, args: HarmoniseArgs) -> dict[str, Any]:
         levels=sorted(level_set(theirs)),
         numeric=is_numeric(theirs),
         value_map=args.value_map,
-    )["overlap"]
+    )
+    if "error" in answer:
+        return refuse(f"the primary table cannot be read: {answer['error']}")
+    overlap = answer["overlap"]
     pairs.append(
         {
             "primary_column": args.primary_column,

@@ -4,9 +4,10 @@ passage the agent cites really stands there.
 A document arrives as an extra source with the role ``documentation``, or next to the data file in
 a zip. The text stays in the workspace object ``documents``, which an agent reads only through
 ``read_document``. A rule marked codebook is a proposal until the researcher confirms it, and it
-stands only on a quote that code finds in this text; the locator comes from code as well. A table
-is read only when it was matched as the codebook: any other table may hold data rows, and a model
-never sees one. Of a codebook with several rows per variable only the names and labels are read."""
+stands only on a quote that code finds in this text; the locator comes from code as well. Only
+prose is stored: a table is read only when it was matched as the codebook, any other table or line
+shaped like a row may hold data rows, and a model never sees one. Of a codebook with several rows
+per variable only the names and labels are read."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import hashlib
 import re
 import unicodedata
 import zipfile
+from collections.abc import Collection
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -42,26 +44,46 @@ _CODE_NUMBER = re.compile(
     rf"\S*\d\s*[=:-]?\s*{_NOT_AN_ANSWER}\b"
     rf"|\b{_NOT_AN_ANSWER}\s*(?:=|:|coded as|is)\s*-?\d[\d,.]*"
 )
-_TABLE_EXTENSIONS = (".csv", ".tsv", ".tab", ".xlsx", ".xls", ".ods", ".dta", ".sav", ".parquet")
-_DELIMITERS = ("\t", ",", ";")
+_DELIMITERS = ("\t", ",", ";", "|")
 _TABLE_MIN_LINES = 5
 _TABLE_LINE_SHARE = 0.9
+#: Between the cells of a table saved as text, or set apart by a run of spaces.
+_CELL_BREAK = re.compile(r"[\t,;|]| {2,}")
+_WORD = re.compile(r"[^\W\d_]{2,}")
+_LETTER = re.compile(r"[^\W\d_]")
+_NUMBER_CELL = re.compile(r"[-+]?\d[\d.,:/%-]*")
+#: A value and its label ("1=Male"): a list of them is a codebook, not a row.
+_LABELLED = re.compile(r"\S\s*[=:]\s*\S")
+_JSON_ROW = re.compile(r"[\[{].*[\"'][^\"']+[\"']\s*:")
+_ALIGNED = re.compile(r"\S {2,}\S")
+_FEWEST_CELLS = 3
+_SENTENCE_WORDS = 5
+_SENTENCE_ENDS = (".", "?", "!", ":")
+_CELL_WORDS = 2  # the median words of a cell of a row: a sentence has more
+_NUMBER_SHARE = 0.6
+_LINE_WORDS = 3
+_TEXT_LINE_SHARE = 0.3  # share of the lines kept that are text, in a file long enough to say
 _MAY_HOLD_ROWS = "was not read as documentation: it may hold data rows."
 _SHORTEST_NAME = 3
 
 
 @dataclass(frozen=True)
 class Member:
-    """A documentation file before it is read: its name, its kind and its bytes."""
+    """A documentation file before it is read: its name, its kind and its bytes. ``as_text`` says
+    that the bytes are already text, because only the names and labels of a table were kept."""
 
     filename: str
     kind: str  # "codebook": the table matched to the columns; "document": any other documentation
     data: bytes
+    as_text: bool = False
 
 
-def text_of(filename: str, data: bytes) -> str:
-    """The text of a documentation file, the pages of a PDF apart. A file it cannot parse raises."""
-    ext = PurePosixPath(filename.replace("\\", "/")).suffix.lower()
+def text_of(filename: str, data: bytes, as_text: bool = False) -> str:
+    """The text of a documentation file, the pages of a PDF apart. A file it cannot parse raises.
+    With ``as_text`` the bytes are text whatever the extension says."""
+    if as_text:
+        return data.decode("utf-8-sig", errors="replace")
+    ext = _suffix(filename)
     if ext == ".pdf":
         pages = PdfReader(BytesIO(data)).pages
         return PAGE_BREAK.join(page.extract_text() or "" for page in pages)
@@ -81,17 +103,18 @@ def _table_of(filename: str, data: bytes) -> pd.DataFrame:
     return pd.read_csv(BytesIO(data), dtype=str, sep=None, engine="python")
 
 
-def _codebook_text(filename: str, data: bytes, columns: list[str]) -> bytes:
-    """A matched codebook as it may be read: whole when it has one row per variable, otherwise
-    only its names and labels, because a column with many rows per name may hold answers."""
+def _codebook_text(filename: str, data: bytes, columns: list[str]) -> tuple[bytes, bool]:
+    """A matched codebook as it may be read, and whether it is now text: whole when it has one row
+    per variable, otherwise only its names and labels, because a column with many rows per name
+    may hold answers."""
     table = _table_of(filename, data)
     names = {c.strip() for c in columns}
     key, share = _key_column(table, names) if names else (None, 0.0)
     if key is None or not share or not table[key].dropna().duplicated().any():
-        return data
+        return data, False
     label = _find(table, LABEL_COLUMNS, {key}) or _longest_text(table, {key})
     kept = table[[key, *([label] if label else [])]].drop_duplicates(subset=[key])
-    return kept.to_csv(index=False).encode("utf-8")
+    return kept.to_csv(index=False).encode("utf-8"), True
 
 
 def members_of_zip(
@@ -113,20 +136,73 @@ def members_of_zip(
                 if len(data) > max_bytes:
                     gaps.append(f"{info.filename} was not read as documentation: it is too large.")
                     continue
+                as_text = False
                 if matched:
-                    data = _codebook_text(info.filename, data, columns)
+                    data, as_text = _codebook_text(info.filename, data, columns)
             except Exception as exc:
                 gaps.append(f"{info.filename} could not be read as documentation: {exc}"[:240])
                 continue
-            found.append(Member(info.filename, "codebook" if matched else "document", data))
+            kind = "codebook" if matched else "document"
+            found.append(Member(info.filename, kind, data, as_text))
     return found, gaps
 
 
-def _is_table(text: str) -> bool:
+def _cells(line: str) -> list[str]:
+    return [cell.strip() for cell in _CELL_BREAK.split(line.strip().strip("|")) if cell.strip()]
+
+
+def _own_cells(line: str) -> list[str]:
+    """The cells of a line by its own delimiter: a list such as ``1, 2`` is one cell of a table
+    written with pipes or tabs."""
+    for delimiter in ("|", "\t"):
+        if delimiter in line:
+            stripped = line.strip().strip(delimiter)
+            return [cell.strip() for cell in stripped.split(delimiter) if cell.strip()]
+    return _cells(line)
+
+
+def _names_a_column(line: str, columns: Collection[str]) -> bool:
+    """Whether a line of a table speaks of a column of the data: it is then a codebook's line. Its
+    first cell is the name of a column, with a letter in it (``Q1`` has one, the year ``2020`` has
+    none), and the other cells are words, not mostly numbers. A number beside a single short word
+    is a row. A row of data can hold a column's name by chance, and a model never sees one."""
+    name, *rest = _own_cells(line) or [""]
+    if not rest or name.casefold() not in columns or not _LETTER.search(name):
+        return False
+    numbers = sum(bool(_NUMBER_CELL.fullmatch(cell)) for cell in rest)
+    if numbers * 2 > len(rest):
+        return False
+    return not numbers or any(len(_WORD.findall(cell)) >= _CELL_WORDS for cell in rest)
+
+
+def _reads_as_row(line: str) -> bool:
+    """Whether a line has the shape of one row of a table: JSON, cells of a word or two, numbers
+    for the most part, or columns set apart by spaces. A sentence and a list of value labels do
+    not; a line that leaves the question open counts as a row, since a model never sees one."""
+    stripped = line.strip()
+    if _JSON_ROW.match(stripped):
+        return True
+    words = _WORD.findall(stripped)
+    if len(words) >= _SENTENCE_WORDS and stripped.endswith(_SENTENCE_ENDS):
+        return False
+    cells = _cells(stripped)
+    labelled = sum(bool(_LABELLED.search(cell)) for cell in cells)
+    median_words = sorted(len(c.split()) for c in cells)[len(cells) // 2] if cells else 0
+    if len(cells) >= _FEWEST_CELLS and labelled < len(cells) / 2 and median_words <= _CELL_WORDS:
+        return True
+    tokens = stripped.split()
+    numbers = sum(bool(_NUMBER_CELL.fullmatch(t.strip(",;|"))) for t in tokens)
+    return (len(tokens) >= 2 and numbers >= _NUMBER_SHARE * len(tokens)) or (
+        len(_ALIGNED.findall(stripped)) >= 2
+    )
+
+
+def _is_table(text: str, columns: Collection[str]) -> bool:
     """Whether the lines of a text have one shape: the same number of one delimiter in nearly all
-    of them. Prose does not; a table of data rows saved as text does. A pipe is left out, because
-    a Markdown document writes its codebook as a table of pipes."""
+    of them. Prose does not; a table of data rows saved as text does. A line that names a column
+    of the data is left out of this: a Markdown document writes its codebook as a table."""
     lines = [line for line in text.splitlines() if line.strip()]
+    lines = [line for line in lines if not _names_a_column(line, columns)]
     if len(lines) < _TABLE_MIN_LINES:
         return False
     for delimiter in _DELIMITERS:
@@ -137,27 +213,74 @@ def _is_table(text: str) -> bool:
     return False
 
 
-def stored(members: list[Member], max_chars: int) -> tuple[list[dict[str, Any]], list[str]]:
+def _prose_of(text: str, columns: Collection[str]) -> tuple[str, int]:
+    """``text`` with every line that may be a row of a table taken out, page by page, and how many
+    lines went. A line that names a column of the data stays."""
+    dropped = 0
+    pages = []
+    for page in text.split(PAGE_BREAK):
+        kept = []
+        for line in page.splitlines():
+            if line.strip() and _reads_as_row(line) and not _names_a_column(line, columns):
+                dropped += 1
+            else:
+                kept.append(line)
+        pages.append("\n".join(kept))
+    return PAGE_BREAK.join(pages), dropped
+
+
+def _reads_as_text(text: str, columns: Collection[str]) -> bool:
+    """Whether what is left of a file reads as text: in a file long enough to say, enough of its
+    lines hold several words or name a column of the data. One word per line is a table of one
+    column."""
+    lines = [line for line in text.replace(PAGE_BREAK, "\n").splitlines() if line.strip()]
+    if not lines:
+        return False
+    if len(lines) < _TABLE_MIN_LINES:
+        return True
+    texts = sum(
+        len(_WORD.findall(ln)) >= _LINE_WORDS or _names_a_column(ln, columns) for ln in lines
+    )
+    return texts >= _TEXT_LINE_SHARE * len(lines)
+
+
+def _suffix(filename: str) -> str:
+    return PurePosixPath(filename.replace("\\", "/")).suffix.lower()
+
+
+def stored(
+    members: list[Member], max_chars: int, columns: Collection[str] = ()
+) -> tuple[list[dict[str, Any]], list[str]]:
     """The records of the ``documents`` object and the gap of each file that gave no usable text
-    or that may hold data rows: a table that was not matched as the codebook."""
+    or that may hold data rows. Only prose goes through: a file is read when it is the matched
+    codebook or a text format (txt, md, pdf), a line that may be a row is taken out, and a file
+    with no text left is not stored. ``columns`` are the column names of the data."""
     records: list[dict[str, Any]] = []
     gaps: list[str] = []
+    names = {c.strip().casefold() for c in columns}
     for member in members:
-        table_file = member.filename.lower().endswith(_TABLE_EXTENSIONS)
-        if member.kind != "codebook" and table_file:
+        prose = member.kind != "codebook"
+        if prose and _suffix(member.filename) not in _PROSE:
             gaps.append(f"{member.filename} {_MAY_HOLD_ROWS}")
             continue
         try:  # documentation is help: a file that cannot be read is a gap, not a failed run
-            text = text_of(member.filename, member.data)
+            text = text_of(member.filename, member.data, member.as_text)
         except Exception as exc:
             gaps.append(f"{member.filename} could not be read as documentation: {exc}"[:240])
-            continue
-        if member.kind != "codebook" and _is_table(text.replace(PAGE_BREAK, "\n")):
-            gaps.append(f"{member.filename} {_MAY_HOLD_ROWS}")
             continue
         if not text.replace(PAGE_BREAK, "").strip():
             gaps.append(f"{member.filename} holds no text that code can read (a scan, perhaps).")
             continue
+        if prose:
+            if _is_table(text.replace(PAGE_BREAK, "\n"), names):
+                gaps.append(f"{member.filename} {_MAY_HOLD_ROWS}")
+                continue
+            text, dropped = _prose_of(text, names)
+            if not _reads_as_text(text, names):
+                gaps.append(f"{member.filename} {_MAY_HOLD_ROWS}")
+                continue
+            if dropped:
+                gaps.append(f"{member.filename}: {dropped} lines shaped like rows were left out.")
         if len(text) > max_chars:
             gaps.append(f"Only the first {max_chars} characters of {member.filename} were read.")
             text = text[:max_chars]

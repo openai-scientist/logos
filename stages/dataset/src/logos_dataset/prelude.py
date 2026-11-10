@@ -266,7 +266,8 @@ def _read_documents(
         found, zip_gaps = documents.members_of_zip(path, codebook, max_bytes, columns)
         members += found
         gaps += zip_gaps
-    records, unread = documents.stored(members, ctx.settings.document_max_chars)
+    names = [v["name"] for v in (card or {}).get("variables", [])]
+    records, unread = documents.stored(members, ctx.settings.document_max_chars, names)
     put(ws, documents.DOCUMENTS, records, Actor.code)
     if gaps or unread:
         put(ws, "data_card", {**card, "gaps": [*card["gaps"], *gaps, *unread]}, Actor.code)

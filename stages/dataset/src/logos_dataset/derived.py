@@ -24,12 +24,12 @@ from logos_contract.handoff_dataset import (
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_tables.checks import DataCheck, compile_dictionary, level_text
-from logos_tables.quality import suppress_counts
+from logos_tables.quality import names_small, suppress_counts
 from logos_tables.recipe import KEEP_WORD, RecipeStep, kept_words
 from logos_tables.split import PART_NAMES, coarsest_unit
 
 from logos_dataset import screen, tables
-from logos_dataset.card import after_recipe
+from logos_dataset.card import after_recipe, columns_recounted, listed_levels
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.pair_fitness import (
     PairFacts,
@@ -301,9 +301,11 @@ def refresh_order_candidates(ctx: RunContext, ws: Workspace) -> None:
 
 def _held(failing: int, checked: int, min_cell: int) -> str:
     """``failing`` of ``checked`` rows as text; a count between 1 and ``min_cell - 1`` shows as
-    "some", as the snapshot shows it."""
+    "some", as the snapshot shows it, and a count that leaves so few rows shows as "almost all"."""
     shown = suppress_counts({"failing": failing, "checked": checked}, min_cell)
     counts = ["some" if shown[k] is None else str(shown[k]) for k in ("failing", "checked")]
+    if shown["failing"] is not None and names_small(failing, checked, min_cell):
+        counts[0] = "almost all"
     return f"{counts[0]} of the {counts[1]} rows checked"
 
 
@@ -363,7 +365,8 @@ def _anomaly_kind(check: dict[str, Any]) -> str:
 
 
 def _anomaly(check: dict[str, Any], run: dict[str, Any], min_cell: int) -> dict[str, Any]:
-    counts = {k: run[k] for k in ("failing", "below", "above") if run.get(k) is not None}
+    kept = ("failing", "below", "above", "rows_checked")
+    counts = {k: run[k] for k in kept if run.get(k) is not None}
     return {
         "id": f"check:{check['id']}",
         "kind": _anomaly_kind(check),
@@ -390,7 +393,7 @@ def fill_quality(
             checked = sum(r["rows_checked"] for r in seen)
             if seen and checked:
                 bad = sum(r["failing"] for r in seen)
-                dims[dim] = {"value": round(1 - bad / checked, 4)}
+                dims[dim] = {"value": round(1 - bad / checked, 4), "checked": checked}
         columns[name] = dims
     return {**quality, "columns": columns}
 
@@ -489,10 +492,31 @@ def recipe_rules(ws: Workspace, steps: list[RecipeStep]) -> dict[str, dict[str, 
     }
 
 
+def _put_back(ws: Workspace, mark: int, before: dict[str, Any]) -> None:
+    """Every object written after ``mark`` holds its value of ``before`` again, as a new version."""
+    for name in ws.written_since(mark):
+        if ws.get(name) != before.get(name):
+            put(ws, name, before.get(name), Actor.code)
+
+
 def store_recipe(ctx: RunContext, ws: Workspace, steps: list[RecipeStep]) -> str | None:
     """Store ``steps`` as the recipe with the rules they cut by and the hash of the cleaned table,
-    decide the split again and, when the cleaned table changed, screen it again; the reason when a
-    step cannot apply, and nothing is stored."""
+    decide the split again and, when the cleaned table changed, screen it again. All or nothing:
+    when a step cannot apply or the table cannot answer, every object is back as it was, so no step
+    stands beside the numbers of the table before it; the reason comes back, or the error goes
+    on."""
+    mark, before = ws.put_mark(), {name: ws.get(name) for name in ws.names()}
+    try:
+        reason = _write_recipe(ctx, ws, steps)
+    except Exception:
+        _put_back(ws, mark, before)
+        raise
+    if reason is not None:
+        _put_back(ws, mark, before)
+    return reason
+
+
+def _write_recipe(ctx: RunContext, ws: Workspace, steps: list[RecipeStep]) -> str | None:
     dumped = [s.model_dump(mode="json") for s in steps]
     checks = [c.model_dump(mode="json") for c in all_checks(ws)]
     # The table is read with the words the recipe keeps as answers, as every reader of the cleaned
@@ -520,10 +544,8 @@ def store_recipe(ctx: RunContext, ws: Workspace, steps: list[RecipeStep]) -> str
     if words_changed:
         run_checks(ctx, ws, columns_changed=words_changed)
     if hashed["hash"] == before.get("hash"):
-        refresh_split(ctx, ws)
-    else:
-        refresh_split_and_findings(ctx, ws)
-    return None
+        return refresh_split(ctx, ws)
+    return refresh_split_and_findings(ctx, ws)
 
 
 def stale_steps(ws: Workspace) -> list[RecipeStep]:
@@ -608,15 +630,34 @@ def decide(ws: Workspace, n_rows: int, n_complete: int) -> SplitDecision:
     )
 
 
-def refresh_split(ctx: RunContext, ws: Workspace) -> None:
+def _recount_of(variables: dict[str, dict[str, Any]], changed: list[str]) -> dict[str, Any]:
+    """What the operation ``complete`` recomputes for the columns the recipe changed: the
+    statistics of a column whose card shows them, so a personal-data column stays without, and the
+    rows of the levels a card lists. A level is asked by the name the card holds; the tokens of a
+    multi-response column are not cells of the table."""
+    held = [variables[c] for c in changed if c in variables]
+    return {
+        "statistics": [v["name"] for v in held if v["summary"].get("mean") is not None],
+        "level_rows": {
+            v["name"]: found
+            for v in held
+            if v.get("kind") != "multi_response" and (found := listed_levels(v))
+        },
+    }
+
+
+def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
     """Count the filled cells and the levels of the cleaned table for the columns of the question
-    map and of the recipe, decide the split again and store it with the digest of its mask. No
-    split is stored while the question map names no column."""
+    map and of the recipe, decide the split again and store it with the digest of its mask; the
+    reason when the table could not answer. No split is stored while the question map names no
+    column, and with no column to count, no counts of an earlier recipe stay."""
     columns = question_columns(ws)
     stepped = {s.column for s in recipe_steps(ws)} - set(columns)
     counted_columns = [*columns, *sorted(stepped)]
     if not counted_columns:
-        return
+        if ws.get("pair_complete") is not None:
+            put(ws, "pair_complete", None, Actor.code)
+        return None
     rows = question_rows(ws)
     pairs = pairs_of(rows)
     groups = [
@@ -624,7 +665,9 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
         *([e, o, *covariates_of(rows, e, o)] for e, o in pairs),
         *([c] for c in counted_columns),
     ]
-    variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}
+    steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
+    card = after_recipe(ws.get("data_card") or {}, steps)
+    variables = {v["name"]: v for v in card.get("variables", [])}
     named = [c for c in columns if c in variables]
     counted = complete_counts(
         ctx,
@@ -636,9 +679,10 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
         two_level=[c for c in named if variables[c]["measure"] in NUMERIC_MEASURES],
         distinct=counted_columns,
         min_cell=limits_of(ws).min_cell,
+        **_recount_of(variables, columns_recounted(steps, counted_columns)),
     )
     if "error" in counted:
-        return  # the recipe item reports a step that cannot apply
+        return str(counted["error"])
     n_rows, n_complete = counted["rows"], counted["complete"][0]
     by_pair = counted["complete"][1 : 1 + len(pairs)]
     held = [[e, o, n] for (e, o), n in zip(pairs, by_pair, strict=True)]
@@ -652,11 +696,13 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
             "columns": filled,
             "level_counts": counted.get("per_level", {}),
             "distinct": counted.get("distinct", {}),
+            "statistics": counted.get("statistics", {}),
+            "level_rows": counted.get("level_rows", {}),
         },
         Actor.code,
     )
     if not columns:
-        return
+        return None
     decision = decide(ws, n_rows, n_complete)
     sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
     outcomes = declared_outcomes(ws)
@@ -675,7 +721,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
         },
     )
     if "error" in split:
-        return  # the unit column is not in the cleaned table
+        return str(split["error"])  # the unit column is not in the cleaned table, for one
     parts = {name: split["parts"].get(name, 0) for name in PART_LABELS}
     mask = split["mask_digest"]
     put(
@@ -694,17 +740,18 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
         },
         Actor.code,
     )
+    return None
 
 
 # -- fitness -------------------------------------------------------------------------------------
 
 
-def refresh_split_and_findings(ctx: RunContext, ws: Workspace) -> None:
-    """Decide the split again and screen the cleaned table again. The findings of the last
-    screening read a table or a question that no longer stands, so they are replaced whatever
-    happens to the split."""
+def refresh_split_and_findings(ctx: RunContext, ws: Workspace) -> str | None:
+    """Decide the split again and screen the cleaned table again; the reason when the table could
+    not answer for the split. The findings of the last screening read a table or a question that
+    no longer stands, so they are replaced whatever happens to the split."""
     try:
-        refresh_split(ctx, ws)
+        return refresh_split(ctx, ws)
     finally:
         screen.refresh(ctx, ws)
 
@@ -768,7 +815,12 @@ def pair_fitness_of(ws: Workspace) -> list[PairFitness]:
     return pair_fitness(
         PairFacts(
             question_map=[
-                {"kind": r["kind"], "coverage": r["coverage"], "column": r.get("column")}
+                {
+                    "kind": r["kind"],
+                    "coverage": r["coverage"],
+                    "coverage_by": r.get("coverage_by"),
+                    "column": r.get("column"),
+                }
                 for r in question_rows(ws)
             ],
             variables={v["name"]: v for v in cleaned_card(ws).get("variables", [])},

@@ -41,6 +41,11 @@ def test_a_count_of_complete_rows_under_min_cell_is_not_printed():
     assert "50 of 1000" in decide_split(1000, 50, False, **ARGS, min_cell=5).reason
 
 
+def test_a_count_of_complete_rows_that_leaves_few_rows_out_is_not_printed():
+    d = decide_split(100, 97, False, **{**ARGS, "min_rows": 100}, min_cell=5)
+    assert "more than 95 of 100" in d.reason and "97" not in d.reason
+
+
 def test_no_reserve_leaves_the_split_by_unit_to_the_parts_it_has():
     none = {**ARGS, "reserve_fraction": 0.0}
     d = decide_split(10_000, 10_000, False, **none, units=_units(id=10_000), min_units=30)

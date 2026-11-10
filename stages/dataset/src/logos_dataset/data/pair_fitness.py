@@ -71,9 +71,20 @@ _MEASUREMENT_SCREENS = (
 _MISSING_SCREENS = ("value_completeness", "missing_model", "little_mcar")
 #: The name under which a skipped entry with no columns says that the whole screening did not run.
 _WHOLE_SCREENING = "screening"
-#: A skip that is the ordinary answer of a table the check has nothing to judge on: Little's test
-#: with no missing pattern among the columns says that nothing is missing there.
-_NOTHING_TO_JUDGE = frozenset({("little_mcar", "no_missing_pattern")})
+#: A skip that leaves the column judged: Little's test with no missing pattern among the columns
+#: says that nothing is missing there, a column Little's test cannot read (text, an outcome) is
+#: still judged by the model of its empty cells, whose own skip counts, and a column past the limit
+#: of predictors of the missing model is still tested as a column with missing cells.
+_NOTHING_TO_JUDGE = frozenset(
+    {
+        ("little_mcar", "no_missing_pattern"),
+        ("little_mcar", "not_read"),
+        ("missing_model", "too_many_columns"),
+    }
+)
+#: The check whose skip names an outcome and the columns not measured against it: it leaves a pair
+#: unjudged only when it names both columns of the pair.
+_PAIR_SKIPS = frozenset({"leakage"})
 _NUMERIC = ("scale", "count")
 _LONGITUDINAL_DESIGNS = ("panel", "repeated_cross_section")
 
@@ -105,6 +116,12 @@ class PairFacts:
     skipped_checks: Sequence[Mapping[str, Any]] | None
 
 
+def _skip_reaches(check_id: str, columns: set[str], read: set[str]) -> bool:
+    if not columns:
+        return True
+    return read <= columns if check_id in _PAIR_SKIPS else bool(columns & read)
+
+
 def _not_judged(
     check_ids: Sequence[str], columns_read: Sequence[str], facts: PairFacts
 ) -> str | None:
@@ -123,7 +140,7 @@ def _not_judged(
             return (
                 f"the screening could not run: {reason}, so check {names} did not look at this pair"
             )
-        if check_id in check_ids and (not columns or columns & read):
+        if check_id in check_ids and _skip_reaches(check_id, columns, read):
             if (check_id, reason) in _NOTHING_TO_JUDGE:
                 continue
             return f"check {check_id} could not judge this pair: {reason}"
@@ -267,6 +284,14 @@ def _measurement(exposure: str, outcome: str, facts: PairFacts) -> PairDimension
         if r["column"] in (exposure, outcome) and r["coverage"] == "proxy"
     ]
     reasons += [
+        f"only a model said that {r['column']} measures what the question asks; the researcher "
+        "has not confirmed it"
+        for r in facts.question_map
+        if r["column"] in (exposure, outcome)
+        and r["coverage"] in ("exact", "derived")
+        and r.get("coverage_by") != "researcher"
+    ]
+    reasons += [
         f"check {f.check_id} reports a problem with {', '.join(f.columns)}"
         for f in facts.findings
         if f.check_id in _MEASUREMENT_CHECKS and _touches(f, exposure, outcome)
@@ -293,11 +318,12 @@ def _missing(
     if complete is None or not facts.n_rows:
         return PairDimension(status="unknown", reason="no count of complete rows is recorded")
     lost = facts.n_rows - complete
-    said = (
-        f"fewer than {limits.min_cell} of {facts.n_rows}"
-        if 0 < lost < limits.min_cell
-        else f"{lost} of {facts.n_rows}"
-    )
+    if 0 < lost < limits.min_cell:
+        said = f"fewer than {limits.min_cell} of {facts.n_rows}"
+    elif 0 < complete < limits.min_cell:  # the rows left over would be named by subtraction
+        said = f"more than {facts.n_rows - limits.min_cell} of {facts.n_rows}"
+    else:
+        said = f"{lost} of {facts.n_rows}"
     text = f"{said} rows are not complete on the pair and its covariates"
     if lost / facts.n_rows >= limits.pair_missing_share_max:
         return PairDimension(status="limited", reason=text)

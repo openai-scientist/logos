@@ -8,7 +8,7 @@ from typing import Any
 from logos_engine.harness import Workspace, object_guard
 
 from logos_dataset.handoff import build_snapshot
-from logos_dataset.workspace import dictionary_of
+from logos_dataset.workspace import dictionary_of, shown_to_a_model
 
 OBJECT = "snapshot"
 #: The most characters of the snapshot the reviewer is shown; the parts it judges come first.
@@ -48,13 +48,20 @@ def reviewed(ws: Workspace) -> dict[str, Any] | None:
         return None
     built = build_snapshot(ws).model_dump(mode="json")
     # The source marks that the duty names stay in the workspace, with the tables and the profile.
-    built |= {"dictionary": dictionary_of(ws), **_working(ws)}
+    built |= {
+        "dictionary": dictionary_of(ws),
+        "split": shown_to_a_model(ws, "split") or {},
+        **_working(ws),
+    }
     # The contract leaves an empty pair_fitness or findings out of the dump.
     return {key: built.get(key, []) for key in _ORDER}
 
 
 def _working(ws: Workspace) -> dict[str, Any]:
-    return {"table_model": ws.get("table_model") or {}, "profile": ws.get("profile") or {}}
+    return {
+        "table_model": shown_to_a_model(ws, "table_model") or {},
+        "profile": shown_to_a_model(ws, "profile") or {},
+    }
 
 
 def readable(ws: Workspace) -> dict[str, Any]:

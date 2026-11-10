@@ -6,9 +6,13 @@ import copy
 import pandas as pd
 import pytest
 from logos_contract.handoff_dataset import Finding
+from logos_engine.harness import bound_workspace
 
 from logos_dataset import derived, items, tables
+from logos_dataset.guards import withdraw_guard
 from logos_dataset.handoff import build_snapshot
+from logos_dataset.tools.cleaning import WRITE_RECIPE_STEP
+from logos_dataset.tools.question import MAP_QUESTION
 from logos_dataset.workspace import PRIMARY, limits_of, put, put_anomalies, put_findings
 from tests.fixtures import pair
 from tests.support import (
@@ -482,9 +486,16 @@ def test_a_date_cast_of_a_numeric_column_is_refused(state):
 
 def test_the_same_step_sent_twice_is_kept_once(state):
     ctx, ws = state
-    cites = _format_doubt(ws, "Pay")
-    assert _cast(ctx, ws, "Pay", cites, "float")["ok"]
-    assert "already in the recipe" in _cast(ctx, ws, "Pay", cites, "float")["error"]
+    step = {"kind": "normalise_text", "column": "Pay", "cites": _format_doubt(ws, "Pay")}
+    assert call(ctx, ws, "write_recipe_step", **step)["ok"]
+    assert "already in the recipe" in call(ctx, ws, "write_recipe_step", **step)["error"]
+    assert len(derived.recipe_steps(ws)) == 1
+
+
+def test_a_cut_by_a_rule_sent_again_stays_in_the_recipe(state):
+    ctx, ws = state
+    _confirmed_cut(ctx, ws)
+    assert "already in the recipe" in _cut(ctx, ws, "check:book", "book")["error"]
     assert len(derived.recipe_steps(ws)) == 1
 
 
@@ -582,19 +593,83 @@ def test_a_cut_suspect_code_leaves_the_recipe_when_no_confirmed_rule_rules_it_ou
     assert ws.get("cleaning_recipe")["steps"] == []
 
 
-def test_a_step_whose_anomaly_is_gone_leaves_the_recipe_when_sent_again(state):
+_BOOK_CUT = {
+    "kind": "set_invalid_missing",
+    "column": "Pay",
+    "cites": "check:book",
+    "check_id": "book",
+}
+
+
+def test_a_step_whose_anomaly_is_gone_leaves_the_recipe_when_withdrawn(state):
     ctx, ws = state
     _confirmed_cut(ctx, ws)
-    step = {
-        "kind": "set_invalid_missing",
-        "column": "Pay",
-        "cites": "check:book",
-        "check_id": "book",
-    }
     put(ws, "anomalies", [a for a in ws.get("anomalies") if a["id"] != "check:book"])
     assert "withdraw it" in (items.check_cleaning_recipe(ws).reason or "")
-    found = call(ctx, ws, "write_recipe_step", **step)
+    found = call(ctx, ws, "write_recipe_step", **_BOOK_CUT, withdraw=True)
     assert found.get("ok") and "withdrawn" in found
+    assert ws.get("cleaning_recipe")["steps"] == []
+
+
+def test_a_cut_that_still_stands_on_its_rule_cannot_be_withdrawn(state):
+    ctx, ws = state
+    _confirmed_cut(ctx, ws)
+    found = call(ctx, ws, "write_recipe_step", **_BOOK_CUT, withdraw=True)
+    assert "the rule it cuts by is corrected" in found["error"]
+    assert len(derived.recipe_steps(ws)) == 1
+
+
+def _disorder_state(tmp_path):
+    frame = pd.DataFrame({"disorder": ["None"] * 400 + ["Insomnia"] * 350 + ["Apnea"] * 250})
+    return prepared(tmp_path, validation=False, primary=frame.to_csv(index=False).encode())
+
+
+_KEEP_NONE = {
+    "kind": "keep_word_as_level",
+    "column": "disorder",
+    "cites": "token_as_missing:disorder:None",
+}
+
+
+def test_a_kept_word_cannot_be_withdrawn_by_changing_its_spelling(tmp_path):
+    ctx, ws = _disorder_state(tmp_path)
+    assert call(ctx, ws, "write_recipe_step", **_KEEP_NONE, codes=["None"])["ok"]
+    found = call(ctx, ws, "write_recipe_step", **_KEEP_NONE, codes=["None "], withdraw=True)
+    assert "this step stands" in found["error"]
+    assert len(derived.recipe_steps(ws)) == 1
+
+
+def _guarded(ws, **step):
+    with bound_workspace(ws):
+        return withdraw_guard(WRITE_RECIPE_STEP, step)
+
+
+def test_a_withdrawal_code_refuses_is_refused_before_the_researcher_is_asked(state):
+    ctx, ws = state
+    _confirmed_cut(ctx, ws)
+    assert "the rule it cuts by is corrected" in _guarded(ws, **_BOOK_CUT, withdraw=True)
+    absent = {**_BOOK_CUT, "check_id": "another"}
+    assert "not in the recipe" in _guarded(ws, **absent, withdraw=True)
+
+
+def test_the_withdrawal_guard_lets_through_what_may_be_withdrawn_and_any_other_call(state):
+    ctx, ws = state
+    _confirmed_cut(ctx, ws)
+    assert _guarded(ws, **_BOOK_CUT, withdraw=False) is None
+    with bound_workspace(ws):
+        assert withdraw_guard(MAP_QUESTION, {**_BOOK_CUT, "withdraw": True}) is None
+    recipe = ws.get("cleaning_recipe")
+    put(ws, "cleaning_recipe", {**recipe, "rules": {"book": {"params": {"max": 0}}}})
+    assert _guarded(ws, **_BOOK_CUT, withdraw=True) is None  # its rule changed
+
+
+def test_a_cut_whose_rule_changed_can_be_withdrawn(state):
+    ctx, ws = state
+    _confirmed_cut(ctx, ws)
+    recipe = ws.get("cleaning_recipe")
+    put(ws, "cleaning_recipe", {**recipe, "rules": {"book": {"params": {"max": 0}}}})
+    assert derived.stale_steps(ws)  # positive control: the rule it was written on is not this one
+    assert call(ctx, ws, "write_recipe_step", **_BOOK_CUT, withdraw=True).get("ok")
     assert ws.get("cleaning_recipe")["steps"] == []
 
 
@@ -646,3 +721,23 @@ def test_a_hidden_count_of_a_check_cannot_be_read_back_from_the_others():
     # positive control: with no hidden count every count shows
     wide = {**run, "failing": 12, "below": 6, "above": 6}
     assert shown_run(wide, 5) == wide
+
+
+def test_a_count_of_rows_that_leaves_few_rows_is_said_in_words():
+    from logos_dataset.derived import _held
+
+    assert _held(498, 500, 5) == "almost all of the 500 rows checked"
+    assert _held(3, 500, 5) == "some of the 500 rows checked"
+    assert _held(200, 500, 5) == "200 of the 500 rows checked"  # positive control
+
+
+def test_a_refusal_states_no_share_of_a_small_cut(tmp_path):
+    from logos_dataset.tools.cleaning import _share_refusal
+    from tests.support import prepared
+
+    _, ws = prepared(tmp_path)
+    column = next(r["column"] for r in ws.get("dictionary") if r.get("type") != "numeric")
+    refused = _share_refusal(ws, column, "this step", 2, 30)
+    assert refused is not None and "%" not in refused.split("more than the")[0]
+    wide = _share_refusal(ws, column, "this step", 15, 30)
+    assert wide is not None and "50%" in wide  # positive control

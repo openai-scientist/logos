@@ -14,19 +14,21 @@ from logos_contract.artifacts import AccessRecord, DataCard
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, answered_by, current_workspace
+from logos_tables.quality import names_small
 from pydantic import BaseModel, Field
 
 from logos_dataset import derived, propose, tables
 from logos_dataset.case import read_case
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
+    already_cut,
     cut_columns,
     refuse,
-    small_counts_hidden,
     unknown_columns,
 )
 from logos_dataset.workspace import (
     PRIMARY,
+    card_shown,
     dictionary_of,
     is_exploring,
     limits_of,
@@ -66,7 +68,8 @@ def _propose_questions(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
     if (ws.get("outcome") or {}).get("question_id"):
         # proposing renumbers the questions, and the chosen outcome names one by its number
         return refuse("a question is already chosen; proposing again would renumber it")
-    card = DataCard.model_validate(ws.get("data_card"))
+    # as a model reads it: the concerns of a question print the counts the card shows
+    card = DataCard.model_validate(card_shown(ws, ws.get("data_card")))
     meanings = {r["column"]: r.get("meaning") for r in dictionary_of(ws)}
     for variable in card.variables:  # a model reads the meaning the dictionary holds now
         variable.description = meanings.get(variable.name) or variable.description
@@ -76,12 +79,15 @@ def _propose_questions(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
         return refuse("no research question could be written in variables of this dataset")
     groups = [list(q["variables"]) for q in accepted]
     recipe = derived.recipe_of(ws)
-    counts = derived.complete_counts(ctx, ws, recipe, groups)["complete"]
+    answer = derived.complete_counts(ctx, ws, recipe, groups)
+    if "error" in answer:
+        return refuse(f"the cleaned table cannot be built: {answer['error']}")
     objective = (ws.get("intent") or {}).get("objective")
-    final = propose.rank_questions(card, accepted, counts, objective)
+    final = propose.rank_questions(card, accepted, answer["complete"], objective)
     min_cell = limits_of(ws).min_cell
     for item in final:  # what is stored reaches the agent, the brief and its Markdown
-        item.update(small_counts_hidden({"n_complete": item["n_complete"]}, min_cell))
+        if names_small(item["n_complete"], answer["rows"], min_cell):
+            item["n_complete"] = None
     put(
         ws,
         "questions",
@@ -126,7 +132,7 @@ def _map_refusal(ws: Any, args: MapArgs) -> str | None:
         if absent := unknown_columns(ws, r.columns):
             return f"{r.label}: these columns are not in the dictionary: {', '.join(absent)}"
         if r.kind in ("exposure", "outcome") and (hit := cut & set(r.columns)):
-            return f"the recipe already cuts values of {', '.join(sorted(hit))}"
+            return already_cut(hit)
     return None
 
 
@@ -203,7 +209,8 @@ def _define_outcome(ctx: RunContext, args: OutcomeArgs) -> dict[str, Any]:
     ws = current_workspace()
     if reason := outcome_refusal(ws, args.model_dump()):
         return refuse(reason)
-    card = DataCard.model_validate(ws.get("data_card"))
+    # as a model reads it: a concern is stored in the outcome and prints the counts the card shows
+    card = DataCard.model_validate(card_shown(ws, ws.get("data_card")))
     concerns = card.concerns(args.column, as_outcome=True)
     # a key identifies rows and so predicts anything: it is not screened
     screened = [r["column"] for r in dictionary_of(ws) if r.get("role") != "key"]
@@ -244,7 +251,7 @@ def outcome_refusal(ws: Any, args: dict[str, Any]) -> str | None:
     if unknown_columns(ws, [column]):
         return f"{column} is not in the dictionary"
     if column in cut_columns(ws):
-        return f"the recipe already cuts values of {column}; a question column is never cut"
+        return already_cut([column])
     if is_exploring(ws):
         proposed = {q["id"] for q in (ws.get("questions") or {}).get("questions", [])}
         if question_id not in proposed:

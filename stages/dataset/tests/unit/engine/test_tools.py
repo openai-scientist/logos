@@ -8,12 +8,13 @@ from logos_contract.artifacts import SignalKind
 from logos_engine.harness import bound_workspace, open_signals, signals_of
 
 from logos_dataset import derived
+from logos_dataset.checkpoints import CHECKPOINTS
 from logos_dataset.guards import join_guard, outcome_guard
-from logos_dataset.tools import dataset_tools
+from logos_dataset.tools import cleaning, dataset_tools, sources
 from logos_dataset.tools.fitness import fitness_tools
 from logos_dataset.tools.question import DEFINE_OUTCOME
 from logos_dataset.tools.sources import JOIN_PUBLIC_DATA
-from logos_dataset.workspace import dictionary_of, put, survey_design
+from logos_dataset.workspace import dictionary_of, put, put_anomalies, survey_design
 from tests.support import (
     as_researcher,
     call,
@@ -443,8 +444,63 @@ def test_a_column_a_step_can_empty_cannot_become_a_question_variable(state, kind
     meanings(ws)
     _step_on_pay(ws, kind)
     refused(_pay_as_exposure(ctx, ws), "already cuts values of Pay")
+    refused(_pay_as_exposure(ctx, ws), "with withdraw true")
     refused(call(ctx, ws, "define_outcome", column="Pay"), "already cuts values of Pay")
     refused(one_row(ctx, ws, column="Pay", role="exposure"), "Pay")
+
+
+def _cast_of_pay(ws) -> dict:
+    doubt = {"id": "format:Pay", "kind": "text_variants", "columns": ["Pay"], "source": "code"}
+    put_anomalies(ws, [doubt])
+    return {"kind": "cast", "column": "Pay", "cites": "format:Pay", "type": "float"}
+
+
+def test_a_cast_withdrawn_leaves_the_recipe_and_frees_its_column(state):
+    ctx, ws = state
+    meanings(ws)
+    step = _cast_of_pay(ws)
+    before = ws.get("cleaning_recipe")["hash"]
+    assert call(ctx, ws, "write_recipe_step", **step)["ok"]
+    refused(_pay_as_exposure(ctx, ws), "with withdraw true")
+    found = call(ctx, ws, "write_recipe_step", **step, withdraw=True)
+    assert found["ok"] and "keeps the type" in found["withdrawn"]
+    assert "values are back" not in found["withdrawn"]
+    assert ws.get("cleaning_recipe")["steps"] == []
+    assert ws.get("cleaning_recipe")["hash"] == before
+    assert _pay_as_exposure(ctx, ws)["ok"]
+
+
+def test_a_cast_sent_again_without_withdraw_is_refused_and_stays(state):
+    ctx, ws = state
+    step = _cast_of_pay(ws)
+    assert call(ctx, ws, "write_recipe_step", **step)["ok"]
+    refused(call(ctx, ws, "write_recipe_step", **step), "already in the recipe")
+    assert len(ws.get("cleaning_recipe")["steps"]) == 1
+
+
+def test_withdrawing_a_step_that_is_not_in_the_recipe_changes_nothing(state):
+    ctx, ws = state
+    step = _cast_of_pay(ws)
+    version = len(ws.versions("cleaning_recipe"))
+    refused(call(ctx, ws, "write_recipe_step", **step, withdraw=True), "not in the recipe")
+    assert len(ws.versions("cleaning_recipe")) == version
+
+
+def test_the_question_about_a_withdrawal_says_the_step_is_taken_back(state):
+    _ctx, ws = state
+    step = _cast_of_pay(ws)
+    args = cleaning.StepArgs(**step, withdraw=True)
+    with bound_workspace(ws):
+        said = cleaning._describe_step(args)
+    assert said.startswith("Take this step out of the cleaning recipe") and "Pay" in said
+    assert "keeps the type" in said
+    # positive control: the same step without the argument is an addition
+    assert cleaning._describe_step(cleaning.StepArgs(**step)).startswith("Read Pay as float")
+
+
+def test_the_checkpoint_of_a_recipe_step_is_true_of_a_step_taken_back():
+    words = CHECKPOINTS["dataset.write_recipe_step"]
+    assert "take it back" in words.decides and "taken back leaves" in words.if_approved
 
 
 def test_a_column_that_is_only_tidied_can_become_a_question_variable(state):
@@ -537,6 +593,13 @@ def test_join_guard_refuses_unknown_sources_and_validation_sources(state):
 
 
 # -- harmonisation ------------------------------------------------------------------------------
+
+
+def test_harmonise_pair_is_refused_with_the_reason_a_table_cannot_be_built(state, monkeypatch):
+    ctx, ws = state
+    monkeypatch.setattr(sources.tables, "ask_one", lambda *a, **k: {"error": "the recipe broke"})
+    pair = {"primary_column": "RemoteWork", "validation_column": "WorkSetting"}
+    refused(call(ctx, ws, "harmonise_pair", **pair), "the recipe broke")
 
 
 def test_harmonise_pair_records_overlap_a_value_map_and_an_absence(state):
@@ -685,6 +748,39 @@ def _held_levels(ws) -> tuple[str, list[dict]]:
     return found["name"], [x for x in found["values"] if not x.get("missing")]
 
 
+def _codebook_levels(ctx, ws, column, allowed):
+    check = {"kind": "levels", "columns": [column], "params": {"allowed": allowed}, "id": "book"}
+    return one_check(ctx, ws, **check, source_mark="codebook", quote=stated(ws, *allowed))
+
+
+def test_a_codebook_rule_that_names_labels_for_values_is_refused(state):
+    ctx, ws = state
+    column, held = _held_levels(ws)
+    card = ws.get("data_card")
+    labelled = [
+        {**x, "label": f"label {i}"} if not x.get("missing") else x
+        for i, x in enumerate(next(v for v in card["variables"] if v["name"] == column)["values"])
+    ]
+    put(
+        ws,
+        "data_card",
+        {
+            **card,
+            "variables": [
+                {**v, "values": labelled} if v["name"] == column else v for v in card["variables"]
+            ],
+        },
+    )
+    refused(_codebook_levels(ctx, ws, column, ["label 0", "label 1"]), "as the file spells")
+    refused(_codebook_levels(ctx, ws, column, [held[0]["value"], "label 1"]), "as the file spells")
+
+
+def test_a_codebook_rule_that_matches_no_value_the_card_lists_is_refused(state):
+    ctx, ws = state
+    column, _ = _held_levels(ws)
+    refused(_codebook_levels(ctx, ws, column, ["Male", "Female"]), "as the file spells")
+
+
 def test_levels_marked_file_must_list_every_value_the_file_holds(state):
     ctx, ws = state
     column, values = _held_levels(ws)
@@ -748,6 +844,7 @@ def test_a_levels_check_from_the_model_that_misses_most_rows_is_refused_with_the
     assert not set(guessed["params"]["allowed"]) & set(held)
     result = one_check(ctx, ws, source_mark="model", **guessed)
     refused(result, "leave out most rows")
+    assert "as missing" not in result["error"]  # no analysis reads a dictionary rule's levels
     assert all(value in result["error"] for value in held), result["error"]
     assert not (ws.get("data_checks") or {}).get("checks")
     # the levels the file holds make a check worth running
@@ -761,9 +858,10 @@ def test_a_levels_check_from_the_model_that_misses_most_rows_is_refused_with_the
         params={"allowed": held},
     )
     assert kept["ok"] and kept["accepted"][0]["check_id"] == "held"
-    # a codebook may rule out most of a column
-    quote = stated(ws, "A", "B", "C", "D")
-    assert one_check(ctx, ws, source_mark="codebook", id="book", quote=quote, **guessed)["ok"]
+    # a codebook may rule out most of a column, by naming a value the file holds
+    most_out = {**guessed, "params": {"allowed": ["A", "B", "C", held[-1]]}}
+    quote = stated(ws, "A", "B", "C", held[-1])
+    assert one_check(ctx, ws, source_mark="codebook", id="book", quote=quote, **most_out)["ok"]
 
 
 def test_a_check_that_reads_no_row_is_not_kept_and_the_rest_of_its_batch_is(state):
@@ -873,6 +971,16 @@ def test_a_not_fit_verdict_puts_a_dataset_fitness_signal_in_the_ledger(state):
     assert found.kind is SignalKind.dataset_fitness and found.stage == "dataset"
     assert found.refs.object == "fitness" and found.refs.columns == ["JobSat"]
     assert found.detail
+
+
+def test_a_not_fit_verdict_that_changes_takes_its_signal_out_of_the_ledger(state):
+    ctx, ws = state
+    _accept_with_verdict(ctx, ws, 10**9)
+    assert open_signals(ws)  # positive control: the not_fit verdict raised it
+    put(ws, "split", {**ws.get("split"), "code": None})
+    call(ctx, ws, "accept_fitness")
+    assert ws.get("fitness")["verdict"] != "not_fit"
+    assert signals_of(ws) == []
 
 
 def test_a_verdict_that_is_not_not_fit_leaves_the_ledger_empty(state):

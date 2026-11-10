@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from logos_engine.harness import Workspace
@@ -12,7 +13,7 @@ from logos_tables.screening.registry import CHECKS as SCREENING_CHECKS
 
 from logos_dataset.data.recipe import VALUE_CUTS
 from logos_dataset.documents import documents_of
-from logos_dataset.workspace import dictionary_of
+from logos_dataset.workspace import dictionary_of, limits_of, variable_shown
 
 _SHOWN_VALUES = 5  # values named in a refusal of a rule marked file
 #: The names under which code publishes a finding, besides the screening checks: a finding of a
@@ -78,11 +79,12 @@ def has_codebook(ws: Workspace) -> bool:
     return bool(documents_of(ws))
 
 
-def _held_levels(found: dict[str, Any]) -> str:
+def _held_levels(found: dict[str, Any], min_cell: int) -> str:
     """The levels a column holds as the data card publishes them: each listed value with its
-    label and its row count, and the merged entry of the rare levels as it stands."""
+    label and its row count when the card shows one, and the merged entry of the rare levels as
+    it stands."""
     parts = []
-    for x in found.get("values") or []:
+    for x in variable_shown(found, min_cell).get("values") or []:
         if x.get("missing"):
             continue
         text = f"{x['value']}={x['label']}" if x.get("label") else x["value"]
@@ -97,9 +99,37 @@ def _range_refusal(found: dict[str, Any], low: float | None, high: float | None)
     if median is None or (low is None and high is None):
         return None
     if (low is not None and low > median) or (high is not None and high < median):
+        # the lowest and highest value of an identifier are one row each
+        held = (
+            ""
+            if found.get("kind") == "identifier"
+            else f": the file holds values from {summary.get('min'):g} to {summary.get('max'):g}"
+        )
         return (
-            f"this range leaves out most rows of {found['name']}: the file holds values from "
-            f"{summary.get('min'):g} to {summary.get('max'):g}; give a range that fits the column"
+            f"this range leaves out most rows of {found['name']}{held}; give a range that fits "
+            "the column"
+        )
+    return None
+
+
+def _label_refusal(found: dict[str, Any], levels: list[Any] | None, min_cell: int) -> str | None:
+    """Why the levels of a codebook rule are not values of the column: a level is the label of a
+    value and no value itself, or the card lists every value and the rule names none of them. A
+    codebook may rule out most of a column, but only by naming values the file can hold."""
+    if not levels:
+        return None
+    entries = found.get("values") or []
+    spelled = {level_text(x["value"]) for x in entries} | {
+        level_text(v) for v in found.get("missing_values") or []
+    }
+    allowed = {level_text(v) for v in levels}
+    labels = {level_text(x["label"]) for x in entries if x.get("label")}
+    listed_all = bool(entries) and not any(is_merged(x["value"]) for x in entries)
+    if ((allowed & labels) - spelled) or (listed_all and not allowed & spelled):
+        return (
+            f"these levels are not values of {found['name']}; the file holds "
+            f"{_held_levels(found, min_cell)}: list the values as the file spells them, not "
+            "their labels"
         )
     return None
 
@@ -113,13 +143,13 @@ def rule_refusal(
     high: float | None = None,
     levels: list[Any] | None = None,
 ) -> str | None:
-    """Why the file contradicts a range or a levels rule on ``column``. Code may later cut what a
-    rule leaves out and the analysis treats a value outside the levels as missing, so a wrong
-    rule silently drops rows. A rule marked file lists every value the file holds; a rule that
-    leaves out most rows needs a codebook, and a codebook may rule out most of a column. A level
-    matches a value as a levels check reads it, so a label in place of its value matches
-    nothing. A range on a column the profile read no number in reads no row, whatever its source:
-    it would cover nothing, and no tool takes a dictionary rule back."""
+    """Why the file contradicts a range or a levels rule on ``column``. Code cuts what a rule
+    the researcher confirmed leaves out, so a wrong rule can drop rows. A rule marked file lists
+    every value the file holds; a rule that leaves out most rows needs a codebook, and a codebook
+    may rule out most of a column. A level matches a value as a levels check reads it, so a label
+    in place of its value matches nothing and is refused whatever the source. A range on a column
+    the profile read no number in reads no row, whatever its source: it would cover nothing, and
+    no tool takes a dictionary rule back."""
     variables = (ws.get("data_card") or {}).get("variables") or []
     found = next((v for v in variables if v["name"] == column), {})
     if not found:
@@ -129,8 +159,9 @@ def rule_refusal(
             f"a range reads no row of {column}: the file holds no numbers there, so the rule "
             "covers nothing and is not kept; a categorical column takes levels"
         )
+    min_cell = limits_of(ws).min_cell
     if source == "codebook":
-        return None
+        return _label_refusal(found, levels, min_cell)
     if reason := _range_refusal(found, low, high):
         return reason
     if not levels:
@@ -152,9 +183,9 @@ def rule_refusal(
     lost = sum(x.get("count") or 0 for x in outside)
     if lost * 2 > sum(x.get("count") or 0 for x in listed):
         return (
-            f"these levels leave out most rows of {column}, and the analysis would treat them as "
-            f"missing; the file holds {_held_levels(found)}: list the values the column holds, "
-            "as the file spells them, or give no levels"
+            f"these levels leave out most rows of {column}, so most of its values would be "
+            f"reported as breaking the rule; the file holds {_held_levels(found, min_cell)}: list "
+            "the values the column holds, as the file spells them, or give no levels"
         )
     return None
 
@@ -163,6 +194,36 @@ def cut_columns(ws: Workspace) -> set[str]:
     """Columns of which a recipe step can turn a value into missing."""
     steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
     return {s["column"] for s in steps if s["kind"] in VALUE_CUTS}
+
+
+def already_cut(columns: Iterable[str]) -> str:
+    """Why these columns cannot be a question variable, and how their cut is taken back."""
+    return (
+        f"the recipe already cuts values of {', '.join(sorted(columns))}; a question column is "
+        "never cut. To ask about it, take the cut back first: for a cast, or a set_missing_codes "
+        "step for a word read as missing, send that step to write_recipe_step with withdraw true; "
+        "any other cut leaves the recipe when the rule it cuts by is corrected"
+    )
+
+
+def profiled_type(ws: Workspace, column: str) -> str | None:
+    """The type the profile gave ``column``; none for an identifier, whose numbers are labels with
+    no unit or range."""
+    variables = (ws.get("data_card") or {}).get("variables", [])
+    found = next((v for v in variables if v["name"] == column), {})
+    return None if found.get("kind") == "identifier" else found.get("type")
+
+
+def numeric_columns(ws: Workspace) -> set[str]:
+    """The dictionary columns the unit, range and cut rules read as numbers: typed numeric, or
+    typed ordinal while the file holds numbers there, since calling a scale ordered leaves its
+    values and what they can get wrong as they are."""
+    return {
+        r["column"]
+        for r in dictionary_of(ws)
+        if r.get("type") == "numeric"
+        or (r.get("type") == "ordinal" and profiled_type(ws, r["column"]) == "numeric")
+    }
 
 
 def unknown_columns(ws: Workspace, columns: list[str]) -> list[str]:

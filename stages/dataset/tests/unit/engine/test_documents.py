@@ -1,9 +1,11 @@
 """The documentation of a dataset, and the rule that a codebook mark stands on a real passage."""
 
 import io
+import json
 import zipfile
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
@@ -85,6 +87,170 @@ def _zip_with(tmp_path, entries: dict[str, bytes]):
         for name, data in entries.items():
             archive.writestr(name, data)
     return path
+
+
+_ROWS = 40
+
+
+@pytest.mark.parametrize(
+    ("name", "body"),
+    [
+        (
+            "pipes.txt",
+            "\n".join(f"{i}|Male|Toronto|{30000 + i}|Yes" for i in range(_ROWS)),
+        ),
+        (
+            "fixed.txt",
+            "\n".join(f"{i:<8}{20 + i % 40:<8}{30000 + i:<10}" for i in range(_ROWS)),
+        ),
+        ("fixed.dat", "\n".join(f"{i:<8}Male    {30000 + i:<10}" for i in range(_ROWS))),
+        (
+            "quoted.txt",
+            "\n".join(
+                f'{i},Male,"Toronto, ON",{30000 + i}' if i % 3 == 0 else f"{i},Female,Boston,{i}"
+                for i in range(_ROWS)
+            ),
+        ),
+        (
+            "lines.jsonl",
+            "\n".join(f'{{"id": {i}, "city": "Toronto, ON"}}' for i in range(_ROWS)),
+        ),
+        ("rows.txt", "\n".join(f'{{"id": {i}, "sex": "Male"}}' for i in range(_ROWS))),
+        ("array.json", json.dumps([{"id": i, "sex": "Male"} for i in range(_ROWS)])),
+        ("array.txt", json.dumps([{"id": i, "sex": "Male"} for i in range(_ROWS)])),
+        (
+            "small.md",
+            "| 1 | Male | 41 |\n| 2 | Female | 37 |\n| 3 | Male | 29 |\n| 4 | Male | 33 |",
+        ),
+        ("one_column.txt", "\n".join(["Male", "Female"] * 20)),
+        ("wide.xlsm", "not read at all"),
+    ],
+)
+def test_a_table_of_data_rows_never_becomes_a_document(name, body):
+    records, gaps = documents.stored([documents.Member(name, "document", body.encode())], 99999)
+    assert records == []
+    assert len(gaps) == 1 and "may hold data rows" in gaps[0] and name in gaps[0]
+
+
+def test_rows_inside_a_document_are_left_out_and_said_and_the_text_stays():
+    table = "\n".join(f"{i},Male,{30000 + i},Yes" for i in range(30))
+    prose = (
+        "The survey asked each respondent about their pay in the last year.\n"
+        "Education, health, income, region, age, and sex were asked in the first wave.\n"
+        "Gender: 1=Male, 2=Female, 9=Refused.\n"
+    )
+    body = f"{prose}{table}\nA second page starts with this sentence about the sample."
+    (record,), gaps = documents.stored([documents.Member("g.txt", "document", body.encode())], 9999)
+    assert "30000" not in record["text"] and "Male," not in record["text"].replace("1=Male, ", "")
+    assert "first wave" in record["text"]  # positive control: the prose stays
+    assert "2=Female" in record["text"]  # a line of value labels is no row
+    assert "second page" in record["text"]
+    assert any("30 lines" in g and "g.txt" in g for g in gaps)
+
+
+def test_a_markdown_codebook_stays_when_its_rows_name_columns_of_the_table():
+    body = (
+        "This codebook lists the variables of the file.\n"
+        "| Column | Meaning | Valid |\n"
+        "| age | Age in years | 18-99 |\n"
+        "| sex | Sex of the respondent | 1, 2 |\n"
+        "| pay | Pay in the last year | 0-1000000 |\n"
+    )
+    member = documents.Member("book.md", "document", body.encode())
+    (record,), _ = documents.stored([member], 9999, ["age", "sex", "pay"])
+    assert "Age in years" in record["text"]
+    # positive control: the same file with no such columns has no column to name
+    (other,), _ = documents.stored([member], 9999, ["income"])
+    assert "Age in years" not in other["text"]
+
+
+_ALIGNED_BOOK = (
+    "This codebook lists the variables of the file.\n"
+    "age      Age of the respondent      years\n"
+    "sex      Sex of the respondent      code\n"
+    "pay      Yearly pay before tax      dollars\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("row", "shown"),
+    [
+        ("| {name} | Question number {n} about work | numeric |", "about work"),
+        ("| {name} | years | numeric |", "years"),
+        ("| {name} | Answer to the item | 1, 2, 3 |", "Answer to the item"),
+    ],
+)
+def test_a_codebook_keyed_by_short_names_stays(row, shown):
+    names = [f"Q{n}" for n in range(1, 9)]
+    lines = [row.format(name=name, n=n) for n, name in enumerate(names, 1)]
+    member = documents.Member("book.md", "document", "\n".join(lines).encode())
+    (record,), gaps = documents.stored([member], 9999, names)
+    assert shown in record["text"] and gaps == []
+    # positive control: the same file with no such columns reads as a table of rows
+    assert documents.stored([member], 9999, ["income"])[0] == []
+
+
+def test_a_codebook_aligned_with_spaces_stays_when_its_rows_name_columns():
+    member = documents.Member("book.txt", "document", _ALIGNED_BOOK.encode())
+    (record,), _ = documents.stored([member], 9999, ["age", "sex", "pay"])
+    assert "Age of the respondent" in record["text"]
+    # positive control: the same file with no such columns has no column to name
+    (other,), _ = documents.stored([member], 9999, ["income"])
+    assert "Age of the respondent" not in other["text"]
+
+
+@pytest.mark.parametrize(
+    ("line", "columns"),
+    [
+        ("0, 2020, 10, x0", ["2020", "2021"]),
+        ("2021, 7, 12, y1", ["2020", "2021"]),
+        ("age, 30, 41, 52", ["age"]),
+        ("age      30      41", ["age"]),
+        ("Student      New York City      34      52000", ["student"]),
+        ("Student      Boston      34", ["student"]),
+        ("2020 | New York | Senior engineer | Boston", ["2020"]),
+    ],
+)
+def test_a_row_of_data_that_holds_a_column_name_does_not_stay(line, columns):
+    prose = "The survey asked each respondent about their pay in the last year.\n"
+    member = documents.Member("g.txt", "document", (prose + line).encode())
+    (record,), gaps = documents.stored([member], 9999, columns)
+    assert line not in record["text"] and "survey asked" in record["text"]
+    assert any("1 lines" in g for g in gaps)
+
+
+def test_a_page_break_survives_the_removal_of_rows():
+    body = f"First page says something long enough.{documents.PAGE_BREAK}1,2,3,4\n2,3,4,5"
+    (record,), _ = documents.stored([documents.Member("g.txt", "document", body.encode())], 9999)
+    assert record["text"].count(documents.PAGE_BREAK) == 1
+
+
+def test_a_long_format_xlsx_codebook_is_read_by_its_names_and_labels(tmp_path):
+    frame = pd.DataFrame(
+        {
+            "variable": ["age", "sex", "sex", "pay"],
+            "label": ["Age in years", "Sex", "Sex", "Pay"],
+            "value": ["", "1", "2", ""],
+        }
+    )
+    buffer = io.BytesIO()
+    frame.to_excel(buffer, index=False)
+    path = _zip_with(tmp_path, {"data.csv": b"age\n1\n", "cb.xlsx": buffer.getvalue()})
+    found, gaps = documents.members_of_zip(path, "cb.xlsx", 10_000_000, ["age", "sex", "pay"])
+    assert gaps == []
+    records, unread = documents.stored(found, 99999)
+    assert unread == [] and "Age in years" in records[0]["text"]
+    assert records[0]["kind"] == "codebook"
+
+
+def test_a_one_row_per_variable_xlsx_codebook_is_read_as_a_workbook(tmp_path):
+    frame = pd.DataFrame({"variable": ["age", "pay"], "label": ["Age in years", "Pay"]})
+    buffer = io.BytesIO()
+    frame.to_excel(buffer, index=False)
+    path = _zip_with(tmp_path, {"data.csv": b"age\n1\n", "cb.xlsx": buffer.getvalue()})
+    found, _ = documents.members_of_zip(path, "cb.xlsx", 10_000_000, ["age", "pay"])
+    records, unread = documents.stored(found, 99999)
+    assert unread == [] and "Pay" in records[0]["text"]  # positive control of the path as it was
 
 
 def test_a_zip_gives_its_texts_and_its_codebook_but_no_other_table(tmp_path):
@@ -227,13 +393,15 @@ def test_a_later_rule_without_a_codebook_drops_the_evidence(state):
 
 def test_a_check_marked_codebook_keeps_its_quote_and_the_table_op_does_not_see_it(state):
     ctx, ws = state
-    quote = "JobSat satisfaction: Low, High."
+    # a rule of levels has to name values the file holds, as the file spells them
+    quote = "JobSat satisfaction runs from 1 (low) to 10 (high)."
+    _with_text(ws, f"{TEXT}\n{quote}")
     assert one_check(
         ctx,
         ws,
         kind="levels",
         columns=["JobSat"],
-        params={"allowed": ["Low", "High"]},
+        params={"allowed": ["1", "10"]},
         source_mark="codebook",
         id="sat",
         quote=quote,

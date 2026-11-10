@@ -15,7 +15,7 @@ from typing import Any
 
 from logos_contract.handoff_dataset import Finding
 from logos_engine.harness import Actor, Workspace
-from logos_tables.quality import suppress_counts
+from logos_tables.quality import names_small, suppress_counts, suppress_together
 from logos_tables.screening.model import NOT_ROWS
 
 from logos_dataset.jsonsafe import to_jsonable
@@ -135,15 +135,16 @@ def findings_of(ws: Workspace) -> list[dict[str, Any]]:
 
 def put_findings(ws: Workspace, found: Sequence[Finding], drop_prefix: str = "") -> None:
     """The one way to record findings: replace those whose id starts with ``drop_prefix`` by
-    ``found``, others stay. A count of rows between 1 and ``min_cell - 1`` is stored as None; a
-    count of levels or patterns says nothing about how few rows there are and stays."""
+    ``found``, others stay. A count of rows between 1 and ``min_cell - 1`` is stored as None, as
+    is a count that gives one back by subtraction; a count of levels or patterns says nothing
+    about how few rows there are and stays."""
     min_cell = limits_of(ws).min_cell
     by_id = {
         f["id"]: f for f in findings_of(ws) if not (drop_prefix and f["id"].startswith(drop_prefix))
     }
     for finding in found:
         rows = {k: v for k, v in finding.counts.items() if k not in NOT_ROWS}
-        counts = {**finding.counts, **suppress_counts(rows, min_cell)}
+        counts = {**finding.counts, **suppress_together(rows, min_cell)}
         by_id[finding.id] = finding.model_copy(update={"counts": counts}).model_dump(mode="json")
     put(ws, "findings", list(by_id.values()), Actor.code)
 
@@ -157,43 +158,187 @@ def row_counts_shown(
     return dict.fromkeys(counts) if None in suppress_counts(counts, min_cell).values() else counts
 
 
+def _as_stored(ws: Workspace, stored: Any) -> Any:
+    return stored
+
+
 def _anomalies_shown(ws: Workspace, stored: list[dict[str, Any]]) -> list[dict[str, Any]]:
     min_cell = limits_of(ws).min_cell
     return [
-        {**a, "counts": suppress_counts(a["counts"], min_cell)} if a.get("counts") else a
+        {**a, "counts": suppress_together(a["counts"], min_cell)} if a.get("counts") else a
         for a in stored
     ]
 
 
 def _checks_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
     min_cell = limits_of(ws).min_cell
-    runs = {key: suppress_counts(run, min_cell) for key, run in stored["runs"].items()}
+    runs = {key: suppress_together(run, min_cell) for key, run in stored["runs"].items()}
     return {**stored, "runs": runs}
 
 
-def _card_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
+def variable_shown(variable: dict[str, Any], min_cell: int) -> dict[str, Any]:
+    """A card entry as a model or a reader sees it. The lowest and highest value of an identifier
+    are one row each. When the filled and the empty rows are withheld, so is the count of the
+    largest level: the levels would otherwise add up to the filled rows again."""
+    summary = variable["summary"]
+    counts = row_counts_shown(summary.get("n_valid"), summary.get("n_missing"), min_cell)
+    extremes = {"min": None, "max": None} if variable.get("kind") == "identifier" else {}
+    shown = {**variable, "summary": {**summary, **counts, **extremes}}
+    known = [v for v in variable.get("values") or [] if v.get("count") is not None]
+    if known and counts["n_valid"] is None and summary.get("n_valid") is not None:
+        largest = max(known, key=lambda v: v["count"])
+        shown["values"] = [{**v, "count": None} if v is largest else v for v in variable["values"]]
+    return shown
+
+
+def card_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
+    """A data card as a model or a reader of the published card sees it."""
     min_cell = limits_of(ws).min_cell
-    variables = [
-        {
-            **v,
-            "summary": {
-                **v["summary"],
-                **row_counts_shown(
-                    v["summary"].get("n_valid"), v["summary"].get("n_missing"), min_cell
-                ),
-            },
-        }
-        for v in stored["variables"]
+    return {**stored, "variables": [variable_shown(v, min_cell) for v in stored["variables"]]}
+
+
+#: A split whose counts would name few rows keeps its kind, fractions and reason.
+_SPLIT_COUNTS_WITHHELD: dict[str, Any] = {"n_complete": None, "sizes": {}, "parts": {}}
+
+
+def published_split(split: dict[str, Any], min_cell: int) -> dict[str, Any]:
+    """The split as the snapshot publishes it: the counts go when one of them is small. The parts
+    stay exact otherwise, because execution and the recomputation compare them with the rows the
+    draw gives, even when the rows that are not complete are few."""
+    counted = [
+        split.get("n_complete"),
+        *(split.get("sizes") or {}).values(),
+        *(split.get("parts") or {}).values(),
     ]
-    return {**stored, "variables": variables}
+    small = any(n and 0 < n < min_cell for n in counted)
+    return {**split, **_SPLIT_COUNTS_WITHHELD} if small else split
 
 
-#: The objects that hold true row counts for code: an agent reads them with small counts withheld.
+def _split_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
+    """The split a model reads: no reader computes with it here, so the counts also go when the
+    rows that are not complete are few."""
+    min_cell = limits_of(ws).min_cell
+    complete, rows = stored.get("n_complete"), stored.get("n_rows")
+    if complete is not None and rows is not None and names_small(complete, rows, min_cell):
+        return {**stored, **_SPLIT_COUNTS_WITHHELD}
+    return published_split(stored, min_cell)
+
+
+def _without_row_counts(units: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Repeating columns with their number of units: the filled rows they also hold are the card's
+    counts again, and nothing a model does reads them."""
+    return [{k: v for k, v in unit.items() if k != "n_rows"} for unit in units]
+
+
+def _units_shown(ws: Workspace, stored: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return _without_row_counts(stored)
+
+
+def _share_shown(dimension: dict[str, Any], rows: int, min_cell: int) -> dict[str, Any]:
+    """A quality share, or its reason: a share times the rows it is of gives the count back."""
+    value = dimension.get("value")
+    whole = dimension.get("checked") or rows
+    if value is None or not names_small(round(value * whole), whole, min_cell):
+        return dimension
+    return {"value": None, "reason": f"withheld: it would show a count under {min_cell}"}
+
+
+def _quality_shown(quality: dict[str, Any], min_cell: int) -> dict[str, Any]:
+    rows = quality.get("rows") or 0
+    columns = {
+        name: {dim: _share_shown(value, rows, min_cell) for dim, value in dims.items()}
+        for name, dims in quality["columns"].items()
+    }
+    duplicates = quality.get("duplicate_rows") or 0
+    return {
+        **quality,
+        "columns": columns,
+        "duplicate_rows": None if names_small(duplicates, rows, min_cell) else duplicates,
+        **(
+            {"unit_candidates": _without_row_counts(quality["unit_candidates"])}
+            if "unit_candidates" in quality
+            else {}
+        ),
+    }
+
+
+def _profile_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
+    min_cell = limits_of(ws).min_cell
+    return {source: _quality_shown(quality, min_cell) for source, quality in stored.items()}
+
+
+def join_shown(ws: Workspace, join: dict[str, Any]) -> dict[str, Any]:
+    """A join as an agent sees it: a match rate is the orphan rows again, so it goes with them."""
+    min_cell = limits_of(ws).min_cell
+    orphans = {k: join.get(k) for k in ("orphans_left", "orphans_right")}
+    shown = suppress_counts(orphans, min_cell)
+    rows = next((s["rows"] for s in sources_of(ws) if s["id"] == join.get("left")), 0)
+    left = join.get("orphans_left")
+    named = left is not None and names_small(left, rows, min_cell)
+    gone = named or any(shown[k] is None and orphans[k] is not None for k in orphans)
+    return {
+        **join,
+        **shown,
+        **({"orphans_left": None} if named else {}),
+        **({"match_rate": None} if gone else {}),
+    }
+
+
+def _table_model_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
+    min_cell = limits_of(ws).min_cell
+    rows = {t["source_id"]: t["rows"] for t in stored.get("tables", [])}
+    keys = [
+        {**k, "missing": None}
+        if names_small(k.get("missing") or 0, rows.get(k["source_id"], 0), min_cell)
+        else k
+        for k in stored.get("keys", [])
+    ]
+    return {**stored, "keys": keys, "joins": [join_shown(ws, j) for j in stored.get("joins", [])]}
+
+
+#: Objects a model reads as they are stored: names, rules, text and shares of levels.
+_AS_STORED = (
+    "intent",
+    "limits",
+    "sources",
+    "columns",
+    "identifiers",
+    "dictionary",
+    "source_attributes",
+    "check_waivers",
+    "cleaning_recipe",
+    "plan_requirements",
+    "questions",
+    "question_map",
+    "sensitive",
+    "survey_design",
+    "outcome",
+    "leakage",
+    "harmonisation",
+    "fitness",
+    "findings",
+    "skipped_checks",
+    "public_data",
+)
+#: The one owner of what a model reads of the workspace, for ``read_object``, a repair task and the
+#: Data Auditor alike. An object with no entry cannot be read: ``pair_complete`` holds true counts
+#: for code alone, and ``documents`` is read through ``read_document``.
 AGENT_VIEWS = {
+    **dict.fromkeys(_AS_STORED, _as_stored),
     "anomalies": _anomalies_shown,
     "data_checks": _checks_shown,
-    "data_card": _card_shown,
+    "data_card": card_shown,
+    "split": _split_shown,
+    "profile": _profile_shown,
+    "repeated_units": _units_shown,
+    "table_model": _table_model_shown,
 }
+
+
+def shown_to_a_model(ws: Workspace, name: str) -> Any:
+    """What a model that reads object ``name`` is shown; None before it is written."""
+    stored = ws.get(name)
+    return None if stored is None else AGENT_VIEWS[name](ws, stored)
 
 
 def is_exploring(ws: Workspace) -> bool:

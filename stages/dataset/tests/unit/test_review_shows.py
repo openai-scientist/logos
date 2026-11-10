@@ -3,6 +3,7 @@
 from logos_engine.harness.guard import _shown, flatten
 
 from logos_dataset import review
+from tests.support import prepared
 
 PARTS = {name: {"marker": f"part-{name}"} for name in review._ORDER}
 
@@ -37,5 +38,6 @@ def test_the_duty_says_what_the_split_inputs_are_so_the_outcome_there_is_not_lea
     assert "not a model input and is not leakage" in duty
 
 
-def test_the_auditor_can_read_the_profile_the_output_cuts():
-    assert review.readable({"profile": {"rows": 10}}) == {"profile": {"rows": 10}}
+def test_the_auditor_can_read_the_profile_the_output_cuts(tmp_path):
+    _, ws = prepared(tmp_path)
+    assert set(review.readable(ws)["profile"]) == set(ws.get("profile"))

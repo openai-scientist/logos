@@ -9,6 +9,7 @@ import pytest
 from logos_contract import JobResult
 from logos_engine import StepError
 from logos_engine.harness import bound_workspace
+from logos_tables import ops
 from logos_tables.firewall import WITHHELD
 from logos_tables.recipe import RecipeStep
 from logos_tables.relations import UNKNOWN_COLUMN
@@ -199,6 +200,50 @@ def _split_fails(monkeypatch) -> None:
         raise StepError("RUNNER_OFFLINE", "the local runner is away")
 
     monkeypatch.setattr(derived, "refresh_split", failed)
+
+
+_KEPT = ("cleaning_recipe", "pair_complete", "findings", "skipped_checks", "split")
+
+
+def _coded_table_with_question(tmp_path):
+    frame = _table()
+    frame.loc[:99, "x"] = -8.0
+    ctx, ws = _prepared(tmp_path, frame)
+    _with_question(ws)
+    return ctx, ws
+
+
+def test_a_runner_failure_leaves_the_recipe_and_its_counts_as_they_were(tmp_path, monkeypatch):
+    ctx, ws = _coded_table_with_question(tmp_path)
+    before = {name: ws.get(name) for name in _KEPT}
+    assert not before["cleaning_recipe"]["steps"]
+    _split_fails(monkeypatch)
+    with pytest.raises(StepError):
+        derived.store_recipe(ctx, ws, [_code_step()])
+    assert {name: ws.get(name) for name in _KEPT} == before
+    monkeypatch.undo()
+    assert derived.store_recipe(ctx, ws, [_code_step()]) is None
+    assert ws.get("cleaning_recipe")["steps"]  # positive control: the retry adds the step
+
+
+def test_an_error_answer_of_the_counts_leaves_the_recipe_as_it_was(tmp_path, monkeypatch):
+    ctx, ws = _coded_table_with_question(tmp_path)
+    before = {name: ws.get(name) for name in _KEPT}
+    failing = {"error": "the recipe cannot be applied (ValueError)"}
+    monkeypatch.setitem(ops.OPS, "complete", lambda _frame, _args: failing)
+    assert derived.store_recipe(ctx, ws, [_code_step()]) == failing["error"]
+    assert {name: ws.get(name) for name in _KEPT} == before
+
+
+def test_withdrawing_the_last_step_before_a_question_map_leaves_no_counts_of_it(tmp_path):
+    frame = _table()
+    frame.loc[:99, "x"] = -8.0
+    ctx, ws = _prepared(tmp_path, frame)
+    assert derived.store_recipe(ctx, ws, [_code_step()]) is None
+    assert "x" in ws.get("pair_complete")["columns"]  # positive control: the step was counted
+    assert derived.store_recipe(ctx, ws, []) is None
+    assert ws.get("pair_complete") is None
+    assert derived.cleaned_card(ws)["variables"] == ws.get("data_card")["variables"]
 
 
 def test_a_failed_split_does_not_keep_the_findings_of_the_old_map(tmp_path, monkeypatch):

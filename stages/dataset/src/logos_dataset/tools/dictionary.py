@@ -27,9 +27,12 @@ from pydantic import BaseModel, Field
 from logos_dataset import derived, describe, documents
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
+    already_cut,
     batch_outcome,
     cut_columns,
     has_codebook,
+    numeric_columns,
+    profiled_type,
     refusal_of,
     refuse,
     rule_refusal,
@@ -89,9 +92,9 @@ def _unit_waived(ws: Workspace) -> set[str]:
     }
 
 
-def _lacks_unit(row: dict[str, Any], waived: set[str]) -> bool:
+def _lacks_unit(row: dict[str, Any], waived: set[str], numeric: set[str]) -> bool:
     return (
-        row.get("type") == "numeric"
+        row["column"] in numeric
         and row.get("role") != "key"
         and not (row.get("unit") or "").strip()
         and row["column"] not in waived
@@ -103,12 +106,13 @@ def undescribed(ws: Workspace) -> list[str]:
     without a meaning, without a time axis (a key needs none) or numeric without a unit or a
     recorded no_unit."""
     waived = _unit_waived(ws)
+    numeric = numeric_columns(ws)
     return [
         r["column"]
         for r in dictionary_of(ws)
         if not (r.get("meaning") or "").strip()
         or (r.get("role") != "key" and r.get("time_axis") is None)
-        or _lacks_unit(r, waived)
+        or _lacks_unit(r, waived, numeric)
     ]
 
 
@@ -144,6 +148,7 @@ def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
         ctx.checkpoint()
         describe.dataset_fields(ctx, client, card, log)
     by_name = {v["name"]: v for v in card["variables"]}
+    numeric = numeric_columns(ws)
     described = []
     for name in names:
         v, row = by_name[name], dict(rows[name])
@@ -152,11 +157,7 @@ def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
             row["meaning"] = meaning
             row["source_marks"] = {**row["source_marks"], "meaning": "model"}
             described.append(name)
-        if (
-            row.get("type") == "numeric"
-            and not (row.get("unit") or "").strip()
-            and name in log.units
-        ):
+        if name in numeric and not (row.get("unit") or "").strip() and name in log.units:
             row["unit"] = log.units[name]
             row["source_marks"] = {**row["source_marks"], "unit": "model"}
         if v.get("measure") != row.get("measure"):
@@ -168,7 +169,9 @@ def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
     no_unit = [
         n
         for n in names
-        if n in log.answered and n not in log.refused_units and _lacks_unit(rows[n], waived)
+        if n in log.answered
+        and n not in log.refused_units
+        and _lacks_unit(rows[n], waived, numeric)
     ]
     # a column answered now drops the gap an earlier failed call left on it
     answered = tuple(f"describe: {n}:" for n in log.answered)
@@ -308,14 +311,6 @@ def _time_refusal(ctx: RunContext, ws: Workspace, args: SetRowArgs) -> str | Non
 _NUMERIC_TYPES = ("numeric", "ordinal")
 
 
-def _profiled_type(ws: Workspace, column: str) -> str | None:
-    """The type the profile gave ``column``; none for an identifier, whose numbers are labels with
-    no unit or range."""
-    variables = (ws.get("data_card") or {}).get("variables", [])
-    found = next((v for v in variables if v["name"] == column), {})
-    return None if found.get("kind") == "identifier" else found.get("type")
-
-
 def _question_variables(ws: Workspace) -> set[str]:
     """The exposure and outcome columns of the question map, and the chosen outcome."""
     mapped = {r["column"] for r in question_rows(ws) if r["kind"] in ("exposure", "outcome")}
@@ -329,7 +324,7 @@ def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | No
         return "give at least one field to set"
     if args.meaning is not None and not 0 < len(args.meaning.strip()) <= _MEANING_MAX:
         return f"meaning has 1 to {_MEANING_MAX} characters"
-    if args.type not in (None, *_NUMERIC_TYPES) and _profiled_type(ws, args.column) == "numeric":
+    if args.type not in (None, *_NUMERIC_TYPES) and profiled_type(ws, args.column) == "numeric":
         # a numeric column needs a unit and a range; another type would drop both unchecked
         return (
             f"{args.column} holds numbers in the file, so its type is numeric (ordinal for an "
@@ -349,7 +344,7 @@ def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | No
     if refused := _rule_refusal(ws, args):
         return refused
     if args.role in ("exposure", "outcome") and args.column in cut_columns(ws):
-        return f"the recipe already cuts values of {args.column}; a question column is never cut"
+        return already_cut([args.column])
     if args.role not in (None, "exposure", "outcome") and args.column in _question_variables(ws):
         return (
             f"the question map names {args.column} as an exposure or an outcome; change the map "

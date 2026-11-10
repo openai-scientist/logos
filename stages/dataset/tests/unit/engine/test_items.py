@@ -14,6 +14,7 @@ from logos_tables.split import mask_digest, parts_shared, split_labels
 
 from logos_dataset import derived, handoff, items, tables
 from logos_dataset.derived import decision_of
+from logos_dataset.tools.cleaning import _share_refusal
 from logos_dataset.workspace import PRIMARY, dictionary_of, put, put_anomalies
 from tests.fixtures import pair
 from tests.support import (
@@ -656,6 +657,18 @@ def test_only_the_researcher_accepting_the_verdict_ends_a_tentative_source(
     assert {s["tentative"] for s in handoff.build_snapshot(ws).sources} == {tentative}
 
 
+def test_an_acceptance_of_a_verdict_that_changed_leaves_the_source_tentative(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    _set_attributes(ctx, ws, larger_set="all adults")
+    put(ws, "sources", [{**s, "tentative": True} for s in ws.get("sources")])
+    with as_researcher():
+        call(ctx, ws, "accept_fitness")
+    assert {s["tentative"] for s in handoff.build_snapshot(ws).sources} == {False}  # control
+    put(ws, "fitness", {**ws.get("fitness"), "reasons": ["the reasons of an earlier verdict"]})
+    assert {s["tentative"] for s in handoff.build_snapshot(ws).sources} == {True}
+
+
 def test_fitness_is_red_until_the_larger_set_is_named_unless_the_sample_is_a_census(state):
     ctx, ws = state
     mapped(ctx, ws)
@@ -789,6 +802,29 @@ def test_a_numeric_column_needs_a_unit_with_a_mark_or_a_recorded_reason(state):
     assert items.check_dictionary(ws).ok
 
 
+def test_a_numeric_column_retyped_ordinal_still_needs_a_unit_and_a_range(state):
+    ctx, ws = state
+    meanings(ws)
+    with_row(ws, "ResponseId", key_confirmed=True)
+    with_row(ws, "Pay", type="ordinal", unit="", role="covariate")
+    assert "Pay" in red(items.check_dictionary, ws)
+    assert "Pay" in items.undescribed(ws)
+    assert "Pay" in unexamined(ws)
+    # positive control: an ordinal column of words has neither a unit nor a range
+    with_row(ws, "Pay", type="numeric", unit="USD", role="covariate")
+    with_row(ws, "Education", type="ordinal", unit="", role="covariate")
+    assert "Education" not in unexamined(ws)
+    assert "Education" not in items.undescribed(ws)
+
+
+def test_a_numeric_column_retyped_ordinal_keeps_the_cut_limit_of_a_numeric_column(state):
+    _, ws = state
+    with_row(ws, "Pay", type="ordinal")
+    assert _share_refusal(ws, "Pay", "the rule", 20, 100) is None
+    with_row(ws, "Education", type="ordinal")
+    assert "categorical" in _share_refusal(ws, "Education", "the rule", 20, 100)
+
+
 def row_marks(ws, column):
     return next(r for r in ws.get("dictionary") if r["column"] == column)["source_marks"]
 
@@ -844,13 +880,16 @@ def _step_then_pay_becomes_the_outcome(ctx, ws, cites):
     return step
 
 
-def test_a_step_refused_after_a_role_change_leaves_the_recipe_when_resent(state):
+def test_a_step_refused_after_a_role_change_leaves_the_recipe_when_withdrawn(state):
     ctx, ws = state
     step = _step_then_pay_becomes_the_outcome(ctx, ws, RULED["id"])
     reason = red(items.check_cleaning_recipe, ws)
-    assert "is refused" in reason and "withdraw it" in reason
-    found = call(ctx, ws, "write_recipe_step", **step)
-    assert found.get("ok") and "withdrawn" in found, found
+    assert "is refused" in reason and "with withdraw true" in reason
+    # sent again as it is, the step is refused and stays
+    assert "with withdraw true" in call(ctx, ws, "write_recipe_step", **step)["error"]
+    assert len(ws.get("cleaning_recipe")["steps"]) == 1
+    found = call(ctx, ws, "write_recipe_step", **step, withdraw=True)
+    assert found.get("ok") and "values it set to missing are back" in found["withdrawn"], found
     assert ws.get("cleaning_recipe")["steps"] == []
     assert not ws.get("plan_requirements")
     assert RULED["id"] in red(items.check_cleaning_recipe, ws)
@@ -863,7 +902,7 @@ def test_withdrawing_a_refused_step_does_not_hide_a_cleaning_still_open(state):
     other = {**RULED, "id": "check:other"}
     step = _step_then_pay_becomes_the_outcome(ctx, ws, RULED["id"])
     put_anomalies(ws, [other])
-    call(ctx, ws, "write_recipe_step", **step)
+    call(ctx, ws, "write_recipe_step", **step, withdraw=True)
     assert "withdraw it" not in red(items.check_cleaning_recipe, ws)  # the stale step is gone
     assert other["id"] in red(items.check_cleaning_recipe, ws)  # the open anomaly is not hidden
 
@@ -1062,6 +1101,40 @@ def test_a_word_in_a_text_column_is_an_anomaly_that_needs_an_answer(tmp_path):
     assert [a["id"] for a in found] == ["token_as_missing:disorder:None"]
     assert found[0]["counts"] == {"n_rows": 600} and found[0]["columns"] == ["disorder"]
     assert "token_as_missing:disorder:None" in red(items.check_cleaning_recipe, ws)
+
+
+def test_a_missing_code_for_a_word_can_be_taken_back_so_its_column_can_be_asked_about(tmp_path):
+    ctx, ws = prepared(tmp_path, validation=False, primary=_disorder_table())
+    meanings(ws)
+    cites = "token_as_missing:disorder:None"
+    before = ws.get("cleaning_recipe")["hash"]
+    step = {"kind": "set_missing_codes", "column": "disorder", "codes": ["None"], "cites": cites}
+
+    def asked():
+        requirement = {
+            "label": "e",
+            "kind": "exposure",
+            "columns": ["disorder"],
+            "coverage": "exact",
+        }
+        return call(
+            ctx,
+            ws,
+            "map_question",
+            question="How does a sleep disorder relate to age?",
+            requirements=[requirement],
+        )
+
+    assert call(ctx, ws, "write_recipe_step", **step)["ok"]
+    assert "with withdraw true" in asked()["error"]
+    found = call(ctx, ws, "write_recipe_step", **step, withdraw=True)
+    # the file reader read the word as missing, so taking the step back fills no cell
+    assert found["ok"] and "stay empty" in found["withdrawn"]
+    assert "values are back" not in found["withdrawn"]
+    assert ws.get("cleaning_recipe")["steps"] == []
+    assert ws.get("cleaning_recipe")["hash"] == before
+    assert cites in red(items.check_cleaning_recipe, ws)  # the word needs an answer again
+    assert asked()["ok"]
 
 
 def test_a_kept_word_that_is_not_the_word_read_as_missing_changes_no_cell(tmp_path):

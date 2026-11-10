@@ -7,7 +7,7 @@ from logos_tables.firewall import WITHHELD
 
 from logos_dataset import handoff, screen
 from logos_dataset.workspace import limits_of, put
-from tests.support import mapped, prepared, with_row
+from tests.support import as_researcher, mapped, prepared, with_row
 
 
 def test_the_snapshot_has_the_pair_of_the_question_map_with_its_complete_rows(tmp_path):
@@ -84,9 +84,18 @@ def test_no_order_in_the_workspace_settles_the_timing_of_the_pair(tmp_path):
     assert snapshot.pair_fitness[0].claim_ceiling != "causal"
 
 
-def test_a_finding_in_the_workspace_reaches_the_pair_and_changes_the_hash(tmp_path):
+def test_a_map_no_researcher_approved_limits_the_measurement_of_the_pair(tmp_path):
     ctx, ws = prepared(tmp_path)
     mapped(ctx, ws)
+    put(ws, "findings", [])
+    measurement = handoff.build_snapshot(ws).pair_fitness[0].measurement
+    assert measurement.status == "limited" and "researcher" in measurement.reason
+
+
+def test_a_finding_in_the_workspace_reaches_the_pair_and_changes_the_hash(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    with as_researcher():
+        mapped(ctx, ws)
     put(ws, "findings", [])  # the prelude screened the table; start from no finding at all
     before = handoff.build_snapshot(ws)
     assert before.pair_fitness[0].measurement.status == "ok"

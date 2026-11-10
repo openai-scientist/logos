@@ -68,7 +68,8 @@ turns: read what you need, write once, then finish.
 
 Read the objects "intent" (the research question or the aim), "limits" (thresholds), "dictionary",
 "anomalies" and "table_model" with read_object before you change anything. A count between 1 and
-min_cell minus 1 is never shown.
+min_cell minus 1 is never shown. A count or a share that would give one back by subtraction is
+withheld too.
 
 - Sources: code records the hash, the licence and the role of each source. A source that is not
   the primary or a validation source has a licence; you cannot repair a missing one. A validation
@@ -93,7 +94,8 @@ min_cell minus 1 is never shown.
   researcher with confirm_key_meaning. A column that only numbers the rows (1..N) is not a key
   across sources.
   Every numeric column except a key has a unit with a source mark, or a no_unit entry with a
-  reason (record_no_rule); describe_columns asks the model for the units.
+  reason (record_no_rule); describe_columns asks the model for the units. A column the file holds
+  as numbers stays numeric for the unit, range and cut rules when you type it ordinal.
 - Rules: a valid range, valid levels or uniqueness comes with a source mark (file, codebook or
   model). Use the mark codebook only when documentation was read for the dataset (read_document
   shows it). A rule or a statement marked codebook carries quote: a passage of at least
@@ -108,10 +110,11 @@ min_cell minus 1 is never shown.
   one its numbers belong to, so it backs the rule of neither: quote a sentence about one column.
   Where you find no passage, mark
   the rule model; it then stays a finding. A value outside the
-  levels counts as missing in every analysis: levels marked file list every value the file holds,
-  and a range or levels that leave out most rows of a column need a codebook. A level is a value
-  as the file spells it, not its label. The object data_card lists the values of each column with
-  their row counts (variables, values); rare values are merged into one entry.
+  levels stays in the table until the researcher confirms the rule: levels marked file list
+  every value the file holds, and a range or levels that leave out most rows of a column need
+  a codebook. A level is a value as the file spells it, not its label. The object data_card
+  lists the values of each column with their row counts (variables, values); rare values are
+  merged into one entry.
 - Data checks: dictionary rules and the checks you add with propose_check are run by code and
   return counts of failing rows. Every question column is covered by at least one check. A failing
   check is an anomaly. Consistency rules (one column must not exceed another) and validity rules
@@ -154,6 +157,10 @@ min_cell minus 1 is never shown.
   record any it leaves. Every validity
   anomaly and every token_as_missing anomaly has a recipe step or a plan
   requirement. Cleaning never looks at the outcome.
+  A cast, or a set_missing_codes step for a token_as_missing word, leaves the recipe when you send
+  it to write_recipe_step with withdraw true. A step sent again without withdraw is refused and
+  stays in the recipe. A column with a step that can turn a value into
+  missing cannot become an exposure or an outcome until that step has left the recipe.
   A set_invalid_missing step citing a check that does not stand now (it was replaced) is refused.
   A set_invalid_missing step on a key column, or on a check that most rows fail, is refused: such a
   check shows a wrong rule, so correct the rule instead. A set_invalid_missing step that would cut
@@ -337,10 +344,11 @@ def build_spec() -> EngineSpec:
         guards=GUARDS,
         hidden=frozenset({documents.DOCUMENTS}),  # read through read_document, which cuts it
         agent_views=AGENT_VIEWS,
+        views_only=True,
         reviewers=[AUDITOR],
         system_prompt=SYSTEM_PROMPT,
-        # The card is the hand-off: the runner rebuilds the split from it and the later stages
-        # read it. The brief, when there is one, names its exact bytes.
+        # The card is the hand-off: the later stages read it and the seal records the digest of
+        # its split. The brief, when there is one, names its exact bytes.
         handoff=(names.DATA_CARD_FILE, names.DATA_CARD),
         build_handoff=handoff.build_final_card,
         input_schemas=[PLATFORM_DATASET],
