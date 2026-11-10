@@ -257,8 +257,7 @@ def _read_documents(
     card = ws.get("data_card")
     if path is not None and primary.filename.lower().endswith(".zip"):
         codebook = (card.get("source") or {}).get("codebook")
-        columns = [v["name"] for v in card["variables"]]
-        found, zip_gaps = documents.members_of_zip(path, codebook, max_bytes, columns)
+        found, zip_gaps = documents.members_of_zip(path, codebook, max_bytes)
         members += found
         gaps += zip_gaps
     records, unread = documents.stored(members, ctx.settings.document_max_chars)

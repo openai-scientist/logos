@@ -359,6 +359,9 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
         "self-reported answers",
         "one cross-section",
         "self-selected sample",
+        # the scripted run states the source and no researcher confirms it
+        "how the source was collected and sampled is stated but not confirmed by the researcher, "
+        "so no statement about it removes a limit",
         # WorkExp is YearsCode minus one in most rows of the fixture: a true near-copy
         "these columns move almost together: YearsCode and WorkExp; one may be derived from the "
         "other or recorded after it, so it may be leakage; check how each is made before you use "
@@ -713,6 +716,33 @@ async def test_a_requirement_no_column_covers_gets_a_search_and_a_suggestion_fil
     assert "team size" in files["data_suggestions.md"][1].decode()
     assert "candidates.json" not in files and h.platform.imports == []
     assert last_states(h)["gap_search"] == "green"
+
+
+async def test_a_question_no_column_can_answer_is_reviewed_and_the_run_still_publishes(
+    tmp_path, monkeypatch
+):
+    """No exposure means no pair, so the snapshot leaves out its empty pair_fitness."""
+    gap = {"label": "work setting", "kind": "exposure", "columns": [], "coverage": "gap"}
+    requirements = [gap if r["kind"] == "exposure" else r for r in MAP["requirements"]]
+    search_gap = ("search_public_data", {"reason": "coverage_gap", "gaps": ["work setting"]})
+    script = {
+        **SCRIPT,
+        "question_map": [
+            [
+                [("map_question", {**MAP, "requirements": requirements})],
+                [("define_outcome", {"column": "JobSat"})],
+            ]
+        ],
+        "gap_search": [[[search_gap]]],
+    }
+    monkeypatch.setattr("logos_dataset.tools.public.discover", Search(candidate("C7")))
+    h, model = await start(tmp_path, script)
+    async with h:
+        state, _ = await drive(h)
+    assert state["phase"] == "published", state
+    assert model.reviewed, "the auditor reads the snapshot of a question with no pair"
+    snapshot = json.loads(uploaded(h)["dataset_snapshot.json"][1])
+    assert "pair_fitness" not in snapshot
 
 
 # -- a dataset on the researcher's machine --------------------------------------------------------

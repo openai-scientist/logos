@@ -33,6 +33,10 @@ _ATTRIBUTE_LIMITS = (
 )
 
 
+#: The statements about the source that a researcher confirms as a whole.
+_STATED = ("measurement", "design", "sampling", "represents")
+
+
 def _repeat_reason(repeated: Mapping[str, Any]) -> str:
     named = "; ".join(
         f"{u['column']} ({u['n_units']} units in {u['n_rows']} rows)" for u in repeated["units"]
@@ -90,7 +94,8 @@ def fitness(
     """The verdict, one reason per limit, and the ids of the rules that fired.
 
     A question row carries ``kind`` (population, exposure, outcome, covariate), ``coverage``
-    and ``column``. A plan requirement carries the ``column`` it concerns. ``repeated`` lists the
+    and ``column``; a map with no exposure or no outcome row is not fit, as is one whose exposure or
+    outcome is a gap. A plan requirement carries the ``column`` it concerns. ``repeated`` lists the
     ``units`` (``column``, ``n_units``, ``n_rows``) whose values repeat and the ``time_columns``;
     a repeat is a limit, never a rejection. ``anomalies`` are those code found: a ``near_copy``
     or ``scale_shift`` (``columns``, and for a shift the ``levels``) is a limit too, and so is an
@@ -100,12 +105,15 @@ def fitness(
     reasons: list[str] = []
     rules: list[str] = []
 
-    gaps = [
-        r for r in question_map if r["kind"] in ("exposure", "outcome") and r["coverage"] == "gap"
-    ]
+    gaps = sorted(
+        kind
+        for kind in ("exposure", "outcome")
+        if not (named := [r for r in question_map if r["kind"] == kind])
+        or any(r["coverage"] == "gap" for r in named)
+    )
     if gaps:
         rules.append("exposure_or_outcome_gap")
-        reasons.append("no column covers the " + " and ".join(sorted({r["kind"] for r in gaps})))
+        reasons.append("no column covers the " + " and ".join(gaps))
     if split.code == "too_few_rows":
         rules.append("too_few_rows")
         reasons.append(split.reason)
@@ -116,6 +124,24 @@ def fitness(
         if source_attributes.get(key) == value:
             rules.append(rule)
             reasons.append(reason)
+    sampling, represents = source_attributes.get("sampling"), source_attributes.get("represents")
+    stands_for = represents != "no" and (
+        sampling == "census" or (sampling == "probability" and represents == "yes")
+    )
+    if sampling != "self_selected" and not stands_for:
+        rules.append("sample_unknown")
+        reasons.append(
+            f"it is not shown that the sample stands for the larger set (sampling: "
+            f"{sampling or 'not stated'}, represents: {represents or 'not stated'})"
+        )
+    if not source_attributes.get("confirmed") and any(
+        source_attributes.get(key) for key in _STATED
+    ):
+        rules.append("attributes_unconfirmed")
+        reasons.append(
+            "how the source was collected and sampled is stated but not confirmed by the "
+            "researcher, so no statement about it removes a limit"
+        )
     if duplicates_dropped:
         rules.append("duplicates_dropped")
         reasons.append(
@@ -125,6 +151,13 @@ def fitness(
     if split.code == "too_few_units":
         rules.append("too_few_units")
         reasons.append(f"{split.reason}; the table is not split, so no part is held back")
+    confirming = split.sizes.get("confirmation")
+    if confirming is not None and confirming < split.required_n:
+        rules.append("underpowered")
+        reasons.append(
+            f"the rows that confirm are fewer than the {split.required_n} a test of the planned "
+            "effect size wants, so a confirmatory test has less power than planned"
+        )
     if repeated and repeated.get("units"):
         rules.append("repeated_units")
         reasons.append(_repeat_reason(repeated))

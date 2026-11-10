@@ -16,8 +16,8 @@ from logos_engine.store import encode
 
 from logos_dataset import derived, handoff
 from logos_dataset.prelude import prelude_sources
-from logos_dataset.workspace import limits_of, put
-from tests.support import StubCtx, as_researcher, call, mapped, one_check, prepared
+from logos_dataset.workspace import dictionary_of, limits_of, put
+from tests.support import StubCtx, as_researcher, call, mapped, one_check, prepared, with_row
 
 
 def test_a_run_with_no_dataset_starts_with_no_source_and_hands_off_nothing():
@@ -112,12 +112,30 @@ def test_a_column_the_model_could_not_place_is_a_gap_of_the_card(tmp_path):
     unplaced = [
         column
         for column, claim in timeline.columns.items()
-        if claim.source == "model" and claim.status == "unknown"
+        if claim.status == "unknown" and role_of(ws, column) != "key"
     ]
     gaps = handoff.build_data_card(ws)["gaps"]
     assert unplaced and [g for g in gaps if "timeline" in g] == [
         f"dictionary: {c}: no place on the timeline" for c in unplaced
     ]
+
+
+def test_a_column_no_one_answered_is_a_gap_and_says_who_left_it_unknown(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    with_row(ws, "Bonus", time_axis=None)
+    assert "dictionary: Bonus: no place on the timeline" in handoff.build_data_card(ws)["gaps"]
+    claims = handoff.build_snapshot(ws).timeline.columns
+    assert (claims["Bonus"].source, claims["Bonus"].status) == ("code", "unknown")
+    row = next(r for r in dictionary_of(ws) if r["column"] == "Bonus")
+    with_row(
+        ws, "Bonus", time_axis="unknown", source_marks={**row["source_marks"], "time_axis": "code"}
+    )
+    assert handoff.build_snapshot(ws).timeline.columns["Bonus"].source == "code"
+
+
+def role_of(ws, column: str) -> str | None:
+    return next(r for r in dictionary_of(ws) if r["column"] == column).get("role")
 
 
 def test_the_snapshot_validates_and_hides_small_counts(tmp_path):
@@ -140,9 +158,10 @@ def test_the_snapshot_validates_and_hides_small_counts(tmp_path):
 def test_the_snapshot_states_the_limits_of_the_whole_table_from_the_verdict(tmp_path):
     ctx, ws = prepared(tmp_path)
     assert handoff.build_snapshot(ws).table_limits == []  # no verdict yet, so nothing to state
-    reasons = ["self-reported answers", "one cross-section"]
-    put(ws, "fitness", {"verdict": "fit_with_limits", "reasons": reasons, "rules": ["x", "y"]})
-    assert handoff.build_snapshot(ws).table_limits == reasons
+    mapped(ctx, ws)
+    _attributes(ctx, ws)
+    reasons = derived.verdict(ws)[1]
+    assert reasons and handoff.build_snapshot(ws).table_limits == reasons
 
 
 def test_a_run_with_its_own_question_has_no_brief(tmp_path):
@@ -219,7 +238,48 @@ def test_the_card_shows_the_verdict_its_reasons_and_its_rules(tmp_path):
         assert line in text
     assert "not accepted" in text
     call(ctx, ws, "accept_fitness")
+    accepted = handoff.build_data_card_markdown(ws)
+    assert "accepted by the agent" in accepted and "accepted by the researcher" not in accepted
+    with as_researcher():
+        call(ctx, ws, "accept_fitness")
     assert "accepted by the researcher" in handoff.build_data_card_markdown(ws)
+
+
+def _outcome_gap(ctx, ws):
+    call(
+        ctx,
+        ws,
+        "map_question",
+        question="How does resting blood pressure relate to job satisfaction?",
+        requirements=[
+            {"label": "exposure", "kind": "exposure", "columns": ["Pay"], "coverage": "exact"},
+            {"label": "outcome", "kind": "outcome", "columns": [], "coverage": "gap"},
+        ],
+    )
+
+
+def test_a_verdict_accepted_before_a_change_is_not_published_as_accepted(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    _attributes(ctx, ws)
+    with as_researcher():
+        call(ctx, ws, "accept_fitness")
+    accepted = handoff.build_snapshot(ws).table_limits
+    assert accepted and "accepted by the researcher" in handoff.build_data_card_markdown(ws)
+    _outcome_gap(ctx, ws)
+    kind, reasons, _ = derived.verdict(ws)
+    assert kind is Fitness.not_fit
+    assert handoff.build_snapshot(ws).table_limits == reasons != accepted
+    text = handoff.build_data_card_markdown(ws)
+    assert "Verdict: not_fit (not accepted)" in text and "accepted by" not in text
+
+
+def test_no_defined_outcome_marks_no_row_as_the_defined_outcome(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    _outcome_gap(ctx, ws)
+    put(ws, "outcome", None)
+    assert not any(r.get("defined_outcome") for r in handoff.build_snapshot(ws).question_map)
 
 
 def test_unconfirmed_source_attributes_read_as_the_agents_guess_with_a_gap(tmp_path):
@@ -307,6 +367,7 @@ def test_a_not_fit_verdict_raises_its_signal_at_the_end_though_it_was_never_acce
         "map_question",
         question="How does resting blood pressure relate to job satisfaction?",
         requirements=[
+            {"label": "exposure", "kind": "exposure", "columns": ["Pay"], "coverage": "exact"},
             {"label": "outcome", "kind": "outcome", "columns": [], "coverage": "gap"},
         ],
     )

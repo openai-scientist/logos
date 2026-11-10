@@ -14,11 +14,16 @@ LIMITS = DatasetSettings()
 
 
 def _scale(n_valid: int = 1000, distinct: int = 50) -> dict:
-    return {"measure": "scale", "summary": {"n_valid": n_valid, "n_distinct": distinct}}
+    return {
+        "type": "numeric",
+        "measure": "scale",
+        "summary": {"n_valid": n_valid, "n_distinct": distinct},
+    }
 
 
 def _levels(measure: str, **counts: int) -> dict:
     return {
+        "type": "string",
         "measure": measure,
         "values": [{"value": k, "count": v or None} for k, v in counts.items()],
         "summary": {"n_valid": sum(counts.values()), "n_distinct": len(counts)},
@@ -48,17 +53,34 @@ def _finding(check_id: str, *columns: str) -> Finding:
     )
 
 
+def _counted(variables: dict) -> dict:
+    """The rows per level a table operation answers for the columns that list levels."""
+    return {
+        name: [entry["count"] for entry in variable["values"]]
+        for name, variable in variables.items()
+        if variable.get("values")
+    }
+
+
 def _facts(**changes) -> PairFacts:
     """A pair with nothing wrong: the base every test changes in one place."""
+    changes.setdefault("variables", {"x": _scale(), "y": _scale(), "z": _scale()})
+    changes.setdefault("level_counts", _counted(changes["variables"]))
     base = PairFacts(
         question_map=_map(),
-        variables={"x": _scale(), "y": _scale(), "z": _scale()},
+        variables=changes["variables"],
         complete={("x", "y"): 1000},
+        level_counts=changes["level_counts"],
         n_rows=1000,
         confirmation_share=1.0,
         findings=[],
         timeline=_confirmed(x="early", y="late"),
-        attributes={"design": "cross_section", "sampling": "census", "represents": "yes"},
+        attributes={
+            "design": "cross_section",
+            "sampling": "census",
+            "represents": "yes",
+            "confirmed": True,
+        },
         repeated=[],
         time_columns=[],
         analysis_unit=None,
@@ -72,10 +94,10 @@ def _facts(**changes) -> PairFacts:
     [
         ("positivity", "positivity", ["x", "z"]),
         ("positivity", "positivity", []),
-        ("cluster_icc", "cluster", ["y"]),
+        ("cluster_icc", "cluster", ["x"]),
         ("cluster_icc", "cluster", []),
     ],
-    ids=["positivity_on_pair", "positivity_whole", "icc_on_pair", "icc_whole"],
+    ids=["positivity_on_pair", "positivity_whole", "icc_on_exposure", "icc_whole"],
 )
 def test_a_skipped_check_leaves_its_dimension_unknown_on_the_same_data(
     check_id, dimension, columns
@@ -360,6 +382,144 @@ def test_a_pair_that_cannot_show_an_association_stays_descriptive(changes):
     assert _one(_facts(**changes)).claim_ceiling == "descriptive"
 
 
+def _rare(measure: str, *counts: int | None) -> dict:
+    """A column whose card merged its rare levels: only the table operation counts them."""
+    return {
+        "type": "string",
+        "measure": measure,
+        "values": [{"value": "<rare levels>", "count": None}],
+        "summary": {"n_valid": sum(c or 0 for c in counts), "n_distinct": len(counts)},
+    }
+
+
+def test_a_rare_level_of_the_outcome_counts_as_no_event_though_the_card_merged_it():
+    variables = _vars(y=_rare("nominal", 5000, None))
+    pair = _one(_facts(variables=variables, level_counts={"y": [5000, None]}))
+    assert pair.sample_strength.status == "limited" and pair.claim_ceiling == "descriptive"
+
+
+def test_the_rarest_of_many_outcome_levels_decides_though_the_card_lists_the_large_ones():
+    variables = _vars(y=_levels("nominal", a=5000, b=4000, c=3000))
+    pair = _one(_facts(variables=variables, level_counts={"y": [5000, 4000, 3000, None]}))
+    assert pair.sample_strength.status == "limited" and pair.claim_ceiling == "descriptive"
+    # positive control: the same card with every level large
+    full = _one(_facts(variables=variables, level_counts={"y": [5000, 4000, 3000, 2000]}))
+    assert full.sample_strength.status == "ok" and full.claim_ceiling != "descriptive"
+
+
+def test_an_exposure_with_one_level_that_has_rows_has_no_contrast():
+    variables = _vars(x=_rare("nominal", 5000, None))
+    pair = _one(_facts(variables=variables, level_counts={"x": [5000, None]}))
+    assert pair.positivity.status == "limited" and pair.claim_ceiling == "descriptive"
+
+
+def test_an_exposure_with_two_large_levels_and_a_rare_one_has_a_contrast():
+    variables = _vars(x=_levels("nominal", a=5000, b=5000))
+    pair = _one(_facts(variables=variables, level_counts={"x": [5000, 5000, None]}))
+    assert pair.positivity.status == "ok" and pair.claim_ceiling != "descriptive"
+
+
+def test_an_outcome_whose_levels_were_not_counted_has_no_known_strength():
+    pair = _one(_facts(variables=_vars(y=_levels("nominal", no=900, yes=100)), level_counts={}))
+    assert pair.sample_strength.status == "unknown"
+
+
+def test_a_pair_with_no_split_recorded_has_no_known_strength():
+    pair = _one(_facts(confirmation_share=None))
+    assert pair.sample_strength.status == "unknown" and pair.claim_ceiling == "descriptive"
+
+
+def test_a_text_exposure_is_not_read_by_the_cluster_check_so_its_cluster_is_not_ok():
+    pair = _one(_facts(variables=_vars(x=_levels("nominal", a=500, b=500))))
+    assert pair.cluster.status == "unknown" and "did not look at x" in pair.cluster.reason
+    assert _one(_facts()).cluster.status == "ok"  # positive control: a number it reads
+
+
+def test_an_exposure_that_is_also_an_outcome_is_not_read_by_the_cluster_check():
+    pair = _one(_facts(question_map=_map(("outcome", "x", "exact"))))
+    assert pair.cluster.status == "unknown" and "did not look at x" in pair.cluster.reason
+
+
+def test_a_cluster_skip_that_names_only_the_outcome_says_nothing_new():
+    skipped = [{"check_id": "cluster_icc", "columns": ["y"], "reason": "not_measured"}]
+    assert _one(_facts(skipped_checks=skipped)).cluster.status == "ok"
+
+
+def test_a_cluster_finding_on_a_coarser_named_id_is_kept():
+    repeated = [{"column": "site", "n_units": 12}, {"column": "id", "n_units": 500}]
+    found = [_finding("cluster_icc", "site", "x")]
+    pair = _one(_facts(repeated=repeated, analysis_unit="id", findings=found))
+    assert pair.cluster.status == "limited" and "site" in pair.cluster.reason
+
+
+def test_a_cluster_finding_on_a_finer_id_is_covered_by_the_unit_the_analysis_clusters_by():
+    repeated = [{"column": "site", "n_units": 40}, {"column": "id", "n_units": 500}]
+    found = [_finding("cluster_icc", "id", "x")]
+    assert _one(_facts(repeated=repeated, analysis_unit="site", findings=found)).cluster.status == (
+        "ok"
+    )
+
+
+def _set_by_model(variable: dict) -> dict:
+    return {**variable, "measure": "ordinal", "measure_source": "llm"}
+
+
+def test_a_measure_a_model_set_does_not_lower_the_parameters_of_an_exposure():
+    levels = {f"l{i}": 60 for i in range(8)}
+    facts = _facts(
+        variables=_vars(
+            x=_set_by_model(_levels("nominal", **levels)), y=_levels("nominal", no=460, yes=40)
+        ),
+        complete={("x", "y"): 500},
+        n_rows=500,
+        confirmation_share=0.85,
+    )
+    pair = _one(facts)  # 34 events over 8 parameters, as if the exposure were still nominal
+    assert "about 8 parameters" in pair.sample_strength.reason
+    assert pair.claim_ceiling == "descriptive"
+
+
+def test_a_measure_a_model_set_does_not_raise_the_events_of_an_outcome():
+    variables = _vars(y=_set_by_model(_levels("nominal", low=500, mid=500, high=8)))
+    pair = _one(_facts(variables=variables))  # the rarest level, not the most balanced cut
+    assert pair.sample_strength.status == "limited" and pair.claim_ceiling == "descriptive"
+
+
+def test_a_measure_from_the_file_or_code_still_counts_as_ordinal():
+    variables = _vars(y={**_levels("ordinal", low=500, mid=500, high=8), "measure_source": "file"})
+    assert _one(_facts(variables=variables)).sample_strength.status == "ok"
+
+
+def test_an_unconfirmed_statement_about_the_sample_gives_no_ok():
+    stated = {"design": "cross_section", "sampling": "census", "represents": "yes"}
+    pair = _one(_facts(attributes=stated))
+    assert pair.generalisation.status == "unknown" and "confirmed" in pair.generalisation.reason
+    assert _one(_facts()).generalisation.status == "ok"  # positive control: the researcher did
+
+
+def test_a_covariate_whose_empty_cells_other_columns_predict_limits_the_pair():
+    pair = _one(_facts(findings=[_finding("missing_model", "z", "x")]))
+    assert pair.missing.status == "limited" and "z" in pair.missing.reason
+
+
+def test_little_rejecting_random_missingness_on_a_column_of_the_pair_limits_it():
+    pair = _one(_facts(findings=[_finding("little_mcar", "x", "other")]))
+    assert pair.missing.status == "limited" and "Little" in pair.missing.reason
+    assert _one(_facts(findings=[_finding("little_mcar", "other")])).missing.status == "ok"
+
+
+def test_a_missing_check_skipped_on_a_covariate_leaves_missing_unknown():
+    skipped = [{"check_id": "value_completeness", "columns": ["z"], "reason": "check_failed"}]
+    assert _one(_facts(skipped_checks=skipped)).missing.status == "unknown"
+
+
+def test_the_grouping_column_of_a_shift_is_not_read_as_mismeasured():
+    grouped_by_exposure = [_finding("scale_shift", "income", "x")]
+    assert _one(_facts(findings=grouped_by_exposure)).measurement.status == "ok"
+    shifted = [_finding("unit_break", "x", "month")]
+    assert _one(_facts(findings=shifted)).measurement.status == "limited"
+
+
 def test_a_descriptive_pair_stays_descriptive_with_a_confirmed_order():
     facts = _facts(variables=_vars(y=_levels("nominal", no=992, yes=8)))
     pair = _one(facts)
@@ -387,10 +547,11 @@ def test_a_small_count_is_not_written_in_a_reason():
     assert "fewer than 5 of 1000" in _one(_facts(complete={("x", "y"): 997})).missing.reason
 
 
-def test_no_count_of_complete_rows_leaves_the_dimensions_unknown_and_never_causal():
+def test_no_count_of_complete_rows_leaves_the_dimensions_unknown_and_the_pair_descriptive():
     pair = _one(_facts(complete={}, n_rows=None))
     assert pair.sample_strength.status == "unknown" and pair.missing.status == "unknown"
-    assert pair.claim_ceiling == "association"
+    assert pair.claim_ceiling == "descriptive"
+    assert "descriptive" in pair.sample_strength.reason
 
 
 def test_without_covariates_positivity_is_not_known():

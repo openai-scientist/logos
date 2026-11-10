@@ -23,7 +23,7 @@ from logos_dataset.handoff import build_data_card, build_snapshot
 from logos_dataset.tools.cleaning import RequirementArgs
 from logos_dataset.tools.dictionary import DescribeArgs, undescribed
 from logos_dataset.tools.fitness import AcceptArgs
-from logos_dataset.tools.public import gap_labels, searched_gaps, searches
+from logos_dataset.tools.public import gap_labels, searches
 from logos_dataset.workspace import (
     COVERAGES,
     MARKS,
@@ -515,7 +515,7 @@ def check_gap_search(ws: Workspace) -> CheckResult:
     if not gaps:
         return CheckResult(True, "the question map has no gap", not_applicable=True)
     done = searches(ws, "coverage_gap")
-    searched = searched_gaps(ws)  # a failed search covers nothing; the card names it
+    searched = {g for s in done for g in s["gaps"]}
     if missing := [g for g in gaps if g not in searched]:
         if len(done) >= limits.discover_passes:
             return CheckResult(True)  # every search the settings allow was spent

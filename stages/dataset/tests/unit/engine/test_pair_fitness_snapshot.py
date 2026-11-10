@@ -6,7 +6,7 @@ from logos_contract.handoff import content_hash
 from logos_tables.firewall import WITHHELD
 
 from logos_dataset import handoff, screen
-from logos_dataset.workspace import put
+from logos_dataset.workspace import limits_of, put
 from tests.support import mapped, prepared, with_row
 
 
@@ -19,6 +19,15 @@ def test_the_snapshot_has_the_pair_of_the_question_map_with_its_complete_rows(tm
     pair = handoff.build_snapshot(ws).pair_fitness[0]
     assert (pair.exposure, pair.outcome) == ("RemoteWork", "JobSat")
     assert pair.sample_strength.status != "unknown" and pair.missing.status != "unknown"
+
+
+def test_the_rows_per_level_come_from_the_table_and_hide_a_rare_level(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    counted = ws.get("pair_complete")["level_counts"]
+    assert set(counted) >= {"RemoteWork"} and sum(n or 0 for n in counted["RemoteWork"]) > 0
+    min_cell = limits_of(ws).min_cell
+    assert all(n is None or n >= min_cell for levels in counted.values() for n in levels)
 
 
 def test_with_no_timeline_the_snapshot_never_states_a_causal_ceiling(tmp_path):

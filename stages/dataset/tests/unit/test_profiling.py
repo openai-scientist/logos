@@ -139,13 +139,21 @@ def test_repeated_units_count_units_and_rows_and_skip_a_unique_id(settings):
     assert repeated_units(variables) == [{"column": "user_id", "n_units": 2, "n_rows": 20}]
 
 
+#: A question with a column for each side and a confirmed census, so only a repeat can limit it.
+QUESTION = [
+    {"kind": "exposure", "coverage": "exact", "column": "x"},
+    {"kind": "outcome", "coverage": "exact", "column": "y"},
+]
+SETTLED = {"sampling": "census", "represents": "yes", "confirmed": True}
+
+
 def test_the_repeat_verdict_names_the_column_and_holds_no_id_value(settings):
     planted = "zz-secret-id-17"
     frame = pd.DataFrame({"user_id": [planted, "b"] * 10, "x": ["1", "2"] * 10})
     variables = profile(frame, Loaded(frame=frame, source=source_frame()), settings)
     repeated = repeated_of(repeated_units(variables), [])
     ok = SplitDecision(kind=SplitKind.three_way, fractions={}, sizes={}, required_n=1, reason="ok")
-    verdict, reasons, rules = fitness([], {}, [], ok, repeated)
+    verdict, reasons, rules = fitness(QUESTION, SETTLED, [], ok, repeated)
     assert verdict == Fitness.fit_with_limits and rules == ["repeated_units"]
     assert "user_id" in reasons[0] and planted not in reasons[0]
     # Positive control: the matcher finds the planted value where it is present.
@@ -156,7 +164,8 @@ def test_a_survey_with_a_unique_respondent_id_stays_fit(settings):
     frame = pd.DataFrame({"ResponseId": [f"r{i}" for i in range(20)], "x": ["1", "2"] * 10})
     variables = profile(frame, Loaded(frame=frame, source=source_frame()), settings)
     ok = SplitDecision(kind=SplitKind.three_way, fractions={}, sizes={}, required_n=1, reason="ok")
-    assert fitness([], {}, [], ok, repeated_of(repeated_units(variables), []))[0] == Fitness.fit
+    repeated = repeated_of(repeated_units(variables), [])
+    assert fitness(QUESTION, SETTLED, [], ok, repeated)[0] == Fitness.fit
 
 
 def test_ordinal_values_follow_the_scale_not_the_frequency(settings):

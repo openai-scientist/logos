@@ -29,7 +29,6 @@ from logos_dataset.derived import pair_fitness_of, sensitivity_requests, timelin
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.sensitive import marks_of
 from logos_dataset.tools.fitness import signal_not_fit
-from logos_dataset.tools.public import search_gaps
 from logos_dataset.workspace import (
     DESIGN_FLAGS,
     PRIMARY,
@@ -94,19 +93,16 @@ def _card(ws: Workspace) -> DataCard:
         row = rows.get(v.name)
         if row is None:
             continue
-        # the dictionary owns the role: a model's role on the card counts for nothing
-        v.role = _CARD_ROLE.get(row.get("role"), "none")
-        if row.get("meaning"):  # the dictionary owns the meaning: a correction is made there
+        v.role = _CARD_ROLE.get(row.get("role"), "none" if row.get("role") == "key" else v.role)
+        if row.get("meaning") and not v.description:
             v.description = row["meaning"]
     placed = snapshot.timeline.columns if snapshot.timeline else {}
     gaps = [
         f"dictionary: {column}: no place on the timeline"
         for column, claim in placed.items()
-        if claim.source == "model" and claim.status == "unknown"
-        if rows[column].get("role") != "key"
+        if claim.status == "unknown" and rows[column].get("role") != "key"
     ]
     gaps += validation_licence_gaps(ws)
-    gaps += search_gaps(ws)
     requirements = snapshot.cleaning_recipe.get("plan_requirements") or []
     gaps += [f"plan: {p['what']}: {p['reason']}" for p in requirements]
     gaps += [
@@ -149,21 +145,28 @@ def build_final_card(ws: Workspace) -> dict[str, Any]:
     return build_data_card(ws)
 
 
-def _verdict_of(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
-    """The verdict the researcher accepted, or else the one code computes now."""
+def _accepted(
+    ws: Workspace, computed: tuple[Fitness, list[str], list[str]] | None
+) -> dict[str, Any] | None:
+    """The stored acceptance when it accepted the verdict code computes now. A verdict accepted
+    before the question map, the split, the attributes or the recipe changed is no longer the one
+    published, so its acceptance does not carry over."""
     stored = ws.get("fitness")
-    if stored is None:
-        return verdict(ws)
-    return Fitness(stored["verdict"]), stored["reasons"], stored["rules"]
+    if stored is None or computed is None or not stored.get("accepted"):
+        return None
+    kind, reasons, rules = computed
+    same = (stored["verdict"], stored["reasons"], stored["rules"]) == (kind.value, reasons, rules)
+    return stored if same else None
 
 
 def build_data_card_markdown(ws: Workspace) -> str:
-    stored = ws.get("fitness")
-    shown = _verdict_of(ws)
+    computed = verdict(ws)
+    accepted = _accepted(ws, computed)
     return render_markdown(
         _card(ws),
-        fitness=shown,
-        accepted=bool(stored and stored.get("accepted")),
+        fitness=computed,
+        # an acceptance stored without its author is never read as the researcher's
+        accepted_by=None if accepted is None else accepted.get("accepted_by", "agent"),
         attributes=_attributes_of(build_snapshot(ws)),
     )
 
@@ -235,7 +238,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
             **r,
             **(
                 {"defined_outcome": True}
-                if r["kind"] == "outcome" and r.get("column") == outcome
+                if r["kind"] == "outcome" and outcome is not None and r.get("column") == outcome
                 else {}
             ),
         }
@@ -255,7 +258,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "question_map": rows,
         "split": ws.get("split") or {},
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
-        "table_limits": computed[1] if (computed := _verdict_of(ws)) else [],
+        "table_limits": computed[1] if (computed := verdict(ws)) else [],
         "data_checks": _data_checks(ws),
         "sensitive_columns": {m.column: m.kind for m in marks_of(ws)},
         "findings": findings_of(ws),

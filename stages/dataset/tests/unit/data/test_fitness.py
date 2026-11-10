@@ -1,3 +1,4 @@
+import pytest
 from logos_contract.handoff import Fitness, SplitKind
 
 from logos_dataset.data.fitness import fitness
@@ -34,6 +35,10 @@ FEW = SplitDecision(
 )
 
 
+#: What the researcher confirmed about the source, so that no statement adds a limit.
+SETTLED = {"sampling": "census", "represents": "yes", "confirmed": True}
+
+
 def qmap(**coverage):
     return [
         {"kind": "exposure", "coverage": coverage.get("exposure", "exact"), "column": "e"},
@@ -43,20 +48,81 @@ def qmap(**coverage):
 
 
 def test_fit():
-    assert fitness(qmap(), {}, [], OK) == (Fitness.fit, [], [])
+    assert fitness(qmap(), SETTLED, [], OK) == (Fitness.fit, [], [])
 
 
 def test_dropped_duplicate_rows_are_a_limit_that_states_how_many():
-    verdict, reasons, rules = fitness(qmap(), {}, [], OK, duplicates_dropped=121)
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], OK, duplicates_dropped=121)
     assert verdict == Fitness.fit_with_limits and rules == ["duplicates_dropped"]
     assert "121 rows" in reasons[0]
 
 
 def test_not_fit_on_exposure_gap_or_few_rows():
-    verdict, _, rules = fitness(qmap(exposure="gap"), {}, [], OK)
+    verdict, _, rules = fitness(qmap(exposure="gap"), SETTLED, [], OK)
     assert verdict == Fitness.not_fit and rules == ["exposure_or_outcome_gap"]
-    verdict, reasons, rules = fitness(qmap(), {}, [], FEW)
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], FEW)
     assert verdict == Fitness.not_fit and rules == ["too_few_rows"] and reasons == ["too few"]
+
+
+def test_a_map_with_no_exposure_requirement_is_not_fit():
+    no_exposure = [r for r in qmap() if r["kind"] != "exposure"]
+    verdict, reasons, rules = fitness(no_exposure, SETTLED, [], OK)
+    assert verdict == Fitness.not_fit and rules == ["exposure_or_outcome_gap"]
+    assert reasons == ["no column covers the exposure"]
+
+
+def test_an_unconfirmed_statement_keeps_a_limit_and_never_gives_fit():
+    stated = {"measurement": "instrument", "sampling": "probability", "represents": "yes"}
+    verdict, reasons, rules = fitness(qmap(), stated, [], OK)
+    assert verdict == Fitness.fit_with_limits and rules == ["attributes_unconfirmed"]
+    assert "not confirmed" in reasons[0]
+    assert fitness(qmap(), {**stated, "confirmed": True}, [], OK) == (Fitness.fit, [], [])
+
+
+@pytest.mark.parametrize(
+    ("sampling", "represents"),
+    [("unknown", "yes"), ("probability", "unknown"), ("census", "no"), (None, None)],
+)
+def test_a_sample_not_known_to_stand_for_the_larger_set_is_a_limit(sampling, represents):
+    stated = {"sampling": sampling, "represents": represents, "confirmed": True}
+    verdict, reasons, rules = fitness(qmap(), stated, [], OK)
+    assert verdict == Fitness.fit_with_limits and rules == ["sample_unknown"]
+    assert "stands for the larger set" in reasons[0]
+
+
+def test_a_self_selected_sample_states_one_limit_only():
+    stated = {"sampling": "self_selected", "represents": "no", "confirmed": True}
+    assert fitness(qmap(), stated, [], OK)[2] == ["self_selected"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "code", "share"),
+    [(SplitKind.two_way, None, 0.7), (SplitKind.none, "underpowered", 1.0)],
+    ids=["exploring", "no_split"],
+)
+def test_a_confirmation_part_under_the_wanted_rows_is_a_limit(kind, code, share):
+    few = SplitDecision(
+        kind=kind,
+        fractions={"confirmation": share},
+        sizes={"confirmation": round(300 * share)},
+        required_n=786,
+        reason="the rows are few",
+        code=code,
+    )
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], few)
+    assert verdict == Fitness.fit_with_limits and rules == ["underpowered"]
+    assert "786" in reasons[0] and str(round(300 * share)) not in reasons[0]
+
+
+def test_a_confirmation_part_with_the_wanted_rows_is_no_limit():
+    enough = SplitDecision(
+        kind=SplitKind.two_way,
+        fractions={"confirmation": 0.85},
+        sizes={"confirmation": 900},
+        required_n=786,
+        reason="ok",
+    )
+    assert fitness(qmap(), SETTLED, [], enough) == (Fitness.fit, [], [])
 
 
 def test_a_table_with_too_few_units_to_split_is_a_limit_not_a_rejection():
@@ -68,13 +134,18 @@ def test_a_table_with_too_few_units_to_split_is_a_limit_not_a_rejection():
         reason="the most units a column gives is 4",
         code="too_few_units",
     )
-    verdict, reasons, rules = fitness(qmap(), {}, [], few_units)
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], few_units)
     assert verdict == Fitness.fit_with_limits and rules == ["too_few_units"]
     assert "the most units a column gives is 4" in reasons[0]
 
 
 def test_limits_one_reason_each():
-    attrs = {"measurement": "self_report", "design": "cross_section", "sampling": "self_selected"}
+    attrs = {
+        "measurement": "self_report",
+        "design": "cross_section",
+        "sampling": "self_selected",
+        "confirmed": True,
+    }
     verdict, reasons, rules = fitness(
         qmap(outcome="proxy", covariate="gap"), attrs, [{"column": "o"}], OK
     )
@@ -90,7 +161,7 @@ WAVES = {
 
 
 def test_a_repeating_id_with_a_date_is_a_limit_that_names_the_column_and_the_consequence():
-    verdict, reasons, rules = fitness(qmap(), {}, [], OK, WAVES)
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], OK, WAVES)
     assert verdict == Fitness.fit_with_limits and rules == ["repeated_units"]
     (reason,) = reasons
     assert "user_id (5 units in 20 rows)" in reason and "longitudinal" in reason
@@ -101,27 +172,27 @@ def test_a_repeating_id_with_a_date_is_a_limit_that_names_the_column_and_the_con
 
 def test_a_repeating_id_without_a_time_column_is_still_a_limit():
     repeated = {**WAVES, "time_columns": []}
-    verdict, reasons, rules = fitness(qmap(), {}, [], OK, repeated)
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], OK, repeated)
     assert verdict == Fitness.fit_with_limits and rules == ["repeated_units"]
     assert "longitudinal" not in reasons[0] and "long or panel format" in reasons[0]
 
 
 def test_no_repeating_id_is_no_limit_even_with_a_date_column():
     nothing = {"units": [], "time_columns": ["wave_date"]}
-    assert fitness(qmap(), {}, [], OK, nothing) == (Fitness.fit, [], [])
-    assert fitness(qmap(), {}, [], OK, None) == (Fitness.fit, [], [])
+    assert fitness(qmap(), SETTLED, [], OK, nothing) == (Fitness.fit, [], [])
+    assert fitness(qmap(), SETTLED, [], OK, None) == (Fitness.fit, [], [])
 
 
 def test_a_repeat_never_makes_the_verdict_not_fit():
-    verdict, _, rules = fitness(qmap(), {}, [], OK, WAVES)
+    verdict, _, rules = fitness(qmap(), SETTLED, [], OK, WAVES)
     assert verdict != Fitness.not_fit
-    verdict, _, rules = fitness(qmap(exposure="gap"), {}, [], OK, WAVES)
+    verdict, _, rules = fitness(qmap(exposure="gap"), SETTLED, [], OK, WAVES)
     assert verdict == Fitness.not_fit and "repeated_units" not in rules
 
 
 def test_a_declared_panel_or_repeated_cross_section_is_a_limit():
     for design in ("panel", "repeated_cross_section"):
-        verdict, reasons, rules = fitness(qmap(), {"design": design}, [], OK)
+        verdict, reasons, rules = fitness(qmap(), {**SETTLED, "design": design}, [], OK)
         assert verdict == Fitness.fit_with_limits and rules == ["not_independent_rows"]
         assert "not independent" in reasons[0] and "too narrow" in reasons[0]
         assert "cluster their standard errors" in reasons[0]
@@ -138,11 +209,11 @@ def test_only_date_columns_carry_time():
 
 
 def test_plan_requirement_off_question_columns_is_no_limit():
-    assert fitness(qmap(), {}, [{"column": "other"}], OK)[0] == Fitness.fit
+    assert fitness(qmap(), SETTLED, [{"column": "other"}], OK)[0] == Fitness.fit
 
 
 def test_a_plan_requirement_on_a_question_column_names_the_column():
-    verdict, reasons, rules = fitness(qmap(), {}, [{"column": "o"}, {"column": "other"}], OK)
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [{"column": "o"}, {"column": "other"}], OK)
     assert verdict == Fitness.fit_with_limits and rules == ["plan_requirement"]
     assert reasons == ["a question column needs a plan requirement: o"]
 
@@ -150,7 +221,7 @@ def test_a_plan_requirement_on_a_question_column_names_the_column():
 def test_a_unit_break_is_a_limit_that_states_its_text():
     text = "weight jumps at month 19"
     jump = {"kind": "unit_break", "columns": ["weight", "month"], "text": text}
-    verdict, reasons, rules = fitness([], {}, [], OK, anomalies=[jump])
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], OK, anomalies=[jump])
     assert verdict == Fitness.fit_with_limits and rules == ["unit_break"]
     assert reasons == [text]
 
@@ -159,18 +230,18 @@ def test_a_near_copy_and_a_scale_shift_are_limits_that_name_their_columns():
     copy = {"kind": "near_copy", "columns": ["final", "exam"]}
     shift = {"kind": "scale_shift", "columns": ["midterm", "batch"], "levels": ["b2"]}
     other = {"kind": "validity", "columns": ["x"]}
-    verdict, reasons, rules = fitness(qmap(), {}, [], OK, None, [copy, shift, other])
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], OK, None, [copy, shift, other])
     assert verdict == Fitness.fit_with_limits and rules == ["near_copy", "scale_shift"]
     assert "final and exam" in reasons[0] and "may be leakage" in reasons[0]
     assert "midterm where batch is b2" in reasons[1] and "another unit" in reasons[1]
-    assert fitness(qmap(), {}, [], OK, None, [other]) == (Fitness.fit, [], [])
+    assert fitness(qmap(), SETTLED, [], OK, None, [other]) == (Fitness.fit, [], [])
 
 
 def test_a_near_copy_never_rejects_a_source_and_many_pairs_are_counted():
     pairs = [{"kind": "near_copy", "columns": [f"a{i}", f"b{i}"]} for i in range(6)]
-    verdict, reasons, _ = fitness(qmap(), {}, [], OK, None, pairs)
+    verdict, reasons, _ = fitness(qmap(), SETTLED, [], OK, None, pairs)
     assert verdict == Fitness.fit_with_limits and "and 2 more pairs" in reasons[0]
-    verdict, _, rules = fitness(qmap(exposure="gap"), {}, [], OK, None, pairs)
+    verdict, _, rules = fitness(qmap(exposure="gap"), SETTLED, [], OK, None, pairs)
     assert verdict == Fitness.not_fit and "near_copy" not in rules
 
 
@@ -178,7 +249,7 @@ def test_a_free_text_or_assumed_measure_anomaly_limits_only_a_question_column():
     text = {"kind": "outside_scope", "columns": ["e"], "text": "e holds free text"}
     codes = {"kind": "measure_assumed", "columns": ["c"], "text": "c may be nominal codes"}
     off = {"kind": "outside_scope", "columns": ["other"], "text": "other holds free text"}
-    verdict, reasons, rules = fitness(qmap(), {}, [], OK, None, [text, codes, off])
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], OK, None, [text, codes, off])
     assert verdict == Fitness.fit_with_limits and rules == ["outside_scope", "measure_assumed"]
     assert reasons == ["e holds free text", "c may be nominal codes"]
-    assert fitness(qmap(), {}, [], OK, None, [off]) == (Fitness.fit, [], [])
+    assert fitness(qmap(), SETTLED, [], OK, None, [off]) == (Fitness.fit, [], [])

@@ -27,10 +27,17 @@ from logos_tables.split import PART_NAMES, coarsest_unit
 
 from logos_dataset import tables
 from logos_dataset.data.fitness import fitness
-from logos_dataset.data.pair_fitness import PairFacts, covariates_of, pair_fitness, pairs_of
+from logos_dataset.data.pair_fitness import (
+    PairFacts,
+    covariates_of,
+    pair_fitness,
+    pairs_of,
+    reads_levels,
+)
 from logos_dataset.data.split import SplitDecision, decide_split
 from logos_dataset.screen import skipped_for_pairs
 from logos_dataset.workspace import (
+    MARKS,
     PRIMARY,
     TIME_TIERS,
     anomalies_of,
@@ -392,14 +399,34 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
         *([e, o, *covariates_of(rows, e, o)] for e, o in pairs),
         *([c] for c in columns),
     ]
-    counted = tables.ask_one(ctx, ws, PRIMARY, "complete", recipe_of(ws), groups=groups)
+    variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}
+    counted = tables.ask_one(
+        ctx,
+        ws,
+        PRIMARY,
+        "complete",
+        recipe_of(ws),
+        groups=groups,
+        per_level=[c for c in columns if reads_levels(variables.get(c))],
+        min_cell=limits_of(ws).min_cell,
+    )
     if "error" in counted:
         return  # the recipe item reports a step that cannot apply
     n_rows, n_complete = counted["rows"], counted["complete"][0]
     by_pair = counted["complete"][1 : 1 + len(pairs)]
     held = [[e, o, n] for (e, o), n in zip(pairs, by_pair, strict=True)]
     filled = dict(zip(columns, counted["complete"][1 + len(pairs) :], strict=True))
-    put(ws, "pair_complete", {"rows": n_rows, "pairs": held, "columns": filled}, Actor.code)
+    put(
+        ws,
+        "pair_complete",
+        {
+            "rows": n_rows,
+            "pairs": held,
+            "columns": filled,
+            "level_counts": counted.get("per_level", {}),
+        },
+        Actor.code,
+    )
     decision = decide(ws, n_rows, n_complete)
     sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
     split = tables.ask_one(
@@ -471,7 +498,10 @@ def _time_claim(row: dict[str, Any]) -> Claim:
     only the researcher's answer confirms a tier."""
     axis = row.get("time_axis")
     if axis not in TIME_TIERS:
-        return Claim(source="model" if axis == "unknown" else "code", status="unknown")
+        # no answer yet is code's report; an unknown names who wrote it
+        mark = (row.get("source_marks") or {}).get("time_axis")
+        source = "code" if axis is None else (mark if mark in MARKS else "model")
+        return Claim(source=source, status="unknown")
     claim = row.get("time_claim") or {"source": "model"}
     status = "confirmed" if claim["source"] == "researcher" else "proposed"
     return Claim(value=axis, status=status, **claim)
@@ -496,10 +526,9 @@ def pair_fitness_of(ws: Workspace) -> list[PairFitness]:
             ],
             variables={v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])},
             complete={(e, o): n for e, o, n in counted.get("pairs", [])},
+            level_counts=counted.get("level_counts", {}),
             n_rows=counted.get("rows"),
-            confirmation_share=((ws.get("split") or {}).get("fractions") or {}).get(
-                "confirmation", 1.0
-            ),
+            confirmation_share=((ws.get("split") or {}).get("fractions") or {}).get("confirmation"),
             findings=[Finding.model_validate(f) for f in findings_of(ws)],
             timeline=timeline_of(ws),
             attributes=ws.get("source_attributes") or {},

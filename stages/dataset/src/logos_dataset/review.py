@@ -49,7 +49,8 @@ def reviewed(ws: Workspace) -> dict[str, Any] | None:
     built = build_snapshot(ws).model_dump(mode="json")
     # The source marks that the duty names stay in the workspace, with the tables and the profile.
     built |= {"dictionary": dictionary_of(ws), **_working(ws)}
-    return {key: built[key] for key in _ORDER}
+    # The contract leaves an empty pair_fitness or findings out of the dump.
+    return {key: built.get(key, []) for key in _ORDER}
 
 
 def _working(ws: Workspace) -> dict[str, Any]:

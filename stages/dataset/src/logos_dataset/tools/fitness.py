@@ -16,7 +16,13 @@ from logos_contract.artifacts import (
 from logos_contract.handoff import Fitness
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import HarnessTool, Workspace, add_signal, current_workspace
+from logos_engine.harness import (
+    HarnessTool,
+    Workspace,
+    add_signal,
+    answered_by,
+    current_workspace,
+)
 from pydantic import BaseModel, Field
 
 from logos_dataset.derived import verdict
@@ -56,6 +62,8 @@ def _accept_fitness(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
             "reasons": reasons,
             "rules": rules,
             "accepted": True,
+            # a fit_with_limits verdict is accepted by the agent and reviewed afterwards
+            "accepted_by": answered_by(),
             "note": args.note.strip(),
         },
     )

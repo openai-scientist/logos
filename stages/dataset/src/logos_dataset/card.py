@@ -133,13 +133,14 @@ def _attribute_lines(attributes: Mapping[str, Any]) -> list[str]:
 
 
 def _fitness_lines(
-    fitness: tuple[Fitness, list[str], list[str]] | None, accepted: bool
+    fitness: tuple[Fitness, list[str], list[str]] | None, accepted_by: str | None
 ) -> list[str]:
     if fitness is None:
         return ["- Verdict: not computed yet; the question map, split or source attributes wait"]
     kind, reasons, rules = fitness
+    accepted = f"accepted by the {accepted_by}" if accepted_by else "not accepted"
     return [
-        f"- Verdict: {kind.value} ({'accepted by the researcher' if accepted else 'not accepted'})",
+        f"- Verdict: {kind.value} ({accepted})",
         *[f"- Reason: {_cell(r)}" for r in reasons],
         *([f"- Rules: {', '.join(rules)}"] if rules else []),
     ]
@@ -148,13 +149,14 @@ def _fitness_lines(
 def render_markdown(
     card: DataCard,
     fitness: tuple[Fitness, list[str], list[str]] | None = None,
-    accepted: bool = False,
+    accepted_by: str | None = None,
     attributes: Mapping[str, Any] | None = None,
 ) -> str:
     """The card as text a researcher reads. Aggregates only; never a data row.
 
     With ``attributes`` the card adds the source attributes and the verdict section: the code
-    verdict with its reasons and rules (``fitness``, none until it is computed). An attribute
+    verdict with its reasons and rules (``fitness``, none until it is computed) and who accepted
+    it (``accepted_by``, ``researcher`` or ``agent``; None when it is not accepted). An attribute
     reads as a fact only when the researcher confirmed it."""
     source = card.source
     facts = [
@@ -182,7 +184,7 @@ def render_markdown(
     ] or ["- none"]
     if attributes is not None:
         lines += ["", "## Source attributes", "", *_attribute_lines(attributes)]
-        lines += ["", "## Fitness for the question", "", *_fitness_lines(fitness, accepted)]
+        lines += ["", "## Fitness for the question", "", *_fitness_lines(fitness, accepted_by)]
         lines += [f"- Counts below {card.min_cell} are never shown"]
     lines += ["", "## Gaps", ""]
     lines += [f"- {gap}" for gap in card.gaps] or ["- none"]

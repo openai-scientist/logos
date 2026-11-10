@@ -35,8 +35,7 @@ from logos_dataset.prompts import load, render
 from logos_dataset.workspace import TIME_AXES
 
 #: Every measure a variable may hold, as the contract names them. A model may send ``count`` only
-#: back unchanged: the only change it may propose is a nominal text variable to ordinal, and that
-#: proposal changes nothing but a gap of the card.
+#: back unchanged: the only change it may make is a nominal text variable to ordinal.
 MEASURES: tuple[str, ...] = get_args(Measure)
 MODEL_ROLES = ("input", "target", "none")
 MAX_DESCRIPTION, MAX_CONCEPT, MAX_LABEL = 300, 60, 200
@@ -199,8 +198,9 @@ def apply_model(v: dict[str, Any], item: dict[str, Any]) -> None:
         v["label"], v["label_source"] = item["label"].strip(), "llm"
     if item.get("role") is not None and "role" not in locked:
         v["role"] = item["role"]
-    # A measure changes the number of parameters, the power and the family later stages choose,
-    # so a model's ordinal is only a proposal: the measure stays as profiled (see describe_batch).
+    if item.get("measure") not in (None, v["measure"]) and not {"measure", "order"} & locked:
+        v["measure"], v["measure_source"] = item["measure"], "llm"
+        reorder(v, item["order"])
 
 
 # -- model calls -------------------------------------------------------------------------
@@ -246,7 +246,6 @@ class Log:
         self.units: dict[str, str] = {}  # the unit the model gave a variable, by name
         self.time_axes: dict[str, str] = {}  # the time axis the model gave a variable, by name
         self.answered: set[str] = set()  # the variables a valid item of a reply covered
-        self.refused_units: set[str] = set()  # a unit was sent and refused: no unit is no answer
 
 
 class BatchAnswer(BaseModel):
@@ -368,28 +367,15 @@ def describe_batch(
         log.gaps.extend(f"describe: {name}: not described" for name in names if name not in earlier)
     else:
         log.replies.append({"call": label, "reply": answer.reply})
-    proposed: dict[str, list[str]] = {}
-    for item in answer.items:  # in order: the last try's fields win
-        v = by_name[item["name"]]
-        apply_model(v, item)
+    for item in answer.items:
+        apply_model(by_name[item["name"]], item)
         log.answered.add(item["name"])
-        if item.get("measure") not in (None, v["measure"]):
-            proposed[item["name"]] = item["order"]
-        elif "measure" in item:
-            proposed.pop(item["name"], None)
         if isinstance(item.get("unit"), str) and item["unit"].strip():
             log.units[item["name"]] = item["unit"].strip()
         if item.get("time_axis") in TIME_AXES:
             log.time_axes[item["name"]] = item["time_axis"]
-    for name, order in proposed.items():
-        log.gaps.append(
-            f"describe: {name}: a model read the values as ordered ({', '.join(order)}); the "
-            f"measure stays {by_name[name]['measure']}, as profiled, until the researcher sets it"
-        )
     for name, errors in answer.dropped.items():
         log.gaps.append(f"describe: {name}: {'; '.join(errors)}")
-        if any(error.startswith("unit") for error in errors):
-            log.refused_units.add(name)
 
 
 def _dataset_check(repair: str):
