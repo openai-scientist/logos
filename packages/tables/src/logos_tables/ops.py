@@ -29,6 +29,7 @@ from logos_tables.dominance import dominance
 from logos_tables.harmonise import is_numeric, level_set, overlap_share, range_overlap
 from logos_tables.imputation import ImputationError, sensitivity
 from logos_tables.keys import key_report
+from logos_tables.leads import lead_scan
 from logos_tables.masks import (
     TOKEN_ANOMALY,
     TOKEN_ATTR,
@@ -689,6 +690,7 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "dominance": dominance,
     "screening": screening,
     "cross_rules": _cross_rules,
+    "lead_scan": lead_scan,
 }
 
 
