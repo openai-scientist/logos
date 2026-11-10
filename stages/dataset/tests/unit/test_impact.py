@@ -44,8 +44,9 @@ def test_only_the_limit_is_kept_and_a_tie_keeps_the_order_of_the_findings():
 
 
 def test_the_consequence_is_the_line_of_the_table_and_a_finding_without_one_has_none():
-    assert impact.key_points([finding("cluster_icc", ["a"])], [], 1)[0]["consequence"] == (
-        impact.CONSEQUENCES["cluster_icc"]
+    assert (
+        impact.key_points([finding("cluster_icc", ["a"])], [], 1)[0]["consequence"]
+        == (impact.CONSEQUENCES["cluster_icc"])
     )
     assert impact.key_points([finding("rounding", ["a"])], [], 1)[0]["consequence"] == ""
 

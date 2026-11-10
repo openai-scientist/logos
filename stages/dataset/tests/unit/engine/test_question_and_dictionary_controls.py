@@ -460,7 +460,7 @@ def test_a_column_described_now_loses_its_old_describe_gap(state, monkeypatch):
 
 
 def _serve_leakage(monkeypatch, seen: list) -> None:
-    """Every table question goes on as it is, but the leakage screen is recorded and answers none."""
+    """Every table question goes on as it is; the leakage screen is recorded and answers none."""
     real = question.tables.ask_one
 
     def served(ctx, ws, source_id, op, *args, **more):

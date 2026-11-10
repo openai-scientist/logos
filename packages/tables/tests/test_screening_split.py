@@ -53,10 +53,16 @@ def test_a_relation_among_the_exploration_rows_is_seen_with_the_mask():
     assert flagged(pd.DataFrame({"x": x, "y": y}), split=split) != set()
 
 
-def test_a_split_with_no_exploration_rows_leaves_the_checks_nothing_to_read():
+def test_a_split_with_no_exploration_rows_leaves_the_two_checks_not_judged():
     frame, _ = table_related_only_in_confirmation()
     split = {"seed_sha256": SHA, "fractions": {"confirmation": 1.0}, "outcomes": ["y"]}
-    assert flagged(frame, split=split) == set()
+    answer = screening(frame, build(numeric=["x", "y"], outcomes=["y"], split=split))["screening"]
+    assert not [f for f in answer["findings"] if f["check_id"] in READ_OUTCOME]
+    skipped = {s["check_id"]: s for s in answer["not_applicable"] if s["check_id"] in READ_OUTCOME}
+    assert set(skipped) == set(READ_OUTCOME)  # looked at nothing: said so, not "found nothing"
+    assert all(
+        s["columns"] == [] and s["reason"] == "no_exploration_rows" for s in skipped.values()
+    )
 
 
 def test_a_split_by_a_column_the_table_lacks_is_refused():

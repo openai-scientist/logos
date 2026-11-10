@@ -27,6 +27,7 @@ from logos_tables.screening.model import (
     CONFORMANCE,
     MAJOR,
     MINOR,
+    NO_EXPLORATION_ROWS,
     NOT_FINITE,
     NOT_READ,
     NOT_ROWS,
@@ -276,13 +277,22 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
         view = single if check.own_column else table
         return replace(view, frame=readable) if check.reads_outcome else view
 
+    unreadable = a.split is not None and readable.empty
+
+    def run(check: Check) -> list[Found]:
+        if unreadable and check.reads_outcome:
+            # a check that reads an outcome has no row to read: it did not judge, which is not the
+            # same as finding nothing
+            return [Skip([], NO_EXPLORATION_ROWS)] if a.outcomes else []
+        return _results(check, views(check))
+
     # the checks only read their table: with threads they run side by side, and their results are
     # listed in the order of ``CHECKS`` as they are with one
     if a.threads > 1 and len(running) > 1:
         with ThreadPoolExecutor(max_workers=min(a.threads, len(running))) as pool:
-            ran = list(pool.map(lambda c: _results(c, views(c)), running))
+            ran = list(pool.map(run, running))
     else:
-        ran = [_results(c, views(c)) for c in running]
+        ran = [run(c) for c in running]
     results = {id(c): r for c, r in zip(running, ran, strict=True)}  # by object: ids may repeat
     for check in CHECKS:
         if id(check) not in results:
