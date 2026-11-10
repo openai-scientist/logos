@@ -1,0 +1,40 @@
+{
+ "id": 23642614,
+ "doi": "10.5281/zenodo.23642614",
+ "metadata": {
+  "title": "US Employer Cost Dataset 2026-2027 (Hiring Cost Atlas)",
+  "license": {
+   "id": "cc-by-4.0"
+  },
+  "access_right": "open"
+ },
+ "files": [
+  {
+   "id": "50785059-7f44-4d4b-a3a0-f5f749c9262e",
+   "key": "README.md",
+   "size": 3780,
+   "checksum": "md5:5e7f316ddccc4e60f317c01323d6feed",
+   "links": {
+    "self": "https://zenodo.org/api/records/23642614/files/README.md/content"
+   }
+  },
+  {
+   "id": "9010f995-c773-43da-b3a0-5ae98fdf3175",
+   "key": "us-employer-cost-2026-2027.csv",
+   "size": 178965,
+   "checksum": "md5:8f8306ee62689b232599a56727d8ee66",
+   "links": {
+    "self": "https://zenodo.org/api/records/23642614/files/us-employer-cost-2026-2027.csv/content"
+   }
+  },
+  {
+   "id": "221cd048-0314-47af-9435-b67655e741fa",
+   "key": "us-employer-cost-2026-2027.json",
+   "size": 304686,
+   "checksum": "md5:95a80ba089de65efabf4852bad05a747",
+   "links": {
+    "self": "https://zenodo.org/api/records/23642614/files/us-employer-cost-2026-2027.json/content"
+   }
+  }
+ ]
+}
