@@ -146,9 +146,9 @@ def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str,
             "verdict": "trivial",
             "condition": {"p_below_adjusted_alpha": True, "interval_within_sesoi": True},
             "statement": (
-                f"{lead}The effect is real but too small to matter: the estimate is {estimate} "
-                f"with interval {interval}, and the whole interval lies inside the margin of "
-                f"{sesoi} around zero."
+                f"{lead}The estimate is {estimate} with interval {interval}. It differs from "
+                f"zero, but the whole interval lies inside the margin of {sesoi} around zero, so "
+                "the difference is too small to matter."
             ),
             "next_step": _NEXT_STEP["trivial"].value,
         },

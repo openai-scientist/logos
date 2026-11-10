@@ -6,7 +6,6 @@ outcome and any other variable; the diagnosis plants the effect. Every number is
 
 from __future__ import annotations
 
-import json
 import time
 from typing import Any
 
@@ -32,7 +31,6 @@ from logos_experiment_design.workspace import (
     limits_of,
     mapping,
     put,
-    release_log,
     split_kind,
     split_of,
 )
@@ -43,6 +41,10 @@ RUN_DIAGNOSIS = ActionType(name="experiment_design.run_diagnosis", group=ActionG
 RELATIONS_TEXT = (
     "rank correlations among the variables other than the outcome; the outcome is independent of "
     "all of them"
+)
+ALL_ROWS_TEXT = (
+    "; this run has no split, so they come from every row, and the program's filters apply to "
+    "the stand-in rows"
 )
 HINT = (
     "Change the program with set_program, then run the diagnosis again. 'levels' means one of: "
@@ -115,10 +117,10 @@ def _needed(
     """Per hypothesis the programs to compile with the call that releases the data of each: the
     main program first, then the forks (a fork whose variables the main release holds shares it).
 
-    Every release of a hypothesis covers the main program's population. A fork that needs other
-    columns gets a release of its columns over that population; its own population filter is
-    applied to the twin rows by the program, never sent to the data host. Every release keeps the
-    ``rows`` argument of the main release."""
+    Every release of a hypothesis covers the main program's population (with no split: every
+    row). A fork that needs other columns gets a release of its columns over that population; its
+    own population filter is applied to the twin rows by the program, never sent to the data host.
+    Every release keeps the ``rows`` argument of the main release."""
     found: dict[str, list[tuple[str, dict[str, Any], dict[str, Any]]]] = {}
     for hid in ids:
         main = mapping(ws, "programs")[hid]
@@ -136,44 +138,6 @@ def _needed(
     return found
 
 
-def _second_population(
-    ws: Workspace, plan: dict[str, list[tuple[str, dict[str, Any], dict[str, Any]]]]
-) -> str | None:
-    """With no split a release reads every row, so two releases of one outcome over two
-    populations would let a reader subtract the answers into the relation between the filter and
-    the outcome. The reason a call is refused for that, or None. With a split every release reads
-    only rows outside the confirmation part, so several populations are allowed."""
-    if split_kind(ws) != "none":
-        return None
-    outcomes = releases.outcomes_of_all(ws)
-    # a release of one column's levels has no population, so it subtracts into nothing a reader
-    # could not get from the snapshot's own marginal
-    seen = [
-        (set(e["columns"]) & outcomes, e["population"])
-        for e in release_log(ws)
-        if len(e["columns"]) > 1 or e["population"]
-    ]
-    for hid, rows in plan.items():
-        for _, _, args in rows:
-            named = {c["name"] for c in args["columns"]} & outcomes
-            for held, population in seen:
-                if named & held and releases.sha256_of(population) != releases.sha256_of(
-                    args["population"]
-                ):
-                    earlier = (
-                        json.dumps(population, separators=(",", ":")) if population else "none"
-                    )
-                    return (
-                        f"{hid}: {sorted(named & held)[0]} was already released over the "
-                        f"population {earlier}. This run has no split, so every release reads "
-                        "every row, and a second population of the same outcome would let you "
-                        "subtract the two answers into the result the plan must leave open. Keep "
-                        f"the population {earlier} in the program of {hid}."
-                    )
-            seen.append((named, args["population"]))
-    return None
-
-
 def _release_all(
     ctx: RunContext,
     ws: Workspace,
@@ -181,6 +145,16 @@ def _release_all(
 ) -> str | None:
     """Release what no earlier release holds, in one table job; the reason it failed, or None."""
     return releases.release_missing(ctx, ws, [a for rows in plan.values() for _, _, a in rows])
+
+
+def _rows_to_draw(
+    program: Any, card: Any, answer: dict[str, Any], n: int, kept: int, seed: int
+) -> int:
+    """The rows to draw so that about ``kept`` of them pass the filters of the program."""
+    trial = prepare(program, card, twin.draw_twin(answer, card, n, seed), seed)
+    if isinstance(trial, str) or trial.frame.empty:
+        return n  # the compile that follows reports why this program does not run
+    return max(1, round(kept * n / len(trial.frame)))
 
 
 def _diagnose_one(
@@ -206,6 +180,11 @@ def _diagnose_one(
 
     status: dict[str, Any] = {"program_sha256": programs.sha(program), "forks": {}}
     release, card, answer, n = twin_of(rows[0][2])
+    # with no split the filters cut the twin, and the real analysis has the rows they keep
+    kept = answer.get("complete_within")
+    if kept is not None:
+        n = _rows_to_draw(program, card, answer, n, int(kept), seed)
+    analysed = n if kept is None else int(kept)
     frame = twin.draw_twin(answer, card, n, seed)
     result = compile_program(program, card, frame, seed)
     status["main"] = result if isinstance(result, str) else "ok"
@@ -253,6 +232,7 @@ def _diagnose_one(
         rule["direction"],
         diagnosis_settings,
     )
+    entry["power"]["n"] = analysed
     big = twin.draw_twin(answer, card, entry["big_n"], seed)
     # a log transform tames the tails, so a logged column is not held to the raw spread
     logged = {v for t in program.transforms if t.kind == "log" for v in t.variables}
@@ -265,7 +245,8 @@ def _diagnose_one(
             **twin.fidelity(big, answer),
             **science_label.spread_gap(big, answer, measured),
         },
-        "relations": RELATIONS_TEXT,
+        "relations": RELATIONS_TEXT
+        + (ALL_ROWS_TEXT if split_kind(ws) == "none" and program.population else ""),
     }
     entry["label_limits"] = science_label.label_limits(
         power=entry["power"]["value"],
@@ -276,7 +257,7 @@ def _diagnose_one(
         fidelity=entry["twin"]["fidelity"],
         sd_max=settings.twin_sd_max,
     )
-    entry["split"] = split_entry(ws, n, entry["power"]["value"])
+    entry["split"] = split_entry(ws, analysed, entry["power"]["value"])
     return entry
 
 
@@ -330,8 +311,6 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
         done[hid] = _summary(entry, label_for(ws, entry))
     ids = [hid for hid in ids if hid not in stored]
     plan = _needed(ws, ids)
-    if reason := _second_population(ws, plan):
-        return refuse(reason)
     if reason := _release_all(ctx, ws, plan):
         return refuse(reason)
     failed: list[str] = []

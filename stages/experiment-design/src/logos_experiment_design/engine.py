@@ -166,7 +166,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   sesoi_card_id of a card the hypothesis cites (the hypothesis stage's card ids). When the
   hypothesis carries a prior_effect_range with a published correlation, code computes the margin
   from the smallest published r, the kind literature takes no typed sesoi, and the kind convention
-  is refused. The kind
+  is refused. When that r is above the conventional small r (0.1), the margin is the convention
+  itself: code then records the kind convention with its own source words, asks the researcher
+  as it does for any convention, and the published r does not set the margin. The kind
   instrument needs an outcome that is an ordered or bounded numeric scale in outcome units
   (mean_difference or linear_coefficient, no transform of the outcome), where the scale itself
   gives the meaning, as one point of a 0 to 10 scale. The kinds instrument and researcher both
@@ -201,7 +203,10 @@ with read_object only the objects the item at hand needs; contract_status tells 
   with the reason. Code allows it only when two different programs of that hypothesis failed on
   the twin and another hypothesis remains. The plan then locks with the others: it states the
   hypothesis as set aside, the lock question lists it, and when it was the primary the first
-  hypothesis left becomes the primary and the lock question names it.
+  hypothesis left becomes the primary and the lock question names it. When your repair of the
+  design diagnosis ends, code itself sets aside with the same effect each hypothesis whose
+  current program is the second one that does not compute, or whose finished diagnosis of the
+  current program fails a check, as long as another hypothesis stays.
 - Robustness: at least one fork per hypothesis that computes on the twin, a negative control that
   is a dictionary column and no outcome of any hypothesis (or the reason there is none), the
   confounding E-value sensitivity analysis for a causal claim, and a complete-case note. Every
@@ -225,9 +230,8 @@ with read_object only the objects the item at hand needs; contract_status tells 
   on power and false-positive rate only. The twin is outcome-blind: you never ask for a relation
   with an outcome, and the tool never does. run_diagnosis returns the stored diagnosis, computing
   nothing, when the program and the decision rule have not changed. Releases read only the rows
-  outside the confirmation part; when the run has no split they read every row, and then
-  run_diagnosis refuses a second population of an outcome that was already released over another
-  one: keep the population of the earlier release. A diagnosis stopped at its
+  outside the confirmation part; when the run has no split they read every row with no population,
+  and the filters of the program apply to the stand-in rows. A diagnosis stopped at its
   time cap or below the counts the limits name is not met; make the program cheaper (fewer
   covariates or levels, or a cheaper family).
 - External validation: with a validation source, each hypothesis maps the variables of its
@@ -239,6 +243,12 @@ with read_object only the objects the item at hand needs; contract_status tells 
   absence is not an answer: the item stays open, no tool of this stage can pair the columns, and you
   say cannot_repair. The lock does not wait for such an item: the plan is locked without an
   external validation and the open item is published as a gap.
+- Forecasts: record_forecasts records one forecast for every hypothesis of the plan before
+  lock_plan: the probability, from 0.01 to 0.99, that its verdict will be supported, and a
+  one-line reason of at most 240 characters. You have seen no estimate, so the reason rests on the
+  design and the literature. A forecast is a model forecast and decides nothing: no verdict, grade,
+  gate or next step reads it. Code scores it after the results are opened. lock_plan is refused
+  while a hypothesis has no forecast.
 - Lock: call record_prior_knowledge once before lock_plan: code asks the researcher what they have
   already seen of this data, you pass no text, and lock_plan is refused until it has run. The plan
   states the reply, or that none was recorded. lock_plan is the researcher's action. Code builds the

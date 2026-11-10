@@ -1,4 +1,4 @@
-"""The nine checks: what a fresh run returns, what turns each red, what a finished plan returns."""
+"""The ten checks: what a fresh run returns, what turns each red, what a finished plan returns."""
 
 import copy
 
@@ -41,6 +41,7 @@ def test_the_items_wait_for_the_items_they_need():
     assert set(order["design_diagnosis"]) == {"programs", "decision_rules", "robustness"}
     # an external validation that no tool of this stage can set must not hold the lock back
     assert set(order["lock"]) == {i.key for i in CONTRACT} - {"lock", "external_validation"}
+    assert "forecasts" in order["lock"]
 
 
 def test_adjustment_and_external_validation_do_not_apply_when_nothing_calls_for_them(tmp_path):
@@ -78,6 +79,7 @@ def test_an_empty_harmonisation_does_not_hold_the_lock_but_a_missing_validation_
     put(ws, "validation_sources", sources)
     assert not items.check_external_validation(ws).ok
     assert not any(r.startswith("external_validation:") for r in items.unmet(ws))
+    assert call(ctx, ws, "record_forecasts", **world.FORECASTS)["ok"]
     assert call(ctx, ws, "record_prior_knowledge")["ok"]
     assert call(ctx, ws, "lock_plan").get("ok")
     assert assemble(ws).external_validation is None

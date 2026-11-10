@@ -7,11 +7,11 @@ from logos_engine.harness import Actor
 
 from logos_experiment_design import items
 from logos_experiment_design.plan import assemble
-from logos_experiment_design.report.render import render_sap
+from logos_experiment_design.report.render import aside_lines, render_sap
 from logos_experiment_design.tools import diagnosis
-from logos_experiment_design.tools.aside import aside_gaps
+from logos_experiment_design.tools.aside import aside_gaps, record_aside
 from logos_experiment_design.tools.lock import lock_question_words
-from logos_experiment_design.workspace import hypotheses_of, put
+from logos_experiment_design.workspace import aside_of, hypotheses_of, put
 from tests.support import world
 from tests.support.world import call
 
@@ -109,8 +109,8 @@ def test_the_items_of_the_rest_are_met_after_a_hypothesis_is_set_aside(diagnosed
     assert call(ctx, ws, "run_diagnosis").get("error") is None
     for item in ("programs", "decision_rules", "robustness", "design_diagnosis"):
         assert getattr(items, f"check_{item}")(ws).ok, item
-    # only the validation of the hypotheses left is still to write
-    assert [u.split(":")[0] for u in items.unmet(ws)] == ["external_validation"]
+    # only the validation and the forecasts of the hypotheses left are still to write
+    assert [u.split(":")[0] for u in items.unmet(ws)] == ["external_validation", "forecasts"]
 
 
 def test_a_primary_that_is_set_aside_gives_its_place_to_the_first_hypothesis_left(
@@ -181,3 +181,93 @@ def test_a_label_that_is_already_right_is_left_alone(diagnosed):
     result = call(ctx, ws, "run_diagnosis")
     assert all("label_set_by_code" not in d for d in result["diagnosed"].values())
     assert ws.get("decision_rules") == before
+
+
+def test_code_sets_aside_a_hypothesis_whose_second_program_fails_and_the_others_stay(
+    diagnosed, monkeypatch
+):
+    ctx, ws = diagnosed
+    failing(monkeypatch, "H3")
+    call(ctx, ws, "run_diagnosis")
+    repair(ctx, ws, "H3")
+    call(ctx, ws, "run_diagnosis")
+    assert items.check_design_diagnosis(ws).ok is False
+    assert items.set_aside_undiagnosed(ws) is True
+    assert [h["id"] for h in hypotheses_of(ws)] == ["H1", "H2"]
+    assert any("H3" in line and "did not compute" in line for line in aside_gaps(ws))
+    assert "H3" in lock_question_words(ws)
+    assert items.set_aside_undiagnosed(ws) is False  # nothing is left to set aside
+
+
+def test_code_keeps_a_hypothesis_after_one_failed_program(diagnosed, monkeypatch):
+    ctx, ws = diagnosed
+    failing(monkeypatch, "H3")
+    call(ctx, ws, "run_diagnosis")
+    assert items.set_aside_undiagnosed(ws) is False
+    assert "H3" not in aside_of(ws)
+
+
+def test_code_keeps_a_hypothesis_whose_diagnosis_is_only_stale_or_missing(diagnosed):
+    ctx, ws = diagnosed
+    assert items.check_design_diagnosis(ws).ok is False  # no diagnosis was run yet
+    assert items.set_aside_undiagnosed(ws) is False
+    assert len(hypotheses_of(ws)) == 3
+
+
+def test_code_keeps_a_hypothesis_that_only_lacks_a_choice_of_the_agent(diagnosed, monkeypatch):
+    ctx, ws = diagnosed
+    call(ctx, ws, "run_diagnosis")
+    monkeypatch.setattr(items, "tail_problems", lambda *_: ["H3: a tail choice is missing"])
+    assert items.check_design_diagnosis(ws).ok is False
+    assert items.set_aside_undiagnosed(ws) is False
+
+
+def test_code_sets_aside_a_hypothesis_whose_finished_test_fails_a_check(diagnosed):
+    ctx, ws = diagnosed
+    call(ctx, ws, "run_diagnosis")
+    stored = ws.get("diagnosis")
+    capped = {**stored["H3"], "stopped_by_time_cap": True}
+    capped["null"] = {**capped["null"], "permutations": 0}
+    put(ws, "diagnosis", {**stored, "H3": capped})
+    assert items.set_aside_undiagnosed(ws) is True
+    record = aside_of(ws)["H3"]
+    assert "permutations ran" in record["reason"] and "time cap" in record["reason"]
+    assert "did not pass" in aside_lines({"id": "H3", **record})
+
+
+def test_code_sets_nothing_aside_when_no_hypothesis_would_stay(diagnosed, monkeypatch):
+    ctx, ws = diagnosed
+    failing(monkeypatch, "H1", "H2", "H3")
+    call(ctx, ws, "run_diagnosis")
+    for hid in ("H1", "H2", "H3"):
+        repair(ctx, ws, hid)
+    call(ctx, ws, "run_diagnosis")
+    assert items.set_aside_undiagnosed(ws) is False
+    assert len(hypotheses_of(ws)) == 3
+
+
+def test_the_new_primary_is_a_hypothesis_that_stays_when_code_sets_several_aside(
+    diagnosed, monkeypatch
+):
+    ctx, ws = diagnosed
+    primary = next(h["id"] for h in hypotheses_of(ws) if h.get("primary"))
+    other, last = [h["id"] for h in hypotheses_of(ws) if h["id"] != primary]
+    failing(monkeypatch, primary, other)
+    call(ctx, ws, "run_diagnosis")
+    for hid in (primary, other):
+        repair(ctx, ws, hid)
+    call(ctx, ws, "run_diagnosis")
+    assert items.set_aside_undiagnosed(ws) is True
+    assert [h["id"] for h in hypotheses_of(ws)] == [last]
+    assert aside_of(ws)[primary]["new_primary"] == last
+    assert aside_of(ws)[other]["new_primary"] is None
+    assert ws.get("programs")[last]["role"] == "primary"
+    assert ws.get("programs")[other].get("role") != "primary"
+
+
+def test_the_plan_says_a_test_that_did_not_finish_and_not_that_a_program_failed(diagnosed):
+    ctx, ws = diagnosed
+    record_aside(ws, "H3", "code could not finish its test")
+    assert aside_of(ws)["H3"]["failure"] == "not_diagnosed"
+    lines = aside_lines({"id": "H3", **aside_of(ws)["H3"]})
+    assert "did not finish" in lines and "does not compute" not in lines

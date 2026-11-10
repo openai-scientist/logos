@@ -6,7 +6,13 @@ from typing import Any, Literal
 
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
+from logos_engine.harness import (
+    Actor,
+    HarnessTool,
+    Workspace,
+    current_workspace,
+    short_text,
+)
 from pydantic import BaseModel, Field
 
 from logos_experiment_design.families import EFFECT_MEASURES, measure_words
@@ -80,27 +86,67 @@ class DefineArgs(BaseModel):
     )
 
 
-def describe_estimands(args: DefineArgs) -> str:
-    """The estimands in plain words, one line each, for the researcher who approves them."""
-    lines = ["these estimands:"]
-    for e in args.estimands:
+def describe_estimands(args: DefineArgs, ws: Workspace | None = None) -> str:
+    """The estimands in plain words for the researcher who approves them: what all hypotheses
+    share (the population, the reported number, the events after the exposure) once at the top,
+    then one short line for each hypothesis. A claim that is not causal reads as an association;
+    without the workspace every claim reads as an effect."""
+    estimands = args.estimands
+    population = _common([e.population.strip().rstrip(".") for e in estimands])
+    meaning = _common([_measure_text(e.effect_measure) for e in estimands])
+    event = _common([_event_text(e) for e in estimands])
+    shared = []
+    if population:
+        shared.append(f"population {population}")
+    if meaning:
+        shared.append(
+            f"reported as {meaning}, and the smallest effect that would matter is set in the "
+            "same unit"
+        )
+    who = "For every hypothesis" if len(estimands) > 1 else "For this hypothesis"
+    head = f"{who}: {'; '.join(shared)}." if shared else ""
+    if event:
+        head = f"{head} Events after the exposure: {event}.".strip()
+    lines = [head] if head else []
+    for e in estimands:
         contrast = (
-            "per one more unit"
+            f"per one more unit of {e.exposure.variable}"
             if e.exposure.contrast == "per unit"
             else " compared with ".join(reversed(e.exposure.contrast))
         )
         outcome = f"log {e.outcome.variable}" if e.outcome.transform else e.outcome.variable
-        meaning = measure_words(e.effect_measure) or "an unknown measure"
-        entry = (
-            f"{e.hypothesis_id}: the effect of {e.exposure.variable} ({contrast}) on {outcome}, "
-            f"in {e.population.strip().rstrip('.')}. It is reported as {meaning} "
-            f"({e.effect_measure}), and the smallest effect that would matter is set in the same "
-            f"unit. In words: {e.summary_measure.strip().rstrip('.')}."
-        )
-        if e.intercurrent.strategy != NO_EVENT:
-            entry += f" Events after the exposure: {e.intercurrent.strategy.replace('_', ' ')}."
+        claim = hypothesis_of(ws, e.hypothesis_id) if ws is not None else None
+        if claim is not None and claim["claim_type"] != "causal":
+            what = f"the association between {e.exposure.variable} and {outcome} ({contrast})"
+        else:
+            what = f"the effect of {e.exposure.variable} ({contrast}) on {outcome}"
+        entry = f"{e.hypothesis_id}: {what}"
+        if not population:
+            entry += f", in {e.population.strip().rstrip('.')}"
+        if not meaning:
+            entry += f". Reported as {_measure_text(e.effect_measure)}"
+        entry += f". In words: {short_text(e.summary_measure.strip().rstrip('.'), _WORDS_LIMIT)}."
+        if not event and (text := _event_text(e)):
+            entry += f" Events after the exposure: {text}."
         lines.append(entry)
     return "\n".join(lines)
+
+
+#: Most characters of the model's "in words" text for one hypothesis in the question.
+_WORDS_LIMIT = 160
+
+
+def _measure_text(measure: str) -> str:
+    return measure_words(measure) or "an unknown measure"
+
+
+def _event_text(e: EstimandArgs) -> str:
+    return "" if e.intercurrent.strategy == NO_EVENT else e.intercurrent.strategy.replace("_", " ")
+
+
+def _common(values: list[str]) -> str:
+    """The one value every entry has, or an empty text when they differ."""
+    return values[0] if len(set(values)) == 1 else ""
 
 
 def _unreachable(ws: Workspace, hypothesis: dict[str, Any], measure: str) -> str | None:
@@ -244,6 +290,6 @@ def estimand_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             DEFINE_ESTIMAND,
-            describe=describe_estimands,
+            describe=lambda args: describe_estimands(args, current_workspace()),
         )
     ]

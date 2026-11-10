@@ -194,7 +194,11 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
     # A column with no levels (an identifier, a measured number) cannot name a population by a
     # filter: the requirement becomes a limitation that the plan states.
-    measures = {row["column"]: row.get("measure") for row in body["dictionary"] or []}
+    no_levels = {
+        row["column"]
+        for row in body["dictionary"] or []
+        if row.get("measure") == "scale" or row.get("role") == "key"
+    }
     population = [
         {"column": row["column"], "requirement": row["requirement"]}
         for row in body["question_map"] or []
@@ -203,13 +207,13 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     put(
         ws,
         "population_requirements",
-        [r for r in population if measures.get(r["column"]) != "scale"],
+        [r for r in population if r["column"] not in no_levels],
         Actor.code,
     )
     put(
         ws,
         "population_limitations",
-        [r for r in population if measures.get(r["column"]) == "scale"],
+        [r for r in population if r["column"] in no_levels],
         Actor.code,
     )
 

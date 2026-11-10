@@ -8,7 +8,11 @@ is the result the plan has to leave open.
 
 Which rows. With a split, a release reads only the rows outside the confirmation part, so no
 answer, however many populations are asked, holds a confirmation row. Without a split every row is
-read, and ``run_diagnosis`` allows one population per outcome."""
+read, so a release carries no population at all: two answers over two populations, or one against
+the marginal, would subtract into the relation between the filter and the outcome. The program's
+filters then apply to the rows of the twin, as they apply to the real rows later. Such a release
+also counts the complete rows those filters keep: a count holds no value of the outcome, and the
+dry run of the execution stage reads the same count later."""
 
 from __future__ import annotations
 
@@ -23,7 +27,9 @@ import pandas as pd
 from logos_contract import PLATFORM_DATASET, JobRequest, JobResult, TableAsk, TableCall, TableRecipe
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
-from logos_tables import ops
+from logos_tables.firewall import answer_screened
+from logos_tables.masks import as_missing
+from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
 
 from logos_experiment_design import programs
@@ -119,6 +125,11 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
     columns = programs.read_columns(program, known)
     analysed = set(analysis_columns(program, known))
     outcomes = outcomes_of_all(ws)
+    filters = [
+        {"variable": f["variable"], "levels": f["levels"], "min": f["min"], "max": f["max"]}
+        for f in program.get("population") or []
+    ]
+    no_split = split_kind(ws) == "none"
     args = {
         "columns": [
             {
@@ -130,10 +141,8 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
             for name in columns
         ],
         "related": [n for n in columns if n in analysed and n not in outcomes],
-        "population": [
-            {"variable": f["variable"], "levels": f["levels"], "min": f["min"], "max": f["max"]}
-            for f in program.get("population") or []
-        ],
+        "population": [] if no_split else filters,
+        **({"complete_within": filters} if no_split and filters else {}),
         "min_cell": limits.min_cell,
         "max_levels": limits.max_levels,
     }
@@ -317,7 +326,8 @@ def ask(
     job_id = "job-" + sha256_of(request.model_dump(mode="json", by_alias=True))[:16]
     frame = _platform_frame(ctx, ws, table)
     if frame is not None:
-        return job_id, ops.answer(frame, table)
+        # the answers pass the output firewall of the runner before any model sees them
+        return job_id, answer_screened(as_missing(stored(frame)), table)
     result = _run(ctx, request, int(ctx.settings.table_job_timeout_seconds))
     if result.table is None or len(result.table) != len(calls):
         raise StepError("RUNNER_FAILED", f"The data host sent no complete answer. {_START_RUNNER}")

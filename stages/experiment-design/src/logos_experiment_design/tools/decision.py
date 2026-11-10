@@ -215,27 +215,77 @@ def convention_value(ws: Workspace, hid: str, small_r: float = SMALL_R) -> tuple
     return float(f"{small_r * spread / per:.4g}"), ""
 
 
+def _published(ws: Workspace, hid: str) -> tuple[float, str] | None:
+    """The smallest published |r| of the cited cards for the pair and the card that reports it, or
+    None when the cards report none on a scale the metric reads."""
+    found = (hypothesis_of(ws, hid) or {}).get("prior_effect_range") or {}
+    if "correlation" not in str(found.get("measure") or "") or not found.get("card_ids"):
+        return None
+    metric = _metric(ws, hid)
+    if metric not in ("pearson_r", "spearman_rho", "linear_coefficient"):
+        return None
+    if metric == "linear_coefficient" and _numeric_exposure(ws, hid) is None:
+        return None
+    r = min(abs(found["low"]), abs(found["high"]))
+    return (r, str(found["card_ids"][0])) if 0 < r < 1 else None
+
+
 def literature_value(ws: Workspace, hid: str) -> tuple[float | None, str | None]:
     """The SESOI that a published correlation for the pair gives, and the card that reports it; or
     (None, None) when the cited cards report none on a scale the metric reads. The margin is the
     smallest published |r|, at most the conventional small r, put on the scale of the metric as the
     convention puts the small r."""
-    found = (hypothesis_of(ws, hid) or {}).get("prior_effect_range") or {}
-    if "correlation" not in str(found.get("measure") or "") or not found.get("card_ids"):
-        return None, None
-    metric = _metric(ws, hid)
-    if metric not in ("pearson_r", "spearman_rho", "linear_coefficient"):
-        return None, None
-    if metric == "linear_coefficient" and _numeric_exposure(ws, hid) is None:
-        return None, None
-    r = min(abs(found["low"]), abs(found["high"]))
-    if not 0 < r < 1:
+    published = _published(ws, hid)
+    if published is None:
         return None, None
     # a published effect is what others found, not the least that matters: it may only tighten the
     # conventional margin, or a large published r would call a real smaller effect negligible
-    r = min(r, SMALL_R)
+    r = min(published[0], SMALL_R)
     value, _ = convention_value(ws, hid, float(f"{r:.4g}"))
-    return value, str(found["card_ids"][0])
+    return value, published[1]
+
+
+def capped_correlation(ws: Workspace, hid: str) -> float | None:
+    """The published |r| when it is above the conventional small r, so that the margin of the
+    cards is the convention itself and not a number the literature gave; else None."""
+    published = _published(ws, hid)
+    return published[0] if published and published[0] > SMALL_R else None
+
+
+def capped_source(r: float, card_id: str) -> str:
+    """Where a margin comes from when the cards report a correlation above the conventional small
+    one: the convention, said as such."""
+    return (
+        f"A generic small effect that code computes. Card {card_id} reports a larger correlation "
+        f"(of size {r:.2g}), which is not the least effect that matters, so the conventional small "
+        f"correlation (r = {SMALL_R}) sets the margin."
+    )
+
+
+def margin_source_words(ws: Workspace, hid: str, rule: dict[str, Any]) -> str:
+    """Where the margin of ``rule`` comes from, in words that code writes from the kind and not
+    from the model's wording, so that no sentence of a model is cut short."""
+    kind = rule.get("sesoi_source_kind")
+    card = rule.get("sesoi_card_id")
+    if kind == "convention":
+        capped = capped_correlation(ws, hid)
+        if capped is not None and card:
+            return (
+                f"convention: the card reports a correlation of size {capped:.2g}, more than a "
+                "small effect, so a generic small effect is used"
+            )
+        return "convention: a generic small effect computed by code"
+    if kind == "literature":
+        published = _published(ws, hid)
+        if published is not None and card == published[1]:
+            return (
+                "literature: the smallest correlation the card reports has size "
+                f"{published[0]:.2g}; check that it measures this pair"
+            )
+        return "literature: a value the assistant took from the card; code did not compute it"
+    if kind == "instrument":
+        return "instrument: the scale of the outcome gives it its meaning"
+    return "researcher: the value you stated"
 
 
 def _kind_problems(ws: Workspace, hid: str, rule: dict[str, Any]) -> list[str]:
@@ -347,7 +397,9 @@ def _set(ctx: RunContext, args: RuleArgs) -> dict[str, Any]:
     if unreleased:
         return refuse(unreleased)
     published, published_card = literature_value(ws, hid)
-    if published is not None and kind == "convention":
+    capped = capped_correlation(ws, hid)
+    source = args.sesoi_source
+    if published is not None and kind == "convention" and capped is None:
         return refuse(
             f"{hid}: the cards report a correlation for this pair ({published_card}): use the "
             "kind literature; code computes the margin from it"
@@ -359,6 +411,12 @@ def _set(ctx: RunContext, args: RuleArgs) -> dict[str, Any]:
                 "from the published correlation; it is not typed"
             )
         sesoi, card_id = published, card_id or published_card
+        if capped is not None:
+            # the margin is the convention: say so, and ask the researcher as the convention does
+            kind, sesoi = "convention", None
+    if published is not None and capped is not None and kind == "convention":
+        card_id = card_id or published_card
+        source = capped_source(capped, str(card_id))
     if kind == "convention":
         if sesoi is not None:
             return refuse(
@@ -383,6 +441,7 @@ def _set(ctx: RunContext, args: RuleArgs) -> dict[str, Any]:
             return refuse(reason)
     rule = args.model_dump(mode="json", exclude={"hypothesis_id", "sesoi_card_id"})
     rule["sesoi"] = sesoi
+    rule["sesoi_source_kind"], rule["sesoi_source"] = kind, source
     if card_id is not None:
         rule["sesoi_card_id"] = card_id
     if found := rule_problems(ws, hid, rule):

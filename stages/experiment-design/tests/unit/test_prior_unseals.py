@@ -64,8 +64,11 @@ def test_the_lock_question_shows_the_plan_to_a_novice(tmp_path):
     if dag:
         assert ", ".join(dag["adjustment_set"]) in text
     rule = ws.get("decision_rules")[first]
-    assert f"{rule['sesoi']} (from {rule['sesoi_source_kind']}:" in text
-    assert "Rows: confirmation 80% (2400 rows), reserve 20% (600 rows)." in text
+    assert f"{rule['sesoi']} ({rule['sesoi_source_kind']}:" in text
+    assert (
+        "Rows: confirmation 80% (2400 rows), reserve 20% (600 rows); the counts are of the rows "
+        "with every question column filled." in text
+    )
     assert "answer no and type what to change" in text and len(text) < 2500
 
 

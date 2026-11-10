@@ -48,6 +48,7 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
     "robustness": [[turn(*(("set_robustness", r) for r in world.ROBUSTNESS))]],
     "design_diagnosis": [[turn(("run_diagnosis", {}))]],
     "external_validation": [[turn(*(("set_external_validation", v) for v in world.VALIDATION))]],
+    "forecasts": [[turn(("record_forecasts", world.FORECASTS))]],
     "lock": [[turn(("record_prior_knowledge", {}), ("lock_plan", {}))]],
 }
 
@@ -179,7 +180,7 @@ def last_states(h: EngineHarness) -> dict[str, str]:
     }
 
 
-async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_path):
+async def test_a_present_researcher_locks_a_plan_with_all_items_green(tmp_path):
     h, model = await start(tmp_path)
     async with h:
         state, asked = await drive(h, PRESENT)
@@ -189,7 +190,7 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     # researcher has seen, the lock
     assert asked == 6
     states = last_states(h)
-    assert len(states) == 9 and set(states.values()) == {"green"}, states
+    assert len(states) == 10 and set(states.values()) == {"green"}, states
     files = uploaded(h)
     assert set(files) == {
         "exp_plan.md",
@@ -221,6 +222,11 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     lock = Lock.model_validate(json.loads(files["lock.json"][1]))
     assert lock.locked_by == "researcher" and lock.split_digest == "e" * 64
     assert files["lock.json"][0].schema_id == names.LOCK
+    assert [(f.hypothesis_id, f.probability) for f in lock.forecasts] == [
+        ("H1", 0.6),
+        ("H2", 0.35),
+        ("H3", 0.5),
+    ]
     assert render_sap(plan) == render_sap(AnalysisPlan.model_validate(plan.model_dump()))
 
 
@@ -416,6 +422,10 @@ async def test_a_hypothesis_that_cannot_compute_is_set_aside_and_the_rest_locks(
         "programs": [
             *SCRIPT["programs"],
             [turn(("set_program", repaired), ("run_diagnosis", {}), ("set_aside", aside))],
+        ],
+        # H3 is set aside, so the plan covers two hypotheses and takes two forecasts
+        "forecasts": [
+            [turn(("record_forecasts", {"forecasts": world.FORECASTS["forecasts"][:2]}))]
         ],
     }
     monkeypatch.setitem(globals(), "SCRIPT", script)

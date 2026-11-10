@@ -1,4 +1,4 @@
-"""The nine contract items: one check per item, each over the workspace only.
+"""The ten contract items: one check per item, each over the workspace only.
 
 A check never reads a table or a setting. It compares what the tools stored with what the rest of
 the workspace implies, so a value that went stale after another change reads as red. A reason names
@@ -21,10 +21,12 @@ from logos_experiment_design.report.interpretation import interpretation_problem
 from logos_experiment_design.report.rehearsal import rehearsal, rehearsal_problems
 from logos_experiment_design.report.render import render_hash, render_preregistration, render_sap
 from logos_experiment_design.report.structure import structure_problems
+from logos_experiment_design.tools.aside import FAILED_PROGRAMS, record_aside
 from logos_experiment_design.tools.dag import dag_issues
 from logos_experiment_design.tools.decision import rule_problems
 from logos_experiment_design.tools.diagnosis import DiagnosisArgs
 from logos_experiment_design.tools.estimands import estimand_problems
+from logos_experiment_design.tools.forecast import forecasts_problems
 from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.program import constant_covariate_problems, fixed_variables
 from logos_experiment_design.tools.protocol import protocol_problems
@@ -33,6 +35,7 @@ from logos_experiment_design.tools.validation import validation_problems
 from logos_experiment_design.workspace import (
     digest,
     hypotheses_of,
+    hypothesis_of,
     limits_of,
     mapping,
     validation_sources_of,
@@ -331,6 +334,47 @@ def check_design_diagnosis(ws: Workspace) -> CheckResult:
     return _red([p for h in hypotheses_of(ws) for p in _diagnosis_problems(ws, h["id"])])
 
 
+def _cannot_be_diagnosed(ws: Workspace, hid: str) -> str | None:
+    """Why the test of ``hid`` will not pass, in plain words, or None. Two different programs that
+    do not compute count, as the set_aside tool requires, and so does a finished test of the current
+    program that fails a check: the agent had its repair and the numbers stand. Anything else (a
+    stale or missing test, a missing tail choice, a fault of the data host) has a repair, so code
+    does not end the hypothesis for it."""
+    program = programs.current(ws, hid)
+    if program is None:
+        return None
+    seen = mapping(ws, "compile_status").get(hid) or {}
+    if (
+        seen.get("program_sha256") == programs.sha(program)
+        and seen.get("main") != "ok"
+        and len(seen.get("failed_shas") or []) >= FAILED_PROGRAMS
+    ):
+        return f"{FAILED_PROGRAMS} different programs of it did not compute"
+    entry = current_diagnosis(ws, hid)
+    if entry is None:
+        return None
+    tails = tail_problems(ws, hid, entry, program)
+    measured = [p for p in _diagnosis_problems(ws, hid) if p not in tails]
+    return f"its test failed a check, even after the repair: {measured[0]}" if measured else None
+
+
+def set_aside_undiagnosed(ws: Workspace) -> bool:
+    """The repair ended and the diagnosis is still unmet: leave out the hypotheses whose test cannot
+    finish, so the plan locks with the others and states the gap. False when there is none, or when
+    no hypothesis would stay: the researcher then has to say what to do. The primary leaves last,
+    so the primary that takes its place is one that stays."""
+    found = {h["id"]: _cannot_be_diagnosed(ws, h["id"]) for h in hypotheses_of(ws)}
+    leaving = {hid: reason for hid, reason in found.items() if reason}
+    if not leaving or len(leaving) == len(found):
+        return False
+    primary_last = sorted(
+        leaving, key=lambda hid: bool((hypothesis_of(ws, hid) or {}).get("primary"))
+    )
+    for hid in primary_last:
+        record_aside(ws, hid, f"Code left it out: {leaving[hid]}.")
+    return True
+
+
 def diagnosis_call(ws: Workspace) -> tuple[str, DiagnosisArgs] | None:
     """The diagnosis of every hypothesis, when one has none for its program and decision rule:
     the call the tool makes with no hypothesis ids, which computes only those missing and returns
@@ -361,6 +405,10 @@ def check_external_validation(ws: Workspace) -> CheckResult:
             "harmonise it first (a tool of this stage cannot)",
         )
     return _red(_each(ws, "external_validation", lambda hid, e: validation_problems(ws, hid, e)))
+
+
+def check_forecasts(ws: Workspace) -> CheckResult:
+    return _red(forecasts_problems(ws))
 
 
 # -- the lock -----------------------------------------------------------------------------------
@@ -409,6 +457,8 @@ def check_lock(ws: Workspace) -> CheckResult:
     ):
         if getattr(expected, field) != stored[field]:
             return CheckResult(False, f"the lock does not match the plan: {field} differs")
+    if [f.model_dump(mode="json") for f in expected.forecasts] != (stored.get("forecasts") or []):
+        return CheckResult(False, "the lock does not match the plan: forecasts differ")
     if mapping(ws, "lock_renders") != render_hashes(ws):
         return CheckResult(False, "the lock does not match the plan: a render differs")
     return CheckResult(True)
@@ -427,10 +477,16 @@ CONTRACT = [
         check_design_diagnosis,
         ("programs", "decision_rules", "robustness"),
         diagnosis_call,
+        label="the test of the plan on a stand-in table",
+        if_stuck="The plan cannot be locked without this test, so the analysis cannot start. Send "
+        "this stage back with fewer or simpler hypotheses; the log of the run holds the agent's "
+        "full reason.",
+        last_resort=set_aside_undiagnosed,
     ),
     ContractItem(
         "external_validation", "external_validation", check_external_validation, ("programs",)
     ),
+    ContractItem("forecasts", "forecasts", check_forecasts, ("design_diagnosis",)),
     ContractItem(
         "lock",
         "lock",
@@ -443,6 +499,7 @@ CONTRACT = [
             "decision_rules",
             "robustness",
             "design_diagnosis",
+            "forecasts",
         ),
     ),
 ]
