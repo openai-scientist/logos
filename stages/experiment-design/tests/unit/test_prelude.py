@@ -1,0 +1,81 @@
+import copy
+
+import pytest
+from logos_engine import StepError
+
+from logos_experiment_design import names
+from logos_experiment_design.workspace import limits_of
+from tests.support import world
+
+
+def test_the_prelude_writes_the_objects_the_checks_read(fresh):
+    _, ws = fresh
+    hypotheses = ws.get("hypotheses")
+    assert [h["id"] for h in hypotheses] == ["H1", "H2", "H3"]
+    assert hypotheses[0]["primary"] and hypotheses[0]["exposure"] == ["RemoteWork"]
+    assert hypotheses[0]["outcome"] == ["JobSat"] and hypotheses[0]["prediction"] == "> 0"
+    assert set(ws.get("families")) == {"H1", "H2", "H3"}
+    assert "linear_regression" in ws.get("families")["H1"]
+    assert [s["id"] for s in ws.get("validation_sources")] == ["validation"]
+    assert [r["column"] for r in ws.get("plan_requirements")] == ["ConvertedCompYearly"]
+    split = ws.get("split")
+    assert split["kind"] == "two_way" and split["sizes"]["confirmation"] == 2400
+    assert limits_of(ws).min_cell == 5
+    inputs = ws.get("inputs")
+    assert inputs["snapshot"]["id"] == "dataset-snapshot" and len(inputs["set"]["hash"]) == 64
+
+
+def test_the_families_follow_the_measurement_level_of_the_outcome(tmp_path):
+    _, ws = world.world(tmp_path, measures={"JobSat": "ordinal"})
+    families = ws.get("families")["H1"]
+    assert "ordinal_regression" in families and "linear_regression" not in families
+
+
+def test_a_run_without_the_snapshot_is_refused(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    ctx.inputs = [i for i in ctx.inputs if i.ref.schema_id == names.HYPOTHESIS_SET]
+    with pytest.raises(StepError) as raised:
+        from logos_experiment_design.prelude import prelude_inputs
+
+        prelude_inputs(ctx, ws)
+    assert raised.value.code == "INVALID_PARAMS" and "dataset snapshot" in str(raised.value)
+
+
+def test_a_hypothesis_without_an_exposure_is_refused(tmp_path):
+    body = world.set_dict()
+    body["hypotheses"][1] = {**copy.deepcopy(body["hypotheses"][1]), "exposure": []}
+    with pytest.raises(StepError) as raised:
+        world.world(tmp_path, hypothesis_set=body)
+    assert "H2 names no exposure" in str(raised.value)
+
+
+def test_a_variable_the_dictionary_lacks_is_refused(tmp_path):
+    snapshot = world.snapshot_dict()
+    snapshot["dictionary"] = [r for r in snapshot["dictionary"] if r["column"] != "Age"]
+    with pytest.raises(StepError) as raised:
+        world.world(tmp_path, snapshot=snapshot)
+    assert "Age" in str(raised.value)
+
+
+def test_the_measures_name_the_families_and_the_transform_a_rated_outcome_needs(tmp_path):
+    _, ws = world.world(tmp_path, measures={"JobSat": "ordinal"})
+    measures = ws.get("measures")["H1"]
+    assert {
+        "family": "ordinal_regression",
+        "adjusts_for_covariates": True,
+        "outcome_transform": None,
+    } in measures["log_odds_ratio"]
+    assert {
+        "family": "linear_regression",
+        "adjusts_for_covariates": True,
+        "outcome_transform": "scale_mean",
+    } in measures["linear_coefficient"]
+
+
+def test_the_model_reads_the_rows_of_the_hypotheses_variables_and_every_other_name(fresh):
+    _, ws = fresh
+    shown = ws.get("hypothesis_variables")
+    named = {r["column"] for r in shown["rows"]}
+    assert {"RemoteWork", "JobSat", "WorkExp"} <= named
+    every = {r["column"] for r in ws.get("variables")}
+    assert named | set(shown["other_columns"]) == every and not named & set(shown["other_columns"])

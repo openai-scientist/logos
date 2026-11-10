@@ -1,0 +1,207 @@
+"""The analysis plan, assembled from the workspace.
+
+Every render and every check of the lock reads only the plan this module builds. It works on an
+incomplete workspace: a part the agent has not written yet is empty, so the hand-off can be
+published with gaps."""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Any
+
+from logos_contract.handoff import AnalysisPlan, Lock, content_hash
+from logos_engine.harness import Workspace
+
+from logos_experiment_design import programs
+from logos_experiment_design.pairing import unpaired
+from logos_experiment_design.report.figures import figure_slots
+from logos_experiment_design.report.interpretation import interpretation
+from logos_experiment_design.report.structure import family_structure
+from logos_experiment_design.workspace import (
+    diagnosis_alpha,
+    hypotheses_of,
+    limits_of,
+    mapping,
+    validation_sources_of,
+)
+
+PLAN_ID = "analysis-plan"
+LOCK_ID = "analysis-lock"
+RELEASE_KEYS = (
+    "id",
+    "job_id",
+    "op",
+    "columns",
+    "related",
+    "population",
+    "args",
+    "answer_sha256",
+    "at",
+    "args_sha256",
+)
+
+
+def current_diagnosis(ws: Workspace, hid: str) -> dict[str, Any] | None:
+    """The design diagnosis of ``hid`` when it was made for the program, SESOI, direction and test
+    level the plan states now; a diagnosis made for an earlier one is not part of the plan."""
+    entry = mapping(ws, "diagnosis").get(hid)
+    program = programs.current(ws, hid)
+    rule = mapping(ws, "decision_rules").get(hid)
+    if entry is None or program is None or rule is None:
+        return None
+    made_for = (entry.get("program_sha256"), entry.get("sesoi"), entry.get("direction"))
+    states = (programs.sha(program), rule["sesoi"], rule["direction"])
+    if made_for != states or entry.get("alpha") != diagnosis_alpha(ws, hid):
+        return None
+    return entry
+
+
+def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
+    rule = mapping(ws, "decision_rules").get(hid)
+    if rule is None:
+        return None
+    diagnosis = current_diagnosis(ws, hid)
+    return {
+        "alpha": limits_of(ws).alpha,
+        "sesoi": rule["sesoi"],
+        "sesoi_source": rule["sesoi_source"],
+        "direction": rule["direction"],
+        "metric": (diagnosis or {}).get("metric", ""),
+    }
+
+
+def _label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
+    """Why the label holds: the diagnosed power against min_power, written by code; without a
+    current diagnosis, the sentence that says it has not run."""
+    if rule is None:
+        return ""
+    diagnosis = current_diagnosis(ws, hid)
+    if diagnosis is None:
+        return "The design diagnosis has not run for the current program and SESOI."
+    power, needed = diagnosis["power"]["value"], limits_of(ws).min_power
+    side = "below" if power < needed else "at or above"
+    # a power just under min_power must not print as equal to it
+    digits = 3
+    while digits < 8 and power != needed and float(f"{power:.{digits}f}") == needed:
+        digits += 1
+    return f"The diagnosed power at the SESOI is {power:.{digits}f}, {side} min_power {needed}."
+
+
+def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
+    hid = h["id"]
+    rule = mapping(ws, "decision_rules").get(hid)
+    shown = _rule(ws, hid)
+    program = programs.current(ws, hid)
+    return {
+        "id": hid,
+        "claim_key": h["claim_key"],
+        "statement": h["statement"],
+        "claim_type": h["claim_type"],
+        "role": "primary" if h["primary"] else "secondary",
+        "label": rule["label"] if rule else None,
+        "label_reason": _label_reason(ws, hid, rule),
+        # a requirement on the outcome is never a filter; the plan states it as a limitation
+        "outcome_requirements": [
+            {"column": r["column"], "what": r["what"]}
+            for r in ws.get("plan_requirements") or []
+            if r["column"] in h["outcome"]
+        ],
+        "estimand": mapping(ws, "estimands").get(hid) or {},
+        "protocol": mapping(ws, "protocols").get(hid) or {},
+        "dag": mapping(ws, "dags").get(hid),
+        "program": program.model_dump(mode="json") if program else {},
+        "decision_rule": shown or {},
+        "interpretation": interpretation(hid, shown, rule["label"]) if shown and rule else [],
+    }
+
+
+def _robustness(ws: Workspace) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for hid, entry in mapping(ws, "robustness").items():
+        forks = {name: p for name, p in programs.fork_programs(ws, hid)}
+        result[hid] = {
+            **entry,
+            "forks": [
+                {
+                    "name": f["name"],
+                    "change": f["change"],
+                    "program": forks[f["name"]].model_dump(mode="json"),
+                }
+                for f in entry.get("forks") or []
+            ],
+        }
+    return result
+
+
+def _diagnosis(ws: Workspace) -> dict[str, Any]:
+    found = {}
+    for h in hypotheses_of(ws):
+        entry = current_diagnosis(ws, h["id"])
+        if entry is not None:
+            found[h["id"]] = entry
+    return {
+        "releases": [{k: r[k] for k in RELEASE_KEYS} for r in ws.get("releases") or []],
+        "hypotheses": found,
+    }
+
+
+def assemble(ws: Workspace) -> AnalysisPlan:
+    inputs = mapping(ws, "inputs")
+    hypotheses = [_hypothesis(ws, h) for h in hypotheses_of(ws)]
+    external = {
+        hid: entry
+        for hid, entry in mapping(ws, "external_validation").items()
+        if not unpaired(ws, hid, entry.get("source_id"))[0]
+    }
+    return AnalysisPlan(
+        id=PLAN_ID,
+        version=1,
+        pinned={inputs[k]["id"]: inputs[k]["hash"] for k in ("snapshot", "set") if k in inputs},
+        hypotheses=hypotheses,
+        robustness=_robustness(ws),
+        design_diagnosis=_diagnosis(ws),
+        external_validation=external if external and validation_sources_of(ws) else None,
+        figure_slots=figure_slots(hypotheses),
+        family_structure=family_structure(hypotheses, limits_of(ws).alpha),
+    )
+
+
+def program_hashes(ws: Workspace) -> list[str]:
+    """The hash of every program of the plan (the hypotheses' and the robustness forks')."""
+    found = []
+    for h in hypotheses_of(ws):
+        main = programs.current(ws, h["id"])
+        if main is not None:
+            found.append(programs.sha(main))
+        found += [programs.sha(p) for _, p in programs.fork_programs(ws, h["id"])]
+    return sorted(found)
+
+
+def golden_hashes(ws: Workspace) -> list[str]:
+    return [
+        entry["golden"]["sha256"]
+        for h in hypotheses_of(ws)
+        if (entry := current_diagnosis(ws, h["id"])) is not None
+    ]
+
+
+def _sha(values: list[str]) -> str:
+    return hashlib.sha256("\n".join(values).encode()).hexdigest()
+
+
+def lock_for(ws: Workspace, plan: AnalysisPlan, locked_by: str, locked_at: str) -> Lock:
+    """The lock that pins ``plan`` and the programs, golden outputs, snapshot version and split."""
+    inputs = mapping(ws, "inputs")
+    digest = (mapping(ws, "split").get("mask_digest")) or "none"
+    return Lock(
+        id=LOCK_ID,
+        version=1,
+        pinned={plan.id: content_hash(plan)},
+        spec_hash=content_hash(plan),
+        program_hash=_sha(program_hashes(ws)),
+        golden_outputs_hash=_sha(golden_hashes(ws)),
+        snapshot_version=inputs["snapshot"]["version"],
+        split_digest=digest,
+        locked_by=locked_by,
+        locked_at=locked_at,
+    )

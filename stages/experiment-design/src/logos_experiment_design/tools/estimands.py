@@ -1,0 +1,226 @@
+"""define_estimands: the estimand of every hypothesis, in one call. The researcher approves it."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from logos_engine import Tool
+from logos_engine.context import RunContext
+from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
+from pydantic import BaseModel, Field
+
+from logos_experiment_design.families import EFFECT_MEASURES, measure_words
+from logos_experiment_design.releases import label_problems
+from logos_experiment_design.tools.common import first, refuse
+from logos_experiment_design.workspace import (
+    digest,
+    hypotheses_of,
+    hypothesis_of,
+    put,
+    variables_of,
+    word_labels,
+)
+
+DEFINE_ESTIMAND = "experiment_design.define_estimand"
+PER_UNIT = "per unit"
+
+
+class ExposureArgs(BaseModel):
+    variable: str = Field(description="The exposure column of the dictionary.")
+    contrast: list[str] | Literal["per unit"] = Field(
+        description="[reference level, comparison level] of the exposure, or 'per unit' for a "
+        "one-unit change of a numeric exposure."
+    )
+
+
+class OutcomeArgs(BaseModel):
+    variable: str = Field(description="The outcome column of the dictionary.")
+    transform: Literal["log"] | None = Field(
+        None, description="'log' when the outcome is analysed on the log scale."
+    )
+
+
+class IntercurrentArgs(BaseModel):
+    strategy: str = Field(description="How events after the exposure are handled, in words.")
+    note: str = Field(description="Which events are meant, in words.")
+
+
+class EstimandArgs(BaseModel):
+    hypothesis_id: str
+    effect_measure: str = Field(
+        description="The metric of the one number that summarises the effect, and so the scale of "
+        f"the SESOI. One of: {', '.join(EFFECT_MEASURES)}. The program's family must produce it."
+    )
+    population: str = Field(description="Who the estimand is about, in words.")
+    exposure: ExposureArgs
+    outcome: OutcomeArgs
+    intercurrent: IntercurrentArgs
+    summary_measure: str = Field(
+        description="The one number that summarises the effect, in words; it describes the "
+        "effect_measure."
+    )
+
+
+class DefineArgs(BaseModel):
+    estimands: list[EstimandArgs] = Field(
+        min_length=1, description="One estimand for every hypothesis of the set."
+    )
+
+
+def describe_estimands(args: DefineArgs) -> str:
+    """The estimands in plain words, one line each, for the researcher who approves them."""
+    lines = ["these estimands:"]
+    for e in args.estimands:
+        contrast = (
+            "per unit"
+            if e.exposure.contrast == "per unit"
+            else " compared with ".join(reversed(e.exposure.contrast))
+        )
+        outcome = f"log {e.outcome.variable}" if e.outcome.transform else e.outcome.variable
+        meaning = measure_words(e.effect_measure) or "an unknown measure"
+        lines.append(
+            f"{e.hypothesis_id}: the effect of {e.exposure.variable} ({contrast}) on {outcome} "
+            f"in {e.population}, measured as {e.effect_measure} ({meaning}), the SESOI is on "
+            f"this scale; {e.summary_measure}"
+        )
+    return "\n".join(lines)
+
+
+def _unreachable(ws: Workspace, hypothesis: dict[str, Any], measure: str) -> str | None:
+    """Why no program of ``hypothesis`` can estimate ``measure``: no family fitting its outcome
+    and exposure estimates it, or, for a causal claim that names covariates, none that does
+    adjusts for them. None when one can, or when the fitting families are not known."""
+    options = (ws.get("measures") or {}).get(hypothesis["id"])
+    if options is None:
+        return None
+    adjusted = hypothesis.get("claim_type") == "causal" and bool(hypothesis.get("covariates"))
+    words = bool(word_labels(ws, hypothesis["outcome"][0])) if hypothesis.get("outcome") else False
+    usable = {
+        m: [
+            o
+            for o in found
+            if (o["adjusts_for_covariates"] or not adjusted)
+            and not (words and o["outcome_transform"] == "scale_mean")
+        ]
+        for m, found in options.items()
+    }
+    usable = {m: found for m, found in usable.items() if found}
+    if measure in usable:
+        return None
+    adjusting = " that adjusts for the covariates" if adjusted else ""
+    choices = "; ".join(
+        f"{m} ({', '.join(_family_text(o) for o in found)})" for m, found in usable.items()
+    )
+    return (
+        f"no family{adjusting} that fits the outcome and exposure estimates {measure}; the "
+        f"measures a program can estimate are: {choices or 'none'}"
+    )
+
+
+def _family_text(option: dict[str, Any]) -> str:
+    transform = option["outcome_transform"]
+    return f"{option['family']} after a {transform} transform" if transform else option["family"]
+
+
+def estimand_problems(ws: Workspace, hid: str, estimand: dict[str, Any] | None) -> list[str]:
+    """What is missing or wrong in the estimand of ``hid``."""
+    hypothesis = hypothesis_of(ws, hid)
+    if estimand is None:
+        return [f"{hid}: it has no estimand"]
+    if hypothesis is None:
+        return [f"{hid}: it is not a hypothesis of the set"]
+    known = variables_of(ws)
+    found: list[str] = []
+    for field in ("population", "summary_measure"):
+        if not str(estimand.get(field) or "").strip():
+            found.append(f"{hid}: estimand.{field} is empty")
+    for field in ("strategy", "note"):
+        if not str((estimand.get("intercurrent") or {}).get(field) or "").strip():
+            found.append(f"{hid}: estimand.intercurrent.{field} is empty")
+    measure = estimand.get("effect_measure")
+    if measure not in EFFECT_MEASURES:
+        found.append(
+            f"{hid}: estimand.effect_measure {measure!r} is not one of {', '.join(EFFECT_MEASURES)}"
+        )
+    elif problem := _unreachable(ws, hypothesis, measure):
+        found.append(f"{hid}: {problem}")
+    exposure, outcome = estimand.get("exposure") or {}, estimand.get("outcome") or {}
+    contrast = exposure.get("contrast")
+    variable = exposure.get("variable")
+    row = known.get(variable) or {}
+    scale = row.get("type") == "numeric" and row.get("measure") == "scale"
+    pair = (
+        isinstance(contrast, list)
+        and len(contrast) == 2
+        and all(str(c).strip() for c in contrast)
+        and contrast[0] != contrast[1]
+    )
+    if variable in known and scale and contrast != PER_UNIT:
+        found.append(
+            f"{hid}: {variable} is a numeric scale, so estimand.exposure.contrast is 'per unit'"
+        )
+    elif variable in known and not scale and not pair:
+        found.append(
+            f"{hid}: {variable} is categorical, so estimand.exposure.contrast is a pair of two "
+            "different levels [reference, comparison], not 'per unit'"
+        )
+    elif variable not in known and contrast != PER_UNIT and not pair:
+        found.append(
+            f"{hid}: estimand.exposure.contrast is a pair of two different levels or 'per unit'"
+        )
+    if pair and not scale and variable in known:
+        found += label_problems(ws, hid, variable, "estimand.exposure.contrast", contrast)
+    for role, part in (("exposure", exposure), ("outcome", outcome)):
+        variable = part.get("variable")
+        if not variable:
+            found.append(f"{hid}: estimand.{role}.variable is empty")
+        elif variable not in known:
+            found.append(f"{hid}: estimand.{role}.variable {variable} is not in the dictionary")
+        elif variable not in hypothesis[role]:
+            found.append(
+                f"{hid}: estimand.{role}.variable {variable} is not the {role} of the hypothesis "
+                f"({', '.join(hypothesis[role])})"
+            )
+    return found
+
+
+def _define(ctx: RunContext, args: DefineArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    given = [e.hypothesis_id for e in args.estimands]
+    wanted = [h["id"] for h in hypotheses_of(ws)]
+    if sorted(given) != sorted(wanted):
+        return refuse(
+            "define the estimand of every hypothesis once, in this call; the hypotheses are "
+            + ", ".join(wanted)
+        )
+    stored = {
+        e.hypothesis_id: e.model_dump(mode="json", exclude={"hypothesis_id"})
+        for e in args.estimands
+    }
+    problems = [p for hid in wanted for p in estimand_problems(ws, hid, stored[hid])]
+    if problems:
+        return refuse(first(problems))
+    # The call runs only after the researcher approved it, so the digest records that approval.
+    put(ws, "estimands", stored, Actor.agent)
+    put(ws, "estimand_approval", digest(stored), Actor.code)
+    return {"ok": True, "estimands": wanted}
+
+
+def estimand_tools() -> list[HarnessTool]:
+    return [
+        HarnessTool(
+            Tool(
+                "define_estimands",
+                "Define the estimand of every hypothesis in one call: population, the exposure "
+                "and its contrast (the levels must be labels show_levels released), the outcome "
+                "and its transform, the handling of intercurrent events, the effect measure (the "
+                "metric of the effect and the scale of the SESOI) and the summary measure in "
+                "words. The researcher approves the call and sees the effect measure.",
+                DefineArgs,
+                _define,
+                mutates=True,
+            ),
+            DEFINE_ESTIMAND,
+            describe=describe_estimands,
+        )
+    ]

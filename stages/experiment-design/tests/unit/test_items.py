@@ -1,0 +1,381 @@
+"""The nine checks: what a fresh run returns, what turns each red, what a finished plan returns."""
+
+import copy
+
+from logos_engine.harness import Actor
+
+from logos_experiment_design import items
+from logos_experiment_design.items import CONTRACT
+from logos_experiment_design.plan import assemble
+from tests.support import world
+from tests.support.world import call
+
+
+def states(ws):
+    return {i.key: i.check(ws) for i in CONTRACT}
+
+
+def test_a_fresh_run_is_red_except_the_items_that_wait_for_nothing(fresh):
+    _, ws = fresh
+    result = states(ws)
+    assert [k for k, r in result.items() if r.ok and not r.not_applicable] == []
+    assert "H1: it has no estimand" in result["estimands"].reason
+    assert "H1: it has no protocol" in result["protocols"].reason
+    assert "H1: it has no causal diagram" in result["adjustment"].reason
+    assert "H2: it has no program" in result["programs"].reason
+    assert "H3: it has no decision rule" in result["decision_rules"].reason
+    assert "no robustness entry" in result["robustness"].reason
+    assert "run run_diagnosis" in result["design_diagnosis"].reason or "set the program" in (
+        result["design_diagnosis"].reason
+    )
+    assert "H3: it has no external validation" in result["external_validation"].reason
+    assert result["lock"].reason.startswith("it waits for")
+
+
+def test_the_items_wait_for_the_items_they_need():
+    order = {i.key: i.requires for i in CONTRACT}
+    assert order["programs"] == ("estimands",)
+    assert set(order["design_diagnosis"]) == {"programs", "decision_rules", "robustness"}
+    assert set(order["lock"]) == {i.key for i in CONTRACT} - {"lock"}
+
+
+def test_adjustment_and_external_validation_do_not_apply_when_nothing_calls_for_them(tmp_path):
+    body = world.set_dict()
+    for h in body["hypotheses"]:
+        h["claim_type"] = "association"
+    _, ws = world.world(tmp_path, hypothesis_set=body, validation=False)
+    assert items.check_adjustment(ws).not_applicable
+    assert items.check_external_validation(ws).not_applicable
+
+
+def test_a_finished_plan_has_every_item_green_but_the_lock(planned):
+    _, ws = planned
+    result = states(ws)
+    assert {k: r.ok for k, r in result.items() if k != "lock"} == {
+        k: True for k in result if k != "lock"
+    }
+    assert not result["lock"].ok and "lock_plan" in result["lock"].reason
+    assert items.build_problems(ws) == []
+
+
+def test_estimands_that_nobody_approved_are_red(fresh):
+    ctx, ws = fresh
+    ws.put("estimands", {h: {} for h in ("H1", "H2", "H3")}, Actor.agent)
+    assert "estimand" in items.check_estimands(ws).reason
+    call(ctx, ws, "show_levels", **world.LEVELS)
+    call(ctx, ws, "define_estimands", **world.ESTIMANDS)
+    assert items.check_estimands(ws).ok
+    edited = copy.deepcopy(ws.get("estimands"))
+    edited["H1"]["population"] = "someone else"
+    ws.put("estimands", edited, Actor.agent)
+    assert "has not approved" in items.check_estimands(ws).reason
+
+
+def test_the_program_covariates_must_equal_the_adjustment_set(fresh):
+    ctx, ws = fresh
+    call(ctx, ws, "show_levels", **world.LEVELS)
+    call(ctx, ws, "define_estimands", **world.ESTIMANDS)
+    call(ctx, ws, "set_dag", **world.DAG)
+    call(ctx, ws, "set_program", **{**world.PROGRAMS[0], "covariates": ["WorkExp"]})
+    reason = items.check_adjustment(ws).reason
+    assert reason.startswith("H1: the program's covariates (WorkExp) must equal the adjustment set")
+
+
+def test_a_program_reads_red_when_the_estimand_changes_under_it(fresh):
+    ctx, ws = fresh
+    call(ctx, ws, "show_levels", **world.LEVELS)
+    call(ctx, ws, "define_estimands", **world.ESTIMANDS)
+    call(ctx, ws, "set_program", **world.PROGRAMS[2])
+    assert items.check_programs(ws).reason.startswith("H1: it has no program")
+    body = copy.deepcopy(world.ESTIMANDS)
+    body["estimands"][2]["outcome"] = {"variable": "JobSat", "transform": "log"}
+    call(ctx, ws, "define_estimands", **body)
+    assert "H3: the estimand takes the log of the outcome" in items.check_programs(ws).reason
+
+
+def test_the_label_follows_the_diagnosed_power_and_a_new_sesoi_stales_the_diagnosis(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    world.fill(ctx, ws, until="external_validation")
+    assert items.check_decision_rules(ws).ok
+    rules = copy.deepcopy(ws.get("decision_rules"))
+    rules["H1"]["label"] = "exploratory"
+    ws.put("decision_rules", rules, Actor.agent)
+    reason = items.check_decision_rules(ws).reason
+    assert (
+        reason.startswith("H1: the label must be confirmatory") and "not below min_power" in reason
+    )
+    # a smaller SESOI needs a new diagnosis, and its low power makes the claim exploratory
+    ws.put("decision_rules", {**rules, "H1": {**rules["H1"], "label": "confirmatory"}}, Actor.agent)
+    ws.put("limits", {**ws.get("limits"), "min_power": 0.9}, Actor.code)
+    small = {**world.RULES[0], "sesoi": 0.03}
+    assert call(ctx, ws, "set_decision_rule", **small)["ok"]
+    assert "H1: the design diagnosis was made for an earlier program or SESOI" in (
+        items.check_design_diagnosis(ws).reason
+    )
+    result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H1"])
+    assert result["diagnosed"]["H1"]["label_must_be"] == "exploratory"
+    assert "H1: the label must be exploratory" in items.check_decision_rules(ws).reason
+    assert "must be exploratory" in call(ctx, ws, "set_decision_rule", **small)["error"]
+    assert call(ctx, ws, "set_decision_rule", **{**small, "label": "exploratory"})["ok"]
+    assert "H1" not in items.check_decision_rules(ws).reason
+    h1 = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")
+    assert h1["label_reason"].startswith("The diagnosed power at the SESOI is 0.")
+    assert h1["label_reason"].endswith("below min_power 0.9.")
+
+
+def test_the_diagnosis_counts_must_reach_the_limits_and_the_time_cap_is_named(tmp_path):
+    ctx, ws = world.world(tmp_path, settings={"diagnosis_seconds": 0.01})
+    world.fill(ctx, ws, until="external_validation")
+    reason = items.check_design_diagnosis(ws).reason
+    assert "repetitions ran" in reason or "permutations ran" in reason
+    assert "time cap" in reason
+
+
+def test_a_fidelity_beyond_the_tolerance_is_red(planned):
+    _, ws = planned
+    from logos_experiment_design.workspace import put
+
+    diagnosis = copy.deepcopy(ws.get("diagnosis"))
+    diagnosis["H3"]["twin"]["fidelity"]["marginal_max_tv"] = 0.9
+    saved = ws.get("diagnosis")
+    try:
+        put(ws, "diagnosis", diagnosis)
+        assert "twin marginals differ from the release" in items.check_design_diagnosis(ws).reason
+    finally:
+        put(ws, "diagnosis", saved)
+
+
+def test_a_twin_naming_a_release_that_is_not_logged_is_red(planned):
+    _, ws = planned
+    from logos_experiment_design.workspace import put
+
+    diagnosis = copy.deepcopy(ws.get("diagnosis"))
+    diagnosis["H2"]["twin"]["releases"] = ["release-99"]
+    saved = ws.get("diagnosis")
+    try:
+        put(ws, "diagnosis", diagnosis)
+        assert "release log" in items.check_design_diagnosis(ws).reason
+    finally:
+        put(ws, "diagnosis", saved)
+
+
+def test_the_robustness_item_wants_a_fork_that_computes(planned):
+    _, ws = planned
+    assert items.check_robustness(ws).ok
+    status = ws.get("compile_status")
+    assert all(s["main"] == "ok" for s in status.values())
+    assert all(f["result"] == "ok" for s in status.values() for f in s["forks"].values())
+
+
+def edited_diagnosis(ws, hid, change):
+    """Run ``change(rule, entry)`` on copies of the rule and the diagnosis, store them, and return
+    a function that puts the originals back."""
+    from logos_experiment_design.workspace import put
+
+    rules, diagnosis = ws.get("decision_rules"), ws.get("diagnosis")
+    new_rules, new_diagnosis = copy.deepcopy(rules), copy.deepcopy(diagnosis)
+    change(new_rules[hid], new_diagnosis[hid])
+    put(ws, "decision_rules", new_rules)
+    put(ws, "diagnosis", new_diagnosis)
+
+    def restore():
+        put(ws, "decision_rules", rules)
+        put(ws, "diagnosis", diagnosis)
+
+    return restore
+
+
+def problems_of(ws, hid, text):
+    return [p for p in items._diagnosis_problems(ws, hid) if text in p]
+
+
+def test_a_negative_effect_planted_for_a_negative_direction_reaches_the_sesoi(planned):
+    _, ws = planned
+
+    def negative(rule, entry):
+        rule["direction"] = entry["direction"] = "< 0"
+        entry["planted"]["theta"] = -rule["sesoi"]
+
+    restore = edited_diagnosis(ws, "H1", negative)
+    try:
+        assert problems_of(ws, "H1", "does not reach the SESOI") == []
+        sesoi = ws.get("decision_rules")["H1"]["sesoi"]
+        diagnosis = copy.deepcopy(ws.get("diagnosis"))
+        diagnosis["H1"]["planted"]["theta"] = sesoi
+        from logos_experiment_design.workspace import put
+
+        put(ws, "diagnosis", diagnosis)
+        assert problems_of(ws, "H1", "does not reach the SESOI")
+    finally:
+        restore()
+
+
+def test_a_new_direction_or_level_stales_the_diagnosis(planned):
+    from logos_experiment_design.plan import current_diagnosis
+
+    _, ws = planned
+    assert current_diagnosis(ws, "H1") is not None
+    restore = edited_diagnosis(ws, "H1", lambda rule, entry: rule.update(direction="!= 0"))
+    try:
+        assert current_diagnosis(ws, "H1") is None
+    finally:
+        restore()
+    restore = edited_diagnosis(ws, "H1", lambda rule, entry: entry.update(alpha=0.5))
+    try:
+        assert current_diagnosis(ws, "H1") is None
+    finally:
+        restore()
+
+
+def test_a_secondary_is_diagnosed_at_alpha_divided_by_the_secondaries(planned):
+    _, ws = planned
+    alphas = {h["id"]: ws.get("diagnosis")[h["id"]]["alpha"] for h in ws.get("hypotheses")}
+    secondaries = [h["id"] for h in ws.get("hypotheses") if not h["primary"]]
+    primary = next(h["id"] for h in ws.get("hypotheses") if h["primary"])
+    assert alphas[primary] == ws.get("limits")["alpha"]
+    assert all(alphas[hid] == alphas[primary] / len(secondaries) for hid in secondaries)
+    structure = items.assemble(ws).family_structure
+    assert structure["secondary_power_alpha"] == alphas[primary] / len(secondaries)
+
+
+def test_equivalence_checks_the_inside_share_and_asks_for_no_permutations(planned):
+    _, ws = planned
+
+    def equivalence(rule, entry):
+        rule["direction"] = entry["direction"] = "≈ 0"
+        entry["planted"]["theta"] = rule["sesoi"]
+        entry["null"] = {"permutations": 0, "false_positive_rate": 0.01}
+
+    restore = edited_diagnosis(ws, "H1", equivalence)
+    limits = ws.get("limits")
+    ws.put("limits", {**limits, "fpr_high": 0.08}, Actor.code)
+    try:
+        assert problems_of(ws, "H1", "permutations ran") == []
+        assert problems_of(ws, "H1", "inside the SESOI band") == []
+        diagnosis = copy.deepcopy(ws.get("diagnosis"))
+        diagnosis["H1"]["null"]["false_positive_rate"] = 0.5
+        from logos_experiment_design.workspace import put
+
+        put(ws, "diagnosis", diagnosis)
+        assert problems_of(ws, "H1", "inside the SESOI band")
+    finally:
+        ws.put("limits", limits, Actor.code)
+        restore()
+
+
+def test_an_estimate_without_an_interval_skips_the_theta_coverage_and_bias_checks(planned):
+    _, ws = planned
+
+    def no_interval(rule, entry):
+        entry["planted"].update(interval=False, theta=99.0, coverage=0.0, bias=50.0)
+
+    restore = edited_diagnosis(ws, "H1", no_interval)
+    try:
+        for text in ("does not reach the SESOI", "interval coverage", "the bias"):
+            assert problems_of(ws, "H1", text) == []
+    finally:
+        restore()
+
+
+def test_the_false_positive_window_of_a_secondary_allows_its_monte_carlo_error(planned):
+    _, ws = planned
+    from logos_experiment_design.workspace import put
+
+    secondary = next(h["id"] for h in ws.get("hypotheses") if not h["primary"])
+    saved, limits = ws.get("diagnosis"), ws.get("limits")
+    # the default window and counts, not the test world's wide ones
+    window = {"fpr_low": 0.02, "fpr_high": 0.08, "min_permutations": 200}
+    put(ws, "limits", {**limits, **window})
+    try:
+        for rate, red in ((0.05, False), (0.09, True)):
+            diagnosis = copy.deepcopy(saved)
+            # tested at 0.025 over 200 permutations: 0.05 is within three standard errors
+            diagnosis[secondary]["null"] = {"permutations": 200, "false_positive_rate": rate}
+            put(ws, "diagnosis", diagnosis)
+            reason = items.check_design_diagnosis(ws).reason
+            assert ("false-positive rate" in reason) is red, (rate, reason)
+    finally:
+        put(ws, "diagnosis", saved)
+        put(ws, "limits", limits)
+
+
+def test_a_program_turns_red_when_the_estimand_contrast_no_longer_fits_its_population(fresh):
+    from logos_experiment_design.workspace import put
+
+    ctx, ws = fresh
+    assert "error" not in call(ctx, ws, "show_levels", **world.LEVELS)
+    assert call(ctx, ws, "define_estimands", **world.ESTIMANDS)["ok"]
+    stored = ws.get("estimands")
+    put(ws, "estimands", {**stored, "H3": {**stored["H3"], "effect_measure": "linear_coefficient"}})
+    kept = {
+        **world.PROGRAMS[2],
+        "family": "linear_regression",
+        "reference_level": "No",
+        "population": [{"variable": "AISelect", "levels": ["No", "Daily"]}],
+    }
+    assert call(ctx, ws, "set_program", **kept)["ok"]
+    assert "H3" not in items.check_programs(ws).reason
+    estimands = ws.get("estimands")
+    contrast = {**estimands["H3"]["exposure"], "contrast": ["No", "Sometimes"]}
+    put(ws, "estimands", {**estimands, "H3": {**estimands["H3"], "exposure": contrast}})
+    red = items.check_programs(ws)
+    assert not red.ok
+    assert "H3: the population filter on AISelect drops Sometimes" in red.reason
+
+
+def test_the_inside_share_window_of_a_secondary_equivalence_test_is_centred_on_0_025(planned):
+    _, ws = planned
+    from logos_experiment_design.workspace import put
+
+    secondary = next(h["id"] for h in ws.get("hypotheses") if not h["primary"])
+    limits = ws.get("limits")
+    put(ws, "limits", {**limits, "fpr_high": 0.08})
+
+    def equivalence(rate):
+        def change(rule, entry):
+            rule["direction"] = entry["direction"] = "≈ 0"
+            entry["planted"].update(theta=rule["sesoi"], reps=1000)
+            entry["null"] = {"permutations": 0, "false_positive_rate": rate}
+
+        return change
+
+    try:
+        restore = edited_diagnosis(ws, secondary, equivalence(0.05))
+        assert problems_of(ws, secondary, "inside the SESOI band") == []
+        restore()
+        restore = edited_diagnosis(ws, secondary, equivalence(0.09))
+        assert problems_of(ws, secondary, "inside the SESOI band")
+        restore()
+    finally:
+        put(ws, "limits", limits)
+
+
+def test_the_label_reason_is_a_code_sentence_with_or_without_a_diagnosis(fresh):
+    ctx, ws = fresh
+    assert "error" not in call(ctx, ws, "show_levels", **world.LEVELS)
+    assert call(ctx, ws, "define_estimands", **world.ESTIMANDS)["ok"]
+    assert call(ctx, ws, "set_program", **world.PROGRAMS[0])["ok"]
+    rule = {**world.RULES[0], "label_reason": "the agent says whatever it likes"}
+    assert call(ctx, ws, "set_decision_rule", **rule)["ok"]
+    h1 = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")
+    assert h1["label_reason"] == (
+        "The design diagnosis has not run for the current program and SESOI."
+    )
+
+
+def test_a_power_that_rounds_to_min_power_prints_more_digits_and_keeps_its_side(planned):
+    from logos_experiment_design.workspace import put
+
+    _, ws = planned
+    limits = ws.get("limits")
+    put(ws, "limits", {**limits, "min_power": 0.9})
+    try:
+        for power, side in ((0.8996, "below"), (0.9004, "at or above")):
+            restore = edited_diagnosis(
+                ws, "H1", lambda rule, entry, value=power: entry["power"].update(value=value)
+            )
+            reason = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")["label_reason"]
+            restore()
+            assert reason == f"The diagnosed power at the SESOI is {power}, {side} min_power 0.9."
+    finally:
+        put(ws, "limits", limits)

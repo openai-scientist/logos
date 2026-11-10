@@ -1,0 +1,274 @@
+"""run_diagnosis: build the twin of each program from released aggregates and diagnose the program
+on it by simulation.
+
+The releases come from the data host through one table job. The twin holds no relation between the
+outcome and any other variable; the diagnosis plants the effect. Every number is computed here."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from logos_analysis import twin
+from logos_analysis.program import compile_program
+from logos_contract.actions import ActionGroup, ActionType
+from logos_engine import Tool
+from logos_engine.context import RunContext
+from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
+from pydantic import BaseModel, Field
+
+from logos_experiment_design import programs, releases
+from logos_experiment_design.plan import current_diagnosis
+from logos_experiment_design.science import diagnosis as science
+from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
+from logos_experiment_design.tools.decision import label_for
+from logos_experiment_design.workspace import (
+    diagnosis_alpha,
+    hypotheses_of,
+    limits_of,
+    mapping,
+    put,
+    split_of,
+)
+
+#: The share of the time cap after which the remaining robustness forks are not compiled.
+FORK_SHARE = 0.2
+RUN_DIAGNOSIS = ActionType(name="experiment_design.run_diagnosis", group=ActionGroup.read_compute)
+RELATIONS_TEXT = (
+    "rank correlations among the variables other than the outcome; the outcome is independent of "
+    "all of them"
+)
+HINT = (
+    "Change the program with set_program, then run the diagnosis again. 'levels' means one of: "
+    "the program has no reference_level (a categorical exposure) or no event_level (logistic "
+    "regression, Fisher exact); a population filter drops the reference or event level; a "
+    "transform renames it; a scale_mean transform scores a column whose labels are words."
+)
+
+
+class DiagnosisArgs(BaseModel):
+    hypothesis_ids: list[str] = Field(
+        default_factory=list, description="Hypotheses to diagnose; none means all of them."
+    )
+
+
+def twin_size(ws: Workspace, complete: int) -> int:
+    """Complete rows of the release times the confirmation share of the split."""
+    split = split_of(ws)
+    share = 1.0
+    if (split.get("kind") or "none") != "none" and split.get("n_complete"):
+        share = (split.get("sizes") or {}).get("confirmation", 0) / split["n_complete"]
+    return max(1, round(complete * share))
+
+
+def split_entry(ws: Workspace, n: int, power: float) -> dict[str, Any]:
+    """Whether the confirmation rows the split keeps give the power the plan needs (recorded,
+    never a reason to stop): the twin has as many rows as the confirmation part."""
+    split = split_of(ws)
+    kind = split.get("kind") or "none"
+    min_power = limits_of(ws).min_power
+    agrees = power >= min_power
+    part = "every row" if kind == "none" else "the confirmation part"
+    return {
+        "kind": kind,
+        "n_confirmation": n,
+        "required_n": split.get("required_n"),
+        "agrees": agrees,
+        "reason": (
+            f"power {power:.3f} at the SESOI with {n} rows ({part}); the plan needs {min_power}"
+        ),
+    }
+
+
+def _release_for(ws: Workspace, args: dict[str, Any]) -> dict[str, Any]:
+    found = releases.find_release(ws, args)
+    assert found is not None  # the caller released every call first
+    return found
+
+
+def _compile_error(hid: str, name: str, reason: str) -> str:
+    return f"{hid}: {name} does not compute on the twin ({reason}). {HINT}"
+
+
+def _needed(
+    ws: Workspace, ids: list[str]
+) -> dict[str, list[tuple[str, dict[str, Any], dict[str, Any]]]]:
+    """Per hypothesis the programs to compile with the call that releases the data of each: the
+    main program first, then the forks (a fork whose variables the main release holds shares it).
+
+    Every release of a hypothesis covers the main program's population. A fork that needs other
+    columns gets a release of its columns over that population; its own population filter is
+    applied to the twin rows by the program, never sent to the data host. Two releases of one
+    outcome over two populations would let a reader difference out the relation between the filter
+    variable and the outcome."""
+    found: dict[str, list[tuple[str, dict[str, Any], dict[str, Any]]]] = {}
+    for hid in ids:
+        main = mapping(ws, "programs")[hid]
+        main_args = releases.relations_args(ws, main)
+        held = {c["name"] for c in main_args["columns"]}
+        rows = [("main", main, main_args)]
+        for fork in (mapping(ws, "robustness").get(hid) or {}).get("forks", []):
+            fork_args = {
+                **releases.relations_args(ws, fork["program"]),
+                "population": main_args["population"],
+            }
+            own = {c["name"] for c in fork_args["columns"]} <= held
+            rows.append((fork["name"], fork["program"], main_args if own else fork_args))
+        found[hid] = rows
+    return found
+
+
+def _release_all(
+    ctx: RunContext,
+    ws: Workspace,
+    plan: dict[str, list[tuple[str, dict[str, Any], dict[str, Any]]]],
+) -> str | None:
+    """Release what no earlier release holds, in one table job; the reason it failed, or None."""
+    return releases.release_missing(ctx, ws, [a for rows in plan.values() for _, _, a in rows])
+
+
+def _diagnose_one(
+    ctx: RunContext,
+    ws: Workspace,
+    hid: str,
+    rows: list[tuple[str, dict[str, Any], dict[str, Any]]],
+) -> dict[str, Any]:
+    started = time.monotonic()
+    settings = ctx.settings
+    limits = limits_of(ws)
+    variables = ws.get("variables")
+    program = programs.current(ws, hid)
+    assert program is not None
+    rule = mapping(ws, "decision_rules")[hid]
+    seed = settings.golden_seed
+
+    def twin_of(args: dict[str, Any]) -> tuple[dict[str, Any], Any, dict[str, Any], int]:
+        release = _release_for(ws, args)
+        answer = releases.answer_of(ws, release["id"])
+        card = twin.twin_card(answer, variables, limits.min_cell)
+        return release, card, answer, twin_size(ws, int(answer["complete"]))
+
+    status: dict[str, Any] = {"program_sha256": programs.sha(program), "forks": {}}
+    release, card, answer, n = twin_of(rows[0][2])
+    frame = twin.draw_twin(answer, card, n, seed)
+    result = compile_program(program, card, frame, seed)
+    status["main"] = result if isinstance(result, str) else "ok"
+    fork_programs = dict(programs.fork_programs(ws, hid))
+    for name, _, args in rows[1:]:
+        fork = fork_programs[name]
+        if time.monotonic() - started > FORK_SHARE * settings.diagnosis_seconds:
+            # the cap bounds all the work of one hypothesis, the forks included
+            status["forks"][name] = {"sha": programs.sha(fork), "result": "time_cap"}
+            continue
+        _, fcard, fanswer, fn = twin_of(args)
+        fframe = frame if args is rows[0][2] else twin.draw_twin(fanswer, fcard, fn, seed)
+        outcome = compile_program(fork, fcard, fframe, seed)
+        status["forks"][name] = {
+            "sha": programs.sha(fork),
+            "result": outcome if isinstance(outcome, str) else "ok",
+        }
+    put(ws, "compile_status", {**mapping(ws, "compile_status"), hid: status}, Actor.code)
+    if status["main"] != "ok":
+        raise science.DiagnosisError(_compile_error(hid, "the program", status["main"]))
+    diagnosis_settings = science.DiagnosisSettings(
+        alpha=diagnosis_alpha(ws, hid),
+        power_reps=settings.power_reps,
+        min_permutations=settings.min_permutations,
+        big_factor=settings.big_factor,
+        max_rows=settings.max_rows,
+        seconds=max(0.0, settings.diagnosis_seconds - (time.monotonic() - started)),
+        golden_seed=settings.golden_seed,
+    )
+    entry = science.diagnose(
+        program,
+        card,
+        lambda size, draw_seed: twin.draw_twin(answer, card, size, draw_seed),
+        n,
+        rule["sesoi"],
+        rule["direction"],
+        diagnosis_settings,
+    )
+    entry["twin"] = {
+        "releases": [release["id"]],
+        "n": n,
+        "seed": seed,
+        "fidelity": twin.fidelity(twin.draw_twin(answer, card, entry["big_n"], seed), answer),
+        "relations": RELATIONS_TEXT,
+    }
+    entry["split"] = split_entry(ws, n, entry["power"]["value"])
+    return entry
+
+
+def _summary(entry: dict[str, Any], label: str) -> dict[str, Any]:
+    return {
+        "power": round(entry["power"]["value"], 3),
+        "false_positive_rate": round(entry["null"]["false_positive_rate"], 3),
+        "planted_effect": round(entry["planted"]["theta"], 4),
+        "coverage": round(entry["planted"]["coverage"], 3),
+        "bias": round(entry["planted"]["bias"], 4),
+        "fidelity": entry["twin"]["fidelity"],
+        "stopped_by_time_cap": entry["stopped_by_time_cap"],
+        "notes": entry["notes"],
+        "label_must_be": label,
+    }
+
+
+def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    ids = args.hypothesis_ids or [h["id"] for h in hypotheses_of(ws)]
+    for hid in ids:
+        if reason := unknown_hypothesis(ws, hid):
+            return refuse(reason)
+        if hid not in mapping(ws, "programs"):
+            return refuse(f"{hid}: set the program first")
+        if hid not in mapping(ws, "decision_rules"):
+            return refuse(f"{hid}: set the decision rule first; the diagnosis needs the SESOI")
+    done: dict[str, Any] = {}
+    stored = [hid for hid in ids if current_diagnosis(ws, hid) is not None]
+    for hid in stored:
+        entry = current_diagnosis(ws, hid)
+        assert entry is not None
+        done[hid] = _summary(entry, label_for(ws, entry["power"]["value"]))
+    ids = [hid for hid in ids if hid not in stored]
+    plan = _needed(ws, ids)
+    if reason := _release_all(ctx, ws, plan):
+        return refuse(reason)
+    failed: list[str] = []
+    for hid in ids:
+        try:
+            entry = _diagnose_one(ctx, ws, hid, plan[hid])
+        except science.DiagnosisError as exc:
+            failed.append(str(exc) if str(exc).startswith(hid) else f"{hid}: {exc}")
+            continue
+        put(ws, "diagnosis", {**mapping(ws, "diagnosis"), hid: entry}, Actor.code)
+        done[hid] = _summary(entry, label_for(ws, entry["power"]["value"]))
+    result: dict[str, Any] = {"diagnosed": done}
+    if stored:
+        result["stored"] = (
+            f"{', '.join(stored)}: the diagnosis already matches the program, SESOI, direction and "
+            "level of the plan, so it is returned as stored and nothing was computed; change the "
+            "program or the decision rule to get a new one"
+        )
+    if failed:
+        result["error"] = first(failed)
+    return result
+
+
+def diagnosis_tools() -> list[HarnessTool]:
+    return [
+        HarnessTool(
+            Tool(
+                "run_diagnosis",
+                "Diagnose the program of each hypothesis (all when none is named) on a twin "
+                "built only from aggregates the data host releases: planted-effect recovery, "
+                "the false-positive rate on permutations, power at the SESOI, bias, coverage and "
+                "the golden output. It also compiles the robustness forks. It can take minutes. "
+                "The result tells which label each hypothesis must have.",
+                DiagnosisArgs,
+                _run,
+                memo=False,
+                mutates=True,
+            ),
+            RUN_DIAGNOSIS.name,
+        )
+    ]

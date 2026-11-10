@@ -1,0 +1,253 @@
+"""The experiment design engine end to end on the harness: a hypothesis set and a dataset snapshot
+in, a synthetic data host behind the table jobs, a scripted model and a scripted researcher."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import pytest
+from logos_contract.handoff import AnalysisPlan, Lock
+from logos_engine.agent import Reply, ToolCall, Usage
+from logos_engine.testing import EngineHarness
+
+from logos_experiment_design import names
+from logos_experiment_design.engine import build_spec
+from logos_experiment_design.report.render import render_sap
+from tests.support import world
+
+PRESENT = {"presets": {"experiment_design": "autopilot"}, "presence": "present"}
+AWAY = {"presets": {"experiment_design": "autopilot"}, "presence": "away"}
+
+
+def turn(*calls: tuple[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
+    return list(calls)
+
+
+# contract item -> for each repair task of that item, the tool calls of each turn
+SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
+    "estimands": [[turn(("show_levels", world.LEVELS), ("define_estimands", world.ESTIMANDS))]],
+    "protocols": [[turn(*(("set_protocol", p) for p in world.PROTOCOLS))]],
+    "adjustment": [[turn(("set_dag", world.DAG))]],
+    "programs": [[turn(*(("set_program", p) for p in world.PROGRAMS))]],
+    "decision_rules": [[turn(*(("set_decision_rule", r) for r in world.RULES))]],
+    "robustness": [[turn(*(("set_robustness", r) for r in world.ROBUSTNESS))]],
+    "design_diagnosis": [[turn(("run_diagnosis", {}))]],
+    "external_validation": [[turn(*(("set_external_validation", v) for v in world.VALIDATION))]],
+    "lock": [[turn(("lock_plan", {}))]],
+}
+
+
+class ScriptedModel:
+    """One model for both roles. A repair task follows ``SCRIPT``."""
+
+    max_tokens = 1
+
+    def __init__(self) -> None:
+        self._ids = 0
+        self.tasks: Counter[str] = Counter()
+        self.seen: list[str] = []
+        self.review: dict[str, Any] = {"findings": []}  # the answer of the independent review
+        self.reviewed: list[str] = []
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
+        self.seen.append(json.dumps(messages))
+        if "an independent reviewer" in messages[0]["content"]:
+            self.reviewed.append(messages[1]["content"])
+            return Reply(content=json.dumps(self.review), usage=Usage(10, 5))
+        task = messages[1]["content"]
+        item = re.match(r"Repair contract item (\w+)\.", task).group(1)
+        position = sum(1 for m in messages if m["role"] == "assistant")
+        if position == 0:
+            self.tasks[item] += 1
+        last = messages[-1]
+        if last["role"] == "tool" and any(w in last["content"] for w in ('"queued"', '"refused"')):
+            return self._reply(("cannot_repair", {"reason": "the researcher has to decide this"}))
+        tasks = SCRIPT.get(item, [])
+        steps = tasks[min(self.tasks[item], len(tasks)) - 1] if tasks else []
+        return self._reply(
+            *(steps[position] if position < len(steps) else [("finish", {"note": "done"})])
+        )
+
+    def _reply(self, *calls: tuple[str, dict[str, Any]]) -> Reply:
+        built = []
+        for name, args in calls:
+            self._ids += 1
+            built.append(ToolCall(f"call-{self._ids}", name, json.dumps(args)))
+        return Reply(tool_calls=tuple(built), usage=Usage(10, 5))
+
+
+async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedModel]:
+    model = ScriptedModel()
+    h = EngineHarness(
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        settings=world.FAST,
+    )
+    h.platform.job_handler = world.host(world.make_frame())
+    return await h.start(), model
+
+
+def create_inputs(h: EngineHarness, snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
+    body = json.dumps(snapshot or world.snapshot_dict()).encode()
+    refs = [
+        h.platform.add_input(world.SNAPSHOT_SCHEMA, body, "in-snapshot"),
+        h.platform.add_input(world.SET_SCHEMA, json.dumps(world.set_dict()).encode(), "in-set"),
+    ]
+    params = {
+        "dataset": {
+            "original_filename": "so.csv",
+            "dataset_version_id": "dv-1",
+            "sha256": world.FILE_SHA,
+        }
+    }
+    return {"params": params, "artifacts": refs}
+
+
+async def drive(h: EngineHarness, policy: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Approve every question the run asks until it ends; its last state and the question count."""
+    run = await h.create("light", inputs=create_inputs(h), permission_policy=policy)
+    asked = 0
+    for _ in range(900):
+        state = await h.state(run)
+        if state["phase"] in ("published", "failed", "cancelled"):
+            break
+        if state["phase"] == "awaiting_researcher":
+            answered = await h.answer(
+                run, state["open_gate"]["gate_id"], action="answer", option_id="approve"
+            )
+            assert answered.status_code == 200, answered.text
+            asked += 1
+        await asyncio.sleep(0.02)
+    else:
+        pytest.fail("the run did not end")
+    if state["phase"] == "published":
+        await h.wait_delivered(run)
+    return state, asked
+
+
+def uploaded(h: EngineHarness) -> dict[str, tuple[Any, bytes]]:
+    return {m.filename: (m, c) for m, c in h.platform.artifacts.values()}
+
+
+def last_states(h: EngineHarness) -> dict[str, str]:
+    return {
+        e.payload["key"]: e.payload["state"] for e in h.platform.of_type("experiment_design.item")
+    }
+
+
+async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_path):
+    h, model = await start(tmp_path)
+    async with h:
+        state, asked = await drive(h, PRESENT)
+    assert state["phase"] == "published", state
+    assert asked == 2  # the estimands and the lock
+    states = last_states(h)
+    assert len(states) == 9 and set(states.values()) == {"green"}, states
+    files = uploaded(h)
+    assert set(files) == {
+        "exp_plan.md",
+        "experiment_index.json",
+        "analysis_plan.json",
+        "lock.json",
+        "sap.md",
+        "preregistration.md",
+        "rehearsal.json",
+        "release_log.json",
+        "design_diagnosis.json",
+    }
+    meta, plan_bytes = files["exp_plan.md"]
+    assert meta.primary and meta.schema_id == names.EXP_PLAN and meta.metadata["gaps"] == []
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    assert plan_bytes.decode() == render_sap(plan) == files["sap.md"][1].decode()
+    index = json.loads(files["experiment_index.json"][1])
+    assert index["plan_sha256"] == hashlib.sha256(plan_bytes).hexdigest()
+    assert [e["experiment_id"] for e in index["experiments"]] == ["H1-main", "H2-main", "H3-main"]
+    lock = Lock.model_validate(json.loads(files["lock.json"][1]))
+    assert lock.locked_by == "researcher" and lock.split_digest == "e" * 64
+    assert files["lock.json"][0].schema_id == names.LOCK
+    assert render_sap(plan) == render_sap(AnalysisPlan.model_validate(plan.model_dump()))
+
+
+async def test_the_methodologist_reviews_the_plan_and_a_blocking_finding_is_a_known_risk(
+    tmp_path,
+):
+    h, model = await start(tmp_path)
+    statement = world.set_dict()["hypotheses"][0]["statement"]
+    model.review = {
+        "findings": [
+            {
+                "category": "estimand",
+                "severity": "blocking",
+                "anchor": "hypotheses",
+                "evidence": statement,
+                "failure_scenario": "the estimand answers another question",
+                "fix": "restate the estimand",
+            }
+        ]
+    }
+    async with h:
+        state, _ = await drive(h, PRESENT)
+        assert state["phase"] == "published", state
+        gaps = uploaded(h)["exp_plan.md"][0].metadata["gaps"]
+    [path] = list(h.runs_root.rglob("review.json"))
+    review = json.loads(path.read_text(encoding="utf-8"))
+    [finding] = review["findings"]
+    assert finding["anchor"] == "plan.hypotheses" and finding["verification"] == "confirmed"
+    assert [r["anchor"] for r in review["known_risks"]] == ["plan.hypotheses"]
+    assert "known risk at plan.hypotheses: the estimand answers another question" in gaps
+    assert model.reviewed[0].startswith("OBJECT plan" + chr(10) + "[hypotheses.0.")
+
+
+async def test_the_twin_is_outcome_blind_and_the_releases_are_logged(tmp_path):
+    h, _ = await start(tmp_path)
+    async with h:
+        await drive(h, PRESENT)
+    # one table job releases the level labels, one asks for every release of the diagnosis
+    assert len(h.platform.jobs) == 2
+    for job in h.platform.jobs:
+        for call in job.table.calls:
+            assert call.op == "relations"
+            assert not set(call.args["related"]) & {"JobSat", "ConvertedCompYearly"}
+    log = json.loads(uploaded(h)["release_log.json"][1])
+    assert [r["id"] for r in log] == [f"release-{i}" for i in range(1, len(log) + 1)]
+    assert log[0]["columns"] == ["RemoteWork"] and log[0]["population"] == []
+    assert [r["columns"] for r in log[:2]] == [["RemoteWork"], ["AISelect"]]
+    assert log[0]["job_id"] == log[1]["job_id"]
+    assert all(r["job_id"] == log[2]["job_id"] for r in log[2:])
+
+
+async def test_two_renders_of_the_locked_plan_are_identical_across_runs(tmp_path):
+    first, _ = await start(tmp_path / "a")
+    second, _ = await start(tmp_path / "b")
+    async with first:
+        await drive(first, PRESENT)
+    async with second:
+        await drive(second, PRESENT)
+    a, b = uploaded(first), uploaded(second)
+    assert a["exp_plan.md"][1] == b["exp_plan.md"][1]
+    assert a["preregistration.md"][1] == b["preregistration.md"][1]
+
+
+async def test_an_away_researcher_leaves_the_plan_open_as_a_gap(tmp_path):
+    h, _ = await start(tmp_path)
+    async with h:
+        state, asked = await drive(h, AWAY)
+    assert state["phase"] == "published" and asked == 0
+    files = uploaded(h)
+    assert "lock.json" not in files
+    meta, _ = files["exp_plan.md"]
+    # nobody locks for the researcher: the first pinned action waits, and the lock after it
+    assert "ready_to_define_estimand" in meta.metadata["gaps"]
+    assert any(g.startswith("estimands:") for g in meta.metadata["gaps"])
+    assert "experiment_index.json" not in files  # no program exists yet
+    actions = [e.payload for e in h.platform.of_type("experiment_design.action")]
+    assert any(
+        a["action"].endswith("define_estimand") and a["outcome"] == "queued" for a in actions
+    )

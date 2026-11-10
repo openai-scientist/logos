@@ -1,0 +1,216 @@
+"""The interpretation table: what each outcome of the test means, fixed before the data."""
+
+import re
+from typing import Any
+
+from logos_contract.handoff import NextStepKind
+
+VERDICTS = ("supported", "trivial", "contradicted", "equivalent", "inconclusive", "not_computed")
+
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_REF = re.compile(r"\{\{ref:[^}]*\}\}")
+_NEXT_STEPS = {step.value for step in NextStepKind}
+
+_NEXT_STEP = {
+    "supported": NextStepKind.write_paper,
+    "trivial": NextStepKind.write_paper,
+    "contradicted": NextStepKind.write_paper,
+    "equivalent": NextStepKind.write_paper,
+    "inconclusive": NextStepKind.collect_more_data,
+    "not_computed": NextStepKind.revise_plan,
+}
+
+
+def _ref(hid: str, field: str) -> str:
+    return "{{ref:" + f"{hid}.{field}" + "}}"
+
+
+def _equivalence_rows(hid: str, lead: str, exploratory: bool) -> list[dict[str, Any]]:
+    """The table of a hypothesis that predicts no effect beyond the SESOI (direction "≈ 0"). The
+    six verdicts keep their names: ``supported`` is equivalence, ``contradicted`` is an effect
+    beyond the margin, ``trivial`` and ``equivalent`` have no separate meaning."""
+    estimate, interval, sesoi = _ref(hid, "estimate"), _ref(hid, "interval"), _ref(hid, "sesoi")
+    never = {"never": True}
+    return [
+        {
+            "verdict": "supported",
+            "condition": {"interval_within_sesoi": True},
+            "statement": (
+                f"{lead}The data support the hypothesis: the estimate is {estimate} with interval "
+                f"{interval}, and the whole interval lies inside the margin of {sesoi} around "
+                "zero, so the effect is equivalent to none."
+            ),
+            "next_step": (NextStepKind.replicate if exploratory else _NEXT_STEP["supported"]).value,
+        },
+        {
+            "verdict": "trivial",
+            "condition": never,
+            "statement": (
+                f"{lead}This verdict does not apply: the hypothesis predicts no effect beyond the "
+                "margin, so a small effect inside the margin is the supported case."
+            ),
+            "next_step": _NEXT_STEP["trivial"].value,
+        },
+        {
+            "verdict": "contradicted",
+            "condition": {"interval_outside_sesoi": True},
+            "statement": (
+                f"{lead}The data contradict the hypothesis: the estimate is {estimate} with "
+                f"interval {interval}, and the whole interval lies outside the margin of {sesoi} "
+                "around zero, so the effect is beyond the margin."
+            ),
+            "next_step": _NEXT_STEP["contradicted"].value,
+        },
+        {
+            "verdict": "equivalent",
+            "condition": never,
+            "statement": (
+                f"{lead}This verdict does not apply: equivalence is the supported verdict of a "
+                "hypothesis that predicts no effect beyond the margin."
+            ),
+            "next_step": _NEXT_STEP["equivalent"].value,
+        },
+        {
+            "verdict": "inconclusive",
+            "condition": {"otherwise": True},
+            "statement": (
+                f"{lead}The data do not settle the question: the estimate is {estimate} with "
+                f"interval {interval}, and the interval is neither inside nor outside the margin "
+                f"of {sesoi} around zero."
+            ),
+            "next_step": _NEXT_STEP["inconclusive"].value,
+        },
+        _not_computed(lead),
+    ]
+
+
+def _not_computed(lead: str) -> dict[str, Any]:
+    return {
+        "verdict": "not_computed",
+        "condition": {"estimate_available": False},
+        "statement": (
+            f"{lead}No estimate exists: the program and its declared fallbacks gave no "
+            "result, so the plan must be revised before the question can be answered."
+        ),
+        "next_step": _NEXT_STEP["not_computed"].value,
+    }
+
+
+def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str, Any]]:
+    """One row per verdict. Statements name values only through ``{{ref:...}}`` placeholders."""
+    estimate, interval = _ref(hid, "estimate"), _ref(hid, "interval")
+    sesoi, p_value = _ref(hid, "sesoi"), _ref(hid, "p_value")
+    direction = rule.get("direction", "> 0")
+    exploratory = label == "exploratory"
+    lead = "This result is exploratory. " if exploratory else ""
+    if direction == "≈ 0":
+        return _equivalence_rows(hid, lead, exploratory)
+    predicted = {"> 0": "positive", "< 0": "negative"}.get(direction, "either")
+    opposite = {"positive": "negative", "negative": "positive"}.get(predicted)
+
+    supported_step = NextStepKind.replicate if exploratory else _NEXT_STEP["supported"]
+    sign_clause = (
+        f"the sign is {predicted} as predicted"
+        if opposite
+        else "the hypothesis predicts a difference of either sign"
+    )
+    rows: list[dict[str, Any]] = [
+        {
+            "verdict": "supported",
+            "condition": {
+                "p_below_adjusted_alpha": True,
+                "sign": "predicted",
+                "interval_within_sesoi": False,
+            },
+            "statement": (
+                f"{lead}The data support the hypothesis: the estimate is {estimate} with interval "
+                f"{interval}, the p value {p_value} is below the adjusted level, {sign_clause}, "
+                f"and the interval is not inside the margin of {sesoi} around zero."
+            ),
+            "next_step": supported_step.value,
+        },
+        {
+            "verdict": "trivial",
+            "condition": {"p_below_adjusted_alpha": True, "interval_within_sesoi": True},
+            "statement": (
+                f"{lead}The effect is real but too small to matter: the estimate is {estimate} "
+                f"with interval {interval}, and the whole interval lies inside the margin of "
+                f"{sesoi} around zero."
+            ),
+            "next_step": _NEXT_STEP["trivial"].value,
+        },
+    ]
+    if opposite is None:
+        contradicted: dict[str, Any] = {
+            "verdict": "contradicted",
+            "condition": {"never": True},
+            "statement": (
+                f"{lead}This verdict does not apply: the hypothesis predicts a difference of "
+                "either sign, so no sign can contradict it."
+            ),
+        }
+    else:
+        contradicted = {
+            "verdict": "contradicted",
+            "condition": {"p_below_adjusted_alpha": True, "sign": "opposite"},
+            "statement": (
+                f"{lead}The data contradict the hypothesis: the estimate is {estimate} with "
+                f"interval {interval}, the p value {p_value} is below the adjusted level, and the "
+                f"sign is {opposite} while the hypothesis predicted a {predicted} sign."
+            ),
+        }
+    contradicted["next_step"] = _NEXT_STEP["contradicted"].value
+    rows.append(contradicted)
+    rows += [
+        {
+            "verdict": "equivalent",
+            "condition": {
+                "p_below_adjusted_alpha": False,
+                "equivalence_interval_within_sesoi": True,
+            },
+            "statement": (
+                f"{lead}The data show no effect that matters: the p value {p_value} is not below "
+                f"the adjusted level, and the equivalence interval lies inside the margin of "
+                f"{sesoi} around zero (estimate {estimate}, interval {interval})."
+            ),
+            "next_step": _NEXT_STEP["equivalent"].value,
+        },
+        {
+            "verdict": "inconclusive",
+            "condition": {"otherwise": True},
+            "statement": (
+                f"{lead}The data do not settle the question: the estimate is {estimate} with "
+                f"interval {interval} and the p value is {p_value}, and none of the other "
+                "verdicts holds."
+            ),
+            "next_step": _NEXT_STEP["inconclusive"].value,
+        },
+        _not_computed(lead),
+    ]
+    return rows
+
+
+def interpretation_problems(rows: list[dict[str, Any]], hid: str) -> list[str]:
+    problems: list[str] = []
+    seen = [row.get("verdict") for row in rows]
+    for verdict in VERDICTS:
+        count = seen.count(verdict)
+        if count != 1:
+            problems.append(f"{hid}: verdict {verdict} appears {count} times, it must appear once")
+    for row in rows:
+        verdict = row.get("verdict")
+        if verdict not in VERDICTS:
+            problems.append(f"{hid}: unknown verdict {verdict}")
+        statement = str(row.get("statement", ""))
+        if not statement.strip():
+            problems.append(f"{hid}: the statement of {verdict} is empty")
+        numbers = _NUMBER.findall(_REF.sub(" ", statement))
+        if numbers:
+            problems.append(
+                f"{hid}: the statement of {verdict} has number {numbers[0]} outside a placeholder"
+            )
+        if row.get("next_step") not in _NEXT_STEPS:
+            problems.append(f"{hid}: the next step of {verdict} is not a valid next step")
+        if not isinstance(row.get("condition"), dict) or not row.get("condition"):
+            problems.append(f"{hid}: the condition of {verdict} is missing")
+    return problems

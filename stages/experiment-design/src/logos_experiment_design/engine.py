@@ -1,60 +1,163 @@
-"""The experiment-design engine: six steps, their loops and gates, and the artifacts they make.
+"""The experiment design engine: turn the selected hypotheses into an analysis plan whose program
+already ran on a twin of the data, on the common stage harness. Read this file to know the whole
+flow.
 
-    understand -> ground -> design -> critique -> verify -> lock
+    snapshot + hypothesis set -> estimands -> protocols -> causal diagrams -> programs
+         -> decision rules -> robustness -> design diagnosis on a twin -> external validation
+         -> lock
 
-Read this file to know what the engine does; the science of each step is in ``steps/``.
+Code runs the prelude (``prelude.py``): it reads the dataset snapshot and the hypothesis set and
+derives the objects the checks work from. An agent repairs one contract item at a time with the
+tools of ``tools/``; every item is a check on the workspace (``items.py``), and the run ends when
+none is red or the budget is spent. What is still open is published as a gap.
+
+The program of a hypothesis is a row of the analysis registry. Its design diagnosis runs on a
+twin built only from aggregates the data host releases through one table job (``releases.py``);
+no aggregate that relates a variable to an outcome is ever asked, so the result stays open until
+the plan is locked. Code builds the family structure, the interpretation table, the figure
+slots, the renders and the paper rehearsal (``plan.py``, ``report/``). The lock is the
+researcher's pinned action, as is the estimand: while the researcher is away they wait and the run
+ends with the gap ``ready_to_define_estimand`` or ``ready_to_lock_plan``.
+
+``handoff.py`` builds the published files: ``exp_plan.md`` (the statistical analysis plan, the
+primary artifact), the experiment index, the analysis plan, the lock when locked, the two renders,
+the rehearsal, the release log and the design diagnosis.
 """
 
-from functools import partial
+from __future__ import annotations
+
 from importlib import metadata
-from pathlib import Path
 
-from logos_contract import (
-    EXPERIMENT_DESIGN_EXP_PLAN,
-    EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
-    EXPERIMENT_DESIGN_RESOURCES,
-    HYPOTHESIS_HYPOTHESES,
-    REVIEW_FINDINGS,
-    REVISION_DIFF,
-    REVISION_RESPONSE,
-    GateAnswer,
-    GateKind,
-    InteractionMode,
-    Phase,
-    ResearchProfile,
-)
-from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD, HYPOTHESIS_EVIDENCE
-from logos_engine import (
-    REVIEW_FINDINGS_FILE,
-    REVISION_DIFF_FILE,
-    REVISION_RESPONSE_FILE,
-    EngineSpec,
-    GateSpec,
-    RunContext,
-    Step,
-)
+from logos_contract import PLATFORM_DATASET
+from logos_engine import EngineSpec
+from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
 
-from logos_experiment_design.config import ExperimentDesignSettings
-from logos_experiment_design.data_card import is_analysis
-from logos_experiment_design.publication.findings import (
-    PLAN_DRAFT,
-)
-from logos_experiment_design.publication.plan import open_findings_summary
-from logos_experiment_design.steps import critique, design, ground, lock, understand, verify
-from logos_experiment_design.steps.common import record_reply, refine_reserve
-from logos_experiment_design.vocabulary import (
-    ACTIVITY_TYPES,
-    INTEGRATIONS,
-    OPTIONAL_INTEGRATIONS,
-    PROFILES,
-)
-from logos_experiment_design.workspace import Workspaces, reuse_workspace
+from logos_experiment_design import handoff, names
+from logos_experiment_design.guards import GUARDS
+from logos_experiment_design.items import CONTRACT
+from logos_experiment_design.prelude import PRELUDE
+from logos_experiment_design.review import METHODOLOGIST, OBJECT
+from logos_experiment_design.settings import ExperimentDesignSettings
+from logos_experiment_design.tools import ACTIONS, design_tools
 
-ENGINE_KEY = "experiment_design"
-PLAN = "exp_plan.md"
-RESOURCES = "resources.json"
-INDEX = "experiment_index.json"
-REVIEW_MODES = frozenset({InteractionMode.light})
+ENGINE_KEY = names.ENGINE_KEY
+
+SYSTEM_PROMPT = """\
+You turn selected hypotheses into an analysis plan that is locked before anyone looks at the
+data. You repair one contract item at a time with your tools; code checks every item and tells
+you what is missing. You never see a data row. Numbers, the family structure, the interpretation
+table, the figure slots, the renders, the twin and the whole design diagnosis come from code,
+never from your text.
+
+The objects are "hypotheses", "hypothesis_variables" (the dictionary rows of the hypotheses'
+variables and the names of every other column; variable_rows gives the row of any other column),
+"families" (the registry families
+that fit each hypothesis), "measures" (for each hypothesis, the effect measures a program can
+estimate, each with its families, whether they adjust for covariates and the outcome transform
+they need), "limits", "split", "plan_requirements", "population_requirements" and
+"validation_sources". Read
+with read_object only the objects the item at hand needs; contract_status tells what is missing.
+
+- Estimands: call show_levels for the categorical exposures first; the contrast levels must be
+  labels it returned. define_estimands defines the estimand of every hypothesis in one call (the
+  researcher approves it): population, exposure variable with its contrast (a numeric scale
+  exposure takes "per unit"; a categorical exposure takes [reference, comparison], two different
+  levels), outcome variable with its transform (log or none), the handling of intercurrent
+  events (strategy and note), the effect_measure and the summary measure. The
+  effect_measure is the metric of the effect and the scale of the SESOI. Each family produces
+  one metric: mean_difference (mean difference), a12_minus_half (rank difference), eta_squared
+  (anova), epsilon_squared (kruskal), linear_coefficient (linear regression), log_odds_ratio
+  (logistic, ordinal regression, Fisher exact), likelihood_ratio (multinomial regression),
+  cramers_v (chi-square), difference_of_proportions (two proportion), log_discordant_ratio
+  (McNemar), pearson_r and spearman_rho. An ordinal regression gives a log odds ratio, never
+  points of the outcome: choose the effect_measure of the family you will use, and write the
+  summary measure in words that agree with it. Read "measures" first: the effect_measure must be
+  one it lists for the hypothesis, and for a causal hypothesis with covariates one that a family
+  adjusting for covariates estimates (an adjusted mean difference in points of a rated outcome is
+  the linear_coefficient of linear_regression after a scale_mean transform). The exposure and
+  outcome are the hypothesis's own, and all fields are non-empty.
+- Protocols: one per hypothesis with the fields of its claim type. A causal claim states the
+  target trial it emulates (eligibility, treatment_strategies, assignment, time_zero, follow_up,
+  outcome, causal_contrast, assumptions); an association claim states population, variables,
+  summary; a prediction claim states population, predictors, outcome, performance. A causal claim
+  has no exposure or covariate measured after the outcome (time axis after).
+- Causal diagrams: every causal claim has a diagram (set_dag). The adjustment set is measured,
+  holds no descendant of the exposure and blocks every backdoor path from the exposure to the
+  outcome; code checks it by d-separation. The covariates of the program are exactly the
+  adjustment set.
+- Programs: set_program picks a registry family from "families" for each hypothesis; only registry
+  families exist, and Analyst code is not available. When no family fits, call cannot_repair. The
+  dictionary lists no levels: call show_levels for a categorical variable before you name a
+  reference level, an event level or a population level, and use the labels it returns. Never filter
+  on an outcome (a population filter on an outcome, or on a source of its score, is refused; a range
+  restriction on an outcome belongs in the dataset stage's cleaning recipe). Covariates are read
+  only by linear, logistic, ordinal and multinomial regression: a hypothesis with a non-empty
+  adjustment set needs one of them, and every other family has no covariates. Mean difference, rank
+  difference, linear, logistic and ordinal regression, two proportion and Fisher exact compare
+  exactly two exposure levels: keep the estimand's two contrast levels with a population filter on
+  the exposure; anova and kruskal need three or more. A categorical exposure on a two-level family
+  needs reference_level, equal to the estimand's reference level; logistic regression and Fisher
+  exact need event_level, a label of the outcome (when a binarize transform makes the outcome, its
+  labels are "0" and "1" and event_level is "1"). A population filter on the exposure keeps the
+  reference level and the estimand's contrast levels. Never binarize the exposure, or collapse its
+  contrast levels, when the estimand's contrast names two levels: the transform renames them and the
+  program no longer computes. Ordinal regression with many covariate levels is slow and may not
+  finish inside the diagnosis time cap: keep the covariates few. Code takes the exposure and outcome
+  from the estimand. Every plan requirement of the snapshot on a program variable that is no outcome
+  becomes a population filter; a requirement on an outcome is never a filter (code records it in the
+  plan as a limitation). Every population requirement of the snapshot's question map
+  ("population_requirements") becomes a population filter on its column in every program, with
+  the levels the population names. Logistic, ordinal and multinomial regression, which may not
+  converge, declare a not_converged fallback. A family that needs a number as the outcome refuses a
+  column whose measure is ordinal: add the transform {"kind": "scale_mean", "variables": ["X"],
+  "into":
+  "X_score"} and use X_score as the outcome. A scale_mean or scale_sum transform needs a column
+  whose labels are numbers: for a column with word labels use ordinal regression and a
+  log_odds_ratio estimand. The estimand's log outcome needs a log transform of the outcome. The
+  family of the main program must produce the estimand's effect_measure; set_program refuses another
+  family and names the families that fit (a robustness fork may use another family).
+- Decision rules: the SESOI is read on the estimand's effect_measure, which is the metric of the
+  program's family (mean difference and linear
+  coefficient in outcome units; logistic and ordinal regression in log odds ratio; rank
+  difference as a probability minus one half; anova and kruskal as shares of variance;
+  correlations as r), so state it on that scale. set_decision_rule names the metric. sesoi_source
+  must describe the value on that metric (half a point is 0.5 only for a difference in outcome
+  units, not for a log odds ratio). A bounded metric has bounds no data reaches, and the SESOI lies
+  strictly inside them: a12_minus_half in (-0.5, 0.5), pearson_r, spearman_rho and
+  difference_of_proportions in (-1, 1), cramers_v, eta_squared and epsilon_squared in (0, 1). The
+  SESOI is above zero and states its source; the direction equals the
+  hypothesis's prediction ("> 0", "< 0", "!= 0", or "≈ 0" for no effect beyond the SESOI). The
+  label is exploratory exactly when the diagnosed power at the SESOI is below min_power;
+  run_diagnosis tells which label each hypothesis must have. A new SESOI, a new direction or a new
+  program needs a new diagnosis.
+- Robustness: at least one fork per hypothesis that computes on the twin, a negative control that
+  is a dictionary column and no outcome of any hypothesis (or the reason there is none), the
+  confounding E-value sensitivity analysis for a causal claim, and a complete-case note. Every
+  fork is compiled on the main program's population (the twin holds only those rows), so a fork
+  cannot widen the population: its filter on the exposure keeps no level the main program drops.
+- Design diagnosis: run_diagnosis builds a twin from aggregates the data host releases, then
+  measures planted-effect recovery, the permutation false-positive rate, power at the SESOI, bias,
+  coverage and the golden output. The primary hypothesis is diagnosed at alpha, each secondary at
+  alpha divided by the number of secondary hypotheses (the Bonferroni bound of the Holm level). For
+  "≈ 0" the power is the share of null twins whose 95 % interval lies inside minus to plus the
+  SESOI, and the false-positive rate (inside the band with the effect at the SESOI) may not
+  exceed fpr_high. A program whose estimate has no interval (multinomial regression) is diagnosed
+  on power and false-positive rate only. The twin is outcome-blind: you never ask for a relation
+  with an outcome, and the tool never does. run_diagnosis returns the stored diagnosis, computing
+  nothing, when the program and the decision rule have not changed. A diagnosis stopped at its
+  time cap or below the counts the limits name is not met; make the program cheaper (fewer
+  covariates or levels, or a cheaper family).
+- External validation: with a validation source, each hypothesis maps the variables of its
+  program to the validation columns the snapshot's harmonisation paired. A covariate the
+  harmonisation does not pair (or a column only a covariate's transform reads) is left out of the
+  validation (code records it). When the exposure, the outcome or a filter variable of a
+  hypothesis has no counterpart in the source, the hypothesis needs no external validation, and an
+  entry for it is ignored and left out of the plan.
+- Lock: lock_plan is the researcher's action. Code builds the figure slots, the renders and the
+  rehearsal and checks them first. After the lock no tool changes the plan.
+
+When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item, say
+so with cannot_repair. Finish when the item you were given is met."""
 
 
 def _version() -> str:
@@ -64,174 +167,34 @@ def _version() -> str:
         return "0+unknown"
 
 
-def _comment_text(answer: GateAnswer) -> str:
-    lines = [
-        f"- [{f.anchor.locator}] {f.issue}" + (f" - {f.suggestion}" if f.suggestion else "")
-        for f in answer.findings
-    ]
-    return "\n".join(
-        [*([answer.text.strip()] if answer.text and answer.text.strip() else []), *lines]
-    )
-
-
-def _who(answer: GateAnswer) -> str:
-    named = answer.decided_by and answer.decided_by.strip()
-    return named if answer.actor == "user" and named else "system"
-
-
-def build_spec(
-    workspace_root: Path,
-    *,
-    max_refinements: int = 2,
-) -> EngineSpec:
-    """``workspace_root`` is the engine ``runs_root``: each run keeps its science workspace
-    in ``<runs_root>/<engine_run_id>/workspace``. ``max_refinements`` bounds each revision and
-    reframe edge; the request limit ``max_auto_revisions`` is the finer limit inside the steps."""
-    spaces = Workspaces(workspace_root)
-
-    def resources_payload(ctx: RunContext):
-        names = [RESOURCES] if ctx.exists("ground", RESOURCES) else []
-        prompt = "Review the proposed datasets, benchmarks and baselines before the design starts."
-        return prompt, names
-
-    def resources_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
-        text = _comment_text(answer) if answer.action == "comment" else ""
-        if not text.strip():
-            return None
-        run = spaces.open(ctx, listen=False)
-        with run.store.execution():
-            run.store.event("resources.comment", {"text": text})
-        return "ground"
-
-    def plan_payload(ctx: RunContext):
-        run = spaces.open(ctx, listen=False)
-        store = run.store
-        if store.state.review_complete and store.valid(5) and not run.stopped:
-            return "Review the experiment plan", [PLAN_DRAFT]
-        prompt = (
-            "The independent review did not pass. Approve the plan with its open findings "
-            "or request changes.\nOpen findings:\n" + open_findings_summary(store)
-        )
-        return prompt, [PLAN_DRAFT]
-
-    def plan_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
-        run = spaces.open(ctx, listen=False)
-        who = _who(answer)
-        with run.store.execution():
-            store = run.store
-            if answer.action != "comment":
-                record_reply(
-                    run, action="APPROVE", text="Approved on the platform.", researcher=who
-                )
-                store.update(approval="approved")
-                return None
-            text = _comment_text(answer)
-            if not text.strip():
-                return None
-            if not ctx.passes_left("critique"):
-                # The runner declines the back edge: keep the plan the researcher reviewed.
-                store.event(
-                    "workflow.stop",
-                    {
-                        "reason": "the researcher asked for changes but the revision allowance "
-                        "is used up: " + text
-                    },
-                )
-                return None
-            reserve = refine_reserve("REQUEST_CHANGES", run.cfg.task_max_tokens, profiled=True)
-            if run.cfg.budget.remaining < reserve:
-                reason = (
-                    "the researcher asked for changes but the token allowance does not cover "
-                    "a revision"
-                )
-                store.event("workflow.stop", {"reason": reason})
-                return None
-            record_reply(run, action="REQUEST_CHANGES", text=text, researcher=who)
-            store.archive_from(4)
-            store.update(stage=4)
-            return "critique"
-
-    loops = max_refinements
-    return EngineSpec(
+def build_spec() -> EngineSpec:
+    harness = HarnessSpec(
         engine_key=ENGINE_KEY,
-        settings_model=ExperimentDesignSettings,
+        repair_turns=20,
         version=_version(),
-        steps=[
-            Step("understand", "Understand", Phase.drafting, partial(understand.run, spaces)),
-            Step("ground", "Ground", Phase.drafting, partial(ground.run, spaces)),
-            Step("design", "Design", Phase.drafting, partial(design.run, spaces)),
-            Step("critique", "Critique & Refine", Phase.reviewing, partial(critique.run, spaces)),
-            Step("verify", "Verify", Phase.reviewing, partial(verify.run, spaces)),
-            Step("lock", "Lock", Phase.reviewing, partial(lock.run, spaces)),
+        contract=CONTRACT,
+        prelude=PRELUDE,
+        tools=design_tools(),
+        actions=ACTIONS,
+        guards=GUARDS,
+        reviewers=[METHODOLOGIST],
+        system_prompt=SYSTEM_PROMPT,
+        # The Platform seals the exact bytes of the plan; the experiment index names them by hash.
+        handoff=(names.EXP_PLAN_FILE, names.EXP_PLAN),
+        build_handoff=handoff.build_exp_plan,
+        input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET, PLATFORM_DATASET],
+        settings_model=ExperimentDesignSettings,
+        review_object=OBJECT,
+        fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
+        outputs=[
+            (names.EXPERIMENT_INDEX_FILE, names.EXPERIMENT_INDEX, handoff.build_experiment_index),
+            (names.ANALYSIS_PLAN_FILE, names.ANALYSIS_PLAN, handoff.build_analysis_plan),
+            (names.LOCK_FILE, names.LOCK, handoff.build_lock),
+            (names.SAP_FILE, names.SAP, handoff.build_sap),
+            (names.PREREGISTRATION_FILE, names.PREREGISTRATION, handoff.build_preregistration),
+            (names.REHEARSAL_FILE, names.REHEARSAL, handoff.build_rehearsal),
+            (names.RELEASE_LOG_FILE, names.RELEASE_LOG, handoff.build_release_log),
+            (names.DESIGN_DIAGNOSIS_FILE, names.DESIGN_DIAGNOSIS, handoff.build_design_diagnosis),
         ],
-        edges={
-            "ground": ["ground"],
-            "critique": ["critique", "understand"],
-            "verify": ["critique", "understand"],
-        },
-        max_loops={
-            ("ground", "ground"): 2,
-            ("critique", "critique"): loops,
-            ("critique", "understand"): loops,
-            # One more than the automatic bound: a researcher change request at the last gate.
-            ("verify", "critique"): loops + 1,
-            ("verify", "understand"): loops,
-        },
-        gates=[
-            GateSpec(
-                key="resources_review",
-                kind=GateKind.artifact_review,
-                after_step="ground",
-                modes=REVIEW_MODES,
-                payload=resources_payload,
-                apply=resources_apply,
-                # One dataset the researcher uploaded (data role "analysis") needs no review.
-                when=lambda ctx: ctx.exists("ground", RESOURCES) and not is_analysis(ctx),
-            ),
-            GateSpec(
-                key="plan_review",
-                kind=GateKind.artifact_review,
-                after_step="verify",
-                modes=REVIEW_MODES,
-                payload=plan_payload,
-                apply=plan_apply,
-            ),
-        ],
-        primary_artifact=PLAN,
-        output_schemas={
-            PLAN: EXPERIMENT_DESIGN_EXP_PLAN,
-            PLAN_DRAFT: EXPERIMENT_DESIGN_EXP_PLAN,
-            RESOURCES: EXPERIMENT_DESIGN_RESOURCES,
-            INDEX: EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
-            REVIEW_FINDINGS_FILE: REVIEW_FINDINGS,
-            REVISION_DIFF_FILE: REVISION_DIFF,
-            REVISION_RESPONSE_FILE: REVISION_RESPONSE,
-        },
-        input_schemas=[
-            HYPOTHESIS_HYPOTHESES,
-            HYPOTHESIS_EVIDENCE,
-            REVIEW_FINDINGS,
-            DATASET_DATA_CARD,
-            DATASET_BRIEF,
-        ],
-        profiles=[ResearchProfile(**p) for p in PROFILES],
-        integrations=list(INTEGRATIONS),
-        optional_integrations=list(OPTIONAL_INTEGRATIONS),
-        activity_types=[
-            *ACTIVITY_TYPES,
-            f"{ENGINE_KEY}.assumption",
-            f"{ENGINE_KEY}.step_retry",
-            f"{ENGINE_KEY}.decision",
-            f"{ENGINE_KEY}.decision.usage_assumed",
-            f"{ENGINE_KEY}.agent.turn",
-            f"{ENGINE_KEY}.agent.tool",
-            f"{ENGINE_KEY}.agent.done",
-            f"{ENGINE_KEY}.agent.usage_assumed",
-            f"{ENGINE_KEY}.ask_user",
-            f"{ENGINE_KEY}.ask_user_answered",
-        ],
-        auto_revision=True,
-        reuses_prior_run=True,
-        reuse_prior=reuse_workspace,
-        revise_entry="critique",
     )
+    return to_engine_spec(harness)
