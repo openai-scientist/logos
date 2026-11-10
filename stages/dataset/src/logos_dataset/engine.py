@@ -38,7 +38,7 @@ from logos_engine.harness import (
     to_engine_spec,
 )
 
-from logos_dataset import documents, handoff, items, names, plain, progress, screen, story
+from logos_dataset import documents, handoff, items, mapping, names, plain, progress, story
 from logos_dataset.checkpoints import CHECKPOINTS, STAGE_REVIEW_HEADER
 from logos_dataset.guards import GUARDS
 from logos_dataset.prelude import PRELUDE
@@ -340,7 +340,7 @@ _ON_SOURCES = [
 _BY_CODE = {
     "dictionary": items.dictionary_call,
     "cleaning_recipe": items.requirement_call,
-    "question_map": items.population_call,
+    "question_map": items.question_call,
     "fitness": items.fitness_call,
 }
 #: The draft of a red item that code builds from the data card, for the agent to edit.
@@ -419,7 +419,7 @@ def build_spec() -> EngineSpec:
         outcomes=OUTCOMES,
         prelude=PRELUDE,
         tools=dataset_tools(),
-        settle=screen.settle,
+        settle=mapping.settle,
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,

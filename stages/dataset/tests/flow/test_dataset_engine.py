@@ -161,6 +161,7 @@ class ScriptedModel:
         self._ids = 0
         self.repair = RepairScript(script)
         self.structured: Counter[str] = Counter()
+        self.repair_tasks = 0  # the agent turns of the repair tasks
         self.seen: list[str] = []
         self.review: dict[str, Any] | None = {"findings": []}  # None: an answer nobody can read
         self.rounds: list[
@@ -203,6 +204,7 @@ class ScriptedModel:
         return Reply(tool_calls=tuple(built), usage=Usage(10, 5))
 
     def _repair(self, messages: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
+        self.repair_tasks += 1
         return self.repair.turn(messages)
 
     def _answer(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
@@ -210,6 +212,9 @@ class ScriptedModel:
         if "dataset-level fields" in system:
             self.structured["dataset"] += 1
             return {"unit_of_observation": "one survey respondent"}
+        if "link a researcher's question to the columns" in system:
+            self.structured["map"] += 1
+            return {"requirements": self.script.get("map_draft", MAP["requirements"])}
         assert "complete the data card of a research dataset" in system
         self.structured["describe"] += 1
         framed = user.split("Variables:\n", 1)[1].strip()
@@ -714,6 +719,7 @@ async def test_a_requirement_no_column_covers_gets_a_search_and_a_suggestion_fil
         "question_map": [
             [[("map_question", question_map)], [("define_outcome", {"column": "JobSat"})]]
         ],
+        "map_draft": question_map["requirements"],
         "gap_search": [[[search_gap]]],
     }
     search = Search(candidate("C7"))
@@ -750,6 +756,7 @@ async def test_a_question_no_column_can_answer_is_reviewed_and_the_run_still_pub
                 [("define_outcome", {"column": "JobSat"})],
             ]
         ],
+        "map_draft": requirements,
         "gap_search": [[[search_gap]]],
     }
     monkeypatch.setattr("logos_dataset.tools.public.discover", Search(candidate("C7")))
@@ -799,3 +806,21 @@ async def test_a_local_dataset_runs_to_the_same_snapshot_with_only_jobs(tmp_path
     assert two == one
     stored = [p.name for p in h.runs_root.rglob("*.parquet")]
     assert stored == ["tables.validation.parquet"]  # the primary table never reached the engine
+
+
+async def test_the_first_question_comes_before_any_agent_task(tmp_path):
+    h, model = await start(tmp_path)
+    async with h:
+        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
+        for _ in range(600):
+            state = await h.state(run)
+            assert state["phase"] not in ("published", "failed", "cancelled"), state
+            if state["phase"] == "awaiting_researcher":
+                break
+            await _tick()
+        else:
+            pytest.fail("no question came")
+        # code described the columns and a model drafted the map: no agent has worked yet
+        assert state["open_gate"]["header"] == "Audience"
+        assert (model.structured["describe"], model.structured["map"]) == (1, 1)
+        assert model.repair_tasks == 0

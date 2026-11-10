@@ -872,7 +872,7 @@ def test_the_dictionary_the_recipe_the_map_and_the_fitness_items_are_repaired_by
     assert keyed == {
         "dictionary": items.dictionary_call,
         "cleaning_recipe": items.requirement_call,
-        "question_map": items.population_call,
+        "question_map": items.question_call,
         "fitness": items.fitness_call,
     }
 

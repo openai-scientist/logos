@@ -38,6 +38,7 @@ from logos_dataset.tools.dictionary import DescribeArgs, undescribed
 from logos_dataset.tools.fitness import AcceptArgs
 from logos_dataset.tools.population import AskPopulationArgs
 from logos_dataset.tools.public import gap_labels, searched_gaps, searches
+from logos_dataset.tools.question import MapArgs, OutcomeArgs, outcome_refusal
 from logos_dataset.words import open_words
 from logos_dataset.workspace import (
     COVERAGES,
@@ -389,6 +390,41 @@ def check_question_map(ws: Workspace) -> CheckResult:
     if population.pending(ws):
         problems.append("the researcher has not been asked who the question is about")
     return _red(problems)
+
+
+#: The workspace object that holds the draft of the question map a model wrote before any agent
+#: task: ``{"requirements": [...]}``, or ``{"requirements": None}`` when none could be written.
+MAP_DRAFT = "map_draft"
+
+
+def _mapped_outcome(ws: Workspace) -> str | None:
+    """The one column the question map names as the outcome, or None."""
+    columns = {r["column"] for r in question_rows(ws) if r["kind"] == "outcome" and r["column"]}
+    return next(iter(columns)) if len(columns) == 1 else None
+
+
+def question_call(ws: Workspace) -> tuple[str, Any] | None:
+    """The next call of the question map that code makes: the map from the draft, then the
+    question about who the question is about, then the outcome the map names. A run that looks for
+    its own question in the data leaves the map and the outcome to the agent."""
+    if call := population_call(ws):
+        return call
+    if is_exploring(ws):
+        return None
+    if not question_rows(ws):
+        requirements = (ws.get(MAP_DRAFT) or {}).get("requirements")
+        question = str((ws.get("intent") or {}).get("objective") or "").strip()
+        if requirements and question:
+            return ("map_question", MapArgs(question=question, requirements=requirements))
+        return None
+    column = _mapped_outcome(ws)
+    if (
+        ws.get("outcome") is None
+        and column
+        and outcome_refusal(ws, {"column": column, "question_id": None}) is None
+    ):
+        return ("define_outcome", OutcomeArgs(column=column))
+    return None
 
 
 def population_call(ws: Workspace) -> tuple[str, AskPopulationArgs] | None:
