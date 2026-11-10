@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_execution.report.claims import FailedMust
@@ -18,6 +18,25 @@ _FLAG_REASONS = {
 _NO_POINT_FLAGS = frozenset({"fallback_used", "adjustment_dependent"})
 
 
+NOT_FRESH_REASON = (
+    "not fresh: earlier runs on this dataset file already saw the result of this claim"
+)
+
+
+def lose_not_fresh_point(found: Mapping[str, Any]) -> dict[str, Any]:
+    """``found`` (a grade) with one point less and the reason that earlier runs saw the claim;
+    ``found`` itself when it is grade D with no points or already carries that reason."""
+    if NOT_FRESH_REASON in found["reasons"] or found["points"] == 0:
+        return dict(found)
+    points = found["points"] - 1
+    return {
+        **found,
+        "grade": _GRADES.get(points, "D"),
+        "points": points,
+        "reasons": [*found["reasons"], NOT_FRESH_REASON],
+    }
+
+
 def grade(
     verdict: str,
     flags: Sequence[str],
@@ -26,10 +45,13 @@ def grade(
     limitations: Sequence[str] = (),
     failed_musts: Sequence[FailedMust] = (),
     notes: Sequence[str] = (),
+    flag_reasons: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The grade, its points and one reason for every point lost. A flag costs a point except
     ``fallback_used``, which is a declared, planned step, and ``adjustment_dependent``, a
-    comparison with other adjustment sets that is never the verdict. Each recorded limitation (a
+    comparison with other adjustment sets that is never the verdict. ``adjustment_flips`` costs a
+    point: a comparison set lies outside the planned interval. ``flag_reasons`` gives the reason of
+    a flag in place of the standard one. Each recorded limitation (a
     tipping point of the missing-data sensitivity analysis, or an imputation that failed) costs a
     point and its reason is the limitation's own text. Each failed requirement of an earlier stage
     costs a point and its reason is its own line; the grade then lists them under
@@ -54,7 +76,9 @@ def grade(
         if flag in _NO_POINT_FLAGS:
             continue
         points -= 1
-        reasons.append(_FLAG_REASONS.get(flag, f"flag raised: {flag}"))
+        reasons.append(
+            (flag_reasons or {}).get(flag) or _FLAG_REASONS.get(flag, f"flag raised: {flag}")
+        )
     for limitation in limitations:
         points -= 1
         reasons.append(f"missing-data sensitivity: {limitation}")

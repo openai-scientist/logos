@@ -12,6 +12,7 @@ from logos_analysis.program import significant
 from logos_engine import RunContext
 from logos_engine.harness import Workspace, load_views
 from logos_tables.harmonise import normalise_text
+from logos_tables.split import EXPLORATION, RESERVE
 
 from logos_execution import names, programs
 from logos_execution.data.candidates import reserve_only, untouched
@@ -41,6 +42,17 @@ from logos_execution.workspace import (
     validation_frame,
 )
 
+NO_ROWS_LEFT = (
+    "no rows left to test it: the scan chose this candidate on the same rows a test would use"
+)
+
+
+def rows_left_to_test(labels: np.ndarray) -> bool:
+    """Whether some rows differ from the rows the scan chose on. A scan reads the exploration rows,
+    or the confirmation rows when there are none; a split with neither exploration nor reserve rows
+    leaves the test only the rows that chose the candidate."""
+    return bool(((labels == EXPLORATION) | (labels == RESERVE)).any())
+
 
 def _statement(candidate: dict[str, Any], adjusted_for: list[str]) -> str:
     where = (
@@ -54,6 +66,14 @@ def _statement(candidate: dict[str, Any], adjusted_for: list[str]) -> str:
         f"({'higher' if candidate['estimate'] > 0 else 'lower'} {candidate['outcome']}){kept}. "
         "It was not planned; the reserve rows decide."
     )
+
+
+def card_adjustment(record: dict[str, Any], candidate: dict[str, Any]) -> list[str]:
+    """What the reserve rows and the validation source adjust for: the screen's fixed set, and the
+    columns tied to both sides when they weakened the candidate."""
+    tied = (candidate.get("attenuated") or {}).get("columns") or []
+    fixed = record["adjusted_for"][candidate["outcome"]]
+    return [c for c in dict.fromkeys([*fixed, *tied]) if c != candidate["exposure"]]
 
 
 def screen_exposures(ctx: RunContext, ws: Workspace) -> None:
@@ -91,9 +111,7 @@ def screen_exposures(ctx: RunContext, ws: Workspace) -> None:
     mains = {h["program"]["outcome"][0]: h["id"] for h in reversed(plan.hypotheses)}
     first = len(cards) + 1
     for index, candidate in enumerate(proposed, start=first):
-        adjusted_for = [
-            c for c in record["adjusted_for"][candidate["outcome"]] if c != candidate["exposure"]
-        ]
+        adjusted_for = card_adjustment(record, candidate)
         cards.append(
             {
                 "id": f"C{index}",
@@ -198,6 +216,7 @@ def confirm_cards(
     rows: np.ndarray,
     part: str,
     has_reserve: bool,
+    testable: bool,
     alpha: float,
     prior_reserve_tests: int,
     releases: list[dict[str, Any]],
@@ -213,24 +232,31 @@ def confirm_cards(
     family = max(limits.explore_max_candidates, 1) + max(prior_reserve_tests, 0)
     done: dict[str, dict[str, Any]] = {}
     for card in waiting:
-        found = fit_pair(
-            data.primary.loc[rows],
-            exposure=card["exposure"],
-            outcome=card["outcome"],
-            one=card["one"],
-            adjust=card["adjusted_for"],
-            categorical=nominal,
-            cluster=cluster,
-            min_rows=limits.scan_min_rows,
-            min_cell=limits.min_cell,
-        )
+        try:
+            if not testable:
+                raise ValueError(NO_ROWS_LEFT)
+            found = fit_pair(
+                data.primary.loc[rows],
+                exposure=card["exposure"],
+                outcome=card["outcome"],
+                one=card["one"],
+                adjust=card["adjusted_for"],
+                categorical=nominal,
+                cluster=cluster,
+                min_rows=limits.scan_min_rows,
+                min_cell=limits.min_cell,
+            )
+            blocked = None
+        except ValueError as error:  # the output firewall withheld the answer of the test
+            found, blocked = None, str(error)
         tier: str | None = None
         replication = None
         if found is None:
             test: dict[str, Any] = {
                 "candidate_id": card["id"],
                 "computed": False,
-                "reason": f"{card['exposure']} and {card['outcome']} do not have enough complete "
+                "reason": blocked
+                or f"{card['exposure']} and {card['outcome']} do not have enough complete "
                 f"rows on the {part} rows",
                 "p_adjusted": None,
             }
@@ -240,13 +266,16 @@ def confirm_cards(
             test["p_adjusted"] = significant(adjusted)
             if adjusted < alpha and test["sign_agrees"]:
                 tier = RESERVE_TIER
-        if tier is not None and not has_reserve:
+        if tier is not None:
             main = programs.main_program(plan, card["hypothesis_id"])
             candidate = {"program": main, "modifier": card["exposure"]}
+        if tier is not None and not has_reserve:
             tier = "unsealed_untouched" if untouched(candidate, releases) else "unsealed_touched"
         elif tier is not None:
             replication = _replicate(ctx, ws, card, alpha)
             tier = replication.get("tier") or tier
+            if tier == RESERVE_TIER and not untouched(candidate, releases):
+                tier = "unsealed_touched"  # a release already related the modifier on these rows
         done[card["id"]] = {
             "tier": tier,
             "iceman": None,
@@ -255,7 +284,9 @@ def confirm_cards(
                 "seed": None,
                 "test": test,
                 "replication": replication,
-                "outcome": f"tier {tier}" if tier else f"not confirmed on the {part} rows",
+                "outcome": f"tier {tier}"
+                if tier
+                else (NO_ROWS_LEFT if not testable else f"not confirmed on the {part} rows"),
             },
         }
     return done

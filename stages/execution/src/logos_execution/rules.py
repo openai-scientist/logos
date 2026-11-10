@@ -28,9 +28,10 @@ ENGINE = (
         "data.screen:plan_pairs",
     ),
     Rule(
-        "A pair that goes away when code also adjusts for up to five other columns tied to both "
-        "sides is listed as explained, never a candidate",
-        "data.screen:explained_by",
+        "When adjusting also for up to five other columns tied to both sides at least halves "
+        "the estimate of a pair, code says so and the reserve and validation tests adjust for "
+        "them too",
+        "data.screen:attenuation",
     ),
     Rule(
         "Code proposes every other pair under that level with an effect above scan_margin "
@@ -109,6 +110,7 @@ class Requirement(NamedTuple):
     level: str  # "must" | "should"
     status: str  # "check" | "guidance" | "different" | "missing"
     detail: str  # "module:function" for check; the reason for different or missing; "" for guidance
+    proof: str = ""  # "path::test" from the repo root: a test with reference value and violation
 
 
 class MethodCard(NamedTuple):

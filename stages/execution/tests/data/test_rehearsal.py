@@ -270,3 +270,78 @@ def test_a_column_is_described_with_the_setting_when_the_release_logged_a_null_m
     plan.design_diagnosis["releases"][0]["args"]["min_cell"] = None
     wider, _ = extend_card(plan, "H1", base, _snapshot(), frame, "site", 7)
     assert sorted(v.value for v in wider.variable("site").values) == ["e", "n", "s"]
+
+
+def _rare_in_the_population() -> pd.DataFrame:
+    """Level ``w`` of ``site`` is common over the table (62 rows), rare in group ``a`` (2)."""
+    group = ["a"] * 120 + ["b"] * 60
+    site = ["n"] * 70 + ["e"] * 46 + ["w"] * 2 + ["s"] * 2 + ["w"] * 60
+    return pd.DataFrame({"group": group, "site": site, "y": [float(i % 7) for i in range(180)]})
+
+
+def _site_release(plan: AnalysisPlan, population: list[dict]) -> None:
+    plan.design_diagnosis["releases"][0]["args"] = {
+        "columns": [
+            {"name": "group", "kind": "categorical", "levels": [], "missing": []},
+            {"name": "site", "kind": "categorical", "levels": [], "missing": []},
+            {"name": "y", "kind": "numeric", "levels": [], "missing": []},
+        ],
+        "related": [],
+        "population": population,
+        "min_cell": 3,
+        "max_levels": 10,
+    }
+
+
+def test_on_a_table_with_no_split_rare_levels_are_merged_over_the_population_rows(frame):
+    from logos_analysis.frame import build_analysis
+    from logos_contract.artifacts import RowFilter
+
+    table = _rare_in_the_population()
+    plan = _plan(frame)
+    population = [{"variable": "group", "levels": ["a"], "min": None, "max": None}]
+    _site_release(plan, population)
+    card = cards(plan, _snapshot(), table, 3)["H1"]
+    assert {v.value for v in card.variable("site").values if v.value in "nesw"} == {"n", "e"}
+    row = program(exposure=["site"], reference_level="n", population=[RowFilter(**population[0])])
+    keep = [True] * len(table)
+    used = build_analysis(table, card, row, pd.Series(keep).to_numpy(), 1).frame
+    assert len(used) == 120
+    assert (used["site"] == "w").sum() == 0  # "w" is merged here: 2 of the 120 rows
+    assert used["site"].str.startswith("<").sum() == 4
+
+    # control: with no population the same level is common and stays its own level
+    _site_release(plan, [])
+    whole = cards(plan, _snapshot(), table, 3)["H1"]
+    assert "w" in {v.value for v in whole.variable("site").values}
+
+
+TOKEN = "Zq7-cell-token-4417"
+
+
+def _leaking_relations(monkeypatch) -> None:
+    real = OPS["relations"]
+    monkeypatch.setitem(OPS, "relations", lambda f, a: {**real(f, a), "first": TOKEN})
+
+
+def test_a_release_answer_that_holds_a_cell_is_withheld_from_the_card_and_the_rehearsal(
+    frame, monkeypatch
+):
+    plan = _plan(frame)  # made before the table operation is replaced
+    _leaking_relations(monkeypatch)
+    # positive control: the token is in the raw answer of the operation
+    assert TOKEN in json.dumps(OPS["relations"](frame, ARGS))
+    (entry,) = rehearse(plan, _snapshot(), frame, 5)
+    assert entry["answer_equal"] is False and entry["golden_equal"] is False
+    assert entry["problem"] and "withheld" in entry["problem"]
+    assert cards(plan, _snapshot(), frame, 5) == {}
+    assert TOKEN not in json.dumps(entry)
+
+
+def test_a_withheld_answer_gives_no_card_extension(frame, monkeypatch):
+    plan = _plan(frame)
+    base = cards(plan, _snapshot(), frame, 5)["H1"]
+    _leaking_relations(monkeypatch)
+    with pytest.raises(ValueError, match="withheld") as raised:
+        extend_card(plan, "H1", base, _snapshot(), frame, "site", 5)
+    assert TOKEN not in str(raised.value)

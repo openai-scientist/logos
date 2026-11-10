@@ -12,6 +12,7 @@ from logos_contract import DatasetSnapshot, TableRecipe
 from logos_tables.masks import as_missing
 from logos_tables.ops import cleaned, stored
 from logos_tables.reading import read_dataset
+from logos_tables.recipe import kept_words
 from logos_tables.split import CONFIRMATION, EXPLORATION, PART_NAMES, RESERVE, split_labels
 
 from logos_execution.data.subgroups import declare_unit_column
@@ -44,8 +45,9 @@ def cleaning_recipe(snapshot: DatasetSnapshot) -> TableRecipe | None:
 def load_primary(path: Path, filename: str, snapshot: DatasetSnapshot) -> pd.DataFrame:
     """The primary table: the file as stored, empty cells and NA tokens missing, then the
     snapshot's cleaning recipe. This is the table the runner answers table jobs over."""
-    frame = as_missing(stored(read_dataset(path, filename).frame))
     recipe = cleaning_recipe(snapshot)
+    kept = kept_words(recipe.steps) if recipe is not None else None
+    frame = as_missing(stored(read_dataset(path, filename).frame), kept)
     return frame if recipe is None else cleaned(frame, recipe)
 
 
@@ -64,15 +66,27 @@ def split_unit(snapshot: DatasetSnapshot) -> str | None:
 
 def part_labels(frame: pd.DataFrame, snapshot: DatasetSnapshot) -> np.ndarray:
     """The part (exploration, confirmation or reserve) of every row of the primary table. A split
-    by unit draws once per unit of its column; ``frame`` must hold that column."""
+    by unit draws once per unit of its column; ``frame`` must hold that column.
+
+    The column whose units the analyses cluster by is the snapshot's ``analysis_unit``, declared
+    on the frame whether or not the split used it; a snapshot without the key leaves the column of
+    the split, or the one the table's names suggest."""
     sha256 = str(primary_source(snapshot)["sha256"])
     unit = split_unit(snapshot)
+    fractions = snapshot.split["fractions"]
     if unit is None:
-        return split_labels(len(frame), sha256, snapshot.split["fractions"])
-    if unit not in frame.columns:
+        labels = split_labels(len(frame), sha256, fractions, None, frame)
+    elif unit not in frame.columns:
         raise ValueError(f"the split is by unit {unit}, a column the primary table lacks")
-    declare_unit_column(frame, unit)
-    return split_labels(len(frame), sha256, snapshot.split["fractions"], frame[unit])
+    else:
+        declare_unit_column(frame, unit)
+        labels = split_labels(len(frame), sha256, fractions, frame[unit], frame)
+    if "analysis_unit" in snapshot.split:
+        analysed = snapshot.split["analysis_unit"] or None
+        if analysed is not None and analysed not in frame.columns:
+            raise ValueError(f"the analysis unit is {analysed}, a column the primary table lacks")
+        declare_unit_column(frame, analysed)
+    return labels
 
 
 def part_rows(labels: np.ndarray, part: str) -> np.ndarray:

@@ -15,9 +15,10 @@ from logos_execution.report.judge import P_FLOOR, REPORTED_ONLY, bad_diagnostics
 _SIGNIFICANT_DIGITS = 4
 _TIER_WORDS = {
     ConfirmationTier.replicated.value: "replicated: confirmed on the reserve rows and again on "
-    "the validation source. This is the strongest tier.",
-    ConfirmationTier.reserve.value: "reserve: confirmed on rows held back from the start. This "
-    "is a strong tier.",
+    "the validation source. Chance is unlikely to explain it; confounding is not tested by "
+    "this tier.",
+    ConfirmationTier.reserve.value: "reserve: confirmed on rows held back from the start. "
+    "Chance is unlikely to explain it; confounding is not tested by this tier.",
     ConfirmationTier.unsealed_untouched.value: "unsealed, untouched: checked only on rows that "
     "were already unsealed, with no earlier release about it. This tier is weaker than a "
     "reserve or replicated candidate.",
@@ -56,6 +57,7 @@ _FLAG_WORDS = {
     "permutation_disagrees": "the permutation p value and the model p value disagree",
     "fallback_used": "a declared fallback was used",
     "adjustment_dependent": "this result depends on the adjustment set",
+    "adjustment_flips": "a comparison set lies outside the interval of the planned set",
 }
 #: What a verdict says about the hypothesis, for a reader who has not met the verdict names.
 _PLAIN_VERDICT = {
@@ -159,6 +161,19 @@ def _sensitivity_lines(verdict: dict[str, Any], item: dict[str, Any]) -> list[st
     ]
 
 
+def _realised_power_lines(verdict: dict[str, Any]) -> list[str]:
+    """The power the plan diagnosed beside the power of the standard error the run got, both at
+    the SESOI; none when the verdict has no realised power."""
+    found = verdict.get("realised_power")
+    if not found:
+        return []
+    return [
+        "",
+        f"Power at the SESOI {found['sesoi']:.3g}: the plan diagnosed {found['planned']:.3g}; "
+        f"the standard error of this run ({found['se']:.3g}) gives {found['realised']:.3g}.",
+    ]
+
+
 def _not_fresh_lines(verdict: dict[str, Any]) -> list[str]:
     """Earlier runs on this dataset file that unsealed the claim; nothing on a first run."""
     label = verdict.get("not_fresh")
@@ -204,6 +219,7 @@ def _hypothesis_lines(
     )
     lines += comparisons or []
     lines += _sensitivity_lines(verdict, item)
+    lines += _realised_power_lines(verdict)
     lines += _not_fresh_lines(verdict)
     if result.get("not_computed"):
         lines += ["", f"Not computed: {result['not_computed']}"]
@@ -268,6 +284,11 @@ def _adjustment_lines(
         lines.append(
             _set_line(fork["name"], fork["program"].get("covariates") or [], entry.get("estimate"))
         )
+    verdict = next(
+        (v for v in bundle.verdicts if v["experiment_id"] == main.get("experiment_id")), {}
+    )
+    if verdict.get("adjustment_note"):
+        lines += ["", verdict["adjustment_note"]]
     return lines
 
 
@@ -495,17 +516,6 @@ def _screen_lines(bundle: EvidenceBundle) -> list[str]:
             + "; ".join(f"{p['exposure']} and {p['outcome']}" for p in copies)
             + "."
         )
-    if explained := found.get("explained_pairs"):
-        lines.append(
-            "Pairs that went away when code also adjusted for other columns tied to both sides "
-            "(listed, not candidates; such a column may be a common cause or a step on the way): "
-            + "; ".join(
-                f"{p['exposure']} and {p['outcome']} (estimate {fmt(p['estimate'])}, then "
-                f"{fmt(p['refit_estimate'])} with {', '.join(p['tied_columns'])})"
-                for p in explained
-            )
-            + "."
-        )
     shown = found.get("candidates") or []
     lines += ["Screen candidates:" if shown else "Screen candidates: none."]
     for c in shown:
@@ -515,6 +525,13 @@ def _screen_lines(bundle: EvidenceBundle) -> list[str]:
             f"(estimate {fmt(c.get('estimate'))}, adjusted p {fmt_p(c.get('q_value'))}, "
             f"n {fmt(c.get('n'))}): {result}."
         )
+        if weak := c.get("attenuated"):
+            lines.append(
+                f"  Adjusting also for {', '.join(weak['columns'])} took the estimate from "
+                f"{fmt(weak['before'])} to {fmt(weak['after'])} on the same {fmt(weak['n'])} rows. "
+                "Such a column may be a common cause or a step on the way, so the tests of the "
+                "tier adjusted for it too."
+            )
     return [*lines, ""]
 
 
@@ -676,6 +693,9 @@ def _found_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
             f"- **{verdict['hypothesis_id']}.** {item.get('statement')} "
             f"**{_PLAIN_VERDICT.get(word, word)}**" + _margin_note(word, item)
         )
+        if word in _MAY_WRITE:
+            may, may_not = _MAY_WRITE[word]
+            lines.append(f"  You may write: {may}. You may not write: {may_not}.")
         cautions = [
             _PLAIN_CAUTION.get(flag) or _FLAG_WORDS.get(flag, flag)
             for flag in verdict.get("flags") or []
@@ -988,8 +1008,9 @@ def _road_lines(
 
 
 _VERDICT_MEANING = {
-    "supported": "the estimate has the predicted sign, the adjusted p value is below the chosen "
-    "level and the interval is not inside the margin",
+    "supported": "the estimate has the predicted sign and the adjusted p value is below the chosen "
+    "level, and the interval does not lie wholly inside the margin. The interval may still hold "
+    "differences smaller than the margin, so this does not say the effect is large",
     "contradicted": "the estimate has the opposite sign to the prediction and the adjusted p "
     "value is below the chosen level",
     "trivial": "the adjusted p value is below the chosen level, but the whole interval lies "
@@ -998,6 +1019,33 @@ _VERDICT_MEANING = {
     "small to matter. This is evidence of no difference that matters, not a failed test",
     "inconclusive": "the data cannot say either way, and none of the other verdicts holds",
     "not_computed": "the analysis gave no number, so the question stays open",
+}
+#: What the researcher may and may not write about a hypothesis, by its verdict.
+_MAY_WRITE = {
+    "supported": (
+        "the estimate has the predicted sign and the adjusted p value is below the chosen level",
+        "that the effect is large, or that one thing causes the other",
+    ),
+    "contradicted": (
+        "the data point the opposite way to the prediction",
+        "that the hypothesis is supported",
+    ),
+    "trivial": (
+        "the estimate differs from zero by an amount too small to matter by the plan's margin",
+        "that the effect matters, or that there is no difference",
+    ),
+    "equivalent": (
+        "the estimate lies within the margin the plan set",
+        "that there is no effect, or that nothing causes the difference",
+    ),
+    "inconclusive": (
+        "the data cannot say either way",
+        "that there is no effect, or that the hypothesis is supported",
+    ),
+    "not_computed": (
+        "the analysis gave no number",
+        "any result for this hypothesis",
+    ),
 }
 
 

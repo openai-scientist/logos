@@ -56,6 +56,17 @@ def test_records_validate_and_cover_mains_forks_replications_and_candidates():
     assert out.next_step is None
 
 
+def test_a_record_keeps_the_adjustment_flags_of_its_verdict():
+    p = scenario.parts()
+    flags = ["adjustment_dependent", "adjustment_flips"]
+    p["verdicts"] = [
+        {**v, "flags": flags} if v["hypothesis_id"] == "H1" else v for v in p["verdicts"]
+    ]
+    out = records_of(p)
+    assert next(r for r in out.records if r.analysis_id == "H1-main").flags == flags
+    EvidenceRecords.model_validate(out.model_dump(by_alias=True, mode="json"))
+
+
 def test_a_record_carries_the_numbers_roles_and_claim_key_of_its_program():
     by_id = {r.analysis_id: r for r in records_of(scenario.parts()).records}
     h1 = by_id["H1-main"]

@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 from logos_analysis.multiplicity import holm
 from logos_contract.handoff import AnalysisPlan
@@ -10,6 +11,7 @@ from logos_execution.report.judge import (
     judge,
     main_adjustment,
     next_step_after_flags,
+    realised_power,
     sesoi_sensitivity,
 )
 from tests.report import support as s
@@ -175,6 +177,7 @@ def test_flags_follow_the_rules():
         s.SUPPORTED,
         diagnostics=[{"check": "vif_above_10", "value": 12.0, "bad": True}],
         permutation_p=0.2,
+        permutation_floor=1 / 101,
         fallback="rank_family",
     )
     fork = fork_verdict(s.plan(), s.result("H1-fork-1", "H1", s.INCONCLUSIVE, kind="fork"))
@@ -287,8 +290,54 @@ def test_permutation_disagreement_is_not_raised_when_no_permutation_p_can_be_bel
     floor = 1 / 13
     main = s.result("H1-main", "H1", s.SUPPORTED, permutation_p=0.1, permutation_floor=floor)
     assert flags("H1", "supported", main, [], None, 0.05) == []
-    deep = s.result("H1-main", "H1", s.SUPPORTED, permutation_p=0.1, permutation_floor=1 / 101)
+    deep = s.result("H1-main", "H1", s.SUPPORTED, permutation_p=0.2, permutation_floor=1 / 101)
     assert flags("H1", "supported", deep, [], None, 0.05) == ["permutation_disagrees"]
+
+
+def test_a_permutation_p_one_draw_over_alpha_is_not_a_disagreement():
+    # 100 draws, 5 as extreme: p = 6 / 101 = 0.0594 is over 0.05, but the interval of 5 of 100
+    # holds 0.05 and below
+    near = s.result("H1-main", "H1", s.SUPPORTED, permutation_p=0.0594, permutation_floor=1 / 101)
+    assert flags("H1", "supported", near, [], None, 0.05) == []
+
+
+def test_a_permutation_p_far_below_alpha_disagrees_with_a_model_p_above_it():
+    quiet = s.estimate(0.1, -0.1, 0.3, 0.2)
+    far = s.result("H1-main", "H1", quiet, permutation_p=0.0099, permutation_floor=1 / 101)
+    assert "permutation_disagrees" in flags("H1", "inconclusive", far, [], None, 0.05)
+    near = s.result("H1-main", "H1", quiet, permutation_p=0.0495, permutation_floor=1 / 101)
+    assert "permutation_disagrees" not in flags("H1", "inconclusive", near, [], None, 0.05)
+
+
+def test_failed_permutations_count_as_no_draw():
+    # 101 asked, 91 failed: 10 draws, 1 as extreme, p = 2 / 11; the interval of 1 of 10 is wide
+    thin = s.result(
+        "H1-main",
+        "H1",
+        s.SUPPORTED,
+        permutation_p=0.1818,
+        permutation_floor=1 / 101,
+        permutation_failed=91,
+    )
+    assert flags("H1", "supported", thin, [], None, 0.05) == []
+
+
+def test_the_flag_rate_at_a_true_permutation_p_of_0_04_is_under_five_percent():
+    # Seeds: numpy default_rng(173); 4000 runs of 100 draws, each draw as extreme with chance
+    # 0.04, against a model p of 0.01. The plain comparison of p with alpha would fire in about
+    # 37% of them (binom.cdf(4, 100, 0.04) = 0.629 stay below); the interval rule must stay
+    # under 5%.
+    rng = np.random.default_rng(173)
+    as_extreme = rng.binomial(100, 0.04, size=4000)
+    model = s.estimate(0.5, 0.2, 0.8, 0.01)
+    fired = plain = 0
+    for b in as_extreme:
+        p = (1 + int(b)) / 101
+        result = s.result("H1-main", "H1", model, permutation_p=p, permutation_floor=1 / 101)
+        fired += "permutation_disagrees" in flags("H1", "supported", result, [], None, 0.05)
+        plain += p >= 0.05
+    assert plain / 4000 > 0.3
+    assert fired / 4000 < 0.05
 
 
 def test_a_fork_keeps_the_holm_reason_of_its_main_when_holm_leaves_the_p_unchanged(monkeypatch):
@@ -638,3 +687,135 @@ def test_an_equivalent_verdict_with_a_low_p_keeps_the_sentence_of_the_plan():
     high = by_id(judge(s.plan(), results_with(s.INCONCLUSIVE, s.estimate(0.01, -0.01, 0.03, 0.4))))
     assert high["H2"]["verdict"] == "equivalent" and high["H2"]["next_step"] == "write_paper"
     assert "not judged" not in high["H2"]["statement"]
+
+
+def _plan_with_rule(**rule):
+    raw = s.plan_json()
+    h1 = next(h for h in raw["hypotheses"] if h["id"] == "H1")
+    h1["decision_rule"].update(rule)
+    return AnalysisPlan.model_validate(raw)
+
+
+def _h1_verdict(plan, est):
+    return by_id(judge(plan, results_with(est)))["H1"]
+
+
+@pytest.mark.parametrize(
+    ("rule", "est"),
+    [
+        # a logistic main program that fell back to chi-square: V cannot be negative, so the sign
+        # of the plan must not read "the sign is positive" against `< 0`
+        (
+            {"metric": "log_odds_ratio", "direction": "< 0", "sesoi": 0.5},
+            s.estimate(0.6, 0.5, 0.7, 0.001, metric="cramers_v"),
+        ),
+        # the same with `> 0`: V 0.6 must not read supported, V 0.2 must not read trivial
+        (
+            {"metric": "log_odds_ratio", "direction": "> 0", "sesoi": 0.5},
+            s.estimate(0.6, 0.5, 0.7, 0.001, metric="cramers_v"),
+        ),
+        (
+            {"metric": "log_odds_ratio", "direction": "> 0", "sesoi": 0.5},
+            s.estimate(0.2, 0.15, 0.25, 0.001, metric="cramers_v"),
+        ),
+        # a likelihood ratio has no interval: its interval is the statistic itself
+        (
+            {"metric": "likelihood_ratio", "direction": "≈ 0", "sesoi": 3.0},
+            s.estimate(2.0, 2.0, 2.0, 0.4, metric="likelihood_ratio"),
+        ),
+        # a predicted sign on a metric that is never negative, with the metric as planned
+        (
+            {"metric": "cramers_v", "direction": "< 0", "sesoi": 0.1},
+            s.estimate(0.3, 0.2, 0.4, 0.001, metric="cramers_v"),
+        ),
+    ],
+)
+def test_a_result_the_margin_or_sign_cannot_be_read_on_is_inconclusive_with_the_reason(rule, est):
+    verdict = _h1_verdict(_plan_with_rule(**rule), est)
+    assert verdict["verdict"] == "inconclusive"
+    assert verdict["row"] is None and verdict["next_step"] is None
+    assert verdict["statement"] == verdict["reason"]
+    assert any(w in verdict["reason"] for w in ("cannot be held", "cannot be read", "no interval"))
+
+
+def test_a_result_on_the_planned_metric_is_still_judged_by_the_table():
+    plan = _plan_with_rule(metric="linear_coefficient")
+    assert _h1_verdict(plan, s.SUPPORTED)["verdict"] == "supported"
+    assert _h1_verdict(plan, s.TRIVIAL)["verdict"] == "trivial"
+
+
+def _diagnosed_plan(power=0.935, alpha=0.0125):
+    body = s.plan_json()
+    body["design_diagnosis"] = {"hypotheses": {"H1": {"alpha": alpha, "power": {"value": power}}}}
+    return AnalysisPlan.model_validate(body)
+
+
+def test_realised_power_sits_next_to_the_planned_power_and_is_the_housing_value():
+    plan = _diagnosed_plan()
+    wide = {**s.SUPPORTED, "se": 0.2259}  # margin 0.5, alpha 0.0125: about 0.388
+    results = results_with(wide)
+    found = realised_power(plan, results, judge(plan, results))
+    assert found["H1"]["planned"] == 0.935
+    assert found["H1"]["realised"] == pytest.approx(0.388, abs=0.002)
+    assert set(found) == {"H1"}  # H2 and H3 have no diagnosis in this plan
+
+
+def test_a_small_standard_error_gives_a_realised_power_near_one():
+    plan = _diagnosed_plan()
+    results = results_with({**s.SUPPORTED, "se": 0.05})
+    assert realised_power(plan, results, judge(plan, results))["H1"]["realised"] > 0.99
+
+
+def test_no_realised_power_without_a_standard_error_or_a_diagnosis():
+    plan = _diagnosed_plan()
+    results = results_with(s.SUPPORTED)
+    assert realised_power(plan, results, judge(plan, results)) == {}
+    results = results_with({**s.SUPPORTED, "se": 0.2})
+    body = s.plan_json()
+    body["design_diagnosis"] = {}
+    bare = AnalysisPlan.model_validate(body)
+    assert realised_power(bare, results, judge(bare, results)) == {}
+
+
+def test_an_equivalence_hypothesis_has_no_realised_power():
+    body = s.plan_json()
+    body["design_diagnosis"] = {"hypotheses": {"H1": {"alpha": 0.0125, "power": {"value": 0.9}}}}
+    results = results_with({**s.SUPPORTED, "se": 0.2259})
+    for direction, kept in (("≈ 0", False), ("> 0", True)):
+        for h in body["hypotheses"]:
+            if h["id"] == "H1":
+                h["decision_rule"]["direction"] = direction
+        plan = AnalysisPlan.model_validate(body)
+        assert ("H1" in realised_power(plan, results, judge(plan, results))) is kept
+
+
+def _plan_with_margin(margin):
+    raw = s.plan_json()
+    for h in raw["hypotheses"]:
+        h["decision_rule"]["sesoi"] = margin
+    return AnalysisPlan.model_validate(raw)
+
+
+def test_a_supported_estimate_below_the_margin_says_the_size_is_not_shown():
+    below = s.estimate(0.04, 0.005, 0.075, 0.001)
+    verdict = by_id(judge(_plan_with_margin(0.07), results_with(below)))["H1"]
+    assert verdict["verdict"] == "supported"
+    assert "The estimate 0.04 is smaller than the margin 0.07" in verdict["statement"]
+    assert "[0.005, 0.075]" in verdict["statement"]
+    assert "not that it reaches the margin" in verdict["statement"]
+
+
+def test_an_equivalence_hypothesis_has_no_below_margin_clause():
+    from logos_execution.report.judge import _below_margin_clause
+
+    estimate = {"value": 0.01, "ci_low": -0.02, "ci_high": 0.04}
+    assert _below_margin_clause(estimate, {"sesoi": 0.07, "direction": "≈ 0"}) == ""
+    assert "smaller than the margin" in _below_margin_clause(
+        estimate, {"sesoi": 0.07, "direction": "> 0"}
+    )
+
+
+def test_a_supported_estimate_beyond_the_margin_has_no_clause():
+    verdict = by_id(judge(_plan_with_margin(0.07), results_with(s.SUPPORTED)))["H1"]
+    assert verdict["verdict"] == "supported"
+    assert "smaller than the margin" not in verdict["statement"]

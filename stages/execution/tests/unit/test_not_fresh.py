@@ -1,6 +1,6 @@
 """A verdict whose claim earlier runs on this dataset file already unsealed carries their count and
-run ids, in the bundle and in the report. A first run shows nothing, and no verdict, grade or next
-step changes."""
+run ids, in the bundle and in the report, and loses one grade point. A first run shows nothing, and
+no verdict or next step changes."""
 
 import json
 
@@ -69,11 +69,21 @@ def test_the_verdict_of_a_claim_tested_before_carries_the_runs_and_the_report_sa
     assert ws.get("verdicts") == handoff.listing(ws, "verdicts")
 
 
-def test_the_label_changes_no_verdict_grade_or_next_step(w):
+def test_the_label_changes_no_verdict_or_next_step_and_costs_the_claim_one_point(w):
+    from logos_execution.report.grade import NOT_FRESH_REASON, lose_not_fresh_point
+
     _, first = unsealed(w)
     key = plan_of(first).hypotheses[0]["claim_key"]
     _, labelled = unsealed(w, [prior(key, "run-a")])
-    assert judgement(labelled) == judgement(first)
+    before, after = judgement(first), judgement(labelled)
+    before_grades, after_grades = before.pop("grades"), after.pop("grades")
+    assert after == before
+    assert after_grades["H1-main"]["points"] == before_grades["H1-main"]["points"] - 1
+    assert after_grades["H1-main"]["reasons"][-1] == NOT_FRESH_REASON
+    # a claim no earlier run saw keeps its grade
+    assert after_grades["H2-main"] == before_grades["H2-main"]
+    # the point is lost once, however often the label step runs
+    assert lose_not_fresh_point(after_grades["H1-main"]) == after_grades["H1-main"]
 
 
 def test_a_run_whose_plan_could_not_be_read_is_said_on_every_main_verdict(w):

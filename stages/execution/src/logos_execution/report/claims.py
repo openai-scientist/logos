@@ -31,7 +31,7 @@ class FailedMust:
 #: Anomalies of the data that a column of a hypothesis can carry: they can be repaired, or they
 #: change what that column measures. Any other limit of the data (self-report, one cross-section)
 #: is a note on the grade and fails nothing.
-_COLUMN_ANOMALIES = ("near_copy", "scale_shift", "outside_scope", "measure_assumed")
+_COLUMN_ANOMALIES = ("near_copy", "scale_shift", "unit_break", "outside_scope", "measure_assumed")
 
 
 def hypothesis_columns(hypothesis: dict[str, Any]) -> set[str]:
@@ -54,7 +54,8 @@ def _named_anomalies(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> l
     return [
         a.get("text") or f"{a['kind']} on {', '.join(a['columns'])}"
         for a in snapshot.profile.get("anomalies") or []
-        if a.get("kind") in _COLUMN_ANOMALIES and columns & set(a.get("columns") or [])
+        if a.get("kind") in _COLUMN_ANOMALIES
+        and columns & set(a["columns"][:1] if a["kind"] == "unit_break" else a.get("columns") or [])
     ]
 
 

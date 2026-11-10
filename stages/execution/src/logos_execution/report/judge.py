@@ -1,18 +1,21 @@
 """The verdict of each hypothesis, by the locked interpretation table and fixed rules.
 
 Every function is pure: it reads the plan and the result dicts and computes no statistic except
-the Holm adjustment. The wording and the next step of a verdict come from the table row that
-holds; code only decides which row that is.
+the Holm adjustment and the equivalence p value. The wording and the next step of a verdict come
+from the table row that holds; code only decides which row that is.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from statistics import NormalDist
 from typing import Any
 
+from logos_analysis.equivalence import tost_p
 from logos_analysis.multiplicity import holm
 from logos_contract.handoff import AnalysisPlan
+from scipy.stats import beta
 
 from logos_execution.report.claims import FailedMust
 
@@ -68,6 +71,9 @@ _FLAG_NEXT_STEP = (
 #: verdict: a fork with no covariates differs by design when the adjustment matters, so the flag
 #: changes neither the next step nor the grade.
 ADJUSTMENT_DEPENDENT = "adjustment_dependent"
+#: The flag for a comparison fork whose estimate lies outside the interval of the planned set, so
+#: the planned result may not hold. It costs a grade point and still never changes the verdict.
+ADJUSTMENT_FLIPS = "adjustment_flips"
 #: The key code gives a comparison fork in the plan (see the experiment design stage).
 COMPARISON = "comparison"
 NO_COMPARISON = (
@@ -108,16 +114,36 @@ def _sign_fact(value: float, direction: str) -> str:
     return "none"
 
 
-def _facts(estimate: Mapping[str, Any], rule: Mapping[str, Any], p_below: bool) -> dict[str, Any]:
+def tost_p_value(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> float | None:
+    """The p value of the two one-sided tests against the margin of the rule, from the standard
+    error of the estimate; None when the rule has no margin or the result has no standard error."""
+    sesoi, se = rule.get("sesoi"), estimate.get("se")
+    if sesoi is None or se is None:
+        return None
+    return tost_p(estimate["value"], se, sesoi, estimate.get("df"))
+
+
+def _facts(
+    estimate: Mapping[str, Any],
+    rule: Mapping[str, Any],
+    p_below: bool,
+    tost_below: bool | None = None,
+) -> dict[str, Any]:
+    """The facts a table row can name. ``tost_below`` says whether the equivalence p value, adjusted
+    for the family, is below alpha; with none (the result has no standard error) the interval of
+    level 1 - 2 alpha decides, which is the same test without the adjustment."""
     low, high = estimate["ci_low"], estimate["ci_high"]
     low90, high90 = estimate["ci90_low"], estimate["ci90_high"]
     sesoi = rule.get("sesoi")
     has_margin = sesoi is not None
+    equivalence_within = has_margin and -sesoi < low90 and high90 < sesoi
     return {
         "p_below_adjusted_alpha": p_below,
         "sign": _sign_fact(estimate["value"], _direction(rule)),
         "interval_within_sesoi": has_margin and -sesoi < low and high < sesoi,
-        "equivalence_interval_within_sesoi": has_margin and -sesoi < low90 and high90 < sesoi,
+        "equivalence_interval_within_sesoi": equivalence_within,
+        "tost_p_below_adjusted_alpha": has_margin
+        and (equivalence_within if tost_below is None else tost_below),
         "interval_outside_sesoi": has_margin and (low > sesoi or high < -sesoi),
         "equivalence_interval_outside_sesoi": has_margin and (low90 > sesoi or high90 < -sesoi),
     }
@@ -181,6 +207,46 @@ def _hypotheses(plan: AnalysisPlan) -> dict[str, dict[str, Any]]:
     return {h["id"]: h for h in plan.hypotheses}
 
 
+#: The metrics that never take a negative value, so a predicted sign cannot be read on them.
+_NON_NEGATIVE = frozenset({"cramers_v", "eta_squared", "epsilon_squared", "likelihood_ratio"})
+#: The metric whose estimate is a test statistic: its interval is the statistic itself.
+_NO_INTERVAL = "likelihood_ratio"
+
+
+def metric_mismatch(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> str | None:
+    """Why the margin and the direction of ``rule`` cannot be held against ``estimate``, or None.
+    A result on another metric than the rule's (a fallback family), a margin on a statistic that
+    has no interval and a predicted sign on a metric that is never negative all give a number the
+    locked table was not written for."""
+    metric, own = rule.get("metric"), estimate["metric"]
+    if metric and own != metric:
+        return (
+            f"the result is on {own} but the margin and the direction of the plan are on "
+            f"{metric}, so they cannot be held against it"
+        )
+    if own == _NO_INTERVAL and rule.get("sesoi") is not None:
+        return f"{own} is a test statistic with no interval, so no margin can be held against it"
+    if own in _NON_NEGATIVE and _direction(rule) in (">0", "<0"):
+        return f"{own} is never negative, so the predicted sign cannot be read on it"
+    return None
+
+
+def _below_margin_clause(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> str:
+    """The sentence a ``supported`` verdict carries when the estimate is smaller than the margin:
+    the interval then still holds sizes below the margin, so the data show a difference from zero
+    and not that it reaches the margin. Empty when the rule has no margin or the estimate reaches
+    it, or when the hypothesis predicts no effect beyond the margin, whose ``supported`` is
+    equivalence. The verdict word is the plan's; only this clause is added."""
+    sesoi = rule.get("sesoi")
+    if sesoi is None or _direction(rule) == "≈0" or abs(estimate["value"]) >= sesoi:
+        return ""
+    return (
+        f" The estimate {estimate['value']:.3g} is smaller than the margin {sesoi:.3g}, and the "
+        f"interval [{estimate['ci_low']:.3g}, {estimate['ci_high']:.3g}] still holds sizes below "
+        "it: the data show a difference from zero, not that it reaches the margin."
+    )
+
+
 def _verdict(
     hypothesis: Mapping[str, Any],
     experiment_id: str,
@@ -190,23 +256,31 @@ def _verdict(
     p_below: bool,
     gate: str,
     reason: str,
+    tost_below: bool | None = None,
+    unreadable: str | None = None,
 ) -> dict[str, Any]:
     rule = hypothesis["decision_rule"]
     table = hypothesis.get("interpretation") or []
     estimate = (result or {}).get("estimate")
-    if estimate is None:
+    if estimate is not None and unreadable:
+        index = None
+        verdict = "inconclusive"
+        reason = f"{reason}; {unreadable}"
+    elif estimate is None:
         index = _not_computed_index(table)
         verdict = "not_computed"
         why = (result or {}).get("not_computed") or "no result was posted for this program"
         reason = f"no estimate: {why}"
     else:
-        index = _row_index(table, _facts(estimate, rule, p_below))
+        index = _row_index(table, _facts(estimate, rule, p_below, tost_below))
         verdict = table[index]["verdict"] if index is not None else "inconclusive"
         if index is None:
             reason = f"{reason}; no row of the interpretation table holds"
     row = table[index] if index is not None else {}
     if row.get("statement"):
         statement, unresolved = _fill(row["statement"], hypothesis["id"], estimate, rule)
+        if verdict == "supported" and estimate is not None:
+            statement += _below_margin_clause(estimate, rule)
     else:
         statement, unresolved = reason, []
     return {
@@ -235,7 +309,10 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
     Holm adjusts the p value of every hypothesis, the primary included, so no verdict depends on
     the order of the family. The primary only carries the gate label ``primary`` and is reported
     first; every other hypothesis carries ``open``. A hypothesis without a p keeps its place in the
-    Holm family with p = 1.
+    Holm family with p = 1. The equivalence p values (two one-sided tests against each margin) of
+    the hypotheses that have a margin and a standard error form a second Holm family, so that
+    the chance of declaring any equivalence falsely stays at alpha however many hypotheses the
+    plan holds.
     """
     structure = plan.family_structure
     order = list(structure["order"])
@@ -252,6 +329,13 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
     raw = [own_p(hid) if own_p(hid) is not None else 1.0 for hid in order]
     adjusted = dict(zip(order, holm(raw), strict=True))
     reason = HOLM.format(n=len(order))
+    equivalence = {
+        hid: p
+        for hid in order
+        if (estimate := (result_of(hid) or {}).get("estimate")) is not None
+        and (p := tost_p_value(estimate, hypotheses[hid]["decision_rule"])) is not None
+    }
+    equivalence_adjusted = dict(zip(equivalence, holm(list(equivalence.values())), strict=True))
     verdicts: dict[str, dict[str, Any]] = {}
     for hid in order:
         p_adj = adjusted[hid] if own_p(hid) is not None else None
@@ -263,6 +347,16 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
             p_below=p_adj is not None and p_adj < hypotheses[hid]["decision_rule"]["alpha"],
             gate="primary" if hid == primary else "open",
             reason=reason,
+            tost_below=(
+                equivalence_adjusted[hid] < hypotheses[hid]["decision_rule"]["alpha"]
+                if hid in equivalence_adjusted
+                else None
+            ),
+            unreadable=(
+                metric_mismatch(estimate, hypotheses[hid]["decision_rule"])
+                if (estimate := (result_of(hid) or {}).get("estimate")) is not None
+                else None
+            ),
         )
     return [verdicts[hid] for hid in order]
 
@@ -279,6 +373,39 @@ def _with_sesoi(plan: AnalysisPlan, hypothesis_id: str, factor: float) -> Analys
         for h in plan.hypotheses
     ]
     return plan.model_copy(update={"hypotheses": changed})
+
+
+def realised_power(
+    plan: AnalysisPlan,
+    results: Mapping[str, Mapping[str, Any]],
+    verdicts: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """For each confirmatory hypothesis with a SESOI, a planned power and an estimate with a
+    standard error, the power a test with that standard error has at the SESOI, next to the power
+    the plan diagnosed. It uses the SESOI and never the observed effect, so it is not post hoc
+    power. A realised power far below the planned one means the design diagnosis did not see the
+    real standard error. It never changes a verdict."""
+    found: dict[str, dict[str, Any]] = {}
+    hypotheses = _hypotheses(plan)
+    diagnosed = plan.design_diagnosis.get("hypotheses") or {}
+    normal = NormalDist()
+    for verdict in verdicts:
+        hid = verdict["hypothesis_id"]
+        rule = hypotheses[hid]["decision_rule"]
+        planned = ((diagnosed.get(hid) or {}).get("power") or {}).get("value")
+        se = ((results.get(verdict["experiment_id"]) or {}).get("estimate") or {}).get("se")
+        if (
+            hypotheses[hid].get("label") == "exploratory"
+            or rule.get("direction") == "≈ 0"
+            or rule.get("sesoi") is None
+            or planned is None
+            or not se
+        ):
+            continue
+        alpha = (diagnosed[hid].get("alpha")) or rule["alpha"]
+        reach = normal.cdf(abs(rule["sesoi"]) / se - normal.inv_cdf(1 - alpha / 2))
+        found[hid] = {"planned": planned, "realised": reach, "se": se, "sesoi": rule["sesoi"]}
+    return found
 
 
 def sesoi_sensitivity(
@@ -311,6 +438,20 @@ def sesoi_sensitivity(
             "stable": all(v == verdict["verdict"] for v in moved.values()),
         }
     return found
+
+
+def _tost_below(
+    estimate: Mapping[str, Any] | None,
+    hypothesis: Mapping[str, Any],
+    own_scale: bool,
+    adjustment: float,
+) -> bool | None:
+    """Whether the equivalence p value of a fork, times the adjustment of its main program, is
+    below alpha; None when no margin can be read (no estimate, another scale, no standard error)."""
+    if estimate is None or own_scale:
+        return None
+    p = tost_p_value(estimate, hypothesis["decision_rule"])
+    return None if p is None else min(1.0, p * adjustment) < hypothesis["decision_rule"]["alpha"]
 
 
 def fork_verdict(
@@ -346,6 +487,7 @@ def fork_verdict(
         p_below=adjusted is not None and adjusted < alpha,
         gate="open" if adjusts else "none",
         reason=HOLM.format(n=_family_size(plan)) if adjusts else NO_ADJUSTMENT,
+        tost_below=_tost_below(estimate, hypothesis, own_scale, adjustment),
     )
     if _is_comparison(plan, result):
         verdict[COMPARISON] = True
@@ -405,6 +547,59 @@ def depends_on_adjustment(
         for other in (result.get("estimate") for _, result in comparisons)
         if other is not None
     )
+
+
+def _interval(estimate: Mapping[str, Any]) -> str:
+    return (
+        f"{estimate['value']:.4g}, interval [{estimate['ci_low']:.4g}, {estimate['ci_high']:.4g}]"
+    )
+
+
+def _set_words(covariates: Sequence[str]) -> str:
+    return ", ".join(covariates) if covariates else "no covariates"
+
+
+def adjustment_flip_note(
+    plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
+) -> str | None:
+    """The sentence for a hypothesis whose comparison fork has an estimate outside the interval of
+    the planned set (the other sign, or the same sign and further out): the planned set and each
+    such fork with their covariates, estimates and intervals, and the advice that the planned
+    result may not hold. None when no fork lies outside. Every number comes from the results."""
+    hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
+    main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
+    planned = main.get("estimate")
+    if hypothesis is None or planned is None:
+        return None
+    forks = {
+        f["name"]: f["program"]
+        for f in (plan.robustness.get(hid) or {}).get("forks") or []
+        if f.get(COMPARISON)
+    }
+    outside = [
+        (name, result["estimate"])
+        for name, result in adjustment_comparisons(plan, hid, results)
+        if depends_on_adjustment(main, [(name, result)])
+    ]
+    if not outside:
+        return None
+    program = hypothesis["program"]
+    parts = [
+        f"The planned set ({_set_words(program.get('covariates') or [])}) gives "
+        f"{_interval(planned)}."
+    ]
+    for name, estimate in outside:
+        side = "the other sign and " if estimate["value"] * planned["value"] < 0 else ""
+        parts.append(
+            f"The comparison set {name} ({_set_words(forks[name].get('covariates') or [])}) gives "
+            f"{_interval(estimate)}, {side}outside the planned interval."
+        )
+    exposure = ", ".join(program.get("exposure") or [])
+    parts.append(
+        "The planned result may not hold. Decide which of these variables were measured before "
+        f"{exposure}; the verdict of the planned set stands as the locked table gave it."
+    )
+    return " ".join(parts)
 
 
 def verdict_moves(main_verdict: str, comparisons: Sequence[Mapping[str, Any]]) -> bool:
@@ -489,6 +684,40 @@ def bad_diagnostics(result: Mapping[str, Any] | None) -> list[str]:
     ]
 
 
+#: The confidence of the binomial interval that the permutation p must lie outside of.
+_PERMUTATION_CONFIDENCE = 0.95
+
+
+def _permutation_disagrees(main_result: Mapping[str, Any] | None, alpha: float) -> bool:
+    """Whether the permutation p and the model p reach different sides of alpha with the
+    permutation's Monte Carlo error counted. The permutation p comes from ``m`` draws, so the
+    chance that a draw is as extreme as the observed fit is only known to the exact binomial
+    (Clopper-Pearson) interval of the draws that were. The two disagree only when that whole
+    interval lies on the other side of alpha from the model p. A permutation p that fell on the
+    other side by one or two draws is noise: at a true permutation p of 0.04 and 100 draws it
+    lands above 0.05 in about a third of the runs. ``permutation_floor`` gives the draws asked
+    for and ``permutation_failed`` the draws that did not fit; without the floor there is no
+    count of draws and no comparison."""
+    result = main_result or {}
+    estimate = result.get("estimate")
+    permutation_p = result.get("permutation_p")
+    floor = result.get("permutation_floor")
+    if estimate is None or permutation_p is None or floor is None or floor >= alpha:
+        return False
+    draws = round(1 / floor) - 1 - int(result.get("permutation_failed") or 0)
+    if draws < 1:
+        return False
+    as_extreme = min(max(round(permutation_p * (draws + 1)) - 1, 0), draws)
+    tail = (1 - _PERMUTATION_CONFIDENCE) / 2
+    lower = 0.0 if as_extreme == 0 else float(beta.ppf(tail, as_extreme, draws - as_extreme + 1))
+    upper = 1.0
+    if as_extreme < draws:
+        upper = float(beta.ppf(1 - tail, as_extreme + 1, draws - as_extreme))
+    if estimate["p_value"] < alpha:
+        return lower > alpha
+    return upper < alpha
+
+
 def flags(
     hypothesis_id: str,
     main_verdict: str,
@@ -523,15 +752,7 @@ def flags(
         and control["p_value"] < alpha
     ):
         raised.append("negative_control_associated")
-    main_estimate = (main_result or {}).get("estimate")
-    permutation_p = (main_result or {}).get("permutation_p")
-    floor = (main_result or {}).get("permutation_floor")
-    if (
-        main_estimate is not None
-        and permutation_p is not None
-        and (floor is None or floor < alpha)
-        and (permutation_p < alpha) != (main_estimate["p_value"] < alpha)
-    ):
+    if _permutation_disagrees(main_result, alpha):
         raised.append("permutation_disagrees")
     if (main_result or {}).get("fallback") is not None:
         raised.append("fallback_used")

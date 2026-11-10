@@ -31,6 +31,7 @@ from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
 from logos_execution.prelude import PRELUDE
+from logos_execution.report import result_package
 from logos_execution.review import OBJECT, SKEPTIC
 from logos_execution.settings import ExecutionSettings
 from logos_execution.tools import ACTIONS, engineer_tools
@@ -65,8 +66,9 @@ Order of work:
   same adjustment for every column: the covariates of that outcome. It holds the false discovery
   rate at scan_fdr across all its tests (Benjamini-Hochberg), shared with the screens and scans
   that earlier runs made on the same rows. A pair the plan already tests is listed, never a
-  candidate. A pair that goes away when code also adjusts for up to five other columns tied to both
-  sides is listed as explained, never a candidate: such a column may be a common cause.
+  candidate. When adjusting also for up to five other columns tied to both sides at least halves
+  the estimate of a pair, code says so and the reserve and validation tests adjust for them too:
+  such a column may be a common cause or a step on the way.
   Code proposes every other pair under that level with an effect above scan_margin
   standard deviations of the outcome as a candidate while the settings leave room, and you cannot
   drop one. Read the object "screen" and its candidates first. Its candidates take the same
@@ -134,9 +136,15 @@ def build_spec() -> EngineSpec:
         settings_model=ExecutionSettings,
         review_object=OBJECT,
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
+        gaps=result_package.package_gaps,
         outputs=[
             (names.RECORDS_FILE, names.RECORDS, handoff.build_records),
             (names.RESULTS_FILE, names.RESULTS, handoff.build_results_md),
+            (
+                result_package.PACKAGE_FILE,
+                result_package.PACKAGE_SCHEMA,
+                result_package.build_package,
+            ),
         ],
     )
     return to_engine_spec(harness)

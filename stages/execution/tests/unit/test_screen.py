@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from logos_contract.artifacts.project import ProjectViews, TriedCount
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot
+from logos_tables import firewall
 
 from logos_execution import screening
 from logos_execution.data.screen import SCREEN, adjustment, level_of, reaches_margin, screen
@@ -15,6 +16,10 @@ from logos_execution.data.subgroups import PROCEDURE
 from logos_execution.workspace import lock_of, mapping, put
 from tests.data.builders import clustered
 from tests.support import world
+
+TOKEN = "Zq7-cell-token-4417"
+# sorts after the other value of ``pilot``, so it is the value the screen counts as 1
+RARE = "zz-rare-cell-4417"
 
 
 @pytest.fixture(scope="module")
@@ -97,8 +102,8 @@ def test_the_record_holds_names_numbers_and_levels_of_candidates_only(planted):
     screen = ws.get("screen")
     assert set(screen) == {
         "ran", "fdr", "prior_scans", "level", "margin", "rows", "outcomes", "adjusted_for",
-        "cluster", "exposures", "tests", "skipped", "in_plan", "near_copy_pairs",
-        "explained_pairs", "candidates", "room",
+        "cluster", "exposures", "tests", "skipped", "in_plan", "near_copy_pairs", "candidates",
+        "room",
     }  # fmt: skip
     for entry in [*screen["in_plan"], *screen["candidates"]]:
         assert {"estimate", "p_value", "q_value", "n", "effect"} <= set(entry)
@@ -312,39 +317,54 @@ def _with_common_cause(w, frame):
     )
 
 
-def test_a_pair_a_measured_common_cause_explains_is_listed_and_a_real_effect_stays(planted):
+def _weakened_table(planted, filled=None):
     rng = np.random.default_rng(5)
     frame = planted.frame.copy()
     # the outcome moves with the common cause, the fake exposure follows it and does nothing
     cause = (frame["y"] - frame["y"].mean()) / frame["y"].std()
     frame["cause"] = (cause + rng.normal(0, 1.0, len(frame))).round(4)
     frame["follows"] = (frame["cause"] + rng.normal(0, 1.0, len(frame))).round(4)
+    if filled is not None:
+        frame.loc[frame.index[filled:], "cause"] = np.nan
     record = _with_common_cause(planted, frame)
-    explained = {(p["exposure"], p["outcome"]): p for p in record["explained_pairs"]}
-    pairs = {(c["exposure"], c["outcome"]) for c in record["candidates"]}
-    assert ("follows", "y") in explained and ("follows", "y") not in pairs
-    assert "cause" in explained[("follows", "y")]["tied_columns"]
-    assert abs(explained[("follows", "y")]["refit_estimate"]) < abs(
-        explained[("follows", "y")]["estimate"]
-    )
-    # positive controls: the cause itself and the planted effect stay candidates
-    assert ("cause", "y") in pairs and ("pilot", "y") in pairs
+    return {(c["exposure"], c["outcome"]): c for c in record["candidates"]}, record
 
 
-def test_results_name_a_pair_that_a_common_cause_explains():
+def test_a_candidate_a_measured_common_cause_weakens_says_so_and_stays(planted):
+    pairs, _ = _weakened_table(planted)
+    weak = pairs[("follows", "y")]["attenuated"]
+    assert "cause" in weak["columns"] and abs(weak["after"]) <= 0.5 * abs(weak["before"])
+    # positive control: the planted effect is not weakened
+    assert "attenuated" not in pairs[("pilot", "y")]
+
+
+def test_the_tier_tests_of_a_weakened_candidate_adjust_for_the_tied_columns(planted):
+    pairs, record = _weakened_table(planted)
+    found = screening.card_adjustment(record, pairs[("follows", "y")])
+    assert "cause" in found and "age" in found and "follows" not in found
+    assert screening.card_adjustment(record, pairs[("pilot", "y")]) == ["age"]
+
+
+def test_a_column_filled_on_few_rows_cannot_weaken_a_candidate(planted):
+    pairs, _ = _weakened_table(planted, filled=40)
+    assert "cause" not in (pairs[("follows", "y")].get("attenuated") or {}).get("columns", [])
+
+
+def test_results_say_what_the_tied_columns_did_to_a_candidate():
     from logos_execution.report.render import _screen_lines
 
-    pair = {
+    candidate = {
         "exposure": "visits", "outcome": "change", "estimate": -1.1, "q_value": 1e-5, "n": 900,
-        "tied_columns": ["baseline"], "refit_estimate": -0.01, "refit_p_value": 0.8, "refit_n": 900,
+        "attenuated": {"columns": ["baseline"], "before": -1.1, "after": -0.01, "n": 880},
     }  # fmt: skip
     bundle = type(
         "Bundle",
         (),
-        {"diagnostics": [{"kind": "exposure_screen", "ran": True, "explained_pairs": [pair]}]},
+        {"diagnostics": [{"kind": "exposure_screen", "ran": True, "candidates": [candidate]}]},
     )()
     text = "\n".join(_screen_lines(bundle))
-    assert "visits and change (estimate -1.1, then -0.01 with baseline)" in text
+    assert "Adjusting also for baseline took the estimate from -1.1 to -0.01" in text
+    assert "on the same 880 rows" in text
 
 
 def test_the_validation_test_clusters_by_the_unit_the_table_repeats():
@@ -352,3 +372,69 @@ def test_the_validation_test_clusters_by_the_unit_the_table_repeats():
     assert screening.validation_cluster(frame, {"group", "y"}) == "school_id"
     assert screening.validation_cluster(frame, {"school_id", "y"}) is None
     assert screening.validation_cluster(frame.drop(columns="school_id"), {"y"}) is None
+
+
+def _rare_valued(planted, count: int) -> tuple:
+    """The planted table with ``pilot`` holding a token that no other column has in ``count`` rows,
+    and ``y`` raised where the token stands."""
+    frame = planted.frame.copy()
+    frame["pilot"] = "no"
+    frame.loc[frame.index[:count], "pilot"] = RARE
+    frame["y"] = (frame["y"] + 0.8 * (frame["pilot"] == RARE)).round(4)
+    plan = AnalysisPlan.model_validate(planted.plan)
+    snapshot = DatasetSnapshot.model_validate(planted.snapshot)
+    keep = np.ones(len(frame), dtype=bool)
+    found = screen(
+        frame, keep, plan, snapshot, fdr=0.05, margin=0.2, min_rows=30, min_cell=5, prior_scans=0
+    )
+    return frame, found
+
+
+def test_a_value_in_fewer_rows_than_the_floor_never_reaches_a_candidate(planted):
+    frame, found = _rare_valued(planted, 3)
+    assert RARE in frame["pilot"].to_list()  # the matcher finds the token where it is
+    assert not any(c["exposure"] == "pilot" for c in found["candidates"])
+    assert RARE not in json.dumps(found, default=str)
+    # positive control: the same token in as many rows as the floor needs is a candidate's ``one``
+    _, shown = _rare_valued(planted, 120)
+    (candidate,) = [c for c in shown["candidates"] if c["exposure"] == "pilot"]
+    assert candidate["one"] == RARE
+
+
+def test_a_screen_the_firewall_withheld_is_recorded_without_the_cell_and_without_candidates(
+    planted, monkeypatch
+):
+    real = firewall._UNLISTED["exposure_scan"]
+    raw: list[dict] = []
+
+    def leaking(frame, args):
+        found = real(frame, args)
+        raw.append({"exposure_scan": {**found["exposure_scan"], "first": TOKEN}})
+        return raw[-1]
+
+    monkeypatch.setitem(firewall._UNLISTED, "exposure_scan", leaking)
+    ctx, ws = unsealed(planted)
+    # positive control: the token is in the raw answer of the operation
+    assert TOKEN in json.dumps(raw)
+    record = ws.get("screen")
+    assert record == {"ran": False, "gaps": ["the screen failed: ValueError"]}
+    assert TOKEN not in json.dumps(record)
+    assert mapping(ws, "candidates").get("cards", []) == []
+
+
+def test_a_confirmation_the_firewall_withheld_is_recorded_as_a_test_that_cannot_run(
+    planted, monkeypatch
+):
+    ctx, ws = unsealed(planted)
+    real = firewall._UNLISTED["exposure_scan"]
+    monkeypatch.setitem(
+        firewall._UNLISTED,
+        "exposure_scan",
+        lambda f, a: {"exposure_scan": {**real(f, a)["exposure_scan"], "first": TOKEN}},
+    )
+    world.call(ctx, ws, "confirm_candidates")
+    card = mapping(ws, "candidates")["cards"][0]
+    assert card["tier"] is None
+    assert card["confirmation"]["test"]["computed"] is False
+    assert "withheld" in card["confirmation"]["test"]["reason"]
+    assert TOKEN not in json.dumps(card)
