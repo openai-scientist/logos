@@ -176,7 +176,6 @@ _ALIGNED_BOOK = (
     ("row", "shown"),
     [
         ("| {name} | Question number {n} about work | numeric |", "about work"),
-        ("| {name} | years | numeric |", "years"),
         ("| {name} | Answer to the item | 1, 2, 3 |", "Answer to the item"),
     ],
 )
@@ -209,6 +208,9 @@ def test_a_codebook_aligned_with_spaces_stays_when_its_rows_name_columns():
         ("Student      New York City      34      52000", ["student"]),
         ("Student      Boston      34", ["student"]),
         ("2020 | New York | Senior engineer | Boston", ["2020"]),
+        ("male | employed | Boston", ["male"]),
+        ("male | New York | employed", ["male"]),
+        ("q1 | years | numeric", ["q1"]),
     ],
 )
 def test_a_row_of_data_that_holds_a_column_name_does_not_stay(line, columns):

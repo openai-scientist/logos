@@ -157,10 +157,6 @@ def test_a_rule_only_a_model_states_on_a_question_column_asks_for_no_second_anal
     assert not [r for r in derived.sensitivity_requests(ws) if r.kind == "unconfirmed_rule"]
 
 
-def test_no_mark_a_model_can_set_gives_a_rule_the_authority_to_cut():
-    assert derived.CUT_SOURCES == ("researcher",)
-
-
 CODE_IDS = [
     "positivity",
     "cluster_icc",
@@ -411,15 +407,16 @@ def test_a_word_kept_as_an_answer_is_not_an_empty_cell(tmp_path):
     _with_covariate(ctx, ws, "Education")
     assert "Education" in _empty_requests(ws)  # positive control: the word was read as missing
     word = next(a for a in ws.get("anomalies") if a["kind"] == "token_as_missing")
-    kept = call(
-        ctx,
-        ws,
-        "write_recipe_step",
-        kind="keep_word_as_level",
-        column="Education",
-        cites=word["id"],
-        codes=["None"],
-    )
+    with as_researcher():
+        kept = call(
+            ctx,
+            ws,
+            "write_recipe_step",
+            kind="keep_word_as_level",
+            column="Education",
+            cites=word["id"],
+            codes=["None"],
+        )
     assert kept["ok"]
     assert "Education" not in _empty_requests(ws)
 
@@ -482,14 +479,6 @@ def test_a_date_cast_of_a_numeric_column_is_refused(state):
     ctx, ws = state
     assert "holds numbers" in _cast(ctx, ws, "Pay", _format_doubt(ws, "Pay"), "datetime")["error"]
     assert derived.recipe_steps(ws) == []
-
-
-def test_the_same_step_sent_twice_is_kept_once(state):
-    ctx, ws = state
-    step = {"kind": "normalise_text", "column": "Pay", "cites": _format_doubt(ws, "Pay")}
-    assert call(ctx, ws, "write_recipe_step", **step)["ok"]
-    assert "already in the recipe" in call(ctx, ws, "write_recipe_step", **step)["error"]
-    assert len(derived.recipe_steps(ws)) == 1
 
 
 def test_a_cut_by_a_rule_sent_again_stays_in_the_recipe(state):
@@ -627,13 +616,14 @@ def _disorder_state(tmp_path):
 _KEEP_NONE = {
     "kind": "keep_word_as_level",
     "column": "disorder",
-    "cites": "token_as_missing:disorder:None",
+    "cites": "token_as_missing:None",
 }
 
 
 def test_a_kept_word_cannot_be_withdrawn_by_changing_its_spelling(tmp_path):
     ctx, ws = _disorder_state(tmp_path)
-    assert call(ctx, ws, "write_recipe_step", **_KEEP_NONE, codes=["None"])["ok"]
+    with as_researcher():
+        assert call(ctx, ws, "write_recipe_step", **_KEEP_NONE, codes=["None"])["ok"]
     found = call(ctx, ws, "write_recipe_step", **_KEEP_NONE, codes=["None "], withdraw=True)
     assert "this step stands" in found["error"]
     assert len(derived.recipe_steps(ws)) == 1

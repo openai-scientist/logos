@@ -38,7 +38,7 @@ from logos_engine.harness import (
     to_engine_spec,
 )
 
-from logos_dataset import documents, handoff, items, names, story
+from logos_dataset import documents, handoff, items, names, progress, story
 from logos_dataset.checkpoints import CHECKPOINTS
 from logos_dataset.guards import GUARDS
 from logos_dataset.prelude import PRELUDE
@@ -46,6 +46,7 @@ from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, dataset_tools
 from logos_dataset.tools.public import SHOWN
+from logos_dataset.words import leave_open_words
 from logos_dataset.workspace import AGENT_VIEWS
 
 ENGINE_KEY = names.ENGINE_KEY
@@ -112,7 +113,8 @@ withheld too.
   the rule model; it then stays a finding. A value outside the
   levels stays in the table until the researcher confirms the rule: levels marked file list
   every value the file holds, and a range or levels that leave out most rows of a column need
-  a codebook. A level is a value as the file spells it, not its label. The object data_card
+  a codebook. A level is a value as the file spells it, not its label.
+  A level the column does not hold is refused unless it is marked codebook. The object data_card
   lists the values of each column with their row counts (variables, values); rare values are
   merged into one entry.
 - Data checks: dictionary rules and the checks you add with propose_check are run by code and
@@ -122,6 +124,9 @@ withheld too.
   dictionary rule: a check not marked codebook that leaves out most rows of its column is refused,
   and the refusal names the values the file holds. A check that reads no row (a range on a text
   or date column) covers nothing, so propose_check does not keep it.
+  A check that fails on more than check_fail_share_max of the rows it reads leaves this item open
+  and, on a question column, is a limit of the table, until its rule is corrected or the researcher
+  confirms it with confirm_rule.
   Every numeric exposure, outcome or covariate has a range check with min and max, or a no_bound
   entry with a reason. Record these entries with record_no_rule, only when no bound makes sense
   for the data. Code also reports order candidates, pairs of numeric columns with the same unit
@@ -155,8 +160,8 @@ withheld too.
   Answer the anomaly of such a value with record_requirement, which records it for the analysis
   plan; code records the first ones itself for a validity anomaly of a question variable, and you
   record any it leaves. Every validity
-  anomaly and every token_as_missing anomaly has a recipe step or a plan
-  requirement. Cleaning never looks at the outcome.
+  anomaly has a recipe step or a plan requirement, and every open column of a token_as_missing
+  anomaly has an answer. Cleaning never looks at the outcome.
   A cast, or a set_missing_codes step for a token_as_missing word, leaves the recipe when you send
   it to write_recipe_step with withdraw true. A step sent again without withdraw is refused and
   stays in the recipe. A column with a step that can turn a value into
@@ -177,8 +182,8 @@ withheld too.
   range the researcher confirmed that rules it out cuts it. A near_copy is a pair of columns that
   move almost together,
   a scale_shift is a column that looks recorded in another unit in some rows, and a unit_break is a
-  column that jumps with its spread at one point of an ordered column; all three appear in the
-  fitness reasons and need no recipe step.
+  column that jumps with its spread at one point of an ordered column; all three need no recipe
+  step, and each that touches a question column appears in the fitness reasons.
 - Column anomalies: code reports an outside_scope anomaly for a free-text column (the stage reads
   categorical and numeric columns only) and a measure_assumed anomaly for a numeric column of
   whole numbers read as an ordered scale, which may be codes of a nominal scale. Each carries a
@@ -192,12 +197,18 @@ withheld too.
   A duplicate_rows anomaly counts the rows that repeat an earlier row in every column but the
   row identifiers, above what chance explains: it is a finding for the researcher, who may have
   entered a record twice. Cleaning never drops those rows and you never write a step for it.
-- Words read as missing: code reports a token_as_missing anomaly when a word such as None or NA
-  fills at least min_cell rows of a text column and was read as missing. The word may be an
-  answer (a sleep disorder named None). Answer it with the step keep_word_as_level (codes: the
-  word) when the context shows it is an answer, or with set_missing_codes when it means no
-  answer; when the context shows neither, answer it with record_requirement, so the analysis
-  plan deals with the word. The kept word then stays a level in every later stage.
+- Words read as missing: code reports one token_as_missing anomaly per word such as None or NA
+  that fills at least min_cell rows of a text column and was read as missing, whatever the number
+  of columns that hold it. Code settles the columns where nothing makes the word an answer, and
+  they need nothing from you. Its open_columns are the columns where the word may be an answer: it
+  is the word None, or the column also holds empty cells, or it is NA among two-letter codes. Code
+  asks the researcher about an open word itself; when it is still open, call answer_word, which
+  asks once for every open column. If the researcher refuses one answer, call it with the other.
+  Only the researcher can keep a word as an answer: a keep_word_as_level step of yours is refused,
+  because it fills empty cells. You may still answer one column with set_missing_codes (codes: the
+  word), citing the anomaly of the word, or with record_requirement; neither changes a cell. A word
+  nobody answers stays empty and the anomaly says so. The kept word stays a level in every later
+  stage.
 - Survey design: the profile flags a column that may be a weight (possible_weight), a cluster
   (possible_cluster) or a stratum (possible_strata). For every such column ask the researcher with
   set_survey_design; only their reply fills the survey design of the data card. Without a reply
@@ -271,6 +282,10 @@ _BY_CODE = {
     "cleaning_recipe": items.requirement_call,
     "fitness": items.fitness_call,
 }
+#: What code does when the repair of a red item has ended: a word nobody answered stays empty.
+_LAST_RESORT = {"cleaning_recipe": leave_open_words}
+#: What code tells the researcher is missing from an item the run could not finish.
+_PLAIN_GAP = {"cleaning_recipe": items.recipe_gap}
 #: What the researcher calls an item whose key is not plain words.
 _LABELS = {
     "table_model": "the model of the tables",
@@ -294,8 +309,8 @@ OUTCOMES = (
     ),
     ContractOutcome(
         "validity",
-        "every anomaly has a correct check, and every validity or token_as_missing anomaly has a "
-        "recipe step or a plan requirement",
+        "every anomaly has a correct check, every validity anomaly has a recipe step or a plan "
+        "requirement, and every open column of a word read as missing has an answer",
     ),
 )
 _OUTCOME_OF = {
@@ -316,7 +331,9 @@ CONTRACT = [
             ("sources",),
             _BY_CODE.get(key),
             _LABELS.get(key, ""),
+            last_resort=_LAST_RESORT.get(key),
             outcome=_OUTCOME_OF.get(key, ""),
+            plain_gap=_PLAIN_GAP.get(key),
         )
         for key, covers, check in _ON_SOURCES
     ),
@@ -352,6 +369,7 @@ def build_spec() -> EngineSpec:
         handoff=(names.DATA_CARD_FILE, names.DATA_CARD),
         build_handoff=handoff.build_final_card,
         input_schemas=[PLATFORM_DATASET],
+        activity_types=[progress.PROGRESS],
         settings_model=DatasetSettings,
         repair_turns=REPAIR_TURNS,
         review_object=OBJECT,

@@ -79,6 +79,10 @@ def _column_reason(anomalies: Sequence[Mapping[str, Any]]) -> str:
     return "; ".join(a["text"] for a in anomalies[:_SHOWN])
 
 
+#: Exploration rows serve no confirmatory question, so a table without them is no less fit for one.
+_STATED_ONLY = frozenset({"no_exploration_rows"})
+
+
 def fitness(
     question_map: Sequence[Mapping[str, Any]],
     source_attributes: Mapping[str, Any],
@@ -86,6 +90,7 @@ def fitness(
     split: SplitDecision,
     repeated: Mapping[str, Any] | None = None,
     anomalies: Sequence[Mapping[str, Any]] = (),
+    wide_failures: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[Fitness, list[str], list[str]]:
     """The verdict, one reason per limit, and the ids of the rules that fired.
 
@@ -94,9 +99,13 @@ def fitness(
     limit. A map with no exposure or no outcome row is not fit, as is one whose exposure or
     outcome is a gap. A plan requirement carries the ``column`` it concerns. ``repeated`` lists the
     ``units`` (``column``, ``n_units``) whose values repeat and the ``time_columns``;
-    a repeat is a limit, never a rejection. ``anomalies`` are those code found: a ``near_copy``
-    or ``scale_shift`` (``columns``, and for a shift the ``levels``) is a limit too, and so is an
-    ``outside_scope``, ``measure_assumed`` or ``unconfirmed_rule`` anomaly of a question column.
+    a repeat is a limit, never a rejection. ``anomalies`` are those code found: a ``near_copy``,
+    ``scale_shift`` (``columns``, and for a shift the ``levels``), ``unit_break``,
+    ``outside_scope``, ``measure_assumed`` or ``unconfirmed_rule`` anomaly that touches a question
+    column is a limit too; one of other columns stays a finding and says nothing of this question.
+    ``wide_failures`` are the checks that fail on many rows (``columns``, ``text``); one on a
+    question column is a limit. A rule in ``_STATED_ONLY`` is stated with its reason and leaves the
+    verdict as it was.
     """
     reasons: list[str] = []
     rules: list[str] = []
@@ -141,6 +150,9 @@ def fitness(
     if split.code == "too_few_units":
         rules.append("too_few_units")
         reasons.append(f"{split.reason}; the table is not split, so no part is held back")
+    if split.code == "no_exploration":
+        rules.append("no_exploration_rows")
+        reasons.append(split.reason)
     confirming = split.sizes.get("confirmation")
     if confirming is not None and confirming < split.required_n:
         rules.append("underpowered")
@@ -151,24 +163,22 @@ def fitness(
     if repeated and repeated.get("units"):
         rules.append("repeated_units")
         reasons.append(_repeat_reason(repeated))
+    in_question = {r.get("column") for r in question_map} - {None}
+    of_question = [a for a in anomalies if set(a.get("columns", [])) & in_question]
     for kind, reason in (
         ("near_copy", _near_copy_reason),
         ("scale_shift", _scale_shift_reason),
         ("unit_break", _column_reason),
+        ("outside_scope", _column_reason),
+        ("measure_assumed", _column_reason),
+        (UNCONFIRMED_RULE, _column_reason),
     ):
-        if found := [a for a in anomalies if a.get("kind") == kind]:
+        if found := [a for a in of_question if a.get("kind") == kind]:
             rules.append(kind)
             reasons.append(reason(found))
-    in_question = {r.get("column") for r in question_map} - {None}
-    for kind in ("outside_scope", "measure_assumed", UNCONFIRMED_RULE):
-        found = [
-            a
-            for a in anomalies
-            if a.get("kind") == kind and set(a.get("columns", [])) & in_question
-        ]
-        if found:
-            rules.append(kind)
-            reasons.append(_column_reason(found))
+    if found := [w for w in wide_failures if set(w["columns"]) & in_question]:
+        rules.append("check_fails_widely")
+        reasons.append(_column_reason(found))
     if any(r["kind"] in ("exposure", "outcome") and r["coverage"] == "proxy" for r in question_map):
         rules.append("proxy")
         reasons.append("a proxy stands for the exposure or outcome")
@@ -196,4 +206,5 @@ def fitness(
             f"{'a question column needs' if len(needing) == 1 else 'question columns need'} a "
             f"plan requirement: {', '.join(needing)}"
         )
-    return (Fitness.fit_with_limits if rules else Fitness.fit), reasons, rules
+    lowering = [rule for rule in rules if rule not in _STATED_ONLY]
+    return (Fitness.fit_with_limits if lowering else Fitness.fit), reasons, rules

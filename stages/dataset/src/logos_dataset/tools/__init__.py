@@ -3,6 +3,7 @@
 from logos_engine.harness import HarnessTool
 
 from logos_dataset.tools.cleaning import (
+    ANSWER_WORD,
     CONFIRM_RULE,
     PROPOSE_CHECK,
     RECORD_NO_RULE,
@@ -42,6 +43,7 @@ ACTIONS = {
         RECORD_NO_RULE,
         RECORD_REQUIREMENT,
         CONFIRM_RULE,
+        ANSWER_WORD,
         WRITE_RECIPE_STEP,
         PROPOSE_QUESTIONS,
         MAP_QUESTION,

@@ -10,7 +10,7 @@ import pytest
 from logos_engine.harness import Actor
 from logos_engine.harness.loop import _builtins, _ReadArgs
 
-from logos_dataset import describe, engine, review, workspace
+from logos_dataset import derived, describe, engine, review, workspace
 from logos_dataset.data.fitness import _repeat_reason
 from logos_dataset.handoff import build_data_card, build_snapshot
 from logos_dataset.tools.common import _range_refusal, rule_refusal
@@ -167,7 +167,7 @@ def test_the_published_card_shows_no_extreme_value_of_an_identifier(state):
 
 def test_the_snapshot_withholds_a_split_with_a_small_part_and_keeps_exact_parts_otherwise(state):
     _, ws = state
-    few = {"kind": "none", "n_rows": 1000, "n_complete": 3}
+    few = {"kind": "none", "n_rows": 1000, "n_complete": 3, "inputs": derived.split_inputs(ws)}
     put(ws, "split", {**few, "sizes": {"confirmation": 3}, "parts": {"confirmation": 3}})
     split = build_snapshot(ws).split
     assert (split["n_complete"], split["sizes"], split["parts"]) == (None, {}, {})

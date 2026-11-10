@@ -7,12 +7,13 @@ import pickle
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET, JobRequest, JobResult
 from logos_contract.artifacts import DataSource
 from logos_contract.jobs import IngestReport, ProfileResult
-from logos_contract.runs import ArtifactRef
+from logos_contract.runs import ArtifactRef, InteractionMode
 from logos_engine import InputFile
 from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.harness.actions import _answered_by
@@ -88,6 +89,11 @@ class StubCtx:
         self.sent: list[JobRequest] = []
         self.uploads: dict[str, Any] = {}
         self.assumed: list[str] = []
+        self.emitted: list[tuple[str, dict[str, Any], str | None]] = []
+        self.emit_checks: list[bool] = []
+        self.request = SimpleNamespace(  # a policy reads only these three fields
+            permission_policy=None, interaction_mode=InteractionMode.light, stage_key="dataset"
+        )
 
     def upload_blocking(self, name: str, schema_id: str, body: Any) -> None:
         self.uploads[name] = body
@@ -111,6 +117,17 @@ class StubCtx:
     def checkpoint(self) -> None:
         return None
 
+    def emit(
+        self,
+        activity_type: str,
+        payload: dict[str, Any],
+        summary: str | None = None,
+        *,
+        check: bool = True,
+    ) -> None:
+        self.emitted.append((activity_type, payload, summary))
+        self.emit_checks.append(check)
+
     def assume(self, question: str, options: list[str], default: str, reason: str) -> str:
         self.assumed.append(question)
         return default
@@ -130,8 +147,18 @@ def input_file(folder: Path, artifact_id: str, name: str, content: bytes) -> Inp
 
 
 def _table_seams() -> tuple[Any, ...]:
-    """What the prelude computes through. A test that replaces one needs a prelude that runs."""
-    return (tables.answered, tables.read_table, *ops.OPS.values())
+    """What the prelude and ``mapped`` compute through. A test that replaces one needs them run."""
+    return (
+        tables.answered,
+        tables.read_table,
+        tables.ask,
+        tables.ask_one,
+        tables.sources_of,
+        derived.refresh_split,
+        derived.refresh_split_and_findings,
+        derived.recipe_of,
+        *ops.OPS.values(),
+    )
 
 
 _UNPATCHED_SEAMS = _table_seams()
@@ -157,6 +184,7 @@ def prepared(
     primary: bytes | None = None,
     local: bool = False,
     fresh: bool = False,
+    away: bool = False,
 ) -> tuple[StubCtx, Workspace]:
     """A workspace after the prelude, on the pair of small survey files (see ``pair``). With
     ``local`` the primary stays on the researcher's machine and a runner reads it there.
@@ -200,12 +228,14 @@ def prepared(
             }
         ]
     jobs = runner_jobs(own.path) if local else None
-    key = (kind, json.dumps(settings or {}, sort_keys=True), validation, content, local)
+    key = (kind, json.dumps(settings or {}, sort_keys=True), validation, content, local, away)
     shared = not fresh and _table_seams() == _UNPATCHED_SEAMS
     if shared and key in _after_prelude:
         return _thawed(_after_prelude[key], files, jobs)
     ctx = StubCtx(DatasetSettings(split_effect_size=0.5, **(settings or {})), params, files)
     ctx.jobs = jobs
+    if away:
+        ctx.request.interaction_mode = InteractionMode.auto
     ws = Workspace(ctx)  # type: ignore[arg-type]  # a stub of the parts the code reads
     with bound_workspace(ws):
         for step in PRELUDE:
@@ -318,8 +348,46 @@ def meanings(ws) -> None:
     put(ws, "dictionary", rows)
 
 
-def mapped(ctx, ws) -> None:
-    """The question mapped, the outcome defined, the split decided."""
+#: The state ``mapped`` leaves, per state it starts from in this process, as bytes.
+_after_mapped: dict[bytes, bytes] = {}
+
+
+def _mapped_parts(ctx: StubCtx, ws: Workspace) -> dict[str, Any]:
+    """What ``mapped`` can change on the context and the workspace."""
+    return {
+        "files": ctx.files,
+        "uploads": ctx.uploads,
+        "assumed": ctx.assumed,
+        "versions": ws._versions,
+        "user_puts": ws._user_puts,
+        "put_log": ws._put_log,
+    }
+
+
+def mapped(ctx, ws, *, fresh: bool = False) -> None:
+    """The question mapped, the outcome defined, the split decided.
+
+    The computation runs once per state it starts from and each later call gets its own copy of
+    the result. It runs again with ``fresh``, on a run with a runner or a journal, and whenever a
+    test has replaced what it computes through, so a patch always reaches it."""
+    if fresh or ctx.jobs is not None or ws._journal is not None:
+        return _map(ctx, ws)
+    if _table_seams() != _UNPATCHED_SEAMS:
+        return _map(ctx, ws)
+    before = (_mapped_parts(ctx, ws), ctx.settings, ctx.params, _answered_by.get())
+    key = hashlib.sha256(pickle.dumps(before)).digest()
+    if key not in _after_mapped:
+        _map(ctx, ws)
+        _after_mapped[key] = pickle.dumps(_mapped_parts(ctx, ws))
+        return None
+    parts = pickle.loads(_after_mapped[key])
+    ctx.files, ctx.uploads, ctx.assumed = parts["files"], parts["uploads"], parts["assumed"]
+    ws._versions, ws._user_puts = parts["versions"], parts["user_puts"]
+    ws._put_log = parts["put_log"]
+    return None
+
+
+def _map(ctx, ws) -> None:
     meanings(ws)
     call(
         ctx,

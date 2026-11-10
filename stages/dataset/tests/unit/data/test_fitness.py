@@ -1,6 +1,9 @@
 import pytest
+from logos_contract.artifacts import Variable
 from logos_contract.handoff import Fitness, SplitKind
+from logos_contract.handoff_dataset import MEASURE_ASSUMED
 
+from logos_dataset.anomalies import column_anomalies
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.split import SplitDecision
 from logos_dataset.derived import repeated_of
@@ -104,6 +107,31 @@ def test_a_confirmation_part_under_the_wanted_rows_is_a_limit(kind, code, share)
     verdict, reasons, rules = fitness(qmap(), SETTLED, [], few)
     assert verdict == Fitness.fit_with_limits and rules == ["underpowered"]
     assert "786" in reasons[0] and str(round(300 * share)) not in reasons[0]
+
+
+def _without_exploration(confirming: int, code: str | None = "no_exploration") -> SplitDecision:
+    return SplitDecision(
+        kind=SplitKind.two_way,
+        fractions={"confirmation": 0.85, "reserve": 0.15},
+        sizes={"confirmation": confirming, "reserve": 150},
+        required_n=786,
+        reason="no rows are kept for exploration",
+        code=code,
+    )
+
+
+def test_giving_up_the_exploration_rows_states_the_limit_and_leaves_the_verdict_as_it_was():
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], _without_exploration(850))
+    assert fitness(qmap(), SETTLED, [], _without_exploration(850, code=None))[0] == verdict
+    assert verdict == Fitness.fit
+    assert rules == ["no_exploration_rows"]
+    assert reasons == ["no rows are kept for exploration"]
+
+
+def test_another_limit_still_lowers_the_verdict_of_a_run_without_exploration_rows():
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], _without_exploration(500))
+    assert verdict == Fitness.fit_with_limits
+    assert rules == ["no_exploration_rows", "underpowered"] and len(reasons) == 2
 
 
 def test_a_confirmation_part_with_the_wanted_rows_is_no_limit():
@@ -211,26 +239,57 @@ def test_a_plan_requirement_on_a_question_column_names_the_column():
 
 
 def test_a_unit_break_is_a_limit_that_states_its_text():
-    text = "weight jumps at month 19"
-    jump = {"kind": "unit_break", "columns": ["weight", "month"], "text": text}
+    text = "o jumps at month 19"
+    jump = {"kind": "unit_break", "columns": ["o", "month"], "text": text}
     verdict, reasons, rules = fitness(qmap(), SETTLED, [], OK, anomalies=[jump])
     assert verdict == Fitness.fit_with_limits and rules == ["unit_break"]
     assert reasons == [text]
 
 
 def test_a_near_copy_and_a_scale_shift_are_limits_that_name_their_columns():
-    copy = {"kind": "near_copy", "columns": ["final", "exam"]}
-    shift = {"kind": "scale_shift", "columns": ["midterm", "batch"], "levels": ["b2"]}
+    copy = {"kind": "near_copy", "columns": ["o", "exam"]}
+    shift = {"kind": "scale_shift", "columns": ["midterm", "e"], "levels": ["b2"]}
     other = {"kind": "validity", "columns": ["x"]}
     verdict, reasons, rules = fitness(qmap(), SETTLED, [], OK, None, [copy, shift, other])
     assert verdict == Fitness.fit_with_limits and rules == ["near_copy", "scale_shift"]
-    assert "final and exam" in reasons[0] and "may be leakage" in reasons[0]
-    assert "midterm where batch is b2" in reasons[1] and "another unit" in reasons[1]
+    assert "o and exam" in reasons[0] and "may be leakage" in reasons[0]
+    assert "midterm where e is b2" in reasons[1] and "another unit" in reasons[1]
     assert fitness(qmap(), SETTLED, [], OK, None, [other]) == (Fitness.fit, [], [])
 
 
+@pytest.mark.parametrize(
+    "anomaly",
+    [
+        {"kind": "near_copy", "columns": ["final", "exam"]},
+        {"kind": "scale_shift", "columns": ["midterm", "batch"], "levels": ["b2"]},
+        {"kind": "unit_break", "columns": ["weight", "month"], "text": "weight jumps"},
+    ],
+    ids=lambda a: a["kind"],
+)
+def test_a_numeric_oddity_of_columns_outside_the_question_is_no_limit(anomaly):
+    assert fitness(qmap(), SETTLED, [], OK, None, [anomaly]) == (Fitness.fit, [], [])
+    touching = {**anomaly, "columns": ["e", anomaly["columns"][1]], "text": "e jumps"}
+    assert fitness(qmap(), SETTLED, [], OK, None, [touching])[2] == [anomaly["kind"]]
+
+
+def test_a_check_that_fails_widely_on_a_question_column_is_a_limit_with_its_numbers():
+    wide = {"columns": ["e"], "text": "16807 of the 33780 rows checked (49.8%) fail"}
+    off = {"columns": ["other"], "text": "another column fails"}
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], OK, wide_failures=[wide, off])
+    assert verdict == Fitness.fit_with_limits and rules == ["check_fails_widely"]
+    assert reasons == [wide["text"]]
+    assert fitness(qmap(), SETTLED, [], OK, wide_failures=[off]) == (Fitness.fit, [], [])
+
+
+def test_an_assumed_measure_names_no_example_a_stated_scale_contradicts():
+    flagged = Variable.model_construct(name="JobSat", flags=[MEASURE_ASSUMED])
+    text = column_anomalies([flagged])[0]["text"]
+    assert text.startswith("JobSat holds whole numbers") and "confirm the measure" in text
+    assert "region" not in text
+
+
 def test_a_near_copy_never_rejects_a_source_and_many_pairs_are_counted():
-    pairs = [{"kind": "near_copy", "columns": [f"a{i}", f"b{i}"]} for i in range(6)]
+    pairs = [{"kind": "near_copy", "columns": ["o", f"b{i}"]} for i in range(6)]
     verdict, reasons, _ = fitness(qmap(), SETTLED, [], OK, None, pairs)
     assert verdict == Fitness.fit_with_limits and "and 2 more pairs" in reasons[0]
     verdict, _, rules = fitness(qmap(exposure="gap"), SETTLED, [], OK, None, pairs)

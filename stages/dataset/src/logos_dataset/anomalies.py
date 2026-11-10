@@ -18,11 +18,14 @@ from logos_contract.handoff_dataset import (
 from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.quality import suppress_counts
 
+from logos_dataset.workspace import short_list
+
 _COLUMN_REASONS = {
     OUTSIDE_SCOPE: "{name} holds free text, which is outside the supported scope: the stage "
     "reads categorical and numeric columns, so do not use it as a variable of the analysis",
-    MEASURE_ASSUMED: "{name} holds whole numbers, read as an ordered scale: they may be codes "
-    "of a nominal scale (for example region 1, 2, 3), so confirm the measure before you use it",
+    MEASURE_ASSUMED: "{name} holds whole numbers, read as an ordered scale: the file alone cannot "
+    "show that they are ordered and not codes of a nominal scale, so confirm the measure before "
+    "you use it",
     "possible_pii": "{name} may identify a person (its name or values look like personal data), "
     "so check that you may use it and leave it out of the analysis unless you need it",
 }
@@ -75,25 +78,55 @@ def duplicate_anomalies(
     ]
 
 
+def word_text(
+    word: str, columns: list[str], open_columns: list[str], unconfirmed: list[str], cells: int
+) -> str:
+    """What a word read as missing is, in plain words, once its columns are sorted."""
+    plural = "s" if len(columns) > 1 else ""
+    text = (
+        f"{word} fills {cells} cells of {len(columns)} text column{plural} "
+        f"({short_list(columns)}) and was read as an empty cell"
+    )
+    if open_columns:
+        return (
+            f"{text}: it may be an answer in {short_list(open_columns)}, so the researcher says "
+            "whether it is an answer there or means no answer"
+        )
+    if unconfirmed:
+        return (
+            f"{text}: nobody said whether it is an answer in {short_list(unconfirmed)}, so those "
+            "cells stay empty and an answer they hold is lost to the analysis"
+        )
+    return f"{text}: it counts as no answer in these columns and no step is needed"
+
+
 def token_anomalies(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One anomaly per word such as ``None`` or ``NA`` that at least ``min_cell`` rows of a text
-    column hold and that was read as missing. The word may be an answer (a sleep disorder named
-    "None"): the recipe step ``keep_word_as_level`` keeps it, ``set_missing_codes`` confirms it
-    as missing. No value of a row is named."""
-    return [
-        {
-            "id": f"{TOKEN_ANOMALY}:{w['column']}:{w['levels'][0]}",
-            "kind": TOKEN_ANOMALY,
-            "columns": [w["column"]],
-            "counts": w["counts"],
-            "levels": w["levels"],
-            "text": f"{w['column']} holds the word {w['levels'][0]} in "
-            f"{w['counts']['n_rows']} rows and it was read as missing: if it is an answer, keep it "
-            "as a level; if it means no answer, confirm it as missing",
-            "source": "code",
-        }
-        for w in words
-    ]
+    column hold and that was read as missing, whatever the number of columns: a word is one
+    decision. ``open_columns`` are the columns where the word may be an answer (a sleep disorder
+    named "None"); elsewhere nothing makes it one, so code settles them. No value of a row is
+    named."""
+    by_word: dict[str, list[dict[str, Any]]] = {}
+    for found in words:
+        by_word.setdefault(found["levels"][0], []).append(found)
+    anomalies = []
+    for word, held in by_word.items():
+        columns = [w["column"] for w in held]
+        open_columns = [w["column"] for w in held if w["may_be_answer"]]
+        cells = sum(w["counts"]["n_rows"] for w in held)
+        anomalies.append(
+            {
+                "id": f"{TOKEN_ANOMALY}:{word}",
+                "kind": TOKEN_ANOMALY,
+                "columns": columns,
+                "open_columns": open_columns,
+                "counts": {"n_cells": cells},
+                "levels": [word],
+                "text": word_text(word, columns, open_columns, [], cells),
+                "source": "code",
+            }
+        )
+    return anomalies
 
 
 def numeric_anomalies(

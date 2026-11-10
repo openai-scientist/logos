@@ -127,6 +127,10 @@ ENGINE = (
         "A time axis stays a proposal until the researcher confirms it",
         "derived:_time_claim",
     ),
+    Rule(
+        "A level the column does not hold is refused unless it is marked codebook.",
+        "tools.common:rule_refusal",
+    ),
     Rule("Every question column is covered by at least one check.", "items:check_data_checks"),
     Rule(
         "Every numeric exposure, outcome or covariate has a range check with min and max",
@@ -146,9 +150,18 @@ ENGINE = (
         "data.recipe:recipe_refusal",
     ),
     Rule(
-        "every token_as_missing anomaly has a recipe step or a plan requirement.",
+        "every open column of a token_as_missing anomaly has an answer.",
         "items:check_cleaning_recipe",
     ),
+    Rule(
+        "Code settles the columns where nothing makes the word an answer",
+        "anomalies:token_anomalies",
+    ),
+    Rule(
+        "call answer_word, which asks once for every open column.",
+        "tools.cleaning:_answer_word",
+    ),
+    Rule("A word nobody answers stays empty", "words:leave_open_words"),
     Rule(
         "For a question column it is a limit in the fitness reasons and needs no recipe step.",
         "data.fitness:fitness",
@@ -239,8 +252,9 @@ ENGINE = (
         "data.recipe:recipe_refusal",
     ),
     Rule(
-        "Answer it with the step keep_word_as_level (codes: the",
-        "data.recipe:_kept_word_refusal",
+        "Only the researcher can keep a word as an answer: a keep_word_as_level step of yours is "
+        "refused",
+        "tools.cleaning:_write_recipe_step",
     ),
     Rule(
         "A suspect code is cut only when a standing range or levels rule the researcher confirmed "
@@ -267,6 +281,10 @@ ENGINE = (
     ),
     Rule("A check that reads no row (a range on a text or date column)", "items:check_data_checks"),
     Rule("covers nothing, so propose_check does not keep it.", "tools.cleaning:_propose_check"),
+    Rule(
+        "A check that fails on more than check_fail_share_max of the rows it reads",
+        "items:check_data_checks",
+    ),
     Rule("Only a check you proposed can be replaced", "tools.cleaning:_replace_check"),
     Rule(
         "A step that cut by a check that is replaced, or whose rule changes or loses the "

@@ -1,16 +1,4 @@
-import hashlib
-
-import numpy as np
-from logos_contract.artifacts import Split
 from logos_contract.handoff import SplitKind
-from logos_tables.split import (
-    CONFIRMATION,
-    EXPLORATION,
-    RESERVE,
-    exploration_mask,
-    mask_digest,
-    split_labels,
-)
 
 from logos_dataset.data.split import decide_split, required_n
 
@@ -22,7 +10,6 @@ ARGS = {
     "alpha": 0.05,
     "power": 0.8,
 }
-SHA = hashlib.sha256(b"file").hexdigest()
 
 
 def test_required_n_small_effect():
@@ -68,22 +55,37 @@ def test_question_first_split():
     assert low.kind == SplitKind.none and low.code == "underpowered"
 
 
-def test_labels_match_exploration_mask_and_are_deterministic():
-    d = decide_split(10_000, 10_000, True, **ARGS)
-    labels = split_labels(10_000, SHA, d.fractions)
-    spec = Split(seed=int(SHA[:8], 16), exploration_fraction=0.2, n_exploration=0, n_confirmation=0)
-    assert np.array_equal(labels == EXPLORATION, exploration_mask(10_000, spec))
-    assert (labels == CONFIRMATION).any()
-    assert abs((labels == RESERVE).mean() - 0.2) < 0.02
-    assert mask_digest(labels) == mask_digest(split_labels(10_000, SHA, d.fractions))
-    other = split_labels(10_000, hashlib.sha256(b"x").hexdigest(), d.fractions)
-    assert mask_digest(labels) != mask_digest(other)
+USUAL = {**ARGS, "exploration_fraction": 0.3, "reserve_fraction": 0.15, "keep_exploration": True}
 
 
-def test_question_first_has_no_exploration_rows():
-    d = decide_split(5_000, 5_000, False, **ARGS)
-    labels = split_labels(5_000, SHA, d.fractions)
-    assert not (labels == EXPLORATION).any() and (labels == RESERVE).any()
+def test_a_usual_run_has_three_parts_while_the_confirmation_part_keeps_its_power():
+    d = decide_split(1_500, 1_500, False, **USUAL)  # 825 >= 786
+    assert d.kind == SplitKind.three_way and d.code is None
+    assert d.fractions["exploration"] == 0.3 and d.fractions["reserve"] == 0.15
+    assert d.sizes["confirmation"] >= d.required_n
+
+
+def test_a_usual_run_gives_up_the_reserve_before_the_exploration_part():
+    d = decide_split(1_200, 1_200, False, **USUAL)  # 660 < 786, without a reserve 840
+    assert d.kind == SplitKind.two_way and set(d.fractions) == {"exploration", "confirmation"}
+    assert d.code is None and d.sizes["confirmation"] >= d.required_n
+
+
+def test_a_usual_run_with_too_few_rows_for_exploration_keeps_none_and_says_so():
+    d = decide_split(1_000, 1_000, False, **USUAL)  # 700 < 786, without exploration 850
+    assert d.kind == SplitKind.two_way and set(d.fractions) == {"confirmation", "reserve"}
+    assert d.code == "no_exploration" and "no rows are kept for exploration" in d.reason
+
+
+def test_a_usual_run_under_the_power_even_alone_is_not_split():
+    d = decide_split(900, 900, False, **USUAL)  # 765 < 786
+    assert d.kind == SplitKind.none and d.code == "underpowered"
+
+
+def test_the_setting_off_leaves_a_usual_run_with_no_exploration_part():
+    off = {**USUAL, "keep_exploration": False}
+    d = decide_split(1_500, 1_500, False, **off)
+    assert set(d.fractions) == {"confirmation", "reserve"} and d.code is None
 
 
 def _units(**counts: int) -> list[dict]:

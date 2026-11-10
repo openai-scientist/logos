@@ -13,6 +13,9 @@ class DatasetSettings(BaseModel):
     numeric_share: float = Field(0.98, gt=0, le=1)  # share of cells that must parse
     ordinal_max_levels: int = Field(11, ge=2)  # integer columns up to this many levels are ordinal
     exploration_fraction: float = Field(0.3, gt=0, lt=1)  # rows kept for exploration
+    # a run with its own question also keeps exploration rows, when the confirmation part stays
+    # large enough; off, only a run that looks for its question in the data has them
+    split_keeps_exploration: bool = True
     # rows kept as a reserve when the confirmation part stays large enough (split decision);
     # calibrated on 200 planted and 200 null simulated tables of the recovery bench of execution
     # (task bench:recovery): main effect power 200/200, planted candidate confirmed 191/200, a
@@ -36,14 +39,21 @@ class DatasetSettings(BaseModel):
     missing_model_max_predictors: int = Field(10, ge=1)  # most predictors in that model
     zero_excess_min: float = Field(0.1, gt=0, le=1)  # zeros of a count above its fit reported
     zero_share_min: float = Field(0.2, gt=0, le=1)  # zeros of a column with decimals reported
-    # share at an end of a scale reported; the limit often used for rating scales, usually cited to
-    # Terwee 2007, whose full text was not read
+    # share at an end of a scale reported; a rule of thumb for the possible scores of a survey
+    # (Terwee et al. 2007, after McHorney and Tarlov 1995), not a finding about tabular data
     floor_ceiling_share: float = Field(0.15, gt=0, le=1)
     floor_ceiling_min_levels: int = Field(8, ge=3)  # fewest distinct values for that reading
     rounding_whipple: float = Field(1.5, gt=1, le=5)  # Whipple index reported
     rounding_min_levels: int = Field(20, ge=2)  # fewest distinct values for that reading
     rare_event_share: float = Field(0.05, gt=0, le=0.5)  # smaller of two classes reported below it
     sparse_level_rows: int = Field(10, ge=2)  # rows below which a level is sparse
+    # rows below which a level cannot show half a standard deviation (80% power, two-sided 5%)
+    sparse_level_thin_rows: int = Field(32, ge=2)
+    sparse_level_thin_even_ratio: float = Field(0.5, gt=0, le=1)  # of an even split, also needed
+    sparse_level_thin_share: float = Field(0.5, gt=0, lt=1)  # share of parameters on thin levels
+    mixed_type_min_share: float = Field(0.01, gt=0, le=0.5)  # rarer kind of cell reported from it
+    long_text_ratio: float = Field(10.0, gt=1)  # times the median length of a column: a long cell
+    long_text_min_chars: int = Field(100, ge=1)  # a cell shorter than this is never long
     cluster_min_units: int = Field(10, ge=2)  # fewest units of a column read as a cluster
     cluster_icc_min: float = Field(0.1, gt=0, le=1)  # intraclass correlation reported
     drift_fraction: float = Field(1 / 3, gt=0, le=0.5)  # rows compared at each end of the order
@@ -70,6 +80,9 @@ class DatasetSettings(BaseModel):
     numeric_cut_share_max: float = Field(0.25, gt=0, le=1)
     # share of identical rows above which the table gets a duplicate_rows anomaly
     duplicate_share_max: float = Field(0.01, ge=0, lt=1)
+    # filled share of a row's columns from which it can count as a copy of an earlier row; people
+    # who stopped after a few answers match each other without any record being entered twice
+    duplicate_min_filled_share: float = Field(0.5, gt=0, le=1)
     # a numeric column has extreme values when one lies this many robust spreads from its median
     # (outlier_distance) or when its quartile skewness reaches skew_max (0 to 1)
     outlier_distance: float = Field(10.0, gt=0)
@@ -86,6 +99,8 @@ class DatasetSettings(BaseModel):
     pair_floor_per_parameter: float = Field(5.0, gt=0)
     # share of the rows lost to incomplete cases from which a pair's missing data limit it
     pair_missing_share_max: float = Field(0.2, gt=0, le=1)
+    # share of the rows a check reads that may fail before its rule needs correcting or confirming
+    check_fail_share_max: float = Field(0.2, gt=0, le=1)
     retry_base_delay: float = Field(2.0, ge=0)  # model client backoff base, seconds
     describe_batch: int = Field(40, ge=1)  # variables described per model call
     # research questions proposed per call; the question gate holds 2–4 options (these + rewrite)
@@ -98,6 +113,8 @@ class DatasetSettings(BaseModel):
     quote_min_chars: int = Field(10, ge=1)
     # a local runner may take this long to answer a job; the job then counts as failed
     local_job_timeout_seconds: int = Field(1800, ge=1)
+    # how often a computation over a table that is still going says so to the researcher
+    progress_every_seconds: float = Field(20.0, gt=0)
     # the run may search public repositories: for a dataset when it has none, for the gaps of its
     # question map, and for a probability sample beside a self-selected one
     discover: bool = True

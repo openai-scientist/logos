@@ -7,6 +7,7 @@ relate columns to each other then stop reading the values of the outcomes."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -18,6 +19,7 @@ from logos_engine.harness import Actor, Workspace
 
 from logos_dataset import tables
 from logos_dataset.card import after_recipe
+from logos_dataset.finding_text import sentence
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.workspace import (
     PRIMARY,
@@ -33,6 +35,8 @@ from logos_dataset.workspace import (
 PREFIX = "screen:"
 #: The workspace object of the checks that could not judge; None until a screening has answered.
 SKIPPED_CHECKS = "skipped_checks"
+#: The workspace object that names what the last answered screening read; None when none answered.
+SCREENED_INPUTS = "screened_inputs"
 #: The ``check_id`` of the skipped check that stands for a screening that could not run at all.
 WHOLE = "screening"
 #: The anomalies of measurement that the ``missingness`` answer finds: no screening looks for them.
@@ -67,6 +71,12 @@ _SAME_NAME = (
     "rounding_min_levels",
     "rare_event_share",
     "sparse_level_rows",
+    "sparse_level_thin_rows",
+    "sparse_level_thin_even_ratio",
+    "sparse_level_thin_share",
+    "mixed_type_min_share",
+    "long_text_ratio",
+    "long_text_min_chars",
     "cluster_min_units",
     "cluster_icc_min",
     "drift_fraction",
@@ -91,6 +101,7 @@ def screening_call(
     missing_codes: Mapping[str, Sequence[str]],
     outcomes: Sequence[str] = (),
     positivity: Sequence[dict[str, Any]] = (),
+    bounds: Mapping[str, list[float]] | None = None,
 ) -> TableCall:
     """The call of the operation, with its thresholds from ``settings``."""
     return tables.call(
@@ -101,6 +112,7 @@ def screening_call(
         missing_codes={column: list(codes) for column, codes in missing_codes.items()},
         outcomes=list(outcomes),
         positivity=list(positivity),
+        bounds=dict(bounds or {}),
         missing_share_max=settings.high_missing,
         leakage_association=settings.leakage_threshold,
         max_columns=settings.numeric_compare_max,
@@ -118,7 +130,8 @@ def finding_id(check_id: str, columns: list[str], statistic: str | None = None) 
 
 def _finding(entry: dict[str, Any]) -> Finding:
     statistic = (entry.get("statistic") or {}).get("name")
-    return Finding(id=finding_id(entry["check_id"], entry["columns"], statistic), **entry)
+    named = finding_id(entry["check_id"], entry["columns"], statistic)
+    return Finding(id=named, text=sentence(entry), **entry)
 
 
 def _missing_anomaly(entry: dict[str, Any]) -> dict[str, Any]:
@@ -253,6 +266,26 @@ def _declared_codes(ws: Workspace, present: set[str]) -> dict[str, list[str]]:
     return codes
 
 
+#: The marks of a range whose bounds are the scale that is screened. The assistant's reading is a
+#: proposal, and so is a codebook's rule until the researcher confirms it.
+_SCALE_MARKS = ("file", "researcher")
+
+
+def declared_bounds(data_checks: dict[str, Any] | None) -> dict[str, list[float]]:
+    """The two bounds of each column whose range the file gives or the researcher confirmed."""
+    bounds: dict[str, list[float]] = {}
+    for check in (data_checks or {}).get("checks", []):
+        low, high = check["params"].get("min"), check["params"].get("max")
+        if (
+            check["kind"] == "range"
+            and check.get("source_mark") in _SCALE_MARKS
+            and low is not None
+            and high is not None
+        ):
+            bounds[check["columns"][0]] = [float(low), float(high)]
+    return bounds
+
+
 def refresh(ctx: RunContext, ws: Workspace) -> None:
     """Screen the table the recipe leaves again with the outcomes and exposures of the question
     map. Names are kept only when the table has them: a name the question map holds but the table
@@ -280,7 +313,11 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
         _declared_codes(ws, present),
         outcomes,
         positivity,
+        {c: b for c, b in declared_bounds(ws.get("data_checks")).items() if c in present},
     )
+    inputs = _inputs(call, ws)
+    if ws.get(SCREENED_INPUTS) == inputs:
+        return
     recipe = TableRecipe(steps=_steps(ws), checks=(ws.get("data_checks") or {}).get("checks", []))
     try:
         (answer,) = tables.answered(ctx, ws, PRIMARY, [call], recipe)
@@ -290,7 +327,17 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
         # this one. The output firewall of a runner ends the job as a failed job, and the stage
         # goes on; a runner that is away or holds another file stops the step after the record.
         record(ws, {"error": _RUNNER_STOPPED if error.code == _RUNNER_FAILED else _NOT_ANSWERED})
+        put(ws, SCREENED_INPUTS, None, Actor.code)
         if error.code != _RUNNER_FAILED:
             raise
         return
     record(ws, answer)
+    put(ws, SCREENED_INPUTS, inputs if not_run_reason(answer) is None else None, Actor.code)
+
+
+def _inputs(call: TableCall, ws: Workspace) -> str:
+    """What the findings of a screening depend on: the call, with its columns and thresholds, and
+    the table the recipe leaves. A recipe that changes no cell leaves the same table."""
+    table = (ws.get("cleaning_recipe") or {}).get("hash")
+    text = json.dumps([call.model_dump(mode="json"), table], sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()

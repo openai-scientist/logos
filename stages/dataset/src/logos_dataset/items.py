@@ -16,14 +16,22 @@ from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
 from logos_dataset import describe
-from logos_dataset.data.recipe import CUT_BY, recipe_refusal
-from logos_dataset.derived import decide, digest, split_inputs, stale_steps, verdict
+from logos_dataset.data.recipe import recipe_refusal
+from logos_dataset.derived import (
+    decide,
+    digest,
+    split_inputs,
+    stale_steps,
+    verdict,
+    wide_failures,
+)
 from logos_dataset.handoff import build_data_card, build_snapshot
-from logos_dataset.tools.cleaning import RequirementArgs
+from logos_dataset.tools.cleaning import AnswerWordArgs, RequirementArgs
 from logos_dataset.tools.common import numeric_columns
 from logos_dataset.tools.dictionary import DescribeArgs, undescribed
 from logos_dataset.tools.fitness import AcceptArgs
 from logos_dataset.tools.public import gap_labels, searched_gaps, searches
+from logos_dataset.words import open_words
 from logos_dataset.workspace import (
     COVERAGES,
     MARKS,
@@ -219,9 +227,10 @@ def _answered(ws: Workspace) -> set[str]:
     }
 
 
-def requirement_call(ws: Workspace) -> tuple[str, RequirementArgs] | None:
-    """The plan requirement of the first open validity anomaly of a question variable: the only
-    answer the recipe allows it. A token_as_missing anomaly needs judgment and stays the agent's."""
+def requirement_call(ws: Workspace) -> tuple[str, RequirementArgs | AnswerWordArgs] | None:
+    """The plan requirement of the first open validity anomaly of a question variable, the only
+    answer the recipe allows it; then the question to the researcher about the first word still
+    open, whose answer no model can give."""
     roles = roles_of(ws)
     answered = _answered(ws)
     for anomaly in anomalies_of(ws):
@@ -230,7 +239,22 @@ def requirement_call(ws: Workspace) -> tuple[str, RequirementArgs] | None:
         columns = anomaly.get("columns", [])
         if column := next((c for c in columns if roles.get(c) in ("exposure", "outcome")), None):
             return ("record_requirement", RequirementArgs(column=column, cites=anomaly["id"]))
+    if waiting := open_words(ws):
+        return ("answer_word", AnswerWordArgs(word=waiting[0][0]["levels"][0]))
     return None
+
+
+def _refused_steps(ws: Workspace, recipe: dict[str, Any]) -> list[tuple[int, dict[str, Any], str]]:
+    """The steps of the recipe the stage now refuses: their number, the step and the reason."""
+    anomalies = anomalies_of(ws)
+    known = {a["id"] for a in anomalies}
+    by_id = {a["id"]: a for a in anomalies}
+    roles = roles_of(ws)
+    refused = []
+    for number, raw in enumerate(recipe.get("steps", []), 1):
+        if reason := recipe_refusal(RecipeStep.model_validate(raw), known, roles, by_id):
+            refused.append((number, raw, reason))
+    return refused
 
 
 def check_cleaning_recipe(ws: Workspace) -> CheckResult:
@@ -239,17 +263,12 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
         return CheckResult(False, "the cleaning recipe is not written")
     steps = recipe.get("steps", [])
     anomalies = anomalies_of(ws)
-    known = {a["id"] for a in anomalies}
-    by_id = {a["id"]: a for a in anomalies}
     roles = roles_of(ws)
-    problems: list[str] = []
-    for number, raw in enumerate(steps, 1):
-        reason = recipe_refusal(RecipeStep.model_validate(raw), known, roles, by_id)
-        if reason:
-            problems.append(
-                f"step {number} ({raw['kind']} on {raw['column']}) is refused: {reason}; to "
-                "withdraw it, send it to write_recipe_step with withdraw true"
-            )
+    problems = [
+        f"step {number} ({raw['kind']} on {raw['column']}) is refused: {reason}; to "
+        "withdraw it, send it to write_recipe_step with withdraw true"
+        for number, raw, reason in _refused_steps(ws, recipe)
+    ]
     if recipe.get("hash") != recipe.get("replayed_hash"):
         problems.append("the replay of the recipe does not give the same table")
     if recipe.get("steps_digest") != digest(steps):
@@ -264,13 +283,19 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
             or ""
         )
     answered = _answered(ws)
-    open_validity = [a for a in anomalies if a["kind"] in CUT_BY and a["id"] not in answered]
+    open_validity = [a for a in anomalies if a["kind"] == "validity" and a["id"] not in answered]
     asked = [a["id"] for a in open_validity if _on_question_variable(a, roles)]
     problems.append(
         _named(
-            "a recipe step or a plan requirement must answer these validity and token_as_missing "
-            "anomalies",
+            "a recipe step or a plan requirement must answer these validity anomalies",
             [a["id"] for a in open_validity if a["id"] not in asked],
+        )
+        or ""
+    )
+    problems.append(
+        _named(
+            "the researcher must say what these words mean in their open columns (answer_word)",
+            [a["id"] for a, _ in open_words(ws)],
         )
         or ""
     )
@@ -283,6 +308,39 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
         or ""
     )
     return _red([p for p in problems if p])
+
+
+def recipe_gap(ws: Workspace) -> str:
+    """What the cleaning recipe still lacks and what the researcher should answer, in plain words.
+    It names columns only, never a value. Empty when nothing the researcher can answer is open."""
+    recipe = ws.get("cleaning_recipe")
+    if recipe is None:
+        return "The cleaning steps were never written. Send the stage back so they are written."
+    parts: list[str] = []
+    answered = _answered(ws)
+    broken = [a for a in anomalies_of(ws) if a["kind"] == "validity" and a["id"] not in answered]
+    if broken:
+        columns = list(dict.fromkeys(c for a in broken for c in a.get("columns", [])))
+        parts.append(
+            f"Some values of {short_list(columns)} break a rule of the data. Say whether those "
+            "values are wrong, or whether they should stay for the analysis to handle."
+        )
+    no_fit = [raw["column"] for _, raw, _ in _refused_steps(ws, recipe)]
+    no_fit += [s.column for s in stale_steps(ws)]
+    if no_fit:
+        parts.append(
+            f"A cleaning step on {short_list(list(dict.fromkeys(no_fit)))} no longer fits the "
+            "data. Say whether to take it out."
+        )
+    steps = recipe.get("steps", [])
+    if recipe.get("hash") != recipe.get("replayed_hash") or recipe.get("steps_digest") != digest(
+        steps
+    ):
+        parts.append(
+            "The cleaned table does not match its cleaning steps. Send the stage back so it is "
+            "built again."
+        )
+    return " ".join(parts)
 
 
 def _on_question_variable(anomaly: dict[str, Any], roles: dict[str, str]) -> bool:
@@ -413,6 +471,7 @@ def check_data_checks(ws: Workspace) -> CheckResult:
         )
     )
     problems += _unexamined(ws, entries)
+    problems += [wide["text"] for wide in wide_failures(ws)]
     problems.append(
         _named(
             "these checks read no row, so they cover nothing; set the rule on a column that "

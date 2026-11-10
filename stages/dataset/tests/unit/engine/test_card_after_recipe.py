@@ -9,9 +9,9 @@ from logos_engine.harness import Actor
 from logos_dataset import derived, handoff
 from logos_dataset.card import _values_cell, after_recipe, without_small_changes
 from logos_dataset.workspace import put
-from tests.support import call, prepared
+from tests.support import as_researcher, call, prepared
 
-_WORD = "token_as_missing:disorder:None"
+_WORD = "token_as_missing:None"
 
 
 def _prepared(folder, frame: pd.DataFrame):
@@ -24,7 +24,8 @@ def _disorder() -> pd.DataFrame:
 
 def _keep(ctx, ws) -> None:
     step = {"kind": "keep_word_as_level", "column": "disorder", "cites": _WORD, "codes": ["None"]}
-    assert call(ctx, ws, "write_recipe_step", **step)["ok"]
+    with as_researcher():
+        assert call(ctx, ws, "write_recipe_step", **step)["ok"]
 
 
 def _published(ws, column: str):

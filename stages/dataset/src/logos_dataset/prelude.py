@@ -29,7 +29,7 @@ from logos_tables.quality import suppress_counts
 from logos_tables.reading import Loaded
 from pydantic import ValidationError
 
-from logos_dataset import documents, local, screen, tables
+from logos_dataset import documents, local, progress, screen, tables
 from logos_dataset.anomalies import (
     column_anomalies,
     duplicate_anomalies,
@@ -42,6 +42,7 @@ from logos_dataset.data.sources import Location, Origin, Role, SourceInfo, file_
 from logos_dataset.derived import digest
 from logos_dataset.reading import read_dataset
 from logos_dataset.sensitive import code_marks
+from logos_dataset.words import leave_open_words
 from logos_dataset.workspace import LIMIT_FIELDS, PRIMARY, put, put_anomalies
 
 NORMALISATION = "straight quotes, plain spaces, single spacing, no edge whitespace"
@@ -178,11 +179,12 @@ def _read_local(ctx: RunContext, planned: Planned) -> _Read:
 
 
 def _read_file(ctx: RunContext, planned: Planned, path: Path) -> _Read:
-    loaded = read_dataset(path, planned.filename, ctx.settings.max_unpacked_bytes)
-    tables.write_table(ctx, planned.id, loaded.frame, planned.filename)
-    raw = tables.read_raw(ctx, planned.id)
-    report = loaded.to_report()
-    variables = profile(raw, Loaded.from_report(raw, report), ctx.settings)
+    with progress.reporting(ctx, progress.READING):
+        loaded = read_dataset(path, planned.filename, ctx.settings.max_unpacked_bytes)
+        tables.write_table(ctx, planned.id, loaded.frame, planned.filename)
+        raw = tables.read_raw(ctx, planned.id)
+        report = loaded.to_report()
+        variables = profile(raw, Loaded.from_report(raw, report), ctx.settings)
     public = planned.origin == "public"
     info = SourceInfo(
         id=planned.id,
@@ -299,7 +301,12 @@ def _survey(
     with a gap."""
     s = ctx.settings
     calls = [
-        tables.call("quality", min_cell=s.min_cell, identifiers=identifiers),
+        tables.call(
+            "quality",
+            min_cell=s.min_cell,
+            identifiers=identifiers,
+            min_filled_share=s.duplicate_min_filled_share,
+        ),
         tables.call("keys", columns=identifiers),
     ]
     optional: list[TableCall] = []
@@ -463,6 +470,8 @@ def _primary(
     ]
     put(ws, "anomalies", [], Actor.code)
     put_anomalies(ws, oddities + texts + column_anomalies(read.variables))
+    if policy_for(ws.ctx.request).presence is Presence.away:
+        leave_open_words(ws)  # nobody can answer, and a run never waits for this answer
     screen.record(ws, screened)
     if missing is _WITHOUT_ANSWER["missingness"]:
         screen.note_unchecked_anomalies(ws)

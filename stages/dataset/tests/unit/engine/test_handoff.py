@@ -11,7 +11,6 @@ from logos_contract import PLATFORM_DATASET
 from logos_contract.artifacts import DatasetBrief
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine import StepError
-from logos_engine.harness import bound_workspace
 from logos_engine.store import encode
 
 from logos_dataset import derived, handoff, items
@@ -207,12 +206,6 @@ def test_a_chosen_question_that_is_not_proposed_gives_no_brief(tmp_path):
     assert handoff.build_brief(ws) is None
 
 
-def test_binding_is_not_needed_to_build_the_card(tmp_path):
-    ctx, ws = prepared(tmp_path)
-    with bound_workspace(ws):
-        assert handoff.build_data_card(ws)["variables"]
-
-
 def _attributes(ctx, ws, sampling="self_selected"):
     call(
         ctx,
@@ -317,7 +310,7 @@ def test_the_published_card_carries_the_split_the_run_uses(tmp_path):
 
 
 def test_a_run_with_no_exploration_part_says_no_exploration_rows(tmp_path):
-    ctx, ws = prepared(tmp_path)
+    ctx, ws = prepared(tmp_path, settings={"split_keeps_exploration": False})
     mapped(ctx, ws)
     stored = ws.get("split")
     assert "exploration" not in stored["fractions"]

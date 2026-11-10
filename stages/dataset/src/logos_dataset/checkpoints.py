@@ -117,6 +117,15 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="The analysis plan must handle these values. No value changes now.",
         risk="A requirement based on a wrong rule makes the plan treat correct values as wrong.",
     ),
+    "dataset.answer_word": Checkpoint(
+        decides="Say what a word such as None means in the columns that hold it.",
+        why="The file reader read the word as an empty cell, but in these columns it may be a real "
+        "answer. One answer covers every column named.",
+        if_approved="As no answer: the cells stay empty and nothing changes. As a real answer: it "
+        "becomes an answer in those columns in every later stage.",
+        risk="If the word is read the wrong way, real answers are lost or empty cells are counted "
+        "as answers.",
+    ),
     "dataset.confirm_rule": Checkpoint(
         decides="Say whether a rule about the values of a column is true of your data.",
         why="Only a rule you confirm can set a value to missing.",

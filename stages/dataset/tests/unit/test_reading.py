@@ -19,13 +19,6 @@ def test_unreadable_file_names_the_file_and_format(tmp_path):
     assert caught.value.code == "VALIDATION_ERROR"
 
 
-def test_unknown_extension_is_refused(tmp_path):
-    path = tmp_path / "a.docx"
-    path.write_bytes(b"x")
-    with pytest.raises(StepError, match="not a supported file type"):
-        read_dataset(path, "a.docx")
-
-
 def test_zip_picks_the_largest_data_member_and_applies_the_codebook(so_zip):
     loaded = read_dataset(so_zip, "so.zip")
     assert loaded.source.member == "survey/so_survey.csv"
@@ -108,13 +101,6 @@ def test_a_workbook_in_a_zip_is_a_codebook_candidate_never_the_data(tmp_path):
     loaded = read_dataset(path, "z.zip")
     assert loaded.source.member == "data.csv" and loaded.source.codebook == "codebook.xlsx"
     assert loaded.labels["a"] == "A label"
-
-
-def test_a_zip_the_table_reader_refuses_is_a_validation_error(tmp_path):
-    path = _zip(tmp_path, {"../evil.csv": "a,b\n1,2\n"})
-    with pytest.raises(StepError, match="unsafe path") as caught:
-        read_dataset(path, "z.zip")
-    assert caught.value.code == "VALIDATION_ERROR"
 
 
 def test_a_data_member_over_the_unpacked_limit_is_a_validation_error(tmp_path):

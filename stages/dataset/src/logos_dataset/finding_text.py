@@ -1,0 +1,212 @@
+"""The sentence code writes about each finding of the screening, for the reader of the data card.
+
+Every word comes from the check and every number from the finding, after the counts under the
+minimum cell went: such a count reads as "some"."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import Any
+
+Entry = dict[str, Any]
+
+_NAMED = 3  # the columns a sentence names; the others are counted
+_SMALL_P = 0.001
+
+
+def _names(columns: Sequence[str]) -> str:
+    named = ", ".join(columns[:_NAMED])
+    more = len(columns) - _NAMED
+    if more <= 0:
+        return named
+    return f"{named} and {more} more column{'' if more == 1 else 's'}"
+
+
+def _count(value: int | None) -> str:
+    return "some" if value is None else f"{value:,}"
+
+
+def _of_rows(entry: Entry, key: str) -> str:
+    counts = entry["counts"]
+    return f"{_count(counts[key])} of {_count(counts['n_rows'])} rows"
+
+
+def _value(entry: Entry) -> float:
+    return float(entry["statistic"]["value"])
+
+
+def _share(entry: Entry) -> str:
+    return f"{_value(entry):.1%}"
+
+
+def _p_value(entry: Entry) -> str:
+    p_value = float(entry["statistic"]["p_value"])
+    return f"p below {_SMALL_P}" if p_value < _SMALL_P else f"p = {p_value:.3f}"
+
+
+def _value_completeness(f: Entry) -> str:
+    return (
+        f"{f['columns'][0]} is empty on {_of_rows(f, 'n_missing')} ({_share(f)}): an analysis of "
+        "it reads only the rows that answered."
+    )
+
+
+def _leakage(f: Entry) -> str:
+    outcome, column = f["columns"]
+    return (
+        f"{column} is tied so closely to {outcome} that it may be another form of it or be known "
+        f"only after it: check this before using it to explain {outcome}."
+    )
+
+
+def _missing_pattern(f: Entry) -> str:
+    return (
+        f"{_names(f['columns'])} are empty together on {_of_rows(f, 'n_pattern')} ({_share(f)}) "
+        "and no other of these columns is: those rows skipped the same set of answers."
+    )
+
+
+def _co_missing(f: Entry) -> str:
+    counts = f["counts"]
+    return (
+        f"{_names(f['columns'])} are empty on largely the same rows ({_count(counts['n_both'])} "
+        f"rows are empty in all of them, {_count(counts['n_either'])} in at least one): read "
+        "them as one gap, such as one block of a form that some people skipped."
+    )
+
+
+def _little_mcar(f: Entry) -> str:
+    return (
+        f"The empty cells of {_names(f['columns'])} do not look as if they fell completely at "
+        f"random (Little's test, {_p_value(f)}): which rows are empty depends on something, so "
+        "leaving them out can bias an analysis."
+    )
+
+
+def _missing_model(f: Entry) -> str:
+    column, *by = f["columns"]
+    return (
+        f"{column} is empty on {_of_rows(f, 'n_missing')}, and {_names(by)} tell those rows from "
+        f"the others (AUC {_value(f):.2f}): its empty cells do not fall at random, so leaving "
+        "those rows out can bias an analysis."
+    )
+
+
+def _zero_inflation(f: Entry) -> str:
+    return (
+        f"{f['columns'][0]} is 0 on {_of_rows(f, 'n_zero')} ({_share(f)}), more than its other "
+        "values suggest: a 0 may mean something different from a small amount."
+    )
+
+
+def _floor_ceiling(f: Entry) -> str:
+    end = "lowest" if f["statistic"]["name"] == "floor_share" else "highest"
+    return (
+        f"{_share(f)} of the rows of {f['columns'][0]} ({_of_rows(f, 'n_at_end')}) sit at its "
+        f"{end} value: the scale cannot show differences beyond that end."
+    )
+
+
+def _rounding(f: Entry) -> str:
+    return (
+        f"{f['columns'][0]} ends in 0 or 5 far more often than chance on {_of_rows(f, 'n_on_five')}"
+        f" (Whipple index {_value(f):.2f}): people likely rounded it, so it is less exact than it "
+        "looks."
+    )
+
+
+def _rare_event(f: Entry) -> str:
+    return (
+        f"The rarer of the two values of {f['columns'][0]} holds {_of_rows(f, 'n_minor')} "
+        f"({_share(f)}): an analysis has few cases of it to learn from."
+    )
+
+
+def _sparse_levels(f: Entry) -> str:
+    counts = f["counts"]
+    return (
+        f"{counts['n_sparse']} of the {counts['n_levels']} answers of {f['columns'][0]} are given "
+        f"by very few rows ({_of_rows(f, 'n_in_sparse')} in all): those answers cannot be "
+        "compared reliably."
+    )
+
+
+def _infinite_values(f: Entry) -> str:
+    return (
+        f"{f['columns'][0]} holds an infinite number on {_of_rows(f, 'n_infinite')}: these cells "
+        "are read as empty."
+    )
+
+
+def _mixed_types(f: Entry) -> str:
+    return (
+        f"{f['columns'][0]} mixes numbers and words: the rarer kind is on "
+        f"{_of_rows(f, 'n_minority')} ({_share(f)}), and those cells may be read as empty."
+    )
+
+
+def _unusual_text(f: Entry) -> str:
+    return (
+        f"{f['columns'][0]} has cells with control characters or unusually long text "
+        f"({_share(f)} of its {_count(f['counts']['n_rows'])} rows): check how the file was made."
+    )
+
+
+def _cluster_icc(f: Entry) -> str:
+    group, *columns = f["columns"]
+    return (
+        f"Rows with the same value of {group} ({_count(f['counts']['n_units'])} values) are alike "
+        f"on {_names(columns)} (intraclass correlation up to {_value(f):.2f}): such rows are not "
+        "independent, so an analysis that treats them as independent is too sure of itself."
+    )
+
+
+def _drift(f: Entry) -> str:
+    column, *by = f["columns"]
+    order = f"along {by[0]}" if by else "from the start to the end of the file"
+    return (
+        f"{column} changes {order} (Kolmogorov-Smirnov distance {_value(f):.2f}): what was "
+        "measured or who answered may have changed while the data were collected."
+    )
+
+
+def _linear_combination(f: Entry) -> str:
+    return (
+        f"The other numeric columns almost reproduce {_names(f['columns'])} (variance inflation "
+        f"up to {_value(f):.1f}): a model that uses them together cannot tell their effects apart."
+    )
+
+
+def _positivity(f: Entry) -> str:
+    exposure, *covariates = f["columns"]
+    return (
+        f"On {_of_rows(f, 'n_outside')} ({_share(f)}), {_names(covariates)} nearly decide "
+        f"{exposure}: for those rows the table holds almost no comparison between its values."
+    )
+
+
+SENTENCES: dict[str, Callable[[Entry], str]] = {
+    "value_completeness": _value_completeness,
+    "leakage": _leakage,
+    "missing_pattern": _missing_pattern,
+    "co_missing": _co_missing,
+    "little_mcar": _little_mcar,
+    "missing_model": _missing_model,
+    "zero_inflation": _zero_inflation,
+    "floor_ceiling": _floor_ceiling,
+    "rounding": _rounding,
+    "rare_event": _rare_event,
+    "sparse_levels": _sparse_levels,
+    "infinite_values": _infinite_values,
+    "mixed_types": _mixed_types,
+    "unusual_text": _unusual_text,
+    "cluster_icc": _cluster_icc,
+    "drift": _drift,
+    "linear_combination": _linear_combination,
+    "positivity": _positivity,
+}
+
+
+def sentence(entry: Entry) -> str:
+    """What the finding ``entry`` says, in words a reader of the data card can follow."""
+    return SENTENCES[entry["check_id"]](entry)

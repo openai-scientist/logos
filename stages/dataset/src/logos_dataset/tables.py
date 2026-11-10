@@ -27,7 +27,7 @@ from logos_tables.firewall import WITHHELD, answer_screened
 from logos_tables.masks import as_missing
 from logos_tables.recipe import kept_words
 
-from logos_dataset import local
+from logos_dataset import local, progress
 from logos_dataset.workspace import sources_of
 
 _KEPT = 4  # frames held in memory at once
@@ -128,12 +128,13 @@ def answered(
     request = TableAsk(
         filename=source["filename"], max_unpacked_bytes=limit, recipe=recipe, calls=calls
     )
-    if source["location"] == "local":
-        return local.table(ctx, request)
-    # the answers a model may see pass the firewall of the runner; one that breaks a rule is
-    # withheld
-    kept = kept_words(recipe.steps) if recipe is not None else None
-    return answer_screened(read_table(ctx, source_id, kept), request)
+    with progress.reporting(ctx, calls[0].op if calls else ""):
+        if source["location"] == "local":
+            return local.table(ctx, request)
+        # the answers a model may see pass the firewall of the runner; one that breaks a rule is
+        # withheld
+        kept = kept_words(recipe.steps) if recipe is not None else None
+        return answer_screened(read_table(ctx, source_id, kept), request)
 
 
 def is_withheld(answer: dict[str, Any]) -> bool:

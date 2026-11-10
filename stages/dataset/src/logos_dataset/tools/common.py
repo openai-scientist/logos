@@ -147,7 +147,9 @@ def rule_refusal(
     the researcher confirmed leaves out, so a wrong rule can drop rows. A rule marked file lists
     every value the file holds; a rule that leaves out most rows needs a codebook, and a codebook
     may rule out most of a column. A level matches a value as a levels check reads it, so a label
-    in place of its value matches nothing and is refused whatever the source. A range on a column
+    in place of its value matches nothing and is refused whatever the source. A level the column
+    does not hold is refused unless a codebook states it (a level nobody chose is still a level of
+    the scale) or the card merges rare values, which may hide it. A range on a column
     the profile read no number in reads no row, whatever its source: it would cover nothing, and
     no tool takes a dictionary rule back."""
     variables = (ws.get("data_card") or {}).get("variables") or []
@@ -175,9 +177,7 @@ def rule_refusal(
             "rule marked file holds: mark it model"
         )
     outside = [x for x in listed if level_text(x["value"]) not in allowed]
-    if not outside:
-        return None
-    if source == "file":
+    if outside and source == "file":
         names = ", ".join(x["value"] for x in outside[:_SHOWN_VALUES])
         return f"the file also holds {names}: a rule marked file lists every value the file holds"
     lost = sum(x.get("count") or 0 for x in outside)
@@ -186,6 +186,15 @@ def rule_refusal(
             f"these levels leave out most rows of {column}, so most of its values would be "
             f"reported as breaking the rule; the file holds {_held_levels(found, min_cell)}: list "
             "the values the column holds, as the file spells them, or give no levels"
+        )
+    spelled = {level_text(x["value"]) for x in found.get("values") or []} | {
+        level_text(v) for v in found.get("missing_values") or []
+    }
+    absent = [str(v) for v in levels if level_text(v) not in spelled]
+    if absent and listed and len(listed) == len(held):
+        return (
+            f"{column} holds no value {', '.join(absent[:_SHOWN_VALUES])}; the file holds "
+            f"{_held_levels(found, min_cell)}: list the values as the file spells them"
         )
     return None
 

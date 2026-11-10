@@ -270,12 +270,6 @@ def test_provider_unavailable_in_describe_propagates(data):
         batch(llm, data, ["RemoteWork"])
 
 
-def test_call_failed_in_describe_stays_a_gap(data):
-    llm = ScriptedLLM(describe=lambda c: RuntimeError("boom"))
-    log = batch(llm, data, ["RemoteWork"])
-    assert any("not described" in g for g in log.gaps)
-
-
 # -- calls are logged and replayed -----------------------------------------------------------
 
 

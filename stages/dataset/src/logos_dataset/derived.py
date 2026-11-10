@@ -160,6 +160,8 @@ def run_checks(
         put(ws, "profile", profile, Actor.code)
     _prune_requirements(ws)
     withdraw_stale_steps(ctx, ws)
+    if screen.declared_bounds(before) != screen.declared_bounds(ws.get("data_checks")):
+        screen.refresh(ctx, ws)  # the published scale changed what floor_ceiling reads
 
 
 def _prune_requirements(ws: Workspace) -> None:
@@ -307,6 +309,32 @@ def _held(failing: int, checked: int, min_cell: int) -> str:
     if shown["failing"] is not None and names_small(failing, checked, min_cell):
         counts[0] = "almost all"
     return f"{counts[0]} of the {counts[1]} rows checked"
+
+
+def wide_failures(ws: Workspace) -> list[dict[str, Any]]:
+    """The checks that fail on more than ``check_fail_share_max`` of the rows they read and whose
+    rule no researcher confirmed, each with its columns and a sentence of counts from code. A wrong
+    rule and a real problem of the column look the same here, so neither passes as settled."""
+    stored, limits = ws.get("data_checks") or {}, limits_of(ws)
+    found = []
+    for check in stored.get("checks", []):
+        run = (stored.get("runs") or {}).get(check["id"]) or {}
+        failing, checked = run.get("failing") or 0, run.get("rows_checked") or 0
+        if (
+            not checked
+            or failing / checked <= limits.check_fail_share_max
+            or check.get("source_mark") in CUT_SOURCES
+        ):
+            continue
+        held = _held(failing, checked, limits.min_cell)
+        share = f" ({failing / checked:.1%})" if held.split()[0].isdigit() else ""
+        columns = " and ".join(check["columns"])
+        text = (
+            f"{columns}: {held}{share} fail a rule set for this column: the rule may be wrong or "
+            "the values may be, so check both"
+        )
+        found.append({"id": check["id"], "columns": list(check["columns"]), "text": text})
+    return found
 
 
 def _number(value: Any) -> str:
@@ -605,6 +633,7 @@ def split_inputs(ws: Workspace) -> dict[str, Any]:
     return {
         "columns": sorted(question_columns(ws)),
         "exploring": is_exploring(ws),
+        "keeps_exploration": limits_of(ws).split_keeps_exploration,
         "recipe": recipe.get("hash"),
         "unit": split_unit(ws),
         "analysis_unit": analysis_unit(ws),
@@ -627,6 +656,7 @@ def decide(ws: Workspace, n_rows: int, n_complete: int) -> SplitDecision:
         ws.get("repeated_units") or [],
         limits.split_min_units,
         limits.min_cell,
+        limits.split_keeps_exploration,
     )
 
 
@@ -783,6 +813,7 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
         decision_of(split),
         repeated_of(ws.get("repeated_units"), dictionary_of(ws)),
         anomalies_of(ws),
+        wide_failures(ws),
     )
 
 

@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 from logos_contract import JobResult
 from logos_engine import StepError
-from logos_engine.harness import bound_workspace
+from logos_engine.harness import Actor, bound_workspace
 from logos_tables import ops
 from logos_tables.firewall import WITHHELD
 from logos_tables.recipe import RecipeStep
@@ -104,6 +104,8 @@ def test_shuffling_the_outcome_changes_no_finding_and_shuffling_a_column_does(
     before = findings_of(ws)
     shuffled = frame.assign(**{column: np.random.default_rng(5).permutation(frame[column])})
     _serving(monkeypatch, shuffled)
+    # a table with other cells has another hash: that is what makes a refresh read it again
+    put(ws, "cleaning_recipe", {**ws.get("cleaning_recipe"), "hash": "the shuffled table"})
     screen.refresh(ctx, ws)
     assert (findings_of(ws) != before) is changes
 
@@ -193,6 +195,44 @@ def test_a_recipe_that_changes_no_cell_screens_nothing_again(tmp_path, monkeypat
     assert derived.store_recipe(ctx, ws, [_code_step()]) is None
     assert derived.store_recipe(ctx, ws, [_code_step(), _code_step()]) is None
     assert asked == []
+
+
+def test_the_same_table_and_question_are_not_screened_twice(tmp_path, monkeypatch):
+    ctx, ws = _prepared(tmp_path, _table())
+    _with_question(ws)
+    screen.refresh(ctx, ws)
+    kept = findings_of(ws)
+    asked = _screenings(monkeypatch)
+    screen.refresh(ctx, ws)
+    assert asked == [] and findings_of(ws) == kept
+
+
+def test_a_new_outcome_or_a_cleaned_table_is_screened_again(tmp_path, monkeypatch):
+    frame = _table()
+    frame.loc[:99, "x"] = -8.0
+    ctx, ws = _prepared(tmp_path, frame)
+    _with_question(ws)
+    screen.refresh(ctx, ws)
+    asked = _screenings(monkeypatch)
+    put(ws, "outcome", {"column": "z", "question_id": None, "concerns": []})
+    screen.refresh(ctx, ws)
+    assert len(asked) == 1
+    assert derived.store_recipe(ctx, ws, [_code_step()]) is None
+    assert len(asked) == 2
+
+
+def test_a_screening_that_could_not_run_is_asked_again(tmp_path, monkeypatch):
+    ctx, ws = _prepared(tmp_path, _table())
+    _with_question(ws)
+    real = tables.answered
+    monkeypatch.setattr(tables, "answered", lambda *_args: [{"error": WITHHELD}])
+    screen.refresh(ctx, ws)
+    assert not any(f["id"].startswith(screen.PREFIX) for f in findings_of(ws))
+    monkeypatch.setattr(tables, "answered", real)
+    asked = _screenings(monkeypatch)
+    screen.refresh(ctx, ws)
+    assert len(asked) == 1
+    assert any(f["id"].startswith(screen.PREFIX) for f in findings_of(ws))
 
 
 def _split_fails(monkeypatch) -> None:
@@ -299,7 +339,7 @@ def test_a_kept_word_is_a_value_for_the_screening(tmp_path):
     step = RecipeStep(
         kind="keep_word_as_level",
         column="disorder",
-        cites="token_as_missing:disorder:None",
+        cites="token_as_missing:None",
         codes=["None"],
     )
     assert derived.store_recipe(ctx, ws, [step]) is None
@@ -443,6 +483,51 @@ def test_a_zero_floor_is_zero_inflation_and_leaves_the_ceiling_alone(tmp_path):
     _, ws = _prepared(tmp_path, _scale(0, 200, 250))
     assert [f["statistic"]["name"] for f in _ends(ws)] == ["ceiling_share"]
     assert any(f["check_id"] == "zero_inflation" for f in findings_of(ws))
+
+
+def _below_its_scale() -> pd.DataFrame:
+    """A scale of 0 to 10 whose answers stop at 8: a quarter of the rows sit on the observed top."""
+    rng = np.random.default_rng(3)
+    values = np.concatenate([np.full(250, 8.0), rng.integers(1, 8, 750).astype(float)])
+    return pd.DataFrame({"score": rng.permutation(values), "other": rng.normal(size=1000)})
+
+
+@pytest.mark.parametrize(
+    ("mark", "piled"), [("model", True), ("codebook", True), ("file", False), ("researcher", False)]
+)
+def test_only_a_bound_from_the_file_or_the_researcher_sets_the_scale_screened(
+    tmp_path, mark, piled
+):
+    ctx, ws = _prepared(tmp_path, _below_its_scale())
+    assert _ends(ws)  # positive control: the observed top holds the pile
+    check = {
+        "id": "scale",
+        "kind": "range",
+        "columns": ["score"],
+        "params": {"min": 0, "max": 10},
+        "source_mark": mark,
+        "origin": "proposed",
+    }
+    put(ws, "data_checks", {"checks": [check], "runs": {}}, Actor.code)
+    with bound_workspace(ws):
+        screen.refresh(ctx, ws)
+    assert bool(_ends(ws)) is piled
+
+
+def test_a_bound_the_researcher_confirms_changes_the_screening_at_once(tmp_path):
+    ctx, ws = _prepared(tmp_path, _below_its_scale())
+    assert one_check(
+        ctx,
+        ws,
+        id="scale",
+        kind="range",
+        columns=["score"],
+        params={"min": 0, "max": 10},
+        source_mark="model",
+    )["ok"]
+    assert _ends(ws)  # a bound the assistant named changes nothing
+    confirmed(ctx, ws, "scale")
+    assert not _ends(ws)
 
 
 def _screening_skipped(reason: str) -> dict:

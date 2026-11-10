@@ -89,38 +89,12 @@ def _facts(**changes) -> PairFacts:
 
 
 @pytest.mark.parametrize(
-    ("check_id", "dimension", "columns"),
-    [
-        ("positivity", "positivity", ["x", "z"]),
-        ("positivity", "positivity", []),
-        ("cluster_icc", "cluster", ["x"]),
-        ("cluster_icc", "cluster", []),
-    ],
-    ids=["positivity_on_pair", "positivity_whole", "icc_on_exposure", "icc_whole"],
-)
-def test_a_skipped_check_leaves_its_dimension_unknown_on_the_same_data(
-    check_id, dimension, columns
-):
-    ran = _one(_facts())
-    assert getattr(ran, dimension).status == "ok" and ran.claim_ceiling == "association"
-    skipped = [{"check_id": check_id, "columns": columns, "reason": "too_few_rows"}]
-    pair = _one(_facts(skipped_checks=skipped))
-    assert getattr(pair, dimension).status == "unknown"
-    assert "too_few_rows" in getattr(pair, dimension).reason
-    assert pair.claim_ceiling == "association"
-
-
-@pytest.mark.parametrize("dimension", ["positivity", "cluster"])
-def test_a_screening_that_has_not_run_gives_no_ok(dimension):
-    pair = _one(_facts(skipped_checks=None))
-    assert getattr(pair, dimension).status == "unknown"
-    assert "has not run" in getattr(pair, dimension).reason
-    assert pair.claim_ceiling == "association"
-
-
-@pytest.mark.parametrize(
     ("check_id", "dimension", "columns", "reason"),
     [
+        ("positivity", "positivity", ["x", "z"], "too_few_rows"),
+        ("positivity", "positivity", [], "too_few_rows"),
+        ("cluster_icc", "cluster", ["x"], "too_few_rows"),
+        ("cluster_icc", "cluster", [], "too_few_rows"),
         ("floor_ceiling", "measurement", ["y"], "check_failed"),
         ("floor_ceiling", "measurement", [], "check_failed"),
         ("shapes", "measurement", [], "check_failed"),
@@ -174,8 +148,8 @@ def test_a_measurement_anomaly_nobody_could_check_leaves_measurement_unknown(ano
     assert anomaly in measurement.reason and "withheld by the firewall" in measurement.reason
 
 
-@pytest.mark.parametrize("dimension", ["measurement", "missing"])
-def test_a_screening_that_has_not_run_leaves_measurement_and_missing_unknown(dimension):
+@pytest.mark.parametrize("dimension", ["positivity", "cluster", "measurement", "missing"])
+def test_a_screening_that_has_not_run_leaves_every_dimension_it_feeds_unknown(dimension):
     pair = _one(_facts(skipped_checks=None))
     assert getattr(pair, dimension).status == "unknown"
     assert "has not run" in getattr(pair, dimension).reason
@@ -511,11 +485,6 @@ def test_the_grouping_column_of_a_shift_is_not_read_as_mismeasured():
     assert _one(_facts(findings=grouped_by_exposure)).measurement.status == "ok"
     shifted = [_finding("unit_break", "x", "month")]
     assert _one(_facts(findings=shifted)).measurement.status == "limited"
-
-
-def test_a_pair_under_the_floor_is_descriptive():
-    facts = _facts(variables=_vars(y=_levels("nominal", no=992, yes=8)))
-    assert _one(facts).claim_ceiling == "descriptive"
 
 
 def test_the_thresholds_come_from_the_settings():

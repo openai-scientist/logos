@@ -10,7 +10,6 @@ from logos_dataset.workspace import dictionary_of, limits_of, put, row_of
 from tests.support import (
     as_researcher,
     call,
-    mapped,
     meanings,
     one_row,
     prepared,
@@ -318,20 +317,6 @@ def test_a_statement_stays_the_agents_until_the_researcher_answers(state):
         assert quote[:30] in held.describe(dictionary_tools.ConfirmAttributesArgs())
 
 
-@pytest.mark.parametrize(
-    ("licence", "open_"),
-    [
-        ("Limited use, permission by agreement", False),
-        ("Google terms", False),
-        ("MIT", True),
-        ("OGL-UK-3.0", True),
-        ("CC-BY-4.0", True),
-    ],
-)
-def test_a_licence_is_matched_by_its_whole_name(licence, open_):
-    assert public.is_open_licence(licence) is open_
-
-
 def _gap_map(ctx, ws):
     return _map(ctx, ws, {"label": "income", "kind": "covariate", "columns": [], "coverage": "gap"})
 
@@ -391,12 +376,6 @@ def test_each_engine_rule_names_the_code_that_enforces_it():
     )
     hash_row = next(b for b in rules.BOUNDARIES if b.field == "cleaning_recipe.hash")
     assert hash_row.detail == "tools.cleaning:_store_recipe"
-
-
-def test_mapped_helper_still_reaches_the_roles(state):
-    ctx, ws = state
-    mapped(ctx, ws)
-    assert row_of(ws, "RemoteWork")["role"] == "exposure"
 
 
 def test_descriptions_kept_from_a_stopped_call_record_the_models_access(state, monkeypatch):

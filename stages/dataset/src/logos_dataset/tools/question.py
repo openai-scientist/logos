@@ -35,6 +35,7 @@ from logos_dataset.workspace import (
     outcome_column,
     put,
     question_rows,
+    variable_shown,
 )
 
 PROPOSE_QUESTIONS = ActionType(name="dataset.propose_questions", group=ActionGroup.content_judgment)
@@ -245,6 +246,34 @@ def _define_outcome(ctx: RunContext, args: OutcomeArgs) -> dict[str, Any]:
     return {"ok": True, "outcome": args.column, "concerns": concerns, "leakage_flags": flags}
 
 
+def _describe_outcome(args: OutcomeArgs) -> str:
+    """The column the researcher is asked to fix as the outcome: what it holds, who wrote that, and
+    its filled rows as the card shows them. The meaning of a column can be a model's reading."""
+    ws = current_workspace()
+    variables = (ws.get("data_card") or {}).get("variables") or []
+    variable = next((v for v in variables if v["name"] == args.column), None)
+    if variable is None:
+        return f"The column {args.column}."
+    row = next((r for r in dictionary_of(ws) if r["column"] == args.column), {})
+    proposed = (ws.get("questions") or {}).get("questions", [])
+    asked = next((q["text"] for q in proposed if q["id"] == args.question_id), None)
+    parts = [f"For the question: {asked}"] if asked else []
+    if meaning := str(row.get("meaning") or "").strip():
+        by_model = (row.get("source_marks") or {}).get("meaning") == "model"
+        reader = " (the assistant's reading)" if by_model else ""
+        parts.append(f"{args.column}: {meaning}{reader}")
+    else:
+        parts.append(args.column)
+    summary = variable_shown(variable, limits_of(ws).min_cell)["summary"]
+    filled, empty = summary.get("n_valid"), summary.get("n_missing")
+    parts.append(
+        "Too few rows are filled or empty to show the count."
+        if filled is None or empty is None
+        else f"Filled in {filled} of {filled + empty} rows."
+    )
+    return " ".join(parts)
+
+
 def outcome_refusal(ws: Any, args: dict[str, Any]) -> str | None:
     """Why an outcome cannot be defined; the guard asks it before the researcher is asked."""
     column, question_id = args.get("column"), args.get("question_id")
@@ -306,5 +335,6 @@ def question_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             DEFINE_OUTCOME,
+            describe=_describe_outcome,
         ),
     ]

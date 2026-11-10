@@ -337,6 +337,7 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
             settings.split_effect_size,
             settings.split_alpha,
             settings.split_power,
+            keep_exploration=settings.split_keeps_exploration,
         )
         assert split["kind"] == fresh.kind and split["sizes"] == fresh.sizes
         labels = split_labels(

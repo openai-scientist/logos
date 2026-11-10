@@ -118,13 +118,18 @@ def _anomaly_finding(anomaly: dict[str, Any]) -> Finding:
     )
 
 
-def put_anomalies(ws: Workspace, found: list[dict[str, Any]], drop_prefix: str = "") -> None:
+def put_anomalies(
+    ws: Workspace,
+    found: list[dict[str, Any]],
+    drop_prefix: str = "",
+    actor: Actor = Actor.code,
+) -> None:
     """Replace the anomalies whose id starts with ``drop_prefix`` by ``found``; others stay. Each
     becomes a finding of the same id, in the same replacement."""
     kept = [a for a in anomalies_of(ws) if not (drop_prefix and a["id"].startswith(drop_prefix))]
     by_id = {a["id"]: a for a in kept}
     by_id.update({a["id"]: a for a in found})
-    put(ws, "anomalies", list(by_id.values()), Actor.code)
+    put(ws, "anomalies", list(by_id.values()), actor)
     findings = [_anomaly_finding(a) for a in found if a["kind"] != _FOUND_BY_SCREENING]
     put_findings(ws, findings, drop_prefix)
 

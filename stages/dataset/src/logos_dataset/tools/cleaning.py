@@ -43,6 +43,7 @@ from logos_dataset.tools.common import (
     rule_refusal,
     unknown_columns,
 )
+from logos_dataset.words import close_columns, open_words
 from logos_dataset.workspace import (
     anomalies_of,
     columns_of,
@@ -50,6 +51,7 @@ from logos_dataset.workspace import (
     limits_of,
     put,
     roles_of,
+    short_list,
 )
 
 PROPOSE_CHECK = ActionType(name="dataset.propose_check", group=ActionGroup.content_judgment)
@@ -61,6 +63,9 @@ RECORD_REQUIREMENT = ActionType(
 )
 CONFIRM_RULE = ActionType(
     name="dataset.confirm_rule", group=ActionGroup.content_judgment, floor=Level.must_ask
+)
+ANSWER_WORD = ActionType(
+    name="dataset.answer_word", group=ActionGroup.content_judgment, floor=Level.must_ask
 )
 
 
@@ -438,8 +443,8 @@ def _record_no_rule(ctx: RunContext, args: NoRulesArgs) -> dict[str, Any]:
 class StepArgs(BaseModel):
     kind: str = Field(
         description="set_missing_codes (codes: exactly the word of the token_as_missing anomaly "
-        "or the value of the suspect_code anomaly it cites), keep_word_as_level (codes: exactly "
-        "the word of the token_as_missing anomaly it cites), normalise_text, cast "
+        "or the value of the suspect_code anomaly it cites), keep_word_as_level (only the "
+        "researcher can keep a word: ask with answer_word), normalise_text, cast "
         "(type) or set_invalid_missing (check_id of a range or levels check on the column, citing "
         "its validity anomaly). Any other "
         "kind selects rows or cuts values and is refused. A set_missing_codes, cast or "
@@ -663,6 +668,11 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
         return refuse(f"{reason}; {_WITHDRAW_REFUSED_STEP}" if in_recipe else reason)
     if in_recipe:
         return refuse("this step is already in the recipe")
+    if step.kind == KEEP_WORD and answered_by() != "researcher":
+        return refuse(
+            "only the researcher can keep a word as an answer, because that fills empty cells: "
+            "ask with answer_word"
+        )
     if step.kind == "set_missing_codes":
         step = step.model_copy(update={"codes": named_values(by_id[args.cites])})
     if reason := _cut_refusal(ctx, ws, args, step):
@@ -773,6 +783,65 @@ def _record_requirement(ctx: RunContext, args: RequirementArgs) -> dict[str, Any
     return {"ok": True, "recorded": requirement["what"]}
 
 
+# -- answer_word -----------------------------------------------------------------------------
+
+
+class AnswerWordArgs(BaseModel):
+    word: str = Field(description="The word of the token_as_missing anomaly, as the file has it.")
+    answer: Literal["missing", "answer"] = Field(
+        "missing",
+        description="missing: the word means no answer, and its cells stay empty. answer: the "
+        "word is a real answer, and it is kept as a level.",
+    )
+    columns: list[str] = Field(
+        default_factory=list,
+        description="The columns the answer is about; none means every column where the word is "
+        "still open.",
+    )
+
+
+def _open_word(ws: Workspace, word: str) -> tuple[dict[str, Any], list[str]] | None:
+    return next(((a, c) for a, c in open_words(ws) if a["levels"] == [word]), None)
+
+
+def _describe_answer_word(args: AnswerWordArgs) -> str:
+    held = _open_word(current_workspace(), args.word)
+    columns = args.columns or (held[1] if held else [])
+    place = f"the columns {short_list(columns)}" if len(columns) > 1 else short_list(columns)
+    if args.answer == "answer":
+        return f"Keep the word {args.word} as a real answer in {place}."
+    return f"Read the word {args.word} as no answer in {place}. No cell changes."
+
+
+def _answer_word(ctx: RunContext, args: AnswerWordArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    held = _open_word(ws, args.word)
+    if held is None:
+        return refuse(f"no word {args.word} is waiting for an answer")
+    anomaly, waiting = held
+    columns = args.columns or waiting
+    if stray := [c for c in columns if c not in waiting]:
+        return refuse(f"the word {args.word} is not waiting for an answer in {', '.join(stray)}")
+    if answered_by() != "researcher":
+        # a default or an assumed answer is not the researcher saying what the word means
+        close_columns(ws, anomaly, columns, confirmed=False)
+        return {
+            "ok": True,
+            "confirmed": False,
+            "note": "the researcher did not answer, so the cells stay empty and the word stays a "
+            "finding",
+        }
+    if args.answer == "missing":
+        close_columns(ws, anomaly, columns, confirmed=True, actor=Actor.user)
+        return {"ok": True, "confirmed": True, "columns": columns}
+    kept = [
+        RecipeStep(kind=KEEP_WORD, column=c, cites=anomaly["id"], codes=[args.word])
+        for c in columns
+    ]
+    done = _store_recipe(ctx, ws, [*derived.recipe_steps(ws), *kept])
+    return {**done, "confirmed": True, "columns": columns} if done.get("ok") else done
+
+
 # -- confirm_rule --------------------------------------------------------------------------------
 
 
@@ -804,9 +873,10 @@ def _describe_confirm_rule(args: ConfirmRuleArgs) -> str:
         _check_line(CheckArgs.model_validate({**c, "source_mark": "model"})).split(" (source:")[0]
         for c in shown
     ]
+    counts = "".join(f" {w['text']}" for w in derived.wide_failures(ws) if w["id"] == entry["id"])
     if len(lines) == 1:
-        return f"Is this rule true of your data? {lines[0]}"
-    return "Are these rules true of your data? " + "; ".join(lines)
+        return f"Is this rule true of your data? {lines[0]}{counts}"
+    return "Are these rules true of your data? " + "; ".join(lines) + counts
 
 
 def _confirm_rule(ctx: RunContext, args: ConfirmRuleArgs) -> dict[str, Any]:
@@ -911,6 +981,19 @@ def cleaning_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             RECORD_REQUIREMENT.name,
+        ),
+        HarnessTool(
+            Tool(
+                "answer_word",
+                "Ask the researcher what a word of a token_as_missing anomaly means, in one call "
+                "for every column where it is still open. Only their yes keeps a word as an "
+                "answer. If they refuse one answer, call again with the other.",
+                AnswerWordArgs,
+                _answer_word,
+                mutates=True,
+            ),
+            ANSWER_WORD.name,
+            describe=_describe_answer_word,
         ),
         HarnessTool(
             Tool(

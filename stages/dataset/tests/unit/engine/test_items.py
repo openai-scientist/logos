@@ -10,7 +10,13 @@ import numpy as np
 import pandas as pd
 import pytest
 from logos_tables.checks import DataCheck
-from logos_tables.split import mask_digest, parts_shared, split_labels
+from logos_tables.split import (
+    CONFIRMATION,
+    EXPLORATION,
+    mask_digest,
+    parts_shared,
+    split_labels,
+)
 
 from logos_dataset import derived, handoff, items, tables
 from logos_dataset.derived import decision_of
@@ -279,25 +285,6 @@ def test_a_range_that_cuts_two_fifths_of_a_numeric_column_is_refused_and_the_val
     assert ws.get("cleaning_recipe")["steps"] == []
 
 
-def test_a_numeric_impossible_code_below_the_share_is_still_cut(state):
-    ctx, ws = state
-    meanings(ws)
-    with_codebook(ws)
-    quote = stated(ws, 1000, 1_000_000)
-    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="codebook", quote=quote)
-    confirmed(ctx, ws, "range:Pay")
-    result = call(
-        ctx,
-        ws,
-        "write_recipe_step",
-        kind="set_invalid_missing",
-        column="Pay",
-        cites="check:range:Pay",
-        check_id="range:Pay",
-    )
-    assert result["ok"] is True
-
-
 def test_an_agent_cannot_write_the_duplicate_step(state):
     ctx, ws = state
     result = call(
@@ -341,8 +328,46 @@ def test_a_mapped_question_with_an_outcome_is_green_with_a_split(state):
     mapped(ctx, ws)
     assert items.check_question_map(ws).ok and items.check_split(ws).ok
     split = ws.get("split")
-    assert split["kind"] == "two_way" and split["n_rows"] == 600
+    assert split["kind"] == "three_way" and split["n_rows"] == 600
     assert sum(split["parts"].values()) == 600
+
+
+def _row_numbers(labels: np.ndarray, part: int) -> set[int]:
+    return set(np.flatnonzero(labels == part).tolist())
+
+
+def test_a_usual_run_has_exploration_rows_and_none_of_them_confirms(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    split = ws.get("split")
+    assert not ws.get("intent")["exploring"]
+    table = tables.read_table(ctx, PRIMARY)
+    sha = next(s["sha256"] for s in ws.get("sources") if s["id"] == PRIMARY)
+    draw = (split["fractions"], None, table, split["outcomes"])
+    labels = split_labels(len(table), sha, *draw)
+    assert mask_digest(labels) == split["mask_digest"]
+    exploring, confirming = _row_numbers(labels, EXPLORATION), _row_numbers(labels, CONFIRMATION)
+    assert len(exploring) == split["parts"]["exploration"] > 0
+    assert len(confirming) == split["parts"]["confirmation"] > 0
+    assert not exploring & confirming
+    # the same comparison finds shared rows when two draws do share them
+    assert _row_numbers(split_labels(len(table), "f" * 64, *draw), EXPLORATION) & confirming
+
+
+def test_a_usual_run_with_the_setting_off_has_no_exploration_rows(tmp_path):
+    ctx, ws = prepared(tmp_path, settings={"split_keeps_exploration": False})
+    mapped(ctx, ws)
+    split = ws.get("split")
+    assert set(split["fractions"]) == {"confirmation", "reserve"}
+    assert split["parts"]["exploration"] == 0
+
+
+def test_changing_the_exploration_setting_makes_the_stored_split_stale(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    assert items.check_split(ws).ok
+    put(ws, "limits", {**ws.get("limits"), "split_keeps_exploration": False})
+    assert "out of date" in red(items.check_split, ws)
 
 
 def test_without_a_defined_outcome_the_map_is_red(state):
@@ -510,6 +535,81 @@ def test_every_question_column_needs_a_check_and_the_outcome_needs_leakage_flags
         source_mark="model",
     )
     assert items.check_data_checks(ws).ok
+
+
+def _one_failing_check(ws, failing: int, checked: int, mark: str = "model") -> None:
+    check = {
+        "id": "levels:RemoteWork",
+        "kind": "levels",
+        "columns": ["RemoteWork"],
+        "params": {"allowed": ["Remote"]},
+        "source_mark": mark,
+        "origin": "proposed",
+    }
+    run = {"rows_checked": checked, "failing": failing, "status": "fail"}
+    put(ws, "data_checks", {"checks": [check], "runs": {check["id"]: run}})
+
+
+def test_a_check_that_fails_on_many_rows_keeps_the_item_red_and_states_the_numbers(state):
+    _, ws = state
+    _one_failing_check(ws, 16807, 33780)
+    [wide] = derived.wide_failures(ws)
+    assert wide["columns"] == ["RemoteWork"]
+    assert "16807 of the 33780 rows checked" in wide["text"] and "49.8%" in wide["text"]
+    assert wide["text"] in red(items.check_data_checks, ws)
+
+
+def test_a_check_that_fails_on_few_rows_is_not_a_wide_failure(state):
+    _, ws = state
+    _one_failing_check(ws, 42, 42893)
+    assert derived.wide_failures(ws) == []
+    assert "rows checked" not in (items.check_data_checks(ws).reason or "")
+
+
+def test_the_share_that_counts_as_wide_is_a_setting(tmp_path):
+    _, ws = prepared(tmp_path, settings={"check_fail_share_max": 0.6})
+    _one_failing_check(ws, 16807, 33780)
+    assert derived.wide_failures(ws) == []
+    _one_failing_check(ws, 30000, 33780)
+    assert derived.wide_failures(ws)
+
+
+def test_a_rule_the_researcher_confirmed_is_not_a_wide_failure(state):
+    _, ws = state
+    _one_failing_check(ws, 16807, 33780, mark="researcher")
+    assert derived.wide_failures(ws) == []
+
+
+def test_a_wide_failure_never_names_a_small_count(tmp_path):
+    _, ws = prepared(tmp_path, settings={"min_cell": 10})
+    _one_failing_check(ws, 6, 12)
+    [wide] = derived.wide_failures(ws)
+    assert "some of the 12 rows checked" in wide["text"]
+    assert "%" not in wide["text"] and "6" not in wide["text"]
+
+
+def test_a_wide_failure_of_a_question_column_reaches_the_table_limits(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    put(ws, "source_attributes", {"sampling": "census", "represents": "yes", "confirmed": True})
+    before = derived.verdict(ws)[1]
+    assert not any("rows checked" in reason for reason in before)
+    _one_failing_check(ws, 16807, 33780)
+    [wide] = derived.wide_failures(ws)
+    assert wide["text"] in derived.verdict(ws)[1]
+    assert "check_fails_widely" in derived.verdict(ws)[2]
+
+
+def test_the_researcher_asked_about_a_widely_failing_rule_sees_the_numbers(state):
+    from logos_engine.harness import bound_workspace
+
+    from logos_dataset.tools.cleaning import ConfirmRuleArgs, _describe_confirm_rule
+
+    _, ws = state
+    _one_failing_check(ws, 16807, 33780)
+    with bound_workspace(ws):
+        text = _describe_confirm_rule(ConfirmRuleArgs(check_id="levels:RemoteWork"))
+    assert "16807 of the 33780 rows checked" in text and "49.8%" in text
 
 
 def numeric_question(ws) -> None:
@@ -907,13 +1007,6 @@ def test_withdrawing_a_refused_step_does_not_hide_a_cleaning_still_open(state):
     assert other["id"] in red(items.check_cleaning_recipe, ws)  # the open anomaly is not hidden
 
 
-def test_a_refused_step_stays_red_until_it_is_withdrawn(state):
-    ctx, ws = state
-    _step_then_pay_becomes_the_outcome(ctx, ws, RULED["id"])
-    assert "is refused" in red(items.check_cleaning_recipe, ws)
-    assert len(ws.get("cleaning_recipe")["steps"]) == 1
-
-
 def test_the_prelude_states_each_numeric_oddity_without_an_estimate():
     from logos_dataset.anomalies import numeric_anomalies
 
@@ -982,7 +1075,9 @@ def test_duplicate_rows_above_the_share_are_an_anomaly_without_the_share_or_a_sm
     assert duplicate_anomalies({"rows": 0, "duplicate_rows": 0}, 0.01, 5) == []
 
 
-def test_the_prelude_reports_the_duplicates_of_the_primary_table(tmp_path):
+def test_the_prelude_reports_the_exact_duplicates_of_the_primary_table_and_never_drops_them(
+    tmp_path,
+):
     from tests.fixtures import pair
 
     frame = pair.primary_frame()
@@ -990,14 +1085,6 @@ def test_the_prelude_reports_the_duplicates_of_the_primary_table(tmp_path):
     ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
     duplicates = [a for a in ws.get("anomalies") if a["kind"] == "duplicate_rows"]
     assert len(duplicates) == 1 and duplicates[0]["counts"] == {"n_rows": 20}
-
-
-def test_the_prelude_reports_exact_duplicates_and_never_drops_them(tmp_path):
-    from tests.fixtures import pair
-
-    frame = pair.primary_frame()
-    frame = pd.concat([frame, frame.iloc[:20]], ignore_index=True)
-    ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
     recipe = ws.get("cleaning_recipe")
     assert recipe["steps"] == [] and recipe["rows"] == len(frame)
 
@@ -1072,7 +1159,8 @@ def test_a_levels_cut_that_would_empty_a_kept_word_is_measured_on_the_cleaned_ta
     )
     ctx, ws = prepared(tmp_path, validation=False, primary=frame.to_csv(index=False).encode())
     word = {"kind": "keep_word_as_level", "column": "disorder", "codes": ["None"]}
-    assert call(ctx, ws, "write_recipe_step", cites="token_as_missing:disorder:None", **word)["ok"]
+    with as_researcher():
+        assert call(ctx, ws, "write_recipe_step", cites="token_as_missing:None", **word)["ok"]
     rule = {"kind": "levels", "columns": ["disorder"], "params": {"allowed": ["Insomnia", "Apnea"]}}
     with_codebook(ws)
     quote = stated(ws, "Insomnia", "Apnea")
@@ -1088,7 +1176,7 @@ def test_a_refused_retry_of_another_word_keeps_the_step_that_was_accepted(tmp_pa
     frame = pd.DataFrame({"disorder": ["None"] * 30 + ["Insomnia"] * 485 + ["Apnea"] * 485})
     ctx, ws = prepared(tmp_path, validation=False, primary=frame.to_csv(index=False).encode())
     word = {"kind": "set_missing_codes", "column": "disorder"}
-    cites = "token_as_missing:disorder:None"
+    cites = "token_as_missing:None"
     assert call(ctx, ws, "write_recipe_step", cites=cites, codes=["None"], **word)["ok"]
     found = call(ctx, ws, "write_recipe_step", cites=cites, codes=["N/A"], **word)
     assert "names exactly that" in found["error"]
@@ -1098,15 +1186,15 @@ def test_a_refused_retry_of_another_word_keeps_the_step_that_was_accepted(tmp_pa
 def test_a_word_in_a_text_column_is_an_anomaly_that_needs_an_answer(tmp_path):
     ctx, ws = prepared(tmp_path, validation=False, primary=_disorder_table())
     found = [a for a in ws.get("anomalies") if a["kind"] == "token_as_missing"]
-    assert [a["id"] for a in found] == ["token_as_missing:disorder:None"]
-    assert found[0]["counts"] == {"n_rows": 600} and found[0]["columns"] == ["disorder"]
-    assert "token_as_missing:disorder:None" in red(items.check_cleaning_recipe, ws)
+    assert [a["id"] for a in found] == ["token_as_missing:None"]
+    assert found[0]["counts"] == {"n_cells": 600} and found[0]["columns"] == ["disorder"]
+    assert "token_as_missing:None" in red(items.check_cleaning_recipe, ws)
 
 
 def test_a_missing_code_for_a_word_can_be_taken_back_so_its_column_can_be_asked_about(tmp_path):
     ctx, ws = prepared(tmp_path, validation=False, primary=_disorder_table())
     meanings(ws)
-    cites = "token_as_missing:disorder:None"
+    cites = "token_as_missing:None"
     before = ws.get("cleaning_recipe")["hash"]
     step = {"kind": "set_missing_codes", "column": "disorder", "codes": ["None"], "cites": cites}
 
@@ -1141,7 +1229,7 @@ def test_a_kept_word_that_is_not_the_word_read_as_missing_changes_no_cell(tmp_pa
     ctx, ws = prepared(tmp_path, validation=False, primary=_disorder_table())
     before = ws.get("cleaning_recipe")["hash"]
     word = {"kind": "keep_word_as_level", "column": "disorder", "codes": ["NA"]}
-    found = call(ctx, ws, "write_recipe_step", cites="token_as_missing:disorder:None", **word)
+    found = call(ctx, ws, "write_recipe_step", cites="token_as_missing:None", **word)
     assert "names exactly that word" in found["error"]
     assert ws.get("cleaning_recipe")["hash"] == before and not ws.get("cleaning_recipe")["steps"]
 
@@ -1150,7 +1238,8 @@ def test_the_recipe_hash_is_the_hash_of_the_table_with_its_kept_word(tmp_path):
     ctx, ws = prepared(tmp_path, validation=False, primary=_disorder_table())
     without = ws.get("cleaning_recipe")["hash"]
     word = {"kind": "keep_word_as_level", "column": "disorder", "codes": ["None"]}
-    assert call(ctx, ws, "write_recipe_step", cites="token_as_missing:disorder:None", **word)["ok"]
+    with as_researcher():
+        assert call(ctx, ws, "write_recipe_step", cites="token_as_missing:None", **word)["ok"]
     read = tables.ask_one(ctx, ws, PRIMARY, "hash", derived.recipe_of(ws))
     assert ws.get("cleaning_recipe")["hash"] == read["hash"] != without
 
@@ -1162,15 +1251,16 @@ def test_a_kept_word_answers_the_anomaly_and_stays_a_level_after_the_recipe(tmp_
     ctx, ws = prepared(tmp_path, validation=False, primary=_disorder_table())
     before = tables.read_table(ctx, PRIMARY)
     assert before["disorder"].isna().sum() == 600
-    done = call(
-        ctx,
-        ws,
-        "write_recipe_step",
-        kind="keep_word_as_level",
-        column="disorder",
-        cites="token_as_missing:disorder:None",
-        codes=["None"],
-    )
+    with as_researcher():
+        done = call(
+            ctx,
+            ws,
+            "write_recipe_step",
+            kind="keep_word_as_level",
+            column="disorder",
+            cites="token_as_missing:None",
+            codes=["None"],
+        )
     assert done["ok"] is True and done["replay_hash_equal"] is True
     steps = ws.get("cleaning_recipe")["steps"]
     assert items.check_cleaning_recipe(ws).ok

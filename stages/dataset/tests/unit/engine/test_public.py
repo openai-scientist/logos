@@ -49,6 +49,10 @@ GAP = {"label": "team size", "kind": "covariate", "columns": [], "coverage": "ga
         ("CC0-1.0", True),
         ("ODbL-1.0", True),
         ("Open Government Licence v3.0", True),
+        ("MIT", True),
+        ("OGL-UK-3.0", True),
+        ("Limited use, permission by agreement", False),  # holds the letters of mit
+        ("Google terms", False),  # holds the letters of ogl
         ("CC-BY-NC-4.0", False),
         ("CC BY-ND 4.0", False),
         ("Creative Commons Attribution-NonCommercial", False),

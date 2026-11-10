@@ -164,15 +164,15 @@ def _own_cells(line: str) -> list[str]:
 def _names_a_column(line: str, columns: Collection[str]) -> bool:
     """Whether a line of a table speaks of a column of the data: it is then a codebook's line. Its
     first cell is the name of a column, with a letter in it (``Q1`` has one, the year ``2020`` has
-    none), and the other cells are words, not mostly numbers. A number beside a single short word
-    is a row. A row of data can hold a column's name by chance, and a model never sees one."""
+    none), and another cell is prose of at least three words: ``male | employed | Boston`` is a row
+    of data that holds a column's name by chance, and a model never sees one."""
     name, *rest = _own_cells(line) or [""]
     if not rest or name.casefold() not in columns or not _LETTER.search(name):
         return False
     numbers = sum(bool(_NUMBER_CELL.fullmatch(cell)) for cell in rest)
     if numbers * 2 > len(rest):
         return False
-    return not numbers or any(len(_WORD.findall(cell)) >= _CELL_WORDS for cell in rest)
+    return any(len(_WORD.findall(cell)) >= _LINE_WORDS for cell in rest)
 
 
 def _reads_as_row(line: str) -> bool:

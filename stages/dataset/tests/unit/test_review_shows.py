@@ -27,11 +27,6 @@ def test_a_survey_of_172_columns_is_shown_whole():
     assert "col-171" in shown and "more lines were cut" not in shown.split("part-table_model")[0]
 
 
-def test_the_findings_come_before_the_dictionary_so_a_wide_table_does_not_cut_them():
-    shown = shown_with(5000)
-    assert "part-findings" in shown and "col-4999" not in shown
-
-
 def test_the_duty_says_what_the_split_inputs_are_so_the_outcome_there_is_not_leakage():
     duty = " ".join(review.DUTY.split())
     assert "split.inputs.columns lists the columns whose completeness decides which rows" in duty

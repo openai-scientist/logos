@@ -6,7 +6,7 @@ import pandas as pd
 
 from logos_dataset import derived, handoff
 from logos_dataset.workspace import put
-from tests.support import call, confirmed, one_check, prepared, stated
+from tests.support import as_researcher, call, confirmed, one_check, prepared, stated
 
 
 def _prepared(folder, frame: pd.DataFrame):
@@ -93,10 +93,11 @@ def _keep(ctx, ws, column: str = "y", word: str = "None") -> None:
     step = {
         "kind": "keep_word_as_level",
         "column": column,
-        "cites": f"token_as_missing:{column}:{word}",
+        "cites": f"token_as_missing:{word}",
         "codes": [word],
     }
-    assert call(ctx, ws, "write_recipe_step", **step)["ok"]
+    with as_researcher():
+        assert call(ctx, ws, "write_recipe_step", **step)["ok"]
 
 
 def test_the_strength_of_a_pair_counts_a_kept_word_from_the_cleaned_table(tmp_path):

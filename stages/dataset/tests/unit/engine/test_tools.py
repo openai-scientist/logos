@@ -28,6 +28,7 @@ from tests.support import (
     prepared,
     stated,
     with_codebook,
+    with_row,
 )
 
 
@@ -297,6 +298,112 @@ def test_the_survey_design_is_a_pinned_question_the_agent_cannot_answer_alone():
 def test_propose_check_refusals(state, args, fragment):
     ctx, ws = state
     refused(one_check(ctx, ws, **{"source_mark": "model", **args}), fragment)
+
+
+def _outcome_words(ws, column: str = "JobSat") -> str:
+    from logos_engine.harness import bound_workspace
+
+    from logos_dataset.tools.question import OutcomeArgs
+
+    held = next(t for t in dataset_tools() if t.tool.name == "define_outcome")
+    with bound_workspace(ws):
+        return held.describe(OutcomeArgs(column=column))
+
+
+def _outcome_summary(ws) -> dict:
+    card = ws.get("data_card")
+    return next(v for v in card["variables"] if v["name"] == "JobSat")["summary"]
+
+
+def test_the_outcome_question_shows_the_meaning_and_the_rows_of_the_column(state):
+    _, ws = state
+    with_row(ws, "JobSat", meaning="Satisfaction from 0 to 10")
+    text = _outcome_words(ws)
+    summary = _outcome_summary(ws)
+    filled, total = summary["n_valid"], summary["n_valid"] + summary["n_missing"]
+    assert text.startswith("JobSat") and "Satisfaction from 0 to 10" in text
+    assert f"{filled} of {total} rows" in text
+
+
+def test_the_outcome_question_says_who_wrote_the_meaning(state):
+    _, ws = state
+    row = next(r for r in dictionary_of(ws) if r["column"] == "JobSat")
+    marks = {**row["source_marks"], "meaning": "model"}
+    with_row(ws, "JobSat", meaning="Satisfaction", source_marks=marks)
+    assert "the assistant's reading" in _outcome_words(ws)
+    with_row(ws, "JobSat", source_marks={**marks, "meaning": "codebook"})
+    assert "the assistant's reading" not in _outcome_words(ws)
+
+
+def test_the_outcome_question_withholds_a_small_count_of_rows(state):
+    _, ws = state
+    card = ws.get("data_card")
+    total = _outcome_summary(ws)["n_valid"] + _outcome_summary(ws)["n_missing"]
+    summary = next(v for v in card["variables"] if v["name"] == "JobSat")["summary"]
+    summary.update(n_valid=3, n_missing=total - 3)
+    put(ws, "data_card", card)
+    text = _outcome_words(ws)
+    assert f"3 of {total}" not in text and "Too few" in text
+
+
+def test_the_outcome_question_of_an_unknown_column_still_names_it(state):
+    _, ws = state
+    assert "Nope" in _outcome_words(ws, "Nope")
+
+
+def test_the_outcome_question_of_a_proposed_question_states_that_question(state):
+    from logos_engine.harness import bound_workspace
+
+    from logos_dataset.tools.question import OutcomeArgs, _describe_outcome
+
+    _, ws = state
+    put(ws, "questions", {"questions": [{"id": "q1", "text": "Does pay track satisfaction?"}]})
+    with bound_workspace(ws):
+        text = _describe_outcome(OutcomeArgs(column="JobSat", question_id="q1"))
+    assert text.startswith("For the question: Does pay track satisfaction?")
+
+
+def _levels_args(values: list, **more) -> dict:
+    return {
+        "kind": "levels",
+        "columns": ["RemoteWork"],
+        "params": {"allowed": values},
+        "source_mark": "model",
+        **more,
+    }
+
+
+def test_a_level_the_column_does_not_hold_is_refused_and_the_held_values_named(state):
+    ctx, ws = state
+    held = held_values(ws, "RemoteWork")
+    result = one_check(ctx, ws, **_levels_args([*held, "Not an answer of this file"]))
+    refused(result, "Not an answer of this file")
+    refused(result, held[0])
+    assert not ws.get("data_checks")["checks"] or all(
+        c["id"] != "levels:RemoteWork" for c in ws.get("data_checks")["checks"]
+    )
+
+
+def test_the_levels_the_column_holds_are_accepted(state):
+    ctx, ws = state
+    assert one_check(ctx, ws, **_levels_args(held_values(ws, "RemoteWork")))["accepted"]
+
+
+def test_a_level_a_codebook_states_and_nobody_chose_is_kept(state):
+    ctx, ws = state
+    levels = [*held_values(ws, "RemoteWork"), "Unused"]
+    quote = stated(ws, *levels)
+    args = _levels_args(levels, source_mark="codebook", quote=quote)
+    assert one_check(ctx, ws, **args)["accepted"]
+
+
+def test_a_level_hidden_among_merged_values_cannot_be_called_absent(state):
+    ctx, ws = state
+    card = ws.get("data_card")
+    found = next(v for v in card["variables"] if v["name"] == "RemoteWork")
+    found["values"].append({"value": "<2 levels below min_cell>", "count": 12})
+    put(ws, "data_card", card)
+    assert one_check(ctx, ws, **_levels_args([*held_values(ws, "RemoteWork"), "Rare"]))["accepted"]
 
 
 def test_a_check_runs_once_and_its_id_is_taken(state):
@@ -588,7 +695,10 @@ def test_join_guard_refuses_unknown_sources_and_validation_sources(state):
         assert reason
         other = ActionType(name="dataset.other", group=ActionGroup.content_judgment)
         assert join_guard(other, {}) is None
-    refused(call(ctx, ws, "propose_join", left="primary", right="validation", key="ResponseId"), "")
+    refused(
+        call(ctx, ws, "propose_join", left="primary", right="validation", key="ResponseId"),
+        "a validation source is never joined",
+    )
     assert ws.get("table_model")["joins"] == []
 
 
@@ -657,10 +767,14 @@ def test_a_value_map_that_merges_levels_needs_a_stated_reason(state):
 
 def test_harmonise_pair_refuses_unknown_columns(state):
     ctx, ws = state
+    missing = "Nope is not a column of"
     refused(
-        call(ctx, ws, "harmonise_pair", primary_column="Nope", validation_column="WorkSetting"), ""
+        call(ctx, ws, "harmonise_pair", primary_column="Nope", validation_column="WorkSetting"),
+        missing,
     )
-    refused(call(ctx, ws, "harmonise_pair", primary_column="Pay", validation_column="Nope"), "")
+    refused(
+        call(ctx, ws, "harmonise_pair", primary_column="Pay", validation_column="Nope"), missing
+    )
 
 
 # -- fitness ------------------------------------------------------------------------------------

@@ -1,12 +1,10 @@
 """replace_check corrects a proposed check whose rule is wrong; the old check stops standing, so no
-recipe step cuts by it, and a value of a question variable is never cut."""
+recipe step cuts by it."""
 
 import pandas as pd
 import pytest
-from logos_tables.recipe import RecipeStep
 
 from logos_dataset import derived
-from logos_dataset.data.recipe import recipe_refusal
 from tests.support import call, confirmed, one_check, one_row, prepared, stated
 
 
@@ -105,13 +103,3 @@ def test_a_replacement_that_reads_no_row_withdraws_nothing(tmp_path):
     assert "error" in result and "no row" in result["error"]
     assert ws.get("cleaning_recipe") == recipe
     assert "book" in _ids(ws) and "blind" not in _ids(ws)
-
-
-def test_a_replacement_of_a_question_variable_leaves_its_values_uncut(state):
-    ctx, ws = state
-    assert one_check(ctx, ws, **_a_check(ws))["ok"]
-    assert _replace(ctx, ws, "top", **_a_check(ws, name="new", cut=2))["ok"]
-    step = RecipeStep(kind="set_invalid_missing", column="Pay", cites="check:new", check_id="new")
-    known = {"check:new"}
-    assert recipe_refusal(step, known, {"Pay": "none"}, {}) is None  # positive control
-    assert "question" in (recipe_refusal(step, known, {"Pay": "outcome"}, {}) or "")

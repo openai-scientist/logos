@@ -367,14 +367,15 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
         "other or recorded after it, so it may be leakage; check how each is made before you use "
         "both",
         # the outcome of the fixture is a whole-number scale that no file or codebook describes
-        "JobSat holds whole numbers, read as an ordered scale: they may be codes of a nominal "
-        "scale (for example region 1, 2, 3), so confirm the measure before you use it",
+        "JobSat holds whole numbers, read as an ordered scale: the file alone cannot show that "
+        "they are ordered and not codes of a nominal scale, so confirm the measure before you use "
+        "it",
         # the scripted model maps the question and no researcher approves the map
         "that these columns measure the exposure and the outcome is the model's reading; the "
         "researcher has not approved the question map",
     ]
     assert snapshot.source_roles == {"primary": "primary", "validation": "validation"}
-    assert snapshot.split["kind"] == "two_way" and len(snapshot.split["mask_digest"]) == 64
+    assert snapshot.split["kind"] == "three_way" and len(snapshot.split["mask_digest"]) == 64
     validation = next(s for s in snapshot.sources if s["role"] == "validation")
     pairs = validation["harmonisation"]["pairs"]
     paired = {p["primary_column"]: p["validation_column"] for p in pairs}
@@ -404,7 +405,7 @@ async def test_a_validation_file_sent_without_a_licence_does_not_stop_the_work_o
         "source validation: the licence of this validation source is not recorded"
     ]
     snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
-    assert snapshot.split["kind"] == "two_way"
+    assert snapshot.split["kind"] == "three_way"
     assert "- Verdict: fit_with_limits" in files["data_card.md"][1].decode("utf-8")
     validation = next(s for s in snapshot.sources if s["role"] == "validation")
     assert validation["licence"] is None and validation["harmonisation"]["pairs"]
