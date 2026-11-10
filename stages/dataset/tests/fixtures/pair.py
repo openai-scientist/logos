@@ -9,6 +9,8 @@ distinct value per row. The validation file (2026, 400 rows) renames ``RemoteWor
 
 from __future__ import annotations
 
+from functools import cache
+
 import pandas as pd
 
 PRIMARY_ROWS = 600
@@ -69,9 +71,11 @@ def validation_frame() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+@cache
 def primary_csv() -> bytes:
     return primary_frame().to_csv(index=False).encode("utf-8")
 
 
+@cache
 def validation_csv() -> bytes:
     return validation_frame().to_csv(index=False).encode("utf-8")

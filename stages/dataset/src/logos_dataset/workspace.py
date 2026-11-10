@@ -4,8 +4,9 @@ The objects: ``intent``, ``limits``, ``sources``, ``columns``, ``identifiers``, 
 ``table_model``, ``anomalies``, ``data_card``, ``dictionary``, ``source_attributes``,
 ``repeated_units``, ``data_checks``, ``cleaning_recipe``, ``plan_requirements``, ``questions``,
 ``question_map``, ``sensitive``, ``outcome``, ``leakage``, ``split``, ``pair_complete``,
-``harmonisation``, ``fitness``, ``findings``, ``skipped_checks``, ``timeline`` and
-``public_data``. Every value is JSON-able aggregates; no row of a table is ever in one."""
+``harmonisation``, ``fitness``, ``findings``, ``dispositions``, ``investigations``,
+``skipped_checks`` and ``public_data``. Every value
+is JSON-able aggregates; no row of a table is ever in one."""
 
 from __future__ import annotations
 
@@ -23,34 +24,12 @@ PRIMARY = "primary"
 ROLES = ("key", "exposure", "outcome", "covariate", "filter", "other")
 MARKS = ("file", "codebook", "code", "model", "researcher")
 TIME_AXES = ("before", "concurrent", "after", "unknown")
+TIME_TIERS = ("before", "concurrent", "after")  # earliest first
 REQUIREMENT_KINDS = ("population", "exposure", "outcome", "covariate")
 COVERAGES = ("exact", "proxy", "derived", "gap")
 #: The statements of the source attributes; each has a source mark.
 ATTRIBUTE_KEYS = ("measurement", "design", "sampling", "larger_set", "represents")
-LIMIT_FIELDS = (
-    "min_cell",
-    "max_levels",
-    "exploration_fraction",
-    "reserve_fraction",
-    "split_min_rows",
-    "split_effect_size",
-    "split_alpha",
-    "split_power",
-    "leakage_threshold",
-    "harmonise_min_overlap",
-    "order_violation_max",
-    "cut_share_max",
-    "numeric_cut_share_max",
-    "ordinal_max_levels",
-    "pair_strength_per_parameter",
-    "pair_floor_per_parameter",
-    "pair_missing_share_max",
-    "discover",
-    "discover_passes",
-    "discover_per_source",
-    "discover_max_shown",
-    "discover_max_bytes",
-)
+LIMIT_FIELDS = tuple(DatasetSettings.model_fields)
 #: The category of the finding each kind of anomaly becomes; any other kind is plausibility.
 _ANOMALY_CATEGORY = {
     "missing": "completeness",
@@ -180,6 +159,21 @@ def question_columns(ws: Workspace) -> list[str]:
 
 def outcome_column(ws: Workspace) -> str | None:
     return (ws.get("outcome") or {}).get("column")
+
+
+def declared_outcomes(ws: Workspace, source_id: str = PRIMARY) -> list[str]:
+    """The outcome columns of the run that the table of ``source_id`` has: the outcome
+    requirements of the question map, then the outcome the researcher approved."""
+    present = set(columns_of(ws, source_id))
+    found = [r["column"] for r in question_rows(ws) if r["kind"] == "outcome" and r["column"]]
+    chosen = outcome_column(ws)
+    return [c for c in dict.fromkeys([*found, chosen]) if c in present]
+
+
+def dispositions_of(ws: Workspace) -> list[dict[str, Any]]:
+    """The dispositions recorded for a finding that still exists."""
+    ids = {f["id"] for f in findings_of(ws)}
+    return [d for d in (ws.get("dispositions") or []) if d["finding_id"] in ids]
 
 
 def short_list(names: list[str], shown: int = 6) -> str:

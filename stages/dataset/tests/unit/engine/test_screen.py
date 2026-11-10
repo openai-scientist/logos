@@ -6,8 +6,11 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from logos_contract import JobResult
+from logos_engine import StepError
 from logos_engine.harness import bound_workspace
 from logos_tables.firewall import WITHHELD
+from logos_tables.relations import UNKNOWN_COLUMN
 
 from logos_dataset import screen, tables
 from logos_dataset.handoff import build_snapshot
@@ -24,8 +27,9 @@ def _table() -> pd.DataFrame:
     return frame
 
 
-def _prepared(folder, frame: pd.DataFrame):
-    return prepared(folder, validation=False, primary=frame.to_csv(index=False).encode())
+def _prepared(folder, frame: pd.DataFrame, fresh: bool = False):
+    primary = frame.to_csv(index=False).encode()
+    return prepared(folder, validation=False, primary=primary, fresh=fresh)
 
 
 def _with_question(ws) -> None:
@@ -57,7 +61,7 @@ def test_the_prelude_publishes_the_findings_of_the_screening(tmp_path):
     found = _snapshot(ws)["findings"]
     assert {"little_mcar", "missing_model"} <= {f["check_id"] for f in found}
     model = next(f for f in found if f["check_id"] == "missing_model" and f["columns"][0] == "w")
-    assert model["id"] == screen.finding_id("missing_model", model["columns"])
+    assert model["id"] == screen.finding_id("missing_model", model["columns"], "missing_auc")
     assert model["category"] == "completeness" and model["severity"] == "major"
     assert model["statistic"]["name"] == "missing_auc"
 
@@ -126,6 +130,8 @@ def test_the_question_map_gives_the_outcomes_and_positivity_of_the_columns_the_t
 def test_a_finding_id_is_the_same_each_time_and_no_column_name_can_forge_another():
     assert screen.finding_id("c", ["a", "b"]) == screen.finding_id("c", ["a", "b"])
     assert screen.finding_id("c", ['a", "b']) != screen.finding_id("c", ["a", "b"])
+    assert screen.finding_id("c", ["a"], "floor_share") != screen.finding_id("c", ["a"], "ceiling")
+    assert screen.finding_id("c", ["a"]) != screen.finding_id("c", ["a"], "floor_share")
 
 
 def test_an_anomaly_becomes_a_finding_of_its_id_and_category(tmp_path):
@@ -174,9 +180,7 @@ def test_a_screening_that_found_every_check_applicable_is_an_empty_list_not_none
     assert "skipped_checks" not in _snapshot(ws)
 
 
-def test_a_withheld_answer_leaves_no_finding_of_it_and_the_skipped_checks_at_none(
-    tmp_path, monkeypatch
-):
+def test_a_withheld_answer_leaves_no_finding_of_it(tmp_path, monkeypatch):
     real = tables.answered
 
     def withheld(run, held, source, calls, recipe=None):
@@ -188,9 +192,209 @@ def test_a_withheld_answer_leaves_no_finding_of_it_and_the_skipped_checks_at_non
 
     monkeypatch.setattr(tables, "answered", withheld)
     _, ws = _prepared(tmp_path, _table())
-    assert ws.get(screen.SKIPPED_CHECKS) is None
     assert not [f for f in findings_of(ws) if f["id"].startswith(screen.PREFIX)]
-    assert "skipped_checks" not in _snapshot(ws)
+
+
+def _scale(low: float, at_low: int, at_high: int) -> pd.DataFrame:
+    """A scale from ``low`` to 10: of 1000 rows ``at_low`` sit at ``low`` and ``at_high`` at 10."""
+    rng = np.random.default_rng(3)
+    middle = rng.integers(low + 1, 10, 1000 - at_low - at_high).astype(float)
+    values = np.concatenate([np.full(at_low, float(low)), np.full(at_high, 10.0), middle])
+    return pd.DataFrame({"score": rng.permutation(values), "other": rng.normal(size=1000)})
+
+
+def _ends(ws) -> list[dict]:
+    return [f for f in findings_of(ws) if f["check_id"] == "floor_ceiling"]
+
+
+def test_a_column_piled_at_both_ends_of_its_scale_gives_one_finding_for_each_end(tmp_path):
+    _, ws = _prepared(tmp_path, _scale(1, 200, 250))
+    found = _ends(ws)
+    assert sorted(f["statistic"]["name"] for f in found) == ["ceiling_share", "floor_share"]
+    assert len({f["id"] for f in found}) == 2
+    assert len(_snapshot(ws)["findings"]) == len(findings_of(ws))
+
+
+def test_a_column_piled_at_one_end_of_its_scale_gives_that_end_only_with_a_stable_id(tmp_path):
+    _, ws = _prepared(tmp_path, _scale(1, 20, 250))
+    (only,) = _ends(ws)
+    assert only["statistic"]["name"] == "ceiling_share"
+    (tmp_path / "again").mkdir()
+    _, again = _prepared(tmp_path / "again", _scale(1, 20, 250), fresh=True)
+    assert [f["id"] for f in _ends(again)] == [only["id"]]
+
+
+def test_a_zero_floor_is_zero_inflation_and_leaves_the_ceiling_alone(tmp_path):
+    _, ws = _prepared(tmp_path, _scale(0, 200, 250))
+    assert [f["statistic"]["name"] for f in _ends(ws)] == ["ceiling_share"]
+    assert any(f["check_id"] == "zero_inflation" for f in findings_of(ws))
+
+
+def _screening_skipped(reason: str) -> dict:
+    return {"check_id": "screening", "columns": [], "reason": reason}
+
+
+def _card_gaps(ws) -> list[str]:
+    return list(ws.get("data_card")["gaps"])
+
+
+@pytest.mark.parametrize("error", [WITHHELD, UNKNOWN_COLUMN])
+def test_a_screening_that_could_not_run_is_published_as_one_skipped_screening(tmp_path, error):
+    _, ws = prepared(tmp_path)
+    drift = {
+        "check_id": "drift",
+        "category": "plausibility",
+        "severity": "major",
+        "columns": ["a"],
+        "counts": {"n_rows": 100},
+        "statistic": {"name": "ks_d", "value": 0.3, "p_value": 0.0},
+    }
+    screen.record(ws, {"screening": {"findings": [drift], "not_applicable": []}})
+    assert [f for f in findings_of(ws) if f["id"].startswith(screen.PREFIX)]
+    screen.record(ws, {"error": error})
+    assert ws.get(screen.SKIPPED_CHECKS) == [_screening_skipped(error)]
+    assert _snapshot(ws)["skipped_checks"] == [_screening_skipped(error)]
+    assert not [f for f in findings_of(ws) if f["id"].startswith(screen.PREFIX)]
+
+
+def test_a_screening_that_ran_is_no_skipped_screening_even_when_a_check_broke(tmp_path):
+    _, ws = prepared(tmp_path)
+    broke = {"check_id": "drift", "columns": [], "reason": "check_failed"}
+    screen.record(ws, {"screening": {"findings": [], "not_applicable": [broke]}})
+    assert ws.get(screen.SKIPPED_CHECKS) == [broke]
+    assert [s["check_id"] for s in _snapshot(ws)["skipped_checks"]] == ["drift"]
+
+
+def test_a_workspace_where_no_screening_was_recorded_publishes_a_screening_not_run(tmp_path):
+    _, ws = prepared(tmp_path)
+    put(ws, screen.SKIPPED_CHECKS, None)
+    (skipped,) = _snapshot(ws)["skipped_checks"]
+    assert skipped["check_id"] == "screening" and skipped["columns"] == []
+    assert "not run" in skipped["reason"]
+
+
+def _withholding(monkeypatch, times: int | None = None) -> None:
+    """Withhold the answer of the screening, the first ``times`` times or always."""
+    real, left = tables.answered, [times]
+
+    def answered(run, held, source, calls, recipe=None):
+        answers = real(run, held, source, calls, recipe)
+        out = []
+        for asked, answer in zip(calls, answers, strict=True):
+            hold = asked.op == "screening" and (left[0] is None or left[0] > 0)
+            out.append({"error": WITHHELD} if hold else answer)
+        if left[0] is not None and any(c.op == "screening" for c in calls):
+            left[0] = max(left[0] - 1, 0)
+        return out
+
+    monkeypatch.setattr(tables, "answered", answered)
+
+
+def test_a_screening_the_prelude_could_not_run_is_skipped_and_gapped_once(tmp_path, monkeypatch):
+    _withholding(monkeypatch)
+    _, ws = _prepared(tmp_path, _table())
+    assert ws.get(screen.SKIPPED_CHECKS) == [_screening_skipped(WITHHELD)]
+    assert _snapshot(ws)["skipped_checks"] == [_screening_skipped(WITHHELD)]
+    (gap,) = [g for g in _card_gaps(ws) if "creening" in g]
+    assert gap.startswith("The screening could not run") and WITHHELD in gap
+
+
+def test_a_screening_the_prelude_ran_leaves_no_gap_of_the_screening(tmp_path):
+    _, ws = _prepared(tmp_path, _table())
+    assert not [g for g in _card_gaps(ws) if "could not run" in g]
+
+
+def test_a_refresh_that_could_not_run_says_so_and_the_next_one_that_runs_clears_it(
+    tmp_path, monkeypatch
+):
+    frame = _table()
+    ctx, ws = _prepared(tmp_path, frame)
+    _with_question(ws)
+    _serving(monkeypatch, frame)
+    _withholding(monkeypatch, times=1)
+    screen.refresh(ctx, ws)
+    assert ws.get(screen.SKIPPED_CHECKS) == [_screening_skipped(WITHHELD)]
+    assert not [f for f in findings_of(ws) if f["id"].startswith(screen.PREFIX)]
+    (gap,) = [g for g in _card_gaps(ws) if "could not run" in g]
+    assert gap.startswith("The screening could not run")
+    screen.refresh(ctx, ws)
+    assert "screening" not in {s["check_id"] for s in ws.get(screen.SKIPPED_CHECKS)}
+    assert not [g for g in _card_gaps(ws) if "could not run" in g]
+    assert [f for f in findings_of(ws) if f["id"].startswith(screen.PREFIX)]
+
+
+def _runner_answering_screening_with(ctx, result: JobResult) -> None:
+    """The runner of ``ctx`` fails the jobs that ask for a screening and answers the others."""
+    real = ctx.jobs
+
+    def jobs(request):
+        if request.kind == "table" and any(c.op == "screening" for c in request.table.calls):
+            return result
+        return real(request)
+
+    ctx.jobs = jobs
+
+
+def _local(folder):
+    primary = _table().to_csv(index=False).encode()
+    return prepared(folder, validation=False, primary=primary, local=True)
+
+
+def _reads_outcome_as_predictor(ws) -> bool:
+    return any(c[0] == "z" and "y" in c for c in _missing_models(ws))
+
+
+def test_a_runner_the_firewall_stopped_leaves_no_finding_that_read_the_outcome(tmp_path):
+    ctx, ws = _local(tmp_path)
+    assert _reads_outcome_as_predictor(ws)  # the prelude did not know the outcome yet
+    _with_question(ws)
+    stopped = JobResult(
+        status="failed_technical", error="FirewallError in firewall", runner_version="0-test"
+    )
+    _runner_answering_screening_with(ctx, stopped)
+    screen.refresh(ctx, ws)  # no StepError: the stage goes on
+    assert not [f for f in findings_of(ws) if f["id"].startswith(screen.PREFIX)]
+    assert not any(a["id"].startswith("missing:") for a in ws.get("anomalies"))
+    (skipped,) = screen.published_skipped(ws)
+    assert skipped["check_id"] == "screening" and skipped["columns"] == []
+    assert "could not compute" in skipped["reason"]
+    assert any(g.startswith("The screening could not run") for g in _card_gaps(ws))
+
+
+def test_a_runner_that_answers_again_gives_back_the_findings_and_takes_the_skip_away(tmp_path):
+    ctx, ws = _local(tmp_path)
+    _with_question(ws)
+    real = ctx.jobs
+    stopped = JobResult(
+        status="failed_technical", error="FirewallError in firewall", runner_version="0-test"
+    )
+    _runner_answering_screening_with(ctx, stopped)
+    screen.refresh(ctx, ws)
+    ctx.jobs = real
+    screen.refresh(ctx, ws)
+    assert [f for f in findings_of(ws) if f["id"].startswith(screen.PREFIX)]
+    assert "screening" not in {s["check_id"] for s in ws.get(screen.SKIPPED_CHECKS)}
+    assert not _reads_outcome_as_predictor(ws)
+
+
+@pytest.mark.parametrize(
+    ("result", "code"),
+    [
+        (
+            JobResult(status="failed_technical", error="timeout in poll", runner_version="0"),
+            "RUNNER_OFFLINE",
+        ),
+        (JobResult(status="snapshot_changed", runner_version="0"), "DATASET_CHANGED"),
+    ],
+    ids=["offline", "file_changed"],
+)
+def test_a_runner_that_is_away_or_has_another_file_still_stops_the_step(tmp_path, result, code):
+    ctx, ws = _local(tmp_path)
+    _with_question(ws)
+    _runner_answering_screening_with(ctx, result)
+    with pytest.raises(StepError) as stopped:
+        screen.refresh(ctx, ws)
+    assert stopped.value.code == code
 
 
 def test_the_card_records_only_a_check_that_broke():
@@ -200,4 +404,5 @@ def test_the_card_records_only_a_check_that_broke():
     ]
     (gap,) = screen.card_gaps({"screening": {"not_applicable": skipped}})
     assert "drift" in gap and "check_failed" in gap
-    assert screen.card_gaps({"screening": None}) == []
+    (gap,) = screen.card_gaps({"error": WITHHELD})  # a screening that could not run is no clean one
+    assert gap.startswith("The screening could not run") and WITHHELD in gap

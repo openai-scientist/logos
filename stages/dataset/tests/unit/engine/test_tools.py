@@ -252,6 +252,15 @@ def test_set_survey_design_refusals_leave_no_design(state, args, fragment):
     assert ws.get("survey_design") is None
 
 
+def test_a_count_column_may_be_the_weight_of_the_design(state):
+    """The analysis frame reads a count as a number too, so a count weight is a valid design."""
+    ctx, ws = state
+    rows = [{**r, "measure": "count"} if r["column"] == "Pay" else r for r in dictionary_of(ws)]
+    put(ws, "dictionary", rows)
+    assert call(ctx, ws, "set_survey_design", column="Pay", role="weight")["ok"]
+    assert survey_design(ws) == {"weight": "Pay"}
+
+
 def test_two_columns_cannot_hold_the_same_design_role(state):
     ctx, ws = state
     call(ctx, ws, "set_survey_design", column="Education", role="strata")

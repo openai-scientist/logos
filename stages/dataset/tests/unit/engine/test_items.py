@@ -643,10 +643,15 @@ def test_code_accepts_the_fitness_verdict_only_when_the_attributes_are_complete(
     assert name == "accept_fitness" and args.note == ""
 
 
-def test_only_the_fitness_item_is_repaired_by_a_call_of_code():
+def test_the_dictionary_the_recipe_and_the_fitness_items_are_repaired_by_a_call_of_code():
     from logos_dataset.engine import CONTRACT
 
-    assert [i.key for i in CONTRACT if i.by_code is not None] == ["fitness"]
+    keyed = {i.key: i.by_code for i in CONTRACT if i.by_code is not None}
+    assert keyed == {
+        "dictionary": items.dictionary_call,
+        "cleaning_recipe": items.requirement_call,
+        "fitness": items.fitness_call,
+    }
 
 
 def test_a_small_count_in_the_card_is_a_disclosure_violation(state):
@@ -755,19 +760,27 @@ def test_a_suspect_code_and_a_near_copy_need_no_answer_and_a_rule_does(state):
     ctx, ws = state
     put_anomalies(ws, [COPY, CODE])
     assert items.check_cleaning_recipe(ws).ok
-    put_anomalies(ws, [RULED])
+    _book_rule(ctx, ws)
     assert RULED["id"] in red(items.check_cleaning_recipe, ws)
-    step = {"kind": "set_missing_codes", "column": "Pay", "codes": ["999"]}
-    found = call(ctx, ws, "write_recipe_step", cites=CODE["id"], **step)
+    code = {"kind": "set_missing_codes", "column": "Pay", "codes": ["999"]}
+    found = call(ctx, ws, "write_recipe_step", cites=CODE["id"], **code)
     assert "the values stay" in found["error"]
+    step = {"kind": "set_invalid_missing", "column": "Pay", "check_id": "book"}
     assert call(ctx, ws, "write_recipe_step", cites=RULED["id"], **step).get("ok")
     assert items.check_cleaning_recipe(ws).ok
 
 
+def _book_rule(ctx, ws):
+    """A codebook range on Pay that the six rows of two million fail: the anomaly check:book."""
+    rule = {"kind": "range", "columns": ["Pay"], "params": {"max": 1_000_000}, "id": "book"}
+    assert one_check(ctx, ws, **rule, source_mark="codebook", quote=stated(ws, 1_000_000))["ok"]
+
+
 def _step_then_pay_becomes_the_outcome(ctx, ws, cites):
-    """A missing-code step is accepted while Pay is a covariate; the dictionary then makes Pay the
+    """A failed-check step is accepted while Pay is a covariate; the dictionary then makes Pay the
     outcome, so the recipe holds a step the stage now refuses."""
-    step = {"kind": "set_missing_codes", "column": "Pay", "codes": ["999"], "cites": cites}
+    _book_rule(ctx, ws)
+    step = {"kind": "set_invalid_missing", "column": "Pay", "check_id": "book", "cites": cites}
     assert call(ctx, ws, "write_recipe_step", **step).get("ok")
     rows = [{**r, "role": "outcome"} if r["column"] == "Pay" else r for r in dictionary_of(ws)]
     put(ws, "dictionary", rows)
@@ -776,7 +789,6 @@ def _step_then_pay_becomes_the_outcome(ctx, ws, cites):
 
 def test_a_step_refused_after_a_role_change_leaves_the_recipe_when_resent(state):
     ctx, ws = state
-    put_anomalies(ws, [RULED])
     step = _step_then_pay_becomes_the_outcome(ctx, ws, RULED["id"])
     reason = red(items.check_cleaning_recipe, ws)
     assert "is refused" in reason and "withdraw it" in reason
@@ -792,8 +804,8 @@ def test_a_step_refused_after_a_role_change_leaves_the_recipe_when_resent(state)
 def test_withdrawing_a_refused_step_does_not_hide_a_cleaning_still_open(state):
     ctx, ws = state
     other = {**RULED, "id": "check:other"}
-    put_anomalies(ws, [RULED, other])
     step = _step_then_pay_becomes_the_outcome(ctx, ws, RULED["id"])
+    put_anomalies(ws, [other])
     call(ctx, ws, "write_recipe_step", **step)
     assert "withdraw it" not in red(items.check_cleaning_recipe, ws)  # the stale step is gone
     assert other["id"] in red(items.check_cleaning_recipe, ws)  # the open anomaly is not hidden
@@ -801,7 +813,6 @@ def test_withdrawing_a_refused_step_does_not_hide_a_cleaning_still_open(state):
 
 def test_a_refused_step_stays_red_until_it_is_withdrawn(state):
     ctx, ws = state
-    put_anomalies(ws, [RULED])
     _step_then_pay_becomes_the_outcome(ctx, ws, RULED["id"])
     assert "is refused" in red(items.check_cleaning_recipe, ws)
     assert len(ws.get("cleaning_recipe")["steps"]) == 1

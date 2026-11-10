@@ -21,6 +21,7 @@ run searched public data, the candidates or the data suggestions.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from importlib import metadata
 
 from logos_contract import PLATFORM_DATASET
@@ -37,6 +38,7 @@ from logos_engine.harness import (
 from logos_dataset import documents, handoff, items, names, story
 from logos_dataset.checkpoints import CHECKPOINTS
 from logos_dataset.guards import GUARDS
+from logos_dataset.modes import AGENT_PROOF, TASK_MODE, TaskMode, explains_findings
 from logos_dataset.prelude import PRELUDE
 from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
@@ -69,12 +71,20 @@ min_cell minus 1 is never shown.
   the primary or a validation source has a licence; you cannot repair a missing one. A validation
   source with no licence is a gap in the data card, not an open item: go on with the primary.
 - Dictionary: every column of the primary table has a meaning, a type and a role (key, exposure,
-  outcome, covariate, filter or other) and a source mark for each attribute. Start with
-  describe_columns, then set what it got wrong with set_dictionary_row. Every column except a key
+  outcome, covariate, filter or other) and a source mark for each attribute. Code calls
+  describe_columns first: one model call per batch of columns, in the order of the file. Set what
+  it got wrong with set_dictionary_row. A column the model answered without a time axis gets
+  unknown from code, and a numeric column it gave no unit gets a no_unit entry. Every column
+  except a key
   has a time axis, which answers one question: could any exposure have changed this column?
   before: fixed (an inborn or fixed trait) or earlier than any exposure can act; concurrent: an
   exposure may have changed it; after: later than, or derived from, an outcome; unknown: you
-  cannot tell, and it stays a gap. A model-written meaning of a key column is confirmed by the
+  cannot tell, and it stays a gap. A time axis stays a proposal until the researcher confirms it,
+  even with a passage. time_quote attaches the exact passage of the documentation, or the whole
+  label the file gives the column, naming the column or its label, as evidence for the question
+  a later stage puts to the researcher. You do not ask the researcher about the time order of the
+  table. A model-written meaning of a key column is
+  confirmed by the
   researcher with confirm_key_meaning. A column that only numbers the rows (1..N) is not a key
   across sources.
   Every numeric column except a key has a unit with a source mark, or a no_unit entry with a
@@ -84,8 +94,15 @@ min_cell minus 1 is never shown.
   shows it). A rule or a statement marked codebook carries quote: a passage of at least
   quote_min_chars characters copied from one page of the documentation. Code refuses a quote that
   is not there. A quote of a range states its bounds and a quote of levels states every level,
-  including those the row already holds. Where you find no passage, mark the rule model; it then
-  stays a finding. A value outside the
+  including those the row already holds. A quote of a rule names its column or the label the file
+  or a codebook gave that column, every column of a check on several: a real passage that does
+  not is about something else, so the rule is kept marked model. The bounds and levels of a rule
+  stand in the part of the quote about its column, after the name or label of that column and
+  before the name of another; stated only for another column, the rule is kept marked model too.
+  A sentence that names two columns ("Bonus, unlike Pay, ranges from 5 to 50") does not say which
+  one its numbers belong to, so it backs the rule of neither: quote a sentence about one column.
+  Where you find no passage, mark
+  the rule model; it then stays a finding. A value outside the
   levels counts as missing in every analysis: levels marked file list every value the file holds,
   and a range or levels that leave out most rows of a column need a codebook. A level is a value
   as the file spells it, not its label. The object data_card lists the values of each column with
@@ -109,16 +126,23 @@ min_cell minus 1 is never shown.
   marked model or file cuts nothing: it is a plausibility finding, with no recipe step and no plan
   requirement. A rule marked file describes the values the file holds, so it never rules one out.
   Code decides the rest: a suspect_code or extreme_values anomaly of a question column keeps its
-  values and becomes a sensitivity request, and every question column with missing cells has a
-  sensitivity request, because a table cannot show why a cell is empty. You write neither.
+  values and becomes a sensitivity request, unless it names no row to leave out (a column that is
+  only lopsided), and every question column with missing cells has a sensitivity request, because
+  a table cannot show why a cell is empty. You write neither.
 - Cleaning recipe: it fixes wrong values only. Each step cites an existing anomaly of its own
-  column; any other step is refused. A set_missing_codes or set_invalid_missing step cites a
-  validity or token_as_missing anomaly. A cast that would turn a filled value into missing is
+  column; any other step is refused. A set_invalid_missing step cites a validity anomaly. A
+  set_missing_codes step cites a token_as_missing anomaly and names exactly its word, or a
+  suspect_code anomaly and names exactly its value; citing a validity anomaly it is refused, so
+  use set_invalid_missing. A suspect code is cut only when a standing range or levels rule marked
+  codebook or confirmed by the researcher rules it out. A set_missing_codes step on a key column,
+  or one that would cut more of a column than a rule may, is refused the same way as a
+  set_invalid_missing step. A cast that would turn a filled value into missing is
   refused. It never cuts or selects rows and never sets a value of a question variable (exposure
   or outcome) to missing: such a step is refused. A missing-code step (set_missing_codes), a
   failed-check step (set_invalid_missing) and a cast on a question variable are all such steps.
   Answer the anomaly of such a value with record_requirement, which records it for the analysis
-  plan. Every validity anomaly and every token_as_missing anomaly has a recipe step or a plan
+  plan; code records it itself for a validity anomaly of a question variable. Every validity
+  anomaly and every token_as_missing anomaly has a recipe step or a plan
   requirement. Cleaning never looks at the outcome.
   A set_invalid_missing step citing a check that does not stand now (it was replaced) is refused.
   A set_invalid_missing step on a key column, or on a check that most rows fail, is refused: such a
@@ -128,7 +152,8 @@ min_cell minus 1 is never shown.
   numeric_cut_share_max of the filled values of a numeric column is refused too: correct the range.
   Correct a rule with replace_check. Only a check you proposed can be replaced; a check from the
   dictionary changes through its dictionary row. The recipe keeps both the old and the new check.
-  replace_check never cuts a value of a question variable.
+  replace_check never cuts a value of a question variable. A check id that code uses for its own
+  checks (positivity, floor_ceiling, near_copy and the like) is refused.
 - Numeric oddities: code reports four more anomalies. A suspect_code is one value that many rows
   share at an end of the column, far from every other value; it needs no step by you, and a
   codebook range that rules it out cuts it. A near_copy is a pair of columns that move almost
@@ -163,6 +188,13 @@ min_cell minus 1 is never shown.
   health or religion; the object sensitive lists them. For every marked column ask the researcher
   with confirm_sensitive; a column they deny loses its mark, and without a reply the mark stays and
   the card shows it as not confirmed.
+- Findings: code measures each finding. When the tools investigate and record_disposition are
+  yours, look into a finding with investigate. investigate reads counts and averages by group,
+  never an outcome of the run, and returns an id. Then record_disposition with the label error,
+  real, structural or unknown. Every finding that is not a note needs a disposition; unknown is
+  allowed. A label other than unknown cites a result of investigate about a
+  column of the finding or a quote of the documentation that names one. A disposition explains a
+  finding; it changes no claim, no finding and no cleaning step.
 - Question map: map the question to requirements (population, exposure, outcome, covariate), each
   with the dictionary columns that cover it and a coverage of exact, proxy, derived or gap. A gap
   has no column. The map has at least one exposure and one outcome requirement.
@@ -222,7 +254,11 @@ _ON_SOURCES = [
     ("gap_search", "public_data", items.check_gap_search),
 ]
 #: Items whose repair is one call that needs no judgment: code makes it, and no agent task starts.
-_BY_CODE = {"fitness": items.fitness_call}
+_BY_CODE = {
+    "dictionary": items.dictionary_call,
+    "cleaning_recipe": items.requirement_call,
+    "fitness": items.fitness_call,
+}
 #: What the researcher calls an item whose key is not plain words.
 _LABELS = {
     "table_model": "the model of the tables",
@@ -274,6 +310,26 @@ CONTRACT = [
 ]
 
 
+#: The item that asks the agent to look into each finding. It is in the contract only when the agent
+#: has the tools that look into findings (``contract_of``).
+EXPLAIN = ContractItem(
+    "explain",
+    "dispositions",
+    items.waits_for_a_source(items.check_dispositions),
+    ("sources", "question_map", "data_checks"),
+    label="the cause of each finding",
+    last_resort=items.leave_unknown,
+)
+
+
+def contract_of(
+    modes: Mapping[str, TaskMode] = TASK_MODE, proof: Mapping[str, str] = AGENT_PROOF
+) -> list[ContractItem]:
+    """The contract of the run: the items of ``CONTRACT``, and ``EXPLAIN`` when the agent explains
+    findings."""
+    return [*CONTRACT, *([EXPLAIN] if explains_findings(modes, proof) else [])]
+
+
 def _version() -> str:
     try:
         return metadata.version("logos-dataset")
@@ -281,14 +337,18 @@ def _version() -> str:
         return "0+unknown"
 
 
-def build_spec() -> EngineSpec:
+def build_spec(
+    modes: Mapping[str, TaskMode] = TASK_MODE, proof: Mapping[str, str] = AGENT_PROOF
+) -> EngineSpec:
+    """The engine spec. ``modes`` and ``proof`` are those of ``logos_dataset.modes``; a bench passes
+    its own to run an agent arm, and the product runs with the defaults."""
     harness = HarnessSpec(
         engine_key=ENGINE_KEY,
         version=_version(),
-        contract=CONTRACT,
+        contract=contract_of(modes, proof),
         outcomes=OUTCOMES,
         prelude=PRELUDE,
-        tools=dataset_tools(),
+        tools=dataset_tools(modes, proof),
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,

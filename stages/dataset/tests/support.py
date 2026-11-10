@@ -2,6 +2,8 @@
 
 import hashlib
 import itertools
+import json
+import pickle
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,11 +23,11 @@ from logos_tables.profiling import profile as profile_columns
 from logos_tables.reading import read_dataset
 from logos_tables.split import make_split
 
-from logos_dataset import derived
+from logos_dataset import derived, tables
 from logos_dataset.documents import DOCUMENTS
 from logos_dataset.prelude import PRELUDE
 from logos_dataset.settings import DatasetSettings
-from logos_dataset.workspace import dictionary_of, put
+from logos_dataset.workspace import columns_of, dictionary_of, put
 from tests.fakes import case_params
 from tests.fixtures import pair
 
@@ -127,6 +129,25 @@ def input_file(folder: Path, artifact_id: str, name: str, content: bytes) -> Inp
     return InputFile(ref=ref, path=path)
 
 
+def _table_seams() -> tuple[Any, ...]:
+    """What the prelude computes through. A test that replaces one needs a prelude that runs."""
+    return (tables.answered, tables.read_table, *ops.OPS.values())
+
+
+_UNPATCHED_SEAMS = _table_seams()
+#: The state after the prelude, per set of inputs of this process, as bytes no test can change.
+_after_prelude: dict[tuple[Any, ...], bytes] = {}
+
+
+def _thawed(blob: bytes, inputs: list[InputFile], jobs: Any) -> tuple[StubCtx, Workspace]:
+    """A private copy of a frozen state, for a run of its own with the files of the test."""
+    ctx, ws = pickle.loads(blob)
+    ctx.run_id = f"stub-run-{next(_runs)}"
+    ctx.inputs = inputs
+    ctx.jobs = jobs
+    return ctx, ws
+
+
 def prepared(
     folder: Path,
     *,
@@ -135,9 +156,14 @@ def prepared(
     validation: bool = True,
     primary: bytes | None = None,
     local: bool = False,
+    fresh: bool = False,
 ) -> tuple[StubCtx, Workspace]:
     """A workspace after the prelude, on the pair of small survey files (see ``pair``). With
-    ``local`` the primary stays on the researcher's machine and a runner reads it there."""
+    ``local`` the primary stays on the researcher's machine and a runner reads it there.
+
+    The prelude runs once per set of inputs and each call gets its own copy of the result. It runs
+    again with ``fresh`` (a test of two runs) and whenever a test has replaced what it computes
+    through, so a patch always reaches it."""
     content = primary or pair.primary_csv()
     own = input_file(folder, "in-primary", "survey_2025.csv", content)
     files = [] if local else [own]
@@ -173,14 +199,22 @@ def prepared(
                 "licence": "ODbL-1.0",
             }
         ]
+    jobs = runner_jobs(own.path) if local else None
+    key = (kind, json.dumps(settings or {}, sort_keys=True), validation, content, local)
+    shared = not fresh and _table_seams() == _UNPATCHED_SEAMS
+    if shared and key in _after_prelude:
+        return _thawed(_after_prelude[key], files, jobs)
     ctx = StubCtx(DatasetSettings(split_effect_size=0.5, **(settings or {})), params, files)
-    if local:
-        ctx.jobs = runner_jobs(own.path)
+    ctx.jobs = jobs
     ws = Workspace(ctx)  # type: ignore[arg-type]  # a stub of the parts the code reads
     with bound_workspace(ws):
         for step in PRELUDE:
             step(ctx, ws)  # type: ignore[arg-type]
-    return ctx, ws
+    if not shared:
+        return ctx, ws
+    ctx.inputs, ctx.jobs = [], None  # the files and the runner belong to this test
+    _after_prelude[key] = pickle.dumps((ctx, ws))
+    return _thawed(_after_prelude[key], files, jobs)
 
 
 def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
@@ -231,8 +265,10 @@ def with_codebook(ws) -> None:
 
 
 def stated(ws, *values: Any) -> str:
-    """A passage stating ``values``, added to what the run read: a codebook rule's quote."""
-    quote = "The documented values are: " + "; ".join(str(v) for v in values) + "."
+    """A passage stating ``values`` in the part about each column, added to what the run read: a
+    codebook rule's quote. A test of a passage about another column writes its own text."""
+    documented = "; ".join(str(v) for v in values)
+    quote = " ".join(f"{c}: the documented values are {documented}." for c in columns_of(ws))
     held = ws.get(DOCUMENTS) or []
     record = {
         "id": f"doc{len(held) + 1}",

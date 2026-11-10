@@ -32,6 +32,7 @@ _TABLES = (".csv", ".tsv", ".xlsx")
 READABLE = (*_PROSE, *_TABLES)
 _SAME = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-", "−": "-"})
 _NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_SHORTEST_NAME = 3
 
 
 @dataclass(frozen=True)
@@ -156,18 +157,153 @@ def quote_refusal(
             "this quote is not in the documentation the run read: copy the passage exactly with "
             "read_document, from one page, or mark the rule model"
         )
-    flat = _flat(quote)
+    return _unstated(_flat(quote), low, high, levels)
+
+
+def _unstated(
+    flat: str, low: float | None, high: float | None, levels: list[Any] | None
+) -> str | None:
+    """What of a rule the compared text does not state; None when it states every part."""
     held = _numbers_in(flat)
     if absent := [b for b in (low, high) if b is not None and abs(float(b)) not in held]:
         return f"this quote does not state {', '.join(f'{b:g}' for b in absent)}: quote the bounds"
-    unstated = [
-        text
-        for text in (level_text(v) for v in levels or [])
-        if not re.search(rf"(?<!\w){re.escape(_flat(text))}(?!\w)", flat)
-    ]
+    unstated = [text for text in (level_text(v) for v in levels or []) if not _states(flat, text)]
     if unstated:
         return f"this quote does not state the levels {', '.join(unstated)}: quote them"
     return None
+
+
+def _states(flat_quote: str, words: str) -> bool:
+    """Whether ``words`` stand in the compared text of a quote as whole words."""
+    return re.search(rf"(?<!\w){re.escape(_flat(words))}(?!\w)", flat_quote) is not None
+
+
+def _own_label(ws: Workspace, column: str) -> str | None:
+    """The label the file or a codebook gave ``column``. A label a model wrote does not count: a
+    model could then write the words of the passage it wants to cite."""
+    variables = (ws.get("data_card") or {}).get("variables", [])
+    found = next((v for v in variables if v["name"] == column), {})
+    return found.get("label") if found.get("label_source") != "llm" else None
+
+
+def _mentions(flat_quote: str, name: str | None) -> list[tuple[int, int]]:
+    """Where a name stands in the quote. A name of one or two letters (a, id) is a common word of
+    a sentence and identifies nothing."""
+    if not name or (len(name.strip()) < _SHORTEST_NAME and name.strip().isalpha()):
+        return []
+    wanted = rf"(?<!\w){re.escape(_flat(name))}(?!\w)"
+    return [found.span() for found in re.finditer(wanted, flat_quote)]
+
+
+def _column_mentions(ws: Workspace, flat_quote: str, column: str) -> list[tuple[int, int]]:
+    return [*_mentions(flat_quote, column), *_mentions(flat_quote, _own_label(ws, column))]
+
+
+def names_columns(ws: Workspace, quote: str, columns: list[str]) -> bool:
+    """Whether the passage names each of ``columns`` by its name or its own label. A real passage
+    with the right numbers can still be about another column."""
+    flat = _flat(quote)
+    return all(_column_mentions(ws, flat, c) for c in columns)
+
+
+_SENTENCE_END = re.compile(r"[.;!?](?=\s|$)")
+
+
+def _sentence_of(flat_quote: str, position: int) -> tuple[int, int]:
+    """The start and end of the sentence of the quote that holds ``position``. A full stop inside a
+    number (``0.5``) does not end one."""
+    ends = [m.end() for m in _SENTENCE_END.finditer(flat_quote)]
+    start = max((e for e in ends if e <= position), default=0)
+    return start, min((e for e in ends if e > position), default=len(flat_quote))
+
+
+def _part_about(ws: Workspace, flat_quote: str, column: str) -> str:
+    """The parts of a quote that speak of ``column``: from each mention of its name or own label
+    up to the next mention of another column. A mention inside its own name or label is its own.
+    A mention in a sentence that names another column too has no part: such a sentence does not
+    say which column its numbers belong to ("Bonus, unlike Pay, ranges from 5 to 50")."""
+    own = _column_mentions(ws, flat_quote, column)
+    names = [v["name"] for v in (ws.get("data_card") or {}).get("variables", [])]
+    others = [
+        span
+        for name in names
+        if name != column
+        for span in _column_mentions(ws, flat_quote, name)
+        if not any(span[0] < own_end and own_start < span[1] for own_start, own_end in own)
+    ]
+    starts = sorted(start for start, _ in others)
+    parts = []
+    for own_start, end in own:
+        first, last = _sentence_of(flat_quote, own_start)
+        if any(first <= start < last for start in starts):
+            continue
+        parts.append(flat_quote[end : next((s for s in starts if s >= end), len(flat_quote))])
+    return "\n".join(parts)
+
+
+def not_about(columns: list[str], what: str) -> str:
+    """What the agent is told when a real passage does not name the columns it should back."""
+    return (
+        f"this passage does not name {', '.join(columns)} or the label of that column, so {what}; "
+        "quote a passage that names the column to change that"
+    )
+
+
+def rule_note(
+    ws: Workspace,
+    quote: str,
+    columns: list[str],
+    what: str,
+    *,
+    low: float | None = None,
+    high: float | None = None,
+    levels: list[Any] | None = None,
+) -> str | None:
+    """Why a real passage cannot back this rule of ``columns``: it does not name each of them, or
+    it states the bounds or the levels only for another column. None when it can."""
+    if not names_columns(ws, quote, columns):
+        return not_about(columns, what)
+    flat = _flat(quote)
+    apart = [c for c in columns if _unstated(_part_about(ws, flat, c), low, high, levels)]
+    if apart:
+        return (
+            f"this passage does not state the rule in the part about {', '.join(apart)}, after "
+            f"the name and before another column, in a sentence that names no other column, so "
+            f"{what}; quote the part of that column"
+        )
+    return None
+
+
+def _is_own_label(ws: Workspace, column: str, quote: str) -> bool:
+    """Whether ``quote`` is the whole label that the data file itself gave ``column``."""
+    variables = (ws.get("data_card") or {}).get("variables", [])
+    found = next((v for v in variables if v["name"] == column), {})
+    return found.get("label_source") == "file" and _flat(found.get("label") or "") == _flat(quote)
+
+
+def time_quote_refusal(ws: Workspace, column: str, quote: str, min_chars: int) -> str | None:
+    """Why ``quote`` cannot back the time axis of ``column``: it is neither the file's own label
+    of the column nor a passage of the documentation."""
+    if _is_own_label(ws, column, quote):
+        return None
+    if reason := quote_refusal(ws, quote, min_chars):
+        return f"time_quote: {reason}; a time axis needs no quote, so leave it out or copy it"
+    return None
+
+
+def claim_of(ws: Workspace, column: str, quote: str) -> dict[str, Any] | None:
+    """The source and the evidence of a statement about ``column`` from a quote that passed
+    ``time_quote_refusal``; None when the passage does not name the column. The evidence is shown
+    to the researcher; it confirms nothing."""
+    if _is_own_label(ws, column, quote):
+        evidence = ClaimEvidence(quote=quote.strip(), locator=f"variable label of {column}")
+        return {"source": "file", "evidence": evidence.model_dump(mode="json")}
+    if not names_columns(ws, quote, [column]):
+        return None
+    found = _found_in(ws, quote)
+    if found is None:
+        raise ValueError("a claim from a quote that is not in the documentation")
+    return {"source": found[0]["kind"], "evidence": evidence_of(ws, quote)}
 
 
 def evidence_of(ws: Workspace, quote: str) -> dict[str, Any]:

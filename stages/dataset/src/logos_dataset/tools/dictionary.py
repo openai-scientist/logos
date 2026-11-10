@@ -36,6 +36,7 @@ from logos_dataset.tools.common import (
 from logos_dataset.workspace import (
     ATTRIBUTE_KEYS,
     PRIMARY,
+    TIME_TIERS,
     dictionary_of,
     put,
     row_of,
@@ -68,18 +69,67 @@ RuleSource = Literal["file", "codebook", "model"]
 
 class DescribeArgs(BaseModel):
     columns: list[str] | None = Field(
-        None, description="Columns to describe; none means every column without a meaning."
+        None,
+        description="Columns to describe; none means every column that lacks a meaning, a time "
+        "axis (a key needs none) or the unit of a numeric column.",
     )
+
+
+NO_UNIT_REASON = "the model gave no unit for this column from the data card"
+
+
+def _unit_waived(ws: Workspace) -> set[str]:
+    return {
+        column
+        for w in ws.get("check_waivers") or []
+        if w["kind"] == "no_unit"
+        for column in w["columns"]
+    }
+
+
+def _lacks_unit(row: dict[str, Any], waived: set[str]) -> bool:
+    return (
+        row.get("type") == "numeric"
+        and row.get("role") != "key"
+        and not (row.get("unit") or "").strip()
+        and row["column"] not in waived
+    )
+
+
+def undescribed(ws: Workspace) -> list[str]:
+    """The columns ``describe_columns`` covers by default, in the order of the dictionary: those
+    without a meaning, without a time axis (a key needs none) or numeric without a unit or a
+    recorded no_unit."""
+    waived = _unit_waived(ws)
+    return [
+        r["column"]
+        for r in dictionary_of(ws)
+        if not (r.get("meaning") or "").strip()
+        or (r.get("role") != "key" and r.get("time_axis") is None)
+        or _lacks_unit(r, waived)
+    ]
+
+
+def _with_time_axis(row: dict[str, Any], log: describe.Log) -> dict[str, Any]:
+    """The row with the time axis the model gave, marked model; code writes unknown, marked code,
+    for a column the model answered without one. A time axis already set is kept: it may be the
+    agent's correction or the researcher's answer."""
+    name = row["column"]
+    if row.get("role") == "key" or row.get("time_axis") is not None or name not in log.answered:
+        return row
+    axis, mark = (log.time_axes[name], "model") if name in log.time_axes else ("unknown", "code")
+    return {**row, "time_axis": axis, "source_marks": {**row["source_marks"], "time_axis": mark}}
 
 
 def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
     ws = current_workspace()
     rows = {r["column"]: r for r in dictionary_of(ws)}
-    names = args.columns or [c for c, r in rows.items() if not (r.get("meaning") or "").strip()]
-    if unknown := [n for n in names if n not in rows]:
+    if unknown := [n for n in args.columns or [] if n not in rows]:
         return refuse(f"these columns are not in the dictionary: {', '.join(unknown)}")
+    wanted = set(args.columns or undescribed(ws))
+    names = [c for c in rows if c in wanted]  # the order of the file: the same table, same batches
     if not names:
-        return {"described": 0, "note": "every column has a meaning"}
+        return {"described": 0, "note": "every column has a meaning, a time axis and a unit"}
     card = copy.deepcopy(ws.get("data_card"))
     log = describe.Log()
     client = ctx.llm("stage")
@@ -110,16 +160,22 @@ def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
         if v.get("measure") != row.get("measure"):
             row["measure"] = v["measure"]
             row["source_marks"] = {**row["source_marks"], "measure": "model"}
-        rows[name] = row
+        rows[name] = _with_time_axis(row, log)
+    waived = _unit_waived(ws)
+    no_unit = [n for n in names if n in log.answered and _lacks_unit(rows[n], waived)]
     card["gaps"] = list(dict.fromkeys([*card["gaps"], *log.gaps]))
     if log.replies and describe.ACCESS not in card["access"]:
         card["access"].append(describe.ACCESS)
     put(ws, "data_card", card, Actor.agent)
     put(ws, "dictionary", list(rows.values()), Actor.agent)
+    if no_unit:  # the prompt asks for no unit where the values have none
+        entries = [{"kind": "no_unit", "columns": [n], "reason": NO_UNIT_REASON} for n in no_unit]
+        put(ws, "check_waivers", [*(ws.get("check_waivers") or []), *entries], Actor.agent)
     derived.refresh_order_candidates(ctx, ws)
     return {
         "described": len(described),
         "not_described": [n for n in names if n not in described],
+        "no_unit": no_unit,
         "gaps": log.gaps[:5],
     }
 
@@ -159,6 +215,13 @@ class SetRowArgs(BaseModel):
         description="With rule_source codebook: the exact passage of the documentation that "
         "states the whole rule of this row, copied from read_document.",
     )
+    time_quote: str | None = Field(
+        None,
+        description="With a time_axis of before, concurrent or after: the exact passage of the "
+        "documentation, or the whole label the file gives the column, that says it. It names the "
+        "column or its label. It is kept as evidence for the researcher; the time axis stays a "
+        "proposal until the researcher confirms it.",
+    )
     key_scope: Literal["within_source", "across_sources"] | None = None
 
 
@@ -180,16 +243,53 @@ def _rule_refusal(ws: Workspace, args: SetRowArgs) -> str | None:
     )
 
 
+def _held_rule(args: SetRowArgs, row: dict[str, Any]) -> dict[str, Any]:
+    """The bounds and the levels the row will hold. A row has one source for all its rules, so its
+    quote states the ones it keeps as well as the new ones."""
+    return {
+        "low": args.min if args.min is not None else row.get("min"),
+        "high": args.max if args.max is not None else row.get("max"),
+        "levels": args.levels if args.levels is not None else row.get("levels"),
+    }
+
+
 def _quote_refusal(
     ctx: RunContext, ws: Workspace, args: SetRowArgs, row: dict[str, Any]
 ) -> str | None:
-    """Why the quote does not back the rule the row will hold. A row has one source for all its
-    rules, so the quote states the bounds and the levels it keeps as well as the new ones."""
-    low = args.min if args.min is not None else row.get("min")
-    high = args.max if args.max is not None else row.get("max")
-    levels = args.levels if args.levels is not None else row.get("levels")
+    """Why the quote does not back the rule the row will hold."""
     return documents.quote_refusal(
-        ws, args.quote, ctx.settings.quote_min_chars, low=low, high=high, levels=levels
+        ws, args.quote, ctx.settings.quote_min_chars, **_held_rule(args, row)
+    )
+
+
+def _lowered(ws: Workspace, args: SetRowArgs, row: dict[str, Any]) -> tuple[SetRowArgs, str | None]:
+    """The entry with the source its passage supports. A passage that does not state the rule of
+    this column cannot back it, so the rule is the model's, and the note says so."""
+    if args.rule_source != "codebook" or not has_codebook(ws):
+        return args, None
+    what = "the rule stays marked model and cuts nothing"
+    note = documents.rule_note(ws, args.quote or "", [args.column], what, **_held_rule(args, row))
+    if note is None:
+        return args, None
+    return args.model_copy(update={"rule_source": "model", "quote": None}), note
+
+
+def _about_its_column(
+    ctx: RunContext, ws: Workspace, args: SetRowArgs, row: dict[str, Any]
+) -> tuple[SetRowArgs, str | None]:
+    """The entry as it stands; every other quote problem is refused by ``_refusal``."""
+    if _quote_refusal(ctx, ws, args, row):
+        return args, None
+    return _lowered(ws, args, row)
+
+
+def _time_refusal(ctx: RunContext, ws: Workspace, args: SetRowArgs) -> str | None:
+    if args.time_quote is None:
+        return None
+    if args.time_axis not in TIME_TIERS:
+        return "time_quote backs a time_axis of before, concurrent or after"
+    return documents.time_quote_refusal(
+        ws, args.column, args.time_quote, ctx.settings.quote_min_chars
     )
 
 
@@ -200,6 +300,8 @@ def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | No
         return "give at least one field to set"
     if args.meaning is not None and not 0 < len(args.meaning.strip()) <= _MEANING_MAX:
         return f"meaning has 1 to {_MEANING_MAX} characters"
+    if reason := _time_refusal(ctx, ws, args):
+        return reason
     if _rules_given(args) and args.rule_source is None:
         return "a rule (min, max, levels, unique) needs a rule_source"
     if args.rule_source == "codebook" and not has_codebook(ws):
@@ -248,6 +350,11 @@ def _apply_row(ws: Workspace, args: SetRowArgs, row: dict[str, Any]) -> dict[str
             marks[attr] = "model"
     if args.meaning is not None:
         new["key_confirmed"] = False  # a new meaning is confirmed again
+    if args.time_axis is not None:
+        new.pop("time_claim", None)  # a new reading stands on its own passage or on none
+        claim = documents.claim_of(ws, args.column, args.time_quote) if args.time_quote else None
+        if claim is not None:  # the tier stays marked model: the passage is only its evidence
+            new["time_claim"] = claim
     if args.role == "key" and not new.get("key_scope"):
         new["key_scope"], marks["key_scope"] = "within_source", "model"
     for rule in _RULES:
@@ -307,7 +414,14 @@ def _row_line(entry: SetRowArgs) -> str:
 
 
 def _describe_rows(args: SetRowsArgs) -> str:
-    return "\n".join(_row_line(entry) for entry in args.rows)
+    """The rows as they would be stored: a rule its passage cannot back shows as the model's."""
+    if all(entry.rule_source != "codebook" for entry in args.rows):
+        return "\n".join(_row_line(entry) for entry in args.rows)
+    ws = current_workspace()
+    rows = {r["column"]: r for r in dictionary_of(ws)}
+    return "\n".join(
+        _row_line(_lowered(ws, entry, rows.get(entry.column, {}))[0]) for entry in args.rows
+    )
 
 
 def _set_dictionary_row(ctx: RunContext, args: SetRowsArgs) -> dict[str, Any]:
@@ -322,11 +436,14 @@ def _set_dictionary_row(ctx: RunContext, args: SetRowsArgs) -> dict[str, Any]:
         if row is None:
             refused.append(refusal_of(entry.column, f"{entry.column} is not in the dictionary"))
             continue
+        entry, note = _about_its_column(ctx, ws, entry, row)  # noqa: PLW2901
         if reason := _refusal(ctx, entry, row):
             refused.append(refusal_of(entry.column, reason))
             continue
         rows[entry.column] = _apply_row(ws, entry, row)
-        accepted.append({"column": entry.column})
+        if entry.time_quote and "time_claim" not in rows[entry.column]:
+            note = documents.not_about([entry.column], "the passage is not kept as its evidence")
+        accepted.append({"column": entry.column, **({"note": note} if note else {})})
         reorder = reorder or bool({"unit", "type", "role"} & entry.model_fields_set)
         if entry.model_fields_set & set(_RULES):
             ruled.append(entry.column)

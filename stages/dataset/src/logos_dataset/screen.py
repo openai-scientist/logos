@@ -13,7 +13,7 @@ from typing import Any
 
 from logos_contract import TableCall
 from logos_contract.handoff_dataset import Finding
-from logos_engine import RunContext
+from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 
 from logos_dataset import tables
@@ -21,8 +21,8 @@ from logos_dataset.settings import DatasetSettings
 from logos_dataset.workspace import (
     PRIMARY,
     columns_of,
+    declared_outcomes,
     dictionary_of,
-    outcome_column,
     put,
     put_anomalies,
     put_findings,
@@ -33,6 +33,13 @@ from logos_dataset.workspace import (
 PREFIX = "screen:"
 #: The workspace object of the checks that could not judge; None until a screening has answered.
 SKIPPED_CHECKS = "skipped_checks"
+#: The ``check_id`` of the skipped check that stands for a screening that could not run at all.
+WHOLE = "screening"
+_NOT_RUN_GAP = "The screening could not run"
+_NO_SCREENING = "the answer holds no screening"
+_NOT_RECORDED = "the screening has not run"
+_RUNNER_FAILED = "RUNNER_FAILED"  # the code of ``local.run_job`` for a job that failed
+_RUNNER_STOPPED = "the runner could not compute the screening"
 _MISSING_ANOMALY = "missing:"
 _MISSING_MODEL = "missing_model"
 #: The arguments of the operation that are settings of the same name.
@@ -94,14 +101,17 @@ def screening_call(
     )
 
 
-def finding_id(check_id: str, columns: list[str]) -> str:
-    """One id per check and list of columns: the list is written as JSON, so that no column name
-    can make two lists read alike."""
-    return f"{PREFIX}{check_id}:{json.dumps(columns, ensure_ascii=False)}"
+def finding_id(check_id: str, columns: list[str], statistic: str | None = None) -> str:
+    """One id per check, list of columns and statistic: the list is written as JSON, so that no
+    column name can make two lists read alike. A check that finds both ends of a scale on one column
+    (``floor_ceiling``) gives two findings of that column, told apart by their statistic."""
+    named = f"{PREFIX}{check_id}:{json.dumps(columns, ensure_ascii=False)}"
+    return named if statistic is None else f"{named}:{statistic}"
 
 
 def _finding(entry: dict[str, Any]) -> Finding:
-    return Finding(id=finding_id(entry["check_id"], entry["columns"]), **entry)
+    statistic = (entry.get("statistic") or {}).get("name")
+    return Finding(id=finding_id(entry["check_id"], entry["columns"], statistic), **entry)
 
 
 def _missing_anomaly(entry: dict[str, Any]) -> dict[str, Any]:
@@ -119,28 +129,85 @@ def _missing_anomaly(entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def not_run_reason(answer: dict[str, Any]) -> str | None:
+    """Why ``answer`` holds no screening (the output firewall withheld it, or the operation
+    refused the request), or None when it holds one. The reasons are fixed texts that name no
+    column and no cell."""
+    if isinstance(answer.get("screening"), dict):
+        return None
+    error = answer.get("error")
+    return error if isinstance(error, str) and error else _NO_SCREENING
+
+
+def _not_run(reason: str) -> dict[str, Any]:
+    """The skipped check that stands for the whole screening."""
+    return {"check_id": WHOLE, "columns": [], "reason": reason}
+
+
+def _not_run_gap(reason: str) -> str:
+    return (
+        f"{_NOT_RUN_GAP} ({reason}): no finding came from it, so the missing cells, scales and "
+        "structure of the table are not checked."
+    )
+
+
 def record(ws: Workspace, answer: dict[str, Any]) -> None:
     """Replace the findings of the last screening by those of ``answer``. An answer that holds no
-    screening (the output firewall withheld it) leaves no finding, because the earlier ones may
-    have read an outcome as a measurement, and leaves the skipped checks at None."""
-    screened = answer.get("screening")
-    found = (screened or {}).get("findings", [])
+    screening leaves no finding, because the earlier ones may have read an outcome as a
+    measurement, and says so: one skipped check named ``screening``, with the reason, and a gap on
+    the data card. The skipped checks are a list from here on; None is a workspace that no
+    screening has recorded."""
+    reason = not_run_reason(answer)
+    screened = answer["screening"] if reason is None else {}
+    found = screened.get("findings", [])
     put_findings(ws, [_finding(e) for e in found], drop_prefix=PREFIX)
     put_anomalies(
         ws,
         [_missing_anomaly(e) for e in found if e["check_id"] == _MISSING_MODEL],
         drop_prefix=_MISSING_ANOMALY,
     )
-    put(ws, SKIPPED_CHECKS, None if screened is None else screened["not_applicable"], Actor.code)
+    skipped = [_not_run(reason)] if reason is not None else screened["not_applicable"]
+    put(ws, SKIPPED_CHECKS, skipped, Actor.code)
+    _put_card_gap(ws, [] if reason is None else [_not_run_gap(reason)])
+
+
+def _put_card_gap(ws: Workspace, gap: list[str]) -> None:
+    """The gap of a screening that could not run, on the data card: the one of an earlier screening
+    goes, the one of this screening stays once."""
+    card = ws.get("data_card")
+    if not card:
+        return
+    kept = [g for g in card["gaps"] if not g.startswith(_NOT_RUN_GAP)]
+    gaps = list(dict.fromkeys([*kept, *gap]))
+    if gaps != card["gaps"]:
+        put(ws, "data_card", {**card, "gaps": gaps}, Actor.code)
+
+
+def published_skipped(ws: Workspace) -> list[dict[str, Any]]:
+    """The skipped checks of the snapshot. A workspace in which no screening was recorded publishes
+    a screening that has not run, never an empty list, which would read as a clean screening."""
+    skipped = ws.get(SKIPPED_CHECKS)
+    return [_not_run(_NOT_RECORDED)] if skipped is None else skipped
+
+
+def skipped_for_pairs(ws: Workspace) -> list[dict[str, Any]] | None:
+    """The skipped checks as the fitness of a pair reads them: None, a screening that has not run,
+    when none was recorded or when it could not run."""
+    skipped = ws.get(SKIPPED_CHECKS)
+    if skipped is None or any(s["check_id"] == WHOLE for s in skipped):
+        return None
+    return skipped
 
 
 def card_gaps(answer: dict[str, Any]) -> list[str]:
-    """What the data card says about the checks that broke on this table."""
-    skipped = (answer.get("screening") or {}).get("not_applicable", [])
+    """What the data card says about a screening that could not run and about the checks that broke
+    on this table."""
+    if (reason := not_run_reason(answer)) is not None:
+        return [_not_run_gap(reason)]
     return [
         f"The screening check {s['check_id']} reached no conclusion on "
         f"{', '.join(s['columns']) or 'this table'} ({s['reason']})."
-        for s in skipped
+        for s in answer["screening"]["not_applicable"]
         if s["reason"] in _CARD_REASONS
     ]
 
@@ -154,9 +221,7 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
     def named(kind: str) -> list[str]:
         return [r["column"] for r in rows if r["kind"] == kind and r["column"] in present]
 
-    outcomes = list(dict.fromkeys(named("outcome")))
-    if (chosen := outcome_column(ws)) in present and chosen not in outcomes:
-        outcomes.append(chosen)
+    outcomes = declared_outcomes(ws)
     covariates = [c for c in dict.fromkeys(named("covariate")) if c not in outcomes]
     positivity = [
         {"exposure": exposure, "covariates": covariates}
@@ -172,5 +237,14 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
         outcomes,
         positivity,
     )
-    (answer,) = tables.answered(ctx, ws, PRIMARY, [call])
+    try:
+        (answer,) = tables.answered(ctx, ws, PRIMARY, [call])
+    except StepError as error:
+        # the output firewall of a runner stopped the job, which ends as a failed job: the question
+        # or the outcome is already stored, so the findings of the last screening, which may have
+        # read an outcome as a measurement, must not outlive it. A runner that is away or holds
+        # another file is no screening answer and stops the step as before.
+        if error.code != _RUNNER_FAILED:
+            raise
+        answer = {"error": _RUNNER_STOPPED}
     record(ws, answer)

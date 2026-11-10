@@ -15,7 +15,7 @@ from logos_contract.actions import ActionGroup, ActionType, Level
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, answered_by, current_workspace
-from logos_tables.checks import DataCheck
+from logos_tables.checks import DataCheck, level_text
 from logos_tables.recipe import DROP_DUPLICATES, RecipeStep
 from pydantic import BaseModel, Field, ValidationError
 
@@ -24,13 +24,16 @@ from logos_dataset.data.recipe import (
     CUT_BY,
     QUESTION_REASON,
     RULE_REASON,
+    SUSPECT_CODE,
     PlanRequirement,
+    named_values,
     no_authority,
     recipe_refusal,
 )
 from logos_dataset.tools.common import (
     batch_outcome,
     check_entry,
+    check_name_refusal,
     has_codebook,
     refusal_of,
     refuse,
@@ -81,11 +84,15 @@ class CheckArgs(BaseModel):
         description="With source_mark codebook: the exact passage of the documentation that "
         "states this rule, copied from read_document.",
     )
-    id: str | None = Field(None, description="A name for the check; the default is made from it.")
+    id: str | None = Field(
+        None,
+        description="A name for the check; the default is made from it. A name code uses for its "
+        "own checks (positivity, floor_ceiling, near_copy...) is refused.",
+    )
 
 
-def _quote_refusal(ctx: RunContext, ws: Any, args: CheckArgs) -> str | None:
-    """Why the quote does not back the check: a range or levels check states its values in it."""
+def _stated_rule(args: CheckArgs) -> dict[str, Any]:
+    """The values a quote of the check must state: a range its bounds, levels every level."""
     low, high, levels = None, None, None
     if args.kind == "range":
         low, high = (
@@ -94,8 +101,13 @@ def _quote_refusal(ctx: RunContext, ws: Any, args: CheckArgs) -> str | None:
     if args.kind == "levels":
         allowed = args.params.get("allowed") or []
         levels = allowed if isinstance(allowed, list) else [allowed]
+    return {"low": low, "high": high, "levels": levels}
+
+
+def _quote_refusal(ctx: RunContext, ws: Any, args: CheckArgs) -> str | None:
+    """Why the quote does not back the check."""
     return documents.quote_refusal(
-        ws, args.quote, ctx.settings.quote_min_chars, low=low, high=high, levels=levels
+        ws, args.quote, ctx.settings.quote_min_chars, **_stated_rule(args)
     )
 
 
@@ -107,6 +119,20 @@ def _proposed_entry(ws: Any, check: DataCheck, quote: str | None) -> dict[str, A
         if check.source_mark == "codebook"
         else entry
     )
+
+
+def _about_its_columns(ctx: RunContext, args: CheckArgs) -> tuple[CheckArgs, str | None]:
+    """The entry as it stands. A real passage that does not state the rule of every column of the
+    check cannot back it, so the check is the model's, and the note says so; every other quote
+    problem is refused by ``_check_refusal``."""
+    ws = current_workspace()
+    if args.source_mark != "codebook" or not has_codebook(ws) or _quote_refusal(ctx, ws, args):
+        return args, None
+    what = "the check stays marked model and cuts nothing"
+    note = documents.rule_note(ws, args.quote or "", args.columns, what, **_stated_rule(args))
+    if note is None:
+        return args, None
+    return args.model_copy(update={"source_mark": "model", "quote": None}), note
 
 
 def _check_refusal(ctx: RunContext, args: CheckArgs) -> str | None:
@@ -167,9 +193,16 @@ def _propose_check(ctx: RunContext, args: ChecksArgs) -> dict[str, Any]:
     added: list[DataCheck] = []
     refused: list[dict[str, Any]] = []
     quotes: dict[str, str | None] = {}
+    notes: dict[str, str] = {}
     for entry in args.checks:
         check_id = _check_label(entry)
+        entry, note = _about_its_columns(ctx, entry)  # noqa: PLW2901
+        if note:
+            notes[check_id] = note
         if reason := _check_refusal(ctx, entry):
+            refused.append(refusal_of(check_id, reason))
+            continue
+        if reason := check_name_refusal(entry.id):
             refused.append(refusal_of(check_id, reason))
             continue
         if check_id in taken:
@@ -209,7 +242,13 @@ def _propose_check(ctx: RunContext, args: ChecksArgs) -> dict[str, Any]:
         for check in added:
             run = runs[check.id]
             shown = {k: run[k] for k in ("rows_checked", "failing", "below", "above", "status")}
-            accepted.append({"check_id": check.id, **small_counts_hidden(shown, min_cell)})
+            accepted.append(
+                {
+                    "check_id": check.id,
+                    **small_counts_hidden(shown, min_cell),
+                    **({"note": notes[check.id]} if check.id in notes else {}),
+                }
+            )
     return batch_outcome(accepted, refused)
 
 
@@ -275,11 +314,13 @@ def _replace_check(ctx: RunContext, args: ReplaceCheckArgs) -> dict[str, Any]:
                 "replaced; change its dictionary row instead"
             )
         return refuse(f"there is no check named {args.replaces}")
-    entry = args.check
+    entry, note = _about_its_columns(ctx, args.check)
     if reason := _check_refusal(ctx, entry):
         return refuse(reason)
     if (entry.kind, entry.columns, entry.params) == (old["kind"], old["columns"], old["params"]):
         return refuse(f"the new check states the same rule as {args.replaces}: change the rule")
+    if reason := check_name_refusal(entry.id):
+        return refuse(reason)
     taken = {c.id for c in derived.all_checks(ws)}
     if entry.id and entry.id in taken:
         return refuse(f"a check named {entry.id} exists; use another id")
@@ -306,6 +347,7 @@ def _replace_check(ctx: RunContext, args: ReplaceCheckArgs) -> dict[str, Any]:
         "replaced": args.replaces,
         "check_id": check.id,
         **small_counts_hidden(shown, limits_of(ws).min_cell),
+        **({"note": note} if note else {}),
     }
 
 
@@ -384,9 +426,11 @@ def _record_no_rule(ctx: RunContext, args: NoRulesArgs) -> dict[str, Any]:
 
 class StepArgs(BaseModel):
     kind: str = Field(
-        description="set_missing_codes (codes), keep_word_as_level (codes: the words of the "
-        "column that are answers, citing a token_as_missing anomaly), normalise_text, cast (type) "
-        "or set_invalid_missing (check_id of a range or levels check on the column). Any other "
+        description="set_missing_codes (codes: exactly the word of the token_as_missing anomaly "
+        "or the value of the suspect_code anomaly it cites), keep_word_as_level (codes: the words "
+        "of the column that are answers, citing a token_as_missing anomaly), normalise_text, cast "
+        "(type) or set_invalid_missing (check_id of a range or levels check on the column, citing "
+        "its validity anomaly). Any other "
         "kind selects rows or cuts values and is refused. A step that would change a question "
         "variable (exposure or outcome) is refused: answer its anomaly with record_requirement."
     )
@@ -413,14 +457,77 @@ def _describe_step(args: StepArgs) -> str:
             return f"Change {args.column} in a way the cleaning recipe does not allow."
 
 
-def _cut_refusal(ws: Workspace, args: StepArgs) -> str | None:
-    """Why a cut would destroy a column or has no authority: a key identifies rows, a check that
-    no longer stands proves nothing, a rule only a model states is a reading, and a check that most
-    rows fail shows a wrong rule, not wrong values."""
+def _share_refusal(ws: Workspace, column: str, what: str, cut: int, filled: int) -> str | None:
+    """Why a cut takes more of a column's filled values than a rule may."""
+    row = row_of(ws, column) or {}
+    limits = limits_of(ws)
+    numeric = row.get("type") == "numeric"
+    share_max = limits.numeric_cut_share_max if numeric else limits.cut_share_max
+    if not filled or cut / filled <= share_max:
+        return None
+    return (
+        f"{what} would set {cut / filled:.0%} of the filled values of {column} to missing, more "
+        f"than the {share_max:.0%} a rule may cut from a "
+        f"{'numeric' if numeric else 'categorical'} column: the rule is probably wrong, so the "
+        "values stay; correct the rule with replace_check, or leave them as a finding"
+    )
+
+
+def _rules_out(check: dict[str, Any], value: str) -> bool:
+    """Whether the range or levels rule of ``check`` excludes ``value``."""
+    params = check.get("params") or {}
+    if check["kind"] == "levels":
+        return level_text(value) not in {level_text(v) for v in params.get("allowed", [])}
+    if check["kind"] != "range":
+        return False
+    try:
+        number = float(value)
+    except ValueError:
+        return False
+    low, high = params.get("min"), params.get("max")
+    return (low is not None and number < low) or (high is not None and number > high)
+
+
+def _suspect_code_refusal(ws: Workspace, args: StepArgs, value: str) -> str | None:
+    """Why a suspect code cannot be cut: no standing rule from a codebook or the researcher rules
+    it out, so it is a statistical doubt and the value stays."""
+    stored = ws.get("data_checks") or {}
+    runs = stored.get("runs") or {}
+    backed = any(
+        c["id"] in runs
+        and c.get("source_mark") in derived.CUT_SOURCES
+        and c["columns"] == [args.column]
+        and _rules_out(c, value)
+        for c in stored.get("checks", [])
+    )
+    return None if backed else no_authority(args.cites, SUSPECT_CODE)
+
+
+def _missing_code_cut_refusal(
+    ctx: RunContext, ws: Workspace, args: StepArgs, step: RecipeStep
+) -> str | None:
+    """Why a missing-code step has no authority or would cut more of the column than a rule may;
+    the share is measured on the table, because a code names values, not a count."""
+    cited = next(a for a in anomalies_of(ws) if a["id"] == args.cites)
+    if cited["kind"] == SUSPECT_CODE and (
+        reason := _suspect_code_refusal(ws, args, str(cited.get("value")))
+    ):
+        return reason
+    before, then = _filled_with_step(ctx, ws, step)
+    if before is None or then is None:
+        return None
+    what = f"reading {', '.join(args.codes)} as missing"
+    return _share_refusal(ws, args.column, what, before - then, before)
+
+
+def _cut_refusal(ctx: RunContext, ws: Workspace, args: StepArgs, step: RecipeStep) -> str | None:
+    """Why a cut has no authority or would destroy a column: a check that no longer stands proves
+    nothing, a rule only a model states is a reading, and a check that most rows fail shows a wrong
+    rule, not wrong values."""
+    if args.kind == "set_missing_codes":
+        return _missing_code_cut_refusal(ctx, ws, args, step)
     if args.kind != "set_invalid_missing":
         return None
-    if roles_of(ws).get(args.column) == "key":
-        return f"{args.column} is a key: its values are never set to missing; correct the rule"
     stored = ws.get("data_checks") or {}
     run = (stored.get("runs") or {}).get(args.check_id or "")
     check = next((c for c in stored.get("checks", []) if c["id"] == args.check_id), None)
@@ -436,18 +543,7 @@ def _cut_refusal(ws: Workspace, args: StepArgs) -> str | None:
             "cutting the values"
         )
     failing, checked = run.get("failing") or 0, run.get("rows_checked") or 0
-    column = row_of(ws, args.column) or {}
-    limits = limits_of(ws)
-    numeric = column.get("type") == "numeric"
-    share_max = limits.numeric_cut_share_max if numeric else limits.cut_share_max
-    if checked and failing / checked > share_max:
-        return (
-            f"{args.check_id} would set {failing / checked:.0%} of the filled values of "
-            f"{args.column} to missing, more than the {share_max:.0%} a rule may cut from a "
-            f"{'numeric' if numeric else 'categorical'} column: the rule is probably wrong, so "
-            "the values stay; correct the rule with replace_check, or leave them as a finding"
-        )
-    return None
+    return _share_refusal(ws, args.column, str(args.check_id), failing, checked)
 
 
 def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
@@ -468,7 +564,9 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
         # The step was accepted before and is refused now, say because the column became a
         # question variable: sending it again takes it out of the recipe.
         return _store_recipe(ctx, ws, kept, withdrawn=True)
-    if reason := _cut_refusal(ws, args):
+    if step.kind == "set_missing_codes":
+        step = step.model_copy(update={"codes": named_values(by_id[args.cites])})
+    if reason := _cut_refusal(ctx, ws, args, step):
         return refuse(reason)
     if step.kind == "cast" and (reason := _cast_loss(ctx, ws, step)):
         return refuse(reason)
@@ -480,12 +578,19 @@ def _filled(ctx: RunContext, ws: Workspace, recipe: TableRecipe, column: str) ->
     return None if "error" in answer else answer["complete"][0]
 
 
+def _filled_with_step(
+    ctx: RunContext, ws: Workspace, step: RecipeStep
+) -> tuple[int | None, int | None]:
+    """The filled cells of the step's column under the recipe now, and with the step added."""
+    now = derived.recipe_of(ws)
+    after = TableRecipe(steps=[*now.steps, step.model_dump(mode="json")], checks=now.checks)
+    return _filled(ctx, ws, now, step.column), _filled(ctx, ws, after, step.column)
+
+
 def _cast_loss(ctx: RunContext, ws: Workspace, step: RecipeStep) -> str | None:
     """Why a cast would change data: it would empty a filled cell it cannot parse. A cast that
     cannot apply at all is reported when the recipe is stored."""
-    now = derived.recipe_of(ws)
-    after = TableRecipe(steps=[*now.steps, step.model_dump(mode="json")], checks=now.checks)
-    before, then = _filled(ctx, ws, now, step.column), _filled(ctx, ws, after, step.column)
+    before, then = _filled_with_step(ctx, ws, step)
     if before is None or then is None or then >= before:
         return None
     return (

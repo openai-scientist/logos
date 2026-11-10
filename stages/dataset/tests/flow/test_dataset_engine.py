@@ -3,6 +3,7 @@ model and a scripted researcher."""
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from collections import Counter
@@ -68,14 +69,13 @@ def write_checks(*checks: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
 # contract item -> for each repair task of that item, the tool calls of each turn
 SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
+    # code describes the columns before this task, so its first task already turns the item green:
+    # the agent corrects the rows, asks the researcher and proposes the join in one turn
     "dictionary": [
         [
-            [("describe_columns", {})],
-            [("confirm_key_meaning", {"column": "ResponseId"})],
-            [("propose_join", {"left": "primary", "right": "validation", "key": "ResponseId"})],
-        ],
-        [
             [
+                ("confirm_key_meaning", {"column": "ResponseId"}),
+                ("propose_join", {"left": "primary", "right": "validation", "key": "ResponseId"}),
                 write_rows(
                     row("RemoteWork", time_axis="before"),
                     row("WorkExp", time_axis="before"),
@@ -85,8 +85,8 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
                     row("Bonus", time_axis="unknown"),
                     row("Education", time_axis="before"),
                     row("Pay", time_axis="unknown", min=1000, max=1_000_000, rule_source=MODEL),
-                )
-            ]
+                ),
+            ],
         ],
     ],
     "question_map": [[[("map_question", MAP)], [("define_outcome", {"column": "JobSat"})]]],
@@ -309,11 +309,24 @@ def last_states(h: EngineHarness) -> dict[str, str]:
     return {e.payload["key"]: e.payload["state"] for e in h.platform.of_type("dataset.item")}
 
 
-async def flow(tmp_path: Path) -> tuple[EngineHarness, ScriptedModel, int]:
-    h, model = await start(tmp_path)
-    async with h:
-        asked = await run_to_end(h)
-    return h, model, asked
+_standard_run: tuple[EngineHarness, ScriptedModel, int] | None = None
+
+
+async def flow(tmp_path: Path, fresh: bool = False) -> tuple[EngineHarness, ScriptedModel, int]:
+    """The standard run, finished. It runs once per process and each caller reads its own copy of
+    what the platform and the model received; with ``fresh`` it is a run of its own."""
+    global _standard_run
+    if fresh or _standard_run is None:
+        h, model = await start(tmp_path)
+        async with h:
+            asked = await run_to_end(h)
+        if fresh:
+            return h, model, asked
+        _standard_run = (h, model, asked)
+    h, model, asked = _standard_run
+    own = copy.copy(h)
+    own.platform = copy.deepcopy(h.platform)
+    return own, copy.deepcopy(model), asked
 
 
 async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path):
@@ -511,7 +524,7 @@ async def test_the_refused_join_is_logged_and_the_validation_source_is_harmonise
 
 async def test_two_runs_give_the_same_mask_digest_and_replay_hash(tmp_path):
     first, _, _ = await flow(tmp_path / "a")
-    second, _, _ = await flow(tmp_path / "b")
+    second, _, _ = await flow(tmp_path / "b", fresh=True)
     one, two = (
         DatasetSnapshot.model_validate(json.loads(uploaded(h)["dataset_snapshot.json"][1]))
         for h in (first, second)

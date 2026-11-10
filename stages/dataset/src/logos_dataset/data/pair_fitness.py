@@ -38,6 +38,25 @@ _MEASUREMENT_CHECKS = frozenset(
 #: The measurement checks about a relation between two columns: they touch a pair only when both
 #: of its columns are named.
 _RELATION_CHECKS = frozenset({"leakage", "near_copy"})
+#: The screening checks each dimension reads, in the registry of ``logos_tables.screening``: a
+#: check that was skipped, or that has not run, on a column of the pair leaves the dimension
+#: unknown, because no finding of it then means nothing was found. ``shapes`` is the reading of the
+#: shape of every numeric column that ``floor_ceiling`` builds on; ``near_copy``, ``scale_shift``,
+#: ``unit_break`` and ``measure_assumed`` are anomalies of the table, not screening checks.
+#:
+#:     measurement  floor_ceiling, shapes, leakage
+#:     missing      value_completeness, missing_model, little_mcar
+#:     positivity   positivity
+#:     cluster      cluster_icc
+#:
+#: timing, sample_strength and generalisation read no screening check.
+_MEASUREMENT_SCREENS = ("floor_ceiling", "shapes", "leakage")
+_MISSING_SCREENS = ("value_completeness", "missing_model", "little_mcar")
+#: The name under which a skipped entry with no columns says that the whole screening did not run.
+_WHOLE_SCREENING = "screening"
+#: A skip that is the ordinary answer of a table the check has nothing to judge on: Little's test
+#: with no missing pattern among the columns says that nothing is missing there.
+_NOTHING_TO_JUDGE = frozenset({("little_mcar", "no_missing_pattern")})
 _NUMERIC = ("scale", "count")
 _LONGITUDINAL_DESIGNS = ("panel", "repeated_cross_section")
 
@@ -48,7 +67,8 @@ class PairFacts:
     ``complete`` holds, per pair, the rows complete on the exposure, the outcome and the covariates
     of the question map; ``repeated`` lists the columns that repeat a unit. ``skipped_checks`` lists
     the screening checks that could not judge some columns (``check_id``, ``columns``, ``reason``;
-    no columns means the whole check), and is None until the screening has run."""
+    no columns means the whole check, and the check_id ``screening`` with no columns means the whole
+    screening), and is None until the screening has run."""
 
     question_map: Sequence[Mapping[str, Any]]
     variables: Mapping[str, Mapping[str, Any]]
@@ -64,15 +84,27 @@ class PairFacts:
     skipped_checks: Sequence[Mapping[str, Any]] | None
 
 
-def _not_judged(check_id: str, exposure: str, outcome: str, facts: PairFacts) -> str | None:
-    """Why ``check_id`` says nothing about the pair, or None when it looked at the pair. No finding
-    means that nothing was found only when the check ran."""
+def _not_judged(
+    check_ids: Sequence[str], exposure: str, outcome: str, facts: PairFacts
+) -> str | None:
+    """Why the checks of a dimension say nothing about the pair, or None when each looked at it. No
+    finding means that nothing was found only when the check ran. An entry of ``skipped_checks``
+    with no columns means the whole check did not run; one named ``screening`` with no columns means
+    no check of the screening did."""
+    names = ", ".join(check_ids)
     if facts.skipped_checks is None:
-        return f"the screening has not run, so check {check_id} did not look at this pair"
+        return f"the screening has not run, so check {names} did not look at this pair"
     for skipped in facts.skipped_checks:
         columns = set(skipped.get("columns") or [])
-        if skipped["check_id"] == check_id and (not columns or columns & {exposure, outcome}):
-            return f"check {check_id} could not judge this pair: {skipped.get('reason', 'skipped')}"
+        check_id, reason = skipped["check_id"], skipped.get("reason", "skipped")
+        if check_id == _WHOLE_SCREENING and not columns:
+            return (
+                f"the screening could not run: {reason}, so check {names} did not look at this pair"
+            )
+        if check_id in check_ids and (not columns or columns & {exposure, outcome}):
+            if (check_id, reason) in _NOTHING_TO_JUDGE:
+                continue
+            return f"check {check_id} could not judge this pair: {reason}"
     return None
 
 
@@ -205,7 +237,11 @@ def _measurement(exposure: str, outcome: str, facts: PairFacts) -> PairDimension
         for f in facts.findings
         if f.check_id in _MEASUREMENT_CHECKS and _touches(f, exposure, outcome)
     ]
-    return PairDimension(status="limited" if reasons else "ok", reason="; ".join(reasons))
+    if reasons:
+        return PairDimension(status="limited", reason="; ".join(reasons))
+    if blind := _not_judged(_MEASUREMENT_SCREENS, exposure, outcome, facts):
+        return PairDimension(status="unknown", reason=blind)
+    return PairDimension(status="ok")
 
 
 def _timing(exposure: str, outcome: str, timeline: Timeline | None) -> PairDimension:
@@ -250,6 +286,8 @@ def _missing(
     if explained:
         reason = f"{text}; other columns predict where {', '.join(explained)} is empty"
         return PairDimension(status="limited", reason=reason)
+    if blind := _not_judged(_MISSING_SCREENS, exposure, outcome, facts):
+        return PairDimension(status="unknown", reason=f"{text}; {blind}")
     return PairDimension(status="ok", reason=text if lost else "")
 
 
@@ -272,7 +310,7 @@ def _positivity(exposure: str, outcome: str, facts: PairFacts, min_cell: int) ->
     if any(f.check_id == "positivity" and f.columns[:1] == [exposure] for f in facts.findings):
         reason = f"some rows could hardly have received another value of {exposure}"
         return PairDimension(status="limited", reason=reason)
-    if reason := _not_judged("positivity", exposure, outcome, facts):
+    if reason := _not_judged(("positivity",), exposure, outcome, facts):
         return PairDimension(status="unknown", reason=reason)
     if not covariates_of(facts.question_map, exposure, outcome):
         reason = f"the question map names no covariate to check {exposure} against"
@@ -309,7 +347,7 @@ def _cluster(
     if groups:
         reason = f"rows within {', '.join(groups)} resemble each other and nothing clusters by it"
         return PairDimension(status="limited", reason=reason)
-    blind = _not_judged("cluster_icc", exposure, outcome, facts)
+    blind = _not_judged(("cluster_icc",), exposure, outcome, facts)
     if not units:
         return (
             PairDimension(status="unknown", reason=blind) if blind else PairDimension(status="ok")

@@ -33,10 +33,17 @@ def test_a_doubt_without_an_authority_cannot_justify_a_named_cut(kind):
         assert "the values stay" in recipe_refusal(s, {"A1"}, {}, known)
 
 
-@pytest.mark.parametrize("kind", ["validity", "token_as_missing"])
-def test_a_failing_rule_or_a_read_word_can_justify_a_named_cut(kind):
-    known = {"A1": {"kind": kind, "columns": ["x"]}}
-    assert recipe_refusal(step("set_missing_codes", codes=["5"]), {"A1"}, {}, known) is None
+@pytest.mark.parametrize(
+    ("anomaly", "s"),
+    [
+        ({"kind": "validity"}, step("set_invalid_missing", check_id="c")),
+        ({"kind": "token_as_missing", "levels": ["5"]}, step("set_missing_codes", codes=["5"])),
+    ],
+    ids=["failing_rule", "read_word"],
+)
+def test_a_failing_rule_or_a_read_word_can_justify_its_own_named_cut(anomaly, s):
+    known = {"A1": {**anomaly, "columns": ["x"]}}
+    assert recipe_refusal(s, {"A1"}, {}, known) is None
 
 
 @pytest.mark.parametrize(

@@ -8,9 +8,10 @@ field the researcher set is kept in ``researcher_fields`` of the variable; a mod
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, get_args
 
 from logos_contract.artifacts import AccessRecord
+from logos_contract.artifacts.dataset import Measure
 from logos_engine import (
     Finish,
     run_call_blocking,
@@ -30,8 +31,11 @@ from logos_dataset.ask import (
     strings,
 )
 from logos_dataset.prompts import load, render
+from logos_dataset.workspace import TIME_AXES
 
-MEASURES = ("nominal", "ordinal", "scale")
+#: Every measure a variable may hold, as the contract names them. A model may send ``count`` only
+#: back unchanged: the only change it may make is a nominal text variable to ordinal.
+MEASURES: tuple[str, ...] = get_args(Measure)
 MODEL_ROLES = ("input", "target", "none")
 MAX_DESCRIPTION, MAX_CONCEPT, MAX_LABEL = 300, 60, 200
 MAX_UNIT, MAX_DATASET_DESCRIPTION = 120, 500
@@ -144,6 +148,9 @@ def field_errors(v: dict[str, Any] | None, item: dict[str, Any]) -> dict[str, st
     role = item.get("role")
     if role is not None and role not in MODEL_ROLES:
         errors["role"] = f"role must be one of {list(MODEL_ROLES)}"
+    axis = item.get("time_axis")
+    if axis is not None and axis not in TIME_AXES:
+        errors["time_axis"] = f"time_axis must be one of {list(TIME_AXES)}"
     measure, order = item.get("measure"), item.get("order")
     if measure is not None and measure not in MEASURES:
         errors["measure"] = f"measure must be one of {list(MEASURES)}"
@@ -218,12 +225,13 @@ VARIABLES_SCHEMA = obj(
                     "concept": _TEXT,
                     "label": _TEXT,
                     "unit": _TEXT,
-                    "measure": {"type": "string", "enum": ["nominal", "ordinal", "scale"]},
+                    "measure": {"type": "string", "enum": list(MEASURES)},
                     "order": strings(
                         "only with measure ordinal for a nominal variable: every listed "
                         "non-missing value, lowest first"
                     ),
                     "role": {"type": "string", "enum": ["input", "target", "none"]},
+                    "time_axis": {"type": "string", "enum": list(TIME_AXES)},
                 },
                 ["name"],
             ),
@@ -243,6 +251,8 @@ class Log:
         self.repairs: list[Any] = []
         self.gaps: list[str] = []
         self.units: dict[str, str] = {}  # the unit the model gave a variable, by name
+        self.time_axes: dict[str, str] = {}  # the time axis the model gave a variable, by name
+        self.answered: set[str] = set()  # the variables a valid item of a reply covered
 
 
 class BatchAnswer(BaseModel):
@@ -366,8 +376,11 @@ def describe_batch(
         log.replies.append({"call": label, "reply": answer.reply})
     for item in answer.items:
         apply_model(by_name[item["name"]], item)
+        log.answered.add(item["name"])
         if isinstance(item.get("unit"), str) and item["unit"].strip():
             log.units[item["name"]] = item["unit"].strip()
+        if item.get("time_axis") in TIME_AXES:
+            log.time_axes[item["name"]] = item["time_axis"]
     for name, errors in answer.dropped.items():
         log.gaps.append(f"describe: {name}: {'; '.join(errors)}")
 

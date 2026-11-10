@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 from logos_contract.handoff import content_hash
+from logos_tables.firewall import WITHHELD
 
-from logos_dataset import handoff
+from logos_dataset import handoff, screen
 from logos_dataset.workspace import put
-from tests.support import mapped, prepared
-
-
-def _claim(value):
-    return {"value": value, "source": "codebook", "status": "confirmed"}
+from tests.support import mapped, prepared, with_row
 
 
 def test_the_snapshot_has_the_pair_of_the_question_map_with_its_complete_rows(tmp_path):
@@ -44,14 +41,23 @@ def test_the_snapshot_reads_the_skipped_checks_of_the_workspace_and_none_means_n
     assert cluster.status != "ok" and "check_failed" in cluster.reason
 
 
+def test_a_screening_that_could_not_run_leaves_the_pair_unknown_and_one_that_ran_does_not(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    screen.record(ws, {"screening": {"findings": [], "not_applicable": []}})
+    ran = handoff.build_snapshot(ws).pair_fitness[0]
+    assert "has not run" not in ran.positivity.reason + ran.cluster.reason
+    screen.record(ws, {"error": WITHHELD})
+    pair = handoff.build_snapshot(ws).pair_fitness[0]
+    assert pair.positivity.status == "unknown" and pair.cluster.status == "unknown"
+    assert "has not run" in pair.positivity.reason and pair.claim_ceiling != "causal"
+
+
 def test_a_confirmed_order_in_the_workspace_reaches_the_timing_of_the_pair(tmp_path):
     ctx, ws = prepared(tmp_path)
     mapped(ctx, ws)
-    timeline = {
-        "tiers": ["early", "late"],
-        "columns": {"RemoteWork": _claim("early"), "JobSat": _claim("late")},
-    }
-    put(ws, "timeline", timeline)
+    with_row(ws, "RemoteWork", time_axis="before", time_claim={"source": "researcher"})
+    with_row(ws, "JobSat", time_axis="after", time_claim={"source": "researcher"})
     assert handoff.build_snapshot(ws).pair_fitness[0].timing.status == "ok"
 
 

@@ -11,7 +11,13 @@ from typing import Any
 
 from logos_contract import TableRecipe
 from logos_contract.handoff import Fitness
-from logos_contract.handoff_dataset import Finding, PairFitness, SensitivityRequest, Timeline
+from logos_contract.handoff_dataset import (
+    Claim,
+    Finding,
+    PairFitness,
+    SensitivityRequest,
+    Timeline,
+)
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_tables.checks import DataCheck, compile_dictionary
@@ -23,8 +29,10 @@ from logos_dataset import tables
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.pair_fitness import PairFacts, covariates_of, pair_fitness, pairs_of
 from logos_dataset.data.split import SplitDecision, decide_split
+from logos_dataset.screen import skipped_for_pairs
 from logos_dataset.workspace import (
     PRIMARY,
+    TIME_TIERS,
     anomalies_of,
     dictionary_of,
     findings_of,
@@ -132,12 +140,29 @@ def _rule_finding(anomaly: dict[str, Any], runs: dict[str, Any]) -> Finding:
     )
 
 
+def _holds_rows(anomaly: dict[str, Any]) -> bool:
+    """Whether a statistical doubt about values names rows a later stage can leave out. A column
+    that is only lopsided has none (``n_rows`` 0): it stays a finding and asks for no fork. A count
+    hidden under the minimum cell (None) still has rows."""
+    return (anomaly.get("counts") or {}).get("n_rows", 1) != 0
+
+
 def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
     """What the later stages must analyse both ways, for the columns of the question map. No test on
     a table can rule out that cells are missing because of their own value, so a column with any
-    empty cell always has a request; a statistical doubt about values has one per anomaly."""
+    empty cell always has a request; a statistical doubt about values has one per anomaly that
+    names rows to leave out. A cell is empty in the table after the recipe: a value the recipe cut
+    counts, and a word the recipe keeps as an answer does not."""
     asked = question_columns(ws)
+    counted = ws.get("pair_complete") or {}
+    filled = counted.get("columns") or {}
     quality = ((ws.get("profile") or {}).get(PRIMARY) or {}).get("columns", {})
+
+    def has_empty(column: str) -> bool:
+        if column in filled and counted.get("rows") is not None:
+            return filled[column] < counted["rows"]
+        return ((quality.get(column) or {}).get("completeness") or {}).get("value", 1) != 1
+
     requests = [
         SensitivityRequest(
             id=f"mnar:{column}",
@@ -147,8 +172,9 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
             "because of the value they would hold",
         )
         for column in asked
-        if ((quality.get(column) or {}).get("completeness") or {}).get("value", 1) != 1
+        if has_empty(column)
     ]
+    distance = limits_of(ws).outlier_distance
     requests += [
         SensitivityRequest(
             id=f"suspicion:{anomaly['id']}",
@@ -157,9 +183,11 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
             reason=f"{column} holds values that look wrong to a statistical check; they stay in "
             "the table because no codebook or researcher rules them out",
             anomaly_id=anomaly["id"],
+            value=str(anomaly["value"]) if anomaly["kind"] == "suspect_code" else None,
+            distance=distance if anomaly["kind"] == "extreme_values" else None,
         )
         for anomaly in anomalies_of(ws)
-        if anomaly["kind"] in SUSPICION_KINDS
+        if anomaly["kind"] in SUSPICION_KINDS and _holds_rows(anomaly)
         for column in anomaly["columns"]
         if column in asked
     ]
@@ -358,13 +386,19 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
         return
     rows = question_rows(ws)
     pairs = pairs_of(rows)
-    groups = [columns, *([e, o, *covariates_of(rows, e, o)] for e, o in pairs)]
+    groups = [
+        columns,
+        *([e, o, *covariates_of(rows, e, o)] for e, o in pairs),
+        *([c] for c in columns),
+    ]
     counted = tables.ask_one(ctx, ws, PRIMARY, "complete", recipe_of(ws), groups=groups)
     if "error" in counted:
         return  # the recipe item reports a step that cannot apply
     n_rows, n_complete = counted["rows"], counted["complete"][0]
-    held = [[e, o, n] for (e, o), n in zip(pairs, counted["complete"][1:], strict=True)]
-    put(ws, "pair_complete", {"rows": n_rows, "pairs": held}, Actor.code)
+    by_pair = counted["complete"][1 : 1 + len(pairs)]
+    held = [[e, o, n] for (e, o), n in zip(pairs, by_pair, strict=True)]
+    filled = dict(zip(columns, counted["complete"][1 + len(pairs) :], strict=True))
+    put(ws, "pair_complete", {"rows": n_rows, "pairs": held, "columns": filled}, Actor.code)
     decision = decide(ws, n_rows, n_complete)
     sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
     split = tables.ask_one(
@@ -430,10 +464,29 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
     )
 
 
+def _time_claim(row: dict[str, Any]) -> Claim:
+    """When one column was fixed, as far as its source goes. Code cannot tell whether a passage
+    speaks of time or fits the tier a model chose, so a passage is evidence for the researcher and
+    only the researcher's answer confirms a tier."""
+    axis = row.get("time_axis")
+    if axis not in TIME_TIERS:
+        return Claim(source="model" if axis == "unknown" else "code", status="unknown")
+    claim = row.get("time_claim") or {"source": "model"}
+    status = "confirmed" if claim["source"] == "researcher" else "proposed"
+    return Claim(value=axis, status=status, **claim)
+
+
+def timeline_of(ws: Workspace) -> Timeline | None:
+    """The tier claim of every column of the dictionary; None before there is a dictionary."""
+    rows = dictionary_of(ws)
+    if not rows:
+        return None
+    return Timeline(tiers=list(TIME_TIERS), columns={r["column"]: _time_claim(r) for r in rows})
+
+
 def pair_fitness_of(ws: Workspace) -> list[PairFitness]:
     """How far each exposure and outcome pair of the question map can carry a claim."""
     counted = ws.get("pair_complete") or {}
-    stored_timeline = ws.get("timeline")
     return pair_fitness(
         PairFacts(
             question_map=[
@@ -447,12 +500,12 @@ def pair_fitness_of(ws: Workspace) -> list[PairFitness]:
                 "confirmation", 1.0
             ),
             findings=[Finding.model_validate(f) for f in findings_of(ws)],
-            timeline=Timeline.model_validate(stored_timeline) if stored_timeline else None,
+            timeline=timeline_of(ws),
             attributes=ws.get("source_attributes") or {},
             repeated=ws.get("repeated_units") or [],
             time_columns=repeated_of(None, dictionary_of(ws))["time_columns"],
             analysis_unit=analysis_unit(ws),
-            skipped_checks=ws.get("skipped_checks"),
+            skipped_checks=skipped_for_pairs(ws),
         ),
         limits_of(ws),
     )

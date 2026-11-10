@@ -50,7 +50,9 @@ class DatasetSettings(BaseModel):
     drift_alpha: float = Field(0.01, gt=0, lt=1)  # p-value limit after Bonferroni
     linear_vif: float = Field(10.0, gt=1)  # variance inflation factor reported
     linear_max_missing: float = Field(0.5, ge=0, le=1)  # most missing share of a column it reads
-    positivity_bound: float = Field(0.05, gt=0, lt=0.5)  # chance of a contrast counted as extreme
+    positivity_bound: float = Field(
+        0.05, gt=0, lt=0.5
+    )  # preference for a contrast counted as extreme
     positivity_share_max: float = Field(0.05, gt=0, le=1)  # share of extreme rows reported
     positivity_min_rows_per_parameter: float = Field(10.0, gt=0)  # below it, no conclusion
     # a pair of numeric columns with one unit is a consistency candidate when the rarer order holds

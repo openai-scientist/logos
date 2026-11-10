@@ -7,11 +7,48 @@ from typing import Any
 from logos_engine.harness import Workspace
 from logos_tables.checks import DataCheck, level_text
 from logos_tables.profiling import is_merged
+from logos_tables.screening.registry import CHECKS as SCREENING_CHECKS
 
 from logos_dataset.documents import documents_of
 from logos_dataset.workspace import dictionary_of, put
 
 _SHOWN_VALUES = 5  # values named in a refusal of a rule marked file
+#: The names under which code publishes a finding, besides the screening checks: a finding of a
+#: numeric oddity or of a column is named by its anomaly kind, and ``shapes`` and ``screening`` name
+#: a screening that could not run. A later stage reads a finding by this name.
+_CODE_FINDINGS = (
+    "shapes",
+    "screening",
+    "suspect_code",
+    "extreme_values",
+    "near_copy",
+    "scale_shift",
+    "unit_break",
+    "measure_assumed",
+    "outside_scope",
+    "possible_pii",
+    "duplicate_rows",
+    "duplicate_keys",
+    "order_candidate",
+    "structured_missingness",
+    "text_variants",
+    "token_as_missing",
+    "validity",
+    "plausibility",
+    "missing",
+)
+CODE_CHECK_IDS = frozenset({c.id for c in SCREENING_CHECKS} | set(_CODE_FINDINGS))
+
+
+def check_name_refusal(check_id: str | None) -> str | None:
+    """Why a rule of the model cannot carry this name: the finding of a failing rule is published
+    under it, and a name that code uses for its own checks would let a rule stand in for one."""
+    if check_id in CODE_CHECK_IDS:
+        return (
+            f"{check_id} is the name of a check of code, whose findings a later stage reads under "
+            "that name: use another id"
+        )
+    return None
 
 
 def refuse(reason: str) -> dict[str, Any]:

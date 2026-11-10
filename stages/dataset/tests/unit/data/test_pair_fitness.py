@@ -97,13 +97,82 @@ def test_a_screening_that_has_not_run_gives_no_ok_and_no_causal_ceiling(dimensio
     assert pair.claim_ceiling == "association"
 
 
+@pytest.mark.parametrize(
+    ("check_id", "dimension", "columns", "reason"),
+    [
+        ("floor_ceiling", "measurement", ["y"], "check_failed"),
+        ("floor_ceiling", "measurement", [], "check_failed"),
+        ("shapes", "measurement", [], "check_failed"),
+        ("leakage", "measurement", ["y", "z"], "check_failed"),
+        ("value_completeness", "missing", ["x"], "check_failed"),
+        ("missing_model", "missing", ["x", "z"], "too_few_rows"),
+        ("little_mcar", "missing", ["x", "y"], "not_estimable"),
+        ("little_mcar", "missing", [], "check_failed"),
+    ],
+    ids=lambda v: v if isinstance(v, str) else "-".join(v) or "whole",
+)
+def test_a_skipped_check_leaves_every_dimension_that_reads_it_unknown(
+    check_id, dimension, columns, reason
+):
+    ran = _one(_facts())
+    assert getattr(ran, dimension).status == "ok" and ran.claim_ceiling == "causal"
+    skipped = [{"check_id": check_id, "columns": columns, "reason": reason}]
+    pair = _one(_facts(skipped_checks=skipped))
+    assert getattr(pair, dimension).status == "unknown"
+    assert reason in getattr(pair, dimension).reason and check_id in getattr(pair, dimension).reason
+    assert pair.claim_ceiling == "association"
+
+
+@pytest.mark.parametrize("dimension", ["measurement", "missing"])
+def test_a_screening_that_has_not_run_leaves_measurement_and_missing_unknown(dimension):
+    pair = _one(_facts(skipped_checks=None))
+    assert getattr(pair, dimension).status == "unknown"
+    assert "has not run" in getattr(pair, dimension).reason
+    assert pair.claim_ceiling == "association"
+
+
+@pytest.mark.parametrize(
+    "dimension", ["measurement", "missing", "positivity", "cluster"], ids=lambda d: d
+)
+def test_an_entry_of_the_whole_screening_leaves_every_dimension_that_reads_it_unknown(dimension):
+    repeated = {"repeated": [{"column": "id", "n_units": 400}], "analysis_unit": "id"}
+    assert getattr(_one(_facts(**repeated)), dimension).status == "ok"  # positive control
+    skipped = [{"check_id": "screening", "columns": [], "reason": "check_failed"}]
+    pair = _one(_facts(**repeated, skipped_checks=skipped))
+    assert getattr(pair, dimension).status == "unknown"
+    assert "screening" in getattr(pair, dimension).reason
+    assert pair.claim_ceiling == "association"
+    # the dimensions that read no screening check keep their status
+    for other in ("timing", "sample_strength", "generalisation"):
+        assert getattr(pair, other).status == "ok", other
+
+
+def test_a_skipped_measurement_or_missing_check_does_not_hide_what_was_measured():
+    found = [_finding("floor_ceiling", "y"), _finding("missing_model", "y", "z")]
+    skipped = [
+        {"check_id": "floor_ceiling", "columns": ["x"], "reason": "check_failed"},
+        {"check_id": "missing_model", "columns": ["y"], "reason": "too_few_rows"},
+    ]
+    pair = _one(_facts(skipped_checks=skipped, findings=found))
+    assert pair.measurement.status == "limited" and pair.missing.status == "limited"
+
+
+def test_a_check_with_nothing_to_judge_leaves_missing_ok():
+    for reason in ("no_missing_pattern",):
+        skipped = [{"check_id": "little_mcar", "columns": ["x", "y"], "reason": reason}]
+        assert _one(_facts(skipped_checks=skipped)).missing.status == "ok"
+
+
 def test_a_check_skipped_on_other_columns_or_another_check_skipped_leaves_the_pair_ok():
     skipped = [
         {"check_id": "positivity", "columns": ["other"], "reason": "too_few_rows"},
+        {"check_id": "floor_ceiling", "columns": ["other"], "reason": "check_failed"},
+        {"check_id": "missing_model", "columns": ["other"], "reason": "too_few_rows"},
         {"check_id": "drift", "columns": ["x"], "reason": "check_failed"},
     ]
     pair = _one(_facts(skipped_checks=skipped))
     assert pair.positivity.status == "ok" and pair.claim_ceiling == "causal"
+    assert pair.measurement.status == "ok" and pair.missing.status == "ok"
 
 
 def test_a_skipped_check_does_not_hide_what_was_measured():

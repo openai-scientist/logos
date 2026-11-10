@@ -92,6 +92,23 @@ ENGINE = (
         "tools.sensitive:_confirm_sensitive",
     ),
     Rule(
+        "investigate reads counts and averages by group, never an outcome of the run",
+        "tools.investigate:_investigate",
+    ),
+    Rule(
+        "A label other than unknown cites a result of investigate about a column of the finding "
+        "or a quote of the documentation that names one",
+        "tools.investigate:_disposition_refusal",
+    ),
+    Rule(
+        "Every finding that is not a note needs a disposition; unknown is allowed",
+        "items:check_dispositions",
+    ),
+    Rule(
+        "A disposition explains a finding; it changes no claim, no finding and no cleaning step",
+        "tools.investigate:_record_disposition",
+    ),
+    Rule(
         "A column that only numbers the rows (1..N) is not a key across sources.",
         "tools.dictionary:_refusal",
     ),
@@ -106,6 +123,22 @@ ENGINE = (
     Rule(
         "A quote of a range states its bounds and a quote of levels states every level",
         "documents:quote_refusal",
+    ),
+    Rule(
+        "A quote of a rule names its column or the label the file or a codebook gave that column",
+        "documents:names_columns",
+    ),
+    Rule(
+        "The bounds and levels of a rule stand in the part of the quote about its column",
+        "documents:rule_note",
+    ),
+    Rule(
+        "does not say which one its numbers belong to, so it backs the rule of neither",
+        "documents:_part_about",
+    ),
+    Rule(
+        "A time axis stays a proposal until the researcher confirms it",
+        "derived:_time_claim",
     ),
     Rule("Every question column is covered by at least one check.", "items:check_data_checks"),
     Rule(
@@ -166,6 +199,11 @@ ENGINE = (
     ),
     Rule("you never write a step for it", "tools.cleaning:_write_recipe_step"),
     Rule(
+        "A check id that code uses for its own checks (positivity, floor_ceiling, near_copy and "
+        "the like) is refused.",
+        "tools.common:check_name_refusal",
+    ),
+    Rule(
         "Consistency rules (one column must not exceed another) and validity rules (a range or "
         "levels) come with a source mark.",
         "items:check_data_checks",
@@ -184,17 +222,30 @@ ENGINE = (
     ),
     Rule(
         "a suspect_code or extreme_values anomaly of a question column keeps its values and "
-        "becomes a sensitivity request",
+        "becomes a sensitivity request, unless it names no row to leave out (a column that is "
+        "only lopsided)",
         "derived:sensitivity_requests",
     ),
     Rule(
         "every question column with missing cells has a sensitivity request",
         "derived:sensitivity_requests",
     ),
+    Rule("A set_invalid_missing step cites a validity anomaly.", "data.recipe:recipe_refusal"),
     Rule(
-        "A set_missing_codes or set_invalid_missing step cites a validity or token_as_missing "
-        "anomaly.",
+        "A set_missing_codes step cites a token_as_missing anomaly and names exactly its word, or "
+        "a suspect_code anomaly and names exactly its value; citing a validity anomaly it is "
+        "refused",
         "data.recipe:recipe_refusal",
+    ),
+    Rule(
+        "A suspect code is cut only when a standing range or levels rule marked codebook or "
+        "confirmed by the researcher rules it out.",
+        "tools.cleaning:_suspect_code_refusal",
+    ),
+    Rule(
+        "A set_missing_codes step on a key column, or one that would cut more of a column than a "
+        "rule may, is refused",
+        "tools.cleaning:_missing_code_cut_refusal",
     ),
     Rule(
         "A cast that would turn a filled value into missing is refused.",
@@ -730,11 +781,11 @@ BOUNDARIES = (
     Boundary("data_checks", "derive", "derived:run_checks"),
     # The agent proposes a check; code validates its shape and its columns and runs it.
     Boundary("data_checks.checks", "check", "tools.cleaning:_check_refusal"),
-    # Empty for now: no step of the stage fills them, so no model text can enter.
-    Boundary("timeline", "derive", "handoff:build_snapshot"),
+    # A tier is confirmed only on a passage code found and that names the column.
+    Boundary("timeline", "derive", "derived:timeline_of"),
     # A finding is measured by code; a rule only a model states adds one, never a value.
     Boundary("findings", "derive", "workspace:put_findings"),
-    Boundary("dispositions", "derive", "handoff:build_snapshot"),
+    Boundary("dispositions", "check", "tools.investigate:_disposition_refusal"),
     Boundary("pair_fitness", "derive", "derived:pair_fitness_of"),
     Boundary("provenance", "derive", "handoff:build_snapshot"),
     Boundary("sensitivity_requests", "derive", "derived:sensitivity_requests"),

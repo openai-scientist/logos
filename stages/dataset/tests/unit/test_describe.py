@@ -9,6 +9,7 @@ from logos_tables.profiling import profile
 
 from logos_dataset import describe
 from logos_dataset.card import build_card
+from logos_dataset.prompts import load
 from logos_dataset.reading import read_dataset
 from tests.fakes import Call, ScriptedLLM, host
 
@@ -129,6 +130,39 @@ def test_an_invalid_field_drops_only_that_field(data):
         "nominal",
     )
     assert len(log.gaps) == 1 and "measure can change only" in log.gaps[0]
+
+
+def test_a_count_variable_sent_back_as_count_is_no_error_and_keeps_its_other_fields(data):
+    var(data, "JobSat")["measure"] = "count"
+    reply = {"variables": [{"name": "JobSat", "description": "How satisfied", "measure": "count"}]}
+    llm = ScriptedLLM(describe=lambda c: reply)
+    log = batch(llm, data, ["JobSat"])
+    v = var(data, "JobSat")
+    assert (v["measure"], v["description"]) == ("count", "How satisfied")
+    assert log.gaps == [] and len(llm.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "name, held, sent",
+    [
+        ("RemoteWork", "nominal", "count"),
+        ("JobSat", "count", "scale"),  # positive control: the rule that held before, still holds
+        ("JobSat", "count", "ordinal"),
+    ],
+    ids=["to count", "from count to scale", "from count to ordinal"],
+)
+def test_a_model_cannot_change_a_measure_to_or_from_count(data, name, held, sent):
+    var(data, name)["measure"] = held
+    reply = {"variables": [{"name": name, "measure": sent, "order": ["1"]}]}
+    log = batch(ScriptedLLM(describe=lambda c: reply), data, [name])
+    assert var(data, name)["measure"] == held
+    assert len(log.gaps) == 1 and "measure can change only" in log.gaps[0]
+
+
+def test_the_submit_schema_and_the_prompt_declare_count():
+    items = describe.VARIABLES_SCHEMA["properties"]["variables"]["items"]
+    assert items["properties"]["measure"]["enum"] == ["nominal", "ordinal", "scale", "count"]
+    assert "whose measure is count keeps it" in load("describe")["system"]
 
 
 def test_a_label_is_set_only_when_the_card_has_none(data):

@@ -10,15 +10,18 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from logos_engine.harness import CheckResult, Workspace
+from logos_engine.harness import Actor, CheckResult, Workspace
 from logos_tables.checks import compile_dictionary
 from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
+from logos_dataset import describe
 from logos_dataset.data.recipe import recipe_refusal
 from logos_dataset.derived import decide, digest, split_inputs, verdict
 from logos_dataset.handoff import build_data_card, build_snapshot
+from logos_dataset.tools.cleaning import RequirementArgs
+from logos_dataset.tools.dictionary import DescribeArgs, undescribed
 from logos_dataset.tools.fitness import AcceptArgs
 from logos_dataset.tools.public import gap_labels, searches
 from logos_dataset.workspace import (
@@ -30,9 +33,11 @@ from logos_dataset.workspace import (
     TIME_AXES,
     anomalies_of,
     dictionary_of,
+    findings_of,
     is_exploring,
     limits_of,
     outcome_column,
+    put,
     question_columns,
     question_rows,
     roles_of,
@@ -200,6 +205,32 @@ def check_dictionary(ws: Workspace) -> CheckResult:
         ),
     ]
     return _red([p for p in problems if p])
+
+
+def dictionary_call(ws: Workspace) -> tuple[str, DescribeArgs] | None:
+    """The first description of the columns, before any agent task: one model call per batch of
+    columns, in the order of the file. None once a model has described the card or when nothing is
+    left to describe; the agent then corrects rows with set_dictionary_row."""
+    if describe.ACCESS in (ws.get("data_card") or {}).get("access", []) or not undescribed(ws):
+        return None
+    return ("describe_columns", DescribeArgs())
+
+
+def requirement_call(ws: Workspace) -> tuple[str, RequirementArgs] | None:
+    """The plan requirement of the first open validity anomaly of a question variable: the only
+    answer the recipe allows it. A token_as_missing anomaly needs judgment and stays the agent's."""
+    roles = roles_of(ws)
+    steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
+    answered = {s["cites"] for s in steps} | {
+        p["anomaly_id"] for p in ws.get("plan_requirements") or []
+    }
+    for anomaly in anomalies_of(ws):
+        if anomaly["kind"] != "validity" or anomaly["id"] in answered:
+            continue
+        columns = anomaly.get("columns", [])
+        if column := next((c for c in columns if roles.get(c) in ("exposure", "outcome")), None):
+            return ("record_requirement", RequirementArgs(column=column, cites=anomaly["id"]))
+    return None
 
 
 def check_cleaning_recipe(ws: Workspace) -> CheckResult:
@@ -496,6 +527,51 @@ def check_gap_search(ws: Workspace) -> CheckResult:
             or "",
         )
     return CheckResult(True)
+
+
+#: The checks that state a fact about a column and claim no defect: such a finding has no cause to
+#: look into.
+NOTE_CHECKS = frozenset({"measure_assumed", "outside_scope", "possible_pii"})
+
+
+def unexplained(ws: Workspace) -> list[str]:
+    """The ids of the findings that claim a defect and have no disposition yet."""
+    done = {d["finding_id"] for d in ws.get("dispositions") or []}
+    return [
+        f["id"] for f in findings_of(ws) if f["check_id"] not in NOTE_CHECKS and f["id"] not in done
+    ]
+
+
+def check_dispositions(ws: Workspace) -> CheckResult:
+    """Every finding that claims a defect has a disposition. ``unknown`` is one: the item asks the
+    agent to look, never to find a cause."""
+    missing = unexplained(ws)
+    if not missing:
+        return CheckResult(True)
+    return CheckResult(
+        False,
+        _named(
+            "no disposition (investigate, then record_disposition; unknown is allowed) for",
+            missing,
+        )
+        or "",
+    )
+
+
+def leave_unknown(ws: Workspace) -> bool:
+    """What code does when the repair has ended: a finding the agent did not explain gets the
+    disposition ``unknown``, with no evidence, so the item never goes to the researcher."""
+    missing = unexplained(ws)
+    if not missing:
+        return False
+    given = list(ws.get("dispositions") or [])
+    put(
+        ws,
+        "dispositions",
+        [*given, *({"finding_id": i, "label": "unknown", "evidence": []} for i in missing)],
+        Actor.code,
+    )
+    return True
 
 
 def waits_for_a_source(check: Callable[[Workspace], CheckResult]) -> Callable[..., CheckResult]:

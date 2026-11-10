@@ -237,18 +237,25 @@ def _read_documents(
     """The documentation of the run: its documentation sources and the texts beside the data file
     in a zip. A file that cannot be read becomes a gap of the data card."""
     paths = {i.ref.artifact_id: i.path for i in ctx.inputs}
-    members = [
-        documents.Member(e.filename, "document", paths[e.artifact_id].read_bytes())
-        for e in _extra_sources(ctx)
-        if e.role == DOCUMENTATION
-    ]
+    max_bytes = ctx.settings.document_max_bytes
+    members: list[documents.Member] = []
     gaps: list[str] = []
+    for extra in _extra_sources(ctx):
+        if extra.role != DOCUMENTATION:
+            continue
+        source = paths[extra.artifact_id]
+        # the size is read from the file system: a file above the limit is never loaded
+        if source.stat().st_size > max_bytes:
+            gaps.append(f"{extra.filename} was not read as documentation: it is too large.")
+            continue
+        members.append(documents.Member(extra.filename, "document", source.read_bytes()))
     primary, path = planned[0]
     card = ws.get("data_card")
     if path is not None and primary.filename.lower().endswith(".zip"):
         codebook = (card.get("source") or {}).get("codebook")
-        found, gaps = documents.members_of_zip(path, codebook, ctx.settings.document_max_bytes)
+        found, zip_gaps = documents.members_of_zip(path, codebook, max_bytes)
         members += found
+        gaps += zip_gaps
     records, unread = documents.stored(members, ctx.settings.document_max_chars)
     put(ws, documents.DOCUMENTS, records, Actor.code)
     if gaps or unread:
@@ -259,7 +266,6 @@ def _read_documents(
 _WITHOUT_ANSWER: dict[str, dict[str, Any]] = {
     "missingness": {},
     "text_variants": {"variants": []},
-    "screening": {"screening": None},
 }
 
 
@@ -302,7 +308,9 @@ def _survey(
     answers: list[dict[str, Any]] = []
     gaps: list[str] = []
     for asked, answer in zip(calls, tables.answered(ctx, ws, source_id, calls), strict=True):
-        if not tables.is_withheld(answer):
+        if not tables.is_withheld(answer) or asked.op == "screening":
+            # a withheld screening goes on as it is: ``screen`` publishes it as a screening that
+            # could not run, with its reason, where a stand-in would read as a clean one
             answers.append(answer)
         elif asked.op in _WITHOUT_ANSWER:
             answers.append(_WITHOUT_ANSWER[asked.op])

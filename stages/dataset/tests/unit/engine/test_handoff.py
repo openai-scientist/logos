@@ -16,7 +16,7 @@ from logos_engine.store import encode
 
 from logos_dataset import derived, handoff
 from logos_dataset.prelude import prelude_sources
-from logos_dataset.workspace import put
+from logos_dataset.workspace import limits_of, put
 from tests.support import StubCtx, as_researcher, call, mapped, one_check, prepared
 
 
@@ -50,6 +50,12 @@ def test_the_prelude_stores_one_table_per_source(tmp_path):
         "tables.validation.parquet",
     ]
     assert {i.ref.schema_id for i in ctx.inputs} == {PLATFORM_DATASET}
+
+
+def test_the_prelude_keeps_every_threshold_an_admin_set(tmp_path):
+    ctx, ws = prepared(tmp_path, settings={"split_min_units": 7, "outlier_distance": 3.0})
+    assert limits_of(ws).split_min_units == 7 and limits_of(ws).outlier_distance == 3.0
+    assert limits_of(ws) == ctx.settings
 
 
 def test_the_card_takes_roles_and_meanings_from_the_dictionary(tmp_path):

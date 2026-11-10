@@ -2,18 +2,19 @@
 
 import io
 import zipfile
+from pathlib import Path
 
 import pytest
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from logos_dataset import documents, engine
-from logos_dataset.prelude import _plan
+from logos_dataset.prelude import _plan, _read_documents
 from logos_dataset.tools.reading import reading_tools
 from logos_dataset.workspace import put, row_of
 from tests.support import call, input_file, one_check, one_row, prepared
 
-TEXT = "Salary: yearly pay in USD, valid from 1,000 to 1,000,000.\nJob satisfaction: Low, High."
+TEXT = "Salary: yearly pay in USD, valid from 1,000 to 1,000,000.\nJobSat satisfaction: Low, High."
 
 
 def _with_text(ws, text=TEXT):
@@ -122,6 +123,46 @@ def test_a_documentation_source_is_read_as_a_document_and_not_as_a_table(tmp_pat
     assert all(p.filename != "guide.txt" for p, _ in planned)
 
 
+def _read_with_documentation(tmp_path, monkeypatch, **files: bytes):
+    """Run the prelude's reading of documents on documentation sources of these sizes; returns the
+    workspace and the names of the files whose bytes were read."""
+    ctx, ws = prepared(tmp_path, settings={"document_max_bytes": 100})
+    ctx.params["extra_sources"] = [
+        {"artifact_id": f"in-{name}", "role": "documentation", "filename": name} for name in files
+    ]
+    ctx.inputs = [
+        *ctx.inputs,
+        *(input_file(tmp_path, f"in-{name}", name, data) for name, data in files.items()),
+    ]
+    read: list[str] = []
+    original = Path.read_bytes
+
+    def spy(self):
+        read.append(self.name)
+        return original(self)
+
+    monkeypatch.setattr(Path, "read_bytes", spy)
+    _read_documents(ctx, ws, _plan(ctx))
+    return ws, read
+
+
+def test_a_documentation_source_above_the_limit_is_a_gap_and_is_not_read(tmp_path, monkeypatch):
+    ws, read = _read_with_documentation(tmp_path, monkeypatch, **{"big.txt": b"x " * 300})
+    assert "big.txt" not in read
+    assert documents.documents_of(ws) == []
+    gaps = ws.get("data_card")["gaps"]
+    assert any("big.txt was not read as documentation: it is too large" in g for g in gaps)
+
+
+def test_a_documentation_source_within_the_limit_is_read(tmp_path, monkeypatch):
+    """Positive control of the test above: only the size differs."""
+    ws, read = _read_with_documentation(
+        tmp_path, monkeypatch, **{"small.txt": b"Pay: valid up to 50", "big.txt": b"x " * 300}
+    )
+    assert "small.txt" in read and "big.txt" not in read
+    assert [d["filename"] for d in documents.documents_of(ws)] == ["small.txt"]
+
+
 def test_a_quote_not_in_the_documentation_is_refused_and_a_copied_one_is_kept(state):
     ctx, ws = state
     invented = "Salary is valid from 1,000 to 1,000,000 in every wave."
@@ -186,7 +227,7 @@ def test_a_later_rule_without_a_codebook_drops_the_evidence(state):
 
 def test_a_check_marked_codebook_keeps_its_quote_and_the_table_op_does_not_see_it(state):
     ctx, ws = state
-    quote = "Job satisfaction: Low, High."
+    quote = "JobSat satisfaction: Low, High."
     assert one_check(
         ctx,
         ws,
@@ -211,7 +252,7 @@ def test_levels_of_a_check_must_stand_in_its_quote(state):
         params={"allowed": ["Low", "Medium"]},
         source_mark="codebook",
         id="sat",
-        quote="Job satisfaction: Low, High.",
+        quote="JobSat satisfaction: Low, High.",
     )
     assert "levels Medium" in str(result)
 
@@ -241,7 +282,7 @@ def test_read_document_reads_and_finds_and_changes_nothing(state):
     assert reading_tools()[0].tool.mutates is False
     shown = call(ctx, ws, "read_document")
     assert shown["text"].startswith("Salary") and shown["documents"][0]["id"] == "doc1"
-    found = call(ctx, ws, "read_document", query="job SATISFACTION")
+    found = call(ctx, ws, "read_document", query="jobsat SATISFACTION")
     assert found["matches"] == 1 and "Low, High" in found["passages"][0]
     assert "no document" in str(call(ctx, ws, "read_document", document="doc9"))
 

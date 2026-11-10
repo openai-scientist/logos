@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType, Level
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, current_workspace
@@ -38,8 +39,11 @@ def _design_refusal(ws: Any, args: DesignArgs) -> str | None:
     row = row_of(ws, args.column)
     if row is None:
         return f"{args.column} is not in the dictionary"
-    if args.role == "weight" and row.get("measure") != "scale":
-        return f"{args.column} is not a scale variable; a weight is a number that is not a code"
+    if args.role == "weight" and row.get("measure") not in NUMERIC_MEASURES:
+        return (
+            f"{args.column} is not a scale variable or a count; a weight is a number that is "
+            "not a code"
+        )
     taken = {r: c for c, r in survey_answers(ws).items() if r in DESIGN_ROLES and c != args.column}
     if args.role in taken:
         return (
