@@ -572,6 +572,7 @@ class Runner:
                 gate_id=f"{gate.key}-{seq}",
                 kind=gate.kind,
                 step_key=step.key,
+                header=gate.header,
                 prompt=prompt,
                 options=options,
                 default_option_id=options[0].option_id if options else None,
@@ -609,7 +610,9 @@ class Runner:
                 self.budget.ensure_open()  # the stage ends on its best output, gate unanswered
             await self.wake.wait()
 
-    async def _ask(self, prompt: str, options: list[AskOption], default: str) -> GateAnswer:
+    async def _ask(
+        self, prompt: str, options: list[AskOption], default: str, header: str = ""
+    ) -> GateAnswer:
         """``ctx.ask`` in light mode: a question gate inside the running step. A gate that stayed
         open across a pause or a restart, or an answer that came meanwhile, is used as it is."""
         store = self.store
@@ -619,10 +622,12 @@ class Runner:
             if gate is not None and record.open_gate_key == ASK_GATE_KEY and gate.prompt == prompt:
                 set_phase(store, Phase.awaiting_researcher)
             else:
-                self._open_ask_gate(prompt, options, default)
+                self._open_ask_gate(prompt, options, default, header)
         return await self._await_answer(ASK_GATE_KEY)
 
-    def _open_ask_gate(self, prompt: str, options: list[AskOption], default: str) -> None:
+    def _open_ask_gate(
+        self, prompt: str, options: list[AskOption], default: str, header: str = ""
+    ) -> None:
         store = self.store
         step = self.spec.step(self.ctx.step_key)
         seq = store.record.gate_seq + 1
@@ -630,8 +635,12 @@ class Runner:
             gate_id=f"{ASK_GATE_KEY}-{seq}",
             kind=GateKind.question,
             step_key=step.key,
+            header=header,
             prompt=prompt,
-            options=[GateOption(option_id=o.id, label=o.label) for o in options],
+            options=[
+                GateOption(option_id=o.id, label=o.label, description=o.description)
+                for o in options
+            ],
             default_option_id=default,
             opened_at=now(),
         )

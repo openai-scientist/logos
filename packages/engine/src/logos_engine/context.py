@@ -318,6 +318,7 @@ ASKED_FILE = "asked.json"
 class AskOption(BaseModel):
     id: str
     label: str
+    description: str = ""  # what happens if the researcher picks this option
 
 
 class Answer(BaseModel):
@@ -334,9 +335,9 @@ class Answer(BaseModel):
 AnswerLog = Callable[[str, list[AskOption], str, str, Answer], None]
 
 OTHER_OPTION = AskOption(id="other", label="None of these: type the answer")
-# (gate prompt, options with ``other``, default option id) -> the researcher's answer. Bound by the
+# (gate prompt, options with ``other``, default option id, header) -> the researcher's answer. Bound by the
 # runner, together with a call that closes the gate once the answer is stored.
-Asker = Callable[[str, list[AskOption], str], Awaitable[GateAnswer]]
+Asker = Callable[[str, list[AskOption], str, str], Awaitable[GateAnswer]]
 
 
 class RunContext:
@@ -864,10 +865,13 @@ class RunContext:
         *,
         counted: bool = True,
         sealed: bool = False,
+        header: str = "",
     ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
         return self._blocking(
-            self.ask_async(question, options, recommended, why, counted=counted, sealed=sealed)
+            self.ask_async(
+                question, options, recommended, why, counted=counted, sealed=sealed, header=header
+            )
         )
 
     async def ask_async(
@@ -879,9 +883,11 @@ class RunContext:
         *,
         counted: bool = True,
         sealed: bool = False,
+        header: str = "",
     ) -> Answer:
         """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other``).
-        ``recommended`` is the id of the agent's own pick; ``why`` says why it is unsure.
+        ``recommended`` is the id of the agent's own pick; ``why`` says why it is unsure;
+        ``header`` is a short topic label the researcher sees above the question.
 
         A ``sealed`` ask keeps ``recommended`` from the researcher so the answer is independent of
         it: the question event and the gate carry no recommendation (the gate default is
@@ -928,7 +934,9 @@ class RunContext:
                 self._write_asked(entries)
             entry = entries[n]
             if entry["answer"] is None:
-                answer = await self._settle_ask(question, options, recommended, why, fresh, sealed)
+                answer = await self._settle_ask(
+                    question, options, recommended, why, fresh, sealed, header
+                )
                 entry["answer"] = answer.model_dump()
                 self._write_asked(entries)
                 if answer.by == "researcher" and self._ask_close is not None:
@@ -955,6 +963,7 @@ class RunContext:
         why: str,
         fresh: bool,
         sealed: bool,
+        header: str = "",
     ) -> Answer:
         labels = {o.id: o.label for o in options}
         if fresh:
@@ -976,7 +985,7 @@ class RunContext:
             raise RuntimeError("ask is only available while a run is being driven")
         prompt = f"{question}\n\nWhy you are asked: {why}"
         default = OTHER_OPTION.id if sealed else recommended
-        given = await self._asker(prompt, [*options, OTHER_OPTION], default)
+        given = await self._asker(prompt, [*options, OTHER_OPTION], default, header)
         option_id = given.option_id or default
         labels[OTHER_OPTION.id] = OTHER_OPTION.label
         return Answer(

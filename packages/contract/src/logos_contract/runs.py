@@ -214,12 +214,14 @@ class RunCreateResponse(ContractModel):
 class GateOption(ContractModel):
     option_id: str
     label: str
+    description: str = ""  # what happens if the researcher picks this option
 
 
 class Gate(ContractModel):
     gate_id: str
     kind: GateKind
     step_key: str | None
+    header: str = ""  # a short topic label for the question, at most 12 characters
     prompt: str
     options: list[GateOption] = Field(default_factory=list)
     default_option_id: str | None = None

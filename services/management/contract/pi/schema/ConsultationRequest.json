@@ -420,6 +420,11 @@
           "title": "Gate Id",
           "type": "string"
         },
+        "header": {
+          "default": "",
+          "title": "Header",
+          "type": "string"
+        },
         "kind": {
           "$ref": "#/$defs/GateKind"
         },
@@ -482,6 +487,11 @@
     },
     "GateOption": {
       "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
         "label": {
           "title": "Label",
           "type": "string"

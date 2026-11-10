@@ -2,6 +2,11 @@
   "$id": "urn:research-contract:GateOption",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
     "label": {
       "title": "Label",
       "type": "string"
