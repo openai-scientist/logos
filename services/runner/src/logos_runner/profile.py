@@ -7,25 +7,22 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 from logos_contract import JobRequest, JobResult, ProfileOptions
 from logos_contract.artifacts import Variable
 from logos_contract.jobs import IngestReport, ProfileResult, Recomputed
-from logos_tables.counting import complete_cases
 from logos_tables.masks import column_cells, occurs, settled_mask, valid_mask
+from logos_tables.profiling import number_tails, repeated_units, summarize
 from logos_tables.profiling import profile as profile_columns
-from logos_tables.profiling import repeated_units, summarize
 from logos_tables.reading import Loaded, read_dataset
 from logos_tables.split import coarsest_unit, make_split
 
 from logos_runner import __version__
-from logos_runner.execute import file_sha256
+from logos_runner.datasets import file_sha256
 
 #: The 1st and 99th percentile of each numeric variable, by name. They stay in the runner: the
 #: ``standard`` level shows them in place of the minimum and the maximum.
 Tails = dict[str, tuple[float, float]]
-_TAIL_PERCENTILES = (1, 99)
 
 
 def _snapshot_changed() -> JobResult:
@@ -35,8 +32,7 @@ def _snapshot_changed() -> JobResult:
 def _tails(numbers: pd.Series | None) -> tuple[float, float] | None:
     if numbers is None or numbers.empty:
         return None
-    low, high = np.percentile(numbers.to_numpy(), _TAIL_PERCENTILES)
-    return float(f"{low:.6g}"), float(f"{high:.6g}")
+    return number_tails(numbers)
 
 
 def profile(request: JobRequest, path: Path) -> tuple[JobResult, Tails]:
@@ -61,7 +57,11 @@ def profile(request: JobRequest, path: Path) -> tuple[JobResult, Tails]:
         variables=variables,
         n_rows=len(frame),
         split=make_split(
-            loaded.source.sha256, len(frame), ask.options, None if unit is None else frame[unit]
+            loaded.source.sha256,
+            len(frame),
+            ask.options,
+            None if unit is None else frame[unit],
+            frame,
         ),
         disclosure=request.disclosure,
     )
@@ -90,14 +90,3 @@ def _recompute(
             )
         )
     return JobResult(status="done", recomputed=recomputed, runner_version=__version__), tails
-
-
-def count(request: JobRequest, path: Path) -> JobResult:
-    """For each variable set of the request, the rows valid on every variable of it."""
-    if file_sha256(path) != request.snapshot_sha256:
-        return _snapshot_changed()
-    card = request.card
-    loaded = read_dataset(path, card.source.filename)
-    options = ProfileOptions(min_cell=card.min_cell)
-    counts = complete_cases(loaded.frame, loaded, card, options, request.count)
-    return JobResult(status="done", counts=counts, runner_version=__version__)
