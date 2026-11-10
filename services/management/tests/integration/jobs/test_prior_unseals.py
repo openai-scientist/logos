@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 from logos_contract import Inputs, Intent
-from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan
+from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan, HypothesisSet
 from sqlalchemy import select
 
 from management.datasets.models import Dataset, DatasetVersion
@@ -44,6 +44,63 @@ def plan_body(*claims: str) -> dict:
         ],
     )
     return plan.model_dump(mode="json")
+
+
+def plan_on_columns(claim: str, exposure: str) -> dict:
+    plan = AnalysisPlan(
+        id="analysis-plan",
+        version=1,
+        hypotheses=[
+            {
+                "id": "H1",
+                "claim_key": claim,
+                "estimand": {"effect_measure": "mean_difference", "summary_measure": "mean"},
+                "program": {"population": [], "exposure": [exposure], "outcome": ["JobSat"]},
+            }
+        ],
+    )
+    return plan.model_dump(mode="json")
+
+
+async def give_hypothesis_set(harness, db, run, claim: str, pair: str) -> None:
+    """Give a run an accepted hypothesis stage whose one hypothesis reads the columns `pair`."""
+    stage = StageRun(
+        research_run_id=run.id, stage_key="hypothesis", engine_key="hypothesis", status="ACCEPTED"
+    )
+    db.add(stage)
+    await db.flush()
+    body = HypothesisSet(
+        id="hypothesis-set",
+        version=1,
+        hypotheses=[
+            {
+                "statement": "s",
+                "claim_key": claim,
+                "pair_key": pair,
+                "claim_type": "association",
+                "primary": True,
+                "contribution_type": "extension",
+                "origin": "literature",
+            }
+        ],
+    ).model_dump(mode="json")
+    key = f"runs/{run.id}/{uuid4()}.json"
+    stored = await put_json(harness.app.state.file_store, key, body)
+    db.add(
+        RunArtifact(
+            run_id=run.id,
+            stage_run_id=stage.id,
+            schema_id=HANDOFF_SCHEMAS[HypothesisSet],
+            version=1,
+            kind="other",
+            filename="hypotheses.json",
+            content_type="application/json",
+            storage_key=key,
+            size_bytes=stored.size_bytes,
+            sha256=stored.sha256,
+        )
+    )
+    await db.flush()
 
 
 def shows_estimate(value) -> bool:
@@ -205,6 +262,24 @@ async def test_run_two_is_told_which_claims_run_one_unsealed_and_run_one_is_told
     ]
     assert "prior_unseals" in row_two.config_snapshot["inputs"]
     assert not row_one.config_snapshot["inputs"]["prior_unseals"]
+
+
+async def test_the_same_columns_under_another_claim_key_are_told_under_this_runs_key(world):
+    harness, db, first, second, fakes = world
+    await unsealed_run(harness, db, first, plan=plan_on_columns("work setting|y|>0", "RemoteWork"))
+    await give_hypothesis_set(harness, db, second, "remote|y|>0", "remotework|jobsat")
+    await start_design(harness, db, second)
+    told = {p.claim_key: p.count for p in fakes[DESIGN].requests[-1].inputs.prior_unseals}
+    assert told["remote|y|>0"] == 1 and "work setting|y|>0" not in told
+
+
+async def test_other_columns_keep_the_key_of_the_earlier_run(world):
+    harness, db, first, second, fakes = world
+    await unsealed_run(harness, db, first, plan=plan_on_columns("work setting|y|>0", "OrgSize"))
+    await give_hypothesis_set(harness, db, second, "remote|y|>0", "remotework|jobsat")
+    await start_design(harness, db, second)
+    told = {p.claim_key: p.count for p in fakes[DESIGN].requests[-1].inputs.prior_unseals}
+    assert told["work setting|y|>0"] == 1 and "remote|y|>0" not in told
 
 
 async def test_no_estimate_reaches_the_request_and_the_matcher_would_find_one(world):
