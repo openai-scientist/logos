@@ -7,6 +7,7 @@ from logos_engine.harness import Actor, Workspace, bound_workspace
 from logos_hypothesis.evidence.evidence_map import (
     BuildMapArgs,
     OutcomeSide,
+    _NoArgs,
     build_map,
     check_map,
     literature_summary,
@@ -125,3 +126,18 @@ def test_a_side_for_a_concept_the_protocol_lacks_is_refused_and_nothing_is_store
     result = _run(ws, BuildMapArgs(outcome_sides=[OutcomeSide(outcome="pay", good="up")]))
     assert "pay" in result["error"]
     assert ws.get("outcome_sides") is None and ws.get("evidence_map") is None
+
+
+def test_the_first_build_without_a_side_for_every_outcome_is_refused_with_the_way_to_fix_it():
+    ws = _workspace()
+    result = _run(ws, BuildMapArgs())
+    assert "retention" in result["error"] and "outcome_sides" in result["error"]
+    assert ws.get("evidence_map") is None
+
+
+def test_after_the_sides_are_given_a_later_build_needs_none_and_code_builds_without_them():
+    ws = _workspace()
+    _run(ws, BuildMapArgs(outcome_sides=[OutcomeSide(outcome="retention", good="down")]))
+    assert "error" not in _run(ws, BuildMapArgs())  # positive control: the refusal is lifted
+    fresh = _workspace()
+    assert "error" not in _run(fresh, _NoArgs())  # code's own build proposes no side

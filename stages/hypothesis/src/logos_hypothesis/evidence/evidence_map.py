@@ -701,14 +701,32 @@ class BuildMapArgs(BaseModel):
     outcome_sides: list[OutcomeSide] = Field(default_factory=list)
 
 
-#: The arguments of a build that proposes no side, as the map was built before the sides existed.
-_NoArgs = BuildMapArgs
+class _CodeBuildArgs(BuildMapArgs):
+    """The build code makes when the agent has not (or not fully) given the sides: it proposes no
+    side, so the cells read as the cards say. Only code builds this; the tool's schema is
+    ``BuildMapArgs``."""
+
+    without_sides: bool = True
+
+
+_NoArgs = _CodeBuildArgs
 
 
 def _side_problem(ws: Workspace, args: BuildMapArgs) -> str | None:
+    """A side for a concept the protocol lacks, or the first build that leaves an outcome concept
+    without a side (when no complete set is stored). Code's own build is exempt."""
     known = {o["key"] for o in (ws.get("protocol") or {}).get("outcomes") or []}
     if unknown := sorted({s.outcome for s in args.outcome_sides} - known):
         return f"these are not outcome concepts of the protocol: {', '.join(unknown)}"
+    if getattr(args, "without_sides", False):
+        return None
+    given = {s.outcome for s in args.outcome_sides} | set(ws.get("outcome_sides") or {})
+    if missing := sorted(known - given):
+        return (
+            f"no side was given for these outcome concepts: {', '.join(missing)}. Call build_map "
+            "again with outcome_sides holding one entry for each outcome concept of the protocol: "
+            "up, down or neither is good for those studied, read from the meaning of the column."
+        )
     return None
 
 
@@ -768,7 +786,7 @@ def build_map_call(ws: Workspace) -> tuple[str, BuildMapArgs] | None:
     missing or differs from them."""
     if not (check_cards(ws).ok and check_appraisal(ws).ok):
         return None
-    return None if check_map(ws).ok else ("build_map", BuildMapArgs())
+    return None if check_map(ws).ok else ("build_map", _CodeBuildArgs())
 
 
 def check_map(ws: Workspace) -> CheckResult:
