@@ -1,0 +1,86 @@
+"""The output firewall: the last check before a result leaves the runner.
+
+A result holds numbers about the rows, never the rows. Every string must be an id from the
+request or a fixed word, so free text cannot carry a cell of the data out. The rules for a table
+answer are ``logos_tables.firewall``, which the engine applies too."""
+
+from __future__ import annotations
+
+import re
+
+from logos_contract import JobRequest, JobResult
+from logos_contract.artifacts import Variable
+from logos_tables.firewall import TABLE_WORDS, FirewallError, TableNames, check_answers
+from pydantic import ValidationError
+
+from logos_runner import __version__
+from logos_runner.environment import runtime
+
+__all__ = ["TABLE_WORDS", "FirewallError", "TableNames", "check"]
+
+_ERROR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,60} in [a-z_]{1,30}$")
+
+
+def check(result: JobResult, request: JobRequest, names: TableNames | None = None) -> JobResult:
+    """``result`` itself; ``FirewallError`` when a string or a number is not allowed. A ``table``
+    result needs the ``names`` of its table."""
+    try:
+        # Rebuilding from a dump checks the enums and that every number is finite.
+        result = JobResult.model_validate(result.model_dump(mode="json", by_alias=True))
+    except ValidationError as error:
+        raise FirewallError("the result does not match the contract") from error
+    _check_strings(result)
+    if request.kind == "profile":
+        _check_profile(result, request)
+    else:
+        _check_table(result, request, names or TableNames())
+    return result
+
+
+def _check_strings(result: JobResult) -> None:
+    if result.error is not None and not _ERROR.match(result.error):
+        raise FirewallError("the error text is not '<ExceptionType> in <phase>'")
+    if result.runner_version != __version__:
+        raise FirewallError("the runner version is not this runner's version")
+    _check_environment(result.environment)
+
+
+def _check_environment(environment: dict[str, str] | None) -> None:
+    """The environment names this runner's own build and versions."""
+    if environment is None:
+        return
+    own = runtime()
+    for key, value in environment.items():
+        if key not in own or own[key] != value:
+            raise FirewallError("the environment holds a key or a value that is not allowed")
+
+
+def _check_profile(result: JobResult, request: JobRequest) -> None:
+    """A profile holds names, labels and aggregates. A free-text, identifier or personal-data
+    variable lists no value, and a listed level has at least ``min_cell`` rows."""
+    ask = request.profile
+    if result.profile is not None:
+        for v in result.profile.variables:
+            _check_values(v, ask.options.min_cell)
+    if result.recomputed is not None:
+        known = {v.name: v for v in ask.variables}
+        for item in result.recomputed:
+            if item.name not in known:
+                raise FirewallError("a recomputed summary names a variable that was not asked")
+            if not set(item.absent_codes) <= set(known[item.name].missing_values):
+                raise FirewallError("an absent code is not a missing code of the request")
+
+
+def _check_values(v: Variable, min_cell: int) -> None:
+    if v.values and (v.kind in ("identifier", "free_text") or "possible_pii" in v.flags):
+        raise FirewallError(f"{v.name} lists values but holds free text, an id or personal data")
+    if any(x.count is not None and x.count < min_cell for x in v.values):
+        raise FirewallError(f"{v.name} lists a level with fewer rows than min_cell")
+
+
+def _check_table(result: JobResult, request: JobRequest, names: TableNames) -> None:
+    """One answer per call, each inside the rules of ``logos_tables.firewall``."""
+    calls = request.table.calls
+    if result.status == "done" and (result.table is None or len(result.table) != len(calls)):
+        raise FirewallError("the table answers do not match the calls of the request")
+    check_answers(result.table or [], request.table, names)
