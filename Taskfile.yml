@@ -4,19 +4,19 @@ version: '3'
 vars:
   # Test workers, the same default as scripts/lanes.py; four management workers peak at about 2.5GB.
   N: '{{.N | default 4}}'
-  PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-dataset logos-contract logos-engine logos-eval logos-tables logos-runner logos-execution logos-paper logos-discovery logos-analysis
+  PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-dataset logos-writing logos-contract logos-engine logos-eval logos-tables logos-runner logos-execution logos-discovery logos-analysis
   DIR_management: services/management
   DIR_logos-oversight: services/oversight
   DIR_logos-hypothesis: stages/hypothesis
   DIR_logos-experiment-design: stages/experiment-design
   DIR_logos-dataset: stages/dataset
+  DIR_logos-writing: stages/writing
   DIR_logos-contract: packages/contract
   DIR_logos-engine: packages/engine
   DIR_logos-eval: eval
   DIR_logos-tables: packages/tables
   DIR_logos-runner: services/runner
   DIR_logos-execution: stages/execution
-  DIR_logos-paper: stages/paper
   DIR_logos-discovery: packages/discovery
   DIR_logos-analysis: packages/analysis
 
@@ -131,6 +131,11 @@ tasks:
     desc: "Full recovery bench of the registry and the judge rules (about 10 minutes on 4 worker processes); report in .cache/bench/recovery.json"
     cmds:
       - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s
+
+  restore:drill:
+    desc: "Backup and restore drill in a scratch Compose project (logos-drill): migrate, seed, back up, drop, restore, verify, and prove that a changed object and a deleted row fail verification"
+    cmds:
+      - bash deploy/backup/drill/drill.sh
 
   e2e:run:
     desc: "Drive one real run through the Platform API to the end of execution and write a proof (spends model quota): task e2e:run -- --file data.csv --out runs/e2e"

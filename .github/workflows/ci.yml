@@ -140,7 +140,7 @@ jobs:
           - stages/experiment-design/Dockerfile
           - stages/dataset/Dockerfile
           - stages/execution/Dockerfile
-          - stages/paper/Dockerfile
+          - stages/writing/Dockerfile
           - services/runner/Dockerfile
     steps:
       - uses: actions/checkout@v4

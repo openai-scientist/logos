@@ -24,6 +24,7 @@ ignore = [
     "docs/**",
     "deploy/**",           # compose files; the images job builds the Dockerfiles
     "**/Dockerfile",
+    "stages/writing/docker/**",  # the TeX warm-up of the writing image; the images job builds it
     "**/.dockerignore",
     "**/.env.example",
     "LICENSE",
@@ -38,7 +39,6 @@ ignore = [
 # Files that tests read at run time: the graph cannot see them. path glob -> lanes ("project:dir").
 [data_deps]
 "services/management/contract/**" = ["management:tests/unit/research/contracts", "logos-experiment-design:tests/contract"]
-"eval/fixtures/so2025/**" = ["logos-paper:tests/unit", "logos-paper:tests/flow"]
 
 # One entry per workspace project. `roots` are composition roots (they import every feature):
 # the graph does not walk through them, and the tests that reach code only through them are
@@ -66,6 +66,9 @@ dir = "stages/hypothesis"
 [projects.logos-experiment-design]
 dir = "stages/experiment-design"
 
+[projects.logos-writing]
+dir = "stages/writing"
+
 [projects.logos-contract]
 dir = "packages/contract"
 
@@ -83,9 +86,6 @@ dir = "services/runner"
 
 [projects.logos-execution]
 dir = "stages/execution"
-
-[projects.logos-paper]
-dir = "stages/paper"
 
 [projects.logos-discovery]
 dir = "packages/discovery"

@@ -8,7 +8,7 @@ x-keys: &keys
   EXPERIMENT_DESIGN_SERVICE_KEY: ${EXPERIMENT_DESIGN_SERVICE_KEY:-local-only-experiment-design-service-key-0123456789}
   DATASET_SERVICE_KEY: ${DATASET_SERVICE_KEY:-local-only-dataset-service-key-0123456789012}
   EXECUTION_SERVICE_KEY: ${EXECUTION_SERVICE_KEY:-local-only-execution-service-key-0123456789012}
-  PAPER_SERVICE_KEY: ${PAPER_SERVICE_KEY:-local-only-paper-service-key-0123456789012345}
+  WRITING_SERVICE_KEY: ${WRITING_SERVICE_KEY:-local-only-writing-service-key-0123456789012}
   RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:-local-only-runner-service-key-012345678901234}
   OVERSIGHT_SERVICE_KEY: ${OVERSIGHT_SERVICE_KEY:-local-only-oversight-service-key-01234567890}
 
@@ -55,10 +55,13 @@ services:
          "experiment_design":{"base_url":"http://experiment-design:8000","service_key":"${EXPERIMENT_DESIGN_SERVICE_KEY:-local-only-experiment-design-service-key-0123456789}","timeout_seconds":30},
          "execution":{"base_url":"http://execution:8000","service_key":"${EXECUTION_SERVICE_KEY:-local-only-execution-service-key-0123456789012}","timeout_seconds":30},
          "dataset":{"base_url":"http://dataset:8000","service_key":"${DATASET_SERVICE_KEY:-local-only-dataset-service-key-0123456789012}","timeout_seconds":30},
-         "paper":{"base_url":"http://paper:8000","service_key":"${PAPER_SERVICE_KEY:-local-only-paper-service-key-0123456789012345}","timeout_seconds":30}}
+         "writing":{"base_url":"http://writing:8000","service_key":"${WRITING_SERVICE_KEY:-local-only-writing-service-key-0123456789012}","timeout_seconds":30}}
       PIPELINES: >-
         {"default":[{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design"}],
-         "dataset_first":[{"stage_key":"dataset","engine":"dataset"},{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]},{"stage_key":"execution","engine":"execution","loop_back_to":["hypothesis","experiment_design"]}]}
+         "dataset_first":[{"stage_key":"dataset","engine":"dataset"},{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]},{"stage_key":"execution","engine":"execution","loop_back_to":["hypothesis","experiment_design"]},{"stage_key":"writing","engine":"writing","loop_back_to":["execution"]}],
+         "writing_outline":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"contracts"}}]}
+      # A writing run asked for without an experiment's results takes the sample ones (dev only).
+      WRITING_SAMPLE_INPUT: "true"
       PI_SERVICE: >-
         {"base_url":"http://oversight:8003","service_key":"${OVERSIGHT_SERVICE_KEY:-local-only-oversight-service-key-01234567890}","timeout_seconds":30}
     depends_on:
@@ -134,25 +137,6 @@ services:
       timeout: 3s
       retries: 20
 
-  paper:
-    restart: unless-stopped
-    build:
-      context: ..
-      dockerfile: stages/paper/Dockerfile
-    environment:
-      <<: *keys
-      PAPER_PORT: "8000"
-    ports:
-      - "127.0.0.1:${PAPER_PORT:-8006}:8000"
-    volumes:
-      # Engine run stores survive a rebuild; a lost run otherwise stays RUNNING on the Platform.
-      - logos_paper_runs:/app/project/runs
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
-      interval: 10s
-      timeout: 3s
-      retries: 20
-
   dataset:
     restart: unless-stopped
     build:
@@ -166,6 +150,25 @@ services:
     volumes:
       # Engine run stores survive a rebuild; a lost run otherwise stays RUNNING on the Platform.
       - logos_dataset_runs:/app/project/runs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  writing:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: stages/writing/Dockerfile
+    environment:
+      <<: *keys
+      WRITING_PORT: "8000"
+    ports:
+      - "127.0.0.1:${WRITING_PORT:-8007}:8000"
+    volumes:
+      # Engine run stores survive a rebuild; a lost run otherwise stays RUNNING on the Platform.
+      - logos_writing_runs:/app/project/runs
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
       interval: 10s
@@ -196,4 +199,4 @@ volumes:
   logos_experiment_design_runs:
   logos_dataset_runs:
   logos_execution_runs:
-  logos_paper_runs:
+  logos_writing_runs:

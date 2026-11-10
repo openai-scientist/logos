@@ -6,7 +6,7 @@ when a doc and the code disagree, the code wins and the doc gets fixed.
 
 Logos is the code of OpenAI-Scientist, an agentic scientist that helps students and novice
 researchers do data-driven research on existing tabular datasets. Five connected stages (dataset,
-hypothesis, experiment design, execution, paper) keep questions, literature, analysis, results and
+hypothesis, experiment design, execution, writing) keep questions, literature, analysis, results and
 claims traceable. AI review agents question the work so the researcher can reflect; code verifies
 it; the researcher approves the critical decisions. Judge a change against this purpose.
 
@@ -17,7 +17,7 @@ rebuild it here.
 
 ```text
 packages/   contract, engine, tables, discovery, analysis (logos_<name>): shared libraries, no service
-stages/     dataset, hypothesis, experiment-design, execution, paper: one HTTP engine per stage
+stages/     dataset, hypothesis, experiment-design, execution, writing: one HTTP engine per stage
 services/   management (the Platform), oversight (the AI PI), runner (computes next to the data)
 eval/       scored benches with real models (logos_eval)
 scripts/    workspace tooling (lanes.py: the test selector)
@@ -43,7 +43,7 @@ Run from the repository root.
 | `task lint-imports`, `task ruff` | import rules; lint of every project |
 
 Projects: `management`, `logos-oversight`, `logos-dataset`, `logos-hypothesis`,
-`logos-experiment-design`, `logos-execution`, `logos-paper`, `logos-runner`, `logos-contract`, `logos-engine`,
+`logos-experiment-design`, `logos-execution`, `logos-writing`, `logos-runner`, `logos-contract`, `logos-engine`,
 `logos-tables`, `logos-discovery`, `logos-analysis`, `logos-eval`. The machine has little
 memory: keep xdist at `N=4` (the default; four management workers peak at about 2.5GB) and never
 run two suites at once.
@@ -64,7 +64,7 @@ Frontend impact: none. | Frontend impact: <what the frontend can notice>
 - `type` is one of `feat` (new behaviour), `fix` (a defect), `refactor` (same behaviour, new
   structure or removed code), `test`, `docs`, `ci` (CI, Taskfile, lanes, Compose), `chore`.
 - `scope` is the one name of the component the change is mainly in (`engine`, `contract`,
-  `dataset`, `hypothesis`, `experiment-design`, `execution`, `paper`, `management`, `oversight`,
+  `dataset`, `hypothesis`, `experiment-design`, `execution`, `writing`, `management`, `oversight`,
   `runner`, `tables`, `analysis`, `discovery`, `eval`); use `harness` for a change across stages.
 - One change per commit: do not mix unrelated work under one subject.
 - The `Frontend impact:` line is always present.
@@ -73,9 +73,10 @@ Frontend impact: none. | Frontend impact: <what the frontend can notice>
 
 - **Secrets.** Never read, print or copy `.env` files or keys. Engines and the PI read no model
   or API key from the environment; keys come with the Platform request and live in memory only.
-- **Traceable, not perfect.** Code rejects only broken provenance or contract (bad shape, unknown
-  ids, unresolved evidence references, invented numbers shown as sourced). Any other content
-  problem is retried, then kept as a finding or a known risk; it never fails a run.
+- **Traceable and conforming.** Code rejects broken provenance or contract. Each model output that
+  enters a scientific object has one control: derive, bound, check or judge. A failed method check
+  is recorded by code and lowers the grade or verdict where they depend on it; any other content
+  problem is retried, then kept as a finding; none fails a run.
 - **A run ends; it does not stop.** A limit ends a stage on its best output with the gap
   recorded. Questions never block: use `ctx.assume`.
 - **Numbers come from code**, never from model text.
@@ -150,12 +151,12 @@ Frontend impact: none. | Frontend impact: <what the frontend can notice>
   interpretation table. The agent explores only after the unseal; a subgroup finding is a
   candidate only above its permutation noise bar, and its tier comes from code (reserve rows,
   then the validation source). A post hoc analysis is labelled and never judged.
-- **paper**: the Scribe writes words only. Every number is a `{{ref:}}` token of the facts table
-  (`facts.py`, each fact with its source pointer); every verdict, figure, table, the methods and
-  the back matter come from code. A sentence that states a result carries its `{{claim:}}` and
-  only words its verdict allows (`lexicon.py`); code-written text passes the same check, so test
-  new code prose against every verdict. A citation names a card whose DOI resolved, with the
-  quote that supports it. The paper reads only the five hand-off objects, never a data row.
+- **writing**: a model never types a result: every number is a ledger mark (`{{key}}`) that code
+  prints, and a typed numeral must appear in the package's own text. Verdicts come from each
+  analysis's decision rule in code (`evidence.py`), never from a model. A citation names a source
+  `sources.py` verified; an unconfirmed reference is quarantined, never cited. Claim statuses,
+  IN/OUT labels and the claim ceiling come from code (`frame.py`, `argument.py`). A new hard rule
+  goes into `paper.py` or `style.py` and the prompt of its step in `prompts.py`.
 
 ## Runner and tables (`services/runner`, `packages/tables`, `packages/analysis`)
 

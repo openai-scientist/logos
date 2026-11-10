@@ -58,7 +58,7 @@ One uv workspace, one lockfile. Python 3.12 or newer.
 | `stages/hypothesis` | `logos-hypothesis` | `logos_hypothesis` | `HYPOTHESIS_` | `python -m logos_hypothesis.main` |
 | `stages/experiment-design` | `logos-experiment-design` | `logos_experiment_design` | `EXPERIMENT_DESIGN_` | `experiment-design-api` |
 | `stages/execution` | `logos-execution` | `logos_execution` | `EXECUTION_` | `execution-api` |
-| `stages/paper` | `logos-paper` | `logos_paper` | `PAPER_` | `paper-api` |
+| `stages/writing` | `logos-writing` | `logos_writing` | `WRITING_` | `writing-api` |
 | `services/runner` | `logos-runner` | `logos_runner` | `RUNNER_` | `runner` |
 | `services/oversight` | `logos-oversight` | `logos_oversight` | `OVERSIGHT_` | `oversight-api` |
 | `services/management` | `management` | `management` | Platform settings | `uvicorn management.main:app` |
@@ -144,7 +144,7 @@ stage's revise step as the researcher's instruction, is kept as the researcher's
 (`researcher_notes`) and is asked again, at most `stage_review_max_rounds` times. A note past the
 limit, or one that changes nothing, stays a gap. A stage with no review item, an away researcher,
 `co_work`, `autopilot`, and the stages that do not opt in (experiment design and execution, whose
-pinned lock and unseal questions are the review, and paper) get no such question, and nothing is then recorded as accepted by them.
+pinned lock and unseal questions are the review) get no such question, and nothing is then recorded as accepted by them.
 A request that carries a policy keeps it, so a student can choose `co_work` and be asked before
 every content action. `auto` runs `autopilot` with the researcher away.
 
@@ -152,7 +152,10 @@ every content action. `auto` runs `autopilot` with the researcher away.
 
 - *A run ends; it does not stop.* A limit (revision loops, token cap, a turn ceiling) ends a
   stage early on its best current output, marked not fully reviewed, with the gap recorded. Only
-  cancel or a technical failure stops a run.
+  cancel or a technical failure stops a run. The project's stage time limit is one of these: the
+  Platform asks the engine to finish (`/finish`), which closes the stage budget like the token
+  cap. The stage fails with `STAGE_TIME_LIMIT` only when it has no primary output, or when the
+  engine has not ended it `stage_finish_grace_seconds` after the request.
 - *Questions never block.* An agent question gets its declared default through `ctx.assume`,
   recorded as an assumption that is not researcher intent.
 - *Traceable, not perfect.* Code rejects only broken provenance or contract: bad shape, unknown
@@ -233,9 +236,11 @@ stale. Run the export after every contract change, then `task verify:contract`.
 | GET | `/capabilities` | `Capabilities` |
 | POST | `/runs` | `RunCreateRequest` → `RunCreateResponse`, idempotent by `stage_run_id` |
 | GET | `/runs/{engine_run_id}` | `RunState` |
+| DELETE | `/runs/{engine_run_id}` | → last `RunState`; cancels a live run, removes the run directory and the run from the manager; later calls answer 404 |
 | GET | `/runs/{engine_run_id}/events?after=&limit=` | `EventPage` |
 | POST | `/runs/{engine_run_id}/gates/{gate_id}` | `GateAnswer` → `RunState` |
 | POST | `/runs/{engine_run_id}/pause`, `/resume`, `/cancel` | → `RunState` |
+| POST | `/runs/{engine_run_id}/finish` | `RunFinishRequest` → `RunState`; ends the stage on its best output with `gap` in the gaps (idempotent; 404 unknown run, 409 ended run) |
 
 The engine calls back at the `callback_url` of the run
 (`{platform}{api_prefix}/internal/engines/{engine_key}/runs/{stage_run_id}`): `/events`
@@ -255,7 +260,8 @@ passes when no finding is `blocking`. An exhausted revision allowance or a faile
 a gate (in `light`) or the open findings (in `auto`); it never publishes as reviewed.
 
 **PI routes** (`logos_contract.pi`): the PI serves `GET /health`, `GET /capabilities`,
-`POST /consultations` (202, idempotent by `consultation_id`) and `GET /consultations/{id}`; it
+`POST /consultations` (202, idempotent by `consultation_id`), `GET /consultations/{id}` and
+`DELETE /consultations/{id}` (removes the record and the folder; 404 when unknown); it
 answers at the Platform's `/internal/pi/consultations/{id}/result` and reads artifacts from
 `/internal/pi/artifacts/{artifact_id}`.
 
@@ -499,7 +505,7 @@ at a time; each item is a check on the workspace (`items.py`):
 | `adjustment` | every causal claim has a diagram; the adjustment set is measured and blocks every backdoor path (d-separation) |
 | `programs` | every hypothesis has a registry family that fits its outcome, with its fallbacks and plan filters |
 | `decision_rules` | SESOI with source, direction, and a label that agrees with the diagnosed power (see the margin order below) |
-| `robustness` | forks that compute, a negative control, an E-value for a causal claim, a complete-case note; code adds two comparison forks to every hypothesis whose family adjusts (`adjustment.py`): `no_adjustment` and `wide_adjustment` (every column of the dictionary that may adjust, except a near copy of an outcome), which show how the estimate moves and are never the verdict |
+| `robustness` | forks that compute, a negative control, an E-value for a causal claim, a complete-case note; code adds two comparison forks to every hypothesis whose family adjusts (`adjustment.py`): `no_adjustment` and `wide_adjustment` (every column of the dictionary that may adjust, except a near copy of an outcome), which show how the estimate moves and limit the verdict (`judge.limit_by_adjustment_sets`); `confirm_timing` records whether the researcher, the file or a codebook confirmed which columns came first |
 | `design_diagnosis` | planted-effect recovery, permutation false-positive rate, power, bias, coverage and a golden output, on a twin, at alpha divided by the number of hypotheses of the family (the level of the worst Holm step); a heavy-tailed exposure or outcome needs a log transform or a recorded tail choice |
 | `external_validation` | each hypothesis maps its variables to the validation columns; a harmonisation with no pair and no recorded absence leaves the item open as a gap and does not hold the lock |
 | `forecasts` | one model forecast per hypothesis (`record_forecasts`): the probability, from 0.01 to 0.99, that its verdict is `supported`, with a one-line reason; it asks the student nothing and the lock keeps it (`Lock.forecasts`); no verdict, grade, gate or next step reads it |
@@ -631,10 +637,11 @@ those of the comparison forks. The screen holds the false discovery rate at `sca
 its tests (Benjamini-Hochberg), shared with the scans and screens that earlier runs made on the
 same rows (`prior_tests`). A pair the plan already tests is listed and never a candidate; every
 other pair under the level whose effect is above `scan_margin` standard deviations of the outcome
-gets one refit that also adjusts for up to five columns tied to both sides (a correlation from 0.1
-to 0.9 with each). A pair the refit takes away is listed under `explained_pairs` and named in
-`results.md`; such a column may be a common cause or a step on the causal way, and the record does
-not tell which. Every other pair becomes a candidate card while the settings leave room, and the
+becomes a candidate card while the settings leave room. One refit, on the same rows, also adjusts
+for up to five columns tied to both sides (a correlation from 0.1 to 0.9 with each, filled on at
+least 80% of the rows). When it turns the sign or at least halves the estimate, the record says so
+under `attenuated` and the tier tests adjust for those columns too; such a column may be a common
+cause or a step on the causal way, and the record does not tell which. The
 agent cannot drop one. Reserve
 rows and the validation source decide the tier as for other candidates; a candidate is post hoc
 and never a verdict. The record is the object `screen`.
@@ -652,12 +659,27 @@ program with no estimate takes its `not_computed` row. Flags (`not_robust`, `bad
 a fork is judged at the same Holm factor as its main program, so
 `not_robust` sees only the analysis choice the fork varies. A comparison fork (the key
 `comparison`, from experiment design) is a comparison, not a robustness check: its flag says that
-the result moves under another adjustment set, loses no point of the grade, and never changes the
-verdict; `permutation_disagrees` is not raised
-when `1 / (permutation_k + 1)` is not below alpha. Each flag but `fallback_used` costs a point of the grade; a bad diagnostic
+the result moves under another adjustment set and loses no point of the grade. The comparison
+forks are the legs of a verdict limit (`limit_by_adjustment_sets`, applied in `judging.py` after the
+flags): `supported` stays only if each other set has the same sign and a Holm-adjusted p below
+alpha; `equivalent` and `trivial` stay only if each other set is flat; otherwise the verdict is
+`inconclusive`, `planned_verdict` keeps the word of the planned set and `verdict_limit_reason`
+names each set. When the researcher, the file or a codebook confirms the timing, the
+`no_adjustment` leg drops out. A leg with no estimate says nothing and is a gap. When a comparison
+estimate lies outside the planned interval, `adjustment_flips` (off the wire) states both sets and
+estimates and loses one point.
+`permutation_disagrees` is not raised
+when `1 / (permutation_k + 1)` is not below alpha, and only when the exact binomial (Clopper-Pearson,
+95%) interval of the permutation p, from the draws that fitted, lies wholly on the other side of
+alpha from the model p: one or two draws across alpha are Monte Carlo noise. The tier words
+(`reserve`, `replicated`) say that chance is unlikely to explain the candidate and that confounding
+is not tested. Each flag but `fallback_used` costs a point of the grade; a bad diagnostic
 the estimate already allows for (unequal variance under HC3 or clustered standard errors) is
 reported and costs nothing (`grade/2`: four points, minus one for
-observational data and one for an exploratory label; 4 A, 3 B, 2 C, else D). A causal claim gets
+observational data and one for an exploratory label; 4 A, 3 B, 2 C, else D). The grade counts
+method checks passed. It is not a GRADE rating of the certainty of the evidence, it names no outside
+standard, and it does not read the verdict or the interval width: `inconclusive` and `supported`
+with the same flags get the same letter. The name `grade` stays on the wire. A causal claim gets
 a `confounding_evalue` (`report/evalue.py`) for a coefficient, a mean difference or a log odds
 ratio; any other metric gets a gap with the reason. The E-value is stated on a named contrast:
 one standard deviation of a numeric exposure, or the contrast a categorical exposure was fitted
@@ -696,53 +718,6 @@ hypothesis with no verdict are listed as not scored. Settings (`ExecutionSetting
 `drift_tolerance`, `differential_missing_flag`, the missing-data sensitivity knobs
 (`missing_data_sensitivity_at`, `sensitivity_imputations`, `sensitivity_deltas`) and the
 `explore_*` limits (`explore_max_failed_share` among them).
-
-### paper
-
-Writes the paper of a judged study. The stage is a harness engine (`engine.py`); its agent, the
-Scribe, writes words only: every number, verdict, figure, table, the methods and the back matter
-come from code.
-
-Inputs: the `EvidenceBundle`, the `AnalysisPlan`, the `Lock`, the `DatasetSnapshot` and the
-`LiteratureBase`. Code first checks they are one study (the plan's hash is the lock's, the bundle
-pins that plan and the snapshot); a mismatch fails the run before any model call.
-
-**Prelude (code).** The facts table (`facts.py`): every number the paper may print, each with the
-pointer of the record it was read from (`bundle:/...`, `plan:/...`) or the facts it was derived
-from, published as `facts.json`. The claims (`lexicon.py`): one per hypothesis, experiment,
-negative control, post hoc analysis and candidate, each with its verdict. The references
-(`literature.py`): a record of the Literature Base is citable only when doi.org answers readable
-metadata whose title names the record's work. The figures (`charts/`): each plan figure slot is
-drawn by its registry entry when the entry applies, every drawn number read through its record
-pointer and every required element of the entry's reporting standard reported. Code writes the
-methods, the results tables, the verdict statements, the declarations and the supplement.
-
-**The Scribe.** A text holds tokens, never a typed number: `{{ref:ID}}` prints a fact,
-`{{cite:CARD#QUOTE}}` a citation with the quote that supports it, `{{claim:ID}}` marks a sentence
-that states a result, `{{point:ID}}` a covered checklist item or limitation. `write_section`
-(action `paper.write_section`) refuses a text with a digit outside a token (years the records
-hold, plan ids and item numbers excepted), a count written in words in a results section, an
-unknown token, or a word its claim's verdict does not allow (`lexicon.py`: strength, support,
-significance, absence, causal and overclaim groups; causal words never for observational data).
-A sentence that names a plan id or "this study" is held to that claim's words without its token.
-Code-written sentences pass the same check. The verdict statements are code's own wording of
-the bundle's verdict, not the locked interpretation rows.
-
-**Review.** Three text reviewers (the Reporting Editor, the Skeptic, Reviewer 2) and the Figure
-Reviewer (code checks, then a vision model looks at each rendered figure). A finding is confirmed
-when its quote is in the anchored text; the revise agent rewrites the sections of the confirmed
-blocking findings through the run's permission policy. A finding no agent can fix (code text) and
-a reviewer that gave no answer stay open as gaps.
-
-**Contract items**: `results_text`, `discussion`, `front_matter`, `reporting_checklist` (STROBE
-and RECORD: each item mapped, awaiting the author, or not applicable with a reason), `claims`,
-`citations`, `limitations`, `figures_tables`, `reproducibility`, `declarations`, `review`,
-`formats`.
-
-**Outputs**: `paper_pack.json` (`PaperPack`, primary), `paper.md` (figures inline), `paper.pdf`
-(LaTeX compiled by tectonic in the image), `paper_sources.zip` (LaTeX, BibTeX, Markdown, figures,
-facts and checklist) and `facts.json`. Settings (`PaperSettings`): `min_main_figures`,
-`doi_timeout_seconds`, `low_power`, `vision_review`.
 
 ## The runner (`services/runner`)
 
@@ -861,6 +836,37 @@ snapshot hash, data card hash, `storage` (`platform` or `local`). A run without 
 
 A seal is always written `confirmatory`: no runner job reads the confirmation rows, because the
 execution stage computes inside the engine and holds its results in the envelope until the unseal.
+
+### writing
+
+Writes a research article from an experiment result package and publishes it as Markdown, LaTeX
+and PDF. The experiment runs outside Logos, by the researcher's own scripts; its results arrive
+as one package (`platform.experiment_result/v1`, `logos_contract.artifacts.experiment_result`):
+the locked protocol, the matrix of jobs, the runs and attempts, the results, the data of each
+figure, provenance and quality. Large files stay outside the object, named by sha256.
+`check_result_package` rejects what shape cannot: unknown ids, records that contradict
+themselves, a package marked complete that is not. The package holds results, never verdicts.
+
+Seventeen steps in four blocks, one per stage the researcher sees:
+
+| Block | Steps |
+|---|---|
+| Data | `intake` (the package in eight parts, every reference checked at Crossref, arXiv or OpenAlex), `data_report` (the standard report frame of 51 fields, the profile, the claim ceiling), `evidence` (the ledger, quotable source sentences, values recomputed from the package) |
+| Argue | `axis` (every statement with its type and status), `debate` (each critical question of each claim's scheme: answered by the record in code, else critic, proponent and judge), `toulmin`, `graph` (AIF), `evaluate` (ASPIC+ grounded labels, the strength each claim may take, the frozen graph) |
+| Write | `journal` (the writing contract from the journal profile), `outline`, `contracts` (each paragraph and each sentence planned), `draft` (writers side by side), `readback` (the draft read back against the frozen graph) |
+| Verify | `journal_fit` (style measured and aligned without changing meaning), `review` (method, evidence and writing reviewers), `revision` (only the touched sentences patched), `signoff` (final checks, back matter, PDF by tectonic) |
+
+Gates (`light`): `lock_claims` after `evaluate`, `sign_manuscript` after `signoff`. Inside the
+steps the researcher is asked, through `ctx.ask`, whether to start from the record, how strongly to
+word the findings, and what the record cannot settle (an analysis outside the plan, an
+inconclusive result, a deadlocked claim, a widened claim, reviewers who disagree); auto takes the
+recommended answer. **The ledger** holds every number the paper may print under a key; a writer
+prints it with `{{key}}` and code renders it, so no model types a result. **Obligations** are what
+an honest report must contain, each with the ledger keys that show it is met. **Style**
+(`style.py`) holds the rules of scientific writing code can check: claim strength against the
+ceiling, causal words, "significant" without a test, an overstated null result, wordiness,
+readability, abbreviations, title and abstract conventions. **The journal** is a `JournalProfile`;
+only `generic` exists until the journal stages supply one.
 
 ## The Platform (`management`)
 
@@ -998,6 +1004,25 @@ and posts a `ConsultationResult` to the callback.
 - The service holds no run state; it keeps one redacted file per consultation so that
   `GET /consultations/{id}` can answer after a lost callback.
 
+## Delete, retention and privacy
+
+- **Delete a project.** `delete_project_rows` removes the rows and writes one `pending_purges` row
+  for each stage run (`engine_key`, `engine_run_id`) and each consultation (`engine_key` =
+  `oversight`, the consultation id in `engine_run_id`) in the same transaction. The sweep
+  (`research/purges.py`) calls `DELETE /runs/{id}` or `DELETE /consultations/{id}`. A 404 or a 2xx
+  drops the row; an unreachable service keeps it for the next sweep. The audit rows of the project
+  keep the action and the project id, and lose their details.
+- **Retention.** The platform setting `engine_run_retention_days` (90) queues the stage runs of a
+  research run that ended longer ago than that, once (`stage_runs.engine_purged_at`). The Platform
+  record and the published artifacts stay. A rerun that names a purged `prior_engine_run_id` finds
+  no directory (`open_prior` returns nothing) and starts from the first step.
+- **Delete an account.** `DELETE /auth/me` answers 409 `ACCOUNT_OWNS_PROJECTS` while the user owns
+  a project, and 409 `LAST_PLATFORM_ADMIN` for the last admin. Otherwise it ends the sessions,
+  removes the memberships, notices and Google link, and blanks the user row (email, name, picture,
+  Google subject) so rows that point at the id stay valid.
+- **Privacy.** `docs/privacy.md` is the statement; `GET /privacy` (public) returns the same text
+  from `management/core/privacy.py`. A test keeps them equal.
+
 ## Eval
 
 `eval/` (`logos_eval`) holds scored benches that call real models: hypothesis cases built from
@@ -1058,4 +1083,29 @@ change to a published schema is a new version.
 - **Production** is one stack, `deploy/docker-compose.prod.yml`, deployed from the images that
   `.github/workflows/deploy.yml` pushes after CI passes on `main`. A `migrate` service runs
   `alembic upgrade head` before the API starts. The API sits behind a TLS proxy that must not
-  buffer SSE streams; storage volumes are backed up with the database.
+  buffer SSE streams.
+- **Alerts** (`management/monitoring/webhook.py`). With `ALERT_WEBHOOK_URL` set, the Platform
+  posts one JSON body (`kind`, `project_id`, `stage_id`, `time`, `message`) when `stage.stalled`
+  or `stage.heal_exhausted` is recorded and when the API error-rate alert opens. The post runs
+  after the commit that records the event, in its own task with a 5 second timeout, so it is sent
+  once, a slow webhook never delays the sweep, and a failure is logged without the URL. The body
+  holds no artifact content, project name or key. It is its own path, not the project
+  integration queue, because that queue is per project. A host that is down sends nothing: the
+  operator must also set an uptime check of `/api/v1/health/ready` from outside the host. This
+  repository cannot set that check up.
+- **Backup** (`deploy/backup/`, the `backup` service of the production stack). Every night at
+  `BACKUP_HOUR_UTC` it writes one set: a `pg_dump -Fc` of the database, a copy of the stored
+  files, and `manifest.tsv` (alembic revision, row count per table, sha256 per object). It
+  uploads the set with `rclone` to `BACKUP_REMOTE`, manifest last, then deletes sets older than
+  `BACKUP_KEEP_DAYS` (default 14). With `STORAGE_BACKEND=r2` the files are already off the host:
+  the set holds the dump only and the manifest says `storage r2`. Production refuses to start
+  with `STORAGE_BACKEND=local` unless `ALLOW_LOCAL_STORAGE=true`.
+  `deploy/backup/restore.sh` restores the newest complete set into an empty database and store,
+  then `verify.sh` checks it against the manifest. `task restore:drill` proves the whole path in
+  a scratch Compose project (`logos-drill`) and proves that a changed object and a deleted row
+  fail the check.
+  The backup never holds `CONNECTION_SECRET_KEY`, and production refuses to start without it. It
+  seals every saved model key and connection: keep it apart from the backup, or the backup opens
+  them. Lose it and each key must be typed again.
+  Engine run volumes (`*_runs`) and the oversight store are not backed up. A run whose volume is
+  lost heals by a full rerun of its stage, and its sealed results stay in the Platform database.
