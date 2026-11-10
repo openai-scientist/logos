@@ -53,6 +53,8 @@ jobs:
         run: python scripts/check_encoding_commits.py
       - name: Every wheel carries the data files of its package
         run: python scripts/check_wheels.py
+      - name: Workflows, Taskfiles, Dockerfiles and ignore files follow the shared pattern
+        run: uv run python scripts/check_conventions.py
       - name: The exported contract matches the code
         run: task verify:contract
 
@@ -140,14 +142,13 @@ jobs:
       DATABASE_URL: postgresql+asyncpg://platform:platform@127.0.0.1:5432/platform
       PLATFORM_POSTGRES_TEST_URL: postgresql+asyncpg://platform:platform@127.0.0.1:5432/platform
       APP_ENV: test
-      FIREBASE_PROJECT_ID: ai-research-platform-4ceb9
       SESSION_SIGNING_SECRET: ci-only-session-signing-secret-change-me
     steps:
       - name: Check out
         uses: actions/checkout@v4
         with:
           # the tooling tests read the history since the first commit the encoding check covers
-          fetch-depth: ${{ matrix.project == 'tooling' && 0 || 1 }}
+          fetch-depth: ${{ matrix.project == 'tooling' && '0' || '1' }}  # a number 0 reads as false
       - name: Fetch the plan
         uses: actions/download-artifact@v4
         with:
@@ -198,6 +199,8 @@ jobs:
             docker system prune --all --force > /dev/null  # the runner's disk holds one image at a time
             echo "::endgroup::"
           done
+          # the backup image builds from its own folder, as the production Compose file builds it
+          docker build --tag logos-ci:test deploy/backup
 
   bench:
     # The recovery bench of the registry and the judge rules: simulated data, no model.

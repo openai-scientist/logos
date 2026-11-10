@@ -89,7 +89,7 @@ passes with a note to run a wider tier. In feature and critical, collecting no t
 
 | Job | What it does |
 |---|---|
-| `checks` | import rules, ruff, the lane map (`lanes.py doctor`), `check_text.py`, `check_encoding_commits.py`, `check_wheels.py`, `task verify:contract` |
+| `checks` | import rules, ruff, the lane map (`lanes.py doctor`), `check_text.py`, `check_encoding_commits.py`, `check_wheels.py`, `check_conventions.py`, `task verify:contract` |
 | `plan` | the feature tier against the base branch on a pull request, critical on every other event; whether the recovery bench runs |
 | `test (<project>)` | one job per selected project from the saved plan (`lanes.py run --plan plan.json --project P`) |
 | `images` | builds every Dockerfile, the runner's sandbox included, one after the other |

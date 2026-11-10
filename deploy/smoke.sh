@@ -14,7 +14,7 @@
 #   DOKPLOY_URL, DOKPLOY_API_KEY, DOKPLOY_COMPOSE_ID   needed for a rollback
 #   SMOKE_TIMEOUT        seconds to wait for both probes (default 300)
 #   SMOKE_INTERVAL       seconds between two tries (default 5, at least 1)
-#   SMOKE_SETTLE        seconds to wait before the first try, so the old stack is not probed
+#   SMOKE_SETTLE         seconds to wait before the first try, so the old stack is not probed
 #                        (default 30)
 #   SMOKE_DRY_RUN=1      print each Dokploy action in place of calling Dokploy
 #   SMOKE_CURL           command that replaces curl (for tests)

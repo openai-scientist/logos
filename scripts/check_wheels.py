@@ -33,7 +33,9 @@ def data_files() -> dict[Path, list[str]]:
 
 
 def problems(project: Path, wanted: list[str], out: Path) -> list[str]:
-    name = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))["project"]["name"]
+    name = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "name"
+    ]
     subprocess.run(
         ["uv", "build", "--package", name, "--wheel", "--out-dir", str(out / name)],
         cwd=ROOT,

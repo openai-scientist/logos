@@ -3,7 +3,7 @@
     python -m logos_eval.latency --out DIR [--rows 1000 10000] [--columns 20 170] [--threads N]
                                  [--min-free-gb 3]
 
-Run it alone, through ``suite-lock.sh``. Before each cell it stops when the free memory is below
+Run it alone, with no test suite at the same time. Before each cell it stops when the free memory is below
 ``--min-free-gb``, so a grid cut short is reported as such. Writes ``latency.json`` and prints the
 table of the groups that miss their target (``targets.py``)."""
 

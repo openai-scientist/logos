@@ -22,7 +22,7 @@ services/   management (the Platform), oversight (the AI PI), runner (computes n
 eval/       scored benches with real models (logos_eval)
 scripts/    workspace tooling (lanes.py: the test selector)
 deploy/     Compose files of the whole stack
-docs/       architecture.md, testing.md
+docs/       architecture.md, testing.md, known-limits.md, privacy.md
 ```
 
 ## Verify
@@ -214,3 +214,31 @@ Frontend impact: none. | Frontend impact: <what the frontend can notice>
 The benches in `eval/` call real models and spend quota. Run one only when asked, and never while
 a live run shares the same model gateway. `task bench:recovery` is not one of them: it uses
 simulated data and no model.
+
+## Repository layer (`.github`, Taskfiles, Dockerfiles, ignore files, env examples)
+
+One pattern for each kind of file. `scripts/check_conventions.py` (CI `checks`) enforces the
+workflow, Taskfile, Dockerfile and ignore-file rules.
+
+- **Workflows.** CI is one workflow, `ci.yml`; deploy is `deploy.yml`. A job name is lowercase,
+  with a matrix value in parentheses (`test (<project>)`). Every step has a short sentence-case
+  name. An action is used at its major tag (`actions/checkout@v4`). A new check is a step of
+  `checks` or a job that `gate` needs, never a new workflow.
+- **Taskfiles.** A task name is lowercase, `group:name` (`test:light`, `bench:recovery`). Every
+  task has a `desc` that starts with a capital and says what it does and when to run it. No task
+  only renames another task or chains existing ones.
+- **Dockerfiles.** Every base image is pinned by digest. A Python image builds in two stages from
+  the same `python:3.12-slim-bookworm` digest: `builder` runs `uv sync --frozen --no-dev
+  --no-editable --package <project>` with uv copied from the one pinned uv image, `runtime`
+  copies the environment. The last stage runs as a user that is not root (`USER app`); an image
+  that must run as root is named in `ROOT_USER` of the check with its reason. A new Dockerfile
+  goes into the `images` job of `ci.yml`, and into `deploy.yml` when it is deployed.
+- **Ignore files.** `.gitignore` and `.dockerignore` keep env files (`.env`, `.env.*`,
+  `*.env.local`; `.env.example` stays) and `plans/` out; `.dockerignore` keeps `.git` and caches
+  out too. A pattern that can match nothing is removed.
+- **Env examples.** `services/management/.env.example` lists every field of the Platform's
+  `Settings`; `deploy/.env.example` lists every variable `deploy/docker-compose.prod.yml` reads.
+  Each variable or group has one `#` line above it, and a placeholder is plainly fake.
+- **Check scripts.** A check is `scripts/check_<what>.py`: a docstring with its command,
+  `problem: ...` lines and a non-zero exit on any problem, and tests in `scripts/tests` with a
+  case that shows it catches a violation.
