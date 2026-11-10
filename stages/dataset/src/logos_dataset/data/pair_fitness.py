@@ -330,9 +330,14 @@ def _strength(
     return PairDimension(status="ok", reason=text), False
 
 
+def named_columns(kind: str, columns: Sequence[str]) -> list[str]:
+    """The columns a finding or an anomaly of ``kind`` may be about: for a unit anomaly only the
+    first, the column that may be mismeasured; the second only groups or orders the rows."""
+    return list(columns[:1] if kind in _FIRST_COLUMN_CHECKS else columns)
+
+
 def _touches(finding: Finding, exposure: str, outcome: str) -> bool:
-    first = finding.check_id in _FIRST_COLUMN_CHECKS
-    named = set(finding.columns[:1] if first else finding.columns)
+    named = set(named_columns(finding.check_id, finding.columns))
     if finding.check_id in _RELATION_CHECKS:
         return {exposure, outcome} <= named
     return bool({exposure, outcome} & named)

@@ -7,6 +7,7 @@ from typing import Any
 
 from logos_contract.handoff import Fitness
 
+from logos_dataset.data.pair_fitness import named_columns
 from logos_dataset.data.recipe import UNCONFIRMED_RULE
 from logos_dataset.data.split import SplitDecision
 
@@ -79,6 +80,25 @@ def _column_reason(anomalies: Sequence[Mapping[str, Any]]) -> str:
     return "; ".join(a["text"] for a in anomalies[:_SHOWN])
 
 
+def _by_role(question_map: Sequence[Mapping[str, Any]], chosen: Any) -> str:
+    """Which columns measure the exposure and the outcome among the rows ``chosen`` keeps, as
+    "RemoteWork and WorkExp measure the exposure, and JobSat measures the outcome"; empty for
+    none."""
+    parts = []
+    for role in ("exposure", "outcome"):
+        columns = sorted(
+            {
+                str(r["column"])
+                for r in question_map
+                if r["kind"] == role and r.get("column") and chosen(r)
+            }
+        )
+        if columns:
+            verb = "measures" if len(columns) == 1 else "measure"
+            parts.append(f"{' and '.join(columns)} {verb} the {role}")
+    return ", and ".join(parts)
+
+
 #: Exploration rows serve no confirmatory question, so a table without them is no less fit for one.
 _STATED_ONLY = frozenset({"no_exploration_rows"})
 #: Limits every question on this source carries: a reader finds those of the question first.
@@ -123,8 +143,9 @@ def fitness(
     the question's columns. A rule in ``_STATED_ONLY`` is stated with its reason and leaves the
     verdict as it was. A population row says who the question is about: while the researcher has
     not confirmed it (``coverage_by``) the verdict carries ``population_unconfirmed``, and a
-    population no column covers carries ``population_gap``. A map with no population row states
-    nothing about it.
+    population no column covers carries ``population_gap``, and a proxy population with no level
+    chosen, which keeps every row, carries ``population_not_narrowed``. A map with no population
+    row states nothing about it.
     """
     reasons: list[str] = []
     rules: list[str] = []
@@ -203,7 +224,11 @@ def fitness(
         rules.append("repeated_units")
         reasons.append(_repeat_reason(repeated))
     in_question = {r.get("column") for r in question_map} - {None}
-    of_question = [a for a in anomalies if set(a.get("columns", [])) & in_question]
+    of_question = [
+        a
+        for a in anomalies
+        if set(named_columns(a.get("kind", ""), a.get("columns", []))) & in_question
+    ]
     for kind, reason in (
         ("near_copy", _near_copy_reason),
         ("scale_shift", _scale_shift_reason),
@@ -223,27 +248,34 @@ def fitness(
         rules.append("gap_unconfirmed")
         reasons.append(
             f"a model reports that no column covers the {' and '.join(stated_gaps)}; the "
-            "researcher has not approved the question map, so the table is not rejected for it"
+            "researcher has not confirmed it, so the table is not rejected for it"
         )
-    if any(r["kind"] in ("exposure", "outcome") and r["coverage"] == "proxy" for r in question_map):
+    if proxies := _by_role(question_map, lambda r: r["coverage"] == "proxy"):
         rules.append("proxy")
-        reasons.append("a proxy stands for the exposure or outcome")
-    if any(
-        r["kind"] in ("exposure", "outcome")
-        and r["coverage"] in ("exact", "derived")
-        and r.get("coverage_by") != "researcher"
-        for r in question_map
+        reasons.append(f"{proxies} only approximately")
+    if read := _by_role(
+        question_map,
+        lambda r: r["coverage"] in ("exact", "derived") and r.get("coverage_by") != "researcher",
     ):
         rules.append("coverage_unconfirmed")
-        reasons.append(
-            "that these columns measure the exposure and the outcome is the model's reading; the "
-            "researcher has not approved the question map"
-        )
+        reasons.append(f"the model reads that {read}; the researcher has not confirmed it")
     populations = [r for r in question_map if r["kind"] == "population"]
     if any(r["coverage"] == "gap" for r in populations):
         rules.append("population_gap")
         reasons.append(
             "no column says who the question is about, so the result speaks for the whole table"
+        )
+    if unnarrowed := sorted(
+        {
+            str(r.get("column"))
+            for r in populations
+            if r["coverage"] == "proxy" and not r.get("levels")
+        }
+    ):
+        rules.append("population_not_narrowed")
+        reasons.append(
+            f"{', '.join(unnarrowed)} only approximates who the question is about and no level of "
+            "it is chosen, so the result speaks for every row of the table"
         )
     if unconfirmed := sorted(
         {

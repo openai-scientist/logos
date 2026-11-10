@@ -17,6 +17,7 @@ from logos_dataset.tools.sources import JOIN_PUBLIC_DATA
 from logos_dataset.workspace import dictionary_of, put, put_anomalies, survey_design
 from tests.support import (
     as_researcher,
+    asks,
     call,
     confirmed,
     held_values,
@@ -420,7 +421,7 @@ def test_a_level_hidden_among_merged_values_cannot_be_called_absent(state):
 
 def test_a_check_runs_once_and_its_id_is_taken(state):
     ctx, ws = state
-    args = {"kind": "not_greater", "columns": ["YearsCode", "WorkExp"], "source_mark": "model"}
+    args = {"kind": "not_greater", "columns": ["WorkExp", "YearsCode"], "source_mark": "model"}
     first = one_check(ctx, ws, id="order", **args)
     assert first["ok"] and first["accepted"][0]["status"]
     refused(one_check(ctx, ws, id="order", **args), "exists")
@@ -492,6 +493,7 @@ def test_a_recipe_step_replays_to_the_same_hash(state):
 
 def test_map_question_refusals(state):
     ctx, ws = state
+    asks(ws, "How does remote work relate to pay?")
     gap_with_column = [{"label": "a", "kind": "exposure", "columns": ["Pay"], "coverage": "gap"}]
     refused(
         call(
@@ -548,6 +550,7 @@ def _step_on_pay(ws, kind: str) -> None:
 
 def _pay_as_exposure(ctx, ws):
     requirement = {"label": "e", "kind": "exposure", "columns": ["Pay"], "coverage": "exact"}
+    asks(ws, "How does pay relate to job satisfaction?")
     return call(
         ctx,
         ws,
@@ -650,6 +653,7 @@ def test_define_outcome_guard_and_tool(state):
         other = ActionType(name="dataset.other", group=ActionGroup.content_judgment)
         assert outcome_guard(other, {"column": "Nope"}) is None
     meanings(ws)
+    asks(ws, "How does remote work relate to pay?")
     call(
         ctx,
         ws,
@@ -673,6 +677,7 @@ def test_a_column_that_repeats_the_outcome_is_flagged_as_leakage(tmp_path):
     frame["Twin"] = frame["JobSat"]
     ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
     meanings(ws)
+    asks(ws, "How does remote work relate to pay?")
     call(
         ctx,
         ws,
@@ -1141,6 +1146,22 @@ def test_a_dictionary_range_on_a_text_column_is_refused_so_no_check_is_stuck_red
     found = one_row(ctx, ws, column="RemoteWork", min=0, max=9, rule_source=source, **quote)
     assert "reads no row" in str(found["refused"])
     assert "range:RemoteWork" not in ws.get("data_checks")["runs"]
+
+
+def test_a_range_on_numbers_written_as_text_with_a_few_labels_reads_the_numbers(tmp_path):
+    from tests.fixtures import pair
+
+    years = ["Less than 1 year", "More than 50 years", *(str(n) for n in range(1, 21))]
+    frame = pair.primary_frame()
+    frame["YearsPro"] = [years[i % len(years)] for i in range(len(frame))]
+    ctx, ws = prepared(tmp_path, validation=False, primary=frame.to_csv(index=False).encode())
+    meanings(ws)
+    card = next(v for v in ws.get("data_card")["variables"] if v["name"] == "YearsPro")
+    assert card["summary"].get("median") is None  # control: the profile read the column as text
+    found = one_row(ctx, ws, column="YearsPro", min=0, max=50, rule_source="model")
+    assert not found.get("refused"), found
+    run = ws.get("data_checks")["runs"]["range:YearsPro"]
+    assert run["rows_checked"] > 0 and run["failing"] == 0
 
 
 @pytest.mark.parametrize(

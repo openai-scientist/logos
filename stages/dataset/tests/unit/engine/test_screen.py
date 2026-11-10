@@ -17,7 +17,7 @@ from logos_tables.relations import UNKNOWN_COLUMN
 from logos_dataset import derived, screen, tables
 from logos_dataset.handoff import build_snapshot
 from logos_dataset.workspace import findings_of, put, put_anomalies
-from tests.support import call, confirmed, meanings, one_check, prepared, stated
+from tests.support import asks, call, confirmed, meanings, one_check, prepared, stated
 
 
 def _table() -> pd.DataFrame:
@@ -31,7 +31,9 @@ def _table() -> pd.DataFrame:
 
 def _prepared(folder, frame: pd.DataFrame, fresh: bool = False):
     primary = frame.to_csv(index=False).encode()
-    return prepared(folder, validation=False, primary=primary, fresh=fresh)
+    ctx, ws = prepared(folder, validation=False, primary=primary, fresh=fresh)
+    asks(ws, _question_args()["question"])
+    return ctx, ws
 
 
 def _with_question(ws) -> None:
@@ -295,6 +297,7 @@ def test_a_failed_split_does_not_keep_the_findings_of_the_old_map(tmp_path, monk
         {"label": "e", "kind": "exposure", "columns": ["x"], "coverage": "exact"},
         {"label": "o", "kind": "outcome", "columns": ["y"], "coverage": "exact"},
     ]
+    asks(ws, "How does x relate to y?")
     with pytest.raises(StepError):
         call(
             ctx,
@@ -708,9 +711,11 @@ def test_a_refresh_puts_the_gap_of_a_check_that_broke_and_takes_an_older_one_awa
     assert not [g for g in _card_gaps(ws) if g.startswith("The screening check")]
 
 
+MEASUREMENT_ANOMALIES = {"near_copy", "scale_shift", "unit_break", "mixed_unit"}
+
+
 def _uncompared(ws) -> list[dict]:
-    names = set(screen.MEASUREMENT_ANOMALIES)
-    return [s for s in ws.get(screen.SKIPPED_CHECKS) if s["check_id"] in names]
+    return [s for s in ws.get(screen.SKIPPED_CHECKS) if s["check_id"] in MEASUREMENT_ANOMALIES]
 
 
 def test_the_numeric_columns_past_the_compared_ones_are_named_and_a_refresh_keeps_them(
@@ -724,7 +729,7 @@ def test_the_numeric_columns_past_the_compared_ones_are_named_and_a_refresh_keep
         settings={"numeric_compare_max": 2},
     )
     found = _uncompared(ws)
-    assert {s["check_id"] for s in found} == set(screen.MEASUREMENT_ANOMALIES)
+    assert {s["check_id"] for s in found} == MEASUREMENT_ANOMALIES
     assert all(s["columns"] == ["z", "w"] for s in found)
     _with_question(ws)
     _serving(monkeypatch, frame)
@@ -738,6 +743,30 @@ def test_a_table_too_short_for_the_anomalies_of_measurement_names_every_numeric_
     (tmp_path / "long").mkdir()
     _, long = _prepared(tmp_path / "long", _table(), fresh=True)
     assert _uncompared(long) == []  # positive control: a table long enough names none
+
+
+def _money_by_currency() -> bytes:
+    """An amount whose typical value is 50 in two currencies, 600 in one and 20000 in another."""
+    rng = np.random.default_rng(3)
+    typical = {"USD": 50, "EUR": 45, "INR": 600, "KRW": 20000}
+    currency = rng.choice(list(typical), 600)
+    amount = np.array([typical[c] for c in currency]) * rng.lognormal(0, 0.4, 600)
+    return pd.DataFrame({"Amount": amount, "Currency": currency}).to_csv(index=False).encode()
+
+
+def test_the_ratio_of_the_settings_decides_when_an_amount_may_be_in_many_units(tmp_path):
+    primary = _money_by_currency()
+    _, ws = prepared(tmp_path, validation=False, primary=primary)
+    (found,) = [a for a in ws.get("anomalies") if a["kind"] == "mixed_unit"]
+    assert found["columns"] == ["Amount", "Currency"] and found["ratio"] > 100
+    (tmp_path / "strict").mkdir()
+    _, strict = prepared(
+        tmp_path / "strict",
+        validation=False,
+        primary=primary,
+        settings={"mixed_unit_ratio": found["ratio"] * 2},
+    )
+    assert not [a for a in strict.get("anomalies") if a["kind"] == "mixed_unit"]
 
 
 def test_a_small_count_of_changed_text_cells_is_hidden_in_the_anomaly(tmp_path):
@@ -783,7 +812,7 @@ def test_mapping_the_question_and_defining_the_outcome_screen_the_table_once(tmp
     screen.settle(ctx, ws)
     screen.settle(ctx, ws)
     assert len(asked) == 1
-    assert ws.get(screen.SCREENED_INPUTS) not in (None, "due")
+    assert ws.get(screen.SCREENED_INPUTS) is not None and not screen.is_due(ws)
 
 
 def test_a_reader_after_the_deferring_calls_finds_the_findings_of_the_final_question(
@@ -812,7 +841,7 @@ def test_a_question_with_no_chosen_outcome_waits_for_it_before_the_screening(tmp
     call(ctx, ws, "map_question", **_question_args())
     screen.settle(ctx, ws)  # what a tool or the check of the contract runs first
     assert asked == []
-    assert ws.get(screen.SCREENED_INPUTS) == "due"
+    assert screen.is_due(ws)
     call(ctx, ws, "define_outcome", column="y")
     screen.settle(ctx, ws)
     assert len(asked) == 1
@@ -823,7 +852,38 @@ def test_a_screening_left_due_by_a_stop_is_done_when_the_next_step_starts(tmp_pa
     meanings(ws)
     call(ctx, ws, "map_question", **_question_args())
     call(ctx, ws, "define_outcome", column="y")
-    assert ws.get(screen.SCREENED_INPUTS) == "due"
+    assert screen.is_due(ws)
     screen.settle(ctx, ws)  # what the check of the contract runs first
-    assert ws.get(screen.SCREENED_INPUTS) != "due"
+    assert not screen.is_due(ws)
     assert any(f["id"].startswith(screen.PREFIX) for f in findings_of(ws))
+
+
+def _mapped(ctx, ws, exposure: str = "x", *more: dict) -> None:
+    args = _question_args()
+    args["requirements"][0]["columns"] = [exposure]
+    args["requirements"] += list(more)
+    assert "error" not in call(ctx, ws, "map_question", **args)
+
+
+def test_a_screening_of_the_same_inputs_is_not_done_again(tmp_path, monkeypatch):
+    ctx, ws = _prepared(tmp_path, _table(), fresh=True)
+    meanings(ws)
+    asked = _screenings(monkeypatch)
+    _mapped(ctx, ws)
+    call(ctx, ws, "define_outcome", column="y")
+    screen.settle(ctx, ws)
+    found = findings_of(ws)
+    _mapped(ctx, ws)  # the same question again
+    assert screen.is_due(ws)
+    screen.settle(ctx, ws)
+    assert len(asked) == 1 and not screen.is_due(ws) and findings_of(ws) == found
+    # a column that only says who the question is about is a filter: it screens nothing
+    _mapped(
+        ctx, ws, "x", {"label": "who", "kind": "population", "columns": ["w"], "coverage": "proxy"}
+    )
+    assert [r["column"] for r in ws.get("question_map") if r["kind"] == "population"] == ["w"]
+    screen.settle(ctx, ws)
+    assert len(asked) == 1
+    _mapped(ctx, ws, "z")  # control: another exposure is screened again
+    screen.settle(ctx, ws)
+    assert len(asked) == 2

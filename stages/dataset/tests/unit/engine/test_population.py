@@ -7,7 +7,7 @@ from logos_engine.harness import bound_workspace
 from logos_dataset import handoff
 from logos_dataset.workspace import put, question_rows
 from tests.fixtures import pair
-from tests.support import call, held_values, meanings, prepared
+from tests.support import asks, call, held_values, meanings, prepared
 
 EXPOSURE = {"label": "e", "kind": "exposure", "columns": ["RemoteWork"], "coverage": "exact"}
 OUTCOME = {"label": "o", "kind": "outcome", "columns": ["JobSat"], "coverage": "exact"}
@@ -27,6 +27,7 @@ def state(tmp_path):
 
 
 def _map(ctx, ws, *requirements, question=QUESTION, exposure=EXPOSURE):
+    asks(ws, question)
     return call(
         ctx,
         ws,

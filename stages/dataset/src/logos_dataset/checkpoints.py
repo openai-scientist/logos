@@ -165,6 +165,16 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="The links are saved and the columns take their roles from them.",
         risk="A stand-in column that measures something else can change what the question means.",
     ),
+    "dataset.ask_population": Checkpoint(
+        decides="Say who your question is about.",
+        why="The result speaks only for the people you choose, so this choice sets whom every "
+        "later stage can make a claim about.",
+        if_approved="The people you choose become the population of your question. The table "
+        "keeps every row, and code counts the rows of that population.",
+        risk="A column that only looks like the right one can narrow the question to the wrong "
+        "people.",
+        otherwise="Take the first option, and the run records that you did not confirm it.",
+    ),
     "dataset.define_outcome": Checkpoint(
         idea=(
             "A study answers one question about one outcome, so you name it before you see "

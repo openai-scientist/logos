@@ -16,7 +16,7 @@ from logos_tables.checks import compile_dictionary
 from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
-from logos_dataset import describe
+from logos_dataset import describe, population
 from logos_dataset.data.recipe import recipe_refusal
 from logos_dataset.derived import (
     CODE_ORIGIN,
@@ -32,6 +32,7 @@ from logos_dataset.tools.cleaning import AnswerWordArgs, RequirementArgs
 from logos_dataset.tools.common import numeric_columns
 from logos_dataset.tools.dictionary import DescribeArgs, undescribed
 from logos_dataset.tools.fitness import AcceptArgs
+from logos_dataset.tools.population import AskPopulationArgs
 from logos_dataset.tools.public import gap_labels, searched_gaps, searches
 from logos_dataset.words import open_words
 from logos_dataset.workspace import (
@@ -58,6 +59,12 @@ _SHA = re.compile(r"[a-f0-9]{64}")
 _DIMENSIONS = ("completeness", "validity", "consistency", "uniqueness")
 _RULE_FIELDS = ("min", "max", "levels", "unique")
 _SHOWN_PROBLEMS = 3
+#: How the agent corrects the rule of a check that fails on many rows, by where the check came
+#: from; a rule the table itself suggested has no author to correct it, only the researcher.
+_CORRECTED_BY = {
+    "proposed": "correct its rule with replace_check, or ",
+    "dictionary": "correct the rule of its dictionary row with set_dictionary_row, or ",
+}
 
 
 def _red(problems: list[str]) -> CheckResult:
@@ -375,7 +382,16 @@ def check_question_map(ws: Workspace) -> CheckResult:
         proposed = {q["id"] for q in (ws.get("questions") or {}).get("questions", [])}
         if is_exploring(ws) and outcome.get("question_id") not in proposed:
             problems.append("no proposed question is chosen")
+    if population.pending(ws):
+        problems.append("the researcher has not been asked who the question is about")
     return _red(problems)
+
+
+def population_call(ws: Workspace) -> tuple[str, AskPopulationArgs] | None:
+    """The question to the researcher about who the question is about, once the map is stored and
+    a column lists a label of the question: code makes it, and the answer sets the population
+    row."""
+    return ("ask_population", AskPopulationArgs()) if population.pending(ws) else None
 
 
 def check_split(ws: Workspace) -> CheckResult:
@@ -473,7 +489,11 @@ def check_data_checks(ws: Workspace) -> CheckResult:
         )
     )
     problems += _unexamined(ws, entries)
-    problems += [wide["text"] for wide in wide_failures(ws)]
+    problems += [
+        f"check {wide['id']}, {wide['text']}; {_CORRECTED_BY.get(wide['origin'], '')}ask the "
+        "researcher with confirm_rule"
+        for wide in wide_failures(ws)
+    ]
     problems.append(
         _named(
             "these checks read no row, so they cover nothing; set the rule on a column that "

@@ -101,6 +101,22 @@ def _held_levels(found: dict[str, Any], min_cell: int) -> str:
     return ", ".join(parts)
 
 
+def _holds_numbers(found: dict[str, Any]) -> bool:
+    """Whether a range reads any row of the column: the profile read numbers in it, or a value
+    the card lists is a number, as a range check reads a cell."""
+    if (found.get("summary") or {}).get("median") is not None:
+        return True
+    for x in found.get("values") or []:
+        if x.get("missing"):
+            continue
+        try:
+            float(str(x["value"]))
+        except ValueError:
+            continue
+        return True
+    return False
+
+
 def _range_refusal(found: dict[str, Any], low: float | None, high: float | None) -> str | None:
     """Why the file contradicts a range rule: half of the column or more lies outside it."""
     summary = found.get("summary") or {}
@@ -143,6 +159,22 @@ def _label_refusal(found: dict[str, Any], levels: list[Any] | None, min_cell: in
     return None
 
 
+#: The marks of a rule no passage backs. Such a rule that fails on more than
+#: ``check_fail_share_max`` of the rows it reads is not kept: a wrong rule is far likelier than
+#: that many wrong values, and a rule left standing keeps the data checks open.
+UNBACKED_MARKS = ("model", "file")
+
+
+def wide_rule_refusal(held: str, mark: str) -> str:
+    """Why a rule marked ``mark`` is not kept when ``held`` (a count from code) fail it."""
+    return (
+        f"{held} fail this rule, more than check_fail_share_max of the rows it reads, so a rule "
+        f"marked {mark} is not kept: a column that many rows leave empty takes no not_missing "
+        "check, a range or levels holds the values the file holds, and a rule the documentation "
+        "states is marked codebook with its quote"
+    )
+
+
 def rule_refusal(
     ws: Workspace,
     column: str,
@@ -160,12 +192,13 @@ def rule_refusal(
     does not hold is refused unless a codebook states it (a level nobody chose is still a level of
     the scale) or the card merges rare values, which may hide it. A range on a column
     the profile read no number in reads no row, whatever its source: it would cover nothing, and
-    no tool takes a dictionary rule back."""
+    no tool takes a dictionary rule back. A text column whose values are numbers but for a few
+    labels ("Less than 1 year") holds numbers, and a range reads them."""
     variables = (ws.get("data_card") or {}).get("variables") or []
     found = next((v for v in variables if v["name"] == column), {})
     if not found:
         return None
-    if (low is not None or high is not None) and (found.get("summary") or {}).get("median") is None:
+    if (low is not None or high is not None) and not _holds_numbers(found):
         return (
             f"a range reads no row of {column}: the file holds no numbers there, so the rule "
             "covers nothing and is not kept; a categorical column takes levels"

@@ -50,6 +50,30 @@ def _covariate(column):
     return {"label": "c", "kind": "covariate", "columns": [column], "coverage": "exact"}
 
 
+OWN = "How does the work setting relate to job satisfaction?"
+OTHER = "Among developers, is remote work associated with pay?"
+OTHER_MAP = [
+    {"label": "e", "kind": "exposure", "columns": ["RemoteWork"], "coverage": "exact"},
+    {"label": "o", "kind": "outcome", "columns": ["Pay"], "coverage": "exact"},
+]
+
+
+def test_the_researchers_own_question_is_mapped_word_for_word(state):
+    ctx, ws = state
+    found = call(ctx, ws, "map_question", question=OTHER, requirements=OTHER_MAP)
+    assert found["error"].endswith(f"map it as the researcher wrote it: {OWN}")
+    assert not ws.get("question_map")  # nothing of the other question is stored
+    # control: case, spacing and punctuation leave the researcher's words as they are
+    same = "  how does the WORK setting relate to job satisfaction "
+    assert call(ctx, ws, "map_question", question=same, requirements=OTHER_MAP)["ok"]
+
+
+def test_a_run_that_explores_the_dataset_maps_the_question_it_chose(tmp_path):
+    ctx, ws = prepared(tmp_path, validation=False, kind="explore_dataset")
+    meanings(ws)
+    assert call(ctx, ws, "map_question", question=OTHER, requirements=OTHER_MAP)["ok"]
+
+
 def test_a_mapped_column_takes_the_role_of_its_requirement_over_an_earlier_one(state):
     ctx, ws = state
     with_row(ws, "RemoteWork", role="covariate")
@@ -234,7 +258,7 @@ def test_a_max_below_the_min_the_row_holds_is_refused(state):
 
 def test_a_codebook_mark_for_uniqueness_needs_a_passage_that_says_so(state):
     ctx, ws = state
-    key = "JobSat"
+    key = "ResponseId"
     quote = stated(ws, "various codes")
     result = one_row(ctx, ws, column=key, unique=True, rule_source="codebook", quote=quote)
     assert "unique" in result["accepted"][0]["note"]
@@ -261,7 +285,7 @@ def test_both_notes_of_an_entry_reach_the_agent(state):
     lowered = one_row(
         ctx,
         ws,
-        column="RemoteWork",
+        column="ResponseId",
         unique=True,
         rule_source="codebook",
         quote=quote,

@@ -142,3 +142,32 @@ def test_a_rule_the_table_suggested_does_not_cover_a_question_column(planted):
     problem = items.check_data_checks(ws)
     assert not problem.ok
     assert "RemoteWork" in problem.reason.split("no data check covers these question columns")[-1]
+
+
+def _searches(monkeypatch) -> list:
+    """The searches for rules between columns asked from here on."""
+    from logos_dataset import tables
+
+    asked: list = []
+    real = tables.answered
+
+    def spy(run, held, source, calls, recipe=None):
+        asked.extend(c for c in calls if c.op == "cross_rules")
+        return real(run, held, source, calls, recipe)
+
+    monkeypatch.setattr(tables, "answered", spy)
+    return asked
+
+
+def test_who_the_question_is_about_searches_no_rule_again(clean, monkeypatch):
+    ctx, ws = clean
+    asked = _searches(monkeypatch)
+    rows = ws.get("question_map")
+    who = {**rows[0], "kind": "population", "column": "Employment", "levels": ["Employed"]}
+    put(ws, "question_map", [*rows, who])
+    derived.refresh_cross_rules(ctx, ws)
+    assert asked == []  # a population filter anchors no rule
+    covariate = {**rows[0], "kind": "covariate", "column": "Employment"}
+    put(ws, "question_map", [*rows, covariate])
+    derived.refresh_cross_rules(ctx, ws)
+    assert len(asked) == 1  # control: a column the analysis reads is searched

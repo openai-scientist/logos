@@ -25,6 +25,7 @@ from logos_dataset.workspace import PRIMARY, dictionary_of, put, put_anomalies
 from tests.fixtures import pair
 from tests.support import (
     as_researcher,
+    asks,
     call,
     confirmed,
     held_values,
@@ -403,6 +404,7 @@ def test_only_a_map_the_researcher_approved_clears_the_coverage_limit(state, app
 def test_a_map_without_an_exposure_is_red(state):
     ctx, ws = state
     meanings(ws)
+    asks(ws, "What is the level of job satisfaction?")
     call(
         ctx,
         ws,
@@ -559,6 +561,21 @@ def test_a_check_that_fails_on_many_rows_keeps_the_item_red_and_states_the_numbe
     assert wide["text"] in red(items.check_data_checks, ws)
 
 
+@pytest.mark.parametrize(
+    ("origin", "way"),
+    [("proposed", "replace_check"), ("dictionary", "set_dictionary_row"), ("code", None)],
+)
+def test_a_widely_failing_check_is_named_with_the_ways_to_settle_it(state, origin, way):
+    _, ws = state
+    _one_failing_check(ws, 16807, 33780)
+    stored = ws.get("data_checks")
+    put(ws, "data_checks", {**stored, "checks": [{**stored["checks"][0], "origin": origin}]})
+    reason = red(items.check_data_checks, ws)
+    assert "check levels:RemoteWork," in reason and "confirm_rule" in reason
+    corrections = [w for w in ("replace_check", "set_dictionary_row") if w in reason]
+    assert corrections == ([way] if way else [])
+
+
 def test_a_check_that_fails_on_few_rows_is_not_a_wide_failure(state):
     _, ws = state
     _one_failing_check(ws, 42, 42893)
@@ -711,6 +728,7 @@ def _not_fit(ctx, ws):
     mapped(ctx, ws)
     _set_attributes(ctx, ws, larger_set="all adults")
     with as_researcher():  # a gap only a model names is a limit; the researcher's makes it not fit
+        asks(ws, "How does resting blood pressure relate to job satisfaction?")
         call(
             ctx,
             ws,
@@ -830,13 +848,14 @@ def test_code_asks_for_acceptance_only_of_a_not_fit_verdict_with_complete_attrib
     assert name == "accept_fitness" and args.model_dump() == {}
 
 
-def test_the_dictionary_the_recipe_and_the_fitness_items_are_repaired_by_a_call_of_code():
+def test_the_dictionary_the_recipe_the_map_and_the_fitness_items_are_repaired_by_a_call_of_code():
     from logos_dataset.engine import CONTRACT
 
     keyed = {i.key: i.by_code for i in CONTRACT if i.by_code is not None}
     assert keyed == {
         "dictionary": items.dictionary_call,
         "cleaning_recipe": items.requirement_call,
+        "question_map": items.population_call,
         "fitness": items.fitness_call,
     }
 
@@ -1039,6 +1058,8 @@ def test_the_prelude_states_each_numeric_oddity_without_an_estimate():
     )
     by_kind = {a["kind"]: a for a in found}
     assert by_kind["mixed_unit"]["columns"] == ["Pay", "Currency"]
+    assert by_kind["mixed_unit"]["id"] == "units:Pay:by:Currency"
+    assert by_kind["mixed_unit"]["ratio"] == 386.0  # the card reads it when Pay is the outcome
     assert "about 386 times" in by_kind["mixed_unit"]["text"]
     assert (
         "suggests it" in by_kind["mixed_unit"]["text"]
@@ -1230,6 +1251,7 @@ def test_a_missing_code_for_a_word_can_be_taken_back_so_its_column_can_be_asked_
             "columns": ["disorder"],
             "coverage": "exact",
         }
+        asks(ws, "How does a sleep disorder relate to age?")
         return call(
             ctx,
             ws,

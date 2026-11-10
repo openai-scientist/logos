@@ -129,10 +129,17 @@ withheld too.
   (a range or levels) come with a source mark. A range or levels check follows the rules of a
   dictionary rule: a check not marked codebook that leaves out most rows of its column is refused,
   and the refusal names the values the file holds. A check that reads no row (a range on a text
-  or date column) covers nothing, so propose_check does not keep it.
-  A check that fails on more than check_fail_share_max of the rows it reads leaves this item open
-  and, on a question column, is a limit of the table, until its rule is corrected or the researcher
-  confirms it with confirm_rule.
+  or date column) covers nothing, so propose_check does not keep it. On a column of several
+  answers per row (kind multi_response), a levels check reads each answer of a cell: list the
+  answers the data card lists, not their combinations.
+  A check or dictionary rule marked model or file that fails on more than check_fail_share_max of
+  the rows it reads is not kept, and the refusal gives the counts: a column that many rows leave
+  empty takes no not_missing check, and a rule the documentation states is marked codebook with
+  its quote. Any other check that fails on more than check_fail_share_max of the rows it reads
+  leaves this item open
+  and, on a question column, is a limit of the table, until its rule is corrected (replace_check
+  for a check you proposed, set_dictionary_row for a dictionary rule) or the researcher confirms
+  it with confirm_rule. The item names the check that fails.
   Every numeric exposure, outcome or covariate has a range check with min and max, or a no_bound
   entry with a reason. Record these entries with record_no_rule, only when no bound makes sense
   for the data. Code also reports order candidates, pairs of numeric columns with the same unit
@@ -247,14 +254,19 @@ withheld too.
   the card shows it as not confirmed.
 - Question map: map the question to requirements (population, exposure, outcome, covariate), each
   with the dictionary columns that cover it and a coverage of exact, proxy, derived or gap. A gap
-  has no column. The map has at least one exposure and one outcome requirement. A population says
+  has no column. The map has at least one exposure and one outcome requirement. When the run has
+  the researcher's own question, the map takes it word for word, as intent.objective holds it; a
+  question in other words is refused, even when no column covers the researcher's. A population says
   who the question is about: an exact or derived population gives, in levels, the labels of one
   column as the data card lists them. Only a population or an exposure names levels, a label the
   column does not hold is refused, a column defines the population once, and an outcome never
-  defines it. The table keeps every row: code counts the rows of the table and of the population,
-  and a population column does not decide which rows are complete. An exposure may name levels
-  too: a column that holds a level the question does not name is never exact, so mark it derived;
-  code then records the levels nobody has placed as a plan requirement.
+  defines it. When a column of the table lists a label that shares a word with the question,
+  code asks the researcher who the question is about, and the answer replaces your population
+  row. A proxy population with no levels narrows nothing, and the verdict says the result speaks
+  for every row. The table keeps every row: code counts the rows of the table and of the
+  population, and a population column does not decide which rows are complete. An exposure may
+  name levels too: a column that holds a level the question does not name is never exact, so mark
+  it derived; code then records the levels nobody has placed as a plan requirement.
 - Outcome: define_outcome names the outcome column; the researcher approves it. When questions
   are proposed with propose_questions, it also names the chosen question. Code then flags columns
   that predict the outcome almost perfectly as leakage suspects, without an effect size.
@@ -326,6 +338,7 @@ _ON_SOURCES = [
 _BY_CODE = {
     "dictionary": items.dictionary_call,
     "cleaning_recipe": items.requirement_call,
+    "question_map": items.population_call,
     "fitness": items.fitness_call,
 }
 #: What code does when the repair of a red item has ended: a word nobody answered stays empty.
@@ -340,7 +353,7 @@ _LABELS = {
     "cleaning_recipe": "the cleaning recipe",
     "question_map": "the link between your question and the columns",
     "split": "the split of the rows",
-    "data_checks": "the data checks",
+    "data_checks": "the check of each rule on the data",
     "fitness": "the verdict on whether the data fits your question",
     "disclosure": "the data card",
     "harmonisation": "the pairing of columns with the validation source",

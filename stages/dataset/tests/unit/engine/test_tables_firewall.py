@@ -12,6 +12,7 @@ from logos_dataset.workspace import PRIMARY, put, sources_of
 from tests.support import as_researcher, call, mapped, prepared
 
 TOKEN = "Zq7-cell-token-4417"
+MEASUREMENT_ANOMALIES = {"near_copy", "scale_shift", "unit_break", "mixed_unit"}
 
 
 def test_a_clean_answer_passes_unchanged(tmp_path):
@@ -85,11 +86,11 @@ def test_a_withheld_missingness_answer_marks_the_measurement_anomalies_unchecked
 ):
     monkeypatch.setitem(ops.OPS, "missingness", lambda _frame, _args: {"first": TOKEN})
     ctx, ws = prepared(tmp_path, validation=False)
-    assert {"near_copy", "scale_shift", "unit_break"} <= set(_unchecked(ws))
+    assert set(_unchecked(ws)) >= MEASUREMENT_ANOMALIES
     with as_researcher():
         mapped(ctx, ws)
     screen.record(ws, {"screening": {"findings": [], "not_applicable": []}})
-    assert {"near_copy", "scale_shift", "unit_break"} <= set(_unchecked(ws))  # a new screening too
+    assert set(_unchecked(ws)) >= MEASUREMENT_ANOMALIES  # a new screening too
     put(ws, "findings", [])  # a finding of the fixture limits the pair before the unknown is read
     measurement = handoff.build_snapshot(ws).pair_fitness[0].measurement
     assert measurement.status == "unknown" and "near_copy" in measurement.reason
@@ -98,7 +99,7 @@ def test_a_withheld_missingness_answer_marks_the_measurement_anomalies_unchecked
 def test_a_withheld_answer_of_another_op_marks_no_measurement_anomaly(tmp_path, monkeypatch):
     monkeypatch.setitem(ops.OPS, "text_variants", lambda _frame, _args: {"first": TOKEN})
     _ctx, ws = prepared(tmp_path, validation=False)
-    assert not {"near_copy", "scale_shift", "unit_break"} & set(_unchecked(ws))
+    assert not MEASUREMENT_ANOMALIES & set(_unchecked(ws))
 
 
 @pytest.mark.parametrize("op", ["quality", "keys", "hash"])

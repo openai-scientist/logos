@@ -44,7 +44,16 @@ def test_fit():
 def test_a_coverage_the_researcher_did_not_approve_keeps_a_limit(coverage, by):
     verdict, reasons, rules = fitness(qmap(by=by, exposure=coverage), SETTLED, [], OK)
     assert verdict == Fitness.fit_with_limits and rules == ["coverage_unconfirmed"]
-    assert "has not approved" in reasons[0]
+    assert reasons == [
+        "the model reads that e measures the exposure, and o measures the outcome; the "
+        "researcher has not confirmed it"
+    ]
+
+
+def test_a_proxy_names_the_column_and_what_it_stands_for():
+    verdict, reasons, rules = fitness(qmap(exposure="proxy"), SETTLED, [], OK)
+    assert verdict == Fitness.fit_with_limits and rules == ["proxy"]
+    assert reasons == ["e measures the exposure only approximately"]
 
 
 def _with_population(by="researcher", coverage="exact"):
@@ -67,6 +76,15 @@ def test_a_population_nobody_confirmed_a_confirmed_one_and_a_gap_give_three_answ
 def test_a_derived_population_nobody_confirmed_keeps_the_limit(by):
     rules = fitness(_with_population(by=by, coverage="derived"), SETTLED, [], OK)[2]
     assert rules == ["population_unconfirmed"]
+
+
+def test_a_proxy_population_with_no_level_says_the_table_is_not_narrowed():
+    whole = _with_population(by="agent", coverage="proxy")
+    verdict, reasons, rules = fitness(whole, SETTLED, [], OK)
+    assert verdict == Fitness.fit_with_limits and rules == ["population_not_narrowed"]
+    assert "p only approximates" in reasons[0] and "every row of the table" in reasons[0]
+    narrowed = [*whole[:-1], {**whole[-1], "levels": ["dev"]}]  # control: a level is chosen
+    assert "population_not_narrowed" not in fitness(narrowed, SETTLED, [], OK)[2]
 
 
 def test_a_population_gap_does_not_make_the_data_not_fit():
@@ -317,14 +335,22 @@ def test_a_unit_break_is_a_limit_that_states_its_text():
     assert reasons == [text]
 
 
+def test_a_mixed_unit_is_a_limit_that_states_its_text():
+    text = "o may not be in one unit"
+    mixed = {"kind": "mixed_unit", "columns": ["o", "Currency"], "text": text}
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], OK, anomalies=[mixed])
+    assert verdict == Fitness.fit_with_limits and rules == ["mixed_unit"]
+    assert reasons == [text]
+
+
 def test_a_near_copy_and_a_scale_shift_are_limits_that_name_their_columns():
     copy = {"kind": "near_copy", "columns": ["o", "exam"]}
-    shift = {"kind": "scale_shift", "columns": ["midterm", "e"], "levels": ["b2"]}
+    shift = {"kind": "scale_shift", "columns": ["e", "batch"], "levels": ["b2"]}
     other = {"kind": "validity", "columns": ["x"]}
     verdict, reasons, rules = fitness(qmap(), SETTLED, [], OK, None, [copy, shift, other])
     assert verdict == Fitness.fit_with_limits and rules == ["near_copy", "scale_shift"]
     assert "o and exam" in reasons[0] and "may be leakage" in reasons[0]
-    assert "midterm where e is b2" in reasons[1] and "another unit" in reasons[1]
+    assert "e where batch is b2" in reasons[1] and "another unit" in reasons[1]
     assert fitness(qmap(), SETTLED, [], OK, None, [other]) == (Fitness.fit, [], [])
 
 
@@ -342,6 +368,14 @@ def test_a_numeric_oddity_of_columns_outside_the_question_is_no_limit(anomaly):
     assert fitness(qmap(), SETTLED, [], OK, None, [anomaly]) == (Fitness.fit, [], [])
     touching = {**anomaly, "columns": ["e", anomaly["columns"][1]], "text": "e jumps"}
     assert fitness(qmap(), SETTLED, [], OK, None, [touching])[2] == [anomaly["kind"]]
+
+
+@pytest.mark.parametrize("kind", ["scale_shift", "unit_break", "mixed_unit"])
+def test_a_unit_oddity_whose_grouping_column_is_in_the_question_is_no_limit(kind):
+    grouped = {"kind": kind, "columns": ["pay", "e"], "levels": ["b2"], "text": "pay jumps"}
+    assert fitness(qmap(), SETTLED, [], OK, None, [grouped]) == (Fitness.fit, [], [])
+    measured = {**grouped, "columns": ["e", "Currency"]}  # control: the measured column is asked
+    assert fitness(qmap(), SETTLED, [], OK, None, [measured])[2] == [kind]
 
 
 def test_a_check_that_fails_widely_on_a_question_column_is_a_limit_with_its_numbers():

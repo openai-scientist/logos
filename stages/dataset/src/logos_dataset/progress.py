@@ -1,4 +1,5 @@
-"""What the stage says while code computes over a table, so that a long computation is not silence.
+"""What the stage says while code computes over a table or waits for a model to describe the
+columns, so that a long wait is not silence.
 
 A computation that ends within ``progress_every_seconds`` says nothing. A longer one says so at
 that interval and once more when it ends, whether it worked or not. It runs inside a step or a
@@ -17,10 +18,12 @@ from logos_dataset.names import ENGINE_KEY
 
 PROGRESS = f"{ENGINE_KEY}.progress"
 READING = "reading"  # the task of reading a file and describing its columns
+DESCRIBING = "describing"  # the task of a model writing what the columns mean
 _RUNNING = "running"
 _DONE = "done"
 _WORDS = {
     READING: "Reading the file and describing its columns",
+    DESCRIBING: "A model is writing what the columns mean",
     "quality": "Measuring the quality of each column",
     "missingness": "Looking for odd numbers in the columns",
     "text_variants": "Looking for odd characters in the text",

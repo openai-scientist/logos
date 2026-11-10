@@ -143,8 +143,8 @@ def test_a_check_on_two_columns_names_both(state):
     ctx, ws = state
     quote = _about("Pay", _top(ws))
     args = {"kind": "not_greater", "params": {}, "source_mark": "codebook", "quote": quote}
-    outcome = one_check(ctx, ws, columns=["Pay", "JobSat"], id="pair", **args)
-    assert "does not name Pay, JobSat" in outcome["accepted"][0]["note"]
+    outcome = one_check(ctx, ws, columns=["JobSat", "Pay"], id="pair", **args)
+    assert "does not name JobSat, Pay" in outcome["accepted"][0]["note"]
     assert (
         next(c for c in ws.get("data_checks")["checks"] if c["id"] == "pair")["source_mark"]
         == "model"

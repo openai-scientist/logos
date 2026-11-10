@@ -175,6 +175,11 @@ ENGINE = (
     Rule("Only a population or an exposure names levels", "tools.question:_levels_refusal"),
     Rule("a label the\n  column does not hold is refused", "tools.question:_levels_refusal"),
     Rule("a column defines the population once", "tools.question:_map_refusal"),
+    Rule("the map takes it word for word", "tools.question:_question_refusal"),
+    Rule(
+        "code asks the researcher who the question is about",
+        "tools.population:_ask_population",
+    ),
     Rule("an outcome never\n  defines it", "tools.question:_levels_refusal"),
     Rule(
         "a population column does not decide which rows are complete",
@@ -303,8 +308,16 @@ ENGINE = (
     ),
     Rule("A check that reads no row (a range on a text or date column)", "items:check_data_checks"),
     Rule("covers nothing, so propose_check does not keep it.", "tools.cleaning:_propose_check"),
+    Rule("a levels check reads each answer of a cell", "derived:_per_answer"),
     Rule(
-        "A check that fails on more than check_fail_share_max of the rows it reads",
+        "A check or dictionary rule marked model or file that fails on more than "
+        "check_fail_share_max of the rows it reads is not kept",
+        "tools.cleaning:_unkept",
+    ),
+    Rule("and the refusal gives the counts", "tools.dictionary:_wide_refusal"),
+    Rule(
+        "Any other check that fails on more than check_fail_share_max of the rows it reads leaves "
+        "this item open",
         "items:check_data_checks",
     ),
     Rule("Only a check you proposed can be replaced", "tools.cleaning:_replace_check"),

@@ -165,6 +165,8 @@ CODE_IDS = [
     "missing_model",
     "leakage",
     "near_copy",
+    "mixed_unit",
+    "blank_meaning",
     "suspect_code",
     "shapes",
     "screening",
@@ -744,7 +746,7 @@ def test_the_question_of_a_dictionary_rule_shows_every_rule_its_yes_confirms(sta
 
     ctx, ws = state
     held = held_values(ws, "JobSat")
-    assert one_row(ctx, ws, column="JobSat", min=1, max=5, levels=held, rule_source="model")["ok"]
+    assert one_row(ctx, ws, column="JobSat", min=1, max=10, levels=held, rule_source="model")["ok"]
     with bound_workspace(ws):
         asked = _describe_confirm_rule(ConfirmRuleArgs(check_id="range:JobSat"))
     assert "valid from 1" in asked and "only these values" in asked

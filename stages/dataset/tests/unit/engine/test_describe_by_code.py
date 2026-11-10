@@ -3,9 +3,12 @@ columns, in the order of the file, proposes the meanings, units and time axes.""
 
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 
-from logos_dataset import describe, items
+from logos_dataset import describe, items, progress
 from logos_dataset.tools import dictionary
 from logos_dataset.workspace import dictionary_of, row_of
 from tests.fakes import ScriptedLLM, host
@@ -24,16 +27,46 @@ COLUMNS = ["ResponseId", "Employment", "RemoteWork", "JobSat", "YearsCode", "Wor
 
 
 class Model:
-    """A describe step that answers from a table of its own, in batches, and keeps each batch."""
+    """A describe step that answers from a table of its own, in batches, and keeps each batch.
 
-    def __init__(self, time_axes=None, units=None, skipped=()):
+    With ``side_by_side`` the first batches that many wait inside the call until all of them are
+    there, and the batch of the first column ends after the batch of the last one, so a run that
+    does not wait for the model side by side fails, and so does a run that keeps the records in the
+    order in which the batches end."""
+
+    def __init__(self, time_axes=None, units=None, skipped=(), side_by_side=0):
         self.batches: list[list[str]] = []
         self.time_axes = time_axes or {}
         self.units = units or {}
         self.skipped = set(skipped)
+        self.side_by_side = side_by_side
+        self.most_at_once = 0
+        self._inside = 0
+        self._lock = threading.Lock()
+        self._together = threading.Event()
+        self._last_ended = threading.Event()
 
     def batch(self, ctx, client, card, names, notes, log):
-        self.batches.append(list(names))
+        with self._lock:
+            self.batches.append(list(names))
+            self._inside += 1
+            self.most_at_once = max(self.most_at_once, self._inside)
+            if self._inside >= self.side_by_side:
+                self._together.set()
+        try:
+            if self.side_by_side:
+                assert self._together.wait(3), "the batches did not wait side by side"
+                if COLUMNS[0] in names:
+                    assert self._last_ended.wait(3), "the last batch did not end"
+            time.sleep(0.02)  # a call that waits: batches that may overlap do
+            self._answer(card, names, log)
+        finally:
+            with self._lock:
+                self._inside -= 1
+            if COLUMNS[-1] in names:
+                self._last_ended.set()
+
+    def _answer(self, card, names, log):
         by_name = {v["name"]: v for v in card["variables"]}
         for name in names:
             if name in self.skipped:
@@ -84,6 +117,28 @@ def test_the_first_description_is_a_call_by_code_and_is_not_made_twice(state, mo
     assert items.dictionary_call(ws) is None
 
 
+def test_a_model_that_takes_long_to_describe_is_reported_while_it_runs(state, monkeypatch):
+    ctx, ws = state
+    ctx.settings = ctx.settings.model_copy(update={"progress_every_seconds": 0.02})
+    model = Model()
+    _with_model(monkeypatch, ctx, model)
+    answer = model.batch
+
+    def slow(*args):
+        time.sleep(0.15)
+        return answer(*args)
+
+    monkeypatch.setattr(describe, "describe_batch", slow)
+    ctx.emitted.clear()
+    call(ctx, ws, "describe_columns")
+    states = [
+        payload["state"]
+        for kind, payload, _ in ctx.emitted
+        if kind == progress.PROGRESS and payload["task"] == progress.DESCRIBING
+    ]
+    assert states[0] == "running" and states[-1] == "done"
+
+
 def test_batches_follow_the_order_of_the_file_whatever_order_the_columns_come_in(
     state, monkeypatch
 ):
@@ -101,19 +156,28 @@ def test_batches_follow_the_order_of_the_file_whatever_order_the_columns_come_in
 def test_batches_that_wait_side_by_side_leave_the_dictionary_and_the_record_as_one_at_a_time(
     tmp_path, monkeypatch
 ):
-    kept = {}
+    kept, most = {}, {}
     for parallel in (1, 3):
         (tmp_path / str(parallel)).mkdir()
         ctx, ws = prepared(tmp_path / str(parallel))
         ctx.settings = ctx.settings.model_copy(
             update={"describe_batch": 2, "describe_parallel": parallel}
         )
-        model = Model(units={"Pay": "USD", "WorkExp": "years"}, skipped=["JobSat", "Employment"])
+        model = Model(
+            units={"Pay": "USD", "WorkExp": "years"},
+            skipped=["JobSat", "Employment"],
+            side_by_side=parallel if parallel > 1 else 0,
+        )
         _with_model(monkeypatch, ctx, model)
         _run_by_code(ctx, ws, "dictionary")
         kept[parallel] = (dictionary_of(ws), ws.get("data_card")["gaps"], sorted(model.batches))
+        most[parallel] = model.most_at_once
     assert kept[3] == kept[1]
-    assert kept[1][1]  # positive control: the skipped columns did leave gaps to compare
+    # the records follow the order of the file, not the order in which the batches ended
+    described = [g for g in kept[1][1] if g.startswith("describe:")]
+    assert described == ["describe: Employment: not described", "describe: JobSat: not described"]
+    # the setting is the most calls that wait at once: three batches together, never four
+    assert most == {1: 1, 3: 3}
 
 
 def test_one_call_per_batch_covers_a_wide_table(state, monkeypatch):

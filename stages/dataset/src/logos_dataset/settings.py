@@ -161,7 +161,7 @@ class DatasetSettings(BaseModel):
     # a local runner may take this long to answer a job; the job then counts as failed
     local_job_timeout_seconds: int = Field(1800, ge=1)
     # how often a computation over a table that is still going says so to the researcher
-    progress_every_seconds: float = Field(20.0, gt=0)
+    progress_every_seconds: float = Field(10.0, gt=0)
     # the run may search public repositories: for a dataset when it has none, for the gaps of its
     # question map, and for a probability sample beside a self-selected one
     discover: bool = True

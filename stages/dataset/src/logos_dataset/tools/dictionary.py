@@ -23,12 +23,14 @@ from logos_engine.harness import (
     answered_by,
     current_workspace,
 )
+from logos_tables.checks import compile_dictionary
 from pydantic import BaseModel, Field
 
-from logos_dataset import derived, describe, documents
+from logos_dataset import derived, describe, documents, progress
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
     OWNED_RULE,
+    UNBACKED_MARKS,
     already_cut,
     batch_outcome,
     cut_columns,
@@ -40,6 +42,7 @@ from logos_dataset.tools.common import (
     refusal_of,
     refuse,
     rule_refusal,
+    wide_rule_refusal,
 )
 from logos_dataset.workspace import (
     ATTRIBUTE_KEYS,
@@ -156,12 +159,13 @@ def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
     # for the model side by side; their records are joined in the order of the file, as when one
     # follows the other
     threads = min(ctx.settings.describe_parallel, len(batches))
-    if threads > 1:
-        with ThreadPoolExecutor(max_workers=threads) as pool:
-            list(pool.map(read, range(len(batches))))
-    else:
-        for position in range(len(batches)):
-            read(position)
+    with progress.reporting(ctx, progress.DESCRIBING):
+        if threads > 1:
+            with ThreadPoolExecutor(max_workers=threads) as pool:
+                list(pool.map(read, range(len(batches))))
+        else:
+            for position in range(len(batches)):
+                read(position)
     for part in logs:
         log.merge(part)
     if not card.get("unit_of_observation"):
@@ -274,6 +278,22 @@ def _rule_refusal(ws: Workspace, args: SetRowArgs) -> str | None:
     return rule_refusal(
         ws, args.column, args.rule_source or "", low=args.min, high=args.max, levels=args.levels
     )
+
+
+def _wide_refusal(
+    ctx: RunContext, ws: Workspace, args: SetRowArgs, row: dict[str, Any]
+) -> str | None:
+    """Why the rules the row would hold are not kept: no passage backs them and one fails on more
+    than ``check_fail_share_max`` of the rows it reads. The row has one source for all its rules,
+    so each of them is run."""
+    if not _rules_given(args) or args.rule_source not in UNBACKED_MARKS:
+        return None
+    checks = [c.model_dump(mode="json") for c in compile_dictionary([_apply_row(ws, args, row)])]
+    runs = derived.trial_runs(ctx, ws, checks)
+    for check in checks:
+        if held := derived.wide_count(ws, runs[check["id"]]):
+            return wide_rule_refusal(held, args.rule_source)
+    return None
 
 
 def _held_rule(args: SetRowArgs, row: dict[str, Any]) -> dict[str, Any]:
@@ -521,7 +541,10 @@ def _set_dictionary_row(ctx: RunContext, args: SetRowsArgs) -> dict[str, Any]:
             refused.append(refusal_of(entry.column, f"{entry.column} is not in the dictionary"))
             continue
         entry, note = _about_its_column(ctx, ws, entry, row)  # noqa: PLW2901
-        if reason := _refusal(ctx, entry, row):
+        reason = _refusal(ctx, entry, row)
+        if reason is None and (wide := _wide_refusal(ctx, ws, entry, row)):
+            reason = f"{note}; {wide}" if note else wide  # the note says why it is marked model
+        if reason:
             refused.append(refusal_of(entry.column, reason))
             continue
         rows[entry.column] = _apply_row(ws, entry, row)

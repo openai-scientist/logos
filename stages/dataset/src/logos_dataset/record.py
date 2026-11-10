@@ -69,6 +69,11 @@ _PLAIN_WORDS = {
     "not_read": "not read",
     "fit_with_limits": "usable, with limits",
     "not_fit": "not fit",
+    # why a screening check could not judge a pair
+    "many_levels": "a column has too many levels to compare",
+    "too_few_rows": "too few rows",
+    "check_failed": "the check could not run",
+    "not_finite": "a number could not be computed",
 }
 
 

@@ -55,6 +55,11 @@ def test_the_matcher_of_code_words_finds_them_when_they_are_there():
     assert code_words_in("the verdict is usable, with limits") == []
 
 
+def test_why_a_check_could_not_judge_a_pair_is_in_plain_words():
+    said = record.plain("check positivity could not judge this pair: many_levels")
+    assert "many_levels" not in said and "too many levels to compare" in said
+
+
 def test_plain_words_leave_the_name_of_a_column_alone():
     text = "self_selected sample; years_code and not_read_at move together"
     assert record.plain(text) == "self-selected sample; years_code and not_read_at move together"

@@ -7,6 +7,7 @@ a number."""
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
@@ -17,7 +18,7 @@ from logos_engine.harness import Actor, HarnessTool, answered_by, current_worksp
 from logos_tables.quality import names_small
 from pydantic import BaseModel, Field
 
-from logos_dataset import derived, propose, tables
+from logos_dataset import derived, population, propose, tables
 from logos_dataset.card import listed_levels
 from logos_dataset.case import read_case
 from logos_dataset.data.recipe import UNPLACED_PREFIX, PlanRequirement
@@ -197,7 +198,23 @@ def _store_unplaced(ws: Any, args: MapArgs, listed: dict[str, list[str]]) -> Non
         put(ws, "plan_requirements", stored, Actor.agent)
 
 
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def _question_refusal(ws: Any, question: str) -> str | None:
+    """The researcher's own question is mapped as the researcher wrote it: a question in other
+    words would map other columns, and the stage would answer a question nobody asked. Case,
+    spacing and punctuation do not count."""
+    own = (ws.get("intent") or {}).get("objective")
+    if is_exploring(ws) or not own or _words(question) == _words(own):
+        return None
+    return f"this run has its own question; map it as the researcher wrote it: {own}"
+
+
 def _map_refusal(ws: Any, args: MapArgs) -> str | None:
+    if reason := _question_refusal(ws, args.question):
+        return reason
     labels = [r.label for r in args.requirements]
     if repeated := sorted({x for x in labels if labels.count(x) > 1}):
         return f"requirement labels must be distinct; repeated: {', '.join(repeated)}"
@@ -269,6 +286,46 @@ def _population_counts(ws: Any, rows: list[dict[str, Any]]) -> list[dict[str, An
     return found
 
 
+def set_population(ws: Any) -> None:
+    """Give the map the population row the researcher's answer says, in place of every population
+    row a model wrote: the answer was given for the columns the question offers now, or it is not
+    used. A column and its levels make an exact population; everyone in the table leaves no
+    population row: nothing narrows the question, and no requirement is left uncovered."""
+    answer = ws.get(population.ANSWER)
+    rows = question_rows(ws)
+    if not rows or not population.asked(ws):
+        return
+    by = answer["by"]
+    kept = [r for r in rows if r["kind"] != "population"]
+    if answer["column"] is not None:
+        kept.append(
+            {
+                "question": rows[0]["question"],
+                "kind": "population",
+                "coverage_by": by,
+                "requirement": "who the question is about",
+                "coverage": "exact",
+                "note": "",
+                "column": answer["column"],
+                "levels": answer["levels"],
+            }
+        )
+    put(ws, "question_map", kept, Actor.user if by == "researcher" else Actor.code)
+
+
+def record_population(ctx: RunContext, ws: Any, answer: dict[str, Any]) -> None:
+    """Store the answer to who the question is about and put it in the map, with the roles and the
+    split that follow from the map."""
+    given_before = _roles_of_map(
+        [(r["kind"], r["column"]) for r in question_rows(ws) if r.get("column")]
+    )
+    put(ws, population.ANSWER, answer, Actor.user if answer["by"] == "researcher" else Actor.code)
+    set_population(ws)
+    roles = _roles_of_map([(r["kind"], r["column"]) for r in question_rows(ws) if r.get("column")])
+    _set_map_roles(ws, roles, given_before)
+    derived.refresh_split_and_findings(ctx, ws, defer=True)
+
+
 def _map_question(ctx: RunContext, args: MapArgs) -> dict[str, Any]:
     ws = current_workspace()
     if reason := _map_refusal(ws, args):
@@ -291,12 +348,14 @@ def _map_question(ctx: RunContext, args: MapArgs) -> dict[str, Any]:
         for column in r.columns:
             rows.append({**base, "column": column, **({"levels": r.levels} if r.levels else {})})
     put(ws, "question_map", rows)
+    set_population(ws)  # an answer given for these very columns replaces the model's row
+    rows = question_rows(ws)
     _store_unplaced(
         ws,
         args,
         {v["name"]: listed_levels(v) for v in derived.cleaned_card(ws).get("variables", [])},
     )
-    roles = _roles_of_map([(r.kind, c) for r in args.requirements for c in r.columns])
+    roles = _roles_of_map([(r["kind"], r["column"]) for r in rows if r.get("column")])
     _set_map_roles(ws, roles, given_before)
     derived.refresh_split_and_findings(ctx, ws, defer=True)
     split = ws.get("split") or {}

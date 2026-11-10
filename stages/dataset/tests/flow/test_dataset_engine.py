@@ -248,7 +248,7 @@ def create_inputs(h: EngineHarness) -> dict[str, Any]:
     validation = h.platform.add_input(PLATFORM_DATASET, pair.validation_csv(), VALIDATION_ARTIFACT)
     params = {
         **case_params(
-            "How does the work setting relate to job satisfaction among developers?",
+            MAP["question"],
             kind="explain",
             intent="Understand what drives developer satisfaction",
         ),
@@ -272,8 +272,8 @@ def create_inputs(h: EngineHarness) -> dict[str, Any]:
 async def drive(
     h: EngineHarness, inputs: dict[str, Any] | None = None
 ) -> tuple[dict[str, Any], int]:
-    """Answer every question the run asks with approve until the run ends; its last state and
-    the number of questions."""
+    """Answer every question the run asks with approve, or with the recommended option when code
+    made the options, until the run ends; its last state and the number of questions."""
     run = await h.create("light", inputs=inputs or create_inputs(h), permission_policy=POLICY)
     asked = 0
     for _ in range(600):
@@ -281,9 +281,10 @@ async def drive(
         if state["phase"] in ("published", "failed", "cancelled"):
             break
         if state["phase"] == "awaiting_researcher":
-            answered = await h.answer(
-                run, state["open_gate"]["gate_id"], action="answer", option_id="approve"
-            )
+            gate = state["open_gate"]
+            ids = [o["option_id"] for o in gate["options"]]
+            chosen = "approve" if "approve" in ids else gate["default_option_id"]
+            answered = await h.answer(run, gate["gate_id"], action="answer", option_id=chosen)
             assert answered.status_code == 200, answered.text
             asked += 1
         await _tick()
@@ -373,12 +374,10 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
         "JobSat holds whole numbers, read as an ordered scale: the file alone cannot show that "
         "they are ordered and not codes of a nominal scale, so confirm the measure before you use "
         "it",
-        # the scripted model maps the question and no researcher approves the map
-        "that these columns measure the exposure and the outcome is the model's reading; the "
-        "researcher has not approved the question map",
-        # the scripted model also says who the question is about, and no researcher confirms it
-        "who the question is about is the model's reading of Employment; the researcher has not "
-        "confirmed it, so it narrows no claim yet",
+        # the scripted model maps the question and no researcher confirms the columns it names
+        "the model reads that RemoteWork measures the exposure, and JobSat measures the outcome; "
+        "the researcher has not confirmed it",
+        # code asks who the question is about and the researcher answers, so that is no limit
         # then what every question on this source carries
         "self-reported answers",
         "one cross-section",
@@ -396,7 +395,8 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert [a["column"] for a in validation["harmonisation"]["absent"]] == ["Employment"]
     assert "harmonisation" not in next(s for s in snapshot.sources if s["role"] == "primary")
     assert (model.structured["describe"], model.structured["dataset"]) == (1, 1)
-    assert asked == 2  # the key meaning and the outcome; the refused join asked nothing
+    # the key meaning, the outcome and who the question is about; the refused join asked nothing
+    assert asked == 3
 
 
 async def test_a_validation_file_sent_without_a_licence_does_not_stop_the_work_on_the_primary(
@@ -412,7 +412,7 @@ async def test_a_validation_file_sent_without_a_licence_does_not_stop_the_work_o
     states = last_states(h)
     assert states.pop("gap_search") == "not_applicable"
     assert len(states) == 11 and set(states.values()) == {"green"}, states
-    assert asked == 2  # the key meaning and the outcome, as a run whose files carry a licence
+    assert asked == 3  # the same three questions as a run whose files carry a licence
     card = DataCard.model_validate(json.loads(files["data_card.json"][1]))
     assert [g for g in card.gaps if "licence" in g] == [
         "source validation: the licence of this validation source is not recorded"
@@ -548,7 +548,7 @@ async def test_the_refused_join_is_logged_and_the_validation_source_is_harmonise
     actions = [e.payload for e in h.platform.of_type("dataset.action")]
     join = next(a for a in actions if a["action"] == "dataset.join_public_data")
     assert join["outcome"] == "refused" and "validation source" in join["reason"]
-    assert h.platform.types().count("run.gate_opened") == 2
+    assert h.platform.types().count("run.gate_opened") == 3  # the join opened no gate
 
 
 async def test_two_runs_give_the_same_mask_digest_and_replay_hash(tmp_path):
@@ -631,7 +631,7 @@ class Search:
 def no_data(h: EngineHarness) -> dict[str, Any]:
     """A run that came without a dataset; C1's file is what the Platform downloads for it."""
     h.platform.importable["https://zenodo.org/files/C1.csv"] = pair.primary_csv()
-    question = "How does the work setting relate to job satisfaction among developers?"
+    question = MAP["question"]
     params = case_params(question, kind="explain", intent="Understand developer satisfaction")
     return {"params": params, "artifacts": []}
 

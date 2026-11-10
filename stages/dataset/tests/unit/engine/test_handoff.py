@@ -18,7 +18,7 @@ from logos_dataset import derived, handoff, items
 from logos_dataset.prelude import prelude_sources
 from logos_dataset.tools.fitness import accepted_at_the_end, verdict_lines
 from logos_dataset.workspace import dictionary_of, limits_of, put
-from tests.support import StubCtx, as_researcher, call, mapped, one_check, prepared, with_row
+from tests.support import StubCtx, as_researcher, asks, call, mapped, one_check, prepared, with_row
 
 
 def test_a_run_with_no_dataset_starts_with_no_source_and_hands_off_nothing():
@@ -270,6 +270,7 @@ def test_the_question_at_the_end_of_the_stage_shows_the_verdict_and_its_limits(t
 def _outcome_gap(ctx, ws):
     """The researcher approved a map whose outcome no column covers: the table is not fit."""
     with as_researcher():
+        asks(ws, "How does resting blood pressure relate to job satisfaction?")
         call(
             ctx,
             ws,
@@ -311,6 +312,7 @@ def test_a_split_that_no_longer_stands_is_published_nowhere_and_leaves_a_gap(tmp
     mapped(ctx, ws)
     assert handoff._card(ws).split is not None  # positive control: the split of the run is there
     assert handoff.build_snapshot(ws).split["fractions"]
+    asks(ws, "How does a thing nobody measured relate to another one?")
     call(
         ctx,
         ws,

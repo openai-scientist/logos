@@ -268,6 +268,11 @@ def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
         return held.tool.run(ctx, held.tool.args(**args))  # type: ignore[operator]
 
 
+def asks(ws: Workspace, question: str) -> None:
+    """The researcher's own question of the run is ``question``, as the prelude stores it."""
+    put(ws, "intent", {**ws.get("intent"), "objective": question, "problem": question})
+
+
 @contextmanager
 def as_researcher() -> Iterator[None]:
     """Run the calls inside as an action the researcher approved after seeing it."""

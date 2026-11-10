@@ -3,9 +3,9 @@
 The objects: ``intent``, ``limits``, ``sources``, ``columns``, ``identifiers``, ``profile``,
 ``table_model``, ``anomalies``, ``data_card``, ``dictionary``, ``source_attributes``,
 ``repeated_units``, ``data_checks``, ``check_waivers``, ``cleaning_recipe``, ``plan_requirements``,
-``questions``, ``question_map``, ``sensitive``, ``survey_design``, ``outcome``, ``leakage``,
-``split``, ``pair_complete``, ``harmonisation``, ``fitness``, ``findings``, ``skipped_checks``,
-``documents`` and ``public_data``. Every value
+``questions``, ``question_map``, ``population_answer``, ``sensitive``, ``survey_design``,
+``outcome``, ``leakage``, ``split``, ``pair_complete``, ``harmonisation``, ``fitness``,
+``findings``, ``skipped_checks``, ``documents`` and ``public_data``. Every value
 is JSON-able aggregates; no row of a table is ever in one."""
 
 from __future__ import annotations
@@ -318,6 +318,7 @@ _AS_STORED = (
     "plan_requirements",
     "questions",
     "question_map",
+    "population_answer",
     "sensitive",
     "survey_design",
     "provenance",

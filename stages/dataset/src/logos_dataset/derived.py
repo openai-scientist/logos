@@ -128,9 +128,25 @@ def _runs_of(ctx: RunContext, ws: Workspace, checks: list[dict[str, Any]]) -> di
     return tables.ask_one(ctx, ws, PRIMARY, "checks", kept_words_only(steps), checks=checks)["runs"]
 
 
-def reads_no_row(ctx: RunContext, ws: Workspace, entry: dict[str, Any]) -> bool:
-    """Whether the check reads no row of the table checks run on; nothing is stored or changed."""
-    return _runs_of(ctx, ws, [_runnable(entry)])[entry["id"]].get("rows_checked") == 0
+def _per_answer(ws: Workspace, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``entries`` with the delimiter of the data card on each levels check of a column of several
+    answers per row, so the check reads each answer as the card lists it, not the whole cell."""
+    delimiters = {
+        v["name"]: v["delimiter"]
+        for v in (ws.get("data_card") or {}).get("variables", [])
+        if v.get("kind") == "multi_response" and v.get("delimiter")
+    }
+    return [
+        {**e, "params": {**e["params"], "delimiter": delimiters[e["columns"][0]]}}
+        if e["kind"] == "levels" and e["columns"][0] in delimiters
+        else e
+        for e in entries
+    ]
+
+
+def trial_runs(ctx: RunContext, ws: Workspace, entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """The runs of ``entries`` on the table checks run on, by id; nothing is stored or changed."""
+    return _runs_of(ctx, ws, [_runnable(e) for e in _per_answer(ws, entries)])
 
 
 def run_checks(
@@ -147,6 +163,7 @@ def run_checks(
     taken = {c["id"] for c in compiled}
     entries = compiled + [c for c in keep if c["id"] not in taken]
     entries += [c for c in cross_entries(ws) if c["id"] not in {e["id"] for e in entries}]
+    entries = _per_answer(ws, entries)
     before = ws.get("data_checks") or {}
     old = {c["id"]: c for c in before.get("checks", [])}
     runs: dict[str, Any] = {}
@@ -377,8 +394,10 @@ def _rule_id(rule: dict[str, Any]) -> str:
 def refresh_cross_rules(ctx: RunContext, ws: Workspace) -> None:
     """Find the rules between columns that the table suggests for the columns of the question, and
     run them as data checks. The outcome is read only through its empty cells. Nothing changes when
-    the question, the columns and their kinds are as the last search left them."""
-    anchors = question_columns(ws)
+    the question, the columns and their kinds are as the last search left them. A column that only
+    says who the question is about is a filter and anchors no rule, so the answer to who the
+    question is about searches nothing again."""
+    anchors = complete_columns(ws)
     if not anchors:
         return
     limits, rows = limits_of(ws), dictionary_of(ws)
@@ -451,29 +470,41 @@ def _held(failing: int, checked: int, min_cell: int) -> str:
     return f"{counts[0]} of the {counts[1]} rows checked"
 
 
+def wide_count(ws: Workspace, run: dict[str, Any]) -> str | None:
+    """The failing rows of ``run`` as text when they are more than ``check_fail_share_max`` of
+    the rows it read, with their share when the counts show; None when they are not."""
+    limits = limits_of(ws)
+    failing, checked = run.get("failing") or 0, run.get("rows_checked") or 0
+    if not checked or failing / checked <= limits.check_fail_share_max:
+        return None
+    held = _held(failing, checked, limits.min_cell)
+    return f"{held} ({failing / checked:.1%})" if held.split()[0].isdigit() else held
+
+
 def wide_failures(ws: Workspace) -> list[dict[str, Any]]:
     """The checks that fail on more than ``check_fail_share_max`` of the rows they read and whose
     rule no researcher confirmed, each with its columns and a sentence of counts from code. A wrong
     rule and a real problem of the column look the same here, so neither passes as settled."""
-    stored, limits = ws.get("data_checks") or {}, limits_of(ws)
+    stored = ws.get("data_checks") or {}
     found = []
     for check in stored.get("checks", []):
         run = (stored.get("runs") or {}).get(check["id"]) or {}
-        failing, checked = run.get("failing") or 0, run.get("rows_checked") or 0
-        if (
-            not checked
-            or failing / checked <= limits.check_fail_share_max
-            or check.get("source_mark") in CUT_SOURCES
-        ):
+        held = wide_count(ws, run)
+        if held is None or check.get("source_mark") in CUT_SOURCES:
             continue
-        held = _held(failing, checked, limits.min_cell)
-        share = f" ({failing / checked:.1%})" if held.split()[0].isdigit() else ""
         columns = " and ".join(check["columns"])
         text = (
-            f"{columns}: {held}{share} fail a rule set for this column: the rule may be wrong or "
-            "the values may be, so check both"
+            f"{columns}: {held} fail a rule set for this column: the rule may be wrong or the "
+            "values may be, so check both"
         )
-        found.append({"id": check["id"], "columns": list(check["columns"]), "text": text})
+        found.append(
+            {
+                "id": check["id"],
+                "origin": check.get("origin"),
+                "columns": list(check["columns"]),
+                "text": text,
+            }
+        )
     return found
 
 

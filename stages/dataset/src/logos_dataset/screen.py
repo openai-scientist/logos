@@ -38,8 +38,9 @@ PREFIX = "screen:"
 SKIPPED_CHECKS = "skipped_checks"
 #: The workspace object that names what the last answered screening read; None when none answered.
 SCREENED_INPUTS = "screened_inputs"
-#: What ``SCREENED_INPUTS`` holds while a screening is due.
-_DUE = "due"
+#: What ``SCREENED_INPUTS`` starts with while a screening is due; what the last screening read
+#: follows it, so a screening of the very same inputs is not done again.
+_DUE = "due:"
 #: The ``check_id`` of the skipped check that stands for a screening that could not run at all.
 WHOLE = "screening"
 #: The anomalies of measurement that the ``missingness`` answer finds: no screening looks for them.
@@ -324,14 +325,25 @@ def defer(ws: Workspace) -> None:
     """Leave the next screening to ``settle``: the question or the outcome changed, and a tool that
     follows may change them again. The findings stay as they were until ``settle`` replaces them,
     and the record of what was screened says that a screening is due."""
-    if ws.get(SCREENED_INPUTS) != _DUE:
-        put(ws, SCREENED_INPUTS, _DUE, Actor.code)
+    if not is_due(ws):
+        put(ws, SCREENED_INPUTS, f"{_DUE}{ws.get(SCREENED_INPUTS) or ''}", Actor.code)
+
+
+def is_due(ws: Workspace) -> bool:
+    """Whether ``defer`` left a screening for ``settle``."""
+    return str(ws.get(SCREENED_INPUTS) or "").startswith(_DUE)
+
+
+def _last_read(ws: Workspace) -> str | None:
+    """What the last answered screening read, whether or not another one is due."""
+    held = str(ws.get(SCREENED_INPUTS) or "").removeprefix(_DUE)
+    return held or None
 
 
 def settle(ctx: RunContext, ws: Workspace) -> None:
     """Do the screening that ``defer`` left; nothing when none is due, or while no outcome is
     chosen: choosing one changes what is screened, so this screening would be done twice."""
-    if ws.get(SCREENED_INPUTS) == _DUE and outcome_column(ws):
+    if is_due(ws) and outcome_column(ws):
         refresh(ctx, ws)
 
 
@@ -365,10 +377,17 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
         {c: b for c, b in declared_bounds(ws.get("data_checks")).items() if c in present},
         [v["name"] for v in variables if v.get("kind") in NOT_GROUP_KINDS],
         no_value_names(variables),
-        list(dict.fromkeys(r["column"] for r in rows if r["column"] in present)),
+        # a column that only says who the question is about is a filter: the kinds of its empty
+        # cells ask for no analysis, so the answer to who the question is about screens nothing
+        list(
+            dict.fromkeys(
+                r["column"] for r in rows if r["column"] in present and r["kind"] != "population"
+            )
+        ),
     )
     inputs = _inputs(call, ws)
-    if ws.get(SCREENED_INPUTS) == inputs:
+    if _last_read(ws) == inputs:  # the same inputs give the same findings
+        put(ws, SCREENED_INPUTS, inputs, Actor.code)
         return
     recipe = TableRecipe(steps=_steps(ws), checks=(ws.get("data_checks") or {}).get("checks", []))
     try:

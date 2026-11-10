@@ -36,6 +36,7 @@ from logos_dataset.data.recipe import (
 )
 from logos_dataset.tools.common import (
     OWNED_RULE,
+    UNBACKED_MARKS,
     batch_outcome,
     check_name_refusal,
     has_codebook,
@@ -45,6 +46,7 @@ from logos_dataset.tools.common import (
     refuse,
     rule_refusal,
     unknown_columns,
+    wide_rule_refusal,
 )
 from logos_dataset.words import close_columns, open_words
 from logos_dataset.workspace import (
@@ -236,15 +238,19 @@ def _propose_check(ctx: RunContext, args: ChecksArgs) -> dict[str, Any]:
         kept = derived.proposed_checks(ws)
         derived.run_checks(ctx, ws, [*kept, *(_proposed_entry(ws, c, quotes[c.id]) for c in added)])
         runs = ws.get("data_checks")["runs"]
-        # A check that reads no row covers nothing, and no tool takes a check back: it is not kept.
-        blind = [c for c in added if runs[c.id].get("rows_checked") == 0]
-        if blind:
-            added = [c for c in added if c not in blind]
+        # A check that reads no row covers nothing, and an unbacked rule that most rows fail is
+        # far likelier wrong than the values: neither is kept.
+        dropped = {c.id: reason for c in added if (reason := _unkept(ws, c, runs[c.id]))}
+        if dropped:
+            added = [c for c in added if c.id not in dropped]
             derived.run_checks(
                 ctx, ws, [*kept, *(_proposed_entry(ws, c, quotes[c.id]) for c in added)]
             )
             runs = ws.get("data_checks")["runs"]
-            refused.extend(refusal_of(c.id, NO_ROW_READ) for c in blind)
+            refused.extend(
+                refusal_of(i, f"{notes[i]}; {reason}" if i in notes else reason)
+                for i, reason in dropped.items()
+            )
         min_cell = limits_of(ws).min_cell
         for check in added:
             run = runs[check.id]
@@ -256,6 +262,16 @@ def _propose_check(ctx: RunContext, args: ChecksArgs) -> dict[str, Any]:
                 }
             )
     return batch_outcome(accepted, refused)
+
+
+def _unkept(ws: Workspace, check: DataCheck, run: dict[str, Any]) -> str | None:
+    """Why ``check`` is not kept after its ``run``: it reads no row, or it is a rule no passage
+    backs and fails on more than ``check_fail_share_max`` of the rows it reads."""
+    if run.get("rows_checked") == 0:
+        return NO_ROW_READ
+    if check.source_mark in UNBACKED_MARKS and (held := derived.wide_count(ws, run)):
+        return wide_rule_refusal(held, check.source_mark)
+    return None
 
 
 def shown_run(run: dict[str, Any], min_cell: int) -> dict[str, Any]:
@@ -333,7 +349,8 @@ def _replace_check(ctx: RunContext, args: ReplaceCheckArgs) -> dict[str, Any]:
     entry, note = _about_its_columns(ctx, args.check)
     if reason := _check_refusal(ctx, entry):
         return refuse(reason)
-    if (entry.kind, entry.columns, entry.params) == (old["kind"], old["columns"], old["params"]):
+    stated = {k: v for k, v in old["params"].items() if k != "delimiter"}  # code adds a delimiter
+    if (entry.kind, entry.columns, entry.params) == (old["kind"], old["columns"], stated):
         return refuse(f"the new check states the same rule as {args.replaces}: change the rule")
     if reason := check_name_refusal(entry.id):
         return refuse(reason)
@@ -351,8 +368,8 @@ def _replace_check(ctx: RunContext, args: ReplaceCheckArgs) -> dict[str, Any]:
     except ValidationError as exc:
         return refuse(f"the check is not valid: {exc.errors()[0]['msg']}")
     new = _proposed_entry(ws, check, entry.quote)
-    if derived.reads_no_row(ctx, ws, new):
-        return refuse(NO_ROW_READ)
+    if reason := _unkept(ws, check, derived.trial_runs(ctx, ws, [new])[check.id]):
+        return refuse(f"{note}; {reason}" if note else reason)
     kept = [c for c in derived.proposed_checks(ws) if c["id"] != args.replaces]
     steps = len(derived.recipe_steps(ws))
     derived.run_checks(ctx, ws, [*kept, new])
