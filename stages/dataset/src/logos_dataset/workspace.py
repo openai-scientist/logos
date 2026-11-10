@@ -3,8 +3,9 @@
 The objects: ``intent``, ``limits``, ``sources``, ``columns``, ``identifiers``, ``profile``,
 ``table_model``, ``anomalies``, ``data_card``, ``dictionary``, ``source_attributes``,
 ``repeated_units``, ``data_checks``, ``cleaning_recipe``, ``plan_requirements``, ``questions``,
-``question_map``, ``outcome``, ``leakage``, ``split``, ``harmonisation``, ``fitness`` and
-``public_data``. Every value is JSON-able aggregates; no row of a table is ever in one."""
+``question_map``, ``sensitive``, ``outcome``, ``leakage``, ``split``, ``harmonisation``,
+``fitness`` and ``public_data``. Every value is JSON-able aggregates; no row of a table is ever
+in one."""
 
 from __future__ import annotations
 
@@ -18,7 +19,6 @@ from logos_dataset.settings import DatasetSettings
 PRIMARY = "primary"
 
 ROLES = ("key", "exposure", "outcome", "covariate", "filter", "other")
-EXPLANATORY = ("exposure", "covariate")
 MARKS = ("file", "codebook", "code", "model", "researcher")
 TIME_AXES = ("before", "concurrent", "after", "unknown")
 REQUIREMENT_KINDS = ("population", "exposure", "outcome", "covariate")
@@ -40,6 +40,7 @@ LIMIT_FIELDS = (
     "harmonise_min_overlap",
     "order_violation_max",
     "cut_share_max",
+    "numeric_cut_share_max",
     "ordinal_max_levels",
     "discover",
     "discover_passes",

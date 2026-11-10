@@ -17,11 +17,13 @@ from typing import Any
 
 import pandas as pd
 from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET, ExtraSource
+from logos_contract.actions import Presence
 from logos_contract.artifacts import AccessRecord, Disclosure, Split, Variable
 from logos_contract.case import IntentKind
 from logos_engine import RunContext, StepError
-from logos_engine.harness import Actor, Workspace
+from logos_engine.harness import Actor, Workspace, policy_for
 from logos_tables.harmonise import is_numeric, level_set
+from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.profiling import profile, repeat_gaps, repeated_units
 from logos_tables.quality import suppress_counts
 from logos_tables.reading import Loaded
@@ -30,10 +32,10 @@ from pydantic import ValidationError
 from logos_dataset import local, tables
 from logos_dataset.card import build_card
 from logos_dataset.case import objective_of, read_case
-from logos_dataset.data.recipe import duplicate_step
 from logos_dataset.data.sources import Location, Origin, Role, SourceInfo, file_sha256
 from logos_dataset.derived import digest
 from logos_dataset.reading import read_dataset
+from logos_dataset.sensitive import code_marks
 from logos_dataset.workspace import LIMIT_FIELDS, PRIMARY, put, put_anomalies
 
 NORMALISATION = "straight quotes, plain spaces, single spacing, no edge whitespace"
@@ -208,14 +210,14 @@ def read_sources(
     quality: dict[str, Any] = {}
     keys: list[dict[str, Any]] = []
     for sid, r in done.items():
-        answers = _survey(ctx, ws, sid, identifiers[sid], r.variables)
+        answers, withheld = _survey(ctx, ws, sid, identifiers[sid], r.variables)
         quality[sid] = answers[0]["quality"]
         keys += [
             {"source_id": sid, "column": column, **report}
             for column, report in answers[1]["keys"].items()
         ]
         if sid == PRIMARY:
-            _primary(ctx, ws, planned[0][0], r, answers[2:], answers[0]["quality"])
+            _primary(ctx, ws, planned[0][0], r, answers[2:], answers[0], withheld)
     put(ws, "profile", quality, Actor.code)
     entries = [
         {"source_id": sid, "rows": r.info.rows, "columns": r.info.columns}
@@ -225,18 +227,30 @@ def read_sources(
     _harmonisation(ctx, ws, done)
 
 
+#: What stands in for an anomaly answer the output firewall withheld: no anomaly from it.
+_WITHOUT_ANSWER: dict[str, dict[str, Any]] = {
+    "missingness": {"patterns": [], "n_missing": {}},
+    "text_variants": {"variants": []},
+}
+
+
 def _survey(
     ctx: RunContext,
     ws: Workspace,
     source_id: str,
     identifiers: list[str],
     variables: list[Variable],
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[str]]:
     """Quality and candidate keys of every source; for the primary also its hash, the
-    structured missingness, the numeric oddities and the text variants. One job when the table is
-    on a runner."""
+    structured missingness, the numeric oddities and the text variants, with the gaps of the
+    answers the output firewall withheld. One job when the table is on a runner. The anomaly
+    answers can be left out with a gap. Quality, keys and hash are what every later step and the
+    recipe's provenance stand on, so a withheld one ends the stage with ``TableAnswerWithheld``."""
     s = ctx.settings
-    calls = [tables.call("quality", min_cell=s.min_cell), tables.call("keys", columns=identifiers)]
+    calls = [
+        tables.call("quality", min_cell=s.min_cell, identifiers=identifiers),
+        tables.call("keys", columns=identifiers),
+    ]
     if source_id == PRIMARY:
         numeric = [v.name for v in variables if v.type == "numeric"]
         calls += [
@@ -256,7 +270,43 @@ def _survey(
             ),
             tables.call("text_variants"),
         ]
-    return tables.ask(ctx, ws, source_id, calls)
+    answers: list[dict[str, Any]] = []
+    gaps: list[str] = []
+    for asked, answer in zip(calls, tables.answered(ctx, ws, source_id, calls), strict=True):
+        if not tables.is_withheld(answer):
+            answers.append(answer)
+        elif asked.op in _WITHOUT_ANSWER:
+            answers.append(_WITHOUT_ANSWER[asked.op])
+            gaps.append(f"The output firewall withheld the {asked.op} answer: no anomaly from it.")
+        else:
+            raise tables.TableAnswerWithheld(source_id)
+    return answers, gaps
+
+
+def _found_units(variables: list[Variable], quality: dict[str, Any]) -> list[dict[str, Any]]:
+    """The columns not named like an id whose values repeat and whose other columns stay constant
+    within a value (``unit_candidates`` of the quality answer; an older runner answers none),
+    each marked ``found``: a column with too few values to split by does not cancel the split."""
+    named = {u["column"] for u in repeated_units(variables)}
+    return [
+        {**u, "found": True}
+        for u in quality.get("unit_candidates") or []
+        if u["column"] not in named
+    ]
+
+
+def _repeated(variables: list[Variable], quality: dict[str, Any]) -> list[dict[str, Any]]:
+    """The columns that repeat a unit: those named like an id, then those found from the data."""
+    return [*repeated_units(variables), *_found_units(variables, quality)]
+
+
+def _found_unit_gaps(variables: list[Variable], quality: dict[str, Any]) -> list[str]:
+    return [
+        f"{u['column']} repeats and other columns stay constant within its values, so it looks "
+        "like a unit of observation: the rows of one value stay in one part only when the split "
+        "is by this column, and the analyses that treat rows as independent do not account for it"
+        for u in _found_units(variables, quality)
+    ]
 
 
 def _primary(
@@ -265,7 +315,8 @@ def _primary(
     planned: Planned,
     read: _Read,
     answers: list[dict[str, Any]],
-    quality: dict[str, Any],
+    surveyed: dict[str, Any],
+    withheld: list[str],
 ) -> None:
     """The data card draft, the first dictionary, the empty recipe and the anomalies."""
     hashed, missing, variants = answers
@@ -288,9 +339,16 @@ def _primary(
     identifiers = [v.name for v in read.variables if v.kind == "identifier"]
     oddities, limit_gaps = numeric_anomalies(missing, identifiers)
     oddities += duplicate_anomalies(
-        quality, ctx.settings.duplicate_share_max, ctx.settings.min_cell
+        surveyed["quality"], ctx.settings.duplicate_share_max, ctx.settings.min_cell
     )
-    gaps = [*loaded.gaps, *repeat_gaps(read.variables), *limit_gaps]
+    oddities += token_anomalies(surveyed.get("token_words", []))
+    gaps = [
+        *loaded.gaps,
+        *repeat_gaps(read.variables),
+        *_found_unit_gaps(read.variables, surveyed["quality"]),
+        *limit_gaps,
+        *withheld,
+    ]
     card = build_card(
         loaded,
         read.variables,
@@ -300,13 +358,17 @@ def _primary(
         read.info.rows,
         split=read.split,
         disclosure=read.disclosure,
+        imported_away=(
+            planned.origin == "public" and policy_for(ws.ctx.request).presence is Presence.away
+        ),
     )
     card.access.append(
         AccessRecord(actor="code", what="data checks and missingness patterns", rows="all")
     )
     put(ws, "data_card", card, Actor.code)
     put(ws, "dictionary", [_row(v) for v in read.variables], Actor.code)
-    put(ws, "repeated_units", repeated_units(read.variables), Actor.code)
+    put(ws, "sensitive", {"marks": code_marks(read.variables), "answers": {}}, Actor.code)
+    put(ws, "repeated_units", _repeated(read.variables, surveyed["quality"]), Actor.code)
     put(ws, "plan_requirements", [], Actor.code)
     put(ws, "data_checks", {"checks": [], "runs": {}}, Actor.code)
     recipe = {
@@ -316,8 +378,6 @@ def _primary(
         "steps_digest": digest([]),
         "rows": hashed["rows"],
     }
-    if any(a["kind"] == "duplicate_rows" for a in oddities):
-        recipe = _drop_duplicates(ctx, ws, identifiers, read.variables) or recipe
     put(ws, "cleaning_recipe", recipe, Actor.code)
     found = [
         {
@@ -334,37 +394,19 @@ def _primary(
     put_anomalies(ws, found + oddities + variants["variants"] + column_anomalies(read.variables))
 
 
-def _drop_duplicates(
-    ctx: RunContext, ws: Workspace, identifiers: list[str], variables: list[Variable]
-) -> dict[str, Any] | None:
-    """The recipe that drops rows equal to an earlier row in every column, written by code, or
-    None when the table cannot apply it. The step names a key column when the table has one."""
-    names = identifiers or [v.name for v in variables]
-    if not names:
-        return None
-    steps = [duplicate_step(names[0]).model_dump(mode="json")]
-    done = tables.ask_one(ctx, ws, PRIMARY, "recipe", steps=steps, checks=[])
-    if "error" in done:
-        return None
-    return {
-        "steps": steps,
-        "hash": done["hash"],
-        "replayed_hash": done["replayed_hash"],
-        "steps_digest": digest(steps),
-        "rows": done["rows"],
-    }
-
-
 _COLUMN_REASONS = {
     "outside_scope": "{name} holds free text, which is outside the supported scope: the stage "
     "reads categorical and numeric columns, so do not use it as a variable of the analysis",
     "measure_assumed": "{name} holds whole numbers, read as an ordered scale: they may be codes "
     "of a nominal scale (for example region 1, 2, 3), so confirm the measure before you use it",
+    "possible_pii": "{name} may identify a person (its name or values look like personal data), "
+    "so check that you may use it and leave it out of the analysis unless you need it",
 }
 
 
 def column_anomalies(variables: list[Variable]) -> list[dict[str, Any]]:
-    """One anomaly per column that the profile flagged as free text or as an assumed measure."""
+    """One anomaly per column that the profile flagged as free text, as an assumed measure or as
+    possible personal data."""
     return [
         {
             "id": f"{kind}:{v.name}",
@@ -401,11 +443,32 @@ def duplicate_anomalies(
             "kind": "duplicate_rows",
             "columns": [],
             "counts": {"n_rows": shown},
-            "text": f"{held} repeat an earlier row in every column, more than "
-            f"{share_max:.0%} of the table: the same record may be entered twice, which counts it "
-            "twice in every analysis",
+            "text": f"{held} repeat an earlier row in every column but the row identifiers, more "
+            f"than chance explains and more than {share_max:.0%} of the table: the same record "
+            "may be entered twice, which counts it twice in every analysis",
             "source": "code",
         }
+    ]
+
+
+def token_anomalies(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One anomaly per word such as ``None`` or ``NA`` that at least ``min_cell`` rows of a text
+    column hold and that was read as missing. The word may be an answer (a sleep disorder named
+    "None"): the recipe step ``keep_word_as_level`` keeps it, ``set_missing_codes`` confirms it
+    as missing. No value of a row is named."""
+    return [
+        {
+            "id": f"{TOKEN_ANOMALY}:{w['column']}:{w['levels'][0]}",
+            "kind": TOKEN_ANOMALY,
+            "columns": [w["column"]],
+            "counts": w["counts"],
+            "levels": w["levels"],
+            "text": f"{w['column']} holds the word {w['levels'][0]} in "
+            f"{w['counts']['n_rows']} rows and it was read as missing: if it is an answer, keep it "
+            "as a level; if it means no answer, confirm it as missing",
+            "source": "code",
+        }
+        for w in words
     ]
 
 
@@ -525,8 +588,9 @@ def _pairs_by_name(ctx: RunContext, ws: Workspace, source: str, names: list[str]
             "value_map": {},
             "overlap": answer["overlap"],
         }
-        for name, answer in zip(names, tables.ask(ctx, ws, PRIMARY, calls), strict=True)
-        if answer["overlap"] >= floor
+        for name, answer in zip(names, tables.answered(ctx, ws, PRIMARY, calls), strict=True)
+        # a withheld answer leaves the pair to the agent, as a low overlap does
+        if not tables.is_withheld(answer) and answer["overlap"] >= floor
     ]
 
 

@@ -235,11 +235,12 @@ def _record_no_rule(ctx: RunContext, args: NoRulesArgs) -> dict[str, Any]:
 
 class StepArgs(BaseModel):
     kind: str = Field(
-        description="set_missing_codes (codes), normalise_text, cast (type) or set_invalid_missing "
-        "(check_id of a range or levels check on the column). Any other kind selects rows or "
-        "cuts values and is refused. A step that would change a question variable (exposure or "
-        "outcome) is refused and recorded as a plan requirement: that is how a plan requirement "
-        "is written."
+        description="set_missing_codes (codes), keep_word_as_level (codes: the words of the "
+        "column that are answers, citing a token_as_missing anomaly), normalise_text, cast (type) "
+        "or set_invalid_missing (check_id of a range or levels check on the column). Any other "
+        "kind selects rows or cuts values and is refused. A step that would change a question "
+        "variable (exposure or outcome) is refused and recorded as a plan requirement: that is how "
+        "a plan requirement is written."
     )
     column: str
     cites: str = Field(description="The id of the anomaly this step answers.")
@@ -252,6 +253,8 @@ def _describe_step(args: StepArgs) -> str:
     match args.kind:
         case "set_missing_codes":
             return f"Read {', '.join(args.codes)} as missing in {args.column}."
+        case "keep_word_as_level":
+            return f"Keep {', '.join(args.codes)} as an answer in {args.column}, not as missing."
         case "normalise_text":
             return f"Tidy the spelling and spacing of the text in {args.column}."
         case "cast":
@@ -274,13 +277,15 @@ def _cut_refusal(ws: Workspace, args: StepArgs) -> str | None:
         return f"most rows fail {args.check_id}: correct the rule instead of cutting the values"
     failing, checked = run.get("failing") or 0, run.get("rows_checked") or 0
     column = row_of(ws, args.column) or {}
-    share_max = limits_of(ws).cut_share_max
-    if column.get("type") != "numeric" and checked and failing / checked > share_max:
+    limits = limits_of(ws)
+    numeric = column.get("type") == "numeric"
+    share_max = limits.numeric_cut_share_max if numeric else limits.cut_share_max
+    if checked and failing / checked > share_max:
         return (
             f"{args.check_id} would set {failing / checked:.0%} of the filled values of "
             f"{args.column} to missing, more than the {share_max:.0%} a rule may cut from a "
-            "categorical column: the rule is probably wrong, so the values stay; correct the "
-            "rule, or leave them as a finding"
+            f"{'numeric' if numeric else 'categorical'} column: the rule is probably wrong, so "
+            "the values stay; correct the rule, or leave them as a finding"
         )
     return None
 
@@ -289,15 +294,14 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
     ws = current_workspace()
     if args.column not in columns_of(ws):
         return refuse(f"{args.column} is not a column of the primary table")
-    known = {a["id"] for a in anomalies_of(ws)}
+    by_id = {a["id"]: a for a in anomalies_of(ws)}
+    known = set(by_id)
     if args.kind == DROP_DUPLICATES:
-        return refuse("code drops exact duplicate rows by itself; do not write that step")
+        return refuse("a duplicate is a finding for the researcher; cleaning never drops rows")
     if args.cites not in known:
         return refuse(f"anomaly {args.cites} does not exist; the anomalies are: {sorted(known)}")
-    if reason := _cut_refusal(ws, args):
-        return refuse(reason)
     step = RecipeStep(**args.model_dump())
-    if reason := recipe_refusal(step, known, roles_of(ws)):
+    if reason := recipe_refusal(step, known, roles_of(ws), by_id):
         requirement = refusal_requirement(step, reason)
         if requirement is None:
             return refuse(reason)
@@ -311,6 +315,8 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
         # changed role since: the requirement now answers the anomaly, so the step leaves the
         # recipe.
         return _store_recipe(ctx, ws, kept, withdrawn=True)
+    if reason := _cut_refusal(ws, args):
+        return refuse(reason)
     return _store_recipe(ctx, ws, [*derived.recipe_steps(ws), step])
 
 

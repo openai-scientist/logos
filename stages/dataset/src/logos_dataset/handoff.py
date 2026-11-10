@@ -25,9 +25,10 @@ from logos_dataset.brief import render_brief
 from logos_dataset.card import render_markdown
 from logos_dataset.derived import verdict
 from logos_dataset.jsonsafe import to_jsonable
+from logos_dataset.sensitive import marks_of
+from logos_dataset.tools.fitness import signal_not_fit
 from logos_dataset.workspace import (
     DESIGN_FLAGS,
-    EXPLANATORY,
     PRIMARY,
     anomalies_of,
     dictionary_of,
@@ -91,7 +92,7 @@ def _card(ws: Workspace) -> DataCard:
     gaps = [
         f"dictionary: {r['column']}: time axis unknown"
         for r in rows.values()
-        if r.get("role") in EXPLANATORY and r.get("time_axis") == "unknown"
+        if r.get("role") != "key" and r.get("time_axis") == "unknown"
     ]
     gaps += validation_licence_gaps(ws)
     gaps += [f"plan: {p['what']}: {p['reason']}" for p in ws.get("plan_requirements") or []]
@@ -111,6 +112,7 @@ def _card(ws: Workspace) -> DataCard:
             )
     if design := survey_design(ws):
         card.design = SurveyDesign(**design)
+    card.sensitive = marks_of(ws)
     card.gaps = list(dict.fromkeys([*card.gaps, *gaps]))
     for record in (ws.get("questions") or {}).get("access", []):
         access = AccessRecord.model_validate(record)
@@ -121,6 +123,13 @@ def _card(ws: Workspace) -> DataCard:
 
 def build_data_card(ws: Workspace) -> dict[str, Any]:
     return to_jsonable(_card(ws).model_dump(mode="json"))
+
+
+def build_final_card(ws: Workspace) -> dict[str, Any]:
+    """The hand-off at the end of the run. A not_fit verdict raises its signal here, so it
+    reaches the published metadata even when the agent never accepted the verdict."""
+    signal_not_fit(ws)
+    return build_data_card(ws)
 
 
 def build_data_card_markdown(ws: Workspace) -> str:
@@ -243,6 +252,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "fitness_reasons": reasons,
         "fitness_rules": rules,
         "data_checks": _data_checks(ws),
+        "sensitive_columns": {m.column: m.kind for m in marks_of(ws)},
     }
     return DatasetSnapshot.model_validate(_scrub(to_jsonable(snapshot), min_cell))
 

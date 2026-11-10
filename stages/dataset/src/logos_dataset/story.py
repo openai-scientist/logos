@@ -1,0 +1,95 @@
+"""The story of the stage: the row flow, the missing shares, the labels and where each label was
+confirmed, built from the data card and the workspace. No model is called and no row is read. A
+count between 1 and ``min_cell - 1`` is withheld, as in the card and the snapshot."""
+
+from __future__ import annotations
+
+from logos_contract.artifacts import DataCard, StageStory, Validity
+from logos_engine.harness import StoryBuilder, Workspace
+
+from logos_dataset.handoff import build_data_card
+from logos_dataset.names import ENGINE_KEY
+from logos_dataset.workspace import dictionary_of
+
+CARD = "data_card"
+#: Where a label came from, in the order of how much a reader can trust it.
+CONFIRMING = ("file", "codebook", "researcher")
+
+
+def _shown(count: int, min_cell: int) -> int | None:
+    return None if 0 < count < min_cell else count
+
+
+def build_story(ws: Workspace) -> StageStory:
+    card = DataCard.model_validate(build_data_card(ws))
+    b = StoryBuilder(ENGINE_KEY, ws)
+    cell = card.min_cell
+
+    # -- row flow: (step, words, fact key, rows)
+    flow: list[tuple[str, str, str, int | None]] = [("read", "the file", "rows.read", card.n_rows)]
+    if (cleaned := (ws.get("cleaning_recipe") or {}).get("rows")) is not None:
+        flow.append(("cleaned", "cleaning", "rows.cleaned", cleaned))
+    for name, n in ((ws.get("split") or {}).get("parts") or {}).items():
+        if isinstance(n, int):
+            flow.append((name, f"part {name}", f"rows.part.{name}", _shown(n, cell)))
+    for _, _, key, n in flow:
+        b.fact(key, n, CARD, unit="rows")
+    b.fact("columns.read", card.n_columns, CARD, unit="columns")
+    b.figure(
+        "row_flow",
+        {"steps": [{"step": step, "rows": n} for step, _, _, n in flow]},
+        "Rows from the file to the parts the analysis uses: "
+        + ", ".join(f"{words} {{{{{key}}}}}" for _, words, key, _ in flow),
+    )
+
+    # -- missing shares
+    missing_map = []
+    for v in card.variables:
+        total = v.summary.n_valid + v.summary.n_missing
+        withheld = _shown(v.summary.n_missing, cell) is None
+        share = None if withheld or total == 0 else v.summary.n_missing / total
+        tag = f"v{v.position}"
+        source = f"variable:{v.name}"
+        name_mark = b.fact(f"name.{tag}", v.name, source)
+        share_mark = b.fact(f"missing.{tag}", share, source, unit="share", precision=3)
+        missing_map.append({"column": v.name, "share": share})
+        if "high_missing" in v.flags:
+            b.limitation(
+                Validity.statistical_conclusion,
+                f"{name_mark} is missing in {share_mark} of its rows, so a result that uses it "
+                "rests on the rows that have it.",
+                source,
+            )
+    b.figure(
+        "missing_map",
+        {"columns": missing_map},
+        "Share of missing values in each of {{columns.read}} columns",
+    )
+
+    # -- labels and where each was confirmed
+    rows = dictionary_of(ws)
+    unconfirmed = 0
+    for i, row in enumerate(rows):
+        if not row.get("meaning"):
+            continue
+        mark = (row.get("source_marks") or {}).get("meaning") or "code"
+        b.fact(f"label_source.d{i}", mark, f"dictionary:{row['column']}")
+        unconfirmed += mark not in CONFIRMING
+    if unconfirmed:
+        count = b.fact("labels.unconfirmed", unconfirmed, "dictionary", unit="columns")
+        b.limitation(
+            Validity.construct,
+            f"{count} column meanings come from code or a model, and no codebook, file or "
+            "researcher confirmed them.",
+            "dictionary",
+        )
+
+    attributes = ws.get("source_attributes")
+    if attributes and not attributes.get("confirmed"):
+        b.limitation(
+            Validity.external,
+            "How the sample was drawn and whether it represents the larger set are the agent's "
+            "reading; the researcher has not confirmed them.",
+            "source_attributes",
+        )
+    return b.build()

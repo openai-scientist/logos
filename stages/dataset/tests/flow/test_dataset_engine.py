@@ -80,7 +80,12 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
                 write_rows(
                     row("RemoteWork", time_axis="before"),
                     row("WorkExp", time_axis="before"),
-                    row("Pay", min=1000, max=1_000_000, rule_source=MODEL),
+                    row("Employment", time_axis="before"),
+                    row("JobSat", time_axis="after"),
+                    row("YearsCode", time_axis="before"),
+                    row("Bonus", time_axis="unknown"),
+                    row("Education", time_axis="before"),
+                    row("Pay", time_axis="unknown", min=1000, max=1_000_000, rule_source=MODEL),
                 )
             ]
         ],
@@ -243,7 +248,8 @@ class ScriptedModel:
             return {"unit_of_observation": "one survey respondent"}
         assert "complete the data card of a research dataset" in system
         self.structured["describe"] += 1
-        shown = json.loads(user.split("Variables:\n", 1)[1])
+        framed = user.split("Variables:\n", 1)[1].strip()
+        shown = json.loads(framed.split("\n", 1)[1].rsplit("\n", 1)[0])  # between the marks
         return {
             "variables": [
                 {
@@ -359,6 +365,7 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
         "data_card.json",
         "data_card.md",
         "dataset_snapshot.json",
+        "story.json",
         # the stage's review, published for the Platform and the PI
         "review_findings.json",
         "reviewed.json",
@@ -444,7 +451,8 @@ async def test_the_data_auditor_reviews_the_snapshot_and_a_quoted_finding_is_con
     assert finding["anchor"] == "snapshot.dictionary" and finding["verification"] == "confirmed"
     assert review["known_risks"] == []
     [shown] = model.reviewed
-    assert shown.startswith("OBJECT snapshot\n[split.")
+    assert shown.startswith("OBJECT snapshot\n<<outside:")  # the object is between the marks
+    assert "\n[split." in shown
     assert "What RemoteWork holds" in shown
     assert shown.index("[split.") < shown.index("[dictionary.") < shown.index("[profile.")
 
@@ -664,16 +672,20 @@ async def test_a_run_without_data_imports_an_open_public_dataset_and_hands_it_of
     assert last_states(h)["sources"] == "green"
 
 
-async def test_a_public_dataset_without_an_open_licence_waits_for_the_researcher(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("licence", ["CC-BY-4.0", "CC-BY-NC-4.0"])
+async def test_a_public_import_is_a_question_to_the_present_researcher_whatever_the_licence(
+    tmp_path, monkeypatch, licence
 ):
-    _, _, plain = await public_run(
-        tmp_path / "open", monkeypatch, Search(candidate("C1")), PUBLIC_SCRIPT
-    )
-    closed = Search(candidate("C1", license="CC-BY-NC-4.0"))
-    h, state, asked = await public_run(tmp_path / "nc", monkeypatch, closed, PUBLIC_SCRIPT)
+    search = Search(candidate("C1", license=licence))
+    h, state, asked = await public_run(tmp_path, monkeypatch, search, PUBLIC_SCRIPT)
     assert state["phase"] == "published", state
-    assert asked == plain + 1  # the import was a question; the researcher approved it
+    (imported,) = [
+        e.payload
+        for e in h.platform.of_type("dataset.action")
+        if e.payload["action"] == "dataset.import_public_data"
+    ]
+    assert (imported["level"], imported["outcome"]) == ("must_ask", "done")
+    assert asked >= 1  # the researcher approved it
     assert len(h.platform.imports) == 1
 
 

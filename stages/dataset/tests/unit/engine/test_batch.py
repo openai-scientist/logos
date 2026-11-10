@@ -51,7 +51,13 @@ def test_a_table_of_25_columns_gets_a_green_dictionary_and_green_data_checks_in_
     ctx, ws = wide
     assert len(dictionary_of(ws)) == WIDTH
     rows = [
-        {"column": "RowId", "meaning": "row number", "role": "other", "type": "string"},
+        {
+            "column": "RowId",
+            "meaning": "row number",
+            "role": "other",
+            "type": "string",
+            "time_axis": "before",
+        },
         *(
             {
                 "column": n,
@@ -191,9 +197,9 @@ def test_the_question_for_a_row_batch_shows_one_plain_line_per_column():
         ],
     )
     assert text.split("\n") == [
-        "age: student's age, years, recorded at the same time as the outcome",
+        "age: student's age, years, an exposure may have changed it",
         "score: valid from 0 to 100, source: the data file",
-        "hours: covariate, measured before the outcome",
+        "hours: covariate, fixed, or earlier than any exposure can act",
     ]
     assert "params" not in text and "{" not in text
 

@@ -20,6 +20,7 @@ from logos_dataset.tools.dictionary import (
 from logos_dataset.tools.fitness import fitness_tools
 from logos_dataset.tools.public import IMPORT_PUBLIC_DATA, SEARCH_PUBLIC_DATA, public_tools
 from logos_dataset.tools.question import MAP_QUESTION, PROPOSE_QUESTIONS, question_tools
+from logos_dataset.tools.sensitive import CONFIRM_SENSITIVE, sensitive_tools
 from logos_dataset.tools.sources import HARMONISE_PAIR, source_tools
 
 ACTIONS = {
@@ -31,6 +32,7 @@ ACTIONS = {
         SET_SOURCE_ATTRIBUTES,
         CONFIRM_SOURCE_ATTRIBUTES,
         SET_SURVEY_DESIGN,
+        CONFIRM_SENSITIVE,
         PROPOSE_CHECK,
         RECORD_NO_RULE,
         WRITE_RECIPE_STEP,
@@ -47,6 +49,7 @@ def dataset_tools() -> list[HarnessTool]:
     return [
         *dictionary_tools(),
         *design_tools(),
+        *sensitive_tools(),
         *cleaning_tools(),
         *question_tools(),
         *source_tools(),

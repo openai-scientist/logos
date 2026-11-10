@@ -12,6 +12,7 @@ from typing import Any
 
 from logos_engine.harness import CheckResult, Workspace
 from logos_tables.checks import compile_dictionary
+from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
@@ -22,7 +23,6 @@ from logos_dataset.tools.fitness import AcceptArgs
 from logos_dataset.tools.public import gap_labels, searches
 from logos_dataset.workspace import (
     COVERAGES,
-    EXPLANATORY,
     MARKS,
     PRIMARY,
     REQUIREMENT_KINDS,
@@ -44,7 +44,7 @@ from logos_dataset.workspace import (
 _SHA = re.compile(r"[a-f0-9]{64}")
 #: The anomaly kinds that need a recipe step or a plan requirement. A near_copy, a scale_shift or a
 #: unit_break has none: it is stated in the fitness reasons instead.
-ANSWERED_KINDS = ("validity", "suspect_code")
+ANSWERED_KINDS = ("validity", "suspect_code", TOKEN_ANOMALY)
 _DIMENSIONS = ("completeness", "validity", "consistency", "uniqueness")
 _RULE_FIELDS = ("min", "max", "levels", "unique")
 _SHOWN_PROBLEMS = 3
@@ -164,7 +164,7 @@ def check_dictionary(ws: Workspace) -> CheckResult:
             [
                 r["column"]
                 for r in rows
-                if r.get("role") in EXPLANATORY and r.get("time_axis") not in TIME_AXES
+                if r.get("role") != "key" and r.get("time_axis") not in TIME_AXES
             ],
         ),
         _named(
@@ -208,10 +208,11 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
     steps = recipe.get("steps", [])
     anomalies = anomalies_of(ws)
     known = {a["id"] for a in anomalies}
+    by_id = {a["id"]: a for a in anomalies}
     roles = roles_of(ws)
     problems: list[str] = []
     for number, raw in enumerate(steps, 1):
-        reason = recipe_refusal(RecipeStep.model_validate(raw), known, roles)
+        reason = recipe_refusal(RecipeStep.model_validate(raw), known, roles, by_id)
         if reason:
             problems.append(
                 f"step {number} ({raw['kind']} on {raw['column']}) is refused: {reason}"
@@ -234,8 +235,8 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
     asked = [a["id"] for a in open_validity if _on_question_variable(a, roles)]
     problems.append(
         _named(
-            "a recipe step or a plan requirement must answer these validity and suspect_code "
-            "anomalies",
+            "a recipe step or a plan requirement must answer these validity, suspect_code and "
+            "token_as_missing anomalies",
             [a["id"] for a in open_validity if a["id"] not in asked],
         )
         or ""
@@ -286,6 +287,8 @@ def check_question_map(ws: Workspace) -> CheckResult:
 
 
 def check_split(ws: Workspace) -> CheckResult:
+    """The split is current, has its mask digest and keeps every unit and every set of copied rows
+    in one part. A runner that counts no overlap leaves it unchecked."""
     if not question_rows(ws):
         return CheckResult(True, "waits for the question map", not_applicable=True)
     split = ws.get("split")
@@ -302,7 +305,21 @@ def check_split(ws: Workspace) -> CheckResult:
         return CheckResult(False, stale)
     if not _SHA.fullmatch(str(split.get("mask_digest", ""))):
         return CheckResult(False, "the split has no mask digest")
+    shared = split.get("overlap") or {}
+    if shared.get("units") or shared.get("copies"):
+        return CheckResult(
+            False,
+            f"{shared.get('units', 0)} units and {shared.get('copies', 0)} sets of copied rows "
+            "have rows in more than one part: the split must draw each unit and each set of "
+            "copies once, so it is not usable; map_question or define_outcome decides it again",
+        )
     return CheckResult(True)
+
+
+def _reads_no_row(ws: Workspace, entry: dict[str, Any]) -> bool:
+    """A check that ran and found no row to judge (a range on a text column, say) covers nothing."""
+    run = ((ws.get("data_checks") or {}).get("runs") or {}).get(entry["id"]) or {}
+    return run.get("rows_checked") == 0
 
 
 def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None]:
@@ -324,6 +341,7 @@ def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None
         e["columns"][0]
         for e in entries
         if e["kind"] == "range"
+        and not _reads_no_row(ws, e)
         and e.get("source_mark")
         and e["params"].get("min") is not None
         and e["params"].get("max") is not None
@@ -362,7 +380,14 @@ def check_data_checks(ws: Workspace) -> CheckResult:
         )
     )
     problems += _unexamined(ws, entries)
-    covered = {c for e in entries for c in e["columns"]}
+    problems.append(
+        _named(
+            "these checks read no row, so they cover nothing; set the rule on a column that "
+            "holds values of its kind",
+            [e["id"] for e in entries if _reads_no_row(ws, e)],
+        )
+    )
+    covered = {c for e in entries if not _reads_no_row(ws, e) for c in e["columns"]}
     uncovered = [c for c in question_columns(ws) if c not in covered]
     problems.append(_named("no data check covers these question columns", uncovered))
     outcome = outcome_column(ws)

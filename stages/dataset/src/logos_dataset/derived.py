@@ -15,7 +15,7 @@ from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_tables.checks import DataCheck, compile_dictionary
 from logos_tables.recipe import DROP_DUPLICATES, RecipeStep
-from logos_tables.split import PART_NAMES, coarsest_unit, mask_digest, split_labels
+from logos_tables.split import PART_NAMES, coarsest_unit
 
 from logos_dataset import tables
 from logos_dataset.data.fitness import fitness
@@ -185,9 +185,18 @@ def recipe_of(ws: Workspace) -> TableRecipe:
 
 
 def split_unit(ws: Workspace) -> str | None:
-    """The column the split keeps whole: of the columns that repeat a unit, the one with the
-    fewest units (the first by name on a tie); None when no column repeats."""
+    """The coarsest column that repeats a unit (the fewest units, the first by name on a tie);
+    None when no column repeats. ``decide`` may keep a finer column whole when this one leaves
+    too few units in a part."""
     return coarsest_unit(ws.get("repeated_units") or [])
+
+
+def analysis_unit(ws: Workspace) -> str | None:
+    """The column whose units an analysis must respect: the coarsest repeated column, named or
+    found, with at least ``split_min_units`` units; None when none has that many. A found column
+    with fewer units is a grouping and stays a gap of the data card; a named one with fewer has too
+    few clusters for a cluster-robust error. It does not depend on how the split drew its parts."""
+    return coarsest_unit(ws.get("repeated_units") or [], limits_of(ws).split_min_units)
 
 
 def split_inputs(ws: Workspace) -> dict[str, Any]:
@@ -198,6 +207,7 @@ def split_inputs(ws: Workspace) -> dict[str, Any]:
         "exploring": is_exploring(ws),
         "recipe": recipe.get("hash"),
         "unit": split_unit(ws),
+        "analysis_unit": analysis_unit(ws),
     }
 
 
@@ -213,7 +223,8 @@ def decide(ws: Workspace, n_rows: int, n_complete: int) -> SplitDecision:
         limits.split_effect_size,
         limits.split_alpha,
         limits.split_power,
-        split_unit(ws),
+        ws.get("repeated_units") or [],
+        limits.split_min_units,
     )
 
 
@@ -229,23 +240,23 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
     n_rows, n_complete = counted["rows"], counted["complete"][0]
     decision = decide(ws, n_rows, n_complete)
     sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
-    if decision.unit_column is None:
-        labels = split_labels(n_rows, sha, decision.fractions)
-        parts = {name: int((labels == code).sum()) for name, code in PART_LABELS.items()}
-        mask = mask_digest(labels)
-    else:
-        by_unit = {
+    split = tables.ask_one(
+        ctx,
+        ws,
+        PRIMARY,
+        "complete",
+        recipe_of(ws),
+        groups=[columns],
+        split={
             "seed_sha256": sha,
             "fractions": decision.fractions,
             "unit_column": decision.unit_column,
-        }
-        split = tables.ask_one(
-            ctx, ws, PRIMARY, "complete", recipe_of(ws), groups=[columns], split=by_unit
-        )
-        if "error" in split:
-            return  # the unit column is not in the cleaned table
-        parts = {name: split["parts"].get(name, 0) for name in PART_LABELS}
-        mask = split["mask_digest"]
+        },
+    )
+    if "error" in split:
+        return  # the unit column is not in the cleaned table
+    parts = {name: split["parts"].get(name, 0) for name in PART_LABELS}
+    mask = split["mask_digest"]
     put(
         ws,
         "split",
@@ -255,6 +266,8 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
             "n_complete": n_complete,
             "parts": parts,
             "mask_digest": mask,
+            "overlap": split.get("overlap"),
+            "analysis_unit": analysis_unit(ws),
             "inputs": split_inputs(ws),
         },
         Actor.code,
@@ -319,10 +332,8 @@ def open_anomalies(
 def repeated_of(
     units: list[dict[str, Any]] | None, dictionary: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """Which columns repeat a unit, and which columns carry time: column names and counts only."""
-    time_columns = [
-        r["column"]
-        for r in dictionary
-        if r.get("type") == "date" or r.get("time_axis") in ("before", "after")
-    ]
+    """Which columns repeat a unit, and which columns carry time: column names and counts only.
+    A time axis says whether an exposure could have changed a column, not when it was measured,
+    so only a date column carries time."""
+    time_columns = [r["column"] for r in dictionary if r.get("type") == "date"]
     return {"units": list(units or []), "time_columns": time_columns}

@@ -235,3 +235,39 @@ def test_the_card_shows_the_larger_set_and_whether_the_sample_represents_it_as_u
     text = handoff.build_data_card_markdown(ws)
     assert "Larger set: all developers (confirmed by the researcher)" in text
     assert "Sample represents the larger set: no (confirmed by the researcher)" in text
+
+
+def _signals(ws):
+    return [s for s in ws.get("signals") or [] if s["kind"] == "dataset_fitness"]
+
+
+def test_a_not_fit_verdict_raises_its_signal_at_the_end_though_it_was_never_accepted(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    call(
+        ctx,
+        ws,
+        "map_question",
+        question="How does resting blood pressure relate to job satisfaction?",
+        requirements=[
+            {"label": "outcome", "kind": "outcome", "columns": [], "coverage": "gap"},
+        ],
+    )
+    _attributes(ctx, ws)
+    assert derived.verdict(ws)[0] is Fitness.not_fit and ws.get("fitness") is None
+    assert _signals(ws) == []
+    handoff.build_final_card(ws)
+    (signal,) = _signals(ws)
+    assert signal["status"] == "open" and "no column covers the outcome" in signal["detail"]
+    assert ctx.files["signals.json"]
+    handoff.build_final_card(ws)
+    assert len(_signals(ws)) == 1
+
+
+def test_a_fit_table_ends_with_no_fitness_signal(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    _attributes(ctx, ws, sampling="probability")
+    assert derived.verdict(ws)[0] is not Fitness.not_fit
+    handoff.build_final_card(ws)
+    assert _signals(ws) == []

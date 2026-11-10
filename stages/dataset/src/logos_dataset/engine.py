@@ -25,9 +25,10 @@ from importlib import metadata
 
 from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
+from logos_engine.framing import RULE
 from logos_engine.harness import ContractItem, HarnessSpec, agent_fix, to_engine_spec
 
-from logos_dataset import handoff, items, names
+from logos_dataset import handoff, items, names, story
 from logos_dataset.checkpoints import CHECKPOINTS
 from logos_dataset.guards import GUARDS
 from logos_dataset.prelude import PRELUDE
@@ -40,7 +41,8 @@ ENGINE_KEY = names.ENGINE_KEY
 #: The most turns of the repair task that answers a blocking review finding.
 REPAIR_TURNS = 12
 
-SYSTEM_PROMPT = """\
+SYSTEM_PROMPT = (
+    """\
 You turn the researcher's data sources into a dataset snapshot that says what the data can and
 cannot answer. You repair one contract item at a time with your tools; code checks every item
 and tells you what is missing. You never see a data row: you see names, labels, types, value
@@ -62,10 +64,13 @@ min_cell minus 1 is never shown.
   source with no licence is a gap in the data card, not an open item: go on with the primary.
 - Dictionary: every column of the primary table has a meaning, a type and a role (key, exposure,
   outcome, covariate, filter or other) and a source mark for each attribute. Start with
-  describe_columns, then set what it got wrong with set_dictionary_row. An exposure or covariate
-  has a time axis (before, concurrent, after or unknown) relative to the outcome; say unknown when
-  you cannot tell. A model-written meaning of a key column is confirmed by the researcher with
-  confirm_key_meaning. A column that only numbers the rows (1..N) is not a key across sources.
+  describe_columns, then set what it got wrong with set_dictionary_row. Every column except a key
+  has a time axis, which answers one question: could any exposure have changed this column?
+  before: fixed (an inborn or fixed trait) or earlier than any exposure can act; concurrent: an
+  exposure may have changed it; after: later than, or derived from, an outcome; unknown: you
+  cannot tell, and it stays a gap. A model-written meaning of a key column is confirmed by the
+  researcher with confirm_key_meaning. A column that only numbers the rows (1..N) is not a key
+  across sources.
   Every numeric column except a key has a unit with a source mark, or a no_unit entry with a
   reason (record_no_rule); describe_columns asks the model for the units.
 - Rules: a valid range, valid levels or uniqueness comes with a source mark (file, codebook or
@@ -75,7 +80,8 @@ min_cell minus 1 is never shown.
 - Data checks: dictionary rules and the checks you add with propose_check are run by code and
   return counts of failing rows. Every question column is covered by at least one check. A failing
   check is an anomaly. Consistency rules (one column must not exceed another) and validity rules
-  (a range or levels) come with a source mark.
+  (a range or levels) come with a source mark. A check that reads no row (a range on a text or
+  date column) covers nothing.
   Every numeric exposure, outcome or covariate has a range check with min and max, or a no_bound
   entry with a reason. Record these entries with record_no_rule, only when no bound makes sense
   for the data. Code also reports order candidates, pairs of numeric columns with the same unit
@@ -83,18 +89,22 @@ min_cell minus 1 is never shown.
   the smaller); you may add a not_greater check for one. A question variable (exposure or
   outcome) needs a plausible range: it has no no_bound entry, and values outside the range become a
   plan requirement, not a cleaning step.
-- Cleaning recipe: it fixes wrong values only. Each step cites an existing anomaly. It never cuts
+- Cleaning recipe: it fixes wrong values only. Each step cites an existing anomaly of its own
+  column, and a set_missing_codes step that answers a suspect_code anomaly lists that anomaly's
+  value among its codes; any other step is refused. It never cuts
   or selects rows and never sets a value of a question variable (exposure or outcome) to missing:
   such a step is refused and kept as a requirement for the analysis plan. A missing-code step
   (set_missing_codes), a failed-check step (set_invalid_missing) and a cast on a question variable
   are all such steps. To write a plan requirement, write that step anyway (set_invalid_missing
   citing the anomaly and its check, or set_missing_codes citing a suspect_code anomaly): code
-  refuses it and records the requirement. Every validity anomaly and every suspect_code anomaly
-  has a recipe step or a plan requirement. Cleaning never looks at the outcome.
+  refuses it and records the requirement. Every validity anomaly, every suspect_code anomaly and
+  every token_as_missing anomaly has a recipe step or a plan requirement.
+  Cleaning never looks at the outcome.
   A set_invalid_missing step on a key column, or on a check that most rows fail, is refused: such a
   check shows a wrong rule, so correct the rule instead. A set_invalid_missing step that would cut
   more than cut_share_max of the filled values of a categorical column is refused the same way: the
-  values stay and the concern stays a finding.
+  values stay and the concern stays a finding. A step that would cut more than
+  numeric_cut_share_max of the filled values of a numeric column is refused too: correct the range.
 - Numeric oddities: code reports four more anomalies. A suspect_code is one value that many rows
   share at an end of the column, far from every other value (set_missing_codes citing it, when
   it is a code for a missing answer). A near_copy is a pair of columns that move almost together,
@@ -105,18 +115,29 @@ min_cell minus 1 is never shown.
   categorical and numeric columns only) and a measure_assumed anomaly for a numeric column of
   whole numbers read as an ordered scale, which may be codes of a nominal scale. Each carries a
   plain reason. For a question column it is a limit in the fitness reasons and needs no recipe
-  step. For a measure_assumed column, confirm or change the measure in the dictionary.
+  step. For a measure_assumed column, confirm or change the measure in the dictionary. Code also
+  reports a possible_pii anomaly for a column that may identify a person; it needs no recipe step.
 - Distributions and duplicates: code reports a duplicate_rows anomaly when the share of rows that
   repeat an earlier row is above duplicate_share_max, and an extreme_values anomaly for a numeric
   column with values far from its median (outlier_distance) or a lopsided middle (skew_max); each
   carries a plain reason, never a value of a row. Read them; they need no recipe step by you.
-  For a duplicate_rows anomaly code itself writes the step drop_duplicate_rows, which drops only
-  rows equal to an earlier row in every column; rows that share an id but differ in a value stay
-  (a repeated unit). Never write that step; the fitness reasons state how many rows it dropped.
+  A duplicate_rows anomaly counts the rows that repeat an earlier row in every column but the
+  row identifiers, above what chance explains: it is a finding for the researcher, who may have
+  entered a record twice. Cleaning never drops those rows and you never write a step for it.
+- Words read as missing: code reports a token_as_missing anomaly when a word such as None or NA
+  fills at least min_cell rows of a text column and was read as missing. The word may be an
+  answer (a sleep disorder named None). Answer it with the step keep_word_as_level (codes: the
+  word) when the context shows it is an answer, or with set_missing_codes when it means no
+  answer; ask the researcher when you cannot tell. The kept word then stays a level in every
+  later stage.
 - Survey design: the profile flags a column that may be a weight (possible_weight), a cluster
   (possible_cluster) or a stratum (possible_strata). For every such column ask the researcher with
   set_survey_design; only their reply fills the survey design of the data card. Without a reply
   the card names the column in its gaps.
+- Sensitive attributes: code marks columns that may hold sex or gender, ethnicity or race, income,
+  health or religion; the object sensitive lists them. For every marked column ask the researcher
+  with confirm_sensitive; a column they deny loses its mark, and without a reply the mark stays and
+  the card shows it as not confirmed.
 - Question map: map the question to requirements (population, exposure, outcome, covariate), each
   with the dictionary columns that cover it and a coverage of exact, proxy, derived or gap. A gap
   has no column. The map has at least one exposure and one outcome requirement.
@@ -152,7 +173,11 @@ min_cell minus 1 is never shown.
   representativeness. Found datasets are suggestions: they change nothing in the run.
 
 When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item, say
-so with cannot_repair. Finish when the item you were given is met."""
+so with cannot_repair. Finish when the item you were given is met.
+
+"""
+    + RULE
+)
 
 #: Every item but ``sources`` reads the tables: it waits for a source.
 _ON_SOURCES = [
@@ -223,7 +248,7 @@ def build_spec() -> EngineSpec:
         # The card is the hand-off: the runner rebuilds the split from it and the later stages
         # read it. The brief, when there is one, names its exact bytes.
         handoff=(names.DATA_CARD_FILE, names.DATA_CARD),
-        build_handoff=handoff.build_data_card,
+        build_handoff=handoff.build_final_card,
         input_schemas=[PLATFORM_DATASET],
         settings_model=DatasetSettings,
         repair_turns=REPAIR_TURNS,
@@ -236,6 +261,7 @@ def build_spec() -> EngineSpec:
                 handoff.build_data_card_markdown,
             ),
             (names.SNAPSHOT_FILE, names.SNAPSHOT, handoff.build_snapshot),
+            (names.STORY_FILE, names.STORY, story.build_story),
             (names.BRIEF_FILE, names.BRIEF, handoff.build_brief),
             (names.BRIEF_MARKDOWN_FILE, names.BRIEF_MARKDOWN, handoff.build_brief_markdown),
             *SHOWN,

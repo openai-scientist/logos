@@ -15,6 +15,7 @@ from logos_engine import (
     Finish,
     run_call_blocking,
 )
+from logos_engine.framing import RULE, frame, nonce_for
 from logos_tables.profiling import is_merged
 from pydantic import BaseModel, Field
 
@@ -320,17 +321,20 @@ def describe_batch(
     by_name = {v["name"]: v for v in data["variables"]}
     label = f"describe {names[0]}..{names[-1]}"
     views = [variable_view(by_name[n]) for n in names]
+    nonce = nonce_for(ctx, label)
     user = render(
         template["user"],
-        dataset=_json({"title": data["title"], "description": data.get("description")}),
+        dataset=frame(
+            _json({"title": data["title"], "description": data.get("description")}), nonce
+        ),
         notes=notes or "none",
-        variables=_json(views),
+        variables=frame(_json(views), nonce),
     )
     result = run_call_blocking(
         ctx,
         "describe",
         role="stage",
-        system=template["system"],
+        system=f"{template['system']}\n\n{RULE}",
         task=user,
         finish=Finish(
             BatchAnswer,
@@ -383,21 +387,24 @@ def _dataset_check(repair: str):
 
 def dataset_fields(ctx: Any, client: Any, data: dict[str, Any], log: Log) -> None:
     template = load("describe")
+    nonce = nonce_for(ctx, "describe-dataset")
     views = [
         _drop_empty({"name": v["name"], "label": v.get("label"), "concept": v.get("concept")})
         for v in data["variables"]
     ]
     user = render(
         template["dataset_user"],
-        dataset=_json({"title": data["title"], "description": data.get("description")}),
+        dataset=frame(
+            _json({"title": data["title"], "description": data.get("description")}), nonce
+        ),
         n_rows=data["n_rows"],
-        variables=_json(views),
+        variables=frame(_json(views), nonce),
     )
     result = run_call_blocking(
         ctx,
         "describe-dataset",
         role="stage",
-        system=template["dataset_system"],
+        system=f"{template['dataset_system']}\n\n{RULE}",
         task=user,
         finish=Finish(
             DatasetAnswer,

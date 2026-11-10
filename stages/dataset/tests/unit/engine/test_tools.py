@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 from logos_contract.actions import ActionGroup, ActionType, Level
-from logos_engine.harness import bound_workspace
+from logos_contract.artifacts import SignalKind
+from logos_engine.harness import bound_workspace, open_signals, signals_of
 
 from logos_dataset import derived
 from logos_dataset.guards import join_guard, outcome_guard
@@ -163,6 +164,26 @@ def test_the_confirmation_question_shows_the_stated_attributes_in_plain_words(st
     assert "Larger group: all Stack Overflow users in 2025." in text
     assert "Sample stands for that group: not known." in text
     assert "a proposal until you confirm" in text and "self_selected" not in text
+    assert "answer no and type it" in text and "stays marked as not known" in text
+
+
+def test_the_confirmation_question_has_no_answer_path_when_nothing_is_unknown(state):
+    ctx, ws = state
+    call(
+        ctx,
+        ws,
+        "set_source_attributes",
+        measurement="self_report",
+        design="cross_section",
+        sampling="self_selected",
+        larger_set="all Stack Overflow users in 2025",
+        represents="no",
+        source="model",
+    )
+    held = next(t for t in dataset_tools() if t.tool.name == "confirm_source_attributes")
+    with bound_workspace(ws):
+        text = held.describe(held.tool.args())
+    assert "answer no and type it" not in text
 
 
 def test_source_attributes_keep_the_larger_set_and_whether_the_sample_represents_it(state):
@@ -679,3 +700,39 @@ def test_the_values_of_a_key_column_are_never_cut(state):
         ),
         "is a key",
     )
+
+
+def _accept_with_verdict(ctx, ws, min_rows: int | None):
+    if min_rows is not None:
+        put(ws, "limits", {**ws.get("limits"), "split_min_rows": min_rows})
+    mapped(ctx, ws)
+    call(
+        ctx,
+        ws,
+        "set_source_attributes",
+        measurement="instrument",
+        design="panel",
+        sampling="census",
+        source="model",
+    )
+    with bound_workspace(ws):
+        kind = derived.verdict(ws)[0]
+    call(ctx, ws, "accept_fitness")
+    return kind
+
+
+def test_a_not_fit_verdict_puts_a_dataset_fitness_signal_in_the_ledger(state):
+    ctx, ws = state
+    kind = _accept_with_verdict(ctx, ws, 10**9)
+    assert kind.value == "not_fit"
+    (found,) = open_signals(ws)
+    assert found.kind is SignalKind.dataset_fitness and found.stage == "dataset"
+    assert found.refs.object == "fitness" and found.refs.columns == ["JobSat"]
+    assert found.detail
+
+
+def test_a_verdict_that_is_not_not_fit_leaves_the_ledger_empty(state):
+    ctx, ws = state
+    kind = _accept_with_verdict(ctx, ws, None)
+    assert kind.value != "not_fit"
+    assert signals_of(ws) == []

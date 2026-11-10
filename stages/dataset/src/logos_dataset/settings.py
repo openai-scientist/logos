@@ -13,10 +13,15 @@ class DatasetSettings(BaseModel):
     numeric_share: float = Field(0.98, gt=0, le=1)  # share of cells that must parse
     ordinal_max_levels: int = Field(11, ge=2)  # integer columns up to this many levels are ordinal
     exploration_fraction: float = Field(0.3, gt=0, lt=1)  # rows kept for exploration
-    # rows kept as a reserve when the confirmation part stays large enough (split decision)
-    reserve_fraction: float = Field(0.2, ge=0, lt=1)
+    # rows kept as a reserve when the confirmation part stays large enough (split decision);
+    # calibrated 2026-11-05 on 200 planted and 200 null simulated tables: main effect power 200/200,
+    # planted candidate confirmed 191/200, G1 10/200
+    reserve_fraction: float = Field(0.15, ge=0, lt=1)
     # complete rows below this leave no split: the confirmation part would be a limitation
     split_min_rows: int = Field(200, ge=1)
+    # a split by unit gives every part at least this many units (a few units give standard errors
+    # that cannot be trusted); with fewer units the table is not split
+    split_min_units: int = Field(30, ge=2)
     split_effect_size: float = Field(0.2, gt=0)  # standardised effect the confirmation part detects
     split_alpha: float = Field(0.05, gt=0, lt=1)  # two-sided level of that power calculation
     split_power: float = Field(0.8, gt=0, lt=1)  # power of that calculation
@@ -33,6 +38,9 @@ class DatasetSettings(BaseModel):
     # share of the filled values of a categorical column that a written value cut may set to
     # missing; a rule that cuts more is a wrong rule, and the cut is refused
     cut_share_max: float = Field(0.05, gt=0, le=1)
+    # the same limit for a numeric column that is not a key; larger because a numeric column
+    # holds real impossible values more often. A starting value until calibrated
+    numeric_cut_share_max: float = Field(0.25, gt=0, le=1)
     # share of identical rows above which the table gets a duplicate_rows anomaly
     duplicate_share_max: float = Field(0.01, ge=0, lt=1)
     # a numeric column has extreme values when one lies this many robust spreads from its median

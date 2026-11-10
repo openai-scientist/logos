@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import copy
 
+import numpy as np
 import pandas as pd
 import pytest
-from logos_tables.split import mask_digest, split_labels
+from logos_tables.split import mask_digest, parts_shared, split_labels
 
 from logos_dataset import derived, handoff, items, tables
 from logos_dataset.derived import decision_of
 from logos_dataset.workspace import PRIMARY, dictionary_of, put, put_anomalies
+from tests.fixtures import pair
 from tests.support import (
     call,
     mapped,
@@ -118,14 +120,24 @@ def test_a_model_meaning_of_a_key_needs_the_researcher(state):
     assert items.check_dictionary(ws).ok
 
 
-def test_an_exposure_needs_a_time_axis_and_unknown_is_allowed(state):
+def test_every_column_but_a_key_needs_a_time_axis_and_unknown_is_allowed(state):
     _, ws = state
     meanings(ws)
     with_row(ws, "ResponseId", key_confirmed=True)
-    with_row(ws, "RemoteWork", role="exposure")
-    assert "time axis" in red(items.check_dictionary, ws)
-    marks = {"meaning": "model", "type": "code", "role": "model", "time_axis": "model"}
+    with_row(ws, "RemoteWork", role="exposure", time_axis=None)
+    with_row(ws, "Pay", role="other", time_axis=None)
+    reason = red(items.check_dictionary, ws)
+    assert "time axis" in reason and "RemoteWork" in reason and "Pay" in reason
+    assert "ResponseId" not in reason  # a key needs none
+    marks = {
+        "meaning": "model",
+        "type": "code",
+        "role": "model",
+        "time_axis": "model",
+        "unit": "model",
+    }
     with_row(ws, "RemoteWork", time_axis="unknown", source_marks=marks)
+    with_row(ws, "Pay", time_axis="before", source_marks=marks)
     assert items.check_dictionary(ws).ok
 
 
@@ -230,6 +242,23 @@ def test_a_levels_rule_that_cuts_a_quarter_of_a_categorical_column_is_refused_an
     assert ws.get("cleaning_recipe")["steps"] == []
 
 
+def test_a_range_that_cuts_two_fifths_of_a_numeric_column_is_refused_and_the_values_stay(state):
+    ctx, ws = state
+    meanings(ws)
+    one_row(ctx, ws, column="Pay", min=1000, max=84_000, rule_source="model")
+    result = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="set_invalid_missing",
+        column="Pay",
+        cites="check:range:Pay",
+        check_id="range:Pay",
+    )
+    assert "numeric column" in result["error"] and "25%" in result["error"]
+    assert ws.get("cleaning_recipe")["steps"] == []
+
+
 def test_a_numeric_impossible_code_below_the_share_is_still_cut(state):
     ctx, ws = state
     meanings(ws)
@@ -251,7 +280,7 @@ def test_an_agent_cannot_write_the_duplicate_step(state):
     result = call(
         ctx, ws, "write_recipe_step", kind="drop_duplicate_rows", column="ResponseId", cites="x"
     )
-    assert "code drops exact duplicate rows" in result["error"]
+    assert "cleaning never drops rows" in result["error"]
 
 
 def test_a_step_that_a_later_role_turns_into_a_cut_of_a_question_variable_is_red(state):
@@ -365,7 +394,7 @@ def test_a_table_with_a_repeated_unit_is_split_by_unit_and_no_unit_crosses_parts
     mapped(ctx, ws)
     by_row = ws.get("split")
     assert (by_row["method"], by_row["unit_column"]) == ("random_rows", None)
-    put(ws, "repeated_units", [{"column": "YearsCode", "n_units": 25, "n_rows": 600}])
+    put(ws, "repeated_units", [{"column": "YearsCode", "n_units": 250, "n_rows": 600}])
     assert "out of date" in red(items.check_split, ws)
     derived.refresh_split(ctx, ws)
     split = ws.get("split")
@@ -375,10 +404,11 @@ def test_a_table_with_a_repeated_unit_is_split_by_unit_and_no_unit_crosses_parts
     assert sum(split["parts"].values()) == split["n_rows"] == 600
     table = tables.read_table(ctx, PRIMARY)
     sha = next(s["sha256"] for s in ws.get("sources") if s["id"] == PRIMARY)
-    labels = split_labels(len(table), sha, split["fractions"], table["YearsCode"])
+    labels = split_labels(len(table), sha, split["fractions"], table["YearsCode"], table)
     assert mask_digest(labels) == split["mask_digest"]
     assert pd.Series(labels).groupby(table["YearsCode"].to_numpy()).nunique().max() == 1
     assert decision_of(split).unit_column == "YearsCode"
+    assert split["analysis_unit"] == split["unit_column"]
 
 
 def test_the_coarsest_repeated_column_is_the_unit_and_the_choice_is_in_the_reason(state):
@@ -388,8 +418,9 @@ def test_the_coarsest_repeated_column_is_the_unit_and_the_choice_is_in_the_reaso
         ws,
         "repeated_units",
         [
-            {"column": "YearsCode", "n_units": 25, "n_rows": 600},
-            {"column": "Education", "n_units": 4, "n_rows": 600},
+            {"column": "YearsCode", "n_units": 400, "n_rows": 600},
+            {"column": "Education", "n_units": 200, "n_rows": 600},
+            {"column": "Employment", "n_units": 4, "n_rows": 600},  # too few units for a part
         ],
     )
     derived.refresh_split(ctx, ws)
@@ -643,7 +674,7 @@ def test_order_candidates_follow_the_units_of_the_dictionary(state, monkeypatch)
             "JobSat": [(x * 17) % 41 for x in base],
         }
     )
-    monkeypatch.setattr(derived.tables, "read_table", lambda _ctx, _id: frame)
+    monkeypatch.setattr(derived.tables, "read_table", lambda _ctx, _id, _kept=None: frame)
     for column in frame.columns:
         with_row(ws, column, type="numeric", role="other", unit="years")
     derived.refresh_order_candidates(ctx, ws)
@@ -835,19 +866,15 @@ def test_the_prelude_reports_the_duplicates_of_the_primary_table(tmp_path):
     assert len(duplicates) == 1 and duplicates[0]["counts"] == {"n_rows": 20}
 
 
-def test_the_prelude_drops_exact_duplicate_rows_by_code_and_states_how_many(tmp_path):
-    from logos_dataset import derived
+def test_the_prelude_reports_exact_duplicates_and_never_drops_them(tmp_path):
     from tests.fixtures import pair
 
     frame = pair.primary_frame()
-    n = len(frame)
     frame = pd.concat([frame, frame.iloc[:20]], ignore_index=True)
     ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
     recipe = ws.get("cleaning_recipe")
-    assert [s["kind"] for s in recipe["steps"]] == ["drop_duplicate_rows"]
-    assert recipe["steps"][0]["cites"] == "duplicate_rows"
-    assert recipe["rows"] == n and recipe["hash"] == recipe["replayed_hash"]
-    assert derived.duplicates_dropped(ws) == 20
+    assert recipe["steps"] == [] and recipe["rows"] == len(frame)
+    assert derived.duplicates_dropped(ws) == 0
 
 
 def test_the_prelude_keeps_rows_that_share_an_id_but_differ(tmp_path):
@@ -862,3 +889,266 @@ def test_the_prelude_keeps_rows_that_share_an_id_but_differ(tmp_path):
     assert ws.get("cleaning_recipe")["steps"] == []
     assert derived.duplicates_dropped(ws) == 0
     assert ws.get("cleaning_recipe")["rows"] == len(frame)
+
+
+def _survey_rows(n: int, seed: int = 1) -> pd.DataFrame:
+    """Three short items, a binary exposure and a binary outcome: few answer patterns, so honest
+    respondents share a row."""
+    rng = np.random.default_rng(seed)
+    x = rng.binomial(1, 0.5, n)
+    return pd.DataFrame(
+        {
+            "x": x,
+            "y": rng.binomial(1, 0.10 + 0.30 * x),
+            "item_a": rng.integers(1, 6, n),
+            "item_b": rng.integers(1, 6, n),
+            "item_c": rng.integers(1, 6, n),
+        }
+    )
+
+
+def test_independent_respondents_who_share_a_row_stay_and_raise_no_duplicate_anomaly(tmp_path):
+    frame = _survey_rows(3000)
+    assert frame.duplicated().sum() > 1000  # the old count: more than a third of the rows
+    ctx, ws = prepared(tmp_path, validation=False, primary=frame.to_csv(index=False).encode())
+    assert ws.get("cleaning_recipe")["steps"] == []
+    assert ws.get("cleaning_recipe")["rows"] == 3000
+    assert [a for a in ws.get("anomalies") if a["kind"] == "duplicate_rows"] == []
+
+
+def test_a_copy_entered_under_a_new_row_id_is_seen_and_stays(tmp_path):
+    rng = np.random.default_rng(2)
+    frame = pd.DataFrame(
+        {f"m{i}": rng.normal(size=3000).round(3) for i in range(6)} | {"RowId": np.arange(1, 3001)}
+    )
+    copies = frame.iloc[:60].copy()  # 2 percent
+    copies["RowId"] = np.arange(3001, 3061)
+    frame = pd.concat([frame, copies], ignore_index=True)
+    ctx, ws = prepared(tmp_path, validation=False, primary=frame.to_csv(index=False).encode())
+    (found,) = [a for a in ws.get("anomalies") if a["kind"] == "duplicate_rows"]
+    assert found["counts"] == {"n_rows": 60}
+    assert ws.get("cleaning_recipe")["rows"] == len(frame)
+
+
+def _disorder_table() -> bytes:
+    n = 1000
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame(
+        {
+            "disorder": ["None"] * 600 + ["Insomnia"] * 200 + ["Apnea"] * 200,
+            "age": [str(v) for v in rng.integers(20, 60, n)],
+        }
+    )
+    frame.loc[:79, "age"] = "NA"  # a number column: its NA is a missing cell, not a word
+    return frame.to_csv(index=False).encode()
+
+
+def test_a_word_in_a_text_column_is_an_anomaly_that_needs_an_answer(tmp_path):
+    ctx, ws = prepared(tmp_path, validation=False, primary=_disorder_table())
+    found = [a for a in ws.get("anomalies") if a["kind"] == "token_as_missing"]
+    assert [a["id"] for a in found] == ["token_as_missing:disorder:None"]
+    assert found[0]["counts"] == {"n_rows": 600} and found[0]["columns"] == ["disorder"]
+    assert "token_as_missing:disorder:None" in red(items.check_cleaning_recipe, ws)
+
+
+def test_a_kept_word_answers_the_anomaly_and_stays_a_level_after_the_recipe(tmp_path):
+    from logos_contract import TableRecipe
+    from logos_tables.recipe import kept_words
+
+    ctx, ws = prepared(tmp_path, validation=False, primary=_disorder_table())
+    before = tables.read_table(ctx, PRIMARY)
+    assert before["disorder"].isna().sum() == 600
+    done = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="keep_word_as_level",
+        column="disorder",
+        cites="token_as_missing:disorder:None",
+        codes=["None"],
+    )
+    assert done["ok"] is True and done["replay_hash_equal"] is True
+    steps = ws.get("cleaning_recipe")["steps"]
+    assert items.check_cleaning_recipe(ws).ok
+    after = tables.read_table(ctx, PRIMARY, kept_words(steps))
+    assert after["disorder"].isna().sum() == 0
+    assert after["disorder"].value_counts().to_dict() == {
+        "None": 600,
+        "Insomnia": 200,
+        "Apnea": 200,
+    }
+    assert after["age"].isna().sum() == 80  # the number column's NA stays missing
+    recipe = TableRecipe(steps=steps, checks=[])
+    (quality,) = tables.ask(ctx, ws, PRIMARY, [tables.call("quality", min_cell=5)], recipe)
+    assert quality["quality"]["columns"]["disorder"]["completeness"]["value"] == 1.0
+
+
+def _people_csv() -> bytes:
+    """The survey with a ``subject`` column of 300 people, two rows each, and a sex and a birth
+    year that stay the same within a person."""
+    frame = pair.primary_frame()
+    person = np.arange(len(frame)) // 2
+    rng = np.random.default_rng(1)
+    frame["subject"] = [f"p{i}" for i in person]
+    frame["sex"] = np.where(rng.random(300) < 0.5, "f", "m")[person]
+    frame["birth_year"] = rng.integers(1950, 2005, 300)[person]
+    return frame.to_csv(index=False).encode("utf-8")
+
+
+def test_a_repeated_person_under_any_name_is_found_and_kept_in_one_part(tmp_path):
+    ctx, ws = prepared(tmp_path, primary=_people_csv(), validation=False)
+    assert [u["column"] for u in ws.get("repeated_units")] == ["subject"]
+    assert ws.get("repeated_units")[0]["found"] is True
+    assert any("subject repeats" in gap for gap in ws.get("data_card")["gaps"])
+    mapped(ctx, ws)
+    split = ws.get("split")
+    assert (split["method"], split["unit_column"]) == ("by_unit", "subject")
+    assert split["analysis_unit"] == "subject"
+    assert split["overlap"] == {"units": 0, "copies": 0} and items.check_split(ws).ok
+    table = tables.read_table(ctx, PRIMARY)
+    sha = next(s["sha256"] for s in ws.get("sources") if s["id"] == PRIMARY)
+    by_row = split_labels(len(table), sha, split["fractions"])
+    assert parts_shared(by_row, table["subject"])["units"] > 50  # positive control
+    labels = split_labels(len(table), sha, split["fractions"], table["subject"], table)
+    assert mask_digest(labels) == split["mask_digest"]
+    assert parts_shared(labels, table["subject"], table) == {"units": 0, "copies": 0}
+
+
+def test_four_sites_leave_the_table_unsplit_with_the_reason_stated(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    put(ws, "repeated_units", [{"column": "site_id", "n_units": 4, "n_rows": 600}])
+    derived.refresh_split(ctx, ws)
+    split = ws.get("split")
+    assert (split["kind"], split["code"], split["method"]) == (
+        "none",
+        "too_few_units",
+        "random_rows",
+    )
+    assert "4" in split["reason"] and set(split["parts"]) == {
+        "exploration",
+        "confirmation",
+        "reserve",
+    }
+    assert split["parts"]["exploration"] == 0 and split["parts"]["reserve"] == 0
+    assert items.check_split(ws).ok
+    assert decision_of(split).code == "too_few_units"
+    assert "analysis_unit" in split and split["analysis_unit"] is None  # 4 clusters are too few
+
+
+def test_75_people_with_two_rows_each_are_an_analysis_unit_although_the_table_is_not_split(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    put(
+        ws,
+        "repeated_units",
+        [
+            {"column": "site_id", "n_units": 4, "n_rows": 150},
+            {"column": "person_id", "n_units": 75, "n_rows": 150},
+        ],
+    )
+    derived.refresh_split(ctx, ws)
+    split = ws.get("split")
+    assert split["kind"] == "none" and split["analysis_unit"] == "person_id"
+
+
+def test_a_found_grouping_with_too_few_values_is_no_analysis_unit(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    put(
+        ws,
+        "repeated_units",
+        [{"column": "region", "n_units": 12, "n_rows": 600, "found": True}],
+    )
+    derived.refresh_split(ctx, ws)
+    split = ws.get("split")
+    assert split["method"] == "random_rows" and split["analysis_unit"] is None
+    assert derived.analysis_unit(ws) is None and items.check_split(ws).ok
+
+
+def test_a_table_without_a_repeated_column_has_no_analysis_unit(state):
+    ctx, ws = state
+    mapped(ctx, ws)  # a state column of 50 values that no other column follows is not a unit
+    assert "analysis_unit" in ws.get("split") and ws.get("split")["analysis_unit"] is None
+
+
+def test_the_split_is_red_when_a_unit_or_a_copy_has_rows_in_two_parts(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    assert items.check_split(ws).ok  # positive control: the counted overlap is 0
+    split = ws.get("split")
+    put(ws, "split", {**split, "overlap": {"units": 2, "copies": 0}})
+    assert "2 units" in red(items.check_split, ws)
+    put(ws, "split", {**split, "overlap": {"units": 0, "copies": 3}})
+    assert "3 sets of copied rows" in red(items.check_split, ws)
+    put(ws, "split", {k: v for k, v in split.items() if k != "overlap"})
+    assert items.check_split(ws).ok  # a runner that counts nothing leaves it unchecked
+
+
+def test_a_step_on_another_column_cannot_answer_a_suspect_code(state):
+    ctx, ws = state
+    put_anomalies(ws, [CODE])
+    found = call(
+        ctx, ws, "write_recipe_step", kind="normalise_text", column="Education", cites=CODE["id"]
+    )
+    assert "concerns Pay, not Education" in found["error"]
+    assert ws.get("cleaning_recipe")["steps"] == []
+    assert CODE["id"] in red(items.check_cleaning_recipe, ws)
+    # the same step citing the anomaly of its own column is accepted
+    ok = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="normalise_text",
+        column="Education",
+        cites="text:Education",
+    )
+    assert ok.get("ok"), ok
+
+
+def test_a_missing_code_step_must_list_the_value_of_the_suspect_code_it_answers(state):
+    ctx, ws = state
+    put_anomalies(ws, [CODE])
+    found = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="set_missing_codes",
+        column="Pay",
+        codes=["998"],
+        cites=CODE["id"],
+    )
+    assert "lists that value among its codes" in found["error"]
+    assert CODE["id"] in red(items.check_cleaning_recipe, ws)
+    ok = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="set_missing_codes",
+        column="Pay",
+        codes=["998.0", "999.0"],
+        cites=CODE["id"],
+    )
+    assert ok.get("ok"), ok
+
+
+def test_a_range_that_reads_no_row_covers_nothing(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    with_row(ws, "RemoteWork", type="numeric", role="covariate")
+    one_check(
+        ctx,
+        ws,
+        kind="range",
+        columns=["RemoteWork"],
+        params={"min": 0, "max": 9},
+        source_mark="model",
+    )
+    one_check(ctx, ws, kind="not_missing", columns=["JobSat"], source_mark="model")
+    put(ws, "leakage", {"outcome": "JobSat", "flags": []})
+    stored = ws.get("data_checks")
+    assert stored["runs"]["range:RemoteWork"]["rows_checked"] == 0  # a text column
+    reason = red(items.check_data_checks, ws)
+    assert "range:RemoteWork" in reason and "read no row" in reason
+    assert "RemoteWork" in items._unexamined(ws, stored["checks"])[0]
+    assert "no data check covers these question columns: RemoteWork" in reason

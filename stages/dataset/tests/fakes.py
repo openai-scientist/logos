@@ -37,7 +37,8 @@ class Call:
 
     @property
     def variables(self) -> list[dict[str, Any]]:
-        return json.loads(self.user.split("Variables:\n", 1)[1])
+        framed = self.user.split("Variables:\n", 1)[1].strip()
+        return json.loads(framed.split("\n", 1)[1].rsplit("\n", 1)[0])  # between the marks
 
     @property
     def names(self) -> list[str]:
@@ -165,6 +166,7 @@ class Host(StandaloneHost):
             logs=logs or MemoryLogStore(),
         )
         self.settings = settings
+        self.run_id = "run-1"  # the code of a framed text is fixed for a run, so a replay matches
 
     def llm(self, role: str) -> Any:
         return self.llm_tools(role)

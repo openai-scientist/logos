@@ -67,6 +67,16 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "Without an answer, analyses treat the sample as a simple random sample and the data "
         "card says so.",
     ),
+    "dataset.confirm_sensitive": Checkpoint(
+        decides="Say whether a column holds a sensitive attribute of a person.",
+        why="Code marked this column from its name or values as sex or gender, ethnicity or "
+        "race, income, health or religion. Only you know whether it is one.",
+        if_approved="The mark is confirmed on the data card. Answer no to remove the mark. "
+        "A difference found between the groups of a marked column is then worded as an observed "
+        "difference between groups, not a property of the group.",
+        risk="A wrong answer leaves a sensitive column unmarked, or marks a harmless column. "
+        "Without an answer, the code's mark stays and the card says it is not confirmed.",
+    ),
     "dataset.propose_check": Checkpoint(
         decides="Add a check that the data must pass.",
         why="Checks find values that cannot be right, such as impossible or missing values.",

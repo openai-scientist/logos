@@ -14,6 +14,7 @@ from typing import Any
 from logos_contract.artifacts import DataCard, Question
 from logos_contract.case import ResearchCase
 from logos_engine import Finish, RunContext, StepError, run_call_blocking
+from logos_engine.framing import RULE, frame, nonce_for
 from logos_tables.profiling import is_merged
 from pydantic import BaseModel, Field
 
@@ -225,6 +226,7 @@ def ask_questions(
     template = load("propose")
     objective = objective_of(case)
     max_questions = ctx.settings.max_questions
+    nonce = nonce_for(ctx, "propose")
     user = render(
         template["user"],
         objective=objective or "No objective was given",
@@ -233,13 +235,13 @@ def ask_questions(
         intent_text=case.intent.text,
         context=_context_text(case),
         notes=notes or "none",
-        variables=_json([variable_view(v) for v in card.variables]),
+        variables=frame(_json([variable_view(v) for v in card.variables]), nonce),
     )
     result = run_call_blocking(
         ctx,
         "propose",
         role="stage",
-        system=render(template["system"], max_questions=max_questions),
+        system=f"{render(template['system'], max_questions=max_questions)}\n\n{RULE}",
         task=user,
         finish=Finish(
             QuestionsAnswer,

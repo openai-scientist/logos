@@ -77,7 +77,7 @@ ENGINE = (
         "A validation source with no licence is a gap in the data card",
         "handoff:validation_licence_gaps",
     ),
-    Rule("An exposure or covariate has a time axis", "items:check_dictionary"),
+    Rule("Every column except a key has a time axis", "items:check_dictionary"),
     Rule(
         "Every numeric column except a key has a unit with a source mark", "items:check_dictionary"
     ),
@@ -92,6 +92,10 @@ ENGINE = (
     Rule(
         "ask the researcher with set_survey_design; only their reply fills the survey design",
         "tools.design:_set_survey_design",
+    ),
+    Rule(
+        "ask the researcher with confirm_sensitive; a column they deny loses its mark",
+        "tools.sensitive:_confirm_sensitive",
     ),
     Rule(
         "A column that only numbers the rows (1..N) is not a key across sources.",
@@ -120,8 +124,7 @@ ENGINE = (
         "data.recipe:recipe_refusal",
     ),
     Rule(
-        "Every validity anomaly and every suspect_code anomaly has a recipe step or a plan "
-        "requirement.",
+        "every token_as_missing anomaly has a recipe step or a plan requirement.",
         "items:check_cleaning_recipe",
     ),
     Rule(
@@ -153,14 +156,16 @@ ENGINE = (
         "A set_invalid_missing step on a key column, or on a check that most rows fail, is refused",
         "tools.cleaning:_cut_refusal",
     ),
-    Rule("Never write that step; the fitness reasons", "tools.cleaning:_write_recipe_step"),
+    Rule("you never write a step for it", "tools.cleaning:_write_recipe_step"),
     Rule(
         "Consistency rules (one column must not exceed another) and validity rules (a range or "
         "levels) come with a source mark.",
         "items:check_data_checks",
     ),
     Rule("Record these entries with record_no_rule, only when no bound makes sense", "content"),
-    Rule("Each step cites an existing anomaly.", "data.recipe:recipe_refusal"),
+    Rule("Each step cites an existing anomaly of its own", "data.recipe:recipe_refusal"),
+    Rule("lists that anomaly's value among its codes", "data.recipe:recipe_refusal"),
+    Rule("A check that reads no row (a range on a text or date column)", "items:check_data_checks"),
     Rule("It never cuts or selects rows", "data.recipe:recipe_refusal"),
     Rule("Cleaning never looks at the outcome.", "content"),
     Rule(
@@ -191,6 +196,7 @@ class Requirement(NamedTuple):
     level: str  # "must" | "should"
     status: str  # "check" | "guidance" | "different" | "missing"
     detail: str  # "module:function" for check; the reason for different or missing; "" for guidance
+    proof: str = ""  # "path::test" from the repo root: a test with reference value and violation
 
 
 class MethodCard(NamedTuple):
@@ -600,6 +606,7 @@ BOUNDARIES = (
     Boundary("split", "derive", "derived:refresh_split"),
     Boundary("split", "check", "items:check_split"),
     Boundary("source_roles", "derive", "handoff:build_snapshot"),
+    Boundary("sensitive_columns", "derive", "sensitive:marks_of"),
     Boundary("fitness", "derive", "derived:verdict"),
     Boundary("fitness", "check", "items:check_fitness"),
     Boundary("fitness_reasons", "derive", "derived:verdict"),

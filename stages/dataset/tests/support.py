@@ -83,6 +83,7 @@ class StubCtx:
         self.jobs: Callable[[JobRequest], JobResult] | None = None
         self.sent: list[JobRequest] = []
         self.uploads: dict[str, Any] = {}
+        self.assumed: list[str] = []
 
     def upload_blocking(self, name: str, schema_id: str, body: Any) -> None:
         self.uploads[name] = body
@@ -105,6 +106,10 @@ class StubCtx:
 
     def checkpoint(self) -> None:
         return None
+
+    def assume(self, question: str, options: list[str], default: str, reason: str) -> str:
+        self.assumed.append(question)
+        return default
 
 
 def input_file(folder: Path, artifact_id: str, name: str, content: bytes) -> InputFile:
@@ -221,6 +226,8 @@ def meanings(ws) -> None:
         {
             **r,
             "meaning": r["meaning"] or f"what {r['column']} holds",
+            # every column except a key has a time axis; unknown is allowed
+            **({"time_axis": r.get("time_axis") or "unknown"} if r["role"] != "key" else {}),
             **(
                 {"unit": f"unit of {r['column']}"}
                 if r["type"] == "numeric" and r["role"] != "key" and not r.get("unit")
@@ -230,6 +237,7 @@ def meanings(ws) -> None:
                 **r["source_marks"],
                 "meaning": r["source_marks"].get("meaning", "model"),
                 **({"unit": "model"} if r["type"] == "numeric" else {}),
+                **({"time_axis": "model"} if r["role"] != "key" else {}),
             },
         }
         for r in dictionary_of(ws)
