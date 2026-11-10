@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import dataclass
 from typing import Any
 
 from logos_engine import Finish, RunContext, run_call
 from logos_engine.context import AskOption
 from logos_engine.framing import RULE
+from logos_engine.harness.tool_rules import ToolRule, describe, violations
 from logos_engine.provider import ProviderError, ServiceUnavailable
 from pydantic import BaseModel
 
@@ -41,42 +43,154 @@ def _words(question: str, options: list[AskOption]) -> str:
     return " ".join([question, *(f"{o.label} {o.description}" for o in options)])
 
 
+@dataclass(frozen=True)
+class Rewrite:
+    """What the rules check: the question and options code wrote, the topic label, and the rewrite
+    a model sent."""
+
+    question: str
+    options: list[AskOption]
+    header: str
+    said: Any
+
+    def new_question(self) -> str | None:
+        found = self.said.get("question") if isinstance(self.said, dict) else None
+        return found if isinstance(found, str) else None
+
+    def new_options(self) -> list[dict[str, Any]] | None:
+        given = self.said.get("options") if isinstance(self.said, dict) else None
+        if not isinstance(given, list) or not all(isinstance(i, dict) for i in given):
+            return None
+        if any(
+            not isinstance(i.get("label"), str) or not isinstance(i.get("description"), str)
+            for i in given
+        ):
+            return None
+        return given
+
+
+def _shape(r: Rewrite) -> str | None:
+    if r.new_question() is None or r.new_options() is None:
+        return "send question as text and options as a list, each with a label and a description"
+    return None
+
+
+def _ids(r: Rewrite) -> str | None:
+    new = r.new_options()
+    if new is None or [i.get("id") for i in new] == [o.id for o in r.options]:
+        return None
+    return f"options must keep the ids {[o.id for o in r.options]} in this order"
+
+
+def _question_form(r: Rewrite) -> str | None:
+    text = r.new_question()
+    if text is None or (len(text) <= MAX_QUESTION and text.strip().endswith("?")):
+        return None
+    return f"the question is at most {MAX_QUESTION} characters and ends with a '?'"
+
+
+def _question_numbers(r: Rewrite) -> str | None:
+    text = r.new_question()
+    if text is None or _numbers(_words(text, [])) == _numbers(r.question):
+        return None
+    return "the numbers of the question must be the ones of the original, no more or less"
+
+
+def _option_numbers(r: Rewrite) -> str | None:
+    new = r.new_options()
+    if new is None:
+        return None
+    shown = " ".join(f"{i['label']} {i['description']}" for i in new)
+    if set(_numbers(shown)) <= set(_numbers(_words(r.question, r.options))):
+        return None
+    return "an option holds a number that is in neither the question nor the options"
+
+
+def _names(r: Rewrite) -> str | None:
+    text = r.new_question()
+    if text is None:
+        return None
+    lost = sorted(set(_NAME.findall(r.question)) - set(_NAME.findall(text)))
+    return f"keep these column names in the question: {', '.join(lost)}" if lost else None
+
+
+def _lengths(r: Rewrite) -> str | None:
+    new = r.new_options()
+    if new is None:
+        return None
+    if any(len(i["label"].split()) > MAX_LABEL_WORDS for i in new):
+        return f"a label has at most {MAX_LABEL_WORDS} words"
+    if any(len(i["description"]) > MAX_DESCRIPTION for i in new):
+        return f"a description has at most {MAX_DESCRIPTION} characters"
+    return None
+
+
+def _frame(r: Rewrite) -> str | None:
+    text, new = r.new_question(), r.new_options()
+    if text is None or new is None or any(not isinstance(i.get("id"), str) for i in new):
+        return None
+    framed = [AskOption(id=i["id"], label=i["label"], description=i["description"]) for i in new]
+    found = framing.frame_problems(r.header, text, framed)
+    return "; ".join(found) if found else None
+
+
+#: The hard rules of the rewrite: the prompt prints them and the same list checks the answer.
+RULES = (
+    ToolRule(
+        "Send the question as text and the options as a list, each with an id, a label and a "
+        "description.",
+        _shape,
+        "send the answer in that shape",
+    ),
+    ToolRule(
+        "Keep the ids of the options and their order exactly as given.",
+        _ids,
+        "copy the ids in the order given",
+    ),
+    ToolRule(
+        f"The question is at most {MAX_QUESTION} characters and ends with a question mark.",
+        _question_form,
+        "shorten the question and end it with a question mark",
+    ),
+    ToolRule(
+        "Keep every number of the question exactly as written; add none and drop none.",
+        _question_numbers,
+        "write the same numbers as the original question",
+    ),
+    ToolRule(
+        "An option holds no number that is in neither the question nor the options.",
+        _option_numbers,
+        "take a number from the question or leave it out",
+    ),
+    ToolRule(
+        "Keep every column name exactly as written, such as RemoteWork.",
+        _names,
+        "write the column names as the original question does",
+    ),
+    ToolRule(
+        f"A label has at most {MAX_LABEL_WORDS} words and a description at most "
+        f"{MAX_DESCRIPTION} characters.",
+        _lengths,
+        "shorten the label or the description",
+    ),
+    ToolRule(
+        'The first option is the recommended one and its label ends with " (recommended)"; no '
+        "other label does, and nothing uses an ellipsis.",
+        _frame,
+        "mark only the first option as recommended and write every word out",
+    ),
+)
+
+
 def problems(
     question: str, options: list[AskOption], header: str, said: dict[str, Any]
 ) -> list[str]:
-    """What is wrong with the rewrite ``said`` of a question: an empty list means code keeps it."""
-    new_question = said.get("question")
-    given = said.get("options")
-    if not isinstance(new_question, str) or not isinstance(given, list):
-        return ["send question as text and options as a list"]
-    new = [item for item in given if isinstance(item, dict)]
-    if [i.get("id") for i in new] != [o.id for o in options]:
-        return [f"options must keep the ids {[o.id for o in options]} in this order"]
-    if any(
-        not isinstance(i.get("label"), str) or not isinstance(i.get("description"), str)
-        for i in new
-    ):
-        return ["every option needs a label and a description as text"]
-    errors: list[str] = []
-    if len(new_question) > MAX_QUESTION or not new_question.strip().endswith("?"):
-        errors.append(f"the question is at most {MAX_QUESTION} characters and ends with a '?'")
-    if _numbers(_words(new_question, [])) != _numbers(question):
-        errors.append(
-            "the numbers of the question must be the ones of the original, no more or less"
-        )
-    shown = " ".join(f"{i['label']} {i['description']}" for i in new)
-    if not set(_numbers(shown)) <= set(_numbers(_words(question, options))):
-        errors.append("an option holds a number that is in neither the question nor the options")
-    lost = sorted(set(_NAME.findall(question)) - set(_NAME.findall(new_question)))
-    if lost:
-        errors.append(f"keep these column names in the question: {', '.join(lost)}")
-    if any(len(i["label"].split()) > MAX_LABEL_WORDS for i in new):
-        errors.append(f"a label has at most {MAX_LABEL_WORDS} words")
-    if any(len(i["description"]) > MAX_DESCRIPTION for i in new):
-        errors.append(f"a description has at most {MAX_DESCRIPTION} characters")
-    framed = [AskOption(id=i["id"], label=i["label"], description=i["description"]) for i in new]
-    errors += framing.frame_problems(header, new_question, framed)
-    return errors
+    """What is wrong with the rewrite ``said`` of a question: an empty list means code keeps it.
+    A rewrite that has the wrong shape is judged by that alone."""
+    r = Rewrite(question, options, header, said)
+    if shape := violations(RULES[:1], r):
+        return [p for _, p in shape]
+    return [p for _, p in violations(RULES[1:], r)]
 
 
 def kept_or_original(
@@ -117,7 +231,7 @@ async def reword(
             ctx,
             "plain_question",
             role="stage",
-            system=f"{template['system']}\n\n{RULE}",
+            system=f"{describe(template['system'], RULES)}\n\n{RULE}",
             task=task,
             finish=Finish(PlainAnswer, lambda output, trace: [], validate=validate),
             repairs=REPAIRS,

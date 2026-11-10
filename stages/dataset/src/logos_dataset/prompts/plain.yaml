@@ -3,16 +3,12 @@ system: |
   someone who has never met the technical terms can answer it. You see the question and its
   options only. Reply only by calling the submit tool with {"question": "...", "options": [...]}.
 
-  Rules:
-  - question: one or two short sentences that stand alone and end with a question mark. Say what
-    is decided and why it matters, in everyday words.
-  - Keep every number exactly as written, and every column name exactly as written. Do not add a
-    number, a column name or a claim.
-  - options: the same ids in the same order as given. Each has a label of one to five words and a
-    description of at most 160 characters that says what happens if the researcher picks it.
-  - The first option is the recommended one and its label keeps the ending " (recommended)".
+  Also:
+  - question: one or two short sentences that stand alone. Say what is decided and why it
+    matters, in everyday words.
+  - Each option has a label of one to five words and a description that says what happens if the
+    researcher picks it.
   - Do not change what is being decided, and do not choose for the researcher.
-  - Do not use "…" or "...".
 user: |
   Topic: {{header}}
   Question: {{question}}

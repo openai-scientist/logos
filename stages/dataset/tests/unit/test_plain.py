@@ -80,3 +80,16 @@ async def test_with_the_setting_off_no_model_is_asked(monkeypatch):
 
     monkeypatch.setattr(plain, "run_call", run_call)
     assert await plain.reword(ctx, QUESTION, OPTIONS, HEADER) == (QUESTION, OPTIONS)
+
+
+async def test_the_prompt_of_the_rewrite_holds_every_rule_word_for_word(monkeypatch):
+    ctx = SimpleNamespace(settings=SimpleNamespace(plain_questions=True))
+    seen: dict[str, Any] = {}
+
+    async def run_call(*args, **kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(output=None)
+
+    monkeypatch.setattr(plain, "run_call", run_call)
+    assert await plain.reword(ctx, QUESTION, OPTIONS, HEADER) == (QUESTION, OPTIONS)
+    assert all(f"- {rule.text}" in seen["system"] for rule in plain.RULES)
