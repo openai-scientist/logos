@@ -147,6 +147,8 @@ async def test_a_run_writes_reviews_revises_and_publishes_the_paper_pack(tmp_pat
             names.PDF_FILE,
             names.SOURCES_FILE,
             names.FACTS_FILE,
+            "review_findings.json",
+            "reviewed.json",
         }
         meta, body = files[names.PACK_FILE]
         assert meta.primary and meta.schema_id == names.PACK
