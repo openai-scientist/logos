@@ -39,6 +39,8 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from . import loop_rules as rules
 from .budget import BudgetExhausted, StageCapReached, TokenBudget
 from .context import AskLimitReached, AskOption, RunInterrupted
+from .framing import RULE as OUTSIDE_RULE
+from .framing import frame, nonce_for
 from .host import AgentLogStore, MemoryLogStore
 from .provider import ProviderUnavailable
 from .redact import scrub
@@ -833,8 +835,13 @@ class _Agent[T: BaseModel]:
         call_options: dict[str, Any] | None,
         restore: Callable[[Trace], None] | None,
         kind: Literal["agent", "call"] = "agent",
+        frame_results: bool = False,
     ):
         self.host, self.name, self.role, self.kind = host, name, role, kind
+        # a tool result is data from outside the run: it reaches the model inside markers
+        self.result_nonce = nonce_for(host, f"{name}.tool-result") if frame_results else None
+        if frame_results and OUTSIDE_RULE not in system:
+            system = f"{system}\n\n{OUTSIDE_RULE}"
         self.finish, self.limits, self.finish_name = finish, limits, finish_name
         self.max_rejections, self.watch, self.ask_user = max_rejections, observer, ask_user
         self.resume_mode = resume
@@ -1181,7 +1188,7 @@ class _Agent[T: BaseModel]:
             summary=_short(result),
             observed=observed.values,
             chars=len(text),
-            content=rules.cap_result(text, self.limits.max_result_chars),
+            content=self._shown(call, ok, rules.cap_result(text, self.limits.max_result_chars)),
             latency_ms=round((time.monotonic() - started) * 1000),
         )
         self._write(record)
@@ -1197,6 +1204,13 @@ class _Agent[T: BaseModel]:
             f"{self.name}: {call.name}" + ("" if ok else " (failed)"),
         )
         self.watch.after_tool(turn.number, call, args, result, ok)
+
+    def _shown(self, call: ToolCall, ok: bool, text: str) -> str:
+        """A tool result as the model reads it: inside the markers when the run frames results.
+        The answer tool and a failed call stay plain."""
+        if self.result_nonce is None or not ok or call.name == self.finish_name:
+            return text
+        return frame(text, self.result_nonce)
 
     async def _finish_turn(self) -> bool:
         """Run the open turn's calls that have no record yet; True when an answer was accepted."""
@@ -1429,6 +1443,7 @@ async def run_agent[T: BaseModel](
     llm: Any = None,
     call_options: dict[str, Any] | None = None,
     restore: Callable[[Trace], None] | None = None,
+    frame_results: bool = False,
 ) -> AgentResult[T]:
     """Run the loop. Never raises for limits or errors; see ``AgentResult.stopped`` and
     ``reason``. A pause, a provider outage and a spent stage budget propagate; the log keeps the
@@ -1450,7 +1465,9 @@ async def run_agent[T: BaseModel](
     names the log (default: ``name`` plus a hash of the inputs). ``llm`` replaces
     ``ctx.llm_tools(role)``; ``call_options`` go with every call the client accepts them for.
 
-    ``ask_user`` adds the tool that asks the researcher (``ctx.ask_async``)."""
+    ``ask_user`` adds the tool that asks the researcher (``ctx.ask_async``). ``frame_results``
+    puts every result of a tool between the markers of ``logos_engine.framing`` and adds its rule
+    to the system prompt: use it when tools return text from the data or from the literature."""
     agent = _Agent(
         ctx,
         name,
@@ -1469,6 +1486,7 @@ async def run_agent[T: BaseModel](
         llm=llm,
         call_options=call_options,
         restore=restore,
+        frame_results=frame_results,
     )
     return await agent.run()
 

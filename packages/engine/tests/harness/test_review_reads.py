@@ -115,7 +115,7 @@ async def test_a_long_record_comes_in_parts():
         _read(name="papers", key="c1", offset=READ_CHARS),
         _finish(),
     )
-    first, second = [json.loads(r) for r in _results(ctx)]
+    first, second = [json.loads(r.split("\n", 1)[1].rsplit("\n", 1)[0]) for r in _results(ctx)]
     assert first["truncated"] and first["next_offset"] == READ_CHARS
     assert len(first["value"]) == READ_CHARS and second["value"]
 

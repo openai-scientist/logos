@@ -27,6 +27,15 @@ class Outbox:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closing = False
+        self._forgotten: set[str] = set()
+
+    async def forget(self, run_id: str) -> None:
+        """Stop delivering a run for good: it is deleted and no event of it is read again."""
+        self._forgotten.add(run_id)
+        task = self._tasks.pop(run_id, None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     def attach(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -39,6 +48,8 @@ class Outbox:
 
     def _ensure(self, store: RunStore, platform: PlatformClient) -> None:
         run_id = store.record.engine_run_id
+        if run_id in self._forgotten:
+            return
         task = self._tasks.get(run_id)
         if self._closing or (task is not None and not task.done()) or store.delivery()["closed"]:
             return

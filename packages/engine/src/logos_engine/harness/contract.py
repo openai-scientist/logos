@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from .host import HarnessHost
 
 if TYPE_CHECKING:
+    from .actions import DecisionEntry
     from .journal import Journal
 
 
@@ -32,6 +33,7 @@ class Workspace:
         self._journal = journal
         self._versions: dict[str, list[Any]] = journal.state.versions if journal else {}
         self._user_puts: list[str] = journal.state.user_puts if journal else []
+        self._put_log: list[str] = []  # the name of every put of this process, in order
 
     @property
     def ctx(self) -> Any:  # a stage's host is its RunContext; its code reads the run's files
@@ -50,6 +52,7 @@ class Workspace:
         versions = self._versions.setdefault(name, [])
         versions.append(value)
         version = len(versions)
+        self._put_log.append(name)
         if actor is Actor.user and name not in self._user_puts:
             self._user_puts.append(name)
         self._save()
@@ -57,6 +60,14 @@ class Workspace:
         saved = value if isinstance(value, dict | list) else json.dumps(value)
         self._ctx.write(f"{name}.v{version}.json", saved)
         return version
+
+    def put_mark(self) -> int:
+        """A point in the order of puts; ``written_since`` names what was put after it."""
+        return len(self._put_log)
+
+    def written_since(self, mark: int) -> list[str]:
+        """The names put after ``mark``, each once, in the order first put."""
+        return list(dict.fromkeys(self._put_log[mark:]))
 
     def history(self, name: str) -> list[int]:
         return list(range(1, len(self._versions.get(name, [])) + 1))
@@ -79,6 +90,10 @@ class Workspace:
                 if e.typed and (action is None or e.action == action)
             )
         )
+
+    def decision_entries(self) -> "list[DecisionEntry]":
+        """A copy of the stage's decision log, oldest first; empty without a journal."""
+        return list(self._journal.state.entries) if self._journal is not None else []
 
     def take_user_put(self, name: str) -> bool:
         """True once after a user put on ``name``."""
@@ -130,6 +145,10 @@ class ContractItem:
     #: What code does when the repair of this red item has ended, before the researcher is asked.
     #: True when it changed the workspace, so the item is checked again.
     last_resort: Callable[[Workspace], bool] | None = None
+    #: Asked when the agent calls ``cannot_repair`` in a task of this item. A non-empty answer
+    #: refuses the call and tells the agent what to do instead; the call is not recorded. Empty:
+    #: the item may be given up.
+    give_up_refusal: Callable[[Workspace], str] | None = None
 
     @property
     def plain_label(self) -> str:

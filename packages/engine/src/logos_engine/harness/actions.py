@@ -12,8 +12,8 @@ from typing import TYPE_CHECKING, Any
 from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
 
-from ..context import AskOption
-from .checkpoint import Checkpoint, plain_note, render, words
+from ..context import OTHER_OPTION, Answer, AnswerLog, AskOption
+from .checkpoint import CONTENT_LIMIT, NOTE_LIMIT, Checkpoint, plain_note, render, words
 from .contract import Actor, Workspace
 from .host import HarnessHost
 from .permissions import effective_level, floor_note
@@ -33,6 +33,10 @@ NOT_APPROVED = "the researcher did not approve"
 
 
 _answered_by: ContextVar[str] = ContextVar("answered_by", default="agent")
+
+
+# True while the pipeline asks about an action: its own entry records that question.
+_pipeline_asking: ContextVar[bool] = ContextVar("pipeline_asking", default=False)
 
 
 def answered_by() -> str:
@@ -59,7 +63,64 @@ class DecisionEntry(BaseModel):
     reason: str = ""
     #: What the researcher typed when they did not approve.
     typed: str = ""
+    #: The call as the researcher or the agent proposed it, in the words of the question.
+    proposal: str = ""
+    #: The labels of the options the researcher saw; empty when no question was put.
+    options: list[str] = Field(default_factory=list)
+    #: The id of the option the researcher chose; empty when no question was answered.
+    chosen: str = ""
+    #: The workspace objects the action wrote, by name; empty when it wrote none.
+    affected: list[str] = Field(default_factory=list)
+    #: Who answered the question put for this action: ``researcher`` or ``agent`` (an auto-mode
+    #: default); empty when no question was answered.
+    answered_by: str = ""
     at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+ASK_SUFFIX = "ask"
+
+
+def answer_logger(
+    ctx: HarnessHost, journal: "Journal", policy: PermissionPolicy, step_key: str
+) -> AnswerLog:
+    """A call for ``RunContext.bind_answer_log``: each question a step puts through ``ctx.ask``
+    leaves one line in the journal, ``<step>.ask``. A researcher's answer is a ``must_ask`` line
+    by the user; an answer the agent gave itself (auto mode) is an ``auto`` line by the agent.
+    Both end ``done``; the actor tells them apart. The objects the step wrote after the question
+    are not known when it is answered, so ``affected`` stays empty. A question the pipeline puts
+    for an action is recorded by the pipeline's own line, not here."""
+
+    def log(
+        question: str, options: list[AskOption], recommended: str, why: str, answer: Answer
+    ) -> None:
+        if _pipeline_asking.get():
+            return
+        by_researcher = answer.by == "researcher"
+        labels = {o.id: o.label for o in options}
+        entry = DecisionEntry(
+            action=f"{step_key}.{ASK_SUFFIX}",
+            level=Level.must_ask if by_researcher else Level.auto,
+            policy_version=policy.version(),
+            actor=Actor.user if by_researcher else Actor.agent,
+            presence=policy.presence,
+            args_digest=_digest({"question": question}),
+            outcome=Outcome.done,
+            reason=why,
+            typed=answer.text.strip(),
+            proposal=f"{question}\nRecommended: {labels.get(recommended, recommended)}",
+            options=[*(o.label for o in options), OTHER_OPTION.label],
+            chosen=answer.option_id,
+            answered_by=answer.by,
+        )
+        journal.state.entries.append(entry)
+        journal.save()
+        ctx.emit(
+            f"{ctx.engine_key}.action",
+            entry.model_dump(mode="json"),
+            summary=f"{entry.action}: {entry.outcome.value}",
+        )
+
+    return log
 
 
 class InboxKind(StrEnum):
@@ -115,12 +176,16 @@ class ActionPipeline:
         journal: "Journal | None" = None,
         checkpoints: Mapping[str, Checkpoint] | None = None,
         before_ask: Callable[[ActionType], Awaitable[str]] | None = None,
+        note_limit: int = NOTE_LIMIT,
+        content_limit: int = CONTENT_LIMIT,
     ):
         """With a journal, the decision log and the inbox live in it and survive a rerun.
         ``checkpoints`` (action name to words) turns a question about that action into plain
         sentences; an action without one is shown as its name and arguments. ``before_ask`` runs
         before a question about an action is put or queued and returns words (the findings of a
-        review) that join the question. It reports its own failures in its words."""
+        review) that join the question. It reports its own failures in its words. ``note_limit``
+        cuts the notes of the agent and ``content_limit`` the call in words that a question
+        shows."""
         self._ctx = ctx
         self._ws = ws
         self._policy = policy
@@ -130,6 +195,8 @@ class ActionPipeline:
         self._journal = journal
         self._checkpoints = checkpoints or {}
         self._before_ask = before_ask
+        self._note_limit = note_limit
+        self._content_limit = content_limit
         self._entries: list[DecisionEntry] = journal.state.entries if journal else []
         self._inbox: list[InboxItem] = journal.state.inbox if journal else []
 
@@ -159,12 +226,16 @@ class ActionPipeline:
         A user actor is the one asking, so ``must_ask`` does not stop it. ``text`` is the call in
         plain words for the researcher; without it they see the action and its arguments."""
         level = effective_level(action, self._policy, self._stage_key, hint)
+        chosen = ""
         note = floor_note(action, self._policy)
         by = "researcher" if actor is Actor.user else "agent"
+        proposal = text or describe(action, args)
         for guard in self._guards:
             reason = guard(action, args)
             if reason:
-                return self._finish(action, level, args, actor, Outcome.refused, reason)
+                return self._finish(
+                    action, level, args, actor, Outcome.refused, reason, proposal=proposal
+                )
         if level is Level.must_ask and actor is not Actor.user:
             if self._refusals(action) > MAX_REFUSALS:
                 return self._finish(
@@ -175,23 +246,37 @@ class ActionPipeline:
                     Outcome.refused,
                     f"the researcher refused this {MAX_REFUSALS + 1} times, so it is not asked "
                     "again; call finish",
+                    proposal=proposal,
                 )
             notes = await self._before_ask(action) if self._before_ask is not None else ""
             if self._policy.presence is Presence.away:
                 self._add_item(InboxKind.question, action, args, blocks, text, notes)
-                return self._finish(action, level, args, actor, Outcome.queued, note)
-            answer = await self._ctx.ask_async(
-                self._question(action, args, text, asking=True, notes=notes),
-                _OPTIONS,
-                APPROVE,
-                (
-                    "your permission settings ask before every action of this kind."
-                    if action.name in self._checkpoints
-                    else f"your permission settings ask before every {action.name} "
-                    f"({action.group.value} action)."
-                ),
-                counted=False,
-            )
+                return self._finish(
+                    action,
+                    level,
+                    args,
+                    actor,
+                    Outcome.queued,
+                    note,
+                    proposal=proposal,
+                    options=_OPTIONS,
+                )
+            asking = _pipeline_asking.set(True)
+            try:
+                answer = await self._ctx.ask_async(
+                    self._question(action, args, text, asking=True, notes=notes),
+                    _OPTIONS,
+                    APPROVE,
+                    (
+                        "your permission settings ask before every action of this kind."
+                        if action.name in self._checkpoints
+                        else f"your permission settings ask before every {action.name} "
+                        f"({action.group.value} action)."
+                    ),
+                    counted=False,
+                )
+            finally:
+                _pipeline_asking.reset(asking)
             if answer.option_id != APPROVE:
                 typed = answer.text.strip()
                 reason = (
@@ -200,8 +285,22 @@ class ActionPipeline:
                     if typed
                     else f"{NOT_APPROVED} this"
                 )
-                return self._finish(action, level, args, actor, Outcome.refused, reason, typed)
+                return self._finish(
+                    action,
+                    level,
+                    args,
+                    actor,
+                    Outcome.refused,
+                    reason,
+                    typed,
+                    proposal=proposal,
+                    options=_OPTIONS,
+                    chosen=answer.option_id,
+                    answered_by=answer.by,
+                )
+            chosen = answer.option_id
             by = answer.by
+        mark = self._ws.put_mark()
         token = _answered_by.set(by)
         try:
             await run()
@@ -209,7 +308,19 @@ class ActionPipeline:
             _answered_by.reset(token)
         if level is Level.do_then_review:
             self._add_item(InboxKind.review_batch, action, args, blocks, text)
-        return self._finish(action, level, args, actor, Outcome.done, note)
+        return self._finish(
+            action,
+            level,
+            args,
+            actor,
+            Outcome.done,
+            note,
+            proposal=proposal,
+            options=_OPTIONS if chosen else (),
+            chosen=chosen,
+            affected=self._ws.written_since(mark),
+            answered_by=by if chosen else "",
+        )
 
     def _refusals(self, action: ActionType) -> int:
         """How many times the researcher has refused this action."""
@@ -230,6 +341,12 @@ class ActionPipeline:
         outcome: Outcome,
         reason: str = "",
         typed: str = "",
+        *,
+        proposal: str = "",
+        options: Sequence[AskOption] = (),
+        chosen: str = "",
+        affected: Sequence[str] = (),
+        answered_by: str = "",
     ) -> Outcome:
         entry = DecisionEntry(
             action=action.name,
@@ -241,6 +358,11 @@ class ActionPipeline:
             outcome=outcome,
             reason=reason,
             typed=typed,
+            proposal=proposal,
+            options=[o.label for o in options],
+            chosen=chosen,
+            affected=list(affected),
+            answered_by=answered_by,
         )
         self._entries.append(entry)
         self._save()
@@ -291,7 +413,7 @@ class ActionPipeline:
             notes = f"{notes}\n{history}" if notes else history
         checkpoint = self._checkpoints.get(action.name)
         if checkpoint is not None:
-            content = text or words(args)
+            content = text or words(args, self._content_limit)
             if notes:
                 content = f"{content}\n{notes}"
             return render(checkpoint, content, reviewing=not asking)
@@ -308,7 +430,7 @@ class ActionPipeline:
         if written := list(dict.fromkeys(same)):
             lines.append("You wrote earlier: " + "; ".join(f'"{w}"' for w in written))
         reason = self._journal.state.cannot_repair if self._journal else ""
-        if note := plain_note(reason):
+        if note := plain_note(reason, self._note_limit):
             lines.append(f"The agent said it could not do this: {note}")
         return "\n".join(lines)
 
@@ -327,11 +449,16 @@ class ActionPipeline:
         behind a prefix that names the speaker. ``cause`` says why the run stopped trying, and
         ``if_stuck`` what that means for the researcher. The tools tried stay in the journal. Such
         an item is ``must_ask`` at every preset: the run never settles it alone."""
-        question = f"The agent could not finish {label}."
-        if shown := plain_note(note):
-            question += f" The agent's note: {shown}"
-        elif shown := plain_note(missing):
+        question = f"{label[:1].upper()}{label[1:]} is not finished."
+        if shown := plain_note(note, self._note_limit):
+            question += f" What the agent reported: {shown}"
+        elif shown := plain_note(missing, self._note_limit):
             question += f" What is missing: {shown}"
+        else:
+            question += (
+                " The notes of the run use terms of the code, so they are not shown here; the "
+                "log keeps them."
+            )
         if if_stuck:
             question += f" {if_stuck}"
         self._publish(

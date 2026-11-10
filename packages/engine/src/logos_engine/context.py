@@ -311,7 +311,7 @@ REVISION_RESPONSE_FILE = "revision_response.json"
 Uploader = Callable[[str, str, bytes, bool], Awaitable[str]]
 # (output name, bytes): delivers a declared output of the step now. Bound by the runner.
 Deliverer = Callable[[str, bytes], Awaitable[None]]
-MAX_ASKS = 3  # per step
+MAX_ASKS = 3  # per step; the limit when the settings have no ``ask_limit``
 ASKED_FILE = "asked.json"
 
 
@@ -329,6 +329,9 @@ class Answer(BaseModel):
     #: edits to what it showed); empty when they only chose.
     params: dict[str, Any] = Field(default_factory=dict)
 
+
+# (question, options shown, recommended id, why, the answer) -> writes one decision log line.
+AnswerLog = Callable[[str, list[AskOption], str, str, Answer], None]
 
 OTHER_OPTION = AskOption(id="other", label="None of these: type the answer")
 # (gate prompt, options with ``other``, default option id) -> the researcher's answer. Bound by the
@@ -381,6 +384,7 @@ class RunContext:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._asker: Asker | None = None
         self._ask_close: Callable[[], None] | None = None
+        self._answer_log: AnswerLog | None = None
         self._ask_lock = asyncio.Lock()  # one question at a time: a run has one open gate
         self._asked = 0
         self._keys: dict[str, int] = {}
@@ -414,6 +418,11 @@ class RunContext:
         """Runner only: how ``ask`` opens a question gate and waits, and how it closes it."""
         self._asker = asker
         self._ask_close = close
+
+    def bind_answer_log(self, log: AnswerLog | None) -> None:
+        """Harness steps: a call that records each newly settled answer in the step's decision log.
+        A stored answer that a rerun replays is not passed to it again."""
+        self._answer_log = log
 
     # -- run facts ----------------------------------------------------------------------
 
@@ -854,9 +863,12 @@ class RunContext:
         why: str,
         *,
         counted: bool = True,
+        sealed: bool = False,
     ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
-        return self._blocking(self.ask_async(question, options, recommended, why, counted=counted))
+        return self._blocking(
+            self.ask_async(question, options, recommended, why, counted=counted, sealed=sealed)
+        )
 
     async def ask_async(
         self,
@@ -866,9 +878,15 @@ class RunContext:
         why: str,
         *,
         counted: bool = True,
+        sealed: bool = False,
     ) -> Answer:
         """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other``).
         ``recommended`` is the id of the agent's own pick; ``why`` says why it is unsure.
+
+        A ``sealed`` ask keeps ``recommended`` from the researcher so the answer is independent of
+        it: the question event and the gate carry no recommendation (the gate default is
+        ``other``), and the pick is stored by code and shown only in the event and journal line
+        written after the answer is stored. An auto run still applies it.
 
         In light mode a question gate opens inside the step and the call waits for the answer. In
         auto mode no gate opens: the recommended option is applied and an assumption recorded.
@@ -890,7 +908,7 @@ class RunContext:
             n = self._asked
             entries = self._read_asked()
             spent = sum(e.get("counted", True) for e in entries[:n])
-            if counted and spent >= MAX_ASKS:
+            if counted and spent >= getattr(self.settings, "ask_limit", MAX_ASKS):
                 raise AskLimitReached("limit reached: decide and say so in your output")
             self._asked += 1
             fresh = n >= len(entries) or entries[n]["question"] != question
@@ -903,36 +921,50 @@ class RunContext:
                         "recommended": recommended,
                         "why": why,
                         "counted": counted,
+                        "sealed": sealed,
                         "answer": None,
                     },
                 ]
                 self._write_asked(entries)
             entry = entries[n]
             if entry["answer"] is None:
-                answer = await self._settle_ask(question, options, recommended, why, fresh)
+                answer = await self._settle_ask(question, options, recommended, why, fresh, sealed)
                 entry["answer"] = answer.model_dump()
                 self._write_asked(entries)
                 if answer.by == "researcher" and self._ask_close is not None:
                     self._ask_close()  # the answer is stored: now the gate may go
+                if self._answer_log is not None:
+                    self._answer_log(question, options, recommended, why, answer)
                 # no checkpoint here: a pause must not lose the record of an answer already stored
                 self._record_activity(
                     f"{self._engine_key}.ask_user_answered",
-                    {"question": question, **answer.model_dump()},
+                    {
+                        "question": question,
+                        **answer.model_dump(),
+                        **({"recommended": recommended} if sealed else {}),
+                    },
                     f"Answered by the {answer.by}: {answer.label}",
                 )
             return Answer.model_validate(entry["answer"])
 
     async def _settle_ask(
-        self, question: str, options: list[AskOption], recommended: str, why: str, fresh: bool
+        self,
+        question: str,
+        options: list[AskOption],
+        recommended: str,
+        why: str,
+        fresh: bool,
+        sealed: bool,
     ) -> Answer:
         labels = {o.id: o.label for o in options}
         if fresh:
+            shown = {} if sealed else {"recommended": recommended}
             self.emit(
                 f"{self._engine_key}.ask_user",
                 {
                     "question": question,
                     "options": [o.model_dump() for o in options],
-                    "recommended": recommended,
+                    **shown,
                     "why": why,
                 },
                 summary=f"Asking: {question}",
@@ -943,8 +975,9 @@ class RunContext:
         if self._asker is None:
             raise RuntimeError("ask is only available while a run is being driven")
         prompt = f"{question}\n\nWhy you are asked: {why}"
-        given = await self._asker(prompt, [*options, OTHER_OPTION], recommended)
-        option_id = given.option_id or recommended
+        default = OTHER_OPTION.id if sealed else recommended
+        given = await self._asker(prompt, [*options, OTHER_OPTION], default)
+        option_id = given.option_id or default
         labels[OTHER_OPTION.id] = OTHER_OPTION.label
         return Answer(
             option_id=option_id,

@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, create_model
 from ..budget import StageCapReached
 from ..context import RunContext
 from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
-from .actions import NOT_APPROVED, ActionPipeline, DecisionEntry, Guard, Outcome
+from .actions import NOT_APPROVED, ActionPipeline, DecisionEntry, Guard, Outcome, answer_logger
 from .checkpoint import Checkpoint
 from .contract import Actor, ContractItem, ItemState, Workspace
 from .guard import no_fix
@@ -60,6 +60,11 @@ class HarnessSettings(BaseModel):
     #: Whether a red contract item or a blocking review finding gets repair tasks. Off, the item
     #: stays as the prelude and the tools left it and the hand-off names the gap.
     repair_enabled: bool = True
+    #: The most characters of the agent's note, or of what a check found missing, that a
+    #: question shows the researcher when a step could not finish.
+    note_limit: int = Field(160, ge=40)
+    #: The most characters of the call, in words, that a question shows the researcher.
+    content_limit: int = Field(300, ge=100)
 
 
 @dataclass(frozen=True)
@@ -79,6 +84,9 @@ class HarnessSpec:
     #: The inputs without which the stage cannot start; the Platform checks them when it
     #: accepts the stage before this one.
     required_input_schemas: Sequence[str] = ()
+    #: The inputs read from the stage before this one, when there is one; the Platform checks them
+    #: when it accepts that stage.
+    reads_from_previous: Sequence[str] = ()
     settings_model: type[BaseModel] | None = None
     #: The most turns of one repair task of a contract item.
     repair_turns: int = 12
@@ -287,6 +295,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
 
     async def run_work(ctx: RunContext) -> StepResult:
         journal = Journal.open(ctx)
+        ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
         ws = Workspace(ctx, journal)
         # work() re-checks the contract after every repair, so the pipeline needs no callback.
         pipeline = ActionPipeline(
@@ -299,6 +308,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             journal,
             h.checkpoints,
             lambda action: before_ask(ctx, ws, pipeline, action),
+            note_limit=ctx.settings.note_limit,
+            content_limit=ctx.settings.content_limit,
         )
         result = StepResult()
         try:
@@ -330,6 +341,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         # The work step's final state seeds this step; this step's own saved state wins on a rerun.
         seed = HarnessState.model_validate(ctx.read_json(WORK, SNAPSHOT))
         journal = Journal.open(ctx, seed)
+        ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
         state = journal.state
         ws = Workspace(ctx, journal)
         if h.reviewers and state.review is None and not ctx.settings.review_enabled:
@@ -343,7 +355,16 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 journal.save()
         policy = policy_for(ctx.request)
         pipeline = ActionPipeline(
-            ctx, ws, policy, h.engine_key, h.guards, lambda: None, journal, h.checkpoints
+            ctx,
+            ws,
+            policy,
+            h.engine_key,
+            h.guards,
+            lambda: None,
+            journal,
+            h.checkpoints,
+            note_limit=ctx.settings.note_limit,
+            content_limit=ctx.settings.content_limit,
         )
         # with repair off a blocking finding is not repaired: it stays a known risk
         fix = h.fix if ctx.settings.repair_enabled else no_fix
@@ -392,6 +413,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         output_schemas={h.handoff[0]: h.handoff[1], **{n: schema for n, schema, _ in h.outputs}},
         input_schemas=h.input_schemas,
         required_input_schemas=h.required_input_schemas,
+        reads_from_previous=h.reads_from_previous,
         activity_types=[f"{key}.item", f"{key}.action", f"{key}.inbox_item", f"{key}.review"],
         settings_model=_settings_model(h),
     )

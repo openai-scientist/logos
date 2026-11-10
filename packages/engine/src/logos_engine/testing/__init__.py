@@ -3,6 +3,7 @@
 from .fake_llm import FakeLLM, FakeLLMFactory, tool_reply
 from .fake_platform import FakePlatform
 from .harness import EngineHarness
+from .probe import ProbeCtx
 from .replay import ReplayLLM
 from .sample import SampleHooks, sample_spec
 
@@ -11,6 +12,7 @@ __all__ = [
     "FakeLLM",
     "FakeLLMFactory",
     "FakePlatform",
+    "ProbeCtx",
     "ReplayLLM",
     "SampleHooks",
     "sample_spec",

@@ -10,9 +10,11 @@ from typing import TYPE_CHECKING, Any
 
 from logos_contract import (
     EVIDENCE_RECORDS,
+    PLATFORM_EXPERIMENT_RESULT,
     REVIEW_FINDINGS,
     REVISION_DIFF,
     REVISION_RESPONSE,
+    STAGE_STORY,
     GateAnswer,
     GateKind,
     GateOption,
@@ -36,7 +38,14 @@ GATE_MODES = frozenset({InteractionMode.light})
 MAX_LIGHT_GATES = 3
 # Schemas the contract owns and the Platform reads; any engine may output them.
 CONTRACT_OUTPUT_SCHEMAS = frozenset(
-    {EVIDENCE_RECORDS, REVIEW_FINDINGS, REVISION_DIFF, REVISION_RESPONSE}
+    {
+        EVIDENCE_RECORDS,
+        PLATFORM_EXPERIMENT_RESULT,
+        REVIEW_FINDINGS,
+        REVISION_DIFF,
+        REVISION_RESPONSE,
+        STAGE_STORY,
+    }
 )
 
 
@@ -49,6 +58,9 @@ class EngineBaseSettings(BaseModel):
 
     #: The most tokens (input + output) one stage run may use; the run's own budget may be smaller.
     stage_max_tokens: int = Field(2_000_000, gt=0)
+    #: The most questions the agent of one step may choose to ask the researcher. A permission the
+    #: researcher's own settings require is not counted.
+    ask_limit: int = Field(3, ge=1)
 
 
 @dataclass
@@ -113,6 +125,9 @@ class EngineSpec:
     input_schemas: Sequence[str] = ()
     # The inputs without which a run cannot start; the Platform checks them at accept.
     required_input_schemas: Sequence[str] = ()
+    # The inputs read from the stage before this one, when there is one; the Platform checks them
+    # when it accepts that stage.
+    reads_from_previous: Sequence[str] = ()
     profiles: Sequence[ResearchProfile] = (ResearchProfile(),)
     integrations: Sequence[str] = ()
     optional_integrations: Sequence[str] = ()
@@ -217,6 +232,10 @@ class EngineSpec:
             parse_schema_id(schema)
         if missing := sorted(set(self.required_input_schemas) - set(self.input_schemas)):
             raise SpecError(f"required inputs must be input_schemas: {', '.join(missing)}")
+        if missing := sorted(set(self.reads_from_previous) - set(self.input_schemas)):
+            raise SpecError(
+                f"inputs read from the previous stage must be input_schemas: {', '.join(missing)}"
+            )
         for activity in self.activity_types:
             if not activity.startswith(self.engine_key + "."):
                 raise SpecError("activity_types must use the engine_key prefix")

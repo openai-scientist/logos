@@ -587,3 +587,97 @@ def test_usage_keys_are_logged_once_without_values(caplog):
     lines = [r.getMessage() for r in caplog.records if "usage keys" in r.getMessage()]
     assert len(lines) == 1
     assert "odd_cache_field" in lines[0] and "987654" not in lines[0]
+
+
+class FakeGateway:
+    """Counts the calls in flight; the first request can answer 429 with a Retry-After."""
+
+    def __init__(self, hold: float = 0.1, first_429: float | None = None):
+        self.hold = hold
+        self.first_429 = first_429
+        self.lock = threading.Lock()
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self.starts: list[float] = []
+        self.served = 0
+
+    def __call__(self, request):
+        with self.lock:
+            self.starts.append(time.monotonic())
+            self.served += 1
+            throttle = self.first_429 is not None and self.served == 1
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        try:
+            time.sleep(self.hold)
+        finally:
+            with self.lock:
+                self.in_flight -= 1
+        if throttle:
+            return httpx.Response(429, headers={"Retry-After": str(self.first_429)})
+        return httpx.Response(200, json=OK_BODY)
+
+
+def _run_calls(gateway, limiter, runs: int, limit: int) -> None:
+    """One client per run, each calling from its own thread, all through one limiter."""
+
+    def call() -> None:
+        c = client(gateway, cfg_kw={"max_concurrent_model_calls": limit}, limiter=limiter)
+        c.complete(MESSAGES, [TOOL])
+
+    threads = [threading.Thread(target=call) for _ in range(runs)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+
+
+def test_calls_in_flight_never_exceed_the_limit_across_runs():
+    gateway = FakeGateway()
+    _run_calls(gateway, llm_module.CallLimiter(), runs=6, limit=2)
+    assert gateway.served == 6
+    assert gateway.max_in_flight == 2
+
+
+def test_a_larger_limit_lets_more_calls_in_flight():
+    gateway = FakeGateway()
+    _run_calls(gateway, llm_module.CallLimiter(), runs=6, limit=6)
+    assert gateway.max_in_flight > 2  # positive control: the fake sees what it would catch
+
+
+def test_clients_share_one_limiter_by_default():
+    assert client(lambda r: httpx.Response(200, json=OK_BODY)).limiter is llm_module.CALL_LIMITER
+
+
+def test_a_429_pause_holds_back_every_call_of_the_process():
+    limiter = llm_module.CallLimiter()
+    gateway = FakeGateway(hold=0.01, first_429=0.4)
+    first = threading.Thread(target=_run_calls, args=(gateway, limiter, 1, 4))
+    first.start()
+    deadline = time.monotonic() + 5
+    while limiter.paused_until() <= time.monotonic() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    until = limiter.paused_until()
+    assert until > time.monotonic()
+    served_before = gateway.served
+    _run_calls(gateway, limiter, runs=3, limit=4)  # three more runs start during the pause
+    first.join(10)
+    assert gateway.served == served_before + 3 + 1  # the three runs and the retry of the first
+    assert all(start >= until - 0.02 for start in gateway.starts[served_before:])
+
+
+def test_a_waiting_call_stops_when_the_run_stops():
+    limiter = llm_module.CallLimiter()
+    limiter.pause(30)
+    c = client(lambda r: httpx.Response(200, json=OK_BODY), limiter=limiter)
+
+    checks = []
+
+    def stop():
+        checks.append(1)
+        if len(checks) > 1:  # the first check is the one before the call asks for a slot
+            raise RunInterrupted("stop")
+
+    c.bind_checkpoint(stop)
+    with pytest.raises(RunInterrupted):
+        c.complete(MESSAGES, [TOOL])

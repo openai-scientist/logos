@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
@@ -102,9 +103,15 @@ class EngineHarness:
             await self._stack.aclose()
             self._stack = None
 
-    async def restart(self) -> EngineHarness:
-        """Stop the process without touching any run, then start a new one on the same disk."""
+    async def restart(self, *, killed: bool = False) -> EngineHarness:
+        """Stop the process without touching any run, then start a new one on the same disk.
+        ``killed``: the process dies without a clean shutdown (for example out of memory)."""
         await self.stop()
+        if killed:
+            for path in self.runs_root.glob("*/run.json"):
+                record = json.loads(path.read_text(encoding="utf-8"))
+                record.pop("clean_stop", None)
+                path.write_text(json.dumps(record), encoding="utf-8")
         return await self.start()
 
     async def __aenter__(self) -> EngineHarness:

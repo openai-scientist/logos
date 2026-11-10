@@ -105,8 +105,31 @@ async def test_the_agent_can_hand_an_item_to_the_researcher_at_once():
     assert status["greeting"].state is ItemState.needs_you and status["greeting"].reason == reason
     assert ctx.llm_calls == 2
     assert pipeline.inbox()[-1].question == (
-        f"The agent could not finish greeting. The agent's note: {reason}"
+        f"Greeting is not finished. What the agent reported: {reason}"
     )
+    assert pipeline.inbox()[-1].why == "The agent said its tools cannot repair it."
+
+
+async def test_a_give_up_the_item_refuses_is_not_recorded_and_the_item_stays_for_repair():
+    ctx = ToyCtx(GIVE_UP_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    item = replace(TOY.contract[0], give_up_refusal=lambda _ws: "a round is free: search again")
+    status = await work(
+        ctx, replace(TOY, contract=[item, *TOY.contract[1:]]), ws, pipeline, journal
+    )
+    assert journal.state.attempts == {"greeting": 3} and journal.state.cannot_repair == ""
+    assert status["greeting"].state is ItemState.needs_you
+    assert pipeline.inbox()[-1].why.startswith("It stayed unmet after 3 repair tasks.")
+
+
+async def test_a_give_up_the_item_allows_is_recorded():
+    ctx = ToyCtx(GIVE_UP_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    item = replace(TOY.contract[0], give_up_refusal=lambda _ws: "")
+    await work(ctx, replace(TOY, contract=[item, *TOY.contract[1:]]), ws, pipeline)
     assert pipeline.inbox()[-1].why == "The agent said its tools cannot repair it."
 
 
@@ -178,7 +201,8 @@ async def test_a_repair_task_shows_the_object_the_contract_and_the_builtin_tools
     await work(toy_ctx, TOY, ws, _pipeline(toy_ctx, ws))
     messages, tools = toy_ctx.llm.sent[0]
     task = messages[1]["content"]
-    assert 'Current value of greeting: {"text": "Hi"}' in task
+    assert "Current value of greeting: <<outside:" in task
+    assert '{"text": "Hi"}\n<<end:' in task
     assert "- greeting: red (greeting must start with Hello)" in task
     assert "Objects in the workspace: greeting" in task
     assert {"read_object", "contract_status", "cannot_repair", "set_greeting"} <= set(tools)

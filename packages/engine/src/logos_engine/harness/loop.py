@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from ..agent import AgentLimits, Finish, Tool, run_agent
 from ..context import RunContext, RunInterrupted
+from ..framing import frame, nonce_for
 from ..redact import scrub
 from ..spec import SpecError
 from .actions import ActionPipeline, InboxKind, Outcome
@@ -204,9 +205,15 @@ def _readable(spec: "HarnessSpec", ws: Workspace) -> list[str]:
     return [name for name in ws.names() if name not in spec.hidden]
 
 
-def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[Tool[Any]]:
+def _builtins(
+    spec: "HarnessSpec",
+    ws: Workspace,
+    gave_up: list[str],
+    item: ContractItem | None = None,
+) -> list[Tool[Any]]:
     """Read-only looks at the run, and the way to hand an item to the researcher. They change no
-    research object, so they do not pass the action pipeline."""
+    research object, so they do not pass the action pipeline. ``item`` is the item of the task;
+    its ``give_up_refusal`` can refuse ``cannot_repair``."""
 
     contract_objects = {item.covers.partition(".")[0] for item in spec.contract}
 
@@ -233,6 +240,9 @@ def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[To
         return peek(spec.contract, ws)
 
     def cannot_repair(ctx: Any, args: _GiveUpArgs) -> dict[str, str]:
+        refusal = item.give_up_refusal(ws) if item and item.give_up_refusal else ""
+        if refusal:
+            return {"error": refusal}
         gave_up.append(args.reason)
         return {"recorded": "the researcher will be asked", "next": "call finish"}
 
@@ -304,6 +314,7 @@ def _task(
     notes: Sequence[AttemptNote] = (),
     guidance: Sequence[str] = (),
     standing: Sequence[str] = (),
+    nonce: str = "",
 ) -> str:
     obj = item.covers.partition(".")[0]
     value = ws.get(obj)
@@ -314,6 +325,8 @@ def _task(
         total = len(json.dumps(value, ensure_ascii=False, default=str))
         if total > _SHOWN:
             shown += f" [cut: {total} characters in all; read_object gives the rest]"
+        if nonce:  # an object holds text from the data: it reads as data, not as an instruction
+            shown = frame(shown, nonce)
     rows = "\n".join(
         f"- {row['key']}: {row['state']}" + (f" ({row['reason']})" if row["reason"] else "")
         for row in peek(spec.contract, ws)
@@ -444,6 +457,7 @@ async def work(
                         state.notes.get(item.key, []),
                         _guidance(ctx),
                         ws.researcher_words(),
+                        nonce_for(ctx, f"repair-{item.key}.value"),
                     ),
                     "max_tokens": max(1, allowance - red.spent_tokens),
                     "used_before": ctx.budget.used,
@@ -459,7 +473,8 @@ async def work(
                 role="stage",
                 system=spec.system_prompt,
                 task=pending["task"],
-                tools=[*wrapped, *_builtins(spec, ws, gave_up)],
+                frame_results=True,
+                tools=[*wrapped, *_builtins(spec, ws, gave_up, item)],
                 finish=Finish(
                     Repaired,
                     _accepted(

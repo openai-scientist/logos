@@ -127,6 +127,10 @@ class RunRecord(BaseModel):
     loops: dict[str, int] = Field(default_factory=dict)
     provider_pauses: int = 0  # consecutive provider pauses on the current step
     provider_step: str | None = None  # the step that paused; its completion resets the count
+    #: Engine restarts while the run was in progress since a step last completed.
+    restarts: int = 0
+    #: ``shutdown`` stopped the runner on purpose; the next startup does not count a restart.
+    clean_stop: bool = False
     pause_reason: PauseReason | None = None
     failure: FailureInfo | None = None
     open_gate: Gate | None = None
@@ -144,6 +148,8 @@ class RunRecord(BaseModel):
     versions: dict[str, int] = Field(default_factory=dict)  # schema id -> last version
     incomplete: bool = False  # a limit ended the run early
     gaps: list[str] = Field(default_factory=list)
+    #: The Platform asked the stage to end on its best output; the text goes into the gaps.
+    finish_gap: str | None = None
     inputs_fetched: bool = False
     #: A revision run adopted steps of its prior run; a restart rebuilds ``ctx.revision`` from it.
     revision_reused: bool = False
@@ -223,6 +229,8 @@ class RunStore:
         write_atomic(
             self.step_dir(manifest.step) / "manifest.json", manifest.model_dump_json().encode()
         )
+        if self.record.restarts:
+            self.update(restarts=0)  # a step finished: the engine is not stuck in a crash loop
 
     def valid(self, step_key: str) -> StepManifest | None:
         """The manifest when its outputs and its upstream inputs still have their recorded hashes.

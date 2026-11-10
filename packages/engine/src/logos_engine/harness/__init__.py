@@ -10,7 +10,7 @@ from .actions import (
     Outcome,
     answered_by,
 )
-from .checkpoint import Checkpoint
+from .checkpoint import Checkpoint, frame
 from .contract import (
     Actor,
     CheckResult,
@@ -43,7 +43,9 @@ from .review import (
     review_loop,
     short_text,
 )
+from .signals import add_signal, open_signals, signals_of
 from .spec import HarnessSettings, HarnessSpec, to_engine_spec
+from .story import StoryBuilder, story_decisions
 
 __all__ = [
     "PROJECT_TOOL_NAMES",
@@ -67,8 +69,10 @@ __all__ = [
     "Outcome",
     "ReviewOutcome",
     "Reviewer",
+    "StoryBuilder",
     "Verification",
     "Workspace",
+    "add_signal",
     "agent_fix",
     "answered_by",
     "bound_workspace",
@@ -80,14 +84,18 @@ __all__ = [
     "evaluate",
     "load_views",
     "flatten",
+    "frame",
     "no_fix",
     "no_unreferenced_digits",
     "object_guard",
+    "open_signals",
     "policy_for",
     "project_tools",
     "references_resolve",
     "review_loop",
     "short_text",
+    "signals_of",
+    "story_decisions",
     "to_engine_spec",
     "work",
 ]

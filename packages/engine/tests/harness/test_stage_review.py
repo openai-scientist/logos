@@ -159,7 +159,7 @@ async def test_co_work_asks_per_action_and_no_stage_question(tmp_path):
     async with EngineHarness(_spec([]), tmp_path, client_factory=_factory()) as h:
         run_id = await h.create(mode="light", permission_policy=policy)
         gate = await _next_gate(h, run_id)
-        assert gate["prompt"].startswith(WORDS)  # asked before the action
+        assert gate["prompt"].startswith(f"Decision: {WORDS}")  # asked before the action
         await h.answer(run_id, gate["gate_id"], action="answer", option_id="approve")
         await _finish(h, run_id)
         asked = h.platform.of_type("toy.ask_user")
@@ -236,7 +236,7 @@ def test_an_item_the_agent_could_not_finish_is_in_the_question_and_the_answer_is
         inbox=[
             InboxItem(
                 id="i", kind=InboxKind.needs_you, action="toy.repair", object_ref="search_log",
-                question="The agent could not finish the search.", options=[],
+                question="The search is not finished.", options=[],
                 recommended="fix", why="w",
             )
         ],
@@ -245,7 +245,7 @@ def test_an_item_the_agent_could_not_finish_is_in_the_question_and_the_answer_is
     unmet = _unmet(Journal(None, state, persist=False), review)  # type: ignore[arg-type]
     assert list(unmet) == ["search_log"]
     text = question_words([], [], 0, False, list(unmet.values()))
-    assert "The agent could not finish the search." in text
+    assert "The search is not finished." in text
     assert "leaves them as gaps" in text
     review.item_answers["search_log"] = "left as a gap"
     assert _unmet(Journal(None, state, persist=False), review) == {}  # type: ignore[arg-type]
@@ -278,10 +278,33 @@ def _stuck_question(note: str, missing: str, label: str = "the cleaning recipe")
     return item.question + "\n" + question_words(["Do a thing"], [], 0, False, [item.question])
 
 
+def test_the_note_limit_cuts_a_note_at_a_word_and_the_content_limit_the_call():
+    from logos_contract.actions import PermissionPolicy
+
+    from logos_engine.harness import ActionPipeline, Workspace
+
+    from .toy_engine import ToyCtx
+
+    ctx = ToyCtx([])
+    short = ActionPipeline(
+        ctx, Workspace(ctx), PermissionPolicy(), "toy", [], lambda: None, note_limit=40
+    )
+    short.add_needs_you(
+        "k", "the search", "The abstracts were not read for most of the papers.", "", "c"
+    )
+    question = short.inbox()[0].question
+    assert question.endswith("...") and len(question.split("reported: ")[1]) <= 40
+    roomy = ActionPipeline(ctx, Workspace(ctx), PermissionPolicy(), "toy", [], lambda: None)
+    roomy.add_needs_you(
+        "k", "the search", "The abstracts were not read for most of the papers.", "", "c"
+    )
+    assert "most of the papers." in roomy.inbox()[0].question
+
+
 def test_the_matcher_finds_an_internal_key_when_one_is_present():
     old = "Item cleaning_recipe is not met: set_missing_codes is refused; kappa κ=0.65"
     assert _leaks(old) == ["cleaning_recipe", "set_missing_codes", "κ"]
-    assert _leaks("The agent could not finish the cleaning recipe.") == []
+    assert _leaks("The cleaning recipe is not finished.") == []
 
 
 def test_a_model_reason_with_a_word_of_the_code_never_reaches_the_researcher():
@@ -290,13 +313,14 @@ def test_a_model_reason_with_a_word_of_the_code_never_reaches_the_researcher():
         "step 2 (set_missing_codes on credits) is refused",
     )
     assert _leaks(text) == []
-    assert "The agent could not finish the cleaning recipe." in text
-    assert "The agent's note" not in text and "What is missing" not in text
+    assert "The cleaning recipe is not finished." in text
+    assert "What the agent reported" not in text and "What is missing" not in text
+    assert "use terms of the code, so they are not shown here" in text
 
 
 def test_a_plain_model_reason_shows_behind_a_prefix_that_names_the_agent():
     text = _stuck_question("No tool can write a greeting in this language.", "")
-    assert "The agent's note: No tool can write a greeting in this language." in text
+    assert "What the agent reported: No tool can write a greeting in this language." in text
     assert _leaks(text) == []
 
 
@@ -305,7 +329,7 @@ def test_the_end_question_stays_near_a_thousand_characters_and_keeps_its_options
 
     lines = [f"Do thing number {n} on your data ({n} times)" for n in range(7)]
     risks = ["The cited card says something else than the claim. " * 6] * 5
-    unmet = ["The agent could not finish the screening. The agent's note: " + "agreement " * 30] * 2
+    unmet = ["The screening is not finished. What the agent reported: " + "agreement " * 30] * 2
     text = question_words(lines, risks, 0, False, unmet)
     assert len(text) <= 1000
     assert text.endswith("send it back with a note that says what to change.")
@@ -315,21 +339,21 @@ def test_a_squeezed_open_item_drops_its_whole_note_and_keeps_the_plain_sentence(
     from logos_engine.harness.stage_review import question_words
 
     note = "Screening was done on titles only. " + "The abstracts were not read. " * 8
-    plain = "The agent could not finish the check that the search found enough."
-    unmet = [f"{plain} The agent's note: {note}"]
+    plain = "The check that the search found enough is not finished."
+    unmet = [f"{plain} What the agent reported: {note}"]
     risks = ["A finding long enough to push the question over its budget. " * 6] * 3
     squeezed = question_words(["Do a thing"], risks, 0, False, unmet)
     assert len(squeezed) <= 1000
-    assert "- The agent could not finish the check that the search found enough.\n" in squeezed
+    assert "- The check that the search found enough is not finished.\n" in squeezed
     assert "Screening" not in squeezed
     roomy = question_words(
         [],
         [],
         0,
         False,
-        ["The agent could not finish the screening. The agent's note: Titles only."],
+        ["The screening is not finished. What the agent reported: Titles only."],
     )
-    assert "The agent's note: Titles only." in roomy
+    assert "What the agent reported: Titles only." in roomy
 
 
 def test_a_long_finding_in_the_end_question_is_cut_at_a_sentence_end():

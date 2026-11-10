@@ -17,6 +17,8 @@ from pydantic import BaseModel, Field
 
 from ..agent import AgentLimits, Finish, Tool, json_object, run_agent, run_call
 from ..context import RunContext
+from ..framing import RULE as OUTSIDE_RULE
+from ..framing import frame, nonce_for
 from .contract import Actor, Workspace
 from .loop import current_tools, current_workspace
 from .review import REVIEWERS_FAILED, HarnessFinding, Reviewer, Verification
@@ -250,7 +252,7 @@ def object_guard(
         "exactly: "
         + ", ".join(sorted(taxonomy))
         + f". Severity: {_SEVERITIES}. Do not report style preferences. An empty list is a good "
-        "answer for a sound output."
+        f"answer for a sound output. {OUTSIDE_RULE}"
     )
 
     async def review(ctx: RunContext, _: Any) -> list[HarnessFinding]:
@@ -260,7 +262,8 @@ def object_guard(
             _record_failure(ws, name, "nothing to review")
             return []
         step = f"review-{name.lower().replace(' ', '-')}"
-        task = f"OBJECT {object_name}\n" + _shown(flatten(obj), max_chars)
+        shown = frame(_shown(flatten(obj), max_chars), nonce_for(ctx, f"{step}.object"))
+        task = f"OBJECT {object_name}\n{shown}"
         readable = dict(records(ws)) if records is not None else {}
         turns, tokens = _read_limits(ctx)
         if readable and turns > 0:
@@ -271,6 +274,7 @@ def object_guard(
                 system=f"{system}\n{_READ_RULE}",
                 task=f"{task}\n\nRECORDS you may read\n{_records_note(readable)}",
                 tools=[read_tool(readable)],
+                frame_results=True,
                 finish=Finish(Findings, lambda *_: []),
                 # after the reads: a turn to answer, and one more when that answer came as plain
                 # text and the reviewer was told to call finish
@@ -341,6 +345,7 @@ def agent_fix(system_prompt: str, render: Render, *, turns: int) -> Fix:
             role="stage",
             system=system_prompt,
             task=task,
+            frame_results=True,
             tools=current_tools(),
             finish=Finish(Revised, lambda *_: []),
             limits=AgentLimits(max_turns=turns, max_tokens=cap),

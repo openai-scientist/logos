@@ -33,4 +33,5 @@ class HarnessHost(Protocol):
         why: str,
         *,
         counted: bool = True,
+        sealed: bool = False,
     ) -> Answer: ...
