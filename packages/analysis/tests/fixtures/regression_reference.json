@@ -1,0 +1,280 @@
+{
+ "provenance": {
+  "r_version": "R version 4.6.1 (2026-06-24 ucrt)",
+  "generator_sha256": "e9682ef3bb15d0ab5e24860590c519c8f61d87c6b3fe22dcbcc530eea44eaddd"
+ },
+ "specs": {
+  "linear_numeric": {
+   "family": "linear_regression",
+   "exposure": "x",
+   "outcome": "y",
+   "covariates": [
+    "c1",
+    "c2"
+   ],
+   "numeric": [
+    "y",
+    "x",
+    "c1"
+   ],
+   "levels": {
+    "c2": [
+     "u",
+     "v",
+     "w"
+    ]
+   }
+  },
+  "linear_binary": {
+   "family": "linear_regression",
+   "exposure": "x",
+   "outcome": "y",
+   "covariates": [],
+   "numeric": [
+    "y"
+   ],
+   "reference_level": "ctl"
+  },
+  "linear_collinear": {
+   "family": "linear_regression",
+   "exposure": "x",
+   "outcome": "y",
+   "covariates": [
+    "c1"
+   ],
+   "numeric": [
+    "y",
+    "x",
+    "c1"
+   ]
+  },
+  "logistic_numeric": {
+   "family": "logistic_regression",
+   "exposure": "x",
+   "outcome": "y",
+   "covariates": [
+    "c1",
+    "c2"
+   ],
+   "numeric": [
+    "x",
+    "c1"
+   ],
+   "event_level": "yes",
+   "levels": {
+    "c2": [
+     "u",
+     "v",
+     "w"
+    ]
+   }
+  },
+  "logistic_binary": {
+   "family": "logistic_regression",
+   "exposure": "x",
+   "outcome": "y",
+   "covariates": [],
+   "numeric": [],
+   "reference_level": "ctl",
+   "event_level": "yes"
+  },
+  "logistic_separation": {
+   "family": "logistic_regression",
+   "exposure": "x",
+   "outcome": "y",
+   "covariates": [],
+   "numeric": [
+    "x"
+   ],
+   "event_level": "yes"
+  },
+  "ordinal_numeric": {
+   "family": "ordinal_regression",
+   "exposure": "x",
+   "outcome": "y",
+   "covariates": [
+    "c1",
+    "c2"
+   ],
+   "numeric": [
+    "x",
+    "c1"
+   ],
+   "levels": {
+    "y": [
+     "low",
+     "mid",
+     "high",
+     "top"
+    ],
+    "c2": [
+     "u",
+     "v",
+     "w"
+    ]
+   }
+  },
+  "ordinal_binary": {
+   "family": "ordinal_regression",
+   "exposure": "x",
+   "outcome": "y",
+   "covariates": [],
+   "numeric": [],
+   "reference_level": "ctl",
+   "levels": {
+    "y": [
+     "low",
+     "mid",
+     "high",
+     "top"
+    ]
+   }
+  },
+  "multinomial_numeric": {
+   "family": "multinomial_regression",
+   "exposure": "x",
+   "outcome": "y",
+   "covariates": [
+    "c1"
+   ],
+   "numeric": [
+    "x",
+    "c1"
+   ]
+  },
+  "multinomial_categorical": {
+   "family": "multinomial_regression",
+   "exposure": "x",
+   "outcome": "y",
+   "covariates": [],
+   "numeric": [],
+   "levels": {
+    "x": [
+     "g1",
+     "g2",
+     "g3"
+    ]
+   }
+  }
+ },
+ "expected": {
+  "linear_numeric": {
+   "estimate": 0.478292030292917,
+   "ci_low": 0.153876674795804,
+   "ci_high": 0.802707385790031,
+   "ci90_low": 0.206395060830722,
+   "ci90_high": 0.750188999755112,
+   "p_value": 0.00404418480599089,
+   "n_used": 220,
+   "residual_df": 215,
+   "diagnostics": {
+    "heteroscedasticity": 0.000228552371846499,
+    "vif": 1.31152224519557
+   }
+  },
+  "linear_binary": {
+   "estimate": 1.04656575924505,
+   "ci_low": 0.686857537718773,
+   "ci_high": 1.40627398077134,
+   "ci90_low": 0.745271548898177,
+   "ci90_high": 1.34785996959193,
+   "p_value": 4.94660880257649e-08,
+   "n_used": 150,
+   "residual_df": 148,
+   "diagnostics": {
+    "heteroscedasticity": 0.886551244671805
+   }
+  },
+  "linear_collinear": {
+   "estimate": -0.764092113705704,
+   "ci_low": -3.69916821709887,
+   "ci_high": 2.17098398968746,
+   "ci90_low": -3.22126510307883,
+   "ci90_high": 1.69308087566742,
+   "p_value": 0.607125903772181,
+   "n_used": 120,
+   "residual_df": 117,
+   "diagnostics": {
+    "heteroscedasticity": 0.581758038379175,
+    "vif": 441.730665581366
+   }
+  },
+  "logistic_numeric": {
+   "estimate": 1.01822464814937,
+   "ci_low": 0.726372092798741,
+   "ci_high": 1.3100772035,
+   "ci90_low": 0.773294262698337,
+   "ci90_high": 1.2631550336004,
+   "p_value": 8.03143377792576e-12,
+   "n_used": 300,
+   "diagnostics": {
+    "max_se": 0.328631774750659,
+    "vif": 1.36494646198936
+   }
+  },
+  "logistic_binary": {
+   "estimate": 1.27296567581174,
+   "ci_low": 0.713676569672625,
+   "ci_high": 1.83225478195085,
+   "ci90_low": 0.803595461867092,
+   "ci90_high": 1.74233588975638,
+   "p_value": 8.1592947602439e-06,
+   "n_used": 240,
+   "diagnostics": {
+    "max_se": 0.285356828263536
+   }
+  },
+  "logistic_separation": {
+   "n_used": 60,
+   "diagnostics": {
+    "max_se": 108366.812150956
+   }
+  },
+  "ordinal_numeric": {
+   "estimate": 0.751534391614645,
+   "ci_low": 0.519455683490484,
+   "ci_high": 0.983613099738807,
+   "ci90_low": 0.556767800081678,
+   "ci90_high": 0.946300983147612,
+   "p_value": 2.19696906116314e-10,
+   "n_used": 280,
+   "diagnostics": {
+    "vif": 1.38137258953324
+   }
+  },
+  "ordinal_binary": {
+   "estimate": 0.725444208539816,
+   "ci_low": 0.21940632307311,
+   "ci_high": 1.23148209400652,
+   "ci90_low": 0.300763827752057,
+   "ci90_high": 1.15012458932758,
+   "p_value": 0.00495786040776958,
+   "n_used": 200,
+   "diagnostics": []
+  },
+  "multinomial_numeric": {
+   "estimate": 105.398623726379,
+   "ci_low": 105.398623726379,
+   "ci_high": 105.398623726379,
+   "ci90_low": 105.398623726379,
+   "ci90_high": 105.398623726379,
+   "p_value": 1.29711851274426e-23,
+   "n_used": 300,
+   "diagnostics": {
+    "vif": 1.00106796302373
+   }
+  },
+  "multinomial_categorical": {
+   "estimate": 32.3237448690533,
+   "ci_low": 32.3237448690533,
+   "ci_high": 32.3237448690533,
+   "ci90_low": 32.3237448690533,
+   "ci90_high": 32.3237448690533,
+   "p_value": 1.64267880636769e-06,
+   "n_used": 270,
+   "diagnostics": {
+    "vif": 1.33999167707033
+   }
+  }
+ }
+}
