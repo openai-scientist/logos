@@ -1,0 +1,116 @@
+"""The words of a checkpoint: what the researcher decides when the run asks to approve or review an
+action, in plain sentences a beginner can follow."""
+
+import re
+from dataclasses import dataclass
+from typing import Any
+
+#: The defaults of the settings ``note_limit`` and ``content_limit``.
+NOTE_LIMIT = 160
+CONTENT_LIMIT = 300
+
+# Keys that name the object an action works on, not something the researcher decides.
+_QUIET = frozenset({"id", "object_ref"})
+
+
+@dataclass(frozen=True)
+class Checkpoint:
+    """The four parts of a question put to the researcher, and optionally the idea behind the
+    decision. Each part is plain sentences."""
+
+    decides: str  # what is being decided
+    why: str  # why it matters
+    if_approved: str  # what approving does
+    risk: str  # what can go wrong
+    idea: str = ""  # the established idea behind the decision, with its source; optional
+    otherwise: str = ""  # what follows when the researcher does not approve; optional
+
+
+def _value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, dict):
+        return ", ".join(f"{_label(k)} {_value(v)}" for k, v in value.items() if _shown(v))
+    if isinstance(value, (list, tuple)):
+        return ", ".join(_value(v) for v in value if _shown(v))
+    return str(value)
+
+
+def _label(key: Any) -> str:
+    return str(key).replace("_", " ")
+
+
+def _shown(value: Any) -> bool:
+    return value is not None and value != "" and value != [] and value != {}
+
+
+def words(args: dict[str, Any], limit: int = CONTENT_LIMIT) -> str:
+    """The arguments of a call in one short line: no field names of the code, no braces and no
+    empty field."""
+    parts = []
+    for key, value in args.items():
+        if key in _QUIET or not _shown(value):
+            continue
+        parts.append(f"{_label(key)}: {_value(value)}")
+    line = "; ".join(parts)
+    return line if len(line) <= limit else line[: limit - 3] + "..."
+
+
+#: What follows a refusal when a checkpoint does not say more.
+NOT_APPROVED_DEFAULT = (
+    "Nothing is saved or run. Type what you want changed and the agent revises its call."
+)
+
+#: The labels of the frame, in order. Every question at a decision point carries them.
+FRAME_LABELS = (
+    "Decision",
+    "The data shows",
+    "Suggested",
+    "If you choose otherwise",
+    "Why it matters",
+)
+
+
+def frame(decision: str, data: str, suggested: str, otherwise: str, matters: str) -> str:
+    """The frame of every decision: the decision in one sentence, what the data shows (numbers
+    printed by code), the suggested choice with its reason, what follows from another choice, and
+    why it matters. A part without words is left out."""
+    parts = zip(FRAME_LABELS, (decision, data, suggested, otherwise, matters), strict=True)
+    return "\n".join(f"{label}: {text}" for label, text in parts if text)
+
+
+def render(checkpoint: Checkpoint, content: str, reviewing: bool = False) -> str:
+    """The question as the frame: the decision, the content in words, the suggestion (approve, and
+    what approving does), what another choice does, and why it matters with the idea behind it
+    when the checkpoint has one; then the risk. ``reviewing`` is for an action that already ran."""
+    matters = checkpoint.why + (f" The idea: {checkpoint.idea}" if checkpoint.idea else "")
+    text = frame(
+        f"Review: {checkpoint.decides}" if reviewing else checkpoint.decides,
+        content,
+        f"Approve if you accept what is shown above. {checkpoint.if_approved}",
+        checkpoint.otherwise or NOT_APPROVED_DEFAULT,
+        matters,
+    )
+    return f"{text}\nRisk: {checkpoint.risk}"
+
+
+# What marks text written for the code, not for the researcher: a name with an underscore (a tool,
+# an item, a field), an identifier with a hash, a Greek letter or an equation, and the words of
+# the repair loop.
+_INTERNAL = re.compile(
+    r"\w*_\w*|\b[a-z]{1,4}-[0-9a-f]{8,}\b|[\u0370-\u03ff=]|\w+\(\)"
+    r"|\b(?:tasks?|repair(?:s|ed|ing)?|contract|workspace|items?|schema|validator|guard)\b",
+    re.IGNORECASE,
+)
+
+
+def plain_note(text: str, limit: int = NOTE_LIMIT) -> str | None:
+    """Words the agent wrote, fit to show the researcher behind a prefix that names the agent as
+    the speaker: one line, cut at a word. ``None`` when the text holds a word of the code (see
+    ``_INTERNAL``) or is empty; such a note stays in the log only."""
+    line = " ".join(text.split())
+    if not line or _INTERNAL.search(line):
+        return None
+    if len(line) <= limit:
+        return line
+    return line[: limit - 3].rsplit(" ", 1)[0].rstrip(",;:") + "..."

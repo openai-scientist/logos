@@ -25,7 +25,7 @@ def _spec(*runs, gates=()):
         steps=steps,
         primary_artifact="out.md",
         output_schemas={"out.md": "pp.out/v1", "hits.md": "pp.hits/v1"},
-        activity_types=["pp.provider_unavailable", "pp.step_retry"],
+        activity_types=["pp.provider_unavailable"],
         gates=gates,
     )
 

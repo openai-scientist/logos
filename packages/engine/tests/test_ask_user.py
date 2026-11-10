@@ -130,6 +130,20 @@ async def test_light_ask_opens_a_question_gate_and_returns_the_answer(tmp_path):
     assert len(script.sent) == 2
 
 
+async def test_an_answer_sent_by_the_system_is_not_the_researchers(tmp_path):
+    script = Script(tool_reply(ASK), DONE)
+    async with EngineHarness(spec(agent_step), tmp_path / "runs", client_factory=script) as h:
+        run_id = await h.create("light")
+        gate = await next_gate(h, run_id)
+        sent = await h.answer(
+            run_id, gate["gate_id"], action="answer", option_id="b", actor="system"
+        )
+        assert sent.status_code == 200
+        await finished(h, run_id)
+        assert json.loads(output(h)["asks"][0])["by"] == "agent"
+        assert h.platform.of_type("ask.ask_user_answered")[0].payload["by"] == "agent"
+
+
 async def test_other_returns_the_typed_text(tmp_path):
     script = Script(tool_reply(ASK), DONE)
     async with EngineHarness(spec(agent_step), tmp_path / "runs", client_factory=script) as h:
@@ -177,6 +191,48 @@ async def test_fourth_ask_in_a_step_is_refused(tmp_path):
         await finished(h, run_id)
         assert output(h) == ["b", "b", "b", "limit"]
         assert h.platform.types().count("run.gate_opened") == 3
+
+
+async def test_the_ask_limit_is_a_setting_of_the_run(tmp_path):
+    async def run(ctx):
+        got = []
+        for i in range(3):
+            try:
+                got.append((await ctx.ask_async(f"Q{i}", OPTS, "a", "w")).option_id)
+            except AskLimitReached:
+                got.append("limit")
+        return StepResult(outputs={"out.md": json.dumps(got)})
+
+    async with EngineHarness(spec(run), tmp_path / "runs", settings={"ask_limit": 1}) as h:
+        run_id = await h.create("light")
+        gate = await next_gate(h, run_id)
+        await h.answer(run_id, gate["gate_id"], action="answer", option_id="b")
+        await finished(h, run_id)
+        assert output(h) == ["b", "limit", "limit"]
+
+
+async def test_a_permission_ask_is_not_limited_and_does_not_spend_the_limit(tmp_path):
+    async def run(ctx):
+        got = []
+        for i in range(4):
+            got.append((await ctx.ask_async(f"P{i}", OPTS, "a", "w", counted=False)).option_id)
+        for i in range(4):
+            try:
+                got.append((await ctx.ask_async(f"Q{i}", OPTS, "a", "w")).option_id)
+            except AskLimitReached:
+                got.append("limit")
+        return StepResult(outputs={"out.md": json.dumps(got)})
+
+    async with EngineHarness(spec(run), tmp_path / "runs") as h:
+        run_id = await h.create("light")
+        previous = None
+        for _ in range(7):
+            gate = await next_gate(h, run_id, previous)
+            previous = gate["gate_id"]
+            await h.answer(run_id, previous, action="answer", option_id="b")
+        await finished(h, run_id)
+        assert output(h) == ["b"] * 7 + ["limit"]
+        assert h.platform.types().count("run.gate_opened") == 7
 
 
 async def test_bad_options_are_returned_to_the_agent(tmp_path):
@@ -285,3 +341,40 @@ async def test_ask_rejects_bad_options_before_any_gate(tmp_path, options, recomm
         run_id = await h.create("light")
         await finished(h, run_id)
         assert "run.gate_opened" not in h.platform.types()
+
+
+async def test_a_sealed_ask_keeps_the_recommendation_until_the_answer_is_stored(tmp_path):
+    async def run(ctx):
+        sealed = await ctx.ask_async("Sealed?", OPTS, "a", "w", sealed=True)
+        open_ = await ctx.ask_async("Open?", OPTS, "a", "w")
+        return StepResult(outputs={"out.md": json.dumps([sealed.option_id, open_.option_id])})
+
+    async with EngineHarness(spec(run), tmp_path / "runs") as h:
+        run_id = await h.create("light")
+        gate = await next_gate(h, run_id)
+        assert gate["default_option_id"] == "other"
+        (asked,) = h.platform.of_type("ask.ask_user")
+        assert "recommended" not in asked.payload and asked.payload["question"] == "Sealed?"
+        assert h.platform.of_type("ask.ask_user_answered") == []
+        await h.answer(run_id, gate["gate_id"], action="answer", option_id="b")
+        gate = await next_gate(h, run_id, gate["gate_id"])
+        # positive control: an unsealed ask shows its recommendation as before
+        assert gate["default_option_id"] == "a"
+        assert h.platform.of_type("ask.ask_user")[1].payload["recommended"] == "a"
+        await h.answer(run_id, gate["gate_id"], action="answer", option_id="b")
+        await finished(h, run_id)
+        answered = h.platform.of_type("ask.ask_user_answered")
+        assert answered[0].payload["recommended"] == "a"
+        assert "recommended" not in answered[1].payload
+        assert output(h) == ["b", "b"]
+
+
+async def test_a_sealed_ask_in_auto_applies_the_recommendation(tmp_path):
+    async def run(ctx):
+        got = await ctx.ask_async("Sealed?", OPTS, "a", "w", sealed=True)
+        return StepResult(outputs={"out.md": json.dumps([got.option_id, got.by])})
+
+    async with EngineHarness(spec(run), tmp_path / "runs") as h:
+        run_id = await h.create("auto")
+        await finished(h, run_id)
+        assert output(h) == ["a", "agent"]

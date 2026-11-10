@@ -42,6 +42,7 @@ class TokenBudget:
         # are part of the room the parent has now.
         self.limit = limit if parent is None else min(limit, self._used + parent.remaining)
         self._binding = binding
+        self._closed = False
         self._lock = threading.Lock()
 
     @classmethod
@@ -57,6 +58,19 @@ class TokenBudget:
     def binding(self) -> Binding:
         """Which limit is the smaller one; a child answers for its root."""
         return self._binding if self.parent is None else self.parent.binding
+
+    def close(self) -> None:
+        """End this budget now: it is exhausted, the stage limit binds, and ``ensure_open`` raises
+        ``StageCapReached`` here and in every child. Only a root can be closed."""
+        if self.parent is not None:
+            raise ValueError("only the root of a budget tree can be closed")
+        self._binding = "stage"
+        self._closed = True
+
+    @property
+    def closed(self) -> bool:
+        """True when the root was closed (the stage was asked to end)."""
+        return self._closed if self.parent is None else self.parent.closed
 
     def child(self, name: str, cap: int, *, used: int = 0) -> TokenBudget:
         """A sub-budget limited by ``cap`` and by what this budget has left now. ``used`` are
@@ -79,6 +93,8 @@ class TokenBudget:
             return self._used
 
     def _room(self) -> int:
+        if self.closed:
+            return 0
         room = self.limit - self.used
         return room if self.parent is None else min(room, self.parent._room())
 
@@ -99,6 +115,8 @@ class TokenBudget:
     def ensure_open(self) -> None:
         """Raise the error for the binding limit when this budget is exhausted."""
         if self.exhausted:
+            if self.closed:
+                raise StageCapReached(f"the stage was asked to end ({self.name})")
             if self.binding == "run":
                 raise BudgetExhausted(f"the run token budget is used up ({self.name})")
             raise StageCapReached(f"the stage token cap is used up ({self.name})")

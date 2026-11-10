@@ -19,10 +19,15 @@ from logos_contract import (
     REVISION_DIFF,
     REVISION_RESPONSE,
     ArtifactRef,
+    DatasetImport,
+    EnvelopeEntry,
+    EnvelopeReceipt,
     EventClass,
     Finding,
     GateAnswer,
     InteractionMode,
+    JobRequest,
+    JobResult,
     ModelConfig,
     ModelRole,
     Models,
@@ -34,12 +39,16 @@ from logos_contract import (
     RevisionItem,
     RevisionResponse,
     RunCreateRequest,
+    UnsealRequest,
+    UnsealResult,
 )
-from logos_contract.activity import CONTENT_RESET, ContentPayload, ContentReset
-from pydantic import BaseModel, SecretStr
+from logos_contract.activity import ContentPayload
+from pydantic import BaseModel, Field, SecretStr
 
 from .budget import TokenBudget
 from .host import DirectoryLogStore, claim
+from .jobs import run_job
+from .publish import PlatformClient
 from .spec import OutputValue, SpecError
 from .store import Assumption, RunStore, encode, open_prior, sha256, write_atomic
 
@@ -300,7 +309,9 @@ REVISION_DIFF_FILE = "revision_diff.json"
 REVISION_RESPONSE_FILE = "revision_response.json"
 # (name, schema id, bytes, primary) -> the Platform artifact id. Bound by the runner.
 Uploader = Callable[[str, str, bytes, bool], Awaitable[str]]
-MAX_ASKS = 3  # per step
+# (output name, bytes): delivers a declared output of the step now. Bound by the runner.
+Deliverer = Callable[[str, bytes], Awaitable[None]]
+MAX_ASKS = 3  # per step; the limit when the settings have no ``ask_limit``
 ASKED_FILE = "asked.json"
 
 
@@ -314,7 +325,13 @@ class Answer(BaseModel):
     label: str
     text: str  # what the researcher typed; empty unless they chose ``other``
     by: Literal["researcher", "agent"]
+    #: What the researcher sent with the answer beyond a choice (a step's own decisions, such as
+    #: edits to what it showed); empty when they only chose.
+    params: dict[str, Any] = Field(default_factory=dict)
 
+
+# (question, options shown, recommended id, why, the answer) -> writes one decision log line.
+AnswerLog = Callable[[str, list[AskOption], str, str, Answer], None]
 
 OTHER_OPTION = AskOption(id="other", label="None of these: type the answer")
 # (gate prompt, options with ``other``, default option id) -> the researcher's answer. Bound by the
@@ -362,9 +379,12 @@ class RunContext:
         self.step_key = ""
         self.new_assumptions: list[Assumption] = []
         self._uploader: Uploader | None = None
+        self._platform: PlatformClient | None = None
+        self._deliverer: Deliverer | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._asker: Asker | None = None
         self._ask_close: Callable[[], None] | None = None
+        self._answer_log: AnswerLog | None = None
         self._ask_lock = asyncio.Lock()  # one question at a time: a run has one open gate
         self._asked = 0
         self._keys: dict[str, int] = {}
@@ -378,15 +398,31 @@ class RunContext:
         allowed = self._max_loops.get((self.step_key, target), 0)
         return max(0, allowed - self._store.record.loops.get(f"{self.step_key}->{target}", 0))
 
-    def bind_uploader(self, uploader: Uploader, loop: asyncio.AbstractEventLoop) -> None:
-        """Runner only: where ``upload`` sends artifacts, and the loop that owns the HTTP client."""
+    def bind_uploader(
+        self,
+        uploader: Uploader,
+        loop: asyncio.AbstractEventLoop,
+        deliverer: Deliverer | None = None,
+    ) -> None:
+        """Runner only: where ``upload`` sends artifacts, where ``deliver`` sends outputs, and the
+        loop that owns the HTTP client."""
         self._uploader = uploader
+        self._deliverer = deliverer
         self._loop = loop
+
+    def bind_platform(self, platform: PlatformClient) -> None:
+        """Runner only: the Platform client that ``run_job`` submits and polls through."""
+        self._platform = platform
 
     def bind_asker(self, asker: Asker, close: Callable[[], None]) -> None:
         """Runner only: how ``ask`` opens a question gate and waits, and how it closes it."""
         self._asker = asker
         self._ask_close = close
+
+    def bind_answer_log(self, log: AnswerLog | None) -> None:
+        """Harness steps: a call that records each newly settled answer in the step's decision log.
+        A stored answer that a rerun replays is not passed to it again."""
+        self._answer_log = log
 
     # -- run facts ----------------------------------------------------------------------
 
@@ -505,6 +541,110 @@ class RunContext:
         """``upload`` for sync steps (run in a worker thread); never call it from async code."""
         return self._blocking(self.upload(name, schema_id, body, primary))
 
+    async def run_job(
+        self,
+        request: JobRequest,
+        *,
+        poll_seconds: float = 5.0,
+        timeout_seconds: float,
+        fresh: bool = False,
+    ) -> JobResult:
+        """Run a job on the runner and wait for it. The job id is saved in the step directory
+        before the first poll, so a resumed step waits for the same job instead of submitting
+        again; ``fresh`` submits a new job instead (a retry after a failed one). A wait past
+        ``timeout_seconds`` returns a ``failed_technical`` result."""
+        if self._platform is None:
+            raise RuntimeError("run_job is only available while a run is being driven")
+        return await run_job(
+            self._platform,
+            self._store.step_dir(self.step_key),
+            request,
+            poll_seconds=poll_seconds,
+            timeout_seconds=timeout_seconds,
+            checkpoint=self.checkpoint,
+            request_pause=self._control.request_pause,
+            fresh=fresh,
+        )
+
+    def run_job_blocking(
+        self,
+        request: JobRequest,
+        *,
+        poll_seconds: float = 5.0,
+        timeout_seconds: float,
+        fresh: bool = False,
+    ) -> JobResult:
+        """``run_job`` for sync steps (run in a worker thread); never call it from async code."""
+        return self._blocking(
+            self.run_job(
+                request, poll_seconds=poll_seconds, timeout_seconds=timeout_seconds, fresh=fresh
+            )
+        )
+
+    async def import_dataset(self, body: DatasetImport) -> ArtifactRef:
+        """Import a public dataset into this run through the Platform; returns its artifact."""
+        platform = self._require_platform("import_dataset")
+        self.checkpoint()
+        return await platform.import_dataset(body)
+
+    def import_dataset_blocking(self, body: DatasetImport) -> ArtifactRef:
+        """``import_dataset`` for sync steps (run in a worker thread); never call it from async
+        code."""
+        return self._blocking(self.import_dataset(body))
+
+    async def envelope_post(self, entry: EnvelopeEntry) -> EnvelopeReceipt:
+        """Put one program result into the Platform's envelope; ``EnvelopeRefused`` on a 409."""
+        platform = self._require_platform("envelope_post")
+        self.checkpoint()
+        return await platform.post_envelope(entry)
+
+    def envelope_post_blocking(self, entry: EnvelopeEntry) -> EnvelopeReceipt:
+        """``envelope_post`` for sync steps (run in a worker thread); never call it from async
+        code."""
+        return self._blocking(self.envelope_post(entry))
+
+    async def unseal(self, request: UnsealRequest) -> UnsealResult:
+        """Ask the Platform to release every result of a lock at once; ``EnvelopeRefused`` on a
+        409."""
+        platform = self._require_platform("unseal")
+        self.checkpoint()
+        return await platform.unseal(request)
+
+    def unseal_blocking(self, request: UnsealRequest) -> UnsealResult:
+        """``unseal`` for sync steps (run in a worker thread); never call it from async code."""
+        return self._blocking(self.unseal(request))
+
+    async def download(self, ref: ArtifactRef) -> bytes:
+        """The bytes of a Platform artifact, checked against its sha256."""
+        platform = self._require_platform("download")
+        return await platform.download(ref.download_url, ref.sha256)
+
+    def download_blocking(self, ref: ArtifactRef) -> bytes:
+        """``download`` for sync steps (run in a worker thread); never call it from async code."""
+        return self._blocking(self.download(ref))
+
+    def _require_platform(self, what: str) -> PlatformClient:
+        if self._platform is None:
+            raise RuntimeError(f"{what} is only available while a run is being driven")
+        return self._platform
+
+    async def deliver(self, name: str) -> None:
+        """Upload ``name``, an output this step wrote with ``write``, now instead of when the step
+        ends, so a viewer sees it while the step runs. It goes up as a delivered output does:
+        each new content of the name as its next version, content its last upload carried not
+        again. An upload the Platform cannot take does not stop the step; the output goes up
+        when it is delivered next. The run's primary artifact goes up only when it publishes."""
+        if name not in self._written:
+            raise StepError("OUTPUT_NOT_WRITTEN", f"{name!r} is not an output this step wrote")
+        if self._deliverer is None:
+            raise RuntimeError("deliver is only available while a run is being driven")
+        self.checkpoint()
+        await self._deliverer(name, self._store.read_output(self.step_key, name))
+
+    def deliver_blocking(self, name: str) -> None:
+        """``deliver`` for sync steps (run in a worker thread); never call it from async code."""
+        self._blocking(self.deliver(name))
+
     def _blocking(self, call: Coroutine[Any, Any, _T]) -> _T:
         if self._loop is None:
             call.close()
@@ -558,46 +698,18 @@ class RunContext:
         except Exception:  # noqa: BLE001 - a content event never fails the run
             logger.exception("content event %s was not sent", payload.KIND)
 
-    def content_reset(self, scope: str, *, step_key: str | None = None) -> None:
-        """The work of ``scope`` is being redone: withdraw its items. Nothing is sent when no
-        item of ``scope`` was sent."""
-        try:
-            sent = self._sent_content()
-            stale = [slot for slot in sent if slot[0] == scope]
-            if not stale:
-                return
-            for slot in stale:
-                del sent[slot]
-            body = ContentReset(key="reset", scope=scope).model_dump(mode="json")
-            self._record_activity(
-                f"{self._engine_key}.{CONTENT_RESET}", body, f"Redoing {scope}", step_key=step_key
-            )
-        except Exception:  # noqa: BLE001 - a content event never fails the run
-            logger.exception("content reset of %s was not sent", scope)
-
-    def content_keys(self, scope: str) -> set[str]:
-        """The keys of the items of ``scope`` this run has sent and not withdrawn."""
-        try:
-            return {key for s, key in self._sent_content() if s == scope}
-        except Exception:  # noqa: BLE001 - content never fails the run
-            logger.exception("content of %s could not be read", scope)
-            return set()
-
     def _sent_content(self) -> dict[tuple[str, str], str]:
         """What this run already sent, rebuilt from its event log after a restart."""
         if self._content_sent is None:
             sent: dict[tuple[str, str], str] = {}
-            prefix, reset = f"{self._engine_key}.", f"{self._engine_key}.{CONTENT_RESET}"
+            prefix = f"{self._engine_key}."
             for event in self._store.events(0, 10**9):
                 if event.event_class != EventClass.activity or not event.type.startswith(prefix):
                     continue
                 scope, key = event.payload.get("scope"), event.payload.get("key")
                 if not isinstance(scope, str) or not isinstance(key, str):
                     continue
-                if event.type == reset:
-                    sent = {slot: d for slot, d in sent.items() if slot[0] != scope}
-                else:
-                    sent[(scope, key)] = sha256(encode(event.payload))
+                sent[(scope, key)] = sha256(encode(event.payload))
             self._content_sent = sent
         return self._content_sent
 
@@ -743,21 +855,46 @@ class RunContext:
 
     # -- asking the researcher ----------------------------------------------------------
 
-    def ask(self, question: str, options: list[AskOption], recommended: str, why: str) -> Answer:
+    def ask(
+        self,
+        question: str,
+        options: list[AskOption],
+        recommended: str,
+        why: str,
+        *,
+        counted: bool = True,
+        sealed: bool = False,
+    ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
-        return self._blocking(self.ask_async(question, options, recommended, why))
+        return self._blocking(
+            self.ask_async(question, options, recommended, why, counted=counted, sealed=sealed)
+        )
 
     async def ask_async(
-        self, question: str, options: list[AskOption], recommended: str, why: str
+        self,
+        question: str,
+        options: list[AskOption],
+        recommended: str,
+        why: str,
+        *,
+        counted: bool = True,
+        sealed: bool = False,
     ) -> Answer:
         """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other``).
         ``recommended`` is the id of the agent's own pick; ``why`` says why it is unsure.
+
+        A ``sealed`` ask keeps ``recommended`` from the researcher so the answer is independent of
+        it: the question event and the gate carry no recommendation (the gate default is
+        ``other``), and the pick is stored by code and shown only in the event and journal line
+        written after the answer is stored. An auto run still applies it.
 
         In light mode a question gate opens inside the step and the call waits for the answer. In
         auto mode no gate opens: the recommended option is applied and an assumption recorded.
         Questions and answers are stored in the step directory, so a rerun of the step gets the
         stored answer and never asks twice. Raises ``ValueError`` for bad options and
-        ``AskLimitReached`` after ``MAX_ASKS`` asks in the step."""
+        ``AskLimitReached`` after ``MAX_ASKS`` counted asks in the step. ``MAX_ASKS`` bounds the
+        questions an agent chooses to ask; the permission the researcher's own settings require
+        before an action is not counted, because a limit on it would refuse the action."""
         ids = [o.id for o in options]
         if not 2 <= len(ids) <= 3:
             raise ValueError(f"options must hold 2 or 3 entries, not {len(ids)}")
@@ -768,11 +905,12 @@ class RunContext:
         if recommended not in ids:
             raise ValueError("recommended must be the id of one of the options")
         async with self._ask_lock:
-            if self._asked >= MAX_ASKS:
-                raise AskLimitReached("limit reached: decide and say so in your output")
             n = self._asked
-            self._asked += 1
             entries = self._read_asked()
+            spent = sum(e.get("counted", True) for e in entries[:n])
+            if counted and spent >= getattr(self.settings, "ask_limit", MAX_ASKS):
+                raise AskLimitReached("limit reached: decide and say so in your output")
+            self._asked += 1
             fresh = n >= len(entries) or entries[n]["question"] != question
             if fresh:
                 entries = [
@@ -782,36 +920,51 @@ class RunContext:
                         "options": [o.model_dump() for o in options],
                         "recommended": recommended,
                         "why": why,
+                        "counted": counted,
+                        "sealed": sealed,
                         "answer": None,
                     },
                 ]
                 self._write_asked(entries)
             entry = entries[n]
             if entry["answer"] is None:
-                answer = await self._settle_ask(question, options, recommended, why, fresh)
+                answer = await self._settle_ask(question, options, recommended, why, fresh, sealed)
                 entry["answer"] = answer.model_dump()
                 self._write_asked(entries)
                 if answer.by == "researcher" and self._ask_close is not None:
                     self._ask_close()  # the answer is stored: now the gate may go
+                if self._answer_log is not None:
+                    self._answer_log(question, options, recommended, why, answer)
                 # no checkpoint here: a pause must not lose the record of an answer already stored
                 self._record_activity(
                     f"{self._engine_key}.ask_user_answered",
-                    {"question": question, **answer.model_dump()},
+                    {
+                        "question": question,
+                        **answer.model_dump(),
+                        **({"recommended": recommended} if sealed else {}),
+                    },
                     f"Answered by the {answer.by}: {answer.label}",
                 )
             return Answer.model_validate(entry["answer"])
 
     async def _settle_ask(
-        self, question: str, options: list[AskOption], recommended: str, why: str, fresh: bool
+        self,
+        question: str,
+        options: list[AskOption],
+        recommended: str,
+        why: str,
+        fresh: bool,
+        sealed: bool,
     ) -> Answer:
         labels = {o.id: o.label for o in options}
         if fresh:
+            shown = {} if sealed else {"recommended": recommended}
             self.emit(
                 f"{self._engine_key}.ask_user",
                 {
                     "question": question,
                     "options": [o.model_dump() for o in options],
-                    "recommended": recommended,
+                    **shown,
                     "why": why,
                 },
                 summary=f"Asking: {question}",
@@ -821,15 +974,18 @@ class RunContext:
             return Answer(option_id=recommended, label=labels[recommended], text="", by="agent")
         if self._asker is None:
             raise RuntimeError("ask is only available while a run is being driven")
-        prompt = f"{question}\n\nWhy the agent is unsure: {why}"
-        given = await self._asker(prompt, [*options, OTHER_OPTION], recommended)
-        option_id = given.option_id or recommended
+        prompt = f"{question}\n\nWhy you are asked: {why}"
+        default = OTHER_OPTION.id if sealed else recommended
+        given = await self._asker(prompt, [*options, OTHER_OPTION], default)
+        option_id = given.option_id or default
         labels[OTHER_OPTION.id] = OTHER_OPTION.label
         return Answer(
             option_id=option_id,
             label=labels.get(option_id, OTHER_OPTION.label),
             text=given.text or "",
-            by="researcher",
+            # an answer sent by the system (a reviewing agent) is not the researcher's
+            by="researcher" if given.actor == "user" else "agent",
+            params=dict(given.params),
         )
 
     def _read_asked(self) -> list[dict[str, Any]]:
@@ -852,19 +1008,6 @@ class RunContext:
         """The log key of the next agent or call named ``key`` in this step run: ``key``, then
         ``key~1``, ``key~2`` for repeats. A rerun of the step counts from the start again."""
         return claim(self._keys, self._keys_lock, key)
-
-    def key_mark(self) -> dict[str, int]:
-        """Where log key counting stands now; ``rewind_keys`` goes back to it."""
-        with self._keys_lock:
-            return dict(self._keys)
-
-    def rewind_keys(self, mark: dict[str, int] | None = None) -> None:
-        """Count log keys from ``mark`` (from ``key_mark``; default: the step's start) again.
-        Call it before a step runs part of its code again in the same step run (an in-step
-        retry), with the mark taken before that part, so its finished calls are replayed and
-        the calls made before the mark keep their own keys."""
-        with self._keys_lock:
-            self._keys = dict(mark or {})
 
     def _agent_state_path(self, agent: str) -> Path:
         safe = re.sub(r"[^A-Za-z0-9_.~-]", "_", agent)  # ``~`` marks a repeat, as in safe_key

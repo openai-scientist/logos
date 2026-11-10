@@ -18,6 +18,7 @@ from logos_contract import (
     TERMINAL_PHASES,
     EventClass,
     EventEnvelope,
+    FailureInfo,
     GateAnswer,
     GateKind,
     PauseReason,
@@ -45,12 +46,15 @@ RUN_NOT_FOUND = "RUN_NOT_FOUND"
 RUN_CLOSED = "RUN_CLOSED"
 RUN_NOT_PAUSED = "RUN_NOT_PAUSED"
 RUN_STOPPING = "RUN_STOPPING"  # 503: the old runner has not stopped yet; the Platform retries
+RUN_DELETE_FAILED = "RUN_DELETE_FAILED"
 GATE_NOT_OPEN = "GATE_NOT_OPEN"
 GATE_ACTION_INVALID = "GATE_ACTION_INVALID"
 GATE_OPTION_INVALID = "GATE_OPTION_INVALID"
 STAGE_KEY_UNSUPPORTED = "STAGE_KEY_UNSUPPORTED"
 CREDENTIALS_REQUIRED = "CREDENTIALS_REQUIRED"
 INVALID_SETTINGS = "INVALID_SETTINGS"
+ENGINE_RESTARTS = "ENGINE_RESTARTS"  # failure code of a run that kept killing the engine
+MAX_RESTARTS = 3
 
 
 class ApiError(Exception):
@@ -70,6 +74,7 @@ class RunHandle:
     #: is charged when its worker thread ends, after the next runner may have started.
     usage: UsageMeter | None = None
     task: asyncio.Task[None] | None = None
+    runner: Runner | None = None  # the runner of ``task``
 
     @property
     def alive(self) -> bool:
@@ -149,10 +154,15 @@ class RunManager:
         self.outbox.attach(asyncio.get_running_loop())
         root = self.settings.runs_root
         root.mkdir(parents=True, exist_ok=True)
-        step_keys = [s.key for s in self.spec.steps]
+        current = [s.key for s in self.spec.steps]
         for path in sorted(p for p in root.iterdir() if (p / "run.json").is_file()):
             try:
-                store = RunStore(path, step_keys)
+                store = RunStore(path, current)
+                if store.record.step_keys is not None:
+                    # A run keeps the step list it was made with, so its directories stay found
+                    # after a deploy adds or removes a step; new steps follow the recorded ones.
+                    recorded = store.record.step_keys
+                    store.step_keys = [*recorded, *(k for k in current if k not in recorded)]
             except (OSError, ValueError):
                 logger.error("run directory %s is unreadable; skipped", path.name)
                 continue
@@ -160,16 +170,38 @@ class RunManager:
             record = store.record
             self.runs[record.engine_run_id] = handle
             self.by_stage_run[record.stage_run_id] = record.engine_run_id
+            clean = record.clean_stop
+            if clean:
+                store.update(clean_stop=False)
             if record.phase not in TERMINAL_PHASES | {Phase.paused, Phase.awaiting_researcher}:
-                set_phase(store, Phase.paused, PauseReason.interrupted)
+                restarts = record.restarts if clean else record.restarts + 1
+                store.update(restarts=restarts)
+                if restarts >= MAX_RESTARTS:
+                    finish(
+                        store,
+                        Phase.failed,
+                        FailureInfo(
+                            code=ENGINE_RESTARTS,
+                            message=f"The engine restarted {MAX_RESTARTS} times during this step, "
+                            "most likely out of memory. Rerunning would repeat it: use a smaller "
+                            "table or ask for a larger engine.",
+                        ),
+                    )
+                else:
+                    set_phase(store, Phase.paused, PauseReason.interrupted)
             self.outbox.notify(store, handle.platform)
 
     async def shutdown(self) -> None:
-        """Stop tasks without changing any run: the next startup recovers them."""
-        tasks = [h.task for h in self.runs.values() if h.alive]
+        """Stop tasks and mark each stopped run as cleanly stopped: the next startup recovers it
+        without counting a restart. A process killed without this call still counts."""
+        stopped = [h for h in self.runs.values() if h.alive]
+        tasks = [h.task for h in stopped if h.task is not None]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        for handle in stopped:
+            if handle.store.record.phase not in TERMINAL_PHASES:
+                handle.store.update(clean_stop=True)
         await self.outbox.close()
         for handle in self.runs.values():
             await handle.platform.aclose()
@@ -367,6 +399,7 @@ class RunManager:
             wake=handle.wake,
             usage=handle.usage,
         )
+        handle.runner = runner
         handle.task = asyncio.get_running_loop().create_task(runner.run())
 
     # -- reads --------------------------------------------------------------------------
@@ -497,6 +530,23 @@ class RunManager:
         self._spawn(handle)
         return self.state(engine_run_id)
 
+    async def finish(self, engine_run_id: str, gap: str) -> RunState:
+        """Ask the stage to end on the best output it has, with ``gap`` in its gaps. The request
+        is stored, so a restart keeps it, and a second call changes nothing. A paused run is
+        resumed so that it reaches the end; one with no keys waits for the Platform's resume."""
+        handle = self.get(engine_run_id)
+        store = handle.store
+        if store.record.phase in TERMINAL_PHASES:
+            raise ApiError(409, RUN_CLOSED, "the run has ended")
+        if store.record.finish_gap is None:
+            store.update(finish_gap=gap)
+        if handle.alive and handle.runner is not None:
+            handle.runner.budget.close()
+        handle.wake.set()
+        if store.record.phase == Phase.paused and handle.secrets is not None:
+            return await self.resume(engine_run_id, None)
+        return self.state(engine_run_id)
+
     async def cancel(self, engine_run_id: str) -> RunState:
         handle = self.get(engine_run_id)
         phase = handle.store.record.phase
@@ -504,6 +554,35 @@ class RunManager:
             raise ApiError(409, RUN_CLOSED, "the run has ended")
         await self._cancel(handle)
         return self.state(engine_run_id)
+
+    async def delete(self, engine_run_id: str) -> RunState:
+        """Remove the run and its directory for good, and answer with its last state. A live run
+        is cancelled first. Later calls about the run answer 404."""
+        handle = self.get(engine_run_id)
+        store = handle.store
+        if store.record.phase not in TERMINAL_PHASES:
+            await self._cancel(handle)
+        elif handle.alive:
+            assert handle.task is not None
+            handle.task.cancel()
+            await self._settle(handle)
+        if handle.alive:
+            raise ApiError(503, RUN_STOPPING, "the run is still stopping; retry the delete")
+        last = self.state(engine_run_id)
+        await self.outbox.forget(engine_run_id)
+        self.runs.pop(engine_run_id, None)
+        self.by_stage_run.pop(store.record.stage_run_id, None)
+        try:
+            await asyncio.to_thread(shutil.rmtree, store.path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            self.runs[engine_run_id] = handle
+            self.by_stage_run[store.record.stage_run_id] = engine_run_id
+            logger.exception("cannot delete run %s", engine_run_id)
+            raise ApiError(500, RUN_DELETE_FAILED, "the run directory is not removed") from None
+        await handle.platform.aclose()
+        return last
 
     async def _cancel(self, handle: RunHandle) -> None:
         handle.control.request_cancel()

@@ -30,7 +30,7 @@ def _spec(run):
         steps=[Step("s0", "S0", Phase.drafting, run)],
         primary_artifact="out.md",
         output_schemas={"out.md": "lc.out/v1"},
-        activity_types=["lc.provider_unavailable", "lc.step_retry"],
+        activity_types=["lc.provider_unavailable"],
     )
 
 
