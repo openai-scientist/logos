@@ -12,17 +12,18 @@ from collections.abc import Mapping, Sequence
 from statistics import NormalDist
 from typing import Any
 
-from logos_analysis.equivalence import tost_p
 from logos_analysis.multiplicity import holm
+from logos_analysis.verdict import direction_of, facts, row_index, sign_fact, tost_p_value
+from logos_contract.artifacts import claim_id
 from logos_contract.handoff import AnalysisPlan
 from scipy.stats import beta
 
 from logos_execution.report.claims import FailedMust
 
+#: The names other report modules import; the rule itself lives in ``logos_analysis.verdict``.
+_direction = direction_of
+_sign_fact = sign_fact
 _PLACEHOLDER = re.compile(r"\{\{ref:([^}]*)\}\}")
-# Rows that are never matched by their conditions: the first two are fallbacks, the third is the
-# row of a result without an estimate.
-_UNMATCHED_KEYS = ("never", "otherwise", "estimate_available")
 #: A p value below this reads as "< 0.001" wherever a person reads it; the stored number is kept.
 P_FLOOR = 0.001
 
@@ -99,70 +100,6 @@ _WITHOUT_MARGIN = {
 }
 
 
-def _direction(rule: Mapping[str, Any]) -> str:
-    return "".join(str(rule.get("direction") or "").split()).replace("≠", "!=")
-
-
-def _sign_fact(value: float, direction: str) -> str:
-    sign = (value > 0) - (value < 0)
-    if direction == ">0":
-        return "predicted" if sign > 0 else "opposite" if sign < 0 else "none"
-    if direction == "<0":
-        return "predicted" if sign < 0 else "opposite" if sign > 0 else "none"
-    if direction == "!=0":
-        return "predicted" if sign != 0 else "none"
-    return "none"
-
-
-def tost_p_value(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> float | None:
-    """The p value of the two one-sided tests against the margin of the rule, from the standard
-    error of the estimate; None when the rule has no margin or the result has no standard error."""
-    sesoi, se = rule.get("sesoi"), estimate.get("se")
-    if sesoi is None or se is None:
-        return None
-    return tost_p(estimate["value"], se, sesoi, estimate.get("df"))
-
-
-def _facts(
-    estimate: Mapping[str, Any],
-    rule: Mapping[str, Any],
-    p_below: bool,
-    tost_below: bool | None = None,
-) -> dict[str, Any]:
-    """The facts a table row can name. ``tost_below`` says whether the equivalence p value, adjusted
-    for the family, is below alpha; with none (the result has no standard error) the interval of
-    level 1 - 2 alpha decides, which is the same test without the adjustment."""
-    low, high = estimate["ci_low"], estimate["ci_high"]
-    low90, high90 = estimate["ci90_low"], estimate["ci90_high"]
-    sesoi = rule.get("sesoi")
-    has_margin = sesoi is not None
-    equivalence_within = has_margin and -sesoi < low90 and high90 < sesoi
-    return {
-        "p_below_adjusted_alpha": p_below,
-        "sign": _sign_fact(estimate["value"], _direction(rule)),
-        "interval_within_sesoi": has_margin and -sesoi < low and high < sesoi,
-        "equivalence_interval_within_sesoi": equivalence_within,
-        "tost_p_below_adjusted_alpha": has_margin
-        and (equivalence_within if tost_below is None else tost_below),
-        "interval_outside_sesoi": has_margin and (low > sesoi or high < -sesoi),
-        "equivalence_interval_outside_sesoi": has_margin and (low90 > sesoi or high90 < -sesoi),
-    }
-
-
-def _row_index(table: Sequence[Mapping[str, Any]], facts: Mapping[str, Any]) -> int | None:
-    """The first row, in table order, whose every condition holds; else the ``otherwise`` row."""
-    for index, row in enumerate(table):
-        condition = row.get("condition") or {}
-        if any(key in condition for key in _UNMATCHED_KEYS):
-            continue
-        if condition and all(facts.get(key) == want for key, want in condition.items()):
-            return index
-    for index, row in enumerate(table):
-        if (row.get("condition") or {}).get("otherwise"):
-            return index
-    return None
-
-
 def _not_computed_index(table: Sequence[Mapping[str, Any]]) -> int | None:
     for index, row in enumerate(table):
         if (row.get("condition") or {}).get("estimate_available") is False:
@@ -226,9 +163,16 @@ def metric_mismatch(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> str
         )
     if own == _NO_INTERVAL and rule.get("sesoi") is not None:
         return f"{own} is a test statistic with no interval, so no margin can be held against it"
-    if own in _NON_NEGATIVE and _direction(rule) in (">0", "<0"):
+    if own in _NON_NEGATIVE and direction_of(rule) in (">0", "<0"):
         return f"{own} is never negative, so the predicted sign cannot be read on it"
     return None
+
+
+def below_margin(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> bool:
+    """Whether the rule has a margin that the estimate does not reach, for a hypothesis that
+    predicts an effect beyond the margin (not one that predicts none)."""
+    sesoi = rule.get("sesoi")
+    return sesoi is not None and direction_of(rule) != "≈0" and abs(estimate["value"]) < sesoi
 
 
 def _below_margin_clause(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> str:
@@ -237,13 +181,25 @@ def _below_margin_clause(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -
     and not that it reaches the margin. Empty when the rule has no margin or the estimate reaches
     it, or when the hypothesis predicts no effect beyond the margin, whose ``supported`` is
     equivalence. The verdict word is the plan's; only this clause is added."""
-    sesoi = rule.get("sesoi")
-    if sesoi is None or _direction(rule) == "≈0" or abs(estimate["value"]) >= sesoi:
+    if not below_margin(estimate, rule):
         return ""
+    sesoi = rule["sesoi"]
     return (
         f" The estimate {estimate['value']:.3g} is smaller than the margin {sesoi:.3g}, and the "
         f"interval [{estimate['ci_low']:.3g}, {estimate['ci_high']:.3g}] still holds sizes below "
         "it: the data show a difference from zero, not that it reaches the margin."
+    )
+
+
+def _claim_id(hypothesis: Mapping[str, Any]) -> str:
+    estimand, program = hypothesis.get("estimand") or {}, hypothesis.get("program") or {}
+    return claim_id(
+        hypothesis["claim_key"],
+        estimand.get("effect_measure"),
+        estimand.get("summary_measure"),
+        program.get("population") or [],
+        program.get("reference_level"),
+        program.get("event_level"),
     )
 
 
@@ -272,7 +228,7 @@ def _verdict(
         why = (result or {}).get("not_computed") or "no result was posted for this program"
         reason = f"no estimate: {why}"
     else:
-        index = _row_index(table, _facts(estimate, rule, p_below, tost_below))
+        index = row_index(table, facts(estimate, rule, p_below, tost_below))
         verdict = table[index]["verdict"] if index is not None else "inconclusive"
         if index is None:
             reason = f"{reason}; no row of the interpretation table holds"
@@ -286,6 +242,8 @@ def _verdict(
     return {
         "hypothesis_id": hypothesis["id"],
         "experiment_id": experiment_id,
+        "claim_key": hypothesis["claim_key"],
+        "claim_id": _claim_id(hypothesis),
         "verdict": verdict,
         "statement": statement,
         "unresolved": unresolved,
@@ -549,6 +507,24 @@ def depends_on_adjustment(
     )
 
 
+def other_sign_forks(
+    plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
+) -> list[str]:
+    """The names of the comparison forks of ``hid`` whose estimate has the other sign than the
+    planned one. A fork outside the planned interval is already the ``adjustment_flips`` flag, so
+    the caller counts these only when that flag is absent."""
+    hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
+    main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
+    planned = main.get("estimate")
+    if planned is None:
+        return []
+    return [
+        name
+        for name, result in adjustment_comparisons(plan, hid, results)
+        if result.get("estimate") is not None and result["estimate"]["value"] * planned["value"] < 0
+    ]
+
+
 def _interval(estimate: Mapping[str, Any]) -> str:
     return (
         f"{estimate['value']:.4g}, interval [{estimate['ci_low']:.4g}, {estimate['ci_high']:.4g}]"
@@ -610,6 +586,68 @@ def verdict_moves(main_verdict: str, comparisons: Sequence[Mapping[str, Any]]) -
         c["verdict"] != "not_computed" and (c["verdict"] in beyond) != (main_verdict in beyond)
         for c in comparisons
     )
+
+
+#: The kind of the comparison fork that adds every unconfirmed impact column to the planned set
+#: (see the experiment design stage).
+UNCONFIRMED_TIMING = "unconfirmed_timing"
+
+
+def timing_withheld(
+    plan: AnalysisPlan, verdict: Mapping[str, Any], forks: Sequence[Mapping[str, Any]]
+) -> str | None:
+    """The word that replaces ``supported`` when the planned set and the planned set plus the
+    columns of unconfirmed timing give different verdicts; None when the verdict stands.
+
+    The plan names those columns (``timing_unconfirmed``) and holds the comparison fork that adds
+    them. ``forks`` are the fork verdicts of the run. A verdict other than ``supported`` stands,
+    a fork that computed nothing says nothing, and equal verdicts stand. Otherwise the verdict is
+    the weaker of the two, which is the verdict of the fork, except that ``contradicted`` becomes
+    ``inconclusive``: an unconfirmed set may not carry a claim of the opposite effect either."""
+    if verdict["verdict"] != "supported":
+        return None
+    entry = plan.robustness.get(verdict["hypothesis_id"]) or {}
+    fork = next(
+        (f for f in entry.get("forks") or [] if f.get(COMPARISON) == UNCONFIRMED_TIMING), None
+    )
+    if not entry.get("timing_unconfirmed") or fork is None:
+        return None
+    found = next((v for v in forks if v["experiment_id"] == fork["program"]["experiment_id"]), None)
+    if found is None or found["verdict"] in ("supported", "not_computed"):
+        return None
+    return "inconclusive" if found["verdict"] == "contradicted" else found["verdict"]
+
+
+def withhold_for_timing(
+    plan: AnalysisPlan, verdict: dict[str, Any], forks: Sequence[Mapping[str, Any]]
+) -> bool:
+    """Replace a ``supported`` main verdict in place when ``timing_withheld`` says so. The planned
+    word stays as ``planned_verdict``; ``timing_withheld_reason`` names the columns; the statement
+    is that reason, and the row and the next step are those of the table for the new word. Flags
+    are computed before and keep the planned verdict. Returns whether the verdict changed."""
+    word = timing_withheld(plan, verdict, forks)
+    if word is None:
+        return False
+    hid = verdict["hypothesis_id"]
+    columns = ", ".join(plan.robustness[hid]["timing_unconfirmed"])
+    reason = (
+        f"The timing of {columns} is not confirmed; adjusting for it changes the verdict from "
+        f"supported to {word}."
+    )
+    table = _hypotheses(plan)[hid].get("interpretation") or []
+    index = next((i for i, row in enumerate(table) if row["verdict"] == word), None)
+    row = table[index] if index is not None else {}
+    verdict.pop("next_step_note", None)
+    verdict.update(
+        planned_verdict=verdict["verdict"],
+        verdict=word,
+        timing_withheld_reason=reason,
+        statement=reason,
+        unresolved=[],
+        next_step=row.get("next_step", "collect_more_data"),
+        row=index,
+    )
+    return True
 
 
 def _on_another_scale(

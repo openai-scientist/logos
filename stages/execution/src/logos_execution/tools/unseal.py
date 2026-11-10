@@ -25,6 +25,8 @@ BEFORE_UNSEAL = ("lock", "rehearsal", "confirmatory", "robustness")
 def unseal_refusal(ws: Workspace) -> str | None:
     """Why the results cannot be opened yet, or None. Used by the tool and by the guard that keeps
     the researcher from being asked early."""
+    if ended := ws.get("blind_end"):
+        return "the run ended before the unseal: " + "; ".join(ended)
     if unmet := items.unmet(ws, BEFORE_UNSEAL):
         return "these items are not met: " + "; ".join(unmet)
     return None

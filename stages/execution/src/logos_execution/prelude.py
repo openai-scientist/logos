@@ -11,22 +11,26 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from logos_contract.artifacts import InfoTier, Signal, SignalKind, SignalRefs, SignalSeverity
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Lock
 from logos_engine import RunContext, StepError
-from logos_engine.harness import Workspace
+from logos_engine.harness import Workspace, add_signal
 from pydantic import ValidationError
 
 from logos_execution import names, programs, run_record
 from logos_execution.data import lockcheck
 from logos_execution.data.dryrun import dry_run
+from logos_execution.data.missingness import FLAG
 from logos_execution.data.rehearsal import rehearse
-from logos_execution.data.tables import part_rows
+from logos_execution.data.tables import part_rows, primary_source
+from logos_execution.table_one import describe_exposure_groups
 from logos_execution.workspace import (
     LIMIT_FIELDS,
     DataUnavailable,
     cards_of,
     held,
     limits_of,
+    listing,
     lock_of,
     mapping,
     plan_of,
@@ -37,6 +41,10 @@ from logos_execution.workspace import (
 INVALID_PARAMS = "INVALID_PARAMS"
 DATASET_ADVICE = "Run the dataset stage first."
 DESIGN_ADVICE = "Run the experiment design stage first."
+#: The run parameter that holds the researcher's reason to run the locked plan as it is although
+#: the stage ended before the unseal on an earlier run.
+ACCEPTED_REASON_PARAM = "blind_end_accepted"
+_SHOWN = 3  # problems named in one reason
 NO_LOCK_ADVICE = (
     "The experiment design stage ended without a locked plan. Go back to that stage, finish the "
     "items it lists, lock the plan, then run this stage again."
@@ -56,6 +64,19 @@ def _read[M: (DatasetSnapshot, AnalysisPlan, Lock)](
         return model.model_validate(json.loads(file.path.read_bytes()))
     except (ValueError, ValidationError) as exc:  # JSON errors and pydantic's ValidationError
         raise StepError(INVALID_PARAMS, f"{what} is not valid: {exc}") from exc
+
+
+def _fallback_reason(ctx: RunContext) -> str | None:
+    """Why a problem found before the unseal does not end this run, or None when it does: the
+    returns to the design stage that the settings allow are spent (each send-back starts a new
+    iteration), or the researcher recorded a reason to run the locked plan as it is."""
+    accepted = (ctx.params or {}).get(ACCEPTED_REASON_PARAM)
+    if isinstance(accepted, str) and accepted.strip():
+        return f"the researcher accepted the problem: {accepted.strip()}"
+    returns = ctx.request.iteration - 1
+    if returns >= ctx.settings.blind_end_returns:
+        return f"the {returns} allowed return(s) to the design stage are spent"
+    return None
 
 
 def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
@@ -79,9 +100,10 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         },
     )
     put(ws, "limits", {name: getattr(ctx.settings, name) for name in LIMIT_FIELDS})
+    put(ws, "blind_fallback", _fallback_reason(ctx))
     for name in ("envelope", "dry_runs", "skipped"):
         put(ws, name, {})
-    for name in ("deviations", "envelope_log", "ledger"):
+    for name in ("deviations", "envelope_log", "ledger", "blind_end", "blind_warnings"):
         put(ws, name, [])
     run_record.start(ws)
 
@@ -93,6 +115,14 @@ def prelude_lock(ctx: RunContext, ws: Workspace) -> None:
     except DataUnavailable as error:
         put(ws, "lock_check", [str(error)])
         return
+    files = mapping(ws, "files")
+    primary = str(primary_source(snapshot_of(ws)).get("id"))
+    if primary in files:
+        put(
+            ws,
+            "files",
+            files | {primary: files[primary] | {"content_sha256": found.content_sha256}},
+        )
     problems = lockcheck.problems(
         plan_of(ws), lock_of(ws), snapshot_of(ws), found.file_sha256, found.labels
     )
@@ -120,11 +150,14 @@ def prelude_rehearsal(ctx: RunContext, ws: Workspace) -> None:
 
 
 def _clean(ws: Workspace) -> str | None:
-    """Why the programs do not run, or None when they may."""
+    """Why the programs do not run, or None when they may. A rehearsal that is not clean does not
+    stop a run whose fallback is set; a plan that differs from its lock always does."""
     if ws.get("lock_check"):
         return "the lock check found problems, so nothing was computed or posted"
-    if not clean_rehearsal(ws):
+    if not clean_rehearsal(ws) and not ws.get("blind_fallback"):
         return "the rehearsal is not clean, so nothing was computed or posted"
+    if ws.get("blind_end"):
+        return "the run ended before the unseal, so nothing was computed or posted"
     return None
 
 
@@ -170,6 +203,108 @@ def prelude_dry_runs(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "drift", drift)
 
 
+def _problems(ws: Workspace) -> list[str]:
+    """What is wrong with the plan before any result is computed: a plan that is not the locked
+    plan, a rehearsal that is not clean, a program that does not build on the confirmation rows.
+    Each reads only what the blind rule allows."""
+    found: list[str] = []
+    if problems := ws.get("lock_check"):
+        found.append("the lock check found problems: " + "; ".join(problems[:_SHOWN]))
+    elif not clean_rehearsal(ws):
+        found.append(
+            "the rehearsal is not clean: "
+            + "; ".join(
+                f"{e['hypothesis_id']}: {e['problem'] or 'the answer or the golden output differs'}"
+                for e in (ws.get("rehearsal") or [])
+                if not (e["answer_equal"] and e["golden_equal"])
+            )
+        )
+    for entry_id, run in mapping(ws, "dry_runs").items():
+        reason = run.get("not_derived") or (run.get("flags") or {}).get("not_computed")
+        if reason:
+            found.append(
+                f"the program {entry_id} does not build on the confirmation rows ({reason})"
+            )
+    return found
+
+
+def _warnings(ws: Workspace) -> list[tuple[str, str, str]]:
+    """Drift and differential missingness: (object, hypothesis id, sentence). They also occur on
+    sound plans, so they warn and never end the run."""
+    hypothesis_of = {s.entry_id: s.hypothesis_id for s in programs.slots(plan_of(ws))}
+    found: list[tuple[str, str, str]] = []
+    for item in listing(ws, "drift"):
+        found.append(
+            (
+                "drift",
+                hypothesis_of[item["experiment_id"]],
+                f"{item['experiment_id']} analyses rows whose count differs from the planned "
+                f"{item['planned_n']} by {abs(item['drift']):.0%}, above the tolerance "
+                f"{item['drift_tolerance']:.0%}",
+            )
+        )
+    for entry_id, run in mapping(ws, "dry_runs").items():
+        arms = run.get("missingness") or {}
+        if arms.get("flag") == FLAG:
+            found.append(
+                (
+                    "differential_missingness",
+                    hypothesis_of[entry_id],
+                    f"{entry_id} misses cells in the exposure arms at rates that differ by at "
+                    f"least {arms['flag_at']:.0%}",
+                )
+            )
+    return found
+
+
+def _signal(ctx: RunContext, ws: Workspace, object_: str, hypotheses: list[str], text: str) -> None:
+    add_signal(
+        ws,
+        Signal(
+            kind=SignalKind.beyond_registered_branch,
+            layer="L2",
+            severity=SignalSeverity.blocking if object_ == "blind_end" else SignalSeverity.major,
+            stage=ctx.engine_key,
+            refs=SignalRefs(object=object_, hypotheses=hypotheses),
+            info_tier=InfoTier.i1,
+            detail=text,
+        ),
+    )
+
+
+def prelude_blind_end(ctx: RunContext, ws: Workspace) -> None:
+    """Decide, from what the plan and the dry runs show and before anything is posted, whether the
+    run ends before the unseal. It does unless the fallback is set (the allowed returns to the
+    design stage are spent, or the researcher accepted the problem); then the problem is a gap and
+    the locked plan runs as it is. A plan that is not the locked plan ends the run in every case.
+    An end before the unseal still describes the analysed rows by exposure group, so the writing
+    stage has results to start from."""
+    problems = _problems(ws)
+    fallback = ws.get("blind_fallback")
+    stops = [p for p in problems if p.startswith("the lock check")] if fallback else problems
+    if stops:
+        put(ws, "blind_end", stops)
+        _signal(ctx, ws, "blind_end", [], "; ".join(stops))
+        describe_exposure_groups(ctx, ws)
+    ignored = [f"{p} ({fallback})" for p in problems if p not in stops]
+    warned = _warnings(ws)
+    put(ws, "blind_warnings", [*ignored, *[sentence for _, _, sentence in warned]])
+    if ignored:
+        _signal(ctx, ws, "blind_end_ignored", [], "; ".join(ignored))
+    for object_, hypothesis_id, sentence in warned:
+        _signal(ctx, ws, object_, [hypothesis_id], sentence)
+
+
+def blind_gaps(ws: Workspace) -> list[str]:
+    """The gaps the early end or the warnings leave, in fixed words."""
+    ended = [
+        f"ended before the unseal: {reason.rstrip('.')}. "
+        "The plan needs a change; send the stage back to experiment_design."
+        for reason in ws.get("blind_end") or []
+    ]
+    return [*ended, *[f"warning before the unseal: {w}" for w in ws.get("blind_warnings") or []]]
+
+
 def prelude_envelope(ctx: RunContext, ws: Workspace) -> None:
     """Compute the confirmatory programs (the main ones), then the robustness programs (forks and
     negative controls), and post each result."""
@@ -180,4 +315,11 @@ def prelude_envelope(ctx: RunContext, ws: Workspace) -> None:
     programs.post_kind(ctx, ws, programs.ROBUSTNESS)
 
 
-PRELUDE = [prelude_inputs, prelude_lock, prelude_rehearsal, prelude_dry_runs, prelude_envelope]
+PRELUDE = [
+    prelude_inputs,
+    prelude_lock,
+    prelude_rehearsal,
+    prelude_dry_runs,
+    prelude_blind_end,
+    prelude_envelope,
+]

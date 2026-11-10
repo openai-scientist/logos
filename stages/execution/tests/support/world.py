@@ -553,16 +553,19 @@ class StubCtx:
         inputs: list[InputFile],
         settings: dict[str, Any] | None,
         prior_unseals: list[PriorUnseal] | None = None,
+        iteration: int = 1,
+        params: dict[str, Any] | None = None,
     ):
         self.run_id = f"stub-run-{next(self._runs)}"
         self.settings = ExecutionSettings(**{**FAST, **(settings or {})})
-        self.params: dict[str, Any] = {}
+        self.params: dict[str, Any] = params or {}
         self.inputs = inputs
         self.files: dict[str, bytes] = {}
         self.platform = StubPlatform(world.plan)
         self.request = SimpleNamespace(
             inputs=Inputs(prior_unseals=prior_unseals or []),
             round=1,
+            iteration=iteration,
             permission_policy=None,
             interaction_mode=InteractionMode.light,
             stage_key=names.ENGINE_KEY,
@@ -589,10 +592,12 @@ def prepared(
     *,
     settings: dict[str, Any] | None = None,
     prior_unseals: list[PriorUnseal] | None = None,
+    iteration: int = 1,
+    params: dict[str, Any] | None = None,
     **input_options: bool,
 ) -> tuple[StubCtx, Workspace]:
     """A workspace after the prelude."""
-    ctx = StubCtx(world, world.inputs(**input_options), settings, prior_unseals)
+    ctx = StubCtx(world, world.inputs(**input_options), settings, prior_unseals, iteration, params)
     ws = Workspace(ctx)  # type: ignore[arg-type]  # a stub of the parts the code reads
     with bound_workspace(ws):
         for step in PRELUDE:

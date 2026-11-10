@@ -253,30 +253,30 @@ def _timed(axes, **changes):
         {"group": "before", "site": "after"},
         {"group": "before", "site": "concurrent"},
         {"group": "concurrent", "site": "after"},
+        {"group": "concurrent", "site": "concurrent"},
+        {"group": "after", "site": "concurrent"},
     ],
 )
-def test_a_modifier_measured_after_the_exposure_is_refused_and_the_refusal_says_why(axes):
+def test_a_modifier_an_exposure_may_have_changed_is_refused_and_the_refusal_says_why(axes):
     entry = _timed(axes)
     assert "site is measured after the exposure" in entry["refused"]
     assert "may have changed it" in entry["refused"]
-    assert "dictionary places site" in entry["refused"]
+    assert "dictionary says site" in entry["refused"]
 
 
 @pytest.mark.parametrize(
     ("axes", "timing"),
     [
         ({"group": "concurrent", "site": "before"}, "before"),
-        ({"group": "after", "site": "concurrent"}, "before"),
-        ({"group": "concurrent", "site": "concurrent"}, "at"),
-        ({"group": "before", "site": "before"}, "unknown"),
-        ({"group": "after", "site": "after"}, "unknown"),
+        ({"group": "before", "site": "before"}, "before"),
+        ({"group": "after", "site": "before"}, "before"),
         ({"group": "before", "site": "unknown"}, "unknown"),
         ({"group": "before"}, "unknown"),
         ({}, "unknown"),
         (None, "unknown"),
     ],
 )
-def test_a_modifier_that_is_not_after_the_exposure_is_scanned_and_its_timing_is_recorded(
+def test_a_modifier_no_exposure_could_have_changed_is_scanned_and_its_timing_is_recorded(
     axes, timing
 ):
     entry = _timed(axes)

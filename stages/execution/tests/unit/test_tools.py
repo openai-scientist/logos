@@ -75,7 +75,7 @@ def test_a_second_unseal_is_refused(unsealed):
 def test_the_unseal_waits_for_the_items_before_it(w):
     ctx, ws = world.prepared(world.tampered(w))
     result = world.call(ctx, ws, "request_unseal")
-    assert result["error"].startswith("these items are not met: lock (")
+    assert result["error"].startswith("the run ended before the unseal: the lock check found")
 
 
 def test_a_refusal_of_the_platform_reaches_the_agent_as_an_observation(w):

@@ -6,6 +6,9 @@ it, or that only the researcher can. An item that does not apply to the run pass
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import replace
+
 from logos_engine.harness import CheckResult, ContractItem, Workspace
 
 from logos_execution import exploration, handoff, programs
@@ -35,6 +38,8 @@ def check_lock(ws: Workspace) -> CheckResult:
 
 def check_rehearsal(ws: Workspace) -> CheckResult:
     entries = ws.get("rehearsal") or []
+    if entries and ws.get("blind_fallback") and not ws.get("lock_check"):
+        return CheckResult(True, "a difference is a named gap: " + str(ws.get("blind_fallback")))
     if not entries:
         reason = mapping(ws, "skipped").get("rehearsal") or "the rehearsal has not run"
         return CheckResult(False, reason)
@@ -178,7 +183,7 @@ def check_replicator(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
-CONTRACT = [
+_ITEMS = [
     ContractItem("lock", "lock_check", check_lock),
     ContractItem("rehearsal", "rehearsal", check_rehearsal, requires=("lock",)),
     ContractItem("dry_run", "dry_runs", check_dry_run, requires=("rehearsal",)),
@@ -201,6 +206,20 @@ CONTRACT = [
     ),
     ContractItem("replicator", "replicator", check_replicator, requires=("unseal",)),
 ]
+
+
+def _unless_ended(check: Callable[[Workspace], CheckResult]) -> Callable[[Workspace], CheckResult]:
+    """A run that ended before the unseal repairs nothing: no item applies, and no tool may post."""
+
+    def checked(ws: Workspace) -> CheckResult:
+        if ws.get("blind_end"):
+            return CheckResult(True, "the run ended before the unseal", not_applicable=True)
+        return check(ws)
+
+    return checked
+
+
+CONTRACT = [replace(item, check=_unless_ended(item.check)) for item in _ITEMS]
 
 
 def unmet(ws: Workspace, keys: tuple[str, ...]) -> list[str]:

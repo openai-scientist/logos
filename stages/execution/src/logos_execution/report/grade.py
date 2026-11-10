@@ -37,6 +37,35 @@ def lose_not_fresh_point(found: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+UNCONFIRMED_LABEL_REASON = (
+    "unconfirmed timing label: the plan does not confirm that the adjustment variables were "
+    "measured before the exposure"
+)
+
+
+def imprecision_reason(estimate: Mapping[str, Any], sesoi: float) -> str | None:
+    """The reason that the interval of the main estimate crosses the margin (``-sesoi`` or
+    ``sesoi`` lies inside it); None when it does not."""
+    low, high = estimate["ci_low"], estimate["ci_high"]
+    if not (low < sesoi < high or low < -sesoi < high):
+        return None
+    return (
+        f"imprecise: the interval [{low:.3g}, {high:.3g}] crosses the margin {sesoi:.3g}, so the "
+        "data do not settle whether the difference reaches it"
+    )
+
+
+def inconsistency_reason(forks: Sequence[str]) -> str | None:
+    """The reason that comparison forks (named in ``forks``) estimate the other sign than the
+    planned set; None for no fork."""
+    if not forks:
+        return None
+    return (
+        "inconsistent: the comparison set " + ", ".join(forks) + " gives the other sign than the "
+        "planned set"
+    )
+
+
 def grade(
     verdict: str,
     flags: Sequence[str],
@@ -46,6 +75,7 @@ def grade(
     failed_musts: Sequence[FailedMust] = (),
     notes: Sequence[str] = (),
     flag_reasons: Mapping[str, str] | None = None,
+    weaknesses: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The grade, its points and one reason for every point lost. A flag costs a point except
     ``fallback_used``, which is a declared, planned step, and ``adjustment_dependent``, a
@@ -56,7 +86,9 @@ def grade(
     point and its reason is the limitation's own text. Each failed requirement of an earlier stage
     costs a point and its reason is its own line; the grade then lists them under
     ``failed_musts``. A limit of the data that fails no requirement is a note: it costs no point
-    and the grade lists it under ``notes``. A verdict that is not
+    and the grade lists it under ``notes``. Each of ``weaknesses`` (imprecision, an unconfirmed
+    timing label, a comparison fork with the other sign; the reasons come from the functions
+    above) costs a point and is its own reason. A verdict that is not
     computed has no result to rest on and is grade D."""
     if verdict == "not_computed":
         return {
@@ -85,6 +117,9 @@ def grade(
     for must in failed_musts:
         points -= 1
         reasons.append(f"required step not met ({must.kind}, {must.source}): {must.reason}")
+    for weakness in weaknesses:
+        points -= 1
+        reasons.append(weakness)
     points = max(points, 0)
     result: dict[str, Any] = {
         "grade": _GRADES.get(points, "D"),

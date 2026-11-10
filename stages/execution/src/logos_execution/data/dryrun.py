@@ -1,6 +1,7 @@
 """The dry run of a program: everything about how it runs on the real rows except what it finds.
-The report holds row counts, variable kinds, diagnostics flags, run time and drift. It holds no
-estimate, no interval and no p-value, so the agent can read it before the unseal."""
+The report holds row counts, variable kinds, the missing share per exposure arm, run time and
+drift. It fits no model with the outcome and the exposure together and holds no estimate, no
+interval, no p-value and no diagnostic, so the agent can read it before the unseal."""
 
 from __future__ import annotations
 
@@ -10,12 +11,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_analysis.frame import build_analysis
-from logos_analysis.program import estimate_program, significant
+from logos_analysis.program import significant
 from logos_analysis.registry import NotComputedError
-from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
+from logos_contract.artifacts import DataCard, IndexedExperiment
 
+from logos_execution.blind import require_blind
 from logos_execution.data.missingness import missingness_by_arm
-from logos_execution.data.results import diagnostics_of, fallback_used
 from logos_execution.data.subgroups import unit_column
 from logos_execution.settings import ExecutionSettings
 
@@ -55,9 +56,8 @@ def dry_run(
     report: dict[str, Any] = {
         "steps": [],
         "variables": {},
-        "diagnostics": [],
         "missingness": None,
-        "flags": {"fallback": None, "not_computed": None},
+        "flags": {"not_computed": None},
         "seconds": 0.0,
         "drift": None,
     }
@@ -92,17 +92,6 @@ def dry_run(
         )
         if planned_n > 0:
             report["drift"] = significant((rows - planned_n) / planned_n)
-        found = estimate_program(analysis)
-        if isinstance(found, str):
-            report["flags"]["not_computed"] = found
-        else:
-            report["flags"]["fallback"] = fallback_used(analysis)
-        used = AnalysisFamily(report["flags"]["fallback"]) if report["flags"]["fallback"] else None
-        # the diagnostics keep their check and their verdict; a reading is not an estimate
-        report["diagnostics"] = [
-            {"check": d["check"], "bad": d["bad"], "statistic": d["value"]}
-            for d in diagnostics_of(analysis, used)
-        ]
     report["steps"] = _steps(steps, min_cell)
     report["seconds"] = round(time.monotonic() - started, 3)
-    return report
+    return require_blind(report)

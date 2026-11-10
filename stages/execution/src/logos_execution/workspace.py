@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_contract.artifacts import DataCard
+from logos_contract.data_content import content_sha256
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Lock
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
@@ -52,6 +53,7 @@ class Held:
     primary: pd.DataFrame
     labels: np.ndarray
     file_sha256: str
+    content_sha256: str | None
     cards: dict[str, DataCard] | None = None
     extended: dict[tuple[str, tuple[str, ...]], DataCard] = field(default_factory=dict)
     validation: dict[str, pd.DataFrame] = field(default_factory=dict)
@@ -177,7 +179,12 @@ def held(ctx: RunContext, ws: Workspace) -> Held:
         raise DataUnavailable(
             f"the primary file could not be read: the loader raised {type(error).__name__}"
         ) from None
-    found = Held(frame, labels, hashlib.sha256(path.read_bytes()).hexdigest())
+    found = Held(
+        frame,
+        labels,
+        hashlib.sha256(path.read_bytes()).hexdigest(),
+        content_sha256(path, filename),
+    )
     with _lock:
         _held[key] = found
         while len(_held) > _KEPT:

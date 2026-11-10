@@ -9,6 +9,7 @@ from typing import Any
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract.handoff import AnalysisPlan, ConfirmationTier, EvidenceBundle, Lock
 
+from logos_execution.report.dominance import dominance_text
 from logos_execution.report.forecast import COIN_FLIP_SCORE, NOT_RUN, mean_score, score_forecasts
 from logos_execution.report.judge import P_FLOOR, REPORTED_ONLY, bad_diagnostics
 
@@ -429,8 +430,25 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
     for e in (e for e in entries if e.get("kind") == "missing_data_sensitivity"):
         lines += _sensitivity_entry_lines(e)
     for e in (e for e in entries if e.get("kind") == "post_hoc"):
+        if e.get("analysis") == "dominance" and (text := _dominance_line(e)):
+            lines.append(f"- Post hoc (not part of the plan): {e['experiment_id']}. {text}")
+            if e.get("proposal"):
+                lines.append(f"  - Proposal for a later study: {e['proposal']}")
+            continue
         lines.append(f"- Post hoc (not part of the plan): {_pairs(e)}")
     return [*lines, ""]
+
+
+def _dominance_line(entry: dict[str, Any]) -> str | None:
+    """The statement of a dominance entry, or None when the entry holds no weights (or a block
+    name breaks the wording grid, so the entry is printed as plain pairs instead)."""
+    result = entry.get("result") or {}
+    if "blocks" not in result:
+        return None
+    try:
+        return dominance_text(result)
+    except ValueError:
+        return None
 
 
 def _best_cell(cell: dict[str, Any] | None) -> str:

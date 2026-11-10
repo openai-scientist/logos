@@ -192,6 +192,8 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
             "evidence_bundle.json",
             "records.json",
             "results.md",
+            "student_report.md",
+            "story.json",
             "experiment_result.json",
             "review_findings.json",
             "reviewed.json",
@@ -218,6 +220,12 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         assert files["results.md"][0].schema_id == names.RESULTS
         results_text = files["results.md"][1].decode()
         assert "H1" in results_text
+        assert files["student_report.md"][0].schema_id == names.RESULTS
+        student_text = files["student_report.md"][1].decode()
+        assert student_text.index("## Summary of findings") < student_text.index(
+            "## Decision timeline"
+        )
+        assert "| H1 |" in student_text and "| H2 |" in student_text
         # each forecast of the lock is scored against the verdict of its main program
         main_verdict = {
             v["hypothesis_id"]: v["verdict"]
@@ -276,7 +284,9 @@ async def test_the_skeptic_reviews_the_bundle_after_the_unseal_and_a_blocking_fi
     assert any(g.startswith("known risk at bundle.verdicts.0.statement: ") for g in gaps), gaps
     # the review read the unsealed bundle, and the locked results were not repaired
     assert model.reviewed
-    assert all(r.startswith("OBJECT bundle" + chr(10) + "[verdicts.0.") for r in model.reviewed)
+    # the object sits between the marks of untrusted text
+    assert all(r.startswith("OBJECT bundle" + chr(10) + "<<outside:") for r in model.reviewed)
+    assert all(chr(10) + "[verdicts.0." in r for r in model.reviewed)
 
 
 async def test_a_run_that_ends_before_the_unseal_calls_no_reviewer(tmp_path):
@@ -407,7 +417,7 @@ async def test_an_away_researcher_leaves_the_unseal_queued_and_the_run_ends_with
 
 
 async def test_a_plan_that_does_not_match_its_lock_posts_nothing_and_ends_with_the_gap(tmp_path):
-    model = ScriptedModel({"lock": GIVE_UP})
+    model = ScriptedModel()
     h, _, made = await start(tmp_path, model, tampered=True)
     async with h:
         state = await drive(h, made)
@@ -417,12 +427,15 @@ async def test_a_plan_that_does_not_match_its_lock_posts_nothing_and_ends_with_t
         files = uploaded(h)
         meta, body = files["evidence_bundle.json"]
         gaps = meta.metadata["gaps"]
-        assert any(g.startswith("lock: ") for g in gaps), gaps
+        ended = [g for g in gaps if g.startswith("ended before the unseal: ")]
+        assert len(ended) == 1 and "the lock check found problems" in ended[0], gaps
+        assert ended[0].endswith("send the stage back to experiment_design.")
         checked = (tmp_path / "runs").rglob("lock_check.v*.json")
         assert any("hashes to" in p.read_text(encoding="utf-8") for p in checked)
         bundle = EvidenceBundle.model_validate(json.loads(body))
         assert bundle.verdicts == [] and bundle.confirmatory_results == []
-        assert "lock" in {k for k, v in last_states(h).items() if v == "needs_you"}
+        assert bundle.ended_blind is True and bundle.next_step == "revise_plan"
+        assert {v for v in last_states(h).values()} == {"not_applicable"}
 
 
 async def test_a_refused_unseal_reaches_the_agent_as_an_observation(tmp_path):

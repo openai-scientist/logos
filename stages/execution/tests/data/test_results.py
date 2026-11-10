@@ -195,7 +195,7 @@ def test_few_units_still_compute_and_the_result_says_the_interval_is_unreliable(
 def test_a_family_without_clustering_states_its_own_method():
     frame = clustered(6, clusters=30)
     result = program_result(
-        program(family="mean_difference"),
+        program(family="rank_difference", covariates=[]),
         survey_card(),
         frame,
         np.ones(len(frame), dtype=bool),

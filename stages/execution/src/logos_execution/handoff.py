@@ -15,11 +15,12 @@ from logos_contract.handoff import (
     DatasetSnapshot,
     EvidenceBundle,
     LaneCandidate,
+    NextStepKind,
     content_hash,
 )
-from logos_engine.harness import Workspace
+from logos_engine.harness import Workspace, story_decisions
 
-from logos_execution import names, programs, screening
+from logos_execution import names, programs, screening, table_one
 from logos_execution.data import tables
 from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.report.bundle import build_bundle as assemble_bundle
@@ -28,6 +29,7 @@ from logos_execution.report.grade import grade
 from logos_execution.report.package import replication_package, replicator_report
 from logos_execution.report.records import Unconfirmed, evidence_records
 from logos_execution.report.render import results_md
+from logos_execution.report.student import student_report_md
 from logos_execution.workspace import (
     base_seed,
     limits_of,
@@ -187,7 +189,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
     results, dry_runs = all_results(ws), mapping(ws, "dry_runs")
     found, _ = candidates_of(ws)
     package = package_of(ws)
-    return assemble_bundle(
+    bundle = assemble_bundle(
         bundle_id=BUNDLE_ID,
         version=ws.ctx.request.round,
         plan=plan,
@@ -198,7 +200,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         grades=mapping(ws, "grades"),
         evalues=mapping(ws, "evalues"),
         dry_runs=dry_runs,
-        figures=figure_data(plan, results, dry_runs),
+        figures=[*figure_data(plan, results, dry_runs), *table_one.figure_entries(ws)],
         package=package,
         replicator=ws.get("replicator") or {**replicator_report(package, {}), "ran": False},
         envelope_log=listing(ws, "envelope_log"),
@@ -208,6 +210,11 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         post_hoc=listing(ws, "post_hoc"),
         screen=screening.summary(ws),
     )
+    if ws.get("blind_end"):
+        return bundle.model_copy(
+            update={"ended_blind": True, "next_step": NextStepKind.revise_plan}
+        )
+    return bundle
 
 
 def validation_digests(ws: Workspace) -> dict[str, str]:
@@ -257,3 +264,7 @@ def build_records(ws: Workspace) -> dict[str, Any]:
 
 def build_results_md(ws: Workspace) -> str:
     return results_md(build_bundle(ws), plan_of(ws), snapshot_of(ws).split, lock_of(ws))
+
+
+def build_student_report_md(ws: Workspace) -> str:
+    return student_report_md(build_bundle(ws), plan_of(ws), story_decisions(ws.decision_entries()))

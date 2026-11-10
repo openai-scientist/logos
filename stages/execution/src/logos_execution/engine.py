@@ -16,7 +16,7 @@ item is red or the budget is spent; what is still open is published as a gap.
 interpretation table, flags and grades it, runs the external validation and reruns every program
 to compare hashes (``judging.py``). After the unseal the Engineer explores subgroups against noise
 bars, proposes candidates, and code confirms them on the reserve rows. ``handoff.py`` builds the
-published files: the evidence bundle, ``records.json`` and ``results.md``.
+published files: the evidence bundle, ``records.json``, ``results.md`` and ``student_report.md``.
 """
 
 from __future__ import annotations
@@ -24,9 +24,9 @@ from __future__ import annotations
 from importlib import metadata
 
 from logos_engine import EngineSpec
-from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
+from logos_engine.harness import HarnessSpec, Workspace, no_fix, to_engine_spec
 
-from logos_execution import handoff, judging, names
+from logos_execution import handoff, judging, names, prelude, story
 from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
@@ -46,8 +46,9 @@ flags, grades, E-values, the replication package and every file come from code, 
 text. You never see a data row.
 
 The objects are "snapshot", "plan", "lock", "files", "lock_check", "rehearsal", "skipped",
-"dry_runs" (how each program runs: row counts, variable kinds, diagnostics flags, never an
-estimate), "drift" (programs whose rows differ from the plan by more than the tolerance),
+"dry_runs" (how each program runs: row counts, variable kinds, missing share per exposure arm,
+never an estimate or a diagnostic), "drift" (programs whose rows differ from the plan by more
+than the tolerance),
 "envelope" (one receipt per posted program, or an error), "deviations", and after the unseal
 "unseal", "results", "verdicts", "flags", "grades", "evalues", "replication", "replicator",
 "screen", "ledger", "candidates" and "post_hoc". Read with read_object only what the item at hand
@@ -55,8 +56,9 @@ needs; contract_status tells what is missing.
 
 Order of work:
 - Before the unseal, an entry of the envelope with an error is repaired with rerun_program; a
-  posted result is final. A lock or rehearsal problem is for the researcher: call
-  cannot_repair with the reason contract_status gives.
+  posted result is final. A lock or rehearsal problem, or a program that does not build, ends
+  the run in code before any post ("blind_end"): the researcher takes the stage back to the
+  design, and no repair task follows. Drift and differing missing shares only warn.
 - request_unseal opens the results once the lock, the rehearsal and every posted program are in
   order. Code then judges, validates and reruns. A flag never changes a verdict; it lowers the
   grade. Do not argue with a verdict: report it.
@@ -100,6 +102,14 @@ Order of work:
 - post_hoc runs a variant of a main program after the unseal. It changes the covariates or the
   population. It is labelled post hoc and is never a verdict or a record. Its reason may hold no
   number except in a plan identifier such as H1.
+- dominance, after the unseal, names between 2 and 8 blocks of columns and has code report which
+  block explains most of one outcome on the exploration rows. It is exploratory and post hoc,
+  never a verdict. Then call propose_dominance with one sentence that names the block with the
+  largest weight as a hypothesis for a later study. The sentence holds no number and no word
+  that states a cause, such as cause, drive, determine, influence, affect, increase or reduce.
+  When the interval of that block overlaps the next block, the sentence says the two blocks
+  cannot be told apart. Code prints the fit, the unexplained share and every overlap in the
+  report.
 - Record every departure from the plan with deviate; the researcher approves it. Its text may
   hold no number except in a plan identifier such as H1: numbers come from code. The tools record
   a rerun for you.
@@ -113,6 +123,10 @@ def _version() -> str:
         return metadata.version("logos-execution")
     except metadata.PackageNotFoundError:
         return "0+unknown"
+
+
+def _gaps(ws: Workspace) -> list[str]:
+    return [*prelude.blind_gaps(ws), *result_package.package_gaps(ws)]
 
 
 def build_spec() -> EngineSpec:
@@ -136,10 +150,12 @@ def build_spec() -> EngineSpec:
         settings_model=ExecutionSettings,
         review_object=OBJECT,
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
-        gaps=result_package.package_gaps,
+        gaps=_gaps,
         outputs=[
             (names.RECORDS_FILE, names.RECORDS, handoff.build_records),
             (names.RESULTS_FILE, names.RESULTS, handoff.build_results_md),
+            (names.STUDENT_REPORT_FILE, names.RESULTS, handoff.build_student_report_md),
+            (names.STORY_FILE, names.STORY, story.build_story),
             (
                 result_package.PACKAGE_FILE,
                 result_package.PACKAGE_SCHEMA,

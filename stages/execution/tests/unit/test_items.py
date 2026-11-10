@@ -49,13 +49,11 @@ def test_after_the_prelude_only_the_unsealed_items_are_red(w):
     assert found["packaging"]["reason"] == "the results are sealed"
 
 
-def test_a_tampered_plan_turns_the_lock_red_and_the_rehearsal_asks_why(w):
+def test_a_tampered_plan_ends_the_run_so_no_item_asks_for_a_repair(w):
     _, ws = world.prepared(world.tampered(w))
-    found = states(ws)
-    assert found["lock"]["state"] == "red" and "hashes to" in found["lock"]["reason"]
-    assert found["rehearsal"]["state"] == "red" and "lock check" in found["rehearsal"]["reason"]
-    assert found["dry_run"]["state"] == "red"
-    assert found["confirmatory"]["reason"].startswith("H1-main has no receipt")
+    assert "hashes to" in items.check_lock(ws).reason
+    assert items.check_confirmatory(ws).reason.startswith("H1-main has no receipt")
+    assert {row["state"] for row in states(ws).values()} == {"not_applicable"}
 
 
 def test_a_rehearsal_that_differs_names_the_hypothesis(w):

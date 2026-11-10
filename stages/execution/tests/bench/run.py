@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from logos_analysis.registry import Analysis, NotComputedError, estimate
-from logos_contract.artifacts import AnalysisFamily
+from logos_contract.artifacts import AnalysisFamily, claim_key
 from logos_contract.handoff import AnalysisPlan
 from logos_experiment_design.families import metric_of
 from logos_experiment_design.report.interpretation import interpretation
@@ -50,6 +50,9 @@ def _plan(case: Case) -> AnalysisPlan:
         hypotheses.append(
             {
                 "id": hypothesis.id,
+                "claim_key": claim_key(
+                    analysis.row.exposure, analysis.row.outcome, hypothesis.prediction
+                ),
                 "label": "confirmatory",
                 "decision_rule": rule,
                 "interpretation": interpretation(hypothesis.id, rule, "confirmatory"),

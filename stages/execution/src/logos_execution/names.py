@@ -5,6 +5,7 @@ from logos_contract import (
     EXECUTION_RESULTS,
     EXPERIMENT_DESIGN_EXP_PLAN,
     PLATFORM_DATASET,
+    STAGE_STORY,
 )
 from logos_contract.handoff import (
     HANDOFF_SCHEMAS,
@@ -28,11 +29,14 @@ EXP_PLAN = EXPERIMENT_DESIGN_EXP_PLAN
 BUNDLE = HANDOFF_SCHEMAS[EvidenceBundle]
 RECORDS = EVIDENCE_RECORDS
 RESULTS = EXECUTION_RESULTS
+STORY = STAGE_STORY
 
 #: The bundle is the primary artifact; the Platform and the PI read ``records.json`` by its schema.
 BUNDLE_FILE = "evidence_bundle.json"
 RECORDS_FILE = "records.json"
 RESULTS_FILE = "results.md"
+STUDENT_REPORT_FILE = "student_report.md"
+STORY_FILE = "story.json"
 
 #: The parts of the split a program or a procedure runs on.
 CONFIRMATION = "confirmation"

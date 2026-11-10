@@ -254,18 +254,23 @@ def _covariates(analysis: Analysis, skip: str) -> np.ndarray:
 
 
 _AXIS_RANK = {"before": 0, "concurrent": 1, "after": 2}
-_AXIS_WORDS = {"before": "before", "concurrent": "at the same time as", "after": "after"}
+_AXIS_WORDS = {
+    "before": "is fixed or earlier than any exposure",
+    "concurrent": "may have been changed by an exposure",
+    "after": "is later than, or derived from, an outcome",
+}
 
 
 def time_axes(dictionary: list[dict[str, Any]]) -> dict[str, str | None]:
-    """The ``time_axis`` of each dictionary column: when it is measured relative to the outcome."""
+    """The ``time_axis`` of each dictionary column: whether an exposure could have changed it
+    (``before``, ``concurrent``) or it comes later than, or from, an outcome (``after``)."""
     return {str(row["column"]): row.get("time_axis") for row in dictionary if row.get("column")}
 
 
 def _axis(
     program: IndexedExperiment, axes: Mapping[str, str | None], names: list[str]
 ) -> str | None:
-    """When ``names`` are measured relative to the outcome: the latest axis of the columns the
+    """Where ``names`` stand on the time axis: the latest axis of the columns the
     dictionary describes among them and the columns that the program's transforms made them from.
     None when one of those columns has no known axis, or when the dictionary has none of them."""
     found = set(names)
@@ -281,27 +286,16 @@ def _axis(
 def modifier_timing(
     program: IndexedExperiment, axes: Mapping[str, str | None], modifier: str
 ) -> tuple[str, str]:
-    """When the modifier is measured against the exposure, and the words that say why.
+    """When the modifier stands against the exposure, and the words that say why.
 
-    The dictionary gives each column's time against the outcome, so two columns are ordered when
-    their axes differ. The timing is ``before`` (the modifier comes first), ``at`` (both are
-    concurrent with the outcome), ``after`` (the exposure comes first) or ``unknown`` (a column
-    has no axis, or both lie on the same side of the outcome and their order is not shown)."""
+    The dictionary says of each column whether an exposure could have changed it. The timing is
+    ``before`` when no exposure could have changed the modifier, ``after`` when an exposure may have
+    changed it or it comes from an outcome, and ``unknown`` when the modifier has no axis."""
     on = _axis(program, axes, [modifier])
-    exposure = _axis(program, axes, list(program.exposure))
-    if on is None or exposure is None:
-        return "unknown", "the dictionary gives no time axis for the modifier or the exposure"
-    said = (
-        f"the dictionary places {modifier} {_AXIS_WORDS[on]} the outcome and "
-        f"{', '.join(program.exposure)} {_AXIS_WORDS[exposure]} it"
-    )
-    if _AXIS_RANK[on] > _AXIS_RANK[exposure]:
-        return "after", said
-    if _AXIS_RANK[on] < _AXIS_RANK[exposure]:
-        return "before", said
-    if on == "concurrent":
-        return "at", said
-    return "unknown", f"{said}, so the table does not show which was measured first"
+    if on is None:
+        return "unknown", "the dictionary gives no time axis for the modifier"
+    said = f"the dictionary says {modifier} {_AXIS_WORDS[on]}"
+    return ("before" if on == "before" else "after"), said
 
 
 def _refusal(

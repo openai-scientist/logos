@@ -8,6 +8,10 @@ class ExecutionSettings(BaseModel):
     permutation_k: int = Field(100, ge=1)  # permutations behind the permutation p of a program
     drift_tolerance: float = Field(0.2, ge=0)  # share by which the rows may differ from the plan
     differential_missing_flag: float = Field(0.10, ge=0, le=1)  # gap in missing shares that flags
+    # returns to the design stage that a run may make after it ended before the unseal; once they
+    # are spent the locked plan runs as it is and the problem is a named gap (a starting value
+    # until calibration)
+    blind_end_returns: int = Field(1, ge=0)
     # share of incomplete rows on a program's variables above which the missing-data sensitivity
     # analysis runs
     missing_data_sensitivity_at: float = Field(0.05, ge=0, le=1)

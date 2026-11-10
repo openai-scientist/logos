@@ -97,6 +97,18 @@ ENGINE = (
         "tools.common:number_refusal",
     ),
     Rule(
+        "dominance, after the unseal, names between 2 and 8 blocks of columns",
+        "tools.dominance:_dominance",
+    ),
+    Rule(
+        "The sentence holds no number and no word that states a cause",
+        "tools.dominance:_propose",
+    ),
+    Rule(
+        "cannot be told apart",
+        "report.dominance:wording_problem",
+    ),
+    Rule(
         "Its text may hold no number except in a plan identifier such as H1: numbers come from "
         "code.",
         "tools.analysis:_deviate",
@@ -245,12 +257,9 @@ METHOD_CARDS = (
             # Roodman asks whether any distribution gives away the blinded result.
             Requirement(
                 "Nothing shown before the unseal gives away the result.",
-                "should",
-                "different",
-                "The dry run shows, on the confirmation rows, the reading of each diagnostic "
-                "(a test statistic of the model's assumptions), the missing share per exposure "
-                "arm and the drift of the row count. None is an estimate, but a reading can "
-                "hint at one and no rule tests that it cannot.",
+                "must",
+                "check",
+                "blind:require_blind",
             ),
         ),
     ),
@@ -391,14 +400,14 @@ METHOD_CARDS = (
             ),
             # (level assigned)
             Requirement(
-                "A verdict that rests on an interval and a margin, not on a p value, is adjusted "
-                "like the others.",
+                "A verdict that rests on a margin, not on a p value, is adjusted like the others: "
+                "the equivalence p values (two one-sided tests against the margin) of the "
+                "hypotheses that have a margin and a standard error form a second Holm family, "
+                "and the verdict reads the adjusted value. Without a standard error, the interval "
+                "of level 1 - 2 alpha decides, the same test unadjusted.",
                 "must",
-                "different",
-                "An equivalence verdict (the equivalent row, and the supported and contradicted "
-                "rows of a hypothesis of no effect) reads an interval and no adjusted p value. "
-                "Its p value stays in the Holm family, so it counts in the adjustment of the "
-                "others, but Holm does not change its own verdict.",
+                "check",
+                "report.judge:judge",
             ),
         ),
     ),
@@ -408,20 +417,24 @@ METHOD_CARDS = (
         "doi:10.1177/1948550617697177",
         (
             # (level assigned) Lakens: to conclude equivalence, the 90% interval at alpha 0.05
-            # must lie inside the bounds. The fact below is that reading.
+            # must lie inside the bounds. That is the same test as the two one-sided tests at
+            # alpha; the fact below reads the Holm-adjusted p value of those tests, and the
+            # interval only when the result has no standard error.
             Requirement(
-                "The fact that an equivalent verdict reads is whether the interval of level "
-                "1 - 2 alpha (the 90% interval at alpha 0.05) lies inside the margin.",
+                "The fact that an equivalent verdict reads is whether the adjusted p value of the "
+                "two one-sided tests is below alpha; without a standard error, whether the "
+                "interval of level 1 - 2 alpha (the 90% interval at alpha 0.05) lies inside the "
+                "margin.",
                 "must",
                 "check",
-                "report.judge:_facts",
+                "report.judge:facts",
             ),
             # (level assigned)
             Requirement(
                 "A hypothesis of no effect is supported by the two one-sided tests at alpha.",
                 "must",
                 "check",
-                "report.judge:_facts",
+                "report.judge:facts",
             ),
             # Lakens: bounds are prespecified in randomised trials and this "should also be
             # considered best practice".
@@ -794,9 +807,11 @@ BOUNDARIES = (
     Boundary("diagnostics.exposure_screen", "derive", "data.screen:screen"),
     Boundary("candidates.details.card.statement", "judge", "the Skeptic: overclaim"),
     Boundary("tables_and_figures", "derive", "report.figures:figure_data"),
+    Boundary("tables_and_figures.table_one", "derive", "table_one:describe_exposure_groups"),
     Boundary("replication_package", "derive", "report.package:replication_package"),
     Boundary("replicator_report", "derive", "report.package:replicator_report"),
     Boundary("replicator_report", "check", "items:check_replicator"),
     Boundary("envelope_log", "derive", "workspace:log_event"),
     Boundary("next_step", "derive", "report.bundle:_next_step"),
+    Boundary("ended_blind", "derive", "prelude:prelude_blind_end"),
 )

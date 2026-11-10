@@ -192,3 +192,20 @@ def test_the_family_error_test_finds_the_unadjusted_error_when_it_is_there():
     # Positive control: the table that reads the interval at alpha with no adjustment fails the
     # same bound at four hypotheses, so the bound above can fail.
     assert _family_error(4, NO_EFFECT_INTERVAL, direction="≈ 0") > 0.10
+
+
+def test_the_shared_verdict_rule_gives_the_verdict_of_the_judge_for_a_family_of_one():
+    from logos_analysis.verdict import verdict_at_alpha
+
+    plan = _plan(1, TOST_TABLE)
+    rule = plan.hypotheses[0]["decision_rule"]
+    cases = {
+        "supported": _estimate(0.3, 0.05),
+        "trivial": _estimate(0.08, 0.012),
+        "contradicted": _estimate(-0.3, 0.05),
+        "equivalent": _estimate(0.0, 0.03),
+        "inconclusive": _estimate(0.0, 0.2),
+    }
+    for verdict, estimate in cases.items():
+        assert _verdict_of(plan, [estimate]) == [verdict]
+        assert verdict_at_alpha(estimate, TOST_TABLE, rule) == verdict

@@ -44,7 +44,7 @@ def shows_estimate(value, ws) -> bool:
 
 def judgement(ws) -> dict:
     return {
-        hid: {k: v for k, v in verdict.items() if k != "not_fresh"}
+        hid: {k: v for k, v in verdict.items() if k not in ("not_fresh", "certainty_cell")}
         for hid, verdict in mains(ws).items()
     } | {"grades": ws.get("grades")}
 
@@ -80,6 +80,12 @@ def test_the_label_changes_no_verdict_or_next_step_and_costs_the_claim_one_point
     assert after == before
     assert after_grades["H1-main"]["points"] == before_grades["H1-main"]["points"] - 1
     assert after_grades["H1-main"]["reasons"][-1] == NOT_FRESH_REASON
+    # the word cell follows the grade, so only the labelled claim changes its cell
+    cells = {
+        hid: (mains(first)[hid]["certainty_cell"], mains(labelled)[hid]["certainty_cell"])
+        for hid in ("H1", "H2")
+    }
+    assert cells["H1"][0] != cells["H1"][1] and cells["H2"][0] == cells["H2"][1]
     # a claim no earlier run saw keeps its grade
     assert after_grades["H2-main"] == before_grades["H2-main"]
     # the point is lost once, however often the label step runs
@@ -101,3 +107,20 @@ def test_the_label_holds_no_estimate_and_the_matcher_finds_one_when_it_is_there(
     estimate = mapping(ws, "results")["H1-main"]["estimate"]["value"]
     assert not shows_estimate(label, ws)
     assert shows_estimate({**label, "leaked": estimate}, ws)
+
+
+def test_every_verdict_carries_the_claim_key_and_an_id_that_two_runs_of_the_claim_share(w):
+    _, first = unsealed(w)
+    _, second = unsealed(w)
+    for hid, verdict in mains(first).items():
+        hypothesis = next(h for h in plan_of(first).hypotheses if h["id"] == hid)
+        assert verdict["claim_key"] == hypothesis["claim_key"]
+        assert verdict["claim_id"].startswith(f"{verdict['claim_key']}#")
+        assert verdict["claim_id"] == mains(second)[hid]["claim_id"]
+    assert len({v["claim_id"] for v in mains(first).values()}) == len(mains(first))
+
+
+def test_the_primary_file_records_a_content_hash_next_to_its_sha256(w):
+    _, ws = world.prepared(w)
+    (record,) = [r for r in mapping(ws, "files").values() if r.get("role") == "primary"]
+    assert len(record["sha256"]) == 64 and len(record["content_sha256"]) == 64

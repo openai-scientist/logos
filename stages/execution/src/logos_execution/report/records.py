@@ -240,7 +240,7 @@ def evidence_records(
     primary = plan.family_structure.get("primary")
     common = {
         "rule_id": "verdict/3",
-        "grade_rule": "grade/2",
+        "grade_rule": "grade/3",
         "seal_id": lock.id,
         "spec_sha256": lock.spec_hash,
         "snapshot_sha256": snapshot_sha256,

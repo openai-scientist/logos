@@ -21,9 +21,16 @@ from logos_execution.data.missingness import limitation_of
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
+from logos_execution.report.certainty_words import cell_key
 from logos_execution.report.claims import data_limits, failed_musts
 from logos_execution.report.evalue import Contrast, confounding_evalue
-from logos_execution.report.grade import grade, lose_not_fresh_point
+from logos_execution.report.grade import (
+    UNCONFIRMED_LABEL_REASON,
+    grade,
+    imprecision_reason,
+    inconsistency_reason,
+    lose_not_fresh_point,
+)
 from logos_execution.report.judge import (
     ADJUSTMENT_DEPENDENT,
     ADJUSTMENT_FLIPS,
@@ -35,14 +42,18 @@ from logos_execution.report.judge import (
     fork_verdict,
     judge,
     main_adjustment,
+    metric_mismatch,
     next_step_after_failed_musts,
     next_step_after_flags,
+    other_sign_forks,
     realised_power,
     sesoi_sensitivity,
     verdict_moves,
+    withhold_for_timing,
 )
 from logos_execution.report.package import replicator_report
 from logos_execution.screening import screen_exposures
+from logos_execution.table_one import describe_exposure_groups
 from logos_execution.validation import prepared, renames, validation_card
 from logos_execution.workspace import (
     DataUnavailable,
@@ -211,6 +222,37 @@ def exposure_contrasts(ctx: RunContext, ws: Workspace) -> dict[str, Contrast | N
     return found
 
 
+def _margin_estimate(result: dict[str, Any], rule: dict[str, Any]) -> dict[str, Any] | None:
+    """The estimate of ``result`` when the margin of ``rule`` can be held against it, else None."""
+    estimate = result.get("estimate")
+    if estimate is None or rule.get("sesoi") is None or metric_mismatch(estimate, rule):
+        return None
+    return estimate
+
+
+def _weaknesses(
+    plan: Any,
+    verdict: dict[str, Any],
+    results: dict[str, Any],
+    margin: dict[str, Any] | None,
+    sesoi: float | None,
+) -> list[str]:
+    """The reasons of the grade points a main program loses beyond its flags: an interval that
+    crosses the margin, a timing label the plan leaves unconfirmed for an adjusted program, and a
+    comparison fork with the other sign. A fork that ``adjustment_flips`` already costs is not
+    counted again."""
+    hid = verdict["hypothesis_id"]
+    found: list[str | None] = []
+    if margin is not None and sesoi is not None:
+        found.append(imprecision_reason(margin, sesoi))
+    covariates = (hypothesis_of(plan, hid) or {}).get("program", {}).get("covariates")
+    if covariates and (plan.robustness.get(hid) or {}).get("timing_confirmed") is False:
+        found.append(UNCONFIRMED_LABEL_REASON)
+    if ADJUSTMENT_FLIPS not in (verdict.get("flags") or []):
+        found.append(inconsistency_reason(other_sign_forks(plan, hid, results)))
+    return [reason for reason in found if reason]
+
+
 def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = None) -> None:
     """Verdicts of the main programs, the forks and the validations; flags; grades; E-values.
     ``contrasts`` holds the exposure contrast of each causal hypothesis (``exposure_contrasts``);
@@ -282,12 +324,25 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
     for verdict in verdicts:
         if verdict["hypothesis_id"] in realised:
             verdict["realised_power"] = realised[verdict["hypothesis_id"]]
+    for verdict in verdicts:
+        # after the sensitivity, which holds the verdict of the planned set against other margins
+        if withhold_for_timing(plan, verdict, forks):
+            next_step_after_flags(verdict)
+            next_step_after_failed_musts(verdict, unmet[verdict["hypothesis_id"]])
     mains = {v["experiment_id"] for v in verdicts}
     grades: dict[str, Any] = {}
     for verdict in [*verdicts, *forks, *validations]:
         hypothesis = hypothesis_of(plan, verdict["hypothesis_id"]) or {}
         exploratory = (
             verdict["experiment_id"] not in mains or hypothesis.get("label") == "exploratory"
+        )
+        result = results.get(verdict["experiment_id"]) or {}
+        rule = hypothesis.get("decision_rule") or {}
+        margin = _margin_estimate(result, rule)
+        weaknesses = (
+            _weaknesses(plan, verdict, results, margin, rule["sesoi"] if margin else None)
+            if verdict["experiment_id"] in mains
+            else []
         )
         limitation = (
             limitation_of(results.get(f"{verdict['hypothesis_id']}-sensitivity"))
@@ -307,7 +362,12 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
             flag_reasons={ADJUSTMENT_FLIPS: verdict["adjustment_note"]}
             if verdict.get("adjustment_note")
             else None,
+            weaknesses=weaknesses,
         )
+        if margin is not None:
+            verdict["certainty_cell"] = cell_key(
+                grades[verdict["experiment_id"]]["grade"], margin, rule["sesoi"]
+            )
     evalues = {}
     for hypothesis in plan.hypotheses:
         result = results.get(hypothesis["program"]["experiment_id"]) or {}
@@ -373,6 +433,9 @@ def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
             grades[verdict["experiment_id"]] = lose_not_fresh_point(
                 grades[verdict["experiment_id"]]
             )
+            if verdict.get("certainty_cell"):
+                where = verdict["certainty_cell"].split("/", 1)[1]
+                verdict["certainty_cell"] = f"{grades[verdict['experiment_id']]['grade']}/{where}"
     put(ws, "verdicts", verdicts)
     put(ws, "grades", grades)
 
@@ -389,6 +452,7 @@ def derive(ctx: RunContext, ws: Workspace) -> None:
     if ws.get("replicator") is None:
         rerun(ctx, ws)
     screen_exposures(ctx, ws)
+    describe_exposure_groups(ctx, ws)
 
 
 def finish_derivation(ctx: RunContext, ws: Workspace) -> None:

@@ -52,7 +52,8 @@ def test_the_bundle_holds_the_candidates_the_ledger_the_post_hoc_and_the_envelop
 def test_every_figure_slot_has_data_or_a_missing_reason(done):
     _, ws = done
     slots = {f["slot_id"]: f for f in handoff.build_bundle(ws).tables_and_figures}
-    assert set(slots) == {"F1", "F2", "F3"}
+    assert set(slots) == {"F1", "F2", "F3", "table_one"}  # Table 1 is no plan slot
+    assert slots["table_one"]["chart_key"] == "table_one"
     assert "data" in slots["F1"] and "data" in slots["F2"] and "missing" in slots["F3"]
 
 
