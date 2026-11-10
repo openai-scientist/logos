@@ -43,7 +43,8 @@
     },
     "prior_engine_run_id": null,
     "prior_unseals": [],
-    "revision": false
+    "revision": false,
+    "stage_models": []
   },
   "integrations": {},
   "interaction_mode": "light",

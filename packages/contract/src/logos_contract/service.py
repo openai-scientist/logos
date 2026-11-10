@@ -25,6 +25,9 @@ class Capabilities(ContractModel):
     input_schemas: list[str] = Field(default_factory=list)
     # The inputs without which a run of the engine cannot start; a subset of input_schemas.
     required_input_schemas: list[str] = Field(default_factory=list)
+    # The inputs the engine reads from the stage before it, when it has one; a subset of
+    # input_schemas. A run that starts at this engine needs none of them.
+    reads_from_previous: list[str] = Field(default_factory=list)
     output_schemas: list[OutputDecl]
     steps: list[StepInfo]
     activity_types: list[str] = Field(default_factory=list)

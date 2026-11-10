@@ -42,6 +42,8 @@ class Origin(StrEnum):
     literature = "literature"
     data = "data"
     user = "user"
+    #: The claim the student stated before the review, as the first hypothesis.
+    student = "student"
 
 
 class ConfirmationTier(StrEnum):
@@ -127,12 +129,23 @@ class HypothesisEntry(ContractModel):
     constructs: list[str] = Field(default_factory=list)
     confounders: list[dict[str, Any]] = Field(default_factory=list)
     prior_effect_range: dict[str, Any] | None = None
+    # Left out when unset, so a set saved before the field existed keeps the hash its lock pinned.
+    literature_summary: dict[str, Any] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     sesoi_suggestion: dict[str, Any] | None = None
     falsification: str = ""
     contribution_type: ContributionType
     origin: Origin
     evidence_trail: list[dict[str, Any]] = Field(default_factory=list)
     draft_power: dict[str, Any] | None = None
+    #: What the prior work of the claim's cell looked like, counted by code from its cards and
+    #: appraisals: ``studies``, ``population_differs`` (studies whose population is not the
+    #: review's), ``measures`` and ``designs``. Left out when no card covers the claim, so a set
+    #: saved without it keeps the hash its lock pinned.
+    prior_art_summary: dict[str, Any] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class HypothesisSet(HandoffObject):
@@ -174,6 +187,11 @@ class AnalysisPlan(HandoffObject):
     #: What the hypothesis stage left untested, each ``{target, reason}``, copied from the
     #: hypothesis set. Left out when empty, so a plan without it keeps its hash.
     not_studied: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: The reasons the researcher gave, at the lock, for a result opposite to the prediction, each
+    #: ``{id, text}``. Left out when empty, so a plan without it keeps its hash.
+    premortem: list[dict[str, Any]] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
 
@@ -223,6 +241,8 @@ class EvidenceBundle(HandoffObject):
     replicator_report: dict[str, Any] = Field(default_factory=dict)
     envelope_log: list[dict[str, Any]] = Field(default_factory=list)
     next_step: NextStepKind | None = None
+    #: True when the stage ended before the unseal: the bundle holds no verdict and no result.
+    ended_blind: bool = False
 
 
 class PaperPack(HandoffObject):

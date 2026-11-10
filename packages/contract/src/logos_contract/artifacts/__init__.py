@@ -39,6 +39,7 @@ from .evidence import (
     Grade,
     NextStep,
     Suggestion,
+    claim_id,
     claim_key,
     claim_scope,
 )
@@ -56,6 +57,11 @@ from .experiment_design import (
     IndexedExperiment,
     RowFilter,
     Transform,
+)
+from .experiment_result import (
+    PLATFORM_EXPERIMENT_RESULT,
+    ExperimentResultPackage,
+    check_result_package,
 )
 from .hypothesis import (
     HYPOTHESIS_EVIDENCE,
@@ -78,8 +84,37 @@ from .project import (
     ProjectViews,
     TriedCount,
 )
+from .signals import (
+    SIGNALS_FILE,
+    HandledBy,
+    InfoTier,
+    Signal,
+    SignalKind,
+    SignalRefs,
+    SignalSeverity,
+    SignalStatus,
+    signal_id,
+)
+from .story import (
+    STAGE_STORY,
+    StageStory,
+    StoryDecision,
+    StoryFact,
+    StoryFigure,
+    StoryLimitation,
+    Validity,
+    marks_of,
+)
 
 __all__ = [
+    "STAGE_STORY",
+    "StageStory",
+    "StoryDecision",
+    "StoryFact",
+    "StoryFigure",
+    "StoryLimitation",
+    "Validity",
+    "marks_of",
     "PROJECT_VIEWS",
     "ClaimVerdict",
     "ClaimView",
@@ -123,6 +158,7 @@ __all__ = [
     "Grade",
     "NextStep",
     "claim_key",
+    "claim_id",
     "claim_scope",
     "Suggestion",
     "Flag",
@@ -146,4 +182,16 @@ __all__ = [
     "Quantity",
     "EvidenceArtifact",
     "HypothesesArtifact",
+    "PLATFORM_EXPERIMENT_RESULT",
+    "ExperimentResultPackage",
+    "check_result_package",
+    "SIGNALS_FILE",
+    "HandledBy",
+    "InfoTier",
+    "Signal",
+    "SignalKind",
+    "SignalRefs",
+    "SignalSeverity",
+    "SignalStatus",
+    "signal_id",
 ]

@@ -1,0 +1,6 @@
+{
+  "model": "gpt-5",
+  "provider": "openai",
+  "role": "stage",
+  "stage_key": "dataset"
+}

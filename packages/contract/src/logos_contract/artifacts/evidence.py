@@ -21,6 +21,7 @@ __all__ = [
     "Grade",
     "NextStep",
     "Suggestion",
+    "claim_id",
     "claim_key",
     "claim_scope",
 ]
@@ -77,6 +78,35 @@ def claim_scope(
     return hashlib.sha256(canonical.encode()).hexdigest()[:12]
 
 
+def claim_id(
+    key: str,
+    effect_measure: str | None,
+    summary_measure: str | None,
+    population: Iterable[Mapping[str, Any]],
+    reference_level: str | None,
+    event_level: str | None,
+) -> str:
+    """The identity of a claim as the locked plan states it: ``<claim key>#<12 hex characters>``.
+
+    The digest covers ``claim_scope`` (effect measure, summary measure, population filters) and the
+    contrast of the program: its reference level and its event level, lower-cased with single
+    spaces. Two runs of the same claim give the same id; a changed contrast, population or measure
+    gives another. Unlike the run id, it does not depend on the run."""
+
+    def words(text: str | None) -> str:
+        return " ".join((text or "").lower().split())
+
+    canonical = json.dumps(
+        [
+            claim_scope(effect_measure, summary_measure, population),
+            words(reference_level),
+            words(event_level),
+        ],
+        separators=(",", ":"),
+    )
+    return f"{key}#{hashlib.sha256(canonical.encode()).hexdigest()[:12]}"
+
+
 class EvidenceRecord(ContractModel):
     record_id: str  # "<engine_run_id>/<experiment_id>"
     kind: Literal["empirical", "literature"] = "empirical"
@@ -117,7 +147,7 @@ class EvidenceRecord(ContractModel):
     bundle_sha256: str | None = None  # the sealed agent code that computed the row
     deviations: list[str] = []
     grade: Grade
-    grade_rule: Literal["grade/1", "grade/2"] = "grade/1"
+    grade_rule: Literal["grade/1", "grade/2", "grade/3"] = "grade/1"
     grade_reasons: list[str] = []
     seal_id: str
     spec_sha256: str

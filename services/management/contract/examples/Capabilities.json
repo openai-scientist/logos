@@ -25,6 +25,7 @@
   "providers": [
     "openai_compatible"
   ],
+  "reads_from_previous": [],
   "required_input_schemas": [],
   "reuses_prior_run": false,
   "revises": false,

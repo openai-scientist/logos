@@ -1,7 +1,7 @@
 {
   "$id": "urn:research-contract:PriorUnseal",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Earlier runs of the same owner on the same dataset file that already unsealed a result for\na claim. Run ids and a count only: never an estimate, a verdict or an interval. An empty\n``claim_key`` counts runs whose locked plan could not be read.",
+  "description": "Earlier runs on the same data that already unsealed a result for a claim: the owner's own\nruns (listed by id) and the runs of other owners (a count only). Never an estimate, a verdict\nor an interval. An empty ``claim_key`` counts runs whose locked plan could not be read.",
   "properties": {
     "claim_key": {
       "title": "Claim Key",
@@ -11,16 +11,33 @@
       "title": "Claim Scope",
       "type": "string"
     },
+    "content_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Content Sha256"
+    },
     "count": {
       "minimum": 1,
       "title": "Count",
+      "type": "integer"
+    },
+    "other_owner_count": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Other Owner Count",
       "type": "integer"
     },
     "run_ids": {
       "items": {
         "type": "string"
       },
-      "minItems": 1,
       "title": "Run Ids",
       "type": "array"
     }
@@ -28,7 +45,6 @@
   "required": [
     "claim_key",
     "claim_scope",
-    "run_ids",
     "count"
   ],
   "title": "PriorUnseal",

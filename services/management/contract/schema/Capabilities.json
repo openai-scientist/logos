@@ -150,6 +150,13 @@
       "title": "Providers",
       "type": "array"
     },
+    "reads_from_previous": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Reads From Previous",
+      "type": "array"
+    },
     "required_input_schemas": {
       "items": {
         "type": "string"

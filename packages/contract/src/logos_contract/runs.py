@@ -65,14 +65,32 @@ class Decisions(ContractModel):
 
 
 class PriorUnseal(ContractModel):
-    """Earlier runs of the same owner on the same dataset file that already unsealed a result for
-    a claim. Run ids and a count only: never an estimate, a verdict or an interval. An empty
-    ``claim_key`` counts runs whose locked plan could not be read."""
+    """Earlier runs on the same data that already unsealed a result for a claim: the owner's own
+    runs (listed by id) and the runs of other owners (a count only). Never an estimate, a verdict
+    or an interval. An empty ``claim_key`` counts runs whose locked plan could not be read."""
 
     claim_key: str
     claim_scope: str
-    run_ids: list[str] = Field(min_length=1)
+    # The ids of the owner's own runs. Runs of other owners never appear here.
+    run_ids: list[str] = Field(default_factory=list)
+    # Every earlier unsealing run, the owner's own and other owners' together.
     count: int = Field(ge=1)
+    # How many of ``count`` belong to other owners: a count, never an id, an owner or a result.
+    other_owner_count: int = Field(0, ge=0)
+    # The content hash (`logos_contract.data_content`) of the current run's dataset file, when it
+    # has one: earlier runs match by file sha256 or by this hash, so a file saved again with the
+    # same data still counts. Left out when the format has no content hash.
+    content_sha256: str | None = None
+
+
+class StageModelUse(ContractModel):
+    """The model one role of one stage ran on. Provider and model id only: never a key, a gateway
+    address or any other setting."""
+
+    stage_key: str = Field(min_length=1)
+    role: str = Field(min_length=1)
+    provider: str
+    model: str = Field(min_length=1)
 
 
 class Inputs(ContractModel):
@@ -87,6 +105,8 @@ class Inputs(ContractModel):
     revision: bool = False
     # Absent or empty on a first run. A label only: no stage refuses, grades or judges by it.
     prior_unseals: list[PriorUnseal] = Field(default_factory=list)
+    # The models of the run's stages, filled for the execution stage so its package names them.
+    stage_models: list[StageModelUse] = Field(default_factory=list)
 
     def earlier_runs(self, claim_key: str) -> PriorUnseal | None:
         """The earlier unsealing runs of one claim key, over every scope; None when there is none.
@@ -95,7 +115,16 @@ class Inputs(ContractModel):
         if not found:
             return None
         run_ids = sorted({run_id for p in found for run_id in p.run_ids})
-        return PriorUnseal(claim_key=claim_key, claim_scope="", run_ids=run_ids, count=len(run_ids))
+        # A run of another owner has no id here, so its scopes cannot be merged exactly: the
+        # largest count of one scope is the least that is certain.
+        others = max(p.other_owner_count for p in found)
+        return PriorUnseal(
+            claim_key=claim_key,
+            claim_scope="",
+            run_ids=run_ids,
+            count=len(run_ids) + others,
+            other_owner_count=others,
+        )
 
 
 class ReviewPolicy(ContractModel):
@@ -166,6 +195,14 @@ class RunResumeRequest(ContractModel):
                 name: key.get_secret_value() for name, key in self.integrations.items()
             }
         return data
+
+
+class RunFinishRequest(ContractModel):
+    """Ask a running stage to end on the best output it has. ``gap`` is the text the Platform
+    wants recorded in the gaps of the published output."""
+
+    model_config = ConfigDict(extra="forbid")
+    gap: str = Field(min_length=1)
 
 
 class RunCreateResponse(ContractModel):

@@ -223,6 +223,18 @@
           "title": "Calls",
           "type": "array"
         },
+        "exposure": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exposure"
+        },
         "filename": {
           "title": "Filename",
           "type": "string"
@@ -232,6 +244,18 @@
           "minimum": 1,
           "title": "Max Unpacked Bytes",
           "type": "integer"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outcome"
         },
         "recipe": {
           "anyOf": [
@@ -243,6 +267,11 @@
             }
           ],
           "default": null
+        },
+        "unsealed": {
+          "default": false,
+          "title": "Unsealed",
+          "type": "boolean"
         }
       },
       "required": [
@@ -273,7 +302,11 @@
             "complete",
             "leakage",
             "overlap",
-            "relations"
+            "relations",
+            "covariate_screen",
+            "collinearity",
+            "unit_icc",
+            "dominance"
           ],
           "title": "Op",
           "type": "string"

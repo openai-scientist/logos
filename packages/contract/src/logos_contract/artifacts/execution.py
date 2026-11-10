@@ -18,4 +18,6 @@ Flag = Literal[
     "fallback_used",
     "negative_control_associated",
     "permutation_disagrees",
+    "adjustment_dependent",
+    "adjustment_flips",
 ]

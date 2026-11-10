@@ -14,8 +14,11 @@
         "op": "hash"
       }
     ],
+    "exposure": null,
     "filename": "data.csv",
     "max_unpacked_bytes": 1500000000,
-    "recipe": null
+    "outcome": null,
+    "recipe": null,
+    "unsealed": false
   }
 }
