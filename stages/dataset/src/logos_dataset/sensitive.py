@@ -66,21 +66,28 @@ def answers_of(ws: Workspace) -> dict[str, bool]:
     return dict((ws.get("sensitive") or {}).get("answers", {}))
 
 
-def marks_of(ws: Workspace) -> list[SensitiveMark]:
-    """The marks that stand: code's marks without the ones the researcher denied. Each unanswered
-    mark is recorded as an assumption, so the card shows it as the default and not as confirmed."""
+def standing_marks(ws: Workspace) -> list[SensitiveMark]:
+    """The marks that stand: code's marks without the ones the researcher denied."""
     found: dict[str, Any] = (ws.get("sensitive") or {}).get("marks", {})
     answers = answers_of(ws)
-    kept: list[SensitiveMark] = []
-    for column, kind in found.items():
-        if answers.get(column) is False:
-            continue
-        if column not in answers:
+    return [
+        SensitiveMark(column=column, kind=kind, confirmed=answers.get(column) is True)
+        for column, kind in found.items()
+        if answers.get(column) is not False
+    ]
+
+
+def marks_of(ws: Workspace) -> list[SensitiveMark]:
+    """The marks that stand, for the card. Each unanswered mark is recorded as an assumption, so
+    the card shows it as the default and not as confirmed."""
+    answers = answers_of(ws)
+    marks = standing_marks(ws)
+    for mark in marks:
+        if mark.column not in answers:
             ws.ctx.assume(
-                f"Does {column} hold a sensitive attribute ({kind.replace('_', ' ')})?",
+                f"Does {mark.column} hold a sensitive attribute ({mark.kind.replace('_', ' ')})?",
                 ["yes", "no"],
                 "yes",
                 "the researcher has not answered; the code's mark stays",
             )
-        kept.append(SensitiveMark(column=column, kind=kind, confirmed=answers.get(column) is True))
-    return kept
+    return marks

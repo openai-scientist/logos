@@ -8,21 +8,21 @@ relate columns to each other then stop reading the values of the outcomes."""
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from logos_contract import TableCall
-from logos_contract.handoff_dataset import Finding
+from logos_contract import TableCall, TableRecipe
+from logos_contract.handoff_dataset import NEAR_COPY, SCALE_SHIFT, UNIT_BREAK, Finding
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 
 from logos_dataset import tables
+from logos_dataset.card import after_recipe
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.workspace import (
     PRIMARY,
     columns_of,
     declared_outcomes,
-    dictionary_of,
     put,
     put_anomalies,
     put_findings,
@@ -36,14 +36,17 @@ SKIPPED_CHECKS = "skipped_checks"
 #: The ``check_id`` of the skipped check that stands for a screening that could not run at all.
 WHOLE = "screening"
 #: The anomalies of measurement that the ``missingness`` answer finds: no screening looks for them.
-MEASUREMENT_ANOMALIES = ("near_copy", "scale_shift", "unit_break")
+MEASUREMENT_ANOMALIES = (NEAR_COPY, SCALE_SHIFT, UNIT_BREAK)
 _ANOMALIES_WITHHELD = "the output firewall withheld the missingness answer"
 _NOT_RUN_GAP = "The screening could not run"
+_CHECK_GAP = "The screening check "
 _NO_SCREENING = "the answer holds no screening"
 _RUNNER_FAILED = "RUNNER_FAILED"  # the code of ``local.run_job`` for a job that failed
 _RUNNER_STOPPED = "the runner could not compute the screening"
+_NOT_ANSWERED = "no runner answered the screening"
 _MISSING_ANOMALY = "missing:"
 _MISSING_MODEL = "missing_model"
+_CONFIRMED_CODES = "set_missing_codes"  # the recipe step that confirms a missing code of a column
 #: The arguments of the operation that are settings of the same name.
 _SAME_NAME = (
     "min_cell",
@@ -85,6 +88,7 @@ def screening_call(
     numeric: list[str],
     dates: list[str],
     identifiers: list[str],
+    missing_codes: Mapping[str, Sequence[str]],
     outcomes: Sequence[str] = (),
     positivity: Sequence[dict[str, Any]] = (),
 ) -> TableCall:
@@ -94,6 +98,7 @@ def screening_call(
         numeric=numeric,
         dates=dates,
         identifiers=identifiers,
+        missing_codes={column: list(codes) for column, codes in missing_codes.items()},
         outcomes=list(outcomes),
         positivity=list(positivity),
         missing_share_max=settings.high_missing,
@@ -171,7 +176,7 @@ def record(ws: Workspace, answer: dict[str, Any]) -> None:
     skipped = [_not_run(reason)] if reason is not None else screened["not_applicable"]
     kept = [s for s in ws.get(SKIPPED_CHECKS) or [] if s["check_id"] in MEASUREMENT_ANOMALIES]
     put(ws, SKIPPED_CHECKS, [*skipped, *kept], Actor.code)
-    _put_card_gap(ws, [] if reason is None else [_not_run_gap(reason)])
+    _put_card_gap(ws, card_gaps(answer))
 
 
 def note_unchecked_anomalies(ws: Workspace) -> None:
@@ -185,13 +190,22 @@ def note_unchecked_anomalies(ws: Workspace) -> None:
     put(ws, SKIPPED_CHECKS, [*(ws.get(SKIPPED_CHECKS) or []), *unchecked], Actor.code)
 
 
+def note_uncompared(ws: Workspace, columns: list[str], reason: str) -> None:
+    """Say that the anomalies of measurement were not looked for in ``columns``: no finding of
+    them there then means nothing. A later screening keeps these entries."""
+    unchecked = [
+        {"check_id": name, "columns": columns, "reason": reason} for name in MEASUREMENT_ANOMALIES
+    ]
+    put(ws, SKIPPED_CHECKS, [*(ws.get(SKIPPED_CHECKS) or []), *unchecked], Actor.code)
+
+
 def _put_card_gap(ws: Workspace, gap: list[str]) -> None:
-    """The gap of a screening that could not run, on the data card: the one of an earlier screening
-    goes, the one of this screening stays once."""
+    """The gaps of a screening on the data card (``card_gaps``): those of an earlier screening go,
+    those of this screening stay once."""
     card = ws.get("data_card")
     if not card:
         return
-    kept = [g for g in card["gaps"] if not g.startswith(_NOT_RUN_GAP)]
+    kept = [g for g in card["gaps"] if not g.startswith((_NOT_RUN_GAP, _CHECK_GAP))]
     gaps = list(dict.fromkeys([*kept, *gap]))
     if gaps != card["gaps"]:
         put(ws, "data_card", {**card, "gaps": gaps}, Actor.code)
@@ -211,16 +225,38 @@ def card_gaps(answer: dict[str, Any]) -> list[str]:
     if (reason := not_run_reason(answer)) is not None:
         return [_not_run_gap(reason)]
     return [
-        f"The screening check {s['check_id']} reached no conclusion on "
+        f"{_CHECK_GAP}{s['check_id']} reached no conclusion on "
         f"{', '.join(s['columns']) or 'this table'} ({s['reason']})."
         for s in answer["screening"]["not_applicable"]
         if s["reason"] in _CARD_REASONS
     ]
 
 
+def _steps(ws: Workspace) -> list[dict[str, Any]]:
+    return list((ws.get("cleaning_recipe") or {}).get("steps", []))
+
+
+def _declared_codes(ws: Workspace, present: set[str]) -> dict[str, list[str]]:
+    """The missing codes of each column: those of its file, without a word the recipe keeps as an
+    answer, and those a recipe step confirmed."""
+    card = after_recipe(ws.get("data_card") or {}, _steps(ws))
+    codes: dict[str, list[str]] = {
+        v["name"]: list(v["missing_values"])
+        for v in card.get("variables", [])
+        if v["missing_values"] and v["name"] in present
+    }
+    for step in _steps(ws):
+        if step["kind"] == _CONFIRMED_CODES and step["column"] in present:
+            codes[step["column"]] = list(
+                dict.fromkeys([*codes.get(step["column"], []), *step["codes"]])
+            )
+    return codes
+
+
 def refresh(ctx: RunContext, ws: Workspace) -> None:
-    """Screen the table again with the outcomes and exposures of the question map. Names are kept
-    only when the table has them: a column made by the recipe is not in the table screened."""
+    """Screen the table the recipe leaves again with the outcomes and exposures of the question
+    map. Names are kept only when the table has them: a name the question map holds but the table
+    lacks is left out."""
     present = set(columns_of(ws))
     rows = question_rows(ws)
 
@@ -229,28 +265,32 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
 
     outcomes = declared_outcomes(ws)
     covariates = [c for c in dict.fromkeys(named("covariate")) if c not in outcomes]
+    # an exposure that is also an outcome is asked too: the check, blind to its values, names it
     positivity = [
         {"exposure": exposure, "covariates": covariates}
         for exposure in dict.fromkeys(named("exposure"))
-        if exposure not in outcomes
     ]
-    dictionary = [r for r in dictionary_of(ws) if r["column"] in present]
+    # the types on the data card are those the profile read; the agent edits the dictionary's
+    variables = [v for v in ws.get("data_card")["variables"] if v["name"] in present]
     call = screening_call(
         ctx.settings,
-        [r["column"] for r in dictionary if r["type"] == "numeric"],
-        [r["column"] for r in dictionary if r["type"] == "date"],
+        [v["name"] for v in variables if v["type"] == "numeric"],
+        [v["name"] for v in variables if v["type"] == "date"],
         [c for c in (ws.get("identifiers") or {}).get(PRIMARY, []) if c in present],
+        _declared_codes(ws, present),
         outcomes,
         positivity,
     )
+    recipe = TableRecipe(steps=_steps(ws), checks=(ws.get("data_checks") or {}).get("checks", []))
     try:
-        (answer,) = tables.answered(ctx, ws, PRIMARY, [call])
+        (answer,) = tables.answered(ctx, ws, PRIMARY, [call], recipe)
     except StepError as error:
-        # the output firewall of a runner stopped the job, which ends as a failed job: the question
-        # or the outcome is already stored, so the findings of the last screening, which may have
-        # read an outcome as a measurement, must not outlive it. A runner that is away or holds
-        # another file is no screening answer and stops the step as before.
+        # the question or the outcome is already stored, so the findings of the last screening,
+        # which may have read an outcome as a measurement, must not outlive it, whatever stopped
+        # this one. The output firewall of a runner ends the job as a failed job, and the stage
+        # goes on; a runner that is away or holds another file stops the step after the record.
+        record(ws, {"error": _RUNNER_STOPPED if error.code == _RUNNER_FAILED else _NOT_ANSWERED})
         if error.code != _RUNNER_FAILED:
             raise
-        answer = {"error": _RUNNER_STOPPED}
+        return
     record(ws, answer)

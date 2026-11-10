@@ -17,6 +17,8 @@ from logos_engine import (
     UsageMeter,
 )
 
+from logos_dataset.settings import DatasetSettings
+
 SOURCES = {
     "complete the data card of a research dataset": "describe",
     "dataset-level fields": "dataset",
@@ -101,9 +103,9 @@ def default_propose(call: Call) -> dict[str, Any]:
         },
         {
             "id": "Q3",
-            "text": "Does job satisfaction relate to the free comment?",
-            "variables": ["JobSat", "Comment"],
-            "rationale": "It shows whether the comment goes with satisfaction.",
+            "text": "Do years of coding differ by remote work?",
+            "variables": ["YearsCode", "RemoteWork"],
+            "rationale": "It shows whether experience goes with working remotely.",
             "matches_objective": False,
         },
     ]
@@ -165,7 +167,7 @@ class Host(StandaloneHost):
             engine_key="dataset",
             logs=logs or MemoryLogStore(),
         )
-        self.settings = settings
+        self.settings = settings or DatasetSettings()
         self.run_id = "run-1"  # the code of a framed text is fixed for a run, so a replay matches
 
     def llm(self, role: str) -> Any:

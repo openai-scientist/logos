@@ -8,13 +8,20 @@ from collections.abc import Collection
 from typing import Any
 
 from logos_contract.artifacts import Variable
+from logos_contract.handoff_dataset import (
+    MEASURE_ASSUMED,
+    NEAR_COPY,
+    OUTSIDE_SCOPE,
+    SCALE_SHIFT,
+    UNIT_BREAK,
+)
 from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.quality import suppress_counts
 
 _COLUMN_REASONS = {
-    "outside_scope": "{name} holds free text, which is outside the supported scope: the stage "
+    OUTSIDE_SCOPE: "{name} holds free text, which is outside the supported scope: the stage "
     "reads categorical and numeric columns, so do not use it as a variable of the analysis",
-    "measure_assumed": "{name} holds whole numbers, read as an ordered scale: they may be codes "
+    MEASURE_ASSUMED: "{name} holds whole numbers, read as an ordered scale: they may be codes "
     "of a nominal scale (for example region 1, 2, 3), so confirm the measure before you use it",
     "possible_pii": "{name} may identify a person (its name or values look like personal data), "
     "so check that you may use it and leave it out of the analysis unless you need it",
@@ -113,8 +120,8 @@ def numeric_anomalies(
                 "columns": [column],
                 "value": value,
                 "counts": {"n_rows": rows},
-                "text": f"{column} holds the value {value} in {rows} rows, far from the rest of the "
-                "column: it may be a code for a missing or invalid answer",
+                "text": f"{column} holds the value {value} in {rows} rows, far from the rest of "
+                "the column: it may be a code for a missing or invalid answer",
                 "source": "code",
             }
         )
@@ -123,7 +130,7 @@ def numeric_anomalies(
         found.append(
             {
                 "id": f"near_copy:{first}+{second}",
-                "kind": "near_copy",
+                "kind": NEAR_COPY,
                 "columns": [first, second],
                 "text": f"{first} and {second} move almost together: one may be derived from the "
                 "other or recorded after it, so it may be leakage",
@@ -135,7 +142,7 @@ def numeric_anomalies(
         found.append(
             {
                 "id": f"scale:{column}:by:{by}",
-                "kind": "scale_shift",
+                "kind": SCALE_SHIFT,
                 "columns": [column, by],
                 "levels": levels,
                 "power": item["power"],
@@ -149,7 +156,7 @@ def numeric_anomalies(
         found.append(
             {
                 "id": f"break:{column}:by:{by}",
-                "kind": "unit_break",
+                "kind": UNIT_BREAK,
                 "columns": [column, by],
                 "cut": cut,
                 "text": f"{column} changes sharply where {by} reaches {cut:.0f}, and its spread "
@@ -183,7 +190,7 @@ def numeric_anomalies(
         )
     if copies.get("limited"):
         gaps.append(
-            f"near-copies and unit shifts were compared in the first {copies['compared']} "
-            "numeric columns only"
+            f"near-copies, unit shifts and extreme values were read in the first "
+            f"{copies['compared']} numeric columns only"
         )
     return found, gaps

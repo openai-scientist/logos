@@ -1,12 +1,13 @@
-"""replace_check corrects a proposed check whose rule is wrong; the recipe keeps the old and the
-new, and a value of a question variable is never cut."""
+"""replace_check corrects a proposed check whose rule is wrong; the old check stops standing, so no
+recipe step cuts by it, and a value of a question variable is never cut."""
 
+import pandas as pd
 import pytest
 from logos_tables.recipe import RecipeStep
 
 from logos_dataset import derived
 from logos_dataset.data.recipe import recipe_refusal
-from tests.support import call, one_check, one_row, prepared
+from tests.support import call, confirmed, one_check, one_row, prepared, stated
 
 
 @pytest.fixture
@@ -37,7 +38,7 @@ def _ids(ws):
     return [c["id"] for c in ws.get("data_checks")["checks"]]
 
 
-def test_a_proposed_check_is_replaced_and_the_recipe_keeps_both(state):
+def test_a_proposed_check_is_replaced_and_the_old_one_stops_standing(state):
     ctx, ws = state
     assert one_check(ctx, ws, **_a_check(ws))["ok"]
     new = {**_a_check(ws, name="", cut=0), "id": None}
@@ -45,7 +46,7 @@ def test_a_proposed_check_is_replaced_and_the_recipe_keeps_both(state):
     assert result["ok"] and result["replaced"] == "top" and result["check_id"] == "range:Pay"
     assert "top" not in _ids(ws) and "range:Pay" in _ids(ws)
     assert "top" not in ws.get("data_checks")["runs"]
-    assert {"top", "range:Pay"} <= {c.id for c in derived.all_checks(ws)}
+    assert {c.id for c in derived.all_checks(ws)} & {"top", "range:Pay"} == {"range:Pay"}
     assert not any(a["id"] == "check:top" for a in ws.get("anomalies") or [])
 
 
@@ -55,7 +56,7 @@ def test_a_corrected_check_with_the_default_name_gets_a_new_number(state):
     assert one_check(ctx, ws, **first)["ok"]
     result = _replace(ctx, ws, "range:Pay", **{**_a_check(ws, cut=0), "id": None})
     assert result["check_id"] == "range:Pay#2"
-    assert "range:Pay" in {c.id for c in derived.all_checks(ws)}
+    assert "range:Pay" not in {c.id for c in derived.all_checks(ws)}
 
 
 def test_only_a_proposed_check_can_be_replaced(state):
@@ -73,6 +74,37 @@ def test_a_replacement_that_states_the_same_rule_or_a_taken_id_is_refused(state)
     assert one_check(ctx, ws, **check)["ok"]
     assert "same rule" in _replace(ctx, ws, "top", **check)["error"]
     assert "exists" in _replace(ctx, ws, "top", **_a_check(ws, name="top", cut=0))["error"]
+
+
+def test_a_replacement_that_reads_no_row_withdraws_nothing(tmp_path):
+    filled = [float(i) for i in range(300)]
+    empty = [None] * 300
+    frame = pd.DataFrame({"a": filled + empty, "b": empty + filled, "c": (filled + filled)[::-1]})
+    ctx, ws = prepared(tmp_path, validation=False, primary=frame.to_csv(index=False).encode())
+    rule = {
+        "kind": "range",
+        "columns": ["a"],
+        "params": {"max": 290.0},
+        "id": "book",
+        "source_mark": "codebook",
+        "quote": stated(ws, 290.0),
+    }
+    assert one_check(ctx, ws, **rule)["ok"]
+    confirmed(ctx, ws, "book")
+    cut = {"kind": "set_invalid_missing", "column": "a", "cites": "check:book", "check_id": "book"}
+    assert call(ctx, ws, "write_recipe_step", **cut)["ok"]
+    recipe = ws.get("cleaning_recipe")
+    blind = {
+        "kind": "not_greater",
+        "columns": ["a", "b"],
+        "params": {},
+        "id": "blind",
+        "source_mark": "model",
+    }
+    result = _replace(ctx, ws, "book", **blind)
+    assert "error" in result and "no row" in result["error"]
+    assert ws.get("cleaning_recipe") == recipe
+    assert "book" in _ids(ws) and "blind" not in _ids(ws)
 
 
 def test_a_replacement_of_a_question_variable_leaves_its_values_uncut(state):

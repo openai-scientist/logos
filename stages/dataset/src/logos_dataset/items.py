@@ -12,18 +12,17 @@ from typing import Any
 
 from logos_engine.harness import CheckResult, Workspace
 from logos_tables.checks import compile_dictionary
-from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
 from logos_dataset import describe
-from logos_dataset.data.recipe import recipe_refusal
-from logos_dataset.derived import decide, digest, split_inputs, verdict
+from logos_dataset.data.recipe import CUT_BY, recipe_refusal
+from logos_dataset.derived import decide, digest, split_inputs, stale_steps, verdict
 from logos_dataset.handoff import build_data_card, build_snapshot
 from logos_dataset.tools.cleaning import RequirementArgs
 from logos_dataset.tools.dictionary import DescribeArgs, undescribed
 from logos_dataset.tools.fitness import AcceptArgs
-from logos_dataset.tools.public import gap_labels, searches
+from logos_dataset.tools.public import gap_labels, searched_gaps, searches
 from logos_dataset.workspace import (
     COVERAGES,
     MARKS,
@@ -45,10 +44,6 @@ from logos_dataset.workspace import (
 )
 
 _SHA = re.compile(r"[a-f0-9]{64}")
-#: The anomaly kinds that need a recipe step or a plan requirement. A near_copy, a scale_shift or a
-#: unit_break is stated in the fitness reasons instead; a suspect_code or extreme_values anomaly
-#: becomes a sensitivity request; a plausibility anomaly stays a finding.
-ANSWERED_KINDS = ("validity", TOKEN_ANOMALY)
 _DIMENSIONS = ("completeness", "validity", "consistency", "uniqueness")
 _RULE_FIELDS = ("min", "max", "levels", "unique")
 _SHOWN_PROBLEMS = 3
@@ -214,14 +209,19 @@ def dictionary_call(ws: Workspace) -> tuple[str, DescribeArgs] | None:
     return ("describe_columns", DescribeArgs())
 
 
+def _answered(ws: Workspace) -> set[str]:
+    """The anomalies a recipe step or a plan requirement answers."""
+    steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
+    return {s["cites"] for s in steps} | {
+        p["anomaly_id"] for p in ws.get("plan_requirements") or []
+    }
+
+
 def requirement_call(ws: Workspace) -> tuple[str, RequirementArgs] | None:
     """The plan requirement of the first open validity anomaly of a question variable: the only
     answer the recipe allows it. A token_as_missing anomaly needs judgment and stays the agent's."""
     roles = roles_of(ws)
-    steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
-    answered = {s["cites"] for s in steps} | {
-        p["anomaly_id"] for p in ws.get("plan_requirements") or []
-    }
+    answered = _answered(ws)
     for anomaly in anomalies_of(ws):
         if anomaly["kind"] != "validity" or anomaly["id"] in answered:
             continue
@@ -252,12 +252,17 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
         problems.append("the replay of the recipe does not give the same table")
     if recipe.get("steps_digest") != digest(steps):
         problems.append("the recipe changed after its replay")
-    answered = {s["cites"] for s in steps} | {
-        p["anomaly_id"] for p in ws.get("plan_requirements") or []
-    }
-    open_validity = [
-        a for a in anomalies if a["kind"] in ANSWERED_KINDS and a["id"] not in answered
-    ]
+    if stale := stale_steps(ws):
+        problems.append(
+            _named(
+                "these steps cut by a rule that changed or lost its authority after they were "
+                "written; send each again with write_recipe_step to withdraw it",
+                [f"{s.kind} on {s.column}" for s in stale],
+            )
+            or ""
+        )
+    answered = _answered(ws)
+    open_validity = [a for a in anomalies if a["kind"] in CUT_BY and a["id"] not in answered]
     asked = [a["id"] for a in open_validity if _on_question_variable(a, roles)]
     problems.append(
         _named(
@@ -515,7 +520,7 @@ def check_gap_search(ws: Workspace) -> CheckResult:
     if not gaps:
         return CheckResult(True, "the question map has no gap", not_applicable=True)
     done = searches(ws, "coverage_gap")
-    searched = {g for s in done for g in s["gaps"]}
+    searched = searched_gaps(ws)  # a failed search covers nothing; the card names it
     if missing := [g for g in gaps if g not in searched]:
         if len(done) >= limits.discover_passes:
             return CheckResult(True)  # every search the settings allow was spent

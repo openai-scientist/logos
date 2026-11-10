@@ -12,13 +12,13 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, current_workspace
-from logos_tables.harmonise import is_numeric, level_set, validation_levels
+from logos_tables.harmonise import is_numeric, level_set, normalise_text, validation_levels
 from pydantic import BaseModel, Field
 
 from logos_dataset import tables
 from logos_dataset.data.sources import SourceInfo
 from logos_dataset.data.table_model import evaluate_join
-from logos_dataset.tools.common import refuse
+from logos_dataset.tools.common import refuse, small_counts_hidden
 from logos_dataset.workspace import PRIMARY, columns_of, limits_of, put, source_ids, sources_of
 
 JOIN_PUBLIC_DATA = "dataset.join_public_data"
@@ -65,7 +65,7 @@ def _propose_join(ctx: RunContext, args: JoinArgs) -> dict[str, Any]:
         {k: verdict[k] for k in ("cardinality", "match_rate", "orphans_left", "orphans_right")}
     )
     put(ws, "table_model", {**model, "joins": joins}, Actor.agent)
-    return {"ok": True, **verdict}
+    return {"ok": True, **small_counts_hidden(verdict, limits_of(ws).min_cell)}
 
 
 class HarmoniseArgs(BaseModel):
@@ -77,7 +77,26 @@ class HarmoniseArgs(BaseModel):
         default_factory=dict,
         description="Levels of the primary column mapped to the validation column's spelling.",
     )
-    note: str = Field("", description="Why there is no counterpart, when there is none.")
+    note: str = Field(
+        "",
+        description="Why there is no counterpart, when there is none; or why the value_map gives "
+        "two levels of the primary one label, when it does.",
+    )
+
+
+def _merged(ws: Any, column: str, value_map: dict[str, str]) -> list[str]:
+    """The labels a value map gives to two or more levels of the primary column, counting a level
+    it leaves as it is: a merge makes the levels look shared without comparing them."""
+    keys = {normalise_text(k) for k in value_map}
+    variables = (ws.get("data_card") or {}).get("variables") or []
+    found = next((v for v in variables if v["name"] == column), {})
+    kept = [
+        normalise_text(str(x["value"]))
+        for x in found.get("values") or []
+        if not x.get("missing") and normalise_text(str(x["value"])) not in keys
+    ]
+    labels = [normalise_text(v) for v in value_map.values()] + kept
+    return sorted({label for label in labels if labels.count(label) > 1})
 
 
 def _harmonise_pair(ctx: RunContext, args: HarmoniseArgs) -> dict[str, Any]:
@@ -97,6 +116,12 @@ def _harmonise_pair(ctx: RunContext, args: HarmoniseArgs) -> dict[str, Any]:
         return {"ok": True, "recorded": "absence"}
     if args.validation_column not in state["validation_columns"]:
         return refuse(f"{args.validation_column} is not a column of {state['source_id']}")
+    if (merged := _merged(ws, args.primary_column, args.value_map)) and not args.note.strip():
+        return refuse(
+            f"the value_map merges levels of {args.primary_column} into {', '.join(merged)}, which "
+            "makes them look shared without comparing them: map each level to its own label, or "
+            "say in note why those levels are one"
+        )
     # The validation source is a Platform file: its levels are read here and sent to the primary.
     theirs = tables.read_table(ctx, state["source_id"])[args.validation_column]
     overlap = tables.ask_one(
@@ -115,6 +140,7 @@ def _harmonise_pair(ctx: RunContext, args: HarmoniseArgs) -> dict[str, Any]:
             "validation_column": args.validation_column,
             "value_map": args.value_map,
             "overlap": overlap,
+            **({"note": args.note.strip()} if args.note.strip() else {}),
         }
     )
     put(ws, "harmonisation", {**state, "pairs": pairs, "absent": absent}, Actor.agent)

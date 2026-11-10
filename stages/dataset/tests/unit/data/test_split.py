@@ -35,6 +35,19 @@ def test_too_few_rows_is_no_split():
     assert d.code == "too_few_rows"
 
 
+def test_a_count_of_complete_rows_under_min_cell_is_not_printed():
+    d = decide_split(1000, 3, False, **ARGS, min_cell=5)
+    assert "fewer than 5 of 1000" in d.reason and "3 of" not in d.reason
+    assert "50 of 1000" in decide_split(1000, 50, False, **ARGS, min_cell=5).reason
+
+
+def test_no_reserve_leaves_the_split_by_unit_to_the_parts_it_has():
+    none = {**ARGS, "reserve_fraction": 0.0}
+    d = decide_split(10_000, 10_000, False, **none, units=_units(id=10_000), min_units=30)
+    assert (d.kind, d.unit_column) == (SplitKind.two_way, "id")
+    assert d.code is None
+
+
 def test_exploring_three_way_then_two_way():
     assert decide_split(10_000, 10_000, True, **ARGS).kind == SplitKind.three_way
     assert decide_split(1_400, 1_400, True, **ARGS).kind == SplitKind.three_way  # 840 >= 786

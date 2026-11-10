@@ -17,6 +17,7 @@ from logos_dataset.workspace import dictionary_of, put, survey_design
 from tests.support import (
     as_researcher,
     call,
+    confirmed,
     held_values,
     mapped,
     meanings,
@@ -96,6 +97,7 @@ def test_a_question_column_is_not_cut(state):
     with_codebook(ws)
     quote = stated(ws, 1000, 1_000_000)
     one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="codebook", quote=quote)
+    confirmed(ctx, ws, "range:Pay")
     call(
         ctx,
         ws,
@@ -419,6 +421,39 @@ def test_map_question_refusals(state):
     )
 
 
+def _step_on_pay(ws, kind: str) -> None:
+    step = {"kind": kind, "column": "Pay", "cites": "code:Pay:2000000", "codes": []}
+    put(ws, "cleaning_recipe", {**ws.get("cleaning_recipe"), "steps": [step]})
+
+
+def _pay_as_exposure(ctx, ws):
+    requirement = {"label": "e", "kind": "exposure", "columns": ["Pay"], "coverage": "exact"}
+    return call(
+        ctx,
+        ws,
+        "map_question",
+        question="How does pay relate to job satisfaction?",
+        requirements=[requirement],
+    )
+
+
+@pytest.mark.parametrize("kind", ["set_missing_codes", "set_invalid_missing", "cast"])
+def test_a_column_a_step_can_empty_cannot_become_a_question_variable(state, kind):
+    ctx, ws = state
+    meanings(ws)
+    _step_on_pay(ws, kind)
+    refused(_pay_as_exposure(ctx, ws), "already cuts values of Pay")
+    refused(call(ctx, ws, "define_outcome", column="Pay"), "already cuts values of Pay")
+    refused(one_row(ctx, ws, column="Pay", role="exposure"), "Pay")
+
+
+def test_a_column_that_is_only_tidied_can_become_a_question_variable(state):
+    ctx, ws = state
+    meanings(ws)
+    _step_on_pay(ws, "normalise_text")
+    assert _pay_as_exposure(ctx, ws)["ok"]
+
+
 def test_map_question_sets_roles_of_unassigned_columns_only(state):
     ctx, ws = state
     mapped(ctx, ws)
@@ -543,6 +578,20 @@ def test_code_pairs_a_column_of_the_same_name_only_when_its_levels_overlap(state
     assert "RemoteWork" not in pairs  # another name in the validation source: the agent's call
 
 
+def test_a_value_map_that_merges_levels_needs_a_stated_reason(state):
+    ctx, ws = state
+    held = held_values(ws, "RemoteWork")
+    pair = {"primary_column": "RemoteWork", "validation_column": "WorkSetting"}
+    one = {level: "Remote" for level in held}
+    refused(call(ctx, ws, "harmonise_pair", **pair, value_map=one), "merges")
+    assert "RemoteWork" not in {p["primary_column"] for p in ws.get("harmonisation")["pairs"]}
+    said = call(ctx, ws, "harmonise_pair", **pair, value_map=one, note="both mean off site")
+    assert said["ok"]
+    pairs = ws.get("harmonisation")["pairs"]
+    stored = next(p for p in pairs if p["primary_column"] == "RemoteWork")
+    assert stored["note"] == "both mean off site"
+
+
 def test_harmonise_pair_refuses_unknown_columns(state):
     ctx, ws = state
     refused(
@@ -611,7 +660,7 @@ def test_no_bound_is_refused_for_a_question_variable(state):
     ("step", "why"),
     [
         ({"kind": "set_missing_codes", "codes": ["2000000"]}, "the values stay"),
-        ({"kind": "cast", "type": "int"}, "record_requirement"),
+        ({"kind": "cast", "type": "int"}, "the values stay"),
     ],
     ids=["missing_code", "cast"],
 )
@@ -649,6 +698,32 @@ def test_levels_marked_file_must_list_every_value_the_file_holds(state):
         ctx, ws, column=column, levels=[x["value"] for x in values], rule_source="file"
     )
     assert "error" not in result  # positive control: the whole list is a true statement
+
+
+@pytest.mark.parametrize(
+    "values",
+    [[], [{"value": "<3 levels below min_cell>", "count": 40}]],
+    ids=["no_values_listed", "only_a_merged_entry"],
+)
+def test_levels_marked_file_are_refused_when_the_card_cannot_show_every_value(state, values):
+    ctx, ws = state
+    column, held = _held_levels(ws)
+    card = ws.get("data_card")
+    listed = [*held[:1], *values] if values else []
+    put(
+        ws,
+        "data_card",
+        {
+            **card,
+            "variables": [
+                {**v, "values": listed} if v["name"] == column else v for v in card["variables"]
+            ],
+        },
+    )
+    refused(
+        one_row(ctx, ws, column=column, levels=[held[0]["value"]], rule_source="file"),
+        "does not list every value",
+    )
 
 
 def test_levels_that_leave_out_most_rows_are_refused_and_a_rare_value_may_be_ruled_out(state):
@@ -738,6 +813,7 @@ def test_a_check_that_most_rows_fail_is_not_cut_and_a_rare_failure_is(state):
     # only a codebook may state a range that most rows break
     quote = stated(ws, wrong["params"]["max"])
     assert one_check(ctx, ws, **wrong, id="wrong", source_mark="codebook", quote=quote)["ok"]
+    confirmed(ctx, ws, "wrong")
     assert one_check(ctx, ws, **right, id="right", source_mark="model")["ok"]
     step = {"kind": "set_invalid_missing", "column": "Pay"}
     result = call(ctx, ws, "write_recipe_step", **step, cites="check:wrong", check_id="wrong")
@@ -755,6 +831,7 @@ def test_the_values_of_a_key_column_are_never_cut(state):
     check = {"kind": "range", "columns": ["Pay"], "params": {"max": high}, "id": "top"}
     quote = stated(ws, high)
     call(ctx, ws, "propose_check", checks=[{**check, "source_mark": "codebook", "quote": quote}])
+    confirmed(ctx, ws, "top")
     refused(
         call(
             ctx,
@@ -803,3 +880,29 @@ def test_a_verdict_that_is_not_not_fit_leaves_the_ledger_empty(state):
     kind = _accept_with_verdict(ctx, ws, None)
     assert kind.value != "not_fit"
     assert signals_of(ws) == []
+
+
+@pytest.mark.parametrize("source", ["model", "codebook"])
+def test_a_dictionary_range_on_a_text_column_is_refused_so_no_check_is_stuck_red(state, source):
+    ctx, ws = state
+    with_codebook(ws)
+    quote = {"quote": stated(ws, 0, 9)} if source == "codebook" else {}
+    found = one_row(ctx, ws, column="RemoteWork", min=0, max=9, rule_source=source, **quote)
+    assert "reads no row" in str(found["refused"])
+    assert "range:RemoteWork" not in ws.get("data_checks")["runs"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "params", "reason"),
+    [
+        ("range", {"min": None, "max": None}, "min and/or max"),
+        ("levels", {"allowed": "Male"}, "a list"),
+        ("levels", {"allowed": 5}, "a list"),
+    ],
+    ids=["null_bounds", "text_levels", "number_levels"],
+)
+def test_a_check_whose_params_state_no_rule_is_refused(state, kind, params, reason):
+    ctx, ws = state
+    column = "Pay" if kind == "range" else "RemoteWork"
+    found = one_check(ctx, ws, kind=kind, columns=[column], params=params, source_mark="model")
+    assert reason in str(found["refused"])

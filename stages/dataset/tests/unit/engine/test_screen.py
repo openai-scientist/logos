@@ -10,12 +10,13 @@ from logos_contract import JobResult
 from logos_engine import StepError
 from logos_engine.harness import bound_workspace
 from logos_tables.firewall import WITHHELD
+from logos_tables.recipe import RecipeStep
 from logos_tables.relations import UNKNOWN_COLUMN
 
-from logos_dataset import screen, tables
+from logos_dataset import derived, screen, tables
 from logos_dataset.handoff import build_snapshot
 from logos_dataset.workspace import findings_of, put, put_anomalies
-from tests.support import meanings, one_check, prepared, stated
+from tests.support import call, confirmed, meanings, one_check, prepared, stated
 
 
 def _table() -> pd.DataFrame:
@@ -127,6 +128,176 @@ def test_the_question_map_gives_the_outcomes_and_positivity_of_the_columns_the_t
     assert call.args["positivity"] == [{"exposure": "x", "covariates": ["w"]}]
 
 
+def test_a_refresh_declares_the_missing_codes_of_the_file_and_of_the_confirmed_recipe_steps(
+    tmp_path, monkeypatch
+):
+    frame = _table()
+    ctx, ws = _prepared(tmp_path, frame)
+    _with_question(ws)
+    card = ws.get("data_card")
+    variables = [
+        {**v, "missing_values": ["-9"]} if v["name"] == "x" else v for v in card["variables"]
+    ]
+    put(ws, "data_card", {**card, "variables": variables})
+    step = {"kind": "set_missing_codes", "column": "x", "cites": "code:x:-8", "codes": ["-8"]}
+    other = {"kind": "normalise_text", "column": "w", "cites": "text:w", "codes": []}
+    put(ws, "cleaning_recipe", {**ws.get("cleaning_recipe"), "steps": [step, other]})
+    _serving(monkeypatch, frame)
+    asked = []
+    real = tables.answered
+
+    def spy(run, held, source, calls, recipe=None):
+        asked.extend(calls)
+        return real(run, held, source, calls, recipe)
+
+    monkeypatch.setattr(tables, "answered", spy)
+    screen.refresh(ctx, ws)
+    assert asked[0].args["missing_codes"] == {"x": ["-9", "-8"]}
+
+
+def _screenings(monkeypatch) -> list:
+    """The recipe of every screening asked from here on."""
+    asked: list = []
+    real = tables.answered
+
+    def spy(run, held, source, calls, recipe=None):
+        asked.extend(recipe for c in calls if c.op == "screening")
+        return real(run, held, source, calls, recipe)
+
+    monkeypatch.setattr(tables, "answered", spy)
+    return asked
+
+
+def _code_step(code: str = "-8") -> RecipeStep:
+    return RecipeStep(kind="set_missing_codes", column="x", cites="code:x", codes=[code])
+
+
+def test_a_recipe_that_changes_the_table_screens_the_cleaned_table_again(tmp_path, monkeypatch):
+    frame = _table()
+    frame.loc[:99, "x"] = -8.0
+    ctx, ws = _prepared(tmp_path, frame)
+    _with_question(ws)
+    asked = _screenings(monkeypatch)
+    assert derived.store_recipe(ctx, ws, [_code_step()]) is None
+    assert len(asked) == 1 and [s["kind"] for s in asked[0].steps] == ["set_missing_codes"]
+
+
+def test_a_recipe_that_changes_no_cell_screens_nothing_again(tmp_path, monkeypatch):
+    frame = _table()
+    frame.loc[:99, "x"] = -8.0
+    ctx, ws = _prepared(tmp_path, frame)
+    _with_question(ws)
+    assert derived.store_recipe(ctx, ws, [_code_step()]) is None
+    asked = _screenings(monkeypatch)
+    assert derived.store_recipe(ctx, ws, [_code_step()]) is None
+    assert derived.store_recipe(ctx, ws, [_code_step(), _code_step()]) is None
+    assert asked == []
+
+
+def _split_fails(monkeypatch) -> None:
+    def failed(_ctx, _ws):
+        raise StepError("RUNNER_OFFLINE", "the local runner is away")
+
+    monkeypatch.setattr(derived, "refresh_split", failed)
+
+
+def test_a_failed_split_does_not_keep_the_findings_of_the_old_map(tmp_path, monkeypatch):
+    ctx, ws = _prepared(tmp_path, _table())
+    meanings(ws)
+    asked = _screenings(monkeypatch)
+    _split_fails(monkeypatch)
+    requirements = [
+        {"label": "e", "kind": "exposure", "columns": ["x"], "coverage": "exact"},
+        {"label": "o", "kind": "outcome", "columns": ["y"], "coverage": "exact"},
+    ]
+    with pytest.raises(StepError):
+        call(
+            ctx,
+            ws,
+            "map_question",
+            question="How does x relate to y?",
+            requirements=requirements,
+        )
+    assert len(asked) == 1
+
+
+def test_a_failed_split_does_not_keep_the_findings_of_the_old_outcome(tmp_path, monkeypatch):
+    ctx, ws = _prepared(tmp_path, _table())
+    meanings(ws)
+    asked = _screenings(monkeypatch)
+    _split_fails(monkeypatch)
+    with pytest.raises(StepError):
+        call(ctx, ws, "define_outcome", column="y", question_id=None)
+    assert len(asked) == 1
+
+
+def test_a_kept_word_is_a_value_for_the_screening(tmp_path):
+    frame = pd.DataFrame(
+        {
+            "x": np.random.default_rng(2).normal(size=1000).round(4),
+            "disorder": ["None"] * 600 + ["Insomnia"] * 250 + ["Apnea"] * 150,
+        }
+    )
+    ctx, ws = _prepared(tmp_path, frame)
+    _with_question(ws)
+    put(ws, "question_map", [r for r in ws.get("question_map") if r["column"] == "x"])
+    screen.refresh(ctx, ws)
+
+    def about_the_word() -> list:
+        return [
+            f
+            for f in findings_of(ws)
+            if "disorder" in f["columns"] and f["check_id"] == "value_completeness"
+        ]
+
+    assert about_the_word()  # positive control: the word reads as empty cells
+    step = RecipeStep(
+        kind="keep_word_as_level",
+        column="disorder",
+        cites="token_as_missing:disorder:None",
+        codes=["None"],
+    )
+    assert derived.store_recipe(ctx, ws, [step]) is None
+    assert not about_the_word()
+
+
+@pytest.mark.parametrize("edited", ["categorical", "date", "numeric"])
+def test_a_type_the_agent_writes_in_the_dictionary_does_not_change_what_a_refresh_measures(
+    tmp_path, monkeypatch, edited
+):
+    frame = _table().assign(group=np.resize(list("abcd"), 800))
+    ctx, ws = _prepared(tmp_path, frame)
+    _with_question(ws)
+    changed = "group" if edited == "numeric" else "z"
+    rows = [{**r, "type": edited} if r["column"] == changed else r for r in ws.get("dictionary")]
+    put(ws, "dictionary", rows)
+    _serving(monkeypatch, frame)
+    asked = []
+    real = tables.answered
+
+    def spy(run, held, source, calls, recipe=None):
+        asked.extend(calls)
+        return real(run, held, source, calls, recipe)
+
+    monkeypatch.setattr(tables, "answered", spy)
+    screen.refresh(ctx, ws)
+    assert asked[0].args["numeric"] == ["x", "y", "z", "w"]
+    assert asked[0].args["dates"] == []
+
+
+def test_an_exposure_that_is_also_an_outcome_is_named_as_not_judged_by_positivity(
+    tmp_path, monkeypatch
+):
+    frame = _table()
+    ctx, ws = _prepared(tmp_path, frame)
+    _with_question(ws)
+    put(ws, "question_map", [*ws.get("question_map"), {"kind": "exposure", "column": "y"}])
+    _serving(monkeypatch, frame)
+    screen.refresh(ctx, ws)
+    skipped = [s for s in ws.get(screen.SKIPPED_CHECKS) if s["check_id"] == "positivity"]
+    assert {"check_id": "positivity", "columns": ["y"], "reason": "not_measured"} in skipped
+
+
 def test_a_finding_id_is_the_same_each_time_and_no_column_name_can_forge_another():
     assert screen.finding_id("c", ["a", "b"]) == screen.finding_id("c", ["a", "b"])
     assert screen.finding_id("c", ['a", "b']) != screen.finding_id("c", ["a", "b"])
@@ -157,6 +328,7 @@ def test_a_rule_a_model_states_does_not_erase_the_finding_of_a_rule_with_a_sourc
     assert one_check(ctx, ws, source_mark="codebook", quote=stated(ws, 1000, 1_000_000), **pay)[
         "ok"
     ]
+    confirmed(ctx, ws, "range:Pay")
     levels = {"kind": "levels", "columns": ["Employment"], "params": {"allowed": ["Employed"]}}
     one_check(ctx, ws, source_mark="model", **levels)
     found = {f["id"]: f for f in findings_of(ws)}
@@ -377,11 +549,75 @@ def test_a_runner_that_answers_again_gives_back_the_findings_and_takes_the_skip_
 )
 def test_a_runner_that_is_away_or_has_another_file_still_stops_the_step(tmp_path, result, code):
     ctx, ws = _local(tmp_path)
+    assert _reads_outcome_as_predictor(ws)  # the prelude did not know the outcome yet
     _with_question(ws)
     _runner_answering_screening_with(ctx, result)
     with pytest.raises(StepError) as stopped:
         screen.refresh(ctx, ws)
     assert stopped.value.code == code
+    # the question is stored, so no finding that read the outcome as a measurement stands
+    assert not [f for f in findings_of(ws) if f["id"].startswith(screen.PREFIX)]
+    (skipped,) = ws.get(screen.SKIPPED_CHECKS)
+    assert skipped["check_id"] == "screening" and skipped["columns"] == []
+    assert any(g.startswith("The screening could not run") for g in _card_gaps(ws))
+
+
+def test_a_refresh_puts_the_gap_of_a_check_that_broke_and_takes_an_older_one_away(tmp_path):
+    _, ws = prepared(tmp_path)
+    broke = {"check_id": "positivity", "columns": ["x"], "reason": "check_failed"}
+    screen.record(ws, {"screening": {"findings": [], "not_applicable": [broke]}})
+    (gap,) = [g for g in _card_gaps(ws) if g.startswith("The screening check")]
+    assert "positivity" in gap and "check_failed" in gap
+    estimated = {"check_id": "little_mcar", "columns": ["a"], "reason": "not_estimable"}
+    screen.record(ws, {"screening": {"findings": [], "not_applicable": [estimated]}})
+    (gap,) = [g for g in _card_gaps(ws) if g.startswith("The screening check")]
+    assert "little_mcar" in gap
+    screen.record(ws, {"screening": {"findings": [], "not_applicable": []}})
+    assert not [g for g in _card_gaps(ws) if g.startswith("The screening check")]
+
+
+def _uncompared(ws) -> list[dict]:
+    names = set(screen.MEASUREMENT_ANOMALIES)
+    return [s for s in ws.get(screen.SKIPPED_CHECKS) if s["check_id"] in names]
+
+
+def test_the_numeric_columns_past_the_compared_ones_are_named_and_a_refresh_keeps_them(
+    tmp_path, monkeypatch
+):
+    frame = _table()
+    ctx, ws = prepared(
+        tmp_path,
+        validation=False,
+        primary=frame.to_csv(index=False).encode(),
+        settings={"numeric_compare_max": 2},
+    )
+    found = _uncompared(ws)
+    assert {s["check_id"] for s in found} == set(screen.MEASUREMENT_ANOMALIES)
+    assert all(s["columns"] == ["z", "w"] for s in found)
+    _with_question(ws)
+    _serving(monkeypatch, frame)
+    screen.refresh(ctx, ws)
+    assert _uncompared(ws) == found
+
+
+def test_a_table_too_short_for_the_anomalies_of_measurement_names_every_numeric_column(tmp_path):
+    _, ws = _prepared(tmp_path, _table().iloc[:25])
+    assert {tuple(s["columns"]) for s in _uncompared(ws)} == {("x", "y", "z", "w")}
+    (tmp_path / "long").mkdir()
+    _, long = _prepared(tmp_path / "long", _table(), fresh=True)
+    assert _uncompared(long) == []  # positive control: a table long enough names none
+
+
+def test_a_small_count_of_changed_text_cells_is_hidden_in_the_anomaly(tmp_path):
+    frame = _table().assign(label=["plain"] * 798 + ["curly’s", "odd space"])
+    _, ws = _prepared(tmp_path, frame)
+    (variant,) = [a for a in ws.get("anomalies") if a["kind"] == "text_variants"]
+    assert variant["counts"] == {"n_changed": None}
+    (tmp_path / "many").mkdir()
+    many = _table().assign(label=["plain"] * 790 + ["curly’s"] * 10)
+    _, shown = _prepared(tmp_path / "many", many, fresh=True)
+    (variant,) = [a for a in shown.get("anomalies") if a["kind"] == "text_variants"]
+    assert variant["counts"] == {"n_changed": 10}  # positive control: a count of min_cell shows
 
 
 def test_the_card_records_only_a_check_that_broke():

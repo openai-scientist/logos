@@ -16,14 +16,16 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET, ExtraSource
+from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET, ExtraSource, TableCall
 from logos_contract.actions import Presence
 from logos_contract.artifacts import AccessRecord, Disclosure, Split, Variable
 from logos_contract.case import IntentKind
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace, policy_for
 from logos_tables.harmonise import is_numeric, level_set
+from logos_tables.numeric_anomalies import NEAR_COPY_ROWS
 from logos_tables.profiling import profile, repeat_gaps, repeated_units
+from logos_tables.quality import suppress_counts
 from logos_tables.reading import Loaded
 from pydantic import ValidationError
 
@@ -43,6 +45,9 @@ from logos_dataset.sensitive import code_marks
 from logos_dataset.workspace import LIMIT_FIELDS, PRIMARY, put, put_anomalies
 
 NORMALISATION = "straight quotes, plain spaces, single spacing, no edge whitespace"
+#: Why the anomalies of measurement were not looked for in some numeric columns.
+_TOO_FEW_ROWS = "too_few_rows"  # they compare at least NEAR_COPY_ROWS rows
+_NOT_COMPARED = "past numeric_compare_max"  # only the first columns in file order are compared
 DOCUMENTATION = "documentation"  # the role of an extra source that is not a table
 
 
@@ -257,7 +262,8 @@ def _read_documents(
     card = ws.get("data_card")
     if path is not None and primary.filename.lower().endswith(".zip"):
         codebook = (card.get("source") or {}).get("codebook")
-        found, zip_gaps = documents.members_of_zip(path, codebook, max_bytes)
+        columns = [v["name"] for v in card["variables"]]
+        found, zip_gaps = documents.members_of_zip(path, codebook, max_bytes, columns)
         members += found
         gaps += zip_gaps
     records, unread = documents.stored(members, ctx.settings.document_max_chars)
@@ -271,6 +277,9 @@ _WITHOUT_ANSWER: dict[str, dict[str, Any]] = {
     "missingness": {},
     "text_variants": {"variants": []},
 }
+_RUNNER_FAILED = "RUNNER_FAILED"  # the code of ``local.run_job`` for a job that failed
+#: The answer of a call whose job the runner failed. It names no cell.
+_RUNNER_LOST = {"error": "the runner could not compute this answer"}
 
 
 def _survey(
@@ -282,46 +291,68 @@ def _survey(
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Quality and candidate keys of every source; for the primary also its hash, the numeric
     oddities, the text variants and the screening, with the gaps of the answers the output firewall
-    withheld. One job when the table is on a runner. The anomaly
-    answers can be left out with a gap. Quality, keys and hash are what every later step and the
-    recipe's provenance stand on, so a withheld one ends the stage with ``TableAnswerWithheld``."""
+    withheld or the runner could not compute. Quality, keys and hash are what every later step and
+    the recipe's provenance stand on: they go in one job when the table is on a runner, and a
+    withheld one ends the stage with ``TableAnswerWithheld``. Each other answer goes in a job of its
+    own, because a runner fails the whole job of an answer its firewall stops; it can be left out
+    with a gap."""
     s = ctx.settings
     calls = [
         tables.call("quality", min_cell=s.min_cell, identifiers=identifiers),
         tables.call("keys", columns=identifiers),
     ]
+    optional: list[TableCall] = []
     if source_id == PRIMARY:
         numeric = [v.name for v in variables if v.type == "numeric"]
-        calls += [
-            tables.call("hash"),
+        codes = {v.name: v.missing_values for v in variables if v.missing_values}
+        calls.append(tables.call("hash"))
+        optional = [
             tables.call(
                 "missingness",
                 numeric=numeric,
                 min_cell=s.min_cell,
                 identifiers=identifiers,
-                missing_codes={v.name: v.missing_values for v in variables if v.missing_values},
+                missing_codes=codes,
                 max_columns=s.numeric_compare_max,
                 outlier_distance=s.outlier_distance,
                 skew_max=s.skew_max,
             ),
             tables.call("text_variants"),
             screen.screening_call(
-                s, numeric, [v.name for v in variables if v.type == "date"], identifiers
+                s, numeric, [v.name for v in variables if v.type == "date"], identifiers, codes
             ),
         ]
+    answered = tables.answered(ctx, ws, source_id, calls)
+    answered += [_optional_answer(ctx, ws, source_id, c) for c in optional]
     answers: list[dict[str, Any]] = []
     gaps: list[str] = []
-    for asked, answer in zip(calls, tables.answered(ctx, ws, source_id, calls), strict=True):
-        if not tables.is_withheld(answer) or asked.op == "screening":
-            # a withheld screening goes on as it is: ``screen`` publishes it as a screening that
-            # could not run, with its reason, where a stand-in would read as a clean one
+    for asked, answer in zip([*calls, *optional], answered, strict=True):
+        lost = answer == _RUNNER_LOST
+        if not (tables.is_withheld(answer) or lost) or asked.op == "screening":
+            # a screening with no answer goes on as it is: ``screen`` publishes it as a screening
+            # that could not run, with its reason, where a stand-in would read as a clean one
             answers.append(answer)
         elif asked.op in _WITHOUT_ANSWER:
             answers.append(_WITHOUT_ANSWER[asked.op])
-            gaps.append(f"The output firewall withheld the {asked.op} answer: no anomaly from it.")
+            who = "The runner could not compute" if lost else "The output firewall withheld"
+            gaps.append(f"{who} the {asked.op} answer: no anomaly from it.")
         else:
             raise tables.TableAnswerWithheld(source_id)
     return answers, gaps
+
+
+def _optional_answer(
+    ctx: RunContext, ws: Workspace, source_id: str, call: TableCall
+) -> dict[str, Any]:
+    """The answer of one call the stage can go on without, in a job of its own: a job the runner
+    failed (its firewall stopped the answer, or it broke) is ``_RUNNER_LOST``."""
+    try:
+        (answer,) = tables.answered(ctx, ws, source_id, [call])
+    except StepError as error:
+        if error.code != _RUNNER_FAILED:
+            raise
+        return dict(_RUNNER_LOST)
+    return answer
 
 
 def _found_units(variables: list[Variable], quality: dict[str, Any]) -> list[dict[str, Any]]:
@@ -389,7 +420,6 @@ def _primary(
         *_found_unit_gaps(read.variables, surveyed["quality"]),
         *limit_gaps,
         *withheld,
-        *screen.card_gaps(screened),
     ]
     card = build_card(
         loaded,
@@ -424,6 +454,7 @@ def _primary(
     texts = [
         {
             **v,
+            "counts": suppress_counts(v["counts"], ctx.settings.min_cell),
             "text": f"{v['columns'][0]} holds text with curly quotes or odd spaces: one answer "
             "may count as two levels until a normalise_text step cleans it",
         }
@@ -434,6 +465,12 @@ def _primary(
     screen.record(ws, screened)
     if missing is _WITHOUT_ANSWER["missingness"]:
         screen.note_unchecked_anomalies(ws)
+        return
+    numeric = [v.name for v in read.variables if v.type == "numeric"]
+    if read.info.rows < NEAR_COPY_ROWS:
+        screen.note_uncompared(ws, numeric, _TOO_FEW_ROWS)
+    elif past := numeric[ctx.settings.numeric_compare_max :]:
+        screen.note_uncompared(ws, past, _NOT_COMPARED)
 
 
 def _pairs_by_name(ctx: RunContext, ws: Workspace, source: str, names: list[str]) -> list[dict]:

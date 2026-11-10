@@ -3,26 +3,7 @@ from logos_contract.handoff import Fitness, SplitKind
 
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.split import SplitDecision
-from logos_dataset.derived import open_anomalies, repeated_of
-
-
-def test_a_documented_measure_clears_the_assumed_measure_and_a_model_guess_does_not():
-    anomalies = [
-        {"kind": "measure_assumed", "columns": ["a"]},
-        {"kind": "measure_assumed", "columns": ["b"]},
-        {"kind": "measure_assumed", "columns": ["c"]},
-        {"kind": "outside_scope", "columns": ["a"]},
-    ]
-    dictionary = [
-        {"column": "a", "source_marks": {"measure": "codebook"}},
-        {"column": "b", "source_marks": {"measure": "model"}},
-        {"column": "c", "source_marks": {"measure": "file"}},
-    ]
-    assert open_anomalies(anomalies, dictionary) == [
-        {"kind": "measure_assumed", "columns": ["b"]},
-        {"kind": "outside_scope", "columns": ["a"]},
-    ]
-
+from logos_dataset.derived import repeated_of
 
 OK = SplitDecision(kind=SplitKind.three_way, fractions={}, sizes={}, required_n=786, reason="ok")
 FEW = SplitDecision(
@@ -39,11 +20,15 @@ FEW = SplitDecision(
 SETTLED = {"sampling": "census", "represents": "yes", "confirmed": True}
 
 
-def qmap(**coverage):
+def qmap(by="researcher", **coverage):
     return [
-        {"kind": "exposure", "coverage": coverage.get("exposure", "exact"), "column": "e"},
-        {"kind": "outcome", "coverage": coverage.get("outcome", "exact"), "column": "o"},
-        {"kind": "covariate", "coverage": coverage.get("covariate", "exact"), "column": "c"},
+        {
+            "kind": kind,
+            "coverage": coverage.get(kind, "exact"),
+            "column": kind[0],
+            "coverage_by": by,
+        }
+        for kind in ("exposure", "outcome", "covariate")
     ]
 
 
@@ -51,10 +36,17 @@ def test_fit():
     assert fitness(qmap(), SETTLED, [], OK) == (Fitness.fit, [], [])
 
 
-def test_dropped_duplicate_rows_are_a_limit_that_states_how_many():
-    verdict, reasons, rules = fitness(qmap(), SETTLED, [], OK, duplicates_dropped=121)
-    assert verdict == Fitness.fit_with_limits and rules == ["duplicates_dropped"]
-    assert "121 rows" in reasons[0]
+@pytest.mark.parametrize("coverage", ["exact", "derived"])
+@pytest.mark.parametrize("by", ["agent", None], ids=["agent", "no_mark"])
+def test_a_coverage_the_researcher_did_not_approve_keeps_a_limit(coverage, by):
+    verdict, reasons, rules = fitness(qmap(by=by, exposure=coverage), SETTLED, [], OK)
+    assert verdict == Fitness.fit_with_limits and rules == ["coverage_unconfirmed"]
+    assert "has not approved" in reasons[0]
+
+
+def test_a_proxy_states_its_own_limit_and_no_second_one_for_the_coverage():
+    rules = fitness(qmap(by="agent", exposure="proxy", outcome="proxy"), SETTLED, [], OK)[2]
+    assert rules == ["proxy"]
 
 
 def test_not_fit_on_exposure_gap_or_few_rows():

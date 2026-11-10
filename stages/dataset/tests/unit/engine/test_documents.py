@@ -98,7 +98,7 @@ def test_a_zip_gives_its_texts_and_its_codebook_but_no_other_table(tmp_path):
             "__MACOSX/._notes.md": b"junk",
         },
     )
-    found, gaps = documents.members_of_zip(path, "book.csv", 1000)
+    found, gaps = documents.members_of_zip(path, "book.csv", 1000, [])
     assert gaps == []
     assert {(m.filename, m.kind) for m in found} == {
         ("book.csv", "codebook"),
@@ -108,7 +108,7 @@ def test_a_zip_gives_its_texts_and_its_codebook_but_no_other_table(tmp_path):
 
 def test_a_zip_member_above_the_limit_is_a_gap(tmp_path):
     path = _zip_with(tmp_path, {"data.csv": b"a\n1\n", "notes.txt": b"x" * 50})
-    found, gaps = documents.members_of_zip(path, None, 10)
+    found, gaps = documents.members_of_zip(path, None, 10, [])
     assert found == [] and "too large" in gaps[0]
 
 

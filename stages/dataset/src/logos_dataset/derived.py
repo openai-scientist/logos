@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Collection
 from typing import Any
 
 from logos_contract import TableRecipe
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import Fitness
 from logos_contract.handoff_dataset import (
+    TIME_TIERS,
     Claim,
     Finding,
     PairFitness,
@@ -20,27 +23,27 @@ from logos_contract.handoff_dataset import (
 )
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
-from logos_tables.checks import DataCheck, compile_dictionary
+from logos_tables.checks import DataCheck, compile_dictionary, level_text
 from logos_tables.quality import suppress_counts
-from logos_tables.recipe import DROP_DUPLICATES, RecipeStep
+from logos_tables.recipe import KEEP_WORD, RecipeStep, kept_words
 from logos_tables.split import PART_NAMES, coarsest_unit
 
-from logos_dataset import tables
+from logos_dataset import screen, tables
+from logos_dataset.card import after_recipe
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.pair_fitness import (
     PairFacts,
     covariates_of,
     pair_fitness,
     pairs_of,
-    reads_levels,
 )
+from logos_dataset.data.recipe import CUT_BY, PLAUSIBILITY, SUSPICION_KINDS, UNCONFIRMED_RULE
 from logos_dataset.data.split import SplitDecision, decide_split
-from logos_dataset.screen import skipped_for_pairs
 from logos_dataset.workspace import (
     MARKS,
     PRIMARY,
-    TIME_TIERS,
     anomalies_of,
+    declared_outcomes,
     dictionary_of,
     findings_of,
     is_exploring,
@@ -62,16 +65,11 @@ ANOMALY_KIND = {
     "not_missing": "missing",
 }
 #: The sources whose rule may change a value. A rule only a model states is a reading; a rule marked
-#: file describes the values the file holds, so a value that fails it contradicts the mark.
-CUT_SOURCES = ("codebook", "researcher", "code")
-#: The anomaly kind of a failing check whose rule has none of those sources: a finding, which no
-#: recipe step and no plan requirement answers.
-PLAUSIBILITY = "plausibility"
-#: The anomalies that are a statistical doubt about values, kept and analysed both ways.
-SUSPICION_KINDS = ("suspect_code", "extreme_values")
+#: file describes the values the file holds, so a value that fails it contradicts the mark; a rule
+#: marked codebook is a model's reading of a document, a proposal until the researcher confirms it.
+CUT_SOURCES = ("researcher",)
 PART_LABELS = {name: code for code, name in PART_NAMES.items()}
-#: The workspace object that keeps each check ``replace_check`` replaced, for the recipe alone.
-REPLACED_CHECKS = "replaced_checks"
+_RULE_KEYS = ("id", "kind", "columns", "params", "source_mark")
 _QUALITY_KINDS = {"validity": ("range", "levels"), "consistency": ("not_greater", "unique")}
 
 
@@ -84,26 +82,51 @@ def digest(value: Any) -> str:
 
 
 def all_checks(ws: Workspace) -> list[DataCheck]:
-    """Every check a recipe step may cite: the live ones and those ``replace_check`` replaced."""
-    live = (ws.get("data_checks") or {}).get("checks", [])
-    return [DataCheck.model_validate(c) for c in [*live, *(ws.get(REPLACED_CHECKS) or [])]]
+    """Every check a recipe step may cite: the checks that stand now. A step that cut by a check
+    that was replaced or changed has left the recipe (``withdraw_stale_steps``)."""
+    return [DataCheck.model_validate(c) for c in (ws.get("data_checks") or {}).get("checks", [])]
 
 
 def proposed_checks(ws: Workspace) -> list[dict[str, Any]]:
     return [c for c in (ws.get("data_checks") or {}).get("checks", []) if c["origin"] == "proposed"]
 
 
-def _with_origin(check: DataCheck, origin: str) -> dict[str, Any]:
+def check_entry(check: DataCheck, origin: str) -> dict[str, Any]:
+    """A check as the workspace stores it, with where it came from."""
     return {**check.model_dump(mode="json"), "origin": origin}
 
 
+def kept_words_only(steps: list[dict[str, Any]]) -> TableRecipe:
+    """The steps that keep a word as an answer: a table read with them is the table as read, with
+    those words as values. A step that cuts a value cites a check run on this table."""
+    return TableRecipe(steps=[s for s in steps if s["kind"] == KEEP_WORD])
+
+
+def _runnable(entry: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in entry.items() if k not in ("origin", "evidence")}
+
+
+def _runs_of(ctx: RunContext, ws: Workspace, checks: list[dict[str, Any]]) -> dict[str, Any]:
+    steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
+    return tables.ask_one(ctx, ws, PRIMARY, "checks", kept_words_only(steps), checks=checks)["runs"]
+
+
+def reads_no_row(ctx: RunContext, ws: Workspace, entry: dict[str, Any]) -> bool:
+    """Whether the check reads no row of the table checks run on; nothing is stored or changed."""
+    return _runs_of(ctx, ws, [_runnable(entry)])[entry["id"]].get("rows_checked") == 0
+
+
 def run_checks(
-    ctx: RunContext, ws: Workspace, proposed: list[dict[str, Any]] | None = None
+    ctx: RunContext,
+    ws: Workspace,
+    proposed: list[dict[str, Any]] | None = None,
+    columns_changed: Collection[str] = (),
 ) -> None:
-    """Compile the dictionary, add the proposed checks and run every one that is new or changed
-    on the primary table. A failing check is an anomaly; the quality profile follows the runs."""
+    """Compile the dictionary, add the proposed checks and run every one that is new, changed or
+    on one of ``columns_changed`` on the primary table with the words the recipe keeps. A failing
+    check is an anomaly; the quality profile follows the runs."""
     keep = proposed_checks(ws) if proposed is None else proposed
-    compiled = [_with_origin(c, "dictionary") for c in compile_dictionary(dictionary_of(ws))]
+    compiled = [check_entry(c, "dictionary") for c in compile_dictionary(dictionary_of(ws))]
     taken = {c["id"] for c in compiled}
     entries = compiled + [c for c in keep if c["id"] not in taken]
     before = ws.get("data_checks") or {}
@@ -112,12 +135,13 @@ def run_checks(
     fresh = []
     for entry in entries:
         prior = (before.get("runs") or {}).get(entry["id"])
-        if prior is not None and old.get(entry["id"]) == entry:
+        changed = set(entry["columns"]) & set(columns_changed)
+        if prior is not None and old.get(entry["id"]) == entry and not changed:
             runs[entry["id"]] = prior
         else:
-            fresh.append({k: v for k, v in entry.items() if k not in ("origin", "evidence")})
+            fresh.append(_runnable(entry))
     if fresh:
-        runs.update(tables.ask_one(ctx, ws, PRIMARY, "checks", checks=fresh)["runs"])
+        runs.update(_runs_of(ctx, ws, fresh))
     put(ws, "data_checks", {"checks": entries, "runs": runs}, Actor.code)
     min_cell = limits_of(ws).min_cell
     found = [
@@ -126,12 +150,26 @@ def run_checks(
         if runs.get(e["id"], {}).get("failing")
     ]
     put_anomalies(ws, found, drop_prefix="check:")
-    put_findings(ws, [_rule_finding(a, runs) for a in found if a["kind"] == PLAUSIBILITY])
+    put_findings(
+        ws, [_rule_finding(a, runs) for a in found if a["kind"] in (PLAUSIBILITY, UNCONFIRMED_RULE)]
+    )
     quality = (ws.get("profile") or {}).get(PRIMARY)
     if quality is not None:
         profile = dict(ws.get("profile") or {})
         profile[PRIMARY] = fill_quality(quality, entries, runs)
         put(ws, "profile", profile, Actor.code)
+    _prune_requirements(ws)
+    withdraw_stale_steps(ctx, ws)
+
+
+def _prune_requirements(ws: Workspace) -> None:
+    """Drop each plan requirement whose anomaly is gone or no longer a rule with an authority
+    behind it: the rule it stood on was replaced, changed or lost the researcher."""
+    held = {a["id"] for a in anomalies_of(ws) if a["kind"] in CUT_BY}
+    stored = list(ws.get("plan_requirements") or [])
+    kept = [p for p in stored if p.get("anomaly_id") in held]
+    if len(kept) < len(stored):
+        put(ws, "plan_requirements", kept, Actor.code)
 
 
 def _rule_finding(anomaly: dict[str, Any], runs: dict[str, Any]) -> Finding:
@@ -165,7 +203,7 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
     answered = {step.cites for step in recipe_steps(ws)}
     counted = ws.get("pair_complete") or {}
     filled = counted.get("columns") or {}
-    variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}
+    variables = {v["name"]: v for v in cleaned_card(ws).get("variables", [])}
 
     def has_empty(column: str) -> bool:
         if column in filled and counted.get("rows") is not None:
@@ -191,7 +229,7 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
             column=column,
             kind=anomaly["kind"],
             reason=f"{column} holds values that look wrong to a statistical check; they stay in "
-            "the table because no codebook or researcher rules them out",
+            "the table because no rule the researcher confirmed rules them out",
             anomaly_id=anomaly["id"],
             value=str(anomaly["value"]) if anomaly["kind"] == "suspect_code" else None,
             distance=distance if anomaly["kind"] == "extreme_values" else None,
@@ -200,6 +238,22 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
         if anomaly["kind"] in SUSPICION_KINDS
         and _holds_rows(anomaly)
         and anomaly["id"] not in answered
+        for column in anomaly["columns"]
+        if column in asked
+    ]
+    rules = {c["id"]: c for c in (ws.get("data_checks") or {}).get("checks", [])}
+    requests += [
+        SensitivityRequest(
+            id=f"rule:{anomaly['id']}",
+            column=column,
+            kind=UNCONFIRMED_RULE,
+            reason=f"a codebook rules out some values of {column} but the researcher has not "
+            "confirmed the rule, so they stay in the table",
+            anomaly_id=anomaly["id"],
+            rule={k: rules[anomaly["id"].removeprefix("check:")][k] for k in ("kind", "params")},
+        )
+        for anomaly in anomalies_of(ws)
+        if anomaly["kind"] == UNCONFIRMED_RULE
         for column in anomaly["columns"]
         if column in asked
     ]
@@ -261,11 +315,17 @@ def _check_text(check: dict[str, Any], run: dict[str, Any], min_cell: int) -> st
     """What the failing check means, from its own rule and counts."""
     cols, params, kind = check["columns"], check.get("params") or {}, check["kind"]
     held = _held(run["failing"], run["rows_checked"], min_cell)
-    handled = (
-        "a cleaning recipe step or a plan requirement must handle them"
-        if check.get("source_mark") in CUT_SOURCES
-        else "no codebook or researcher states this rule, so the values stay and this is a finding"
-    )
+    if check.get("source_mark") in CUT_SOURCES:
+        handled = "a cleaning recipe step or a plan requirement must handle them"
+    elif check.get("source_mark") == "codebook":
+        handled = (
+            "a codebook states this rule but the researcher has not confirmed it, so the values "
+            "stay as a limit and are analysed both ways; only confirm_rule can make them change"
+        )
+    else:
+        handled = (
+            "no codebook or researcher states this rule, so the values stay and this is a finding"
+        )
     if kind == "range":
         lo, hi = params.get("min"), params.get("max")
         if lo is not None and hi is not None:
@@ -290,13 +350,23 @@ def _check_text(check: dict[str, Any], run: dict[str, Any], min_cell: int) -> st
     return f"{cols[0]} must not be missing, and {held} have no value"
 
 
+def _anomaly_kind(check: dict[str, Any]) -> str:
+    """The kind of a failing check. A failing rule only a model states is a finding, and a range or
+    levels rule from a codebook waits for the researcher; a codebook rule of another kind names no
+    value to cut, so it keeps its kind."""
+    kind, mark = ANOMALY_KIND[check["kind"]], check.get("source_mark")
+    if mark in CUT_SOURCES:
+        return kind
+    if mark == "codebook":
+        return UNCONFIRMED_RULE if kind == "validity" else kind
+    return PLAUSIBILITY
+
+
 def _anomaly(check: dict[str, Any], run: dict[str, Any], min_cell: int) -> dict[str, Any]:
     counts = {k: run[k] for k in ("failing", "below", "above") if run.get(k) is not None}
     return {
         "id": f"check:{check['id']}",
-        "kind": ANOMALY_KIND[check["kind"]]
-        if check.get("source_mark") in CUT_SOURCES
-        else PLAUSIBILITY,
+        "kind": _anomaly_kind(check),
         "columns": list(check["columns"]),
         "counts": counts,
         "text": _check_text(check, run, min_cell),
@@ -343,6 +413,152 @@ def recipe_of(ws: Workspace) -> TableRecipe:
     )
 
 
+def cleaned_card(ws: Workspace) -> dict[str, Any]:
+    """The data card as the table the recipe leaves reads, with the counts of that table for the
+    columns counted (``refresh_split``); the workspace keeps the card of the file as read."""
+    return after_recipe(
+        ws.get("data_card") or {},
+        (ws.get("cleaning_recipe") or {}).get("steps", []),
+        ws.get("pair_complete"),
+        limits_of(ws).high_missing,
+    )
+
+
+def declared_codes(ws: Workspace, columns: Collection[str]) -> dict[str, list[str]]:
+    """The codes the card of the cleaned table declares as no answer, for each of ``columns`` that
+    has one: a word the recipe keeps as an answer is not one of them."""
+    steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
+    card = after_recipe(ws.get("data_card") or {}, steps)
+    codes = {}
+    for v in card.get("variables", []):
+        if v["name"] in columns:
+            coded = [*v["missing_values"], *(x["value"] for x in v["values"] if x.get("missing"))]
+            codes[v["name"]] = list(dict.fromkeys(coded))
+    return {column: found for column, found in codes.items() if found}
+
+
+def complete_counts(
+    ctx: RunContext, ws: Workspace, recipe: TableRecipe, groups: list[list[str]], **more: Any
+) -> dict[str, Any]:
+    """The answer of the operation ``complete`` over the table ``recipe`` leaves, with every code
+    the file declares as no answer counted as an empty cell."""
+    named = {column for group in groups for column in group}
+    codes = declared_codes(ws, named)
+    return tables.ask_one(
+        ctx, ws, PRIMARY, "complete", recipe, groups=groups, missing_codes=codes, **more
+    )
+
+
+def rules_out(check: dict[str, Any], value: str) -> bool:
+    """Whether the range or levels rule of ``check`` excludes ``value``."""
+    params = check.get("params") or {}
+    if check["kind"] == "levels":
+        return level_text(value) not in {level_text(v) for v in params.get("allowed", [])}
+    if check["kind"] != "range":
+        return False
+    try:
+        number = float(value)
+    except ValueError:
+        return False
+    low, high = params.get("min"), params.get("max")
+    return (low is not None and number < low) or (high is not None and number > high)
+
+
+def rule_backs(ws: Workspace, column: str, value: str) -> bool:
+    """Whether a standing range or levels rule on ``column`` with an authority to cut rules
+    ``value`` out: only then may a suspect code be cut."""
+    stored = ws.get("data_checks") or {}
+    runs = stored.get("runs") or {}
+    return any(
+        c["id"] in runs
+        and c.get("source_mark") in CUT_SOURCES
+        and c["columns"] == [column]
+        and rules_out(c, value)
+        for c in stored.get("checks", [])
+    )
+
+
+def recipe_rules(ws: Workspace, steps: list[RecipeStep]) -> dict[str, dict[str, Any]]:
+    """The rule of every check a step cuts by, as it stands now; a check that does not stand has
+    none."""
+    live = {c["id"]: c for c in (ws.get("data_checks") or {}).get("checks", [])}
+    return {
+        s.check_id: {k: live[s.check_id].get(k) for k in _RULE_KEYS}
+        for s in steps
+        if s.kind == "set_invalid_missing" and s.check_id in live
+    }
+
+
+def store_recipe(ctx: RunContext, ws: Workspace, steps: list[RecipeStep]) -> str | None:
+    """Store ``steps`` as the recipe with the rules they cut by and the hash of the cleaned table,
+    decide the split again and, when the cleaned table changed, screen it again; the reason when a
+    step cannot apply, and nothing is stored."""
+    dumped = [s.model_dump(mode="json") for s in steps]
+    checks = [c.model_dump(mode="json") for c in all_checks(ws)]
+    # The table is read with the words the recipe keeps as answers, as every reader of the cleaned
+    # table reads it; applying a kept-word step changes nothing, so the hash covers it once.
+    words = kept_words_only(dumped)
+    hashed = tables.ask_one(ctx, ws, PRIMARY, "recipe", words, steps=dumped, checks=checks)
+    if "error" in hashed:
+        return str(hashed["error"])
+    before = ws.get("cleaning_recipe") or {}
+    kept_before = kept_words(before.get("steps", []))
+    kept_now = kept_words(dumped)
+    put(
+        ws,
+        "cleaning_recipe",
+        {
+            "steps": dumped,
+            "rules": recipe_rules(ws, steps),
+            "hash": hashed["hash"],
+            "replayed_hash": hashed["replayed_hash"],
+            "steps_digest": digest(dumped),
+            "rows": hashed["rows"],
+        },
+    )
+    words_changed = {c for c in (*kept_before, *kept_now) if kept_before.get(c) != kept_now.get(c)}
+    if words_changed:
+        run_checks(ctx, ws, columns_changed=words_changed)
+    if hashed["hash"] == before.get("hash"):
+        refresh_split(ctx, ws)
+    else:
+        refresh_split_and_findings(ctx, ws)
+    return None
+
+
+def stale_steps(ws: Workspace) -> list[RecipeStep]:
+    """The steps that cut by a rule other than the one they were written on: the check they cut by
+    was replaced, changed or lost the researcher, or no confirmed rule now rules out the suspect
+    code they cut."""
+    stored = (ws.get("cleaning_recipe") or {}).get("rules") or {}
+    steps = recipe_steps(ws)
+    now = recipe_rules(ws, steps)
+    by_id = {a["id"]: a for a in anomalies_of(ws)}
+    stale = []
+    for step in steps:
+        if step.kind == "set_invalid_missing" and now.get(step.check_id or "") != stored.get(
+            step.check_id or ""
+        ):
+            stale.append(step)
+        cited = by_id.get(step.cites) or {}
+        if (
+            step.kind == "set_missing_codes"
+            and cited.get("kind") == "suspect_code"
+            and not rule_backs(ws, step.column, str(cited.get("value")))
+        ):
+            stale.append(step)
+    return stale
+
+
+def withdraw_stale_steps(ctx: RunContext, ws: Workspace) -> list[RecipeStep]:
+    """Take the stale steps out of the recipe, so no value is cut by a rule that was not the one
+    the step was checked against; their anomalies, if they still fail, wait for a new answer."""
+    stale = stale_steps(ws)
+    if stale:
+        store_recipe(ctx, ws, [s for s in recipe_steps(ws) if s not in stale])
+    return stale
+
+
 # -- the split -----------------------------------------------------------------------------------
 
 
@@ -370,6 +586,7 @@ def split_inputs(ws: Workspace) -> dict[str, Any]:
         "recipe": recipe.get("hash"),
         "unit": split_unit(ws),
         "analysis_unit": analysis_unit(ws),
+        "outcomes": sorted(declared_outcomes(ws)),
     }
 
 
@@ -387,31 +604,37 @@ def decide(ws: Workspace, n_rows: int, n_complete: int) -> SplitDecision:
         limits.split_power,
         ws.get("repeated_units") or [],
         limits.split_min_units,
+        limits.min_cell,
     )
 
 
 def refresh_split(ctx: RunContext, ws: Workspace) -> None:
-    """Decide the split again from the cleaned table and the question map, and store it with the
-    digest of its mask. Nothing is stored while the question map names no column."""
+    """Count the filled cells and the levels of the cleaned table for the columns of the question
+    map and of the recipe, decide the split again and store it with the digest of its mask. No
+    split is stored while the question map names no column."""
     columns = question_columns(ws)
-    if not columns:
+    stepped = {s.column for s in recipe_steps(ws)} - set(columns)
+    counted_columns = [*columns, *sorted(stepped)]
+    if not counted_columns:
         return
     rows = question_rows(ws)
     pairs = pairs_of(rows)
     groups = [
         columns,
         *([e, o, *covariates_of(rows, e, o)] for e, o in pairs),
-        *([c] for c in columns),
+        *([c] for c in counted_columns),
     ]
     variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}
-    counted = tables.ask_one(
+    named = [c for c in columns if c in variables]
+    counted = complete_counts(
         ctx,
         ws,
-        PRIMARY,
-        "complete",
         recipe_of(ws),
-        groups=groups,
-        per_level=[c for c in columns if reads_levels(variables.get(c))],
+        groups,
+        # a number counts its rows, unless the cleaned table leaves it two levels
+        per_level=[c for c in named if variables[c]["measure"] not in NUMERIC_MEASURES],
+        two_level=[c for c in named if variables[c]["measure"] in NUMERIC_MEASURES],
+        distinct=counted_columns,
         min_cell=limits_of(ws).min_cell,
     )
     if "error" in counted:
@@ -419,7 +642,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
     n_rows, n_complete = counted["rows"], counted["complete"][0]
     by_pair = counted["complete"][1 : 1 + len(pairs)]
     held = [[e, o, n] for (e, o), n in zip(pairs, by_pair, strict=True)]
-    filled = dict(zip(columns, counted["complete"][1 + len(pairs) :], strict=True))
+    filled = dict(zip(counted_columns, counted["complete"][1 + len(pairs) :], strict=True))
     put(
         ws,
         "pair_complete",
@@ -428,11 +651,15 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
             "pairs": held,
             "columns": filled,
             "level_counts": counted.get("per_level", {}),
+            "distinct": counted.get("distinct", {}),
         },
         Actor.code,
     )
+    if not columns:
+        return
     decision = decide(ws, n_rows, n_complete)
     sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
+    outcomes = declared_outcomes(ws)
     split = tables.ask_one(
         ctx,
         ws,
@@ -444,6 +671,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
             "seed_sha256": sha,
             "fractions": decision.fractions,
             "unit_column": decision.unit_column,
+            "outcomes": outcomes,
         },
     )
     if "error" in split:
@@ -460,6 +688,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
             "parts": parts,
             "mask_digest": mask,
             "overlap": split.get("overlap"),
+            "outcomes": outcomes,
             "analysis_unit": analysis_unit(ws),
             "inputs": split_inputs(ws),
         },
@@ -468,6 +697,16 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
 
 
 # -- fitness -------------------------------------------------------------------------------------
+
+
+def refresh_split_and_findings(ctx: RunContext, ws: Workspace) -> None:
+    """Decide the split again and screen the cleaned table again. The findings of the last
+    screening read a table or a question that no longer stands, so they are replaced whatever
+    happens to the split."""
+    try:
+        refresh_split(ctx, ws)
+    finally:
+        screen.refresh(ctx, ws)
 
 
 def decision_of(split: dict[str, Any]) -> SplitDecision:
@@ -480,7 +719,12 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
     and the source attributes exist."""
     split, attributes = ws.get("split"), ws.get("source_attributes")
     rows = [
-        {"kind": r["kind"], "coverage": r["coverage"], "column": r.get("column")}
+        {
+            "kind": r["kind"],
+            "coverage": r["coverage"],
+            "column": r.get("column"),
+            "coverage_by": r.get("coverage_by"),
+        }
         for r in question_rows(ws)
     ]
     if not rows or split is None or attributes is None:
@@ -491,8 +735,7 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
         ws.get("plan_requirements") or [],
         decision_of(split),
         repeated_of(ws.get("repeated_units"), dictionary_of(ws)),
-        open_anomalies(anomalies_of(ws), dictionary_of(ws)),
-        duplicates_dropped(ws),
+        anomalies_of(ws),
     )
 
 
@@ -528,47 +771,20 @@ def pair_fitness_of(ws: Workspace) -> list[PairFitness]:
                 {"kind": r["kind"], "coverage": r["coverage"], "column": r.get("column")}
                 for r in question_rows(ws)
             ],
-            variables={v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])},
+            variables={v["name"]: v for v in cleaned_card(ws).get("variables", [])},
             complete={(e, o): n for e, o, n in counted.get("pairs", [])},
             level_counts=counted.get("level_counts", {}),
             n_rows=counted.get("rows"),
             confirmation_share=((ws.get("split") or {}).get("fractions") or {}).get("confirmation"),
             findings=[Finding.model_validate(f) for f in findings_of(ws)],
-            timeline=timeline_of(ws),
             attributes=ws.get("source_attributes") or {},
             repeated=ws.get("repeated_units") or [],
             time_columns=repeated_of(None, dictionary_of(ws))["time_columns"],
             analysis_unit=analysis_unit(ws),
-            skipped_checks=skipped_for_pairs(ws),
+            skipped_checks=screen.skipped_for_pairs(ws),
         ),
         limits_of(ws),
     )
-
-
-def duplicates_dropped(ws: Workspace) -> int:
-    """The rows the recipe drops as exact repeats: the rows of the file less the rows left."""
-    if not any(s.kind == DROP_DUPLICATES for s in recipe_steps(ws)):
-        return 0
-    primary = next((s for s in sources_of(ws) if s["id"] == PRIMARY), None)
-    left = (ws.get("cleaning_recipe") or {}).get("rows")
-    return max(primary["rows"] - left, 0) if primary and left is not None else 0
-
-
-def open_anomalies(
-    anomalies: list[dict[str, Any]], dictionary: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """The anomalies that still limit the verdict: a measure stated by the file or a codebook is
-    no longer assumed; a measure the model chose still is."""
-    documented = {
-        r["column"]
-        for r in dictionary
-        if (r.get("source_marks") or {}).get("measure") in ("file", "codebook")
-    }
-    return [
-        a
-        for a in anomalies
-        if a.get("kind") != "measure_assumed" or not set(a.get("columns", [])) <= documented
-    ]
 
 
 def repeated_of(

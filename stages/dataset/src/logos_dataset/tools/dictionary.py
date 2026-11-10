@@ -12,6 +12,7 @@ import copy
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType, Level
+from logos_contract.handoff_dataset import TIME_TIERS
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import (
@@ -36,9 +37,10 @@ from logos_dataset.tools.common import (
 from logos_dataset.workspace import (
     ATTRIBUTE_KEYS,
     PRIMARY,
-    TIME_TIERS,
     dictionary_of,
+    outcome_column,
     put,
+    question_rows,
     row_of,
 )
 
@@ -162,9 +164,17 @@ def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
             row["source_marks"] = {**row["source_marks"], "measure": "model"}
         rows[name] = _with_time_axis(row, log)
     waived = _unit_waived(ws)
-    no_unit = [n for n in names if n in log.answered and _lacks_unit(rows[n], waived)]
-    card["gaps"] = list(dict.fromkeys([*card["gaps"], *log.gaps]))
-    if log.replies and describe.ACCESS not in card["access"]:
+    # a unit that was sent and refused is no statement that the values have none: it stays a gap
+    no_unit = [
+        n
+        for n in names
+        if n in log.answered and n not in log.refused_units and _lacks_unit(rows[n], waived)
+    ]
+    # a column answered now drops the gap an earlier failed call left on it
+    answered = tuple(f"describe: {n}:" for n in log.answered)
+    kept = [g for g in card["gaps"] if not g.startswith(answered)]
+    card["gaps"] = list(dict.fromkeys([*kept, *log.gaps]))
+    if log.answered and describe.ACCESS not in card["access"]:  # a kept part is model text too
         card["access"].append(describe.ACCESS)
     put(ws, "data_card", card, Actor.agent)
     put(ws, "dictionary", list(rows.values()), Actor.agent)
@@ -269,6 +279,8 @@ def _lowered(ws: Workspace, args: SetRowArgs, row: dict[str, Any]) -> tuple[SetR
         return args, None
     what = "the rule stays marked model and cuts nothing"
     note = documents.rule_note(ws, args.quote or "", [args.column], what, **_held_rule(args, row))
+    if note is None and args.unique and not documents.states_unique(args.quote or ""):
+        note = f"this passage does not say that each value is unique, so {what}"
     if note is None:
         return args, None
     return args.model_copy(update={"rule_source": "model", "quote": None}), note
@@ -293,13 +305,36 @@ def _time_refusal(ctx: RunContext, ws: Workspace, args: SetRowArgs) -> str | Non
     )
 
 
+_NUMERIC_TYPES = ("numeric", "ordinal")
+
+
+def _profiled_type(ws: Workspace, column: str) -> str | None:
+    """The type the profile gave ``column``; none for an identifier, whose numbers are labels with
+    no unit or range."""
+    variables = (ws.get("data_card") or {}).get("variables", [])
+    found = next((v for v in variables if v["name"] == column), {})
+    return None if found.get("kind") == "identifier" else found.get("type")
+
+
+def _question_variables(ws: Workspace) -> set[str]:
+    """The exposure and outcome columns of the question map, and the chosen outcome."""
+    mapped = {r["column"] for r in question_rows(ws) if r["kind"] in ("exposure", "outcome")}
+    return (mapped | {outcome_column(ws)}) - {None}
+
+
 def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | None:
     ws = current_workspace()
-    given = args.model_fields_set - {"column"}
+    given = {f for f in args.model_fields_set - {"column"} if getattr(args, f) is not None}
     if not given:
         return "give at least one field to set"
     if args.meaning is not None and not 0 < len(args.meaning.strip()) <= _MEANING_MAX:
         return f"meaning has 1 to {_MEANING_MAX} characters"
+    if args.type not in (None, *_NUMERIC_TYPES) and _profiled_type(ws, args.column) == "numeric":
+        # a numeric column needs a unit and a range; another type would drop both unchecked
+        return (
+            f"{args.column} holds numbers in the file, so its type is numeric (ordinal for an "
+            "ordered scale); a code that stands for a category stays numeric and is a finding"
+        )
     if reason := _time_refusal(ctx, ws, args):
         return reason
     if _rules_given(args) and args.rule_source is None:
@@ -308,12 +343,18 @@ def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | No
         return "no codebook was read for this dataset; use file or model as the rule_source"
     if args.rule_source == "codebook" and (reason := _quote_refusal(ctx, ws, args, row)):
         return reason
-    if args.min is not None and args.max is not None and args.min > args.max:
-        return "min is above max"
+    held = _held_rule(args, row)
+    if held["low"] is not None and held["high"] is not None and held["low"] > held["high"]:
+        return "min is above max (with the bound the row already holds)"
     if refused := _rule_refusal(ws, args):
         return refused
     if args.role in ("exposure", "outcome") and args.column in cut_columns(ws):
         return f"the recipe already cuts values of {args.column}; a question column is never cut"
+    if args.role not in (None, "exposure", "outcome") and args.column in _question_variables(ws):
+        return (
+            f"the question map names {args.column} as an exposure or an outcome; change the map "
+            "to give it another role"
+        )
     scope = args.key_scope or row.get("key_scope")
     report = next(
         (
@@ -442,7 +483,8 @@ def _set_dictionary_row(ctx: RunContext, args: SetRowsArgs) -> dict[str, Any]:
             continue
         rows[entry.column] = _apply_row(ws, entry, row)
         if entry.time_quote and "time_claim" not in rows[entry.column]:
-            note = documents.not_about([entry.column], "the passage is not kept as its evidence")
+            unkept = documents.not_about([entry.column], "the passage is not kept as its evidence")
+            note = f"{note}; {unkept}" if note else unkept
         accepted.append({"column": entry.column, **({"note": note} if note else {})})
         reorder = reorder or bool({"unit", "type", "role"} & entry.model_fields_set)
         if entry.model_fields_set & set(_RULES):
@@ -473,6 +515,13 @@ def _runs_of(ws: Any, column: str) -> list[dict[str, Any]]:
 
 class ConfirmArgs(BaseModel):
     column: str
+
+
+def _describe_key(args: ConfirmArgs) -> str:
+    """The meaning to confirm, so the researcher approves what they read."""
+    row = row_of(current_workspace(), args.column) or {}
+    meaning = (row.get("meaning") or "").strip() or "no meaning is written yet"
+    return f"{args.column}: {meaning}"
 
 
 def _confirm_key_meaning(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
@@ -547,7 +596,10 @@ def _set_source_attributes(ctx: RunContext, args: AttributesArgs) -> dict[str, A
             "sampling": args.sampling,
             "larger_set": args.larger_set.strip(),
             "represents": args.represents,
-            "source_marks": {k: args.source for k in ATTRIBUTE_KEYS},
+            # code cannot tell whether a passage states these, so they stay the agent's reading;
+            # where it says they come from is shown to the researcher with the passage
+            "source_marks": {k: "model" for k in ATTRIBUTE_KEYS},
+            "stated_from": args.source,
             "confirmed": False,  # new statements are confirmed again
             **({"evidence": evidence} if evidence else {}),
         },
@@ -592,8 +644,11 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
     stored = current_workspace().get("source_attributes")
     if not stored:
         return "the source attributes (none are stated yet)"
-    marks = stored.get("source_marks") or {}
-    origin = _ORIGIN.get(marks.get("measurement", "model"), "the agent")
+    stated_from = stored.get("stated_from", "model")
+    origin = _ORIGIN.get(stated_from, "the agent")
+    if stated_from != "model":
+        origin += ", as the agent read it; code did not check it"
+    passage = (stored.get("evidence") or {}).get("quote")
     measurement = _MEASUREMENT.get(stored.get("measurement"), stored.get("measurement"))
     not_known = "unknown" in (stored.get("sampling"), stored.get("represents"))
     how_to_answer = (
@@ -601,8 +656,8 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
             "A statement above says 'not known' or 'none stated'. If you know the answer, "
             "answer no and type it, for example 'the sample is every student of one school'. "
             "If you do not know it "
-            "either, approve: the statement stays marked as not known and you make no claim "
-            "about the larger group."
+            "either, approve: each statement about the sample stays marked as not known, the "
+            "data card keeps it as not confirmed and you make no claim about the larger group."
         ]
         if not_known or not stored.get("larger_set")
         else []
@@ -616,6 +671,7 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
             "Sample stands for that group: "
             f"{_REPRESENTS.get(stored.get('represents'), stored.get('represents'))}.",
             f"These come from {origin}. They are a proposal until you confirm them.",
+            *([f'The passage cited: "{passage}"'] if passage else []),
             *how_to_answer,
         ]
     )
@@ -633,14 +689,36 @@ def _confirm_source_attributes(ctx: RunContext, args: ConfirmAttributesArgs) -> 
             "confirmed": False,
             "note": "the researcher did not answer, so the statements stay a proposal",
         }
+    open_ = _not_known(stored)
     confirmed = {
         **stored,
-        "confirmed": True,
-        "source_marks": {k: "researcher" for k in ATTRIBUTE_KEYS},
+        "confirmed": not open_,
+        "source_marks": {k: "model" if k in open_ else "researcher" for k in ATTRIBUTE_KEYS},
     }
-    # The researcher saw these statements in the question and approved them.
+    # The researcher saw these statements in the question and approved them. Approving a sample
+    # that is not known makes no claim about the larger group, so those statements stay open.
     put(ws, "source_attributes", confirmed, Actor.user)
-    return {"ok": True, "confirmed": True, **{k: confirmed.get(k) for k in ATTRIBUTE_KEYS}}
+    return {
+        "ok": True,
+        "confirmed": not open_,
+        **({"not_known": sorted(open_)} if open_ else {}),
+        **{k: confirmed.get(k) for k in ATTRIBUTE_KEYS},
+    }
+
+
+_SAMPLE_KEYS = ("sampling", "larger_set", "represents")
+
+
+def _not_known(stored: dict[str, Any]) -> set[str]:
+    """The statements about the sample that stay open when the researcher approves: all three
+    while the sampling or the representativeness is not known, or the larger set is not named. A
+    census is the whole set, so whether it represents that set is not open."""
+    census = stored.get("sampling") == "census"
+    unknown = stored.get("sampling") == "unknown" or (
+        stored.get("represents") == "unknown" and not census
+    )
+    unnamed = not stored.get("larger_set") and not census
+    return set(_SAMPLE_KEYS) if unknown or unnamed else set()
 
 
 def dictionary_tools() -> list[HarnessTool]:
@@ -648,10 +726,11 @@ def dictionary_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "describe_columns",
-                "Have a model write the meaning of columns that have none, from the data card "
-                "(names, labels, types, value counts; never a row). Plain code first, then one "
-                "call per batch of columns. With no columns it covers every column without a "
-                "meaning.",
+                "Have a model write the meaning, the time axis and the unit of columns, from "
+                "the data card (names, labels, types, value counts and summaries; never a row, "
+                "and no extreme value of an identifier). One call per batch of columns. With no "
+                "columns it covers every column without a meaning, a time axis (a key needs "
+                "none) or the unit of a numeric column.",
                 DescribeArgs,
                 _describe_columns,
                 mutates=True,
@@ -683,6 +762,7 @@ def dictionary_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             CONFIRM_KEY_MEANING.name,
+            describe=_describe_key,
         ),
         HarnessTool(
             Tool(

@@ -236,6 +236,12 @@ def as_researcher() -> Iterator[None]:
         _answered_by.reset(token)
 
 
+def confirmed(ctx: StubCtx, ws: Workspace, check_id: str) -> None:
+    """The researcher says the rule of ``check_id`` is true of the data: it may now cut a value."""
+    with as_researcher():
+        assert call(ctx, ws, "confirm_rule", check_id=check_id)["confirmed"] is True
+
+
 def one_row(ctx: StubCtx, ws: Workspace, **fields: Any) -> Any:
     """``set_dictionary_row`` with a single entry."""
     return call(ctx, ws, "set_dictionary_row", rows=[fields])

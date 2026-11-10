@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from logos_contract.artifacts import AccessRecord, DataCard, Disclosure, Split, Variable
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import Fitness
+from logos_tables.harmonise import normalise_text
 from logos_tables.profiling import is_merged, repeated_units
+from logos_tables.recipe import kept_words
 from logos_tables.split import coarsest_unit, make_split
 
 if TYPE_CHECKING:
@@ -65,6 +67,92 @@ def build_card(
         gaps=gaps,
         disclosure=disclosure,
     )
+
+
+# -- the card of the cleaned table -------------------------------------------------------
+
+
+def _ranks_before(entry: Mapping[str, Any], count: int | None) -> bool:
+    """Whether a level of ``count`` rows goes before ``entry``: the card lists levels most frequent
+    first, then the merged entry, then the missing codes."""
+    held = entry.get("count")
+    return bool(entry.get("missing")) or held is None or (count is not None and held < count)
+
+
+def _with_kept_word(variable: dict[str, Any], word: str) -> dict[str, Any]:
+    """``variable`` with ``word`` as a level instead of a missing code. A card that lists no other
+    level of the column lists none: a level listed alone makes every other value unlisted."""
+    values = variable["values"]
+    entry = next((x for x in values if x["value"] == word and x.get("missing")), None)
+    rest = [x for x in values if x is not entry]
+    if entry is not None and any(not x.get("missing") for x in rest):
+        at = next(
+            (i for i, x in enumerate(rest) if _ranks_before(x, entry.get("count"))), len(rest)
+        )
+        rest = [*rest[:at], {**entry, "missing": False}, *rest[at:]]
+    codes = [c for c in variable["missing_values"] if c != word]
+    source = variable.get("missing_source") if codes else None
+    return {**variable, "values": rest, "missing_values": codes, "missing_source": source}
+
+
+def _with_tidied_text(variable: dict[str, Any]) -> dict[str, Any]:
+    """``variable`` spelled as a ``normalise_text`` step leaves its cells: levels that now read
+    alike are one level, whose count is withheld when one of theirs is."""
+    entries: dict[tuple[str, bool], dict[str, Any]] = {}
+    for entry in variable["values"]:
+        value = entry["value"] if is_merged(entry["value"]) else normalise_text(entry["value"])
+        key = (value, bool(entry.get("missing")))
+        if key not in entries:
+            entries[key] = {**entry, "value": value}
+            continue
+        held = entries[key]
+        counts = (held.get("count"), entry.get("count"))
+        held["count"] = None if None in counts else sum(counts)
+        held["label"] = held.get("label") or entry.get("label")
+    codes = list(dict.fromkeys(normalise_text(c) for c in variable["missing_values"]))
+    return {**variable, "values": list(entries.values()), "missing_values": codes}
+
+
+def _with_counts(
+    variable: dict[str, Any], counted: Mapping[str, Any], high_missing: float
+) -> dict[str, Any]:
+    """``variable`` with the filled cells and the levels ``counted`` holds for it on the cleaned
+    table, and the flags those counts decide."""
+    name, rows = variable["name"], counted["rows"]
+    filled = counted["columns"][name]
+    summary = {**variable["summary"], "n_valid": filled, "n_missing": rows - filled}
+    flags = [f for f in variable["flags"] if f != "high_missing"]
+    if rows and (rows - filled) / rows > high_missing:
+        flags.append("high_missing")
+    distinct = (counted.get("distinct") or {}).get(name)
+    if distinct is not None and variable["type"] != "date" and variable["kind"] != "multi_response":
+        summary["n_distinct"] = distinct
+        flags = [f for f in flags if f != "constant"] + (["constant"] if distinct <= 1 else [])
+    return {**variable, "summary": summary, "flags": flags}
+
+
+def after_recipe(
+    card: Mapping[str, Any],
+    steps: Sequence[Mapping[str, Any]],
+    counted: Mapping[str, Any] | None = None,
+    high_missing: float = 1.0,
+) -> dict[str, Any]:
+    """``card`` as the table the recipe leaves reads: the card an analysis of that table needs.
+    ``counted`` holds the rows, and per column the filled cells and the levels, of that table for
+    the columns the question map or a recipe step names; the others keep the counts of the file."""
+    kept = kept_words(steps)
+    tidied = {s["column"] for s in steps if s["kind"] == "normalise_text"}
+    columns = (counted or {}).get("columns") or {}
+    variables = []
+    for variable in card.get("variables", []):
+        for word in kept.get(variable["name"], []):
+            variable = _with_kept_word(variable, word)  # noqa: PLW2901
+        if variable["name"] in tidied:
+            variable = _with_tidied_text(variable)  # noqa: PLW2901
+        if counted and variable["name"] in columns:
+            variable = _with_counts(variable, counted, high_missing)  # noqa: PLW2901
+        variables.append(variable)
+    return {**card, "variables": variables}
 
 
 # -- Markdown ----------------------------------------------------------------------------

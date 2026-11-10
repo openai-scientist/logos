@@ -16,6 +16,7 @@ from typing import Any
 from logos_contract.handoff_dataset import Finding
 from logos_engine.harness import Actor, Workspace
 from logos_tables.quality import suppress_counts
+from logos_tables.screening.model import NOT_ROWS
 
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.settings import DatasetSettings
@@ -25,7 +26,6 @@ PRIMARY = "primary"
 ROLES = ("key", "exposure", "outcome", "covariate", "filter", "other")
 MARKS = ("file", "codebook", "code", "model", "researcher")
 TIME_AXES = ("before", "concurrent", "after", "unknown")
-TIME_TIERS = ("before", "concurrent", "after")  # earliest first
 REQUIREMENT_KINDS = ("population", "exposure", "outcome", "covariate")
 COVERAGES = ("exact", "proxy", "derived", "gap")
 #: The statements of the source attributes; each has a source mark.
@@ -135,15 +135,65 @@ def findings_of(ws: Workspace) -> list[dict[str, Any]]:
 
 def put_findings(ws: Workspace, found: Sequence[Finding], drop_prefix: str = "") -> None:
     """The one way to record findings: replace those whose id starts with ``drop_prefix`` by
-    ``found``, others stay. A count between 1 and ``min_cell - 1`` is stored as None."""
+    ``found``, others stay. A count of rows between 1 and ``min_cell - 1`` is stored as None; a
+    count of levels or patterns says nothing about how few rows there are and stays."""
     min_cell = limits_of(ws).min_cell
     by_id = {
         f["id"]: f for f in findings_of(ws) if not (drop_prefix and f["id"].startswith(drop_prefix))
     }
     for finding in found:
-        counts = suppress_counts(finding.counts, min_cell)
+        rows = {k: v for k, v in finding.counts.items() if k not in NOT_ROWS}
+        counts = {**finding.counts, **suppress_counts(rows, min_cell)}
         by_id[finding.id] = finding.model_copy(update={"counts": counts}).model_dump(mode="json")
     put(ws, "findings", list(by_id.values()), Actor.code)
+
+
+def row_counts_shown(
+    n_valid: int | None, n_missing: int | None, min_cell: int
+) -> dict[str, int | None]:
+    """The filled and the empty rows of a column as a model or a reader sees them: when either is
+    between 1 and ``min_cell - 1`` both are None, because the one left gives the other away."""
+    counts = {"n_valid": n_valid, "n_missing": n_missing}
+    return dict.fromkeys(counts) if None in suppress_counts(counts, min_cell).values() else counts
+
+
+def _anomalies_shown(ws: Workspace, stored: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    min_cell = limits_of(ws).min_cell
+    return [
+        {**a, "counts": suppress_counts(a["counts"], min_cell)} if a.get("counts") else a
+        for a in stored
+    ]
+
+
+def _checks_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
+    min_cell = limits_of(ws).min_cell
+    runs = {key: suppress_counts(run, min_cell) for key, run in stored["runs"].items()}
+    return {**stored, "runs": runs}
+
+
+def _card_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
+    min_cell = limits_of(ws).min_cell
+    variables = [
+        {
+            **v,
+            "summary": {
+                **v["summary"],
+                **row_counts_shown(
+                    v["summary"].get("n_valid"), v["summary"].get("n_missing"), min_cell
+                ),
+            },
+        }
+        for v in stored["variables"]
+    ]
+    return {**stored, "variables": variables}
+
+
+#: The objects that hold true row counts for code: an agent reads them with small counts withheld.
+AGENT_VIEWS = {
+    "anomalies": _anomalies_shown,
+    "data_checks": _checks_shown,
+    "data_card": _card_shown,
+}
 
 
 def is_exploring(ws: Workspace) -> bool:

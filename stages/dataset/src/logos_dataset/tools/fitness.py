@@ -23,7 +23,7 @@ from logos_engine.harness import (
     answered_by,
     current_workspace,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from logos_dataset.derived import verdict
 from logos_dataset.tools.common import refuse
@@ -38,7 +38,7 @@ _LEVEL = {
 
 
 class AcceptArgs(BaseModel):
-    note: str = Field("", description="Anything the researcher should read with the verdict.")
+    """The verdict comes from code: accepting it takes no argument."""
 
 
 def _hint(args: Any) -> Level | None:
@@ -64,7 +64,6 @@ def _accept_fitness(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
             "accepted": True,
             # a fit_with_limits verdict is accepted by the agent and reviewed afterwards
             "accepted_by": answered_by(),
-            "note": args.note.strip(),
         },
     )
     if kind is Fitness.not_fit:

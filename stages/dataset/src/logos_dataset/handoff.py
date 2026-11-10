@@ -26,10 +26,17 @@ from logos_tables.quality import suppress_counts
 
 from logos_dataset.brief import render_brief
 from logos_dataset.card import render_markdown
-from logos_dataset.derived import pair_fitness_of, sensitivity_requests, timeline_of, verdict
+from logos_dataset.derived import (
+    cleaned_card,
+    pair_fitness_of,
+    sensitivity_requests,
+    timeline_of,
+    verdict,
+)
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.sensitive import marks_of
+from logos_dataset.sensitive import marks_of, standing_marks
 from logos_dataset.tools.fitness import signal_not_fit
+from logos_dataset.tools.public import search_gaps
 from logos_dataset.workspace import (
     DESIGN_FLAGS,
     PRIMARY,
@@ -39,6 +46,7 @@ from logos_dataset.workspace import (
     limits_of,
     outcome_column,
     question_rows,
+    row_counts_shown,
     sources_of,
     survey_answers,
     survey_design,
@@ -87,15 +95,16 @@ def _card(ws: Workspace) -> DataCard:
                 else "Upload a dataset, then start a new run."
             ),
         )
-    card = DataCard.model_validate(ws.get("data_card"))
+    card = DataCard.model_validate(cleaned_card(ws))
     snapshot = build_snapshot(ws)
     rows = {r["column"]: r for r in snapshot.dictionary}
     for v in card.variables:
         row = rows.get(v.name)
         if row is None:
             continue
-        v.role = _CARD_ROLE.get(row.get("role"), "none" if row.get("role") == "key" else v.role)
-        if row.get("meaning") and not v.description:
+        # the dictionary owns the role: a model's role on the card counts for nothing
+        v.role = _CARD_ROLE.get(row.get("role"), "none")
+        if row.get("meaning"):  # the dictionary owns the meaning: a correction is made there
             v.description = row["meaning"]
     placed = snapshot.timeline.columns if snapshot.timeline else {}
     gaps = [
@@ -104,6 +113,7 @@ def _card(ws: Workspace) -> DataCard:
         if claim.status == "unknown" and rows[column].get("role") != "key"
     ]
     gaps += validation_licence_gaps(ws)
+    gaps += search_gaps(ws)
     requirements = snapshot.cleaning_recipe.get("plan_requirements") or []
     gaps += [f"plan: {p['what']}: {p['reason']}" for p in requirements]
     gaps += [
@@ -128,9 +138,8 @@ def _card(ws: Workspace) -> DataCard:
         card.design = SurveyDesign(**design)
     min_cell = limits_of(ws).min_cell
     for v in card.variables:
-        counts = {"n_valid": v.summary.n_valid, "n_missing": v.summary.n_missing}
-        if None in suppress_counts(counts, min_cell).values():  # either count reveals the other
-            v.summary.n_valid = v.summary.n_missing = None
+        counts = row_counts_shown(v.summary.n_valid, v.summary.n_missing, min_cell)
+        v.summary.n_valid, v.summary.n_missing = counts["n_valid"], counts["n_missing"]
     card.sensitive = marks_of(ws)
     card.gaps = list(dict.fromkeys([*card.gaps, *gaps]))
     for record in (ws.get("questions") or {}).get("access", []):
@@ -228,9 +237,11 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         if harmonisation
         else {}
     )
+    accepted = (ws.get("fitness") or {}).get("accepted_by") == "researcher"
     sources = [
         {
             **s,
+            **({"tentative": False} if accepted else {}),
             **({"attributes": attributes} if attributes and s["id"] == PRIMARY else {}),
             **({"harmonisation": pairs_of[s["id"]]} if s["id"] in pairs_of else {}),
         }
@@ -263,7 +274,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
         "table_limits": computed[1] if (computed := verdict(ws)) else [],
         "data_checks": _data_checks(ws),
-        "sensitive_columns": {m.column: m.kind for m in marks_of(ws)},
+        "sensitive_columns": {m.column: m.kind for m in standing_marks(ws)},
         "findings": findings_of(ws),
         "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
         "pair_fitness": [p.model_dump(mode="json") for p in pair_fitness_of(ws)],

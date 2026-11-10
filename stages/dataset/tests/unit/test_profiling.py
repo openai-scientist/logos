@@ -141,8 +141,8 @@ def test_repeated_units_count_units_and_rows_and_skip_a_unique_id(settings):
 
 #: A question with a column for each side and a confirmed census, so only a repeat can limit it.
 QUESTION = [
-    {"kind": "exposure", "coverage": "exact", "column": "x"},
-    {"kind": "outcome", "coverage": "exact", "column": "y"},
+    {"kind": "exposure", "coverage": "exact", "column": "x", "coverage_by": "researcher"},
+    {"kind": "outcome", "coverage": "exact", "column": "y", "coverage_by": "researcher"},
 ]
 SETTLED = {"sampling": "census", "represents": "yes", "confirmed": True}
 

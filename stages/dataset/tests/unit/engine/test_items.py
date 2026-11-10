@@ -4,6 +4,7 @@ that breaks it."""
 from __future__ import annotations
 
 import copy
+from contextlib import nullcontext
 
 import numpy as np
 import pandas as pd
@@ -13,11 +14,12 @@ from logos_tables.split import mask_digest, parts_shared, split_labels
 
 from logos_dataset import derived, handoff, items, tables
 from logos_dataset.derived import decision_of
-from logos_dataset.tools.common import check_entry
 from logos_dataset.workspace import PRIMARY, dictionary_of, put, put_anomalies
 from tests.fixtures import pair
 from tests.support import (
+    as_researcher,
     call,
+    confirmed,
     held_values,
     mapped,
     meanings,
@@ -196,6 +198,7 @@ def test_a_validity_anomaly_needs_a_step_or_a_plan_requirement(state):
     with_codebook(ws)
     quote = stated(ws, 1000, 1_000_000)
     one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="codebook", quote=quote)
+    confirmed(ctx, ws, "range:Pay")
     assert "check:range:Pay" in red(items.check_cleaning_recipe, ws)
     assert call(ctx, ws, "record_requirement", column="Pay", cites="check:range:Pay")["ok"]
     assert "check:range:Pay" not in (items.check_cleaning_recipe(ws).reason or "")
@@ -207,6 +210,7 @@ def test_a_validity_anomaly_of_a_question_variable_says_how_to_write_its_plan_re
     with_codebook(ws)
     args = {"kind": "range", "columns": ["JobSat"], "params": {"min": 1, "max": 5}}
     one_check(ctx, ws, source_mark="codebook", quote=stated(ws, 1, 5), **args)
+    confirmed(ctx, ws, "range:JobSat")
     reason = red(items.check_cleaning_recipe, ws)
     assert "a plan requirement must answer" in reason and "check:range:JobSat" in reason
     assert "record_requirement" in reason
@@ -240,6 +244,7 @@ def test_a_levels_rule_that_cuts_a_quarter_of_a_categorical_column_is_refused_an
         source_mark="codebook",
         quote=stated(ws, "Bachelor's degree", "Master's degree"),
     )
+    confirmed(ctx, ws, "levels:Education")
     result = call(
         ctx,
         ws,
@@ -259,6 +264,7 @@ def test_a_range_that_cuts_two_fifths_of_a_numeric_column_is_refused_and_the_val
     with_codebook(ws)
     quote = stated(ws, 1000, 84_000)
     one_row(ctx, ws, column="Pay", min=1000, max=84_000, rule_source="codebook", quote=quote)
+    confirmed(ctx, ws, "range:Pay")
     result = call(
         ctx,
         ws,
@@ -278,6 +284,7 @@ def test_a_numeric_impossible_code_below_the_share_is_still_cut(state):
     with_codebook(ws)
     quote = stated(ws, 1000, 1_000_000)
     one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="codebook", quote=quote)
+    confirmed(ctx, ws, "range:Pay")
     result = call(
         ctx,
         ws,
@@ -304,6 +311,7 @@ def test_a_step_that_a_later_role_turns_into_a_cut_of_a_question_variable_is_red
     with_codebook(ws)
     quote = stated(ws, 1000, 1_000_000)
     one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="codebook", quote=quote)
+    confirmed(ctx, ws, "range:Pay")
     result = call(
         ctx,
         ws,
@@ -355,6 +363,15 @@ def test_without_a_defined_outcome_the_map_is_red(state):
         ],
     )
     assert "outcome is not defined" in red(items.check_question_map, ws)
+
+
+@pytest.mark.parametrize(("approved", "limited"), [(False, True), (True, False)])
+def test_only_a_map_the_researcher_approved_clears_the_coverage_limit(state, approved, limited):
+    ctx, ws = state
+    with as_researcher() if approved else nullcontext():
+        mapped(ctx, ws)
+    put(ws, "source_attributes", {"sampling": "census", "represents": "yes", "confirmed": True})
+    assert ("coverage_unconfirmed" in derived.verdict(ws)[2]) is limited
 
 
 def test_a_map_without_an_exposure_is_red(state):
@@ -426,6 +443,25 @@ def test_a_table_with_a_repeated_unit_is_split_by_unit_and_no_unit_crosses_parts
     assert pd.Series(labels).groupby(table["YearsCode"].to_numpy()).nunique().max() == 1
     assert decision_of(split).unit_column == "YearsCode"
     assert split["analysis_unit"] == split["unit_column"]
+
+
+def test_the_split_leaves_the_outcomes_out_when_it_tells_the_copies_and_goes_stale_with_them(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    split = ws.get("split")
+    assert split["outcomes"] == ["JobSat"]
+    table = tables.read_table(ctx, PRIMARY)
+    sha = next(s["sha256"] for s in ws.get("sources") if s["id"] == PRIMARY)
+    units = table[split["unit_column"]] if split["unit_column"] else None
+    labels = split_labels(len(table), sha, split["fractions"], units, table, split["outcomes"])
+    assert mask_digest(labels) == split["mask_digest"]
+    assert items.check_split(ws).ok
+    rows = [
+        {**r, "kind": "covariate"} if r["kind"] == "outcome" else r for r in ws.get("question_map")
+    ]
+    put(ws, "question_map", rows)
+    put(ws, "outcome", None)
+    assert "out of date" in red(items.check_split, ws)
 
 
 def test_the_coarsest_repeated_column_is_the_unit_and_the_choice_is_in_the_reason(state):
@@ -600,6 +636,26 @@ def _set_attributes(ctx, ws, **fields):
     call(ctx, ws, "set_source_attributes", **args)
 
 
+def test_a_limited_comparison_of_columns_says_the_extreme_values_were_capped_too():
+    from logos_dataset.anomalies import numeric_anomalies
+
+    copies = {"pairs": [], "compared": 200, "limited": True}
+    assert "extreme values" in numeric_anomalies({"near_copies": copies})[1][0]
+
+
+@pytest.mark.parametrize(("approved", "tentative"), [(False, True), (True, False)])
+def test_only_the_researcher_accepting_the_verdict_ends_a_tentative_source(
+    state, approved, tentative
+):
+    ctx, ws = state
+    mapped(ctx, ws)
+    _set_attributes(ctx, ws, larger_set="all adults")
+    put(ws, "sources", [{**s, "tentative": True} for s in ws.get("sources")])
+    with as_researcher() if approved else nullcontext():
+        call(ctx, ws, "accept_fitness")
+    assert {s["tentative"] for s in handoff.build_snapshot(ws).sources} == {tentative}
+
+
 def test_fitness_is_red_until_the_larger_set_is_named_unless_the_sample_is_a_census(state):
     ctx, ws = state
     mapped(ctx, ws)
@@ -640,7 +696,7 @@ def test_code_accepts_the_fitness_verdict_only_when_the_attributes_are_complete(
     assert items.fitness_call(ws) is None  # accepted and current
     _set_attributes(ctx, ws, larger_set="all adults", measurement="self_report")
     name, args = items.fitness_call(ws)  # the verdict is out of date
-    assert name == "accept_fitness" and args.note == ""
+    assert name == "accept_fitness" and args.model_dump() == {}
 
 
 def test_the_dictionary_the_recipe_and_the_fitness_items_are_repaired_by_a_call_of_code():
@@ -771,9 +827,10 @@ def test_a_suspect_code_and_a_near_copy_need_no_answer_and_a_rule_does(state):
 
 
 def _book_rule(ctx, ws):
-    """A codebook range on Pay that the six rows of two million fail: the anomaly check:book."""
+    """A confirmed range on Pay that the six rows of two million fail: the anomaly check:book."""
     rule = {"kind": "range", "columns": ["Pay"], "params": {"max": 1_000_000}, "id": "book"}
     assert one_check(ctx, ws, **rule, source_mark="codebook", quote=stated(ws, 1_000_000))["ok"]
+    confirmed(ctx, ws, "book")
 
 
 def _step_then_pay_becomes_the_outcome(ctx, ws, cites):
@@ -823,7 +880,7 @@ def test_the_prelude_states_each_numeric_oddity_without_an_estimate():
 
     found, gaps = numeric_anomalies(
         {
-            "suspect_codes": [{"column": "Pay", "value": 999.0, "negative": True, "n_rows": None}],
+            "suspect_codes": [{"column": "Pay", "value": 999.0, "negative": True, "n_rows": 20}],
             "near_copies": {"pairs": [["Pay", "WorkExp"]], "compared": 2, "limited": True},
             "scale_shifts": [{"column": "Pay", "by": "Set", "levels": ["b"], "power": 10}],
             "unit_breaks": [{"column": "Weight", "by": "Month", "cut": 19.0}],
@@ -838,7 +895,7 @@ def test_the_prelude_states_each_numeric_oddity_without_an_estimate():
         by_kind["suspect_code"]["id"] == "code:Pay:-999"
         and by_kind["suspect_code"]["value"] == "-999"
     )
-    assert by_kind["suspect_code"]["counts"] == {"n_rows": None}
+    assert by_kind["suspect_code"]["counts"] == {"n_rows": 20}
     assert "move almost together" in by_kind["near_copy"]["text"]
     assert not any(ch.isdigit() for ch in by_kind["near_copy"]["text"])
     assert (
@@ -904,11 +961,9 @@ def test_the_prelude_reports_exact_duplicates_and_never_drops_them(tmp_path):
     ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
     recipe = ws.get("cleaning_recipe")
     assert recipe["steps"] == [] and recipe["rows"] == len(frame)
-    assert derived.duplicates_dropped(ws) == 0
 
 
 def test_the_prelude_keeps_rows_that_share_an_id_but_differ(tmp_path):
-    from logos_dataset import derived
     from tests.fixtures import pair
 
     frame = pair.primary_frame()
@@ -917,7 +972,6 @@ def test_the_prelude_keeps_rows_that_share_an_id_but_differ(tmp_path):
     frame = pd.concat([frame, again], ignore_index=True)
     ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
     assert ws.get("cleaning_recipe")["steps"] == []
-    assert derived.duplicates_dropped(ws) == 0
     assert ws.get("cleaning_recipe")["rows"] == len(frame)
 
 
@@ -973,12 +1027,59 @@ def _disorder_table() -> bytes:
     return frame.to_csv(index=False).encode()
 
 
+def test_a_levels_cut_that_would_empty_a_kept_word_is_measured_on_the_cleaned_table(tmp_path):
+    frame = pd.DataFrame(
+        {"disorder": ["None"] * 300 + ["Other"] * 20 + ["Insomnia"] * 340 + ["Apnea"] * 340}
+    )
+    ctx, ws = prepared(tmp_path, validation=False, primary=frame.to_csv(index=False).encode())
+    word = {"kind": "keep_word_as_level", "column": "disorder", "codes": ["None"]}
+    assert call(ctx, ws, "write_recipe_step", cites="token_as_missing:disorder:None", **word)["ok"]
+    rule = {"kind": "levels", "columns": ["disorder"], "params": {"allowed": ["Insomnia", "Apnea"]}}
+    with_codebook(ws)
+    quote = stated(ws, "Insomnia", "Apnea")
+    assert one_check(ctx, ws, **rule, id="book", source_mark="codebook", quote=quote)["ok"]
+    confirmed(ctx, ws, "book")
+    cut = {"kind": "set_invalid_missing", "column": "disorder", "check_id": "book"}
+    found = call(ctx, ws, "write_recipe_step", cites="check:book", **cut)
+    assert "32%" in found["error"]
+    assert len(ws.get("cleaning_recipe")["steps"]) == 1
+
+
+def test_a_refused_retry_of_another_word_keeps_the_step_that_was_accepted(tmp_path):
+    frame = pd.DataFrame({"disorder": ["None"] * 30 + ["Insomnia"] * 485 + ["Apnea"] * 485})
+    ctx, ws = prepared(tmp_path, validation=False, primary=frame.to_csv(index=False).encode())
+    word = {"kind": "set_missing_codes", "column": "disorder"}
+    cites = "token_as_missing:disorder:None"
+    assert call(ctx, ws, "write_recipe_step", cites=cites, codes=["None"], **word)["ok"]
+    found = call(ctx, ws, "write_recipe_step", cites=cites, codes=["N/A"], **word)
+    assert "names exactly that" in found["error"]
+    assert [s["codes"] for s in ws.get("cleaning_recipe")["steps"]] == [["None"]]
+
+
 def test_a_word_in_a_text_column_is_an_anomaly_that_needs_an_answer(tmp_path):
     ctx, ws = prepared(tmp_path, validation=False, primary=_disorder_table())
     found = [a for a in ws.get("anomalies") if a["kind"] == "token_as_missing"]
     assert [a["id"] for a in found] == ["token_as_missing:disorder:None"]
     assert found[0]["counts"] == {"n_rows": 600} and found[0]["columns"] == ["disorder"]
     assert "token_as_missing:disorder:None" in red(items.check_cleaning_recipe, ws)
+
+
+def test_a_kept_word_that_is_not_the_word_read_as_missing_changes_no_cell(tmp_path):
+    ctx, ws = prepared(tmp_path, validation=False, primary=_disorder_table())
+    before = ws.get("cleaning_recipe")["hash"]
+    word = {"kind": "keep_word_as_level", "column": "disorder", "codes": ["NA"]}
+    found = call(ctx, ws, "write_recipe_step", cites="token_as_missing:disorder:None", **word)
+    assert "names exactly that word" in found["error"]
+    assert ws.get("cleaning_recipe")["hash"] == before and not ws.get("cleaning_recipe")["steps"]
+
+
+def test_the_recipe_hash_is_the_hash_of_the_table_with_its_kept_word(tmp_path):
+    ctx, ws = prepared(tmp_path, validation=False, primary=_disorder_table())
+    without = ws.get("cleaning_recipe")["hash"]
+    word = {"kind": "keep_word_as_level", "column": "disorder", "codes": ["None"]}
+    assert call(ctx, ws, "write_recipe_step", cites="token_as_missing:disorder:None", **word)["ok"]
+    read = tables.ask_one(ctx, ws, PRIMARY, "hash", derived.recipe_of(ws))
+    assert ws.get("cleaning_recipe")["hash"] == read["hash"] != without
 
 
 def test_a_kept_word_answers_the_anomaly_and_stays_a_level_after_the_recipe(tmp_path):
@@ -1172,7 +1273,8 @@ def test_a_range_that_reads_no_row_covers_nothing(state):
         params={"min": 0, "max": 9},
         source_mark="model",
     )
-    derived.run_checks(ctx, ws, [*derived.proposed_checks(ws), check_entry(blind, "proposed")])
+    entry = derived.check_entry(blind, "proposed")
+    derived.run_checks(ctx, ws, [*derived.proposed_checks(ws), entry])
     one_check(ctx, ws, kind="not_missing", columns=["JobSat"], source_mark="model")
     put(ws, "leakage", {"outcome": "JobSat", "flags": []})
     stored = ws.get("data_checks")

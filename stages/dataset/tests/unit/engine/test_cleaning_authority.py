@@ -3,20 +3,23 @@ keeps it and asks for a sensitivity analysis, and a rule that only a model state
 
 import copy
 
+import pandas as pd
 import pytest
 from logos_contract.handoff_dataset import Finding
 
-from logos_dataset import derived
+from logos_dataset import derived, items, tables
 from logos_dataset.handoff import build_snapshot
-from logos_dataset.workspace import limits_of, put, put_anomalies, put_findings
+from logos_dataset.workspace import PRIMARY, limits_of, put, put_anomalies, put_findings
 from tests.fixtures import pair
 from tests.support import (
     as_researcher,
     call,
+    confirmed,
     held_values,
     mapped,
     meanings,
     one_check,
+    one_row,
     prepared,
     stated,
 )
@@ -86,6 +89,7 @@ def test_a_replaced_check_cannot_be_cited_to_cut_values(state):
     right = {**_range(high, "right"), "quote": stated(ws, high)}
     replaced = call(ctx, ws, "replace_check", replaces="wrong", check=right)
     assert replaced["ok"] and ws.get("data_checks")["runs"]["right"]["failing"]
+    confirmed(ctx, ws, "right")
     before = ws.get("cleaning_recipe")["hash"]
     result = _cut(ctx, ws, "check:right", "wrong")
     assert "error" in result and "wrong" in result["error"]
@@ -109,15 +113,48 @@ def test_a_rule_only_a_model_states_is_a_finding_and_changes_no_value(state):
     assert _hash(ws) == before and not ws.get("plan_requirements")
 
 
-def test_the_same_rule_from_a_codebook_changes_the_value(state):
-    """Positive control of the test above: only the source of the rule differs."""
+def test_a_codebook_rule_is_a_proposal_until_the_researcher_confirms_it(state):
     ctx, ws = state
     assert one_check(ctx, ws, **_failing_range(ws, "book", "codebook"))["ok"]
-    assert next(a for a in ws.get("anomalies") if a["id"] == "check:book")["kind"] == "validity"
-    assert not _rule_findings(ws)
+    anomaly = next(a for a in ws.get("anomalies") if a["id"] == "check:book")
+    assert anomaly["kind"] == "unconfirmed_rule" and "not confirmed" in anomaly["text"]
+    assert [f["id"] for f in _rule_findings(ws)] == ["check:book"]
     before = _hash(ws)
+    assert "the values stay" in _cut(ctx, ws, "check:book", "book")["error"]
+    assert "the values stay" in _require(ctx, ws, "check:book")["error"]
+    assert _hash(ws) == before and not ws.get("plan_requirements")
+    # positive control: only the researcher's answer differs
+    with as_researcher():
+        assert call(ctx, ws, "confirm_rule", check_id="book")["confirmed"] is True
+    assert next(a for a in ws.get("anomalies") if a["id"] == "check:book")["kind"] == "validity"
     assert _cut(ctx, ws, "check:book", "book")["ok"]
     assert _hash(ws) != before
+
+
+def test_a_codebook_rule_with_no_researcher_is_a_limit_and_asks_for_both_analyses(state):
+    ctx, ws = state
+    _with_covariate(ctx, ws, "Pay")
+    put(ws, "source_attributes", {"sampling": "census", "represents": "yes"})
+    rule = _failing_range(ws, "book", "codebook")
+    assert one_check(ctx, ws, **rule)["ok"]
+    assert call(ctx, ws, "confirm_rule", check_id="book")["confirmed"] is False
+    (asked,) = [r for r in derived.sensitivity_requests(ws) if r.kind == "unconfirmed_rule"]
+    assert (asked.column, asked.anomaly_id) == ("Pay", "check:book")
+    assert asked.rule == {"kind": "range", "params": rule["params"]}
+    _, reasons, rules = derived.verdict(ws)
+    assert "unconfirmed_rule" in rules and any("not confirmed" in r for r in reasons)
+
+
+def test_a_rule_only_a_model_states_on_a_question_column_asks_for_no_second_analysis(state):
+    """Positive control of the test above: only the source of the rule differs."""
+    ctx, ws = state
+    _with_covariate(ctx, ws, "Pay")
+    assert one_check(ctx, ws, **_failing_range(ws, "guess", "model"))["ok"]
+    assert not [r for r in derived.sensitivity_requests(ws) if r.kind == "unconfirmed_rule"]
+
+
+def test_no_mark_a_model_can_set_gives_a_rule_the_authority_to_cut():
+    assert derived.CUT_SOURCES == ("researcher",)
 
 
 CODE_IDS = [
@@ -190,6 +227,16 @@ def test_small_counts_of_a_finding_are_hidden(state):
     put_findings(ws, [finding])
     held = next(f for f in ws.get("findings") if f["id"] == "f")
     assert held["counts"] == {"failing": None, "ok": limit}
+
+
+def test_a_small_count_of_levels_or_patterns_is_recorded_because_it_counts_no_rows(state):
+    _, ws = state
+    finding = Finding(
+        id="f", check_id="c", category="plausibility", counts={"n_levels": 3, "n_rows": 3}
+    )
+    put_findings(ws, [finding])
+    held = next(f for f in ws.get("findings") if f["id"] == "f")
+    assert held["counts"] == {"n_levels": 3, "n_rows": None}
 
 
 def _suspect(ws, column="Pay"):
@@ -350,6 +397,7 @@ def test_a_value_the_recipe_cut_has_a_request_though_the_file_held_it(state):
     _with_covariate(ctx, ws, "Pay")
     assert "Pay" not in _empty_requests(ws)  # positive control: the file holds every value of Pay
     assert one_check(ctx, ws, **_failing_range(ws, "book", "codebook"))["ok"]
+    confirmed(ctx, ws, "book")
     assert _cut(ctx, ws, "check:book", "book")["ok"]
     assert "Pay" in _empty_requests(ws)
 
@@ -384,6 +432,7 @@ def test_record_requirement_writes_what_a_cut_on_a_question_column_needs(state):
         "quote": stated(ws, *held_values(ws, "JobSat")[1:]),
     }
     assert one_check(ctx, ws, **book)["ok"]
+    confirmed(ctx, ws, "book")
     assert "record_requirement" in _cut(ctx, ws, "check:book", "book", "JobSat")["error"]
     assert not ws.get("plan_requirements")
     assert _require(ctx, ws, "check:book", column="JobSat")["ok"]
@@ -408,16 +457,192 @@ def _cast(ctx, ws, column, cites, kind):
     return call(ctx, ws, "write_recipe_step", kind="cast", column=column, cites=cites, type=kind)
 
 
+def _format_doubt(ws, column) -> str:
+    """The id of an anomaly about how a column is written, which a cast may answer."""
+    cites = f"format:{column}"
+    doubt = {"id": cites, "kind": "text_variants", "columns": [column], "source": "code"}
+    put_anomalies(ws, [doubt])
+    return cites
+
+
 def test_a_cast_that_would_empty_cells_is_refused_and_a_lossless_one_is_kept(state):
     ctx, ws = state
-    levels = {
-        "kind": "levels",
-        "columns": ["RemoteWork"],
-        "params": {"allowed": held_values(ws, "RemoteWork")[1:]},
-        "id": "work",
-        "source_mark": "model",
+    assert (
+        "cannot parse"
+        in _cast(ctx, ws, "RemoteWork", _format_doubt(ws, "RemoteWork"), "float")["error"]
+    )
+    assert _cast(ctx, ws, "Pay", _format_doubt(ws, "Pay"), "float")["ok"]
+
+
+def test_a_date_cast_of_a_numeric_column_is_refused(state):
+    ctx, ws = state
+    assert "holds numbers" in _cast(ctx, ws, "Pay", _format_doubt(ws, "Pay"), "datetime")["error"]
+    assert derived.recipe_steps(ws) == []
+
+
+def test_the_same_step_sent_twice_is_kept_once(state):
+    ctx, ws = state
+    cites = _format_doubt(ws, "Pay")
+    assert _cast(ctx, ws, "Pay", cites, "float")["ok"]
+    assert "already in the recipe" in _cast(ctx, ws, "Pay", cites, "float")["error"]
+    assert len(derived.recipe_steps(ws)) == 1
+
+
+def _filled_pay(ctx, ws) -> int:
+    answer = tables.ask_one(ctx, ws, PRIMARY, "complete", derived.recipe_of(ws), groups=[["Pay"]])
+    return answer["complete"][0]
+
+
+def _confirmed_cut(ctx, ws, name="book"):
+    """A confirmed rule on Pay that its largest values fail, and the step that cuts them."""
+    assert one_check(ctx, ws, **_failing_range(ws, name, "codebook"))["ok"]
+    confirmed(ctx, ws, name)
+    assert _cut(ctx, ws, f"check:{name}", name)["ok"]
+
+
+def test_a_step_leaves_the_recipe_when_the_check_it_cuts_by_is_replaced(state):
+    ctx, ws = state
+    empty = _hash(ws)
+    _confirmed_cut(ctx, ws)
+    assert _hash(ws) != empty
+    wide = _range(_pay(ws)["max"] + 1, "wide", "model")
+    replaced = call(ctx, ws, "replace_check", replaces="book", check=wide)
+    assert replaced["ok"] and "withdrawn" in replaced
+    assert ws.get("cleaning_recipe")["steps"] == [] and _hash(ws) == empty
+
+
+def test_a_replaced_check_does_not_shadow_a_new_check_that_takes_its_name(state):
+    ctx, ws = state
+    summary = _pay(ws)
+    first = {**_range(summary["median"] - 1, None), "quote": stated(ws, summary["median"] - 1)}
+    assert one_check(ctx, ws, **first)["ok"]  # range:Pay, a wrong rule
+    right = {**_range(summary["max"] + 1, None), "quote": stated(ws, summary["max"] + 1)}
+    assert call(ctx, ws, "replace_check", replaces="range:Pay", check=right)["ok"]
+    top = summary["max"] - 1
+    again = {**_range(top, None), "quote": stated(ws, top)}
+    assert one_check(ctx, ws, **again)["ok"]  # a new range:Pay
+    confirmed(ctx, ws, "range:Pay")
+    failing = ws.get("data_checks")["runs"]["range:Pay"]["failing"]
+    before = _filled_pay(ctx, ws)
+    assert _cut(ctx, ws, "check:range:Pay", "range:Pay")["ok"]
+    assert _filled_pay(ctx, ws) == before - failing
+
+
+def test_a_step_leaves_the_recipe_when_the_dictionary_rule_it_cuts_by_changes(state):
+    ctx, ws = state
+    top = _pay(ws)["max"] - 1
+    assert one_row(ctx, ws, column="Pay", max=top, rule_source="codebook", quote=stated(ws, top))[
+        "ok"
+    ]
+    confirmed(ctx, ws, "range:Pay")
+    empty = _hash(ws)
+    assert _cut(ctx, ws, "check:range:Pay", "range:Pay")["ok"]
+    lower = top - 1
+    assert one_row(
+        ctx, ws, column="Pay", max=lower, rule_source="codebook", quote=stated(ws, lower)
+    )["ok"]
+    assert ws.get("cleaning_recipe")["steps"] == [] and _hash(ws) == empty
+    # the new rule is a proposal again: its values stay until the researcher confirms it
+    kind = next(a for a in ws.get("anomalies") if a["id"] == "check:range:Pay")["kind"]
+    assert kind == "unconfirmed_rule"
+
+
+def test_a_step_leaves_the_recipe_when_its_rule_loses_the_researcher(state):
+    ctx, ws = state
+    top = _pay(ws)["max"] - 1
+    assert one_row(ctx, ws, column="Pay", max=top, rule_source="codebook", quote=stated(ws, top))[
+        "ok"
+    ]
+    confirmed(ctx, ws, "range:Pay")
+    assert _cut(ctx, ws, "check:range:Pay", "range:Pay")["ok"]
+    assert one_row(ctx, ws, column="Pay", max=top, rule_source="model")["ok"]
+    assert ws.get("cleaning_recipe")["steps"] == []
+
+
+def test_a_cut_suspect_code_leaves_the_recipe_when_no_confirmed_rule_rules_it_out(state):
+    ctx, ws = state
+    cited = _suspect(ws, "Pay")
+    top = _pay(ws)["max"] - 1
+    held = str(int(_pay(ws)["max"]))  # as the file spells it, so the step changes cells
+    put_anomalies(
+        ws,
+        [
+            {
+                **next(a for a in ws.get("anomalies") if a["id"] == cited),
+                "value": held,
+            }
+        ],
+    )
+    assert one_check(ctx, ws, **_failing_range(ws, "book", "codebook"))["ok"]
+    confirmed(ctx, ws, "book")
+    code = {"kind": "set_missing_codes", "column": "Pay", "codes": [held]}
+    assert call(ctx, ws, "write_recipe_step", cites=cited, **code)["ok"]
+    wide = _range(top + 10, "wide", "model")
+    assert call(ctx, ws, "replace_check", replaces="book", check=wide)["ok"]
+    assert ws.get("cleaning_recipe")["steps"] == []
+
+
+def test_a_step_whose_anomaly_is_gone_leaves_the_recipe_when_sent_again(state):
+    ctx, ws = state
+    _confirmed_cut(ctx, ws)
+    step = {
+        "kind": "set_invalid_missing",
+        "column": "Pay",
+        "cites": "check:book",
+        "check_id": "book",
     }
-    assert one_check(ctx, ws, **levels)["ok"]
-    assert "cannot parse" in _cast(ctx, ws, "RemoteWork", "check:work", "float")["error"]
-    assert one_check(ctx, ws, **_failing_range(ws, "guess", "model"))["ok"]
-    assert _cast(ctx, ws, "Pay", "check:guess", "float")["ok"]
+    put(ws, "anomalies", [a for a in ws.get("anomalies") if a["id"] != "check:book"])
+    assert "withdraw it" in (items.check_cleaning_recipe(ws).reason or "")
+    found = call(ctx, ws, "write_recipe_step", **step)
+    assert found.get("ok") and "withdrawn" in found
+    assert ws.get("cleaning_recipe")["steps"] == []
+
+
+def test_the_cut_share_counts_every_step_on_the_column(state):
+    ctx, ws = state
+    pay = pd.to_numeric(tables.read_table(ctx, PRIMARY)["Pay"], errors="coerce").dropna()
+    low, high = float(pay.quantile(0.17)), float(pay.quantile(0.83))
+    for name, params in (("floor", {"min": low}), ("cap", {"max": high})):
+        rule = {"kind": "range", "columns": ["Pay"], "params": params, "id": name}
+        assert one_check(ctx, ws, **rule, source_mark="codebook", quote=stated(ws, low, high))["ok"]
+        confirmed(ctx, ws, name)
+    assert _cut(ctx, ws, "check:floor", "floor")["ok"]
+    second = _cut(ctx, ws, "check:cap", "cap")
+    assert "numeric column" in second["error"]
+    assert len(ws.get("cleaning_recipe")["steps"]) == 1
+
+
+def test_a_plan_requirement_leaves_with_the_anomaly_it_answers(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    held = held_values(ws, "JobSat")
+    book = {"kind": "levels", "columns": ["JobSat"], "params": {"allowed": held[1:]}, "id": "book"}
+    assert one_check(ctx, ws, **book, source_mark="codebook", quote=stated(ws, *held[1:]))["ok"]
+    confirmed(ctx, ws, "book")
+    assert _require(ctx, ws, "check:book", column="JobSat")["ok"]
+    every = {**book, "params": {"allowed": held}, "id": "every", "source_mark": "model"}
+    assert call(ctx, ws, "replace_check", replaces="book", check=every)["ok"]
+    assert ws.get("plan_requirements") == []
+
+
+def test_the_question_of_a_dictionary_rule_shows_every_rule_its_yes_confirms(state):
+    from logos_engine.harness import bound_workspace
+
+    from logos_dataset.tools.cleaning import ConfirmRuleArgs, _describe_confirm_rule
+
+    ctx, ws = state
+    held = held_values(ws, "JobSat")
+    assert one_row(ctx, ws, column="JobSat", min=1, max=5, levels=held, rule_source="model")["ok"]
+    with bound_workspace(ws):
+        asked = _describe_confirm_rule(ConfirmRuleArgs(check_id="range:JobSat"))
+    assert "valid from 1" in asked and "only these values" in asked
+
+
+def test_a_hidden_count_of_a_check_cannot_be_read_back_from_the_others():
+    from logos_dataset.tools.cleaning import shown_run
+
+    run = {"rows_checked": 600, "failing": 7, "below": 2, "above": 5, "status": "fail"}
+    assert shown_run(run, 5) == {**run, "below": None, "above": None}
+    # positive control: with no hidden count every count shows
+    wide = {**run, "failing": 12, "below": 6, "above": 6}
+    assert shown_run(wide, 5) == wide

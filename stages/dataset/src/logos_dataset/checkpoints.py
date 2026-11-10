@@ -90,15 +90,15 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         decides="Replace a check the assistant proposed by a corrected one.",
         why="A check whose rule is wrong flags good values, and most rows then fail it.",
         if_approved=(
-            "Code runs the new check on the table at once and the old check stops counting. The "
-            "cleaning recipe keeps both, and the data itself is not changed."
+            "Code runs the new check on the table at once and the old check stops counting. A "
+            "cleaning step that set values to missing under the old check is taken back."
         ),
         risk="A corrected rule that is too loose can miss values that are wrong.",
     ),
     "dataset.record_no_rule": Checkpoint(
         decides="Record that a numeric column has no valid range or no unit.",
-        why="Each numeric column of the question needs a range and a unit, or a stated reason "
-        "that it has none.",
+        why="Each numeric column needs a unit, and each numeric covariate a range, or a stated "
+        "reason that it has none; an exposure or outcome always needs a range.",
         if_approved="The reason is saved and the missing range or unit is accepted as intended.",
         risk="If a range or unit does exist, skipping it lets wrong values pass unchecked.",
     ),
@@ -106,7 +106,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         decides="Add one step to the cleaning recipe.",
         why="Cleaning fixes values that are plainly wrong, and each step answers an anomaly found "
         "in the data.",
-        if_approved="The step joins the recipe. It can be undone, and it never selects rows.",
+        if_approved="The step joins the recipe and changes the cleaned table of every later "
+        "stage. It never selects rows.",
         risk="A step that fixes a value that was in fact correct changes your results.",
     ),
     "dataset.record_requirement": Checkpoint(
@@ -117,7 +118,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
     ),
     "dataset.confirm_rule": Checkpoint(
         decides="Say whether a rule about the values of a column is true of your data.",
-        why="Only a rule from a codebook or from you can set a value to missing.",
+        why="Only a rule you confirm can set a value to missing.",
         if_approved="The rule counts as yours, and values that break it may be set to missing.",
         risk="If the rule is wrong, correct values can be set to missing.",
     ),

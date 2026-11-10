@@ -46,6 +46,7 @@ from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, dataset_tools
 from logos_dataset.tools.public import SHOWN
+from logos_dataset.workspace import AGENT_VIEWS
 
 ENGINE_KEY = names.ENGINE_KEY
 #: The most turns of the repair task that answers a blocking review finding.
@@ -76,7 +77,9 @@ min_cell minus 1 is never shown.
   outcome, covariate, filter or other) and a source mark for each attribute. Code calls
   describe_columns first: one model call per batch of columns, in the order of the file. Set what
   it got wrong with set_dictionary_row. A column the model answered without a time axis gets
-  unknown from code, and a numeric column it gave no unit gets a no_unit entry. Every column
+  unknown from code, and a numeric column it gave no unit gets a no_unit entry; a unit it gave
+  that was refused stays open. A measure the model proposed stays a proposal: the measure stays
+  as the profile read it. Every column
   except a key
   has a time axis, which answers one question: could any exposure have changed this column?
   before: fixed (an inborn or fixed trait) or earlier than any exposure can act; concurrent: an
@@ -123,8 +126,10 @@ min_cell minus 1 is never shown.
   the smaller); you may add a not_greater check for one. A question variable (exposure or
   outcome) needs a plausible range: it has no no_bound entry, and values outside the range stay
   in the table.
-- Who may change a value: only a rule marked codebook or one the researcher confirmed with
-  confirm_rule can cut a value, and its failing check is a validity anomaly. A failing rule
+- Who may change a value: only a rule the researcher confirmed with confirm_rule can cut a value,
+  and its failing check is a validity anomaly. A failing range or levels rule marked codebook is a
+  proposal: it is an unconfirmed_rule anomaly, its values stay, it is a limit in the fitness
+  reasons and a question column has a sensitivity request; ask with confirm_rule. A failing rule
   marked model or file cuts nothing: it is a plausibility finding, with no recipe step and no plan
   requirement. A rule marked file describes the values the file holds, so it never rules one out.
   Code decides the rest: a suspect_code or extreme_values anomaly of a question column keeps its
@@ -132,18 +137,21 @@ min_cell minus 1 is never shown.
   only lopsided), and every question column with missing cells has a sensitivity request, because
   a table cannot show why a cell is empty. You write neither.
 - Cleaning recipe: it fixes wrong values only. Each step cites an existing anomaly of its own
-  column; any other step is refused. A set_invalid_missing step cites a validity anomaly. A
+  column; any other step is refused. A set_invalid_missing step cites the validity anomaly of
+  the check it cuts by. A normalise_text or cast step cannot answer a validity, token_as_missing,
+  suspect_code, extreme_values, plausibility or unconfirmed_rule anomaly. A
   set_missing_codes step cites a token_as_missing anomaly and names exactly its word, or a
   suspect_code anomaly and names exactly its value; citing a validity anomaly it is refused, so
-  use set_invalid_missing. A suspect code is cut only when a standing range or levels rule marked
-  codebook or confirmed by the researcher rules it out. A set_missing_codes step on a key column,
+  use set_invalid_missing. A suspect code is cut only when a standing range or levels rule the
+  researcher confirmed rules it out. A set_missing_codes step on a key column,
   or one that would cut more of a column than a rule may, is refused the same way as a
   set_invalid_missing step. A cast that would turn a filled value into missing is
   refused. It never cuts or selects rows and never sets a value of a question variable (exposure
   or outcome) to missing: such a step is refused. A missing-code step (set_missing_codes), a
   failed-check step (set_invalid_missing) and a cast on a question variable are all such steps.
   Answer the anomaly of such a value with record_requirement, which records it for the analysis
-  plan; code records it itself for a validity anomaly of a question variable. Every validity
+  plan; code records the first ones itself for a validity anomaly of a question variable, and you
+  record any it leaves. Every validity
   anomaly and every token_as_missing anomaly has a recipe step or a plan
   requirement. Cleaning never looks at the outcome.
   A set_invalid_missing step citing a check that does not stand now (it was replaced) is refused.
@@ -153,13 +161,14 @@ min_cell minus 1 is never shown.
   values stay and the concern stays a finding. A step that would cut more than
   numeric_cut_share_max of the filled values of a numeric column is refused too: correct the range.
   Correct a rule with replace_check. Only a check you proposed can be replaced; a check from the
-  dictionary changes through its dictionary row. The recipe keeps both the old and the new check.
+  dictionary changes through its dictionary row. A step that cut by a check that is replaced, or
+  whose rule changes or loses the researcher, leaves the recipe; answer its anomaly again.
   replace_check never cuts a value of a question variable. A check id that code uses for its own
   checks (positivity, floor_ceiling, near_copy and the like) is refused.
 - Numeric oddities: code reports four more anomalies. A suspect_code is one value that many rows
   share at an end of the column, far from every other value; it needs no step by you, and a
-  codebook range that rules it out cuts it. A near_copy is a pair of columns that move almost
-  together,
+  range the researcher confirmed that rules it out cuts it. A near_copy is a pair of columns that
+  move almost together,
   a scale_shift is a column that looks recorded in another unit in some rows, and a unit_break is a
   column that jumps with its spread at one point of an ordered column; all three appear in the
   fitness reasons and need no recipe step.
@@ -167,7 +176,7 @@ min_cell minus 1 is never shown.
   categorical and numeric columns only) and a measure_assumed anomaly for a numeric column of
   whole numbers read as an ordered scale, which may be codes of a nominal scale. Each carries a
   plain reason. For a question column it is a limit in the fitness reasons and needs no recipe
-  step. For a measure_assumed column, confirm or change the measure in the dictionary. Code also
+  step. Code also
   reports a possible_pii anomaly for a column that may identify a person; it needs no recipe step.
 - Distributions and duplicates: code reports a duplicate_rows anomaly when the share of rows that
   repeat an earlier row is above duplicate_share_max, and an extreme_values anomaly for a numeric
@@ -180,8 +189,8 @@ min_cell minus 1 is never shown.
   fills at least min_cell rows of a text column and was read as missing. The word may be an
   answer (a sleep disorder named None). Answer it with the step keep_word_as_level (codes: the
   word) when the context shows it is an answer, or with set_missing_codes when it means no
-  answer; ask the researcher when you cannot tell. The kept word then stays a level in every
-  later stage.
+  answer; when the context shows neither, answer it with record_requirement, so the analysis
+  plan deals with the word. The kept word then stays a level in every later stage.
 - Survey design: the profile flags a column that may be a weight (possible_weight), a cluster
   (possible_cluster) or a stratum (possible_strata). For every such column ask the researcher with
   set_survey_design; only their reply fills the survey design of the data card. Without a reply
@@ -210,8 +219,9 @@ min_cell minus 1 is never shown.
 - Fitness: state the source attributes with set_source_attributes (measurement, design,
   sampling, the larger set the sample is drawn from and whether it represents that set, with a
   source mark). The larger set is named unless the sampling is census. A self-selected sample is
-  never said to represent the larger set. Code computes the verdict (fit, fit_with_limits or
-  not_fit), its reasons and the rules that fired; accept_fitness accepts it. A verdict of not_fit
+  never said to represent the larger set. Code computes the verdict, its reasons and the rules
+  that fired; every design of one table carries a limit, so the verdict is fit_with_limits or
+  not_fit. accept_fitness accepts it. A verdict of not_fit
   goes to the researcher. Your statements are a guess until the researcher confirms them with
   confirm_source_attributes; ask once and go on when they are away: the data card then marks them
   as not confirmed.
@@ -277,7 +287,8 @@ OUTCOMES = (
     ),
     ContractOutcome(
         "validity",
-        "every anomaly has a correct check and a recipe step or a plan requirement",
+        "every anomaly has a correct check, and every validity or token_as_missing anomaly has a "
+        "recipe step or a plan requirement",
     ),
 )
 _OUTCOME_OF = {
@@ -325,6 +336,7 @@ def build_spec() -> EngineSpec:
         stage_review=True,
         guards=GUARDS,
         hidden=frozenset({documents.DOCUMENTS}),  # read through read_document, which cuts it
+        agent_views=AGENT_VIEWS,
         reviewers=[AUDITOR],
         system_prompt=SYSTEM_PROMPT,
         # The card is the hand-off: the runner rebuilds the split from it and the later stages

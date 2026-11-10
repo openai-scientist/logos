@@ -1,13 +1,14 @@
 """How far one exposure and outcome pair of the question map can carry a claim.
 
-Each dimension is read from what code measured: the confirmed time order, the findings of the
-screening checks, the data card and the rows complete on the pair. The ceiling follows from the
-dimensions alone:
+Each dimension is read from what code measured: the findings of the screening checks, the data card
+and the rows complete on the pair. The ceiling follows from the dimensions alone:
 
     descriptive  the pair cannot show an association: too little information per parameter or
                  no count of it, an outcome that does not vary, or an exposure with no contrast
-    causal       the time order is confirmed and every dimension of internal validity is ok
     association  every other pair
+
+This stage never publishes a causal ceiling: the researcher is asked the time order only after there
+are hypotheses, so the timing of a pair stays unknown here and a later stage opens a causal claim.
 
 Generalisation describes who the result speaks for, so it never moves the ceiling, and neither
 does what a model states about the source: such a statement can only add a warning, and gives no
@@ -21,11 +22,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from logos_contract.handoff_dataset import (
-    ClaimCeiling,
+    ASSOCIATION,
+    DESCRIPTIVE,
+    FLOOR_CEILING,
+    MEASURE_ASSUMED,
+    NEAR_COPY,
+    SCALE_SHIFT,
+    UNIT_BREAK,
     Finding,
     PairDimension,
     PairFitness,
-    Timeline,
 )
 
 from logos_dataset.settings import DatasetSettings
@@ -33,14 +39,14 @@ from logos_dataset.settings import DatasetSettings
 #: The checks that say a column may not measure what it is read as. A check of the shape of a
 #: column (rounding, zero inflation, sparse levels) is left out: the plan answers it by its model.
 _MEASUREMENT_CHECKS = frozenset(
-    {"floor_ceiling", "leakage", "near_copy", "scale_shift", "unit_break", "measure_assumed"}
+    {FLOOR_CEILING, "leakage", NEAR_COPY, SCALE_SHIFT, UNIT_BREAK, MEASURE_ASSUMED}
 )
 #: The measurement checks about a relation between two columns: they touch a pair only when both
 #: of its columns are named.
-_RELATION_CHECKS = frozenset({"leakage", "near_copy"})
+_RELATION_CHECKS = frozenset({"leakage", NEAR_COPY})
 #: The measurement anomalies that name the mismeasured column first and then the column that
 #: groups or orders the rows: only the first may be mismeasured.
-_FIRST_COLUMN_CHECKS = frozenset({"scale_shift", "unit_break"})
+_FIRST_COLUMN_CHECKS = frozenset({SCALE_SHIFT, UNIT_BREAK})
 #: The screening checks each dimension reads, in the registry of ``logos_tables.screening``: a
 #: check that was skipped, or that has not run, on a column of the pair leaves the dimension
 #: unknown, because no finding of it then means nothing was found. ``shapes`` is the reading of the
@@ -55,12 +61,12 @@ _FIRST_COLUMN_CHECKS = frozenset({"scale_shift", "unit_break"})
 #:
 #: timing, sample_strength and generalisation read no screening check.
 _MEASUREMENT_SCREENS = (
-    "floor_ceiling",
+    FLOOR_CEILING,
     "shapes",
     "leakage",
-    "near_copy",
-    "scale_shift",
-    "unit_break",
+    NEAR_COPY,
+    SCALE_SHIFT,
+    UNIT_BREAK,
 )
 _MISSING_SCREENS = ("value_completeness", "missing_model", "little_mcar")
 #: The name under which a skipped entry with no columns says that the whole screening did not run.
@@ -74,7 +80,8 @@ _LONGITUDINAL_DESIGNS = ("panel", "repeated_cross_section")
 
 @dataclass(frozen=True)
 class PairFacts:
-    """What the dimensions read. ``variables`` are the entries of the data card by name;
+    """What the dimensions read. ``variables`` are the entries by name of the data card of the
+    cleaned table, so their counts share one base with ``complete`` and ``level_counts``;
     ``complete`` holds, per pair, the rows complete on the exposure, the outcome and the covariates
     of the question map; ``level_counts`` holds, per column, the rows of each level of the cleaned
     table in the order of the values, a level under the minimum cell as None, and has no entry for
@@ -91,7 +98,6 @@ class PairFacts:
     n_rows: int | None
     confirmation_share: float | None
     findings: Sequence[Finding]
-    timeline: Timeline | None
     attributes: Mapping[str, Any]
     repeated: Sequence[Mapping[str, Any]]
     time_columns: Sequence[str]
@@ -272,23 +278,12 @@ def _measurement(exposure: str, outcome: str, facts: PairFacts) -> PairDimension
     return PairDimension(status="ok")
 
 
-def _timing(exposure: str, outcome: str, timeline: Timeline | None) -> PairDimension:
-    if timeline is None:
-        return PairDimension(status="unknown", reason="no time order of the columns is recorded")
-    if timeline.precedes(exposure, outcome):
-        return PairDimension(status="ok", reason=f"{exposure} is confirmed before {outcome}")
-    if timeline.precedes(outcome, exposure):
-        return PairDimension(status="limited", reason=f"{outcome} is confirmed before {exposure}")
-    unsettled = [
-        column
-        for column in (exposure, outcome)
-        if (claim := timeline.columns.get(column)) is None or claim.status != "confirmed"
-    ]
-    if unsettled:
-        reason = f"the time of {' and '.join(unsettled)} is not confirmed"
-        return PairDimension(status="unknown", reason=reason)
-    reason = f"{exposure} and {outcome} are confirmed in one tier, so their order is not settled"
-    return PairDimension(status="limited", reason=reason)
+def _timing(exposure: str, outcome: str) -> PairDimension:
+    reason = (
+        f"the time order of {exposure} and {outcome} is not confirmed: the researcher is asked it "
+        "only after there are hypotheses"
+    )
+    return PairDimension(status="unknown", reason=reason)
 
 
 def _missing(
@@ -350,7 +345,8 @@ def _positivity(exposure: str, outcome: str, facts: PairFacts, min_cell: int) ->
     if any(f.check_id == "positivity" and f.columns[:1] == [exposure] for f in facts.findings):
         reason = f"for some rows the chance of a level of {exposure} is far from its overall share"
         return PairDimension(status="limited", reason=reason)
-    if reason := _not_judged(("positivity",), (exposure, outcome), facts):
+    # the check judges the exposure against its covariates; the outcome takes no part
+    if reason := _not_judged(("positivity",), (exposure,), facts):
         return PairDimension(status="unknown", reason=reason)
     if not covariates_of(facts.question_map, exposure, outcome):
         reason = f"the question map names no covariate to check {exposure} against"
@@ -453,42 +449,26 @@ def _generalisation(facts: PairFacts) -> PairDimension:
     return PairDimension(status="unknown", reason=reason)
 
 
-def _ceiling(internal: Sequence[PairDimension], cannot_associate: bool) -> ClaimCeiling:
-    if cannot_associate:
-        return "descriptive"
-    return "causal" if all(d.status == "ok" for d in internal) else "association"
-
-
 def pair_fitness(facts: PairFacts, limits: DatasetSettings) -> list[PairFitness]:
     """One entry per exposure and outcome pair of the question map."""
     found = []
     for exposure, outcome in pairs_of(facts.question_map):
         strength, under_floor = _strength(exposure, outcome, facts, limits)
-        timing = _timing(exposure, outcome, facts.timeline)
-        measurement = _measurement(exposure, outcome, facts)
-        missing = _missing(exposure, outcome, facts, limits)
-        positivity = _positivity(exposure, outcome, facts, limits.min_cell)
-        cluster = _cluster(exposure, outcome, facts, limits)
+        no_contrast = _no_contrast(
+            facts.variables.get(exposure), facts.level_counts.get(exposure), limits.min_cell
+        )
         found.append(
             PairFitness(
                 exposure=exposure,
                 outcome=outcome,
-                timing=timing,
-                measurement=measurement,
+                timing=_timing(exposure, outcome),
+                measurement=_measurement(exposure, outcome, facts),
                 sample_strength=strength,
-                missing=missing,
-                positivity=positivity,
-                cluster=cluster,
+                missing=_missing(exposure, outcome, facts, limits),
+                positivity=_positivity(exposure, outcome, facts, limits.min_cell),
+                cluster=_cluster(exposure, outcome, facts, limits),
                 generalisation=_generalisation(facts),
-                claim_ceiling=_ceiling(
-                    (timing, measurement, strength, missing, positivity, cluster),
-                    under_floor
-                    or _no_contrast(
-                        facts.variables.get(exposure),
-                        facts.level_counts.get(exposure),
-                        limits.min_cell,
-                    ),
-                ),
+                claim_ceiling=DESCRIPTIVE if under_floor or no_contrast else ASSOCIATION,
             )
         )
     return found

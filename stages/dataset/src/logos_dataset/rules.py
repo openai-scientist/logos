@@ -45,7 +45,7 @@ PROPOSE = (
     ),
     Rule(
         "Never use identifier, free-text or possible-PII variables.",
-        "propose.concerns: card.concerns, content",
+        "propose.check_question: barred variables",
     ),
     Rule(
         "In rationale, say how the question serves the researcher's intent.",
@@ -176,10 +176,8 @@ ENGINE = (
         "refusal names the values the file holds.",
         "tools.cleaning:_check_refusal",
     ),
-    Rule(
-        "A set_invalid_missing step on a key column, or on a check that most rows fail, is refused",
-        "tools.cleaning:_cut_refusal",
-    ),
+    Rule("A set_invalid_missing step on a key column", "data.recipe:recipe_refusal"),
+    Rule("or on a check that most rows fail, is refused", "tools.cleaning:_cut_refusal"),
     Rule("you never write a step for it", "tools.cleaning:_write_recipe_step"),
     Rule(
         "A check id that code uses for its own checks (positivity, floor_ceiling, near_copy and "
@@ -194,9 +192,17 @@ ENGINE = (
     Rule("Record these entries with record_no_rule, only when no bound makes sense", "content"),
     Rule("Each step cites an existing anomaly of its own", "data.recipe:recipe_refusal"),
     Rule(
-        "only a rule marked codebook or one the researcher confirmed with confirm_rule can cut a "
-        "value",
+        "only a rule the researcher confirmed with confirm_rule can cut a value",
         "tools.cleaning:_cut_refusal",
+    ),
+    Rule(
+        "A failing range or levels rule marked codebook is a proposal: it is an unconfirmed_rule "
+        "anomaly, its values stay",
+        "derived:_anomaly_kind",
+    ),
+    Rule(
+        "a limit in the fitness reasons and a question column has a sensitivity request",
+        "derived:sensitivity_requests",
     ),
     Rule(
         "A failing rule marked model or file cuts nothing: it is a plausibility finding, with no "
@@ -213,7 +219,15 @@ ENGINE = (
         "every question column with missing cells has a sensitivity request",
         "derived:sensitivity_requests",
     ),
-    Rule("A set_invalid_missing step cites a validity anomaly.", "data.recipe:recipe_refusal"),
+    Rule(
+        "A set_invalid_missing step cites the validity anomaly of the check it cuts by.",
+        "data.recipe:_answer_mismatch",
+    ),
+    Rule(
+        "A normalise_text or cast step cannot answer a validity, token_as_missing, suspect_code, "
+        "extreme_values, plausibility or unconfirmed_rule anomaly.",
+        "data.recipe:_answer_mismatch",
+    ),
     Rule(
         "A set_missing_codes step cites a token_as_missing anomaly and names exactly its word, or "
         "a suspect_code anomaly and names exactly its value; citing a validity anomaly it is "
@@ -221,13 +235,17 @@ ENGINE = (
         "data.recipe:recipe_refusal",
     ),
     Rule(
-        "A suspect code is cut only when a standing range or levels rule marked codebook or "
-        "confirmed by the researcher rules it out.",
-        "tools.cleaning:_suspect_code_refusal",
+        "Answer it with the step keep_word_as_level (codes: the",
+        "data.recipe:_kept_word_refusal",
     ),
     Rule(
-        "A set_missing_codes step on a key column, or one that would cut more of a column than a "
-        "rule may, is refused",
+        "A suspect code is cut only when a standing range or levels rule the researcher confirmed "
+        "rules it out.",
+        "tools.cleaning:_suspect_code_refusal",
+    ),
+    Rule("A set_missing_codes step on a key column", "data.recipe:recipe_refusal"),
+    Rule(
+        "or one that would cut more of a column than a rule may, is refused",
         "tools.cleaning:_missing_code_cut_refusal",
     ),
     Rule(
@@ -246,20 +264,25 @@ ENGINE = (
     Rule("A check that reads no row (a range on a text or date column)", "items:check_data_checks"),
     Rule("covers nothing, so propose_check does not keep it.", "tools.cleaning:_propose_check"),
     Rule("Only a check you proposed can be replaced", "tools.cleaning:_replace_check"),
-    Rule("The recipe keeps both the old and the new check.", "derived:all_checks"),
+    Rule(
+        "A step that cut by a check that is replaced, or whose rule changes or loses the "
+        "researcher, leaves the recipe",
+        "derived:withdraw_stale_steps",
+    ),
     Rule(
         "replace_check never cuts a value of a question variable.",
         "data.recipe:recipe_refusal",
     ),
-    Rule("It never cuts or selects rows", "data.recipe:recipe_refusal"),
+    Rule("It never cuts or selects rows", "tools.cleaning:_write_recipe_step"),
     Rule("Cleaning never looks at the outcome.", "content"),
     Rule(
         "A join with a dataset on the researcher's machine is refused.",
         "tools.sources:join_refusal",
     ),
+    # The floor of this action is pinned in the contract's catalogue under this name.
     Rule(
         "A join of an enrichment source needs the researcher's approval.",
-        "tools:ACTIONS",
+        "tools.sources:JOIN_PUBLIC_DATA",
     ),
     Rule(
         "every gap requirement of the question map gets one search with reason coverage_gap",
@@ -718,8 +741,9 @@ BOUNDARIES = (
     Boundary("sources", "derive", "prelude:read_sources"),
     Boundary("sources", "check", "items:check_sources"),
     # The agent states measurement, design, sampling and the larger set. Only a self-selected
-    # sample that "represents" the larger set is refused; the statements themselves are a guess
-    # until the researcher confirms them, and the data card marks them as not confirmed.
+    # sample that "represents" the larger set is refused; the statements stay marked model, even
+    # with a quote, until the researcher confirms them, and a sample that is not known stays
+    # unconfirmed after the researcher approves.
     Boundary("sources.attributes", "bound", "tools.dictionary:_attributes_refusal"),
     # The agent writes the value map of a pair. Code computes the overlap of levels and the
     # item fails below the minimum; it does not test that the two columns mean the same thing.
@@ -729,9 +753,9 @@ BOUNDARIES = (
     # the recipe cuts; no code tests the role against the data. The Data Auditor reads it.
     Boundary("dictionary.role", "bound", "tools.dictionary:_refusal"),
     Boundary("dictionary.role", "judge", "the Data Auditor: provenance"),
-    # The measure of a column changes only from nominal to ordinal, for a text variable that
-    # passes the order check. A measure a model chose still limits the fitness verdict.
-    Boundary("dictionary.measure", "check", "describe:field_errors"),
+    # A model may only propose an order for a nominal text variable that passes the order check;
+    # the proposal is a gap of the card and the measure stays as the profile read it.
+    Boundary("dictionary.measure", "derive", "describe:apply_model"),
     Boundary("dictionary.meaning", "bound", "tools.dictionary:_refusal"),
     Boundary("dictionary.meaning", "judge", "the Data Auditor: provenance"),
     # A unit needs a source mark (or a recorded no_unit); the unit itself is not tested.
@@ -740,7 +764,7 @@ BOUNDARIES = (
     Boundary("cleaning_recipe", "check", "items:check_cleaning_recipe"),
     # A step must cite an anomaly and may not cut a question variable; the hash comes from code.
     Boundary("cleaning_recipe.steps", "check", "data.recipe:recipe_refusal"),
-    Boundary("cleaning_recipe.hash", "derive", "tools.cleaning:_write_recipe_step"),
+    Boundary("cleaning_recipe.hash", "derive", "tools.cleaning:_store_recipe"),
     Boundary("question_map", "check", "items:check_question_map"),
     # The kind and coverage are a model's choice from closed sets. Whether a column is an
     # exact cover or a proxy is not tested; the fitness verdict reads the stated coverage.
@@ -750,13 +774,13 @@ BOUNDARIES = (
     Boundary("split", "derive", "derived:refresh_split"),
     Boundary("split", "check", "items:check_split"),
     Boundary("source_roles", "derive", "handoff:build_snapshot"),
-    Boundary("sensitive_columns", "derive", "sensitive:marks_of"),
+    Boundary("sensitive_columns", "derive", "sensitive:standing_marks"),
     Boundary("table_limits", "derive", "derived:verdict"),
     Boundary("data_checks", "derive", "derived:run_checks"),
     # The agent proposes a check; code validates its shape and its columns and runs it.
     Boundary("data_checks.checks", "check", "tools.cleaning:_check_refusal"),
-    # A tier is confirmed only on a passage code found and that names the column; a model's guess
-    # at when the column is measured stays proposed and only its presence is required.
+    # Every tier stays proposed in this stage: a passage code found that names the column is kept
+    # as evidence for the researcher, who is asked about the order only in a later stage.
     Boundary("timeline", "derive", "derived:timeline_of"),
     Boundary("timeline", "bound", "items:check_dictionary"),
     # A finding is measured by code; a rule only a model states adds one, never a value.

@@ -29,6 +29,14 @@ def test_missing_key_column_is_refused():
     assert not verdict.allowed and "missing" in verdict.reason
 
 
+def test_join_keys_compare_as_a_level_reads_them():
+    left = pd.DataFrame({"id": [101.0, 205.0, 309.0]})
+    right = pd.DataFrame({"id": ["101", "205", "777"]})
+    verdict = evaluate_join(left, right, info("a"), info("b", "enrichment"), "id")
+    assert verdict.allowed and verdict.match_rate == 0.6667
+    assert (verdict.orphans_left, verdict.orphans_right) == (1, 1)
+
+
 def test_join_cardinality_and_orphans():
     left = pd.DataFrame({"id": ["a", "b", "c", "d"]})
     right = pd.DataFrame({"id": ["a", "a", "b", "z"]})

@@ -48,6 +48,7 @@ def decide_split(
     power: float,
     units: Sequence[Mapping[str, Any]] = (),
     min_units: int = 0,
+    min_cell: int = 1,
 ) -> SplitDecision:
     """The split of the rows. ``units`` lists the columns whose values repeat across rows
     (``column``, ``n_units``): the parts are then drawn once per unit of the coarsest column that
@@ -83,10 +84,12 @@ def decide_split(
         )
 
     if n_complete < min_rows:
+        # a count under min_cell is not printed: it could single out the rows it counts
+        shown = f"fewer than {min_cell}" if 0 < n_complete < min_cell else str(n_complete)
         return decision(
             SplitKind.none,
             {"confirmation": 1.0},
-            f"too few complete rows ({n_complete} of {n_rows}, at least {min_rows} needed): "
+            f"too few complete rows ({shown} of {n_rows}, at least {min_rows} needed): "
             "a limitation",
             "too_few_rows",
         )
@@ -125,7 +128,7 @@ def decide_split(
             continue
         if not units:
             return decision(kind, fractions, said)
-        smallest = min(fractions.values())
+        smallest = min(share for share in fractions.values() if share > 0)
         fit = [u for u in units if int(u["n_units"]) * smallest >= min_units]
         if fit:
             return decision(kind, fractions, limit or said, unit=coarsest_unit(fit))

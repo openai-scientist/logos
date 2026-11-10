@@ -22,7 +22,8 @@ def render_brief(brief: DatasetBrief, card: DataCard) -> str:
             label = f" - {v.label}" if v and v.label else ""
             measure = f" ({v.measure})" if v else ""
             lines.append(f"- {name}{label}{measure}")
-        lines += ["", f"Complete rows: {question.n_complete}"]
+        shown = "too few to show" if question.n_complete is None else question.n_complete
+        lines += ["", f"Complete rows: {shown}"]
     lines += ["", "## Other questions", ""]
     lines += [
         f"- {q.id}: {q.text} ({', '.join(q.variables)})"

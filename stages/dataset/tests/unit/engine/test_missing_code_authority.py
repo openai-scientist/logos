@@ -8,7 +8,7 @@ from logos_tables.recipe import RecipeStep
 from logos_dataset.data.recipe import recipe_refusal
 from logos_dataset.workspace import put_anomalies
 from tests.fixtures import pair
-from tests.support import call, one_check, prepared, stated
+from tests.support import call, confirmed, one_check, prepared, stated
 
 
 @pytest.fixture
@@ -61,6 +61,7 @@ def _suspect(ws, column, value, rows=6):
 def test_a_missing_code_step_citing_a_failing_rule_is_refused_and_names_the_step_that_cuts(state):
     ctx, ws = state
     assert one_check(ctx, ws, **_top_rule(ws, "book", "codebook"))["ok"]
+    confirmed(ctx, ws, "book")
     before = _hash(ws)
     found = _codes(ctx, ws, "Pay", "check:book", "999")
     assert "set_invalid_missing" in found["error"]
@@ -87,10 +88,23 @@ def test_a_suspect_code_is_cut_only_as_its_own_value_and_under_a_rule_that_rules
     assert one_check(ctx, ws, **_top_rule(ws, "guess", "model"))["ok"]
     assert "the values stay" in _codes(ctx, ws, "Pay", cited, "2000000")["error"]
     assert _hash(ws) == before
-    # positive control: the same rule from a codebook gives the step its authority
     assert one_check(ctx, ws, **_top_rule(ws, "book", "codebook"))["ok"]
+    assert "the values stay" in _codes(ctx, ws, "Pay", cited, "2000000")["error"]
+    assert _hash(ws) == before
+    # positive control: the researcher's yes gives the step its authority
+    confirmed(ctx, ws, "book")
     assert _codes(ctx, ws, "Pay", cited, "2000000.0")["ok"]
     assert _hash(ws) != before
+
+
+def test_a_suspect_code_that_no_cell_holds_is_refused_and_not_stored(state):
+    ctx, ws = state
+    assert one_check(ctx, ws, **_top_rule(ws, "book", "codebook"))["ok"]
+    confirmed(ctx, ws, "book")
+    before = _hash(ws)
+    found = _codes(ctx, ws, "Pay", _suspect(ws, "Pay", 1_500_000), "1500000")
+    assert "would change nothing" in found["error"]
+    assert _hash(ws) == before
 
 
 def test_the_values_of_a_key_are_never_read_as_a_missing_code(state):

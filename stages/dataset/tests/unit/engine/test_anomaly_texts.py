@@ -7,7 +7,7 @@ import pytest
 
 from logos_dataset import derived
 from logos_dataset.anomalies import numeric_anomalies
-from tests.support import meanings, one_check, prepared, stated, with_codebook, with_row
+from tests.support import confirmed, meanings, one_check, prepared, stated, with_codebook, with_row
 
 
 @pytest.fixture
@@ -32,6 +32,7 @@ def test_every_anomaly_code_writes_carries_a_text(state):
     ):
         quote = stated(ws, 1000, 1_000_000, "Employed")
         one_check(ctx, ws, source_mark="codebook", quote=quote, **check)
+    confirmed(ctx, ws, "range:Pay")
     for column in ("WorkExp", "YearsCode", "Pay"):
         with_row(ws, column, type="numeric", role="other", unit="years")
     derived.refresh_order_candidates(ctx, ws)

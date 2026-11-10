@@ -6,10 +6,12 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from logos_contract import JobResult
 from logos_engine import StepError
 
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.prelude import prelude_sources
+from tests import support
 from tests.support import StubCtx, call, mapped, one_check, prepared
 
 #: The source facts that say where the table lives; everything else must not depend on it.
@@ -87,19 +89,47 @@ def test_a_local_run_ends_with_the_same_workspace_and_tool_answers(both):
     assert away_ws.get("cleaning_recipe")["steps"]  # the session did change the table
 
 
-def test_the_prelude_asks_the_runner_once_per_kind(both):
+def test_the_prelude_asks_the_answers_it_stands_on_together_and_each_other_alone(both):
     _, (ctx, _) = both
-    assert [r.kind for r in ctx.sent] == ["profile", "table", "table"]
-    assert [c.op for c in ctx.sent[1].table.calls] == [
-        "quality",
-        "keys",
-        "hash",
-        "missingness",
-        "text_variants",
-        "screening",
+    assert [r.kind for r in ctx.sent] == ["profile", *["table"] * 5]
+    assert [[c.op for c in r.table.calls] for r in ctx.sent[1:5]] == [
+        ["quality", "keys", "hash"],
+        ["missingness"],
+        ["text_variants"],
+        ["screening"],
     ]
     # one job for all the columns of the same name in the validation source
-    assert {c.op for c in ctx.sent[2].table.calls} == {"overlap"}
+    assert {c.op for c in ctx.sent[5].table.calls} == {"overlap"}
+
+
+@pytest.mark.parametrize("op", ["missingness", "screening"])
+def test_a_runner_that_fails_an_answer_the_stage_can_go_without_leaves_a_gap(
+    tmp_path, monkeypatch, op
+):
+    real = support.runner_jobs
+
+    def failing(path):
+        answer = real(path)
+
+        def jobs(request):
+            if request.kind == "table" and any(c.op == op for c in request.table.calls):
+                return JobResult(
+                    status="failed_technical", error="FirewallError in firewall", runner_version="0"
+                )
+            return answer(request)
+
+        return jobs
+
+    monkeypatch.setattr(support, "runner_jobs", failing)
+    _, ws = prepared(tmp_path, local=True, fresh=True)  # no StepError: the stage goes on
+    gaps = ws.get("data_card")["gaps"]
+    if op == "missingness":
+        assert "The runner could not compute the missingness answer: no anomaly from it." in gaps
+        assert {s["check_id"] for s in ws.get("skipped_checks")} >= {"near_copy", "scale_shift"}
+    else:
+        (skipped,) = [s for s in ws.get("skipped_checks") if s["check_id"] == "screening"]
+        assert "could not compute" in skipped["reason"]
+        assert any(g.startswith("The screening could not run") for g in gaps)
 
 
 def test_a_file_changed_after_it_was_registered_is_a_clear_error(tmp_path):

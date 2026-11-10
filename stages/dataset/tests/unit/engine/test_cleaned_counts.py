@@ -1,0 +1,172 @@
+"""What the stage counts for a pair comes from the table the recipe leaves, and a code the file
+declares as missing is no value there."""
+
+import numpy as np
+import pandas as pd
+
+from logos_dataset import derived, handoff
+from logos_dataset.workspace import put
+from tests.support import call, confirmed, one_check, prepared, stated
+
+
+def _prepared(folder, frame: pd.DataFrame):
+    return prepared(folder, validation=False, primary=frame.to_csv(index=False).encode())
+
+
+def _map(ws, exposure: str = "x", outcome: str = "y") -> None:
+    rows = [
+        {"kind": "exposure", "column": exposure, "coverage": "exact", "requirement": "e"},
+        {"kind": "outcome", "column": outcome, "coverage": "exact", "requirement": "o"},
+    ]
+    put(ws, "question_map", rows)
+    put(ws, "outcome", {"column": outcome, "question_id": None, "concerns": []})
+
+
+def _with_declared_code(ws, column: str, code: str) -> None:
+    """The card of a file that declares ``code`` as user-missing in ``column``."""
+    card = ws.get("data_card")
+    variables = [
+        {**v, "missing_values": [code], "missing_source": "file"} if v["name"] == column else v
+        for v in card["variables"]
+    ]
+    put(ws, "data_card", {**card, "variables": variables})
+
+
+def _disorder(other: int) -> pd.DataFrame:
+    rows = ["None"] * 30 + ["Other"] * other + ["Insomnia"] * 500 + ["Apnea"] * (470 - other)
+    return pd.DataFrame({"disorder": rows})
+
+
+def _levels_rule(ctx, ws) -> None:
+    rule = {"kind": "levels", "columns": ["disorder"], "params": {"allowed": ["Insomnia", "Apnea"]}}
+    quote = stated(ws, "Insomnia", "Apnea")
+    assert one_check(ctx, ws, **rule, id="book", source_mark="codebook", quote=quote)["ok"]
+    confirmed(ctx, ws, "book")
+
+
+def _failing(ws) -> int | None:
+    found = [a for a in ws.get("anomalies") if a["id"] == "check:book"]
+    return found[0]["counts"]["failing"] if found else None
+
+
+def test_a_check_counts_a_word_kept_as_an_answer_as_it_counts_any_value(tmp_path):
+    ctx, ws = _prepared(tmp_path, _disorder(other=10))
+    _levels_rule(ctx, ws)
+    assert _failing(ws) == 10  # positive control: the word is an empty cell until it is kept
+    _keep(ctx, ws, "disorder")
+    assert _failing(ws) == 40
+
+
+def test_a_check_that_only_a_kept_word_fails_is_an_anomaly(tmp_path):
+    ctx, ws = _prepared(tmp_path, _disorder(other=0))
+    _levels_rule(ctx, ws)
+    assert _failing(ws) is None  # positive control
+    _keep(ctx, ws, "disorder")
+    assert _failing(ws) == 30
+
+
+def test_a_check_written_after_the_word_is_kept_reads_it_too(tmp_path):
+    ctx, ws = _prepared(tmp_path, _disorder(other=10))
+    _keep(ctx, ws, "disorder")
+    _levels_rule(ctx, ws)
+    assert _failing(ws) == 40
+
+
+def _empty_cells_requests(ws) -> list[str]:
+    requests = handoff.build_snapshot(ws).sensitivity_requests
+    return [r.column for r in requests if r.kind == "missing_not_at_random"]
+
+
+def _coded_table() -> pd.DataFrame:
+    rng = np.random.default_rng(3)
+    y = ["1"] * 497 + ["0"] * 500 + ["9"] * 3
+    return pd.DataFrame({"x": rng.normal(size=1000).round(4), "y": y})
+
+
+def _kept_word_table(rarest: int = 200) -> pd.DataFrame:
+    rng = np.random.default_rng(5)
+    y = ["None"] * 600 + ["A"] * (400 - rarest) + ["B"] * rarest
+    return pd.DataFrame({"x": rng.normal(size=1000).round(4), "y": y})
+
+
+def _keep(ctx, ws, column: str = "y", word: str = "None") -> None:
+    step = {
+        "kind": "keep_word_as_level",
+        "column": column,
+        "cites": f"token_as_missing:{column}:{word}",
+        "codes": [word],
+    }
+    assert call(ctx, ws, "write_recipe_step", **step)["ok"]
+
+
+def test_the_strength_of_a_pair_counts_a_kept_word_from_the_cleaned_table(tmp_path):
+    ctx, ws = _prepared(tmp_path, _kept_word_table())
+    _map(ws)
+    _keep(ctx, ws)
+    share = ws.get("split")["fractions"]["confirmation"]
+    pair = handoff.build_snapshot(ws).pair_fitness[0]
+    assert f"{200 * share:.1f} events per parameter" in pair.sample_strength.reason
+
+
+def test_a_kept_word_gives_an_exposure_its_contrast(tmp_path):
+    y = np.random.default_rng(1).normal(size=1000).round(4)
+    frame = pd.DataFrame({"x": ["None"] * 300 + ["Yes"] * 700, "y": y})
+    ctx, ws = _prepared(tmp_path, frame)
+    _map(ws)
+    derived.refresh_split(ctx, ws)
+    before = handoff.build_snapshot(ws).pair_fitness[0]
+    assert before.claim_ceiling == "descriptive"  # positive control: one level is no contrast
+    _keep(ctx, ws, "x")
+    pair = handoff.build_snapshot(ws).pair_fitness[0]
+    assert "no contrast" not in pair.positivity.reason and pair.claim_ceiling == "association"
+
+
+def test_a_numeric_column_left_with_two_levels_by_the_recipe_counts_its_levels(tmp_path):
+    frame = pd.DataFrame(
+        {
+            "x": np.random.default_rng(7).normal(size=900).round(4),
+            "y": ["1"] * 450 + ["2"] * 440 + ["-9"] * 10,
+        }
+    )
+    ctx, ws = _prepared(tmp_path, frame)
+    _map(ws)
+    _with_declared_code(ws, "y", "-9")
+    derived.refresh_split(ctx, ws)
+    counted = ws.get("pair_complete")
+    assert counted["distinct"]["y"] == 2 and counted["level_counts"]["y"] == [450, 440]
+
+
+def test_the_published_card_counts_a_kept_word_as_filled(tmp_path):
+    ctx, ws = _prepared(tmp_path, _kept_word_table())
+    assert ws.get("data_card")["variables"][1]["summary"]["n_missing"] == 600  # control
+    assert "high_missing" in ws.get("data_card")["variables"][1]["flags"]
+    _keep(ctx, ws)
+    found = next(v for v in handoff._card(ws).variables if v.name == "y")
+    assert (found.summary.n_valid, found.summary.n_missing, found.summary.n_distinct) == (
+        1000,
+        0,
+        3,
+    )
+    assert "high_missing" not in found.flags
+
+
+def test_a_declared_code_counts_as_no_level_so_the_pair_keeps_its_strength(tmp_path):
+    ctx, ws = _prepared(tmp_path, _coded_table())
+    _map(ws)
+    derived.refresh_split(ctx, ws)
+    assert 0 in [n or 0 for n in ws.get("pair_complete")["level_counts"]["y"]]  # control
+    _with_declared_code(ws, "y", "9")
+    derived.refresh_split(ctx, ws)
+    counted = ws.get("pair_complete")
+    assert counted["columns"]["y"] == 997 and counted["level_counts"]["y"] == [500, 497]
+    assert counted["pairs"] == [["x", "y", 997]] and ws.get("split")["n_complete"] == 997
+
+
+def test_a_declared_code_is_an_empty_cell_for_the_sensitivity_request(tmp_path):
+    ctx, ws = _prepared(tmp_path, _coded_table())
+    _map(ws)
+    derived.refresh_split(ctx, ws)
+    assert not _empty_cells_requests(ws)  # positive control: the code counts as a filled cell
+    _with_declared_code(ws, "y", "9")
+    derived.refresh_split(ctx, ws)
+    assert _empty_cells_requests(ws) == ["y"]

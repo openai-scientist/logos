@@ -9,7 +9,16 @@ from logos_dataset import describe, items
 from logos_dataset.tools import dictionary
 from logos_dataset.workspace import dictionary_of, row_of
 from tests.fakes import ScriptedLLM, host
-from tests.support import call, mapped, one_check, prepared, stated, with_codebook, with_row
+from tests.support import (
+    call,
+    confirmed,
+    mapped,
+    one_check,
+    prepared,
+    stated,
+    with_codebook,
+    with_row,
+)
 
 COLUMNS = ["ResponseId", "Employment", "RemoteWork", "JobSat", "YearsCode", "WorkExp", "Pay"]
 
@@ -167,6 +176,7 @@ def _validity_on(ctx, ws, column, low, high):
     with_codebook(ws)
     args = {"kind": "range", "columns": [column], "params": {"min": low, "max": high}}
     one_check(ctx, ws, source_mark="codebook", quote=stated(ws, low, high), **args)
+    confirmed(ctx, ws, f"range:{column}")
 
 
 def test_a_validity_anomaly_of_a_question_variable_gets_its_plan_requirement_by_code(state):

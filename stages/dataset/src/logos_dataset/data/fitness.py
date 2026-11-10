@@ -7,6 +7,7 @@ from typing import Any
 
 from logos_contract.handoff import Fitness
 
+from logos_dataset.data.recipe import UNCONFIRMED_RULE
 from logos_dataset.data.split import SplitDecision
 
 _CLUSTERED = (
@@ -78,29 +79,24 @@ def _column_reason(anomalies: Sequence[Mapping[str, Any]]) -> str:
     return "; ".join(a["text"] for a in anomalies[:_SHOWN])
 
 
-def _get(row: Any, key: str) -> Any:
-    return row.get(key) if isinstance(row, Mapping) else getattr(row, key, None)
-
-
 def fitness(
     question_map: Sequence[Mapping[str, Any]],
     source_attributes: Mapping[str, Any],
-    plan_requirements: Sequence[Any],
+    plan_requirements: Sequence[Mapping[str, Any]],
     split: SplitDecision,
     repeated: Mapping[str, Any] | None = None,
     anomalies: Sequence[Mapping[str, Any]] = (),
-    duplicates_dropped: int = 0,
 ) -> tuple[Fitness, list[str], list[str]]:
     """The verdict, one reason per limit, and the ids of the rules that fired.
 
-    A question row carries ``kind`` (population, exposure, outcome, covariate), ``coverage``
-    and ``column``; a map with no exposure or no outcome row is not fit, as is one whose exposure or
+    A question row carries ``kind`` (population, exposure, outcome, covariate), ``coverage``,
+    ``column`` and ``coverage_by``, who answered for the coverage: a model's coverage removes no
+    limit. A map with no exposure or no outcome row is not fit, as is one whose exposure or
     outcome is a gap. A plan requirement carries the ``column`` it concerns. ``repeated`` lists the
     ``units`` (``column``, ``n_units``, ``n_rows``) whose values repeat and the ``time_columns``;
     a repeat is a limit, never a rejection. ``anomalies`` are those code found: a ``near_copy``
     or ``scale_shift`` (``columns``, and for a shift the ``levels``) is a limit too, and so is an
-    ``outside_scope`` or ``measure_assumed`` anomaly of a question column. ``duplicates_dropped``
-    is the number of rows the recipe dropped because they repeat an earlier row in every column.
+    ``outside_scope``, ``measure_assumed`` or ``unconfirmed_rule`` anomaly of a question column.
     """
     reasons: list[str] = []
     rules: list[str] = []
@@ -142,12 +138,6 @@ def fitness(
             "how the source was collected and sampled is stated but not confirmed by the "
             "researcher, so no statement about it removes a limit"
         )
-    if duplicates_dropped:
-        rules.append("duplicates_dropped")
-        reasons.append(
-            f"{duplicates_dropped} rows that repeat an earlier row in every column were dropped "
-            "by the cleaning recipe; rows that share an id but differ in a value were kept"
-        )
     if split.code == "too_few_units":
         rules.append("too_few_units")
         reasons.append(f"{split.reason}; the table is not split, so no part is held back")
@@ -170,7 +160,7 @@ def fitness(
             rules.append(kind)
             reasons.append(reason(found))
     in_question = {r.get("column") for r in question_map} - {None}
-    for kind in ("outside_scope", "measure_assumed"):
+    for kind in ("outside_scope", "measure_assumed", UNCONFIRMED_RULE):
         found = [
             a
             for a in anomalies
@@ -182,12 +172,23 @@ def fitness(
     if any(r["kind"] in ("exposure", "outcome") and r["coverage"] == "proxy" for r in question_map):
         rules.append("proxy")
         reasons.append("a proxy stands for the exposure or outcome")
+    if any(
+        r["kind"] in ("exposure", "outcome")
+        and r["coverage"] in ("exact", "derived")
+        and r.get("coverage_by") != "researcher"
+        for r in question_map
+    ):
+        rules.append("coverage_unconfirmed")
+        reasons.append(
+            "that these columns measure the exposure and the outcome is the model's reading; the "
+            "researcher has not approved the question map"
+        )
     if any(r["kind"] == "covariate" and r["coverage"] == "gap" for r in question_map):
         rules.append("covariate_gap")
         reasons.append("a covariate has no column")
     question_columns = {r.get("column") for r in question_map} - {None}
     needing = sorted(
-        {str(c) for p in plan_requirements if (c := _get(p, "column")) in question_columns}
+        {str(c) for p in plan_requirements if (c := p.get("column")) in question_columns}
     )
     if needing:
         rules.append("plan_requirement")

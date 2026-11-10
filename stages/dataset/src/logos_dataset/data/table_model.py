@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Literal
 
 import pandas as pd
+from logos_tables.checks import level_text
 from logos_tables.keys import is_row_sequence
 from pydantic import BaseModel
 
@@ -46,8 +47,9 @@ def evaluate_join(
                 allowed=False, reason=f"the key column {key} is missing in {info.id}"
             )
 
-    left_keys = left[key].dropna()
-    right_keys = right[key].dropna()
+    # A file read as floats holds 101.0 where another holds 101: the key is compared as text.
+    left_keys = left[key].dropna().map(level_text)
+    right_keys = right[key].dropna().map(level_text)
     left_one = bool(left_keys.is_unique)
     right_one = bool(right_keys.is_unique)
     cardinality: Cardinality

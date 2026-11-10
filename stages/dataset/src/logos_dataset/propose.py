@@ -1,7 +1,8 @@
 """``propose``: research questions written in exact variable names of the data card.
 
-Code rejects only broken provenance or shape (unknown name, bad id or text). Anything else about
-the content becomes a ``concerns`` list on the question. Code counts the complete cases; a model
+Code rejects broken provenance or shape (unknown name, bad id or text) and a question on an
+identifier, free-text or possible-PII variable. Anything else about the content becomes a
+``concerns`` list on the question. Code counts the complete cases; a model
 never writes a number.
 """
 
@@ -31,6 +32,7 @@ from logos_dataset.ask import (
 )
 from logos_dataset.case import objective_of
 from logos_dataset.prompts import load, render
+from logos_dataset.workspace import row_counts_shown
 
 MIN_TEXT = 12
 _LEVELS_SHOWN = 12
@@ -79,7 +81,13 @@ def check_question(card: DataCard, question: Any, seen_ids: set[str]) -> list[st
         errors.append("variables must name at least one variable")
     elif unknown := [n for n in dict.fromkeys(names) if not card.variable(n)]:
         errors.append(f"not variables of the data card: {unknown}")
+    elif barred := [n for n in dict.fromkeys(names) if _barred(card.variable(n))]:
+        errors.append(f"identifier, free-text or possible-PII variables cannot be used: {barred}")
     return errors
+
+
+def _barred(v: Any) -> bool:
+    return v.kind in ("identifier", "free_text") or "possible_pii" in v.flags
 
 
 def concerns(card: DataCard, question: Question) -> list[str]:
@@ -94,19 +102,30 @@ def concerns(card: DataCard, question: Question) -> list[str]:
 # -- model call --------------------------------------------------------------------------
 
 
+_SHORTEST_NAME = 3
+
+
+def _common_word(name: str) -> bool:
+    return len(name.strip()) < _SHORTEST_NAME and name.strip().isalpha()
+
+
 def plain_text(card: DataCard, text: str) -> str:
     """The question in words: each variable name in it becomes the variable's concept.
 
-    Live: a question read "How strongly are YearsCode and WorkExp associated?"; the hypothesis
-    stage searched the literature for the column names and found nothing on topic. Names stay
-    in ``variables``. A concept that several variables share (16
-    ``JobSatPoints_*`` are all "job satisfaction factors") would make them one; those names stay.
-    One pass, so an inserted concept is never rewritten again."""
+    A later stage searches the literature with the question's words, and a column name finds
+    nothing there. Names stay in ``variables``. A concept that several variables share (columns
+    that are all "job satisfaction factors") would make them one; those names stay. A name of one
+    or two letters (a, id) is a common word of a sentence and stays too. One pass, so an inserted
+    concept is never rewritten again."""
     counts: dict[str, int] = {}
     for v in card.variables:
         if v.concept:
             counts[v.concept] = counts.get(v.concept, 0) + 1
-    words = {v.name: v.concept for v in card.variables if v.concept and counts[v.concept] == 1}
+    words = {
+        v.name: v.concept
+        for v in card.variables
+        if v.concept and counts[v.concept] == 1 and not _common_word(v.name)
+    }
     if not words:
         return text
     names = sorted(words, key=len, reverse=True)
@@ -232,7 +251,18 @@ def ask_questions(
         intent_text=case.intent.text,
         context=_context_text(case),
         notes=notes or "none",
-        variables=frame(prompt_json([variable_view(v) for v in card.variables]), nonce),
+        variables=frame(
+            prompt_json(
+                [
+                    variable_view(v)
+                    | row_counts_shown(
+                        v.summary.n_valid, v.summary.n_missing, ctx.settings.min_cell
+                    )
+                    for v in card.variables
+                ]
+            ),
+            nonce,
+        ),
     )
     result = run_call_blocking(
         ctx,

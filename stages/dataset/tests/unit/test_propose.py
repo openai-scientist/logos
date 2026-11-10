@@ -89,10 +89,9 @@ def test_a_reply_with_too_many_questions_is_cut(card, settings):
     assert len(ask(card, settings, llm)[0]) == 2
 
 
-def test_a_free_text_variable_is_kept_with_a_concern(card):
+def test_a_free_text_variable_is_refused(card):
     q = Question.model_validate(question(variables=["JobSat", "Comment"]))
-    assert propose.check_question(card, q.model_dump(), set()) == []
-    assert any("free text" in c for c in propose.concerns(card, q))
+    assert "Comment" in " ".join(propose.check_question(card, q.model_dump(), set()))
 
 
 def test_a_clean_question_has_no_concern(card):
@@ -285,3 +284,12 @@ def test_a_case_without_a_problem_gives_no_objective_and_an_empty_context(card, 
 def test_a_question_without_a_rationale_is_a_concern_not_a_rejection(card):
     q = Question.model_validate(question(rationale="  "))
     assert any("rationale" in c for c in propose.concerns(card, q))
+
+
+@pytest.mark.parametrize(("n_missing", "shown"), [(50, True), (3, False)], ids=["large", "small"])
+def test_a_small_row_count_of_a_column_is_not_sent_to_the_model(card, settings, n_missing, shown):
+    for v in card.variables:
+        v.summary.n_valid, v.summary.n_missing = 89713, n_missing
+    llm = ScriptedLLM(propose=lambda c: {"questions": []})
+    ask(card, settings, llm)
+    assert ("89713" in llm.calls[0].user) is shown

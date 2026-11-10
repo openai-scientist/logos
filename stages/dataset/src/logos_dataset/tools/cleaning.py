@@ -1,8 +1,9 @@
 """Data checks and the cleaning recipe.
 
 A check reports counts of failing rows, never the rows. The recipe fixes wrong values only, and
-only a rule from a codebook or the researcher can make it cut one: a statistical doubt keeps the
-value and is analysed both ways later, and a rule only a model states stays a finding. The recipe
+only a rule the researcher confirmed can make it cut one: a statistical doubt keeps the value and
+is analysed both ways later, a rule from a codebook does the same until the researcher confirms
+it, and a rule only a model states stays a finding. The recipe
 never selects rows and never cuts a value of a question variable; a rule that rules such values
 out is recorded for the analysis plan with ``record_requirement``."""
 
@@ -16,10 +17,10 @@ from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, answered_by, current_workspace
 from logos_tables.checks import DataCheck, level_text
-from logos_tables.recipe import DROP_DUPLICATES, RecipeStep
+from logos_tables.recipe import DROP_DUPLICATES, KEEP_WORD, RecipeStep
 from pydantic import BaseModel, Field, ValidationError
 
-from logos_dataset import derived, documents, tables
+from logos_dataset import derived, documents
 from logos_dataset.data.recipe import (
     CUT_BY,
     QUESTION_REASON,
@@ -32,7 +33,6 @@ from logos_dataset.data.recipe import (
 )
 from logos_dataset.tools.common import (
     batch_outcome,
-    check_entry,
     check_name_refusal,
     has_codebook,
     refusal_of,
@@ -42,7 +42,6 @@ from logos_dataset.tools.common import (
     unknown_columns,
 )
 from logos_dataset.workspace import (
-    PRIMARY,
     anomalies_of,
     columns_of,
     dictionary_of,
@@ -76,8 +75,8 @@ class CheckArgs(BaseModel):
     columns: list[str] = Field(min_length=1)
     params: dict[str, Any] = Field(default_factory=dict)
     source_mark: Literal["file", "codebook", "model"] = Field(
-        description="Where the rule comes from: the data file, a codebook, or your reading. Only "
-        "a codebook rule can cut a value."
+        description="Where the rule comes from: the data file, a codebook, or your reading. No "
+        "mark cuts a value by itself: only a rule the researcher confirms with confirm_rule can."
     )
     quote: str | None = Field(
         None,
@@ -113,7 +112,7 @@ def _quote_refusal(ctx: RunContext, ws: Any, args: CheckArgs) -> str | None:
 
 def _proposed_entry(ws: Any, check: DataCheck, quote: str | None) -> dict[str, Any]:
     """The workspace entry of a proposed check; a codebook rule keeps the passage it stands on."""
-    entry = check_entry(check, "proposed")
+    entry = derived.check_entry(check, "proposed")
     return (
         {**entry, "evidence": documents.evidence_of(ws, quote or "")}
         if check.source_mark == "codebook"
@@ -148,19 +147,18 @@ def _check_refusal(ctx: RunContext, args: CheckArgs) -> str | None:
         args.kind in ("range", "levels", "not_missing") and len(args.columns) != 1
     ):
         return f"a {args.kind} check names {need or 'exactly one'} column(s)"
-    if args.kind == "range" and not {"min", "max"} & set(args.params):
-        return "a range check needs min and/or max in params"
-    if args.kind == "levels" and not args.params.get("allowed"):
-        return "a levels check needs a list allowed in params"
     if args.kind == "range":
         low, high = (args.params.get(k) for k in ("min", "max"))
+        if low is None and high is None:
+            return "a range check needs min and/or max in params"
         if not all(b is None or _is_number(b) for b in (low, high)):
             return "the min and max of a range check are numbers"
         return rule_refusal(ws, args.columns[0], args.source_mark, low=low, high=high)
     if args.kind == "levels":
-        allowed = args.params["allowed"]
-        levels = allowed if isinstance(allowed, list) else [allowed]
-        return rule_refusal(ws, args.columns[0], args.source_mark, levels=levels)
+        allowed = args.params.get("allowed")
+        if not allowed or not isinstance(allowed, list):
+            return "a levels check needs a list allowed in params"
+        return rule_refusal(ws, args.columns[0], args.source_mark, levels=allowed)
     return None
 
 
@@ -241,15 +239,25 @@ def _propose_check(ctx: RunContext, args: ChecksArgs) -> dict[str, Any]:
         min_cell = limits_of(ws).min_cell
         for check in added:
             run = runs[check.id]
-            shown = {k: run[k] for k in ("rows_checked", "failing", "below", "above", "status")}
             accepted.append(
                 {
                     "check_id": check.id,
-                    **small_counts_hidden(shown, min_cell),
+                    **shown_run(run, min_cell),
                     **({"note": notes[check.id]} if check.id in notes else {}),
                 }
             )
     return batch_outcome(accepted, refused)
+
+
+def shown_run(run: dict[str, Any], min_cell: int) -> dict[str, Any]:
+    """The counts of a check run the agent sees. A count under ``min_cell`` is hidden, and so is
+    the other side of the range, since the failing rows less one side give the other."""
+    shown = small_counts_hidden(
+        {k: run.get(k) for k in ("rows_checked", "failing", "below", "above", "status")}, min_cell
+    )
+    if shown["failing"] is not None and (shown["below"] is None) != (shown["above"] is None):
+        shown["below"] = shown["above"] = None
+    return shown
 
 
 _SOURCES = {"file": "the data file", "codebook": "the codebook", "model": "the assistant's reading"}
@@ -334,20 +342,25 @@ def _replace_check(ctx: RunContext, args: ReplaceCheckArgs) -> dict[str, Any]:
         )
     except ValidationError as exc:
         return refuse(f"the check is not valid: {exc.errors()[0]['msg']}")
-    kept = [c for c in derived.proposed_checks(ws) if c["id"] != args.replaces]
-    derived.run_checks(ctx, ws, [*kept, _proposed_entry(ws, check, entry.quote)])
-    run = ws.get("data_checks")["runs"][check.id]
-    if run.get("rows_checked") == 0:
-        derived.run_checks(ctx, ws, [*kept, old])
+    new = _proposed_entry(ws, check, entry.quote)
+    if derived.reads_no_row(ctx, ws, new):
         return refuse(NO_ROW_READ)
-    put(ws, derived.REPLACED_CHECKS, [*(ws.get(derived.REPLACED_CHECKS) or []), old], Actor.code)
-    shown = {k: run[k] for k in ("rows_checked", "failing", "below", "above", "status")}
+    kept = [c for c in derived.proposed_checks(ws) if c["id"] != args.replaces]
+    steps = len(derived.recipe_steps(ws))
+    derived.run_checks(ctx, ws, [*kept, new])
+    run = ws.get("data_checks")["runs"][check.id]
+    left = steps - len(derived.recipe_steps(ws))
     return {
         "ok": True,
         "replaced": args.replaces,
         "check_id": check.id,
-        **small_counts_hidden(shown, limits_of(ws).min_cell),
+        **shown_run(run, limits_of(ws).min_cell),
         **({"note": note} if note else {}),
+        **(
+            {"withdrawn": f"{left} recipe step(s) that cut by {args.replaces} left the recipe"}
+            if left
+            else {}
+        ),
     }
 
 
@@ -360,8 +373,8 @@ def _describe_replace(args: ReplaceCheckArgs) -> str:
 
 class NoRuleArgs(BaseModel):
     kind: Literal["no_bound", "no_unit"] = Field(
-        description="no_bound: a numeric question column has no valid range; no_unit: a numeric "
-        "column has no unit."
+        description="no_bound: a numeric covariate has no valid range (a question variable needs "
+        "one and is refused); no_unit: a numeric column has no unit."
     )
     columns: list[str] = Field(min_length=1, max_length=1)
     reason: str = Field(description="Why no such rule holds for the data.")
@@ -427,12 +440,13 @@ def _record_no_rule(ctx: RunContext, args: NoRulesArgs) -> dict[str, Any]:
 class StepArgs(BaseModel):
     kind: str = Field(
         description="set_missing_codes (codes: exactly the word of the token_as_missing anomaly "
-        "or the value of the suspect_code anomaly it cites), keep_word_as_level (codes: the words "
-        "of the column that are answers, citing a token_as_missing anomaly), normalise_text, cast "
+        "or the value of the suspect_code anomaly it cites), keep_word_as_level (codes: exactly "
+        "the word of the token_as_missing anomaly it cites), normalise_text, cast "
         "(type) or set_invalid_missing (check_id of a range or levels check on the column, citing "
         "its validity anomaly). Any other "
-        "kind selects rows or cuts values and is refused. A step that would change a question "
-        "variable (exposure or outcome) is refused: answer its anomaly with record_requirement."
+        "kind selects rows or cuts values and is refused. A set_missing_codes, cast or "
+        "set_invalid_missing step on a question variable (exposure or outcome) is refused: "
+        "answer its anomaly with record_requirement."
     )
     column: str
     cites: str = Field(description="The id of the anomaly this step answers.")
@@ -473,47 +487,31 @@ def _share_refusal(ws: Workspace, column: str, what: str, cut: int, filled: int)
     )
 
 
-def _rules_out(check: dict[str, Any], value: str) -> bool:
-    """Whether the range or levels rule of ``check`` excludes ``value``."""
-    params = check.get("params") or {}
-    if check["kind"] == "levels":
-        return level_text(value) not in {level_text(v) for v in params.get("allowed", [])}
-    if check["kind"] != "range":
-        return False
-    try:
-        number = float(value)
-    except ValueError:
-        return False
-    low, high = params.get("min"), params.get("max")
-    return (low is not None and number < low) or (high is not None and number > high)
-
-
 def _suspect_code_refusal(ws: Workspace, args: StepArgs, value: str) -> str | None:
-    """Why a suspect code cannot be cut: no standing rule from a codebook or the researcher rules
-    it out, so it is a statistical doubt and the value stays."""
-    stored = ws.get("data_checks") or {}
-    runs = stored.get("runs") or {}
-    backed = any(
-        c["id"] in runs
-        and c.get("source_mark") in derived.CUT_SOURCES
-        and c["columns"] == [args.column]
-        and _rules_out(c, value)
-        for c in stored.get("checks", [])
-    )
+    """Why a suspect code cannot be cut: no standing rule the researcher confirmed rules it out, so
+    it is a statistical doubt and the value stays."""
+    backed = derived.rule_backs(ws, args.column, value)
     return None if backed else no_authority(args.cites, SUSPECT_CODE)
 
 
 def _missing_code_cut_refusal(
     ctx: RunContext, ws: Workspace, args: StepArgs, step: RecipeStep
 ) -> str | None:
-    """Why a missing-code step has no authority or would cut more of the column than a rule may;
-    the share is measured on the table, because a code names values, not a count."""
+    """Why a missing-code step has no authority, would change nothing, or would cut more of the
+    column than a rule may; the share is measured on the table, because a code names values, not a
+    count. A word the file reader read as missing is empty already, so only a suspect code can name
+    a value no cell holds."""
     cited = next(a for a in anomalies_of(ws) if a["id"] == args.cites)
-    if cited["kind"] == SUSPECT_CODE and (
-        reason := _suspect_code_refusal(ws, args, str(cited.get("value")))
-    ):
-        return reason
-    before, then = _filled_with_step(ctx, ws, step)
+    if cited["kind"] == SUSPECT_CODE:
+        if reason := _suspect_code_refusal(ws, args, str(cited.get("value"))):
+            return reason
+        now, after = _filled_with_step(ctx, ws, step)
+        if now is not None and now == after:
+            return (
+                f"no cell of {args.column} holds {', '.join(step.codes)}: the step would change "
+                "nothing, so it is not kept"
+            )
+    before, then = _column_cut(ctx, ws, step)
     if before is None or then is None:
         return None
     what = f"reading {', '.join(args.codes)} as missing"
@@ -542,6 +540,11 @@ def _cut_refusal(ctx: RunContext, ws: Workspace, args: StepArgs, step: RecipeSte
             f"most rows fail {args.check_id}: correct the rule with replace_check instead of "
             "cutting the values"
         )
+    # The share is measured on the cleaned table: a word the recipe keeps as an answer is a value
+    # there, and every step on the column counts.
+    before, then = _column_cut(ctx, ws, step)
+    if before is not None and then is not None:
+        return _share_refusal(ws, args.column, str(args.check_id), before - then, before)
     failing, checked = run.get("failing") or 0, run.get("rows_checked") or 0
     return _share_refusal(ws, args.column, str(args.check_id), failing, checked)
 
@@ -554,27 +557,29 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
     known = set(by_id)
     if args.kind == DROP_DUPLICATES:
         return refuse("a duplicate is a finding for the researcher; cleaning never drops rows")
-    if args.cites not in known:
-        return refuse(f"anomaly {args.cites} does not exist; the anomalies are: {sorted(known)}")
     step = RecipeStep(**args.model_dump())
     if reason := recipe_refusal(step, known, roles_of(ws), by_id):
         kept = [s for s in derived.recipe_steps(ws) if not _same_step(s, step)]
-        if len(kept) == len(derived.recipe_steps(ws)):
-            return refuse(reason)
-        # The step was accepted before and is refused now, say because the column became a
-        # question variable: sending it again takes it out of the recipe.
-        return _store_recipe(ctx, ws, kept, withdrawn=True)
+        if len(kept) < len(derived.recipe_steps(ws)):
+            # The step was accepted before and is refused now, say because the column became a
+            # question variable or its anomaly is gone: sending it again takes it out.
+            return _store_recipe(ctx, ws, kept, withdrawn=True)
+        if args.cites not in known:
+            reason = f"anomaly {args.cites} does not exist; the anomalies are: {sorted(known)}"
+        return refuse(reason)
     if step.kind == "set_missing_codes":
         step = step.model_copy(update={"codes": named_values(by_id[args.cites])})
     if reason := _cut_refusal(ctx, ws, args, step):
         return refuse(reason)
     if step.kind == "cast" and (reason := _cast_loss(ctx, ws, step)):
         return refuse(reason)
+    if any(_same_step(s, step) for s in derived.recipe_steps(ws)):
+        return refuse("this step is already in the recipe")
     return _store_recipe(ctx, ws, [*derived.recipe_steps(ws), step])
 
 
 def _filled(ctx: RunContext, ws: Workspace, recipe: TableRecipe, column: str) -> int | None:
-    answer = tables.ask_one(ctx, ws, PRIMARY, "complete", recipe, groups=[[column]])
+    answer = derived.complete_counts(ctx, ws, recipe, [[column]])
     return None if "error" in answer else answer["complete"][0]
 
 
@@ -587,9 +592,25 @@ def _filled_with_step(
     return _filled(ctx, ws, now, step.column), _filled(ctx, ws, after, step.column)
 
 
+def _column_cut(ctx: RunContext, ws: Workspace, step: RecipeStep) -> tuple[int | None, int | None]:
+    """The filled cells of the step's column before any step cut it (the words the recipe keeps
+    are filled), and the cells the recipe with the step added would leave filled: the share a rule
+    may cut counts every step on the column, not each step alone."""
+    now = derived.recipe_of(ws)
+    words = TableRecipe(steps=[s for s in now.steps if s["kind"] == KEEP_WORD])
+    after = TableRecipe(steps=[*now.steps, step.model_dump(mode="json")], checks=now.checks)
+    return _filled(ctx, ws, words, step.column), _filled(ctx, ws, after, step.column)
+
+
 def _cast_loss(ctx: RunContext, ws: Workspace, step: RecipeStep) -> str | None:
-    """Why a cast would change data: it would empty a filled cell it cannot parse. A cast that
-    cannot apply at all is reported when the recipe is stored."""
+    """Why a cast would change data: it would empty a filled cell it cannot parse, or read a number
+    as a date, which parses every cell and gives dates in 1970. A cast that cannot apply at all is
+    reported when the recipe is stored."""
+    if step.type == "datetime" and (row_of(ws, step.column) or {}).get("type") == "numeric":
+        return (
+            f"{step.column} holds numbers: reading them as dates changes what they mean, so the "
+            "column keeps its type and the concern stays a finding"
+        )
     before, then = _filled_with_step(ctx, ws, step)
     if before is None or then is None or then >= before:
         return None
@@ -600,34 +621,25 @@ def _cast_loss(ctx: RunContext, ws: Workspace, step: RecipeStep) -> str | None:
 
 
 def _same_step(left: RecipeStep, right: RecipeStep) -> bool:
-    return (left.kind, left.column, left.cites) == (right.kind, right.column, right.cites)
+    """Whether ``right`` sends ``left`` again: every field matches, a code as a level reads it."""
+
+    def key(s: RecipeStep) -> tuple[Any, ...]:
+        codes = frozenset(level_text(c) for c in s.codes)
+        return (s.kind, s.column, s.cites, codes, s.type, s.check_id)
+
+    return key(left) == key(right)
 
 
 def _store_recipe(
     ctx: RunContext, ws: Workspace, steps: list[RecipeStep], withdrawn: bool = False
 ) -> dict[str, Any]:
-    dumped = [s.model_dump(mode="json") for s in steps]
-    checks = [c.model_dump(mode="json") for c in derived.all_checks(ws)]
-    hashed = tables.ask_one(ctx, ws, PRIMARY, "recipe", steps=dumped, checks=checks)
-    if "error" in hashed:
-        return refuse(f"the step cannot be applied: {hashed['error']}")
-    first, replayed = hashed["hash"], hashed["replayed_hash"]
-    put(
-        ws,
-        "cleaning_recipe",
-        {
-            "steps": dumped,
-            "hash": first,
-            "replayed_hash": replayed,
-            "steps_digest": derived.digest(dumped),
-            "rows": hashed["rows"],
-        },
-    )
-    derived.refresh_split(ctx, ws)
+    if reason := derived.store_recipe(ctx, ws, steps):
+        return refuse(f"the step cannot be applied: {reason}")
+    recipe = ws.get("cleaning_recipe")
     result: dict[str, Any] = {
         "ok": True,
         "steps": len(steps),
-        "replay_hash_equal": first == replayed,
+        "replay_hash_equal": recipe["hash"] == recipe["replayed_hash"],
     }
     if withdrawn:
         result["withdrawn"] = "the step left the recipe; record_requirement answers the anomaly"
@@ -681,11 +693,26 @@ def _stored_check(ws: Workspace, check_id: str) -> dict[str, Any] | None:
 
 
 def _describe_confirm_rule(args: ConfirmRuleArgs) -> str:
-    entry = _stored_check(current_workspace(), args.check_id)
+    """The rule the researcher is asked about. A dictionary row holds one source for all its rules,
+    so a yes confirms every rule of the row, and the question shows each of them."""
+    ws = current_workspace()
+    entry = _stored_check(ws, args.check_id)
     if entry is None:
         return f"The check {args.check_id}, which does not exist."
-    line = _check_line(CheckArgs.model_validate({**entry, "source_mark": "model"}))
-    return f"Is this rule true of your data? {line.split(' (source:')[0]}"
+    shown = [entry]
+    if entry["origin"] == "dictionary":
+        shown = [
+            c
+            for c in (ws.get("data_checks") or {}).get("checks", [])
+            if c["origin"] == "dictionary" and c["columns"][0] == entry["columns"][0]
+        ]
+    lines = [
+        _check_line(CheckArgs.model_validate({**c, "source_mark": "model"})).split(" (source:")[0]
+        for c in shown
+    ]
+    if len(lines) == 1:
+        return f"Is this rule true of your data? {lines[0]}"
+    return "Are these rules true of your data? " + "; ".join(lines)
 
 
 def _confirm_rule(ctx: RunContext, args: ConfirmRuleArgs) -> dict[str, Any]:
@@ -739,8 +766,8 @@ def cleaning_tools() -> list[HarnessTool]:
                 "replace_check",
                 "Replace a check you proposed by a corrected one, for a rule that turned out "
                 "wrong. A check from the dictionary is changed through its dictionary row. Code "
-                "runs the new check at once; the recipe keeps both the old and the new check. It "
-                "changes no value: a value of a question variable is never cut.",
+                "runs the new check at once, and a recipe step that cut by the old check leaves "
+                "the recipe. It changes no value: a value of a question variable is never cut.",
                 ReplaceCheckArgs,
                 _replace_check,
                 mutates=True,
@@ -751,7 +778,7 @@ def cleaning_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "record_no_rule",
-                "Record that a numeric question column has no valid range (no_bound) or that a "
+                "Record that a numeric covariate has no valid range (no_bound) or that a "
                 "numeric column has no unit (no_unit), with the reason, one entry per column. "
                 "Send every column of the item in one call. Each entry is checked on its own: "
                 "the accepted ones are recorded, each refused one comes back with its reason. "
@@ -766,10 +793,10 @@ def cleaning_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "write_recipe_step",
-                "Add one reversible step to the cleaning recipe. It must cite an existing anomaly. "
+                "Add one step to the cleaning recipe. It must cite an existing anomaly. "
                 "Cleaning fixes wrong values only. A step that selects rows, or sets a value of "
                 "a question variable (exposure or outcome) to missing, is refused. Only a failing "
-                "rule marked codebook or confirmed by the researcher can cut a value.",
+                "rule the researcher confirmed can cut a value.",
                 StepArgs,
                 _write_recipe_step,
                 mutates=True,
@@ -780,7 +807,7 @@ def cleaning_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "record_requirement",
-                "Record for the analysis plan that a rule from a codebook or the researcher rules "
+                "Record for the analysis plan that a rule the researcher confirmed rules "
                 "out values of a column the recipe cannot cut, citing its validity or "
                 "token_as_missing anomaly. It changes no value.",
                 RequirementArgs,

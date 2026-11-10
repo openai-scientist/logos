@@ -5,13 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 from logos_engine.harness import Workspace
-from logos_tables.checks import DataCheck, level_text
+from logos_tables.checks import level_text
 from logos_tables.profiling import is_merged
 from logos_tables.quality import suppress_counts
 from logos_tables.screening.registry import CHECKS as SCREENING_CHECKS
 
+from logos_dataset.data.recipe import VALUE_CUTS
 from logos_dataset.documents import documents_of
-from logos_dataset.workspace import dictionary_of, put
+from logos_dataset.workspace import dictionary_of
 
 _SHOWN_VALUES = 5  # values named in a refusal of a rule marked file
 #: The names under which code publishes a finding, besides the screening checks: a finding of a
@@ -36,6 +37,7 @@ _CODE_FINDINGS = (
     "token_as_missing",
     "validity",
     "plausibility",
+    "unconfirmed_rule",
     "missing",
 )
 CODE_CHECK_IDS = frozenset({c.id for c in SCREENING_CHECKS} | set(_CODE_FINDINGS))
@@ -116,21 +118,31 @@ def rule_refusal(
     rule silently drops rows. A rule marked file lists every value the file holds; a rule that
     leaves out most rows needs a codebook, and a codebook may rule out most of a column. A level
     matches a value as a levels check reads it, so a label in place of its value matches
-    nothing."""
-    if source == "codebook":
-        return None
+    nothing. A range on a column the profile read no number in reads no row, whatever its source:
+    it would cover nothing, and no tool takes a dictionary rule back."""
     variables = (ws.get("data_card") or {}).get("variables") or []
     found = next((v for v in variables if v["name"] == column), {})
     if not found:
+        return None
+    if (low is not None or high is not None) and (found.get("summary") or {}).get("median") is None:
+        return (
+            f"a range reads no row of {column}: the file holds no numbers there, so the rule "
+            "covers nothing and is not kept; a categorical column takes levels"
+        )
+    if source == "codebook":
         return None
     if reason := _range_refusal(found, low, high):
         return reason
     if not levels:
         return None
     allowed = {level_text(v) for v in levels}
-    listed = [
-        x for x in found.get("values") or [] if not x.get("missing") and not is_merged(x["value"])
-    ]
+    held = [x for x in found.get("values") or [] if not x.get("missing")]
+    listed = [x for x in held if not is_merged(x["value"])]
+    if source == "file" and (not listed or len(listed) < len(held)):
+        return (
+            f"the data card does not list every value of {column}, so code cannot show that a "
+            "rule marked file holds: mark it model"
+        )
     outside = [x for x in listed if level_text(x["value"]) not in allowed]
     if not outside:
         return None
@@ -148,9 +160,9 @@ def rule_refusal(
 
 
 def cut_columns(ws: Workspace) -> set[str]:
-    """Columns whose invalid values the recipe sets to missing."""
+    """Columns of which a recipe step can turn a value into missing."""
     steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
-    return {s["column"] for s in steps if s["kind"] == "set_invalid_missing"}
+    return {s["column"] for s in steps if s["kind"] in VALUE_CUTS}
 
 
 def unknown_columns(ws: Workspace, columns: list[str]) -> list[str]:
@@ -162,16 +174,10 @@ def unknown_columns(ws: Workspace, columns: list[str]) -> list[str]:
 small_counts_hidden = suppress_counts
 
 
-def check_entry(check: DataCheck, origin: str) -> dict[str, Any]:
-    return {**check.model_dump(mode="json"), "origin": origin}
-
-
 __all__ = [
     "batch_outcome",
-    "check_entry",
     "cut_columns",
     "has_codebook",
-    "put",
     "refusal_of",
     "refuse",
     "rule_refusal",

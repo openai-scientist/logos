@@ -9,6 +9,7 @@ from logos_dataset.handoff import build_snapshot
 from logos_dataset.tools.dictionary import SetRowArgs, SetRowsArgs, _describe_rows
 from logos_dataset.workspace import put, row_of
 from tests.support import call, mapped, one_check, one_row, prepared, with_row
+from tests.support import confirmed as researcher_confirmed
 
 AT_INTAKE = "RemoteWork was recorded at intake, before any exposure could act."
 AFTER = "JobSat was asked in the closing survey, after the work setting."
@@ -110,6 +111,7 @@ def test_the_same_rule_on_a_quote_naming_its_column_cuts(state):
     top = _top(ws)
     outcome = one_check(ctx, ws, **_failing_rule(_about("Pay", top), top))
     assert outcome["ok"] and "note" not in outcome["accepted"][0]
+    researcher_confirmed(ctx, ws, "pay_range")
     assert next(a for a in ws.get("anomalies") if a["id"] == "check:pay_range")["kind"] == (
         "validity"
     )
@@ -221,7 +223,7 @@ def test_a_time_quote_needs_a_time_axis_to_back(state, axis):
     assert "time_quote backs" in result["error"]
 
 
-def test_the_whole_label_the_file_gives_is_a_claim_from_the_file(state):
+def test_the_whole_label_the_file_gives_is_evidence_of_the_models_tier(state):
     ctx, ws = state
     label = "Work setting at intake"
     card = ws.get("data_card")
@@ -238,7 +240,7 @@ def test_the_whole_label_the_file_gives_is_a_claim_from_the_file(state):
     )
     assert one_row(ctx, ws, column="RemoteWork", time_axis="before", time_quote=label)["ok"]
     claim = _claim(ws, "RemoteWork")
-    assert (claim.status, claim.source) == ("proposed", "file")
+    assert (claim.status, claim.source) == ("proposed", "model")
     assert claim.evidence.locator == "variable label of RemoteWork"
 
 

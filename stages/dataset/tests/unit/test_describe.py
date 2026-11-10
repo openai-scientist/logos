@@ -54,17 +54,14 @@ def test_valid_reply_is_applied_with_source_llm(data):
     log = batch(llm, data, ["RemoteWork"])
     v = var(data, "RemoteWork")
     assert (v["label"], v["label_source"]) == ("Remote work", "llm")
-    assert (v["measure"], v["measure_source"]) == ("ordinal", "llm")
+    assert (v["measure"], v["measure_source"]) == ("nominal", "code")  # an order is a proposal
     assert (v["description"], v["concept"], v["role"]) == (
         "Where the respondent works",
         "work location",
         "target",
     )
-    listed = [x["value"] for x in v["values"]]
-    assert (
-        listed[:4] == ["Remote", "Hybrid", "Flexible", "In-person"] and v["values"][-1]["missing"]
-    )
-    assert log.gaps == [] and len(llm.calls) == 1
+    assert [g for g in log.gaps if "Remote, Hybrid, Flexible, In-person" in g] == log.gaps
+    assert len(log.gaps) == 1 and len(llm.calls) == 1
 
 
 def test_order_that_is_not_a_permutation_is_repaired_then_dropped_with_a_gap(data):
@@ -83,7 +80,8 @@ def test_a_repair_that_fixes_the_item_leaves_no_gap(data):
         return item(measure="ordinal", order=order)
 
     log = batch(ScriptedLLM(describe=reply), data, ["RemoteWork"])
-    assert var(data, "RemoteWork")["measure"] == "ordinal" and log.gaps == []
+    assert var(data, "RemoteWork")["measure"] == "nominal"
+    assert len(log.gaps) == 1 and "read the values as ordered" in log.gaps[0]
 
 
 @pytest.mark.parametrize(
@@ -330,7 +328,7 @@ def test_a_variable_valid_on_the_first_try_and_left_out_of_the_repair_keeps_its_
     fixed = {"variables": [{"name": "RemoteWork", "measure": "ordinal", "order": REMOTE}]}
     log = batch(ScriptedLLM(describe=first_try_then(fixed)), data, ["JobSat", "RemoteWork"])
     assert var(data, "JobSat")["description"] == "How satisfied the respondent is"
-    assert var(data, "RemoteWork")["measure"] == "ordinal" and log.gaps == []
+    assert len(log.gaps) == 1 and "read the values as ordered" in log.gaps[0]
     errors = log.repairs[0]["errors"]["RemoteWork"]
     assert len(errors) >= 1 and all("; " not in e for e in errors)  # one entry per error
 
@@ -349,3 +347,12 @@ def test_a_unit_is_collected_and_one_over_the_limit_is_dropped(data):
     too_long = ScriptedLLM(describe=lambda c: item(unit="y" * 41, description="d"))
     log = batch(too_long, data, ["RemoteWork"])
     assert log.units == {} and any("unit" in gap for gap in log.gaps)
+
+
+@pytest.mark.parametrize(("n_missing", "shown"), [(50, True), (3, False)], ids=["large", "small"])
+def test_a_small_row_count_of_a_column_is_not_sent_to_the_model(data, n_missing, shown):
+    var(data, "JobSat")["summary"].update(n_valid=89713, n_missing=n_missing)
+    llm = ScriptedLLM(describe=lambda c: {"variables": []})
+    batch(llm, data, ["JobSat"])
+    assert ("89713" in llm.calls[0].user) is shown
+    assert var(data, "JobSat")["summary"]["n_missing"] == n_missing  # the card keeps its count
