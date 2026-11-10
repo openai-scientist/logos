@@ -1233,6 +1233,12 @@ class _Agent[T: BaseModel]:
                 "tool": call.name,
                 "args": _short(args),
                 "ok": ok,
+                # a tool that checks hard rules says what it found: "accepted" or the rules broken
+                **(
+                    {"check": result["check"]}
+                    if isinstance(result, dict) and isinstance(result.get("check"), str)
+                    else {}
+                ),
                 **(
                     {
                         "cause": cause or "undetermined",
