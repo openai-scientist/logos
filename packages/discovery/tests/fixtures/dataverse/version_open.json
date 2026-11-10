@@ -1,0 +1,39 @@
+{
+ "status": "OK",
+ "data": {
+  "datasetPersistentId": "doi:10.7910/DVN/RRMO8B",
+  "license": {
+   "name": "CC0 1.0",
+   "uri": "http://creativecommons.org/publicdomain/zero/1.0",
+   "iconUri": "https://licensebuttons.net/p/zero/1.0/88x31.png",
+   "rightsIdentifier": "CC0-1.0",
+   "rightsIdentifierScheme": "SPDX",
+   "schemeUri": "https://spdx.org/licenses/",
+   "languageCode": "en"
+  },
+  "files": [
+   {
+    "label": "CVDRISKrcode_PMedrevTablesGraphs.Rmd",
+    "restricted": false,
+    "dataFile": {
+     "id": 4171847,
+     "filename": "CVDRISKrcode_PMedrevTablesGraphs.Rmd",
+     "contentType": "application/octet-stream",
+     "filesize": 182148,
+     "tabularData": false
+    }
+   },
+   {
+    "label": "TabsFigs.tab",
+    "restricted": false,
+    "dataFile": {
+     "id": 4171848,
+     "filename": "TabsFigs.tab",
+     "contentType": "text/tab-separated-values",
+     "filesize": 11523,
+     "tabularData": true
+    }
+   }
+  ]
+ }
+}
