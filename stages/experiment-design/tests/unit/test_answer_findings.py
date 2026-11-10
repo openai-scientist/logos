@@ -1,13 +1,12 @@
-"""The margin and the timing labels are asked sealed. Where the researcher's answer differs from
-the agent's own pick, the plan lists one finding; the answer still decides the value or the
-label."""
+"""The margin and the timing labels are asked sealed. Where the researcher's margin differs from
+the agent's own pick, the plan lists one finding; the answer still decides the value."""
 
 import pytest
 
-from logos_experiment_design import covariates
 from logos_experiment_design.answer_findings import findings_of
 from logos_experiment_design.plan import assemble
-from logos_experiment_design.timing import ranked_columns, settled
+from logos_experiment_design.timing import ranked_columns
+from logos_experiment_design.tools.timing import OPTIONS, _drop, question_words
 from logos_experiment_design.workspace import mapping
 from tests.support import world
 from tests.support.world import call
@@ -21,9 +20,9 @@ def at_rules(tmp_path):
 
 
 @pytest.fixture
-def at_timing(tmp_path):
-    ctx, ws = world.world(tmp_path)
-    world.fill(ctx, ws, until="timing")
+def at_timing():
+    ctx, ws = world.filled("timing")
+    world.open_timeline(ws, "Country", "WorkExp", "Age", "EdLevel", "OrgSize")
     return ctx, ws
 
 
@@ -81,10 +80,6 @@ def ask_timing(ctx, ws, reply):
     return call(ctx, ws, "confirm_timing")
 
 
-def timing_findings(ws, hid):
-    return [f for f in findings_of(ws, hid) if f["kind"] == "timing"]
-
-
 def test_the_timing_questions_are_sealed(at_timing):
     ctx, ws = at_timing
     assert ask_timing(ctx, ws, world.timing_reply(ws))["ok"]
@@ -92,44 +87,14 @@ def test_the_timing_questions_are_sealed(at_timing):
     assert len(timing) == 1 and timing[0] in ctx.sealed
 
 
-def test_a_timing_label_that_differs_from_the_mark_gives_one_finding_and_follows_the_answer(
-    at_timing,
-):
-    ctx, ws = at_timing
-    kept = "Country" in covariates.record_of(ws, "H1")["chosen"]
-    assert ask_timing(ctx, ws, world.timing_reply(ws, flip=True))["ok"]
-    found = timing_findings(ws, "H1")
-    assert [f["column"] for f in found] == ["Country", "WorkExp", "Age", "EdLevel", "OrgSize"]
-    country = found[0]
-    assert country["agent"] == ("before" if kept else "after")
-    assert country["researcher"] != country["agent"]
-    # the label follows the answer: a column the agent kept in is taken out, and the reverse
-    now = "Country" in covariates.record_of(ws, "H1")["chosen"]
-    assert now != kept
-
-
-def test_a_timing_label_that_agrees_with_the_mark_gives_none(at_timing):
-    ctx, ws = at_timing
-    assert ask_timing(ctx, ws, world.timing_reply(ws))["ok"]
-    assert settled(ws, "H1")  # positive control: the answer was read
-    assert timing_findings(ws, "H1") == []
-
-
-def test_a_not_knowing_gives_no_finding(at_timing):
-    ctx, ws = at_timing
-    assert ask_timing(ctx, ws, ("researcher", "reject", "no idea"))["ok"]
-    assert timing_findings(ws, "H1") == []
-
-
-def test_the_timing_question_and_options_do_not_depend_on_the_agents_mark(at_timing, monkeypatch):
-    from logos_experiment_design.tools import timing
-    from logos_experiment_design.tools.timing import OPTIONS, question_words
-
+def test_the_timing_question_and_options_do_not_depend_on_what_the_plan_holds(at_timing):
     ctx, ws = at_timing
     ranked = ranked_columns(ws)
     marked = question_words(ws, ranked)
-    # one column the code default keeps in the set and the others out of it
-    monkeypatch.setattr(timing, "default_in", lambda _ws, column: column == "Country")
+    # the plan holds Country no longer; the question reads the same
+    assert "Country" in mapping(ws, "programs")["H1"]["covariates"]
+    for hid in ("H1", "H2"):
+        _drop(ws, hid, ["Country"])
     question = question_words(ws, ranked)
     assert question == marked
     assert "Code's default" not in question and "dictionary" not in question

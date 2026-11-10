@@ -599,7 +599,12 @@ def render_sap(plan: AnalysisPlan) -> str:
             ],
             *[
                 f"- Limitation: the question map sets the population ({r['requirement']}) through "
-                f"{r['column']}, a column with no levels, so no filter applies it."
+                f"{r['column']}, "
+                + (
+                    "but the researcher has not approved it, so no filter applies it."
+                    if r.get("why") == "unconfirmed"
+                    else "a column with no levels, so no filter applies it."
+                )
                 for r in item.get("population_limitations") or []
             ],
             "",

@@ -1,15 +1,10 @@
 """Whether the timing of the planned set of a hypothesis is confirmed, and the words the plan prints
 for it.
 
-The plan adjusts for the columns the dictionary marks ``before``. That mark is a reading of which
-columns the exposure could not have changed, and the data cannot confirm it. Only the researcher's
-recorded reply (``tools.timing``), or a time axis that the data file or a codebook gave on every
-column of the planned set, confirms it. A mark of a model confirms nothing.
-
-A snapshot with a timeline replaces that mark: only ``Timeline.precedes`` orders two columns, the
-order of each exposure and outcome the timeline leaves open is asked too, and an order nobody
-confirms holds the claim at an association (``claim_ceiling``). A tier a model proposed stays a
-proposal even with a quote; only the researcher's answer settles the order."""
+Only ``Timeline.precedes`` orders two columns, the order of each exposure and outcome the timeline
+leaves open is asked too, and an order nobody confirms holds the claim at an association
+(``claim_ceiling``). A tier a model proposed stays a proposal even with a quote; only the
+researcher's recorded reply (``tools.timing``) settles the order."""
 
 from __future__ import annotations
 
@@ -17,6 +12,7 @@ from itertools import product
 from typing import Any, NamedTuple
 
 from logos_contract.artifacts import IndexedExperiment
+from logos_contract.handoff_dataset import ASSOCIATION, CAUSAL, DESCRIPTIVE, INTERNAL_DIMENSIONS
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import adjustment, covariates, programs
@@ -35,22 +31,17 @@ from logos_experiment_design.workspace import (
 #: The workspace object that holds the researcher's reply.
 KEY = TIMING
 #: The sources of ``timing_source`` in the plan.
-RESEARCHER, FILE_OR_CODEBOOK, NOT_CONFIRMED = "researcher", "file_or_codebook", "not_confirmed"
+RESEARCHER, NOT_CONFIRMED = "researcher", "not_confirmed"
 TIMELINE = "timeline"
-#: The marks of a time axis that a person or a document gave, not a model.
-GIVEN_MARKS = ("file", "codebook")
 #: What the plan says when the timing is not confirmed; a limitation of every verdict that adjusts.
 UNCONFIRMED_NOTE = (
-    "The timing of the columns is not confirmed. The plan keeps the dictionary's reading of which "
-    "columns came before the exposure, and the data cannot tell a confounder from a mediator or "
-    "a collider, so a verdict that adjusts rests on that reading."
+    "The timing of the columns is not confirmed. The plan adjusts only for the columns the "
+    "timeline orders before the exposure, and the data cannot tell a confounder from a mediator "
+    "or a collider, so a verdict that adjusts rests on that order."
 )
 CONFIRMED_NOTES = {
     RESEARCHER: (
         "The researcher confirmed which columns of the planned set came before the exposure."
-    ),
-    FILE_OR_CODEBOOK: (
-        "The data file or a codebook gave the timing of every column of the planned set."
     ),
     TIMELINE: "The confirmed timeline orders every column of the planned set before the exposure.",
 }
@@ -60,9 +51,8 @@ BEFORE = "before"
 CHANGED = "changed"
 #: Ranks the order of an exposure and outcome above every column: a p value is never below it.
 ORDER_RANK = -1.0
-CAUSAL, ASSOCIATION, DESCRIPTIVE = "causal", "association", "descriptive"
 #: What must hold in a pair, beside its time order, for a causal ceiling.
-_HOLDING = ("measurement", "sample_strength", "missing", "positivity", "cluster")
+_HOLDING = tuple(name for name in INTERNAL_DIMENSIONS if name != "timing")
 CEILING_WORDS = {
     CAUSAL: "The order of the exposure and the outcome is confirmed, so a causal claim is open.",
     ASSOCIATION: (
@@ -111,6 +101,8 @@ DECISION_KINDS: dict[str, DecisionKind] = {
 #: Prefix of the name of a fork that code adds for one column whose timing is not confirmed; a fork
 #: of the agent may not take it.
 TIMING_FORK = "timing_"
+#: The kinds of stored line on a column that no answer settled.
+KEPT_KINDS = ("over_limit", "no_answer", "unknown")
 #: The fork that adds every unconfirmed impact column at once, and the kind execution reads it by.
 UNCONFIRMED_FORK = f"{TIMING_FORK}unconfirmed_set"
 UNCONFIRMED_KIND = "unconfirmed_timing"
@@ -125,17 +117,13 @@ REOPEN = (
 
 
 def _given(ws: Workspace, hid: str, name: str) -> bool:
-    """Whether the place of ``name`` is settled without asking: confirmed on either side of the
-    exposure of ``hid`` by the published timeline or, without a timeline, dated by the file or a
-    codebook. A researcher's answer is no part of this: it is what asking produced."""
+    """Whether the published timeline confirms ``name`` on either side of the exposure of ``hid``,
+    so it needs no asking. A researcher's answer is no part of this: it is what asking produced."""
     timeline = dataset_timeline(ws)
-    if timeline is not None:
-        exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
-        return bool(exposure) and all(
-            timeline.precedes(name, e) or timeline.precedes(e, name) for e in exposure
-        )
-    row = variables_of(ws).get(name) or {}
-    return (row.get("source_marks") or {}).get("time_axis") in GIVEN_MARKS
+    exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    return bool(exposure) and all(
+        timeline.precedes(name, e) or timeline.precedes(e, name) for e in exposure
+    )
 
 
 def p_values(ws: Workspace, hid: str) -> dict[str, float]:
@@ -145,8 +133,7 @@ def p_values(ws: Workspace, hid: str) -> dict[str, float]:
 
 
 def candidates_of(ws: Workspace, hid: str) -> list[str]:
-    """The columns of the wide set of ``hid`` whose time axis neither the data file nor a codebook
-    gave: a model or nobody marked them."""
+    """The columns of the wide set of ``hid`` that the published timeline does not place."""
     program = mapping(ws, "programs").get(hid)
     if program is None:
         return []
@@ -180,13 +167,10 @@ def adjusting_family_fits(ws: Workspace, hid: str) -> bool:
 
 
 def unplaced_problems(ws: Workspace) -> list[str]:
-    """On a snapshot with a timeline the default is empty, so no covariate makes the family of a
-    program adjust. A hypothesis whose exposure is related to a column the timeline does not place
-    must still use a family that adjusts, as it must when the default is not empty. When no family
-    that adjusts fits its variables the program passes, and the plan says it is not adjusted."""
-    if timeline_of(ws) is None:
-        return []
-    adjusting = {f.value for f in ADJUSTING}
+    """A hypothesis whose exposure is related to a column the timeline does not place must use a
+    family that adjusts, even when no covariate makes its family adjust. When no family that
+    adjusts fits its variables the program passes, and the plan says it is not adjusted."""
+    adjusting ={f.value for f in ADJUSTING}
     found = []
     for h in hypotheses_of(ws):
         program = mapping(ws, "programs").get(h["id"])
@@ -205,10 +189,9 @@ def unadjusted_notes(ws: Workspace, hid: str) -> list[str]:
     """What the plan says of the columns related to the exposure that a timeline does not place
     when the family of ``hid`` does not adjust: no family that adjusts fits its variables, or the
     check would have refused the program. The estimate is not adjusted for them and the claim stays
-    an association. Empty without a timeline, with a family that adjusts, or without such
-    columns."""
+    an association. Empty with a family that adjusts, or without such columns."""
     program = mapping(ws, "programs").get(hid)
-    if timeline_of(ws) is None or program is None:
+    if program is None:
         return []
     if program.get("family") in {f.value for f in ADJUSTING}:
         return []
@@ -268,6 +251,12 @@ def settled(ws: Workspace, hid: str) -> set[str]:
     }
 
 
+def held_in_plan(ws: Workspace, hid: str, name: str) -> bool:
+    """Whether the plan of ``hid`` adjusts for ``name`` now: its program, or its diagram."""
+    dag = mapping(ws, "dags").get(hid) or {}
+    return name in planned_set(ws, hid) or name in (dag.get("adjustment_set") or [])
+
+
 def unsettled(ws: Workspace, hid: str) -> list[str]:
     """The columns related to the exposure of an adjusting ``hid`` that no recorded answer settles
     now, strongest relation first; none before the question is put."""
@@ -279,38 +268,12 @@ def unsettled(ws: Workspace, hid: str) -> list[str]:
 
 def unconfirmed_columns(ws: Workspace, hid: str) -> list[str]:
     """The columns that the wide set of ``hid`` adds over its planned set, whose timing the
-    student has not settled (unknown, only a dictionary mark, or an answer the plan does not
+    student has not settled (unknown, only proposed in the timeline, or an answer the plan does not
     match) and that the screen found related to the exposure. They are the columns whose
     adjustment can flip the verdict."""
     planned = set(planned_set(ws, hid))
     done = settled(ws, hid)
     return [name for name in impact_of(ws, hid) if name not in planned and name not in done]
-
-
-def after_related(ws: Workspace, hid: str) -> list[str]:
-    """The columns that a model labelled ``after`` the exposure of ``hid``, that the screen found
-    related to the exposure, and that no file or codebook dated: the wide set leaves them out and
-    the planned set does not hold them, so the label alone decides that the plan does not adjust
-    for them. A column that a population filter holds at one value, a key, a filter, a date or an
-    outcome is no candidate."""
-    program = mapping(ws, "programs").get(hid)
-    if program is None or timeline_of(ws) is not None:
-        return []
-    keep_out = {
-        *planned_set(ws, hid),
-        *programs.fixed_variables(program),
-        *programs.outcome_names(ws, program),
-    }
-    rows = variables_of(ws)
-    return [
-        name
-        for name in covariates.record_of(ws, hid).get("not_before") or []
-        if name not in keep_out
-        and (rows.get(name) or {}).get("time_axis") == "after"
-        and (rows.get(name) or {}).get("role") not in ("key", "filter")
-        and (rows.get(name) or {}).get("type") != "date"
-        and not _given(ws, hid, name)
-    ]
 
 
 class Ranked(NamedTuple):
@@ -326,10 +289,8 @@ def order_key(exposure: str, outcome: str) -> str:
 
 def open_orders(ws: Workspace) -> list[Ranked]:
     """One entry per exposure and outcome of a selected hypothesis that the timeline neither way
-    orders. Empty without a timeline: the old question asks about columns only."""
+    orders."""
     timeline = dataset_timeline(ws)
-    if timeline is None:
-        return []
     found: dict[str, Ranked] = {}
     for h in hypotheses_of(ws):
         for exposure, outcome in product(h["exposure"], h["outcome"]):
@@ -355,27 +316,17 @@ def ranked_columns(ws: Workspace) -> list[Ranked]:
     return [*open_orders(ws), *sorted(found.values(), key=lambda r: (r.p_value, r.column))]
 
 
-def default_in(ws: Workspace, name: str) -> bool:
-    """Whether the label of ``name`` puts it in the planned set: the dictionary says ``before``. A
-    column asked on a snapshot with a timeline is not ordered before the exposure, so it starts
-    out of the set."""
-    if timeline_of(ws) is not None:
-        return False
-    return (variables_of(ws).get(name) or {}).get("time_axis") == "before"
-
-
 def timing_of(ws: Workspace, hid: str) -> tuple[bool, str]:
     """Whether the timing of the planned set of ``hid`` is confirmed, and by whom. It is confirmed
     when the plan matches the researcher's answer on every column of the wide set that the screen
-    found related to the exposure and no file or codebook dated; or when the data file or a
-    codebook gave the time axis of every column of a planned set that is not empty. A mark of a
-    model confirms nothing."""
+    found related to the exposure and the timeline does not place; or when the timeline places
+    every column of a planned set that is not empty. A tier a model proposed confirms nothing."""
     impact = impact_of(ws, hid)
     if impact:
         return (True, RESEARCHER) if set(impact) <= settled(ws, hid) else (False, NOT_CONFIRMED)
     planned = planned_set(ws, hid)
     if planned and all(_given(ws, hid, name) for name in planned):
-        return True, TIMELINE if timeline_of(ws) is not None else FILE_OR_CODEBOOK
+        return True, TIMELINE
     return False, NOT_CONFIRMED
 
 
@@ -384,12 +335,14 @@ def _order_confirmed(ws: Workspace, hypothesis: dict[str, Any]) -> bool:
     the researcher's recorded reply."""
     timeline = timeline_of(ws)
     pairs = list(product(hypothesis["exposure"], hypothesis["outcome"]))
-    return timeline is not None and bool(pairs) and all(timeline.precedes(e, o) for e, o in pairs)
+    return bool(pairs) and all(timeline.precedes(e, o) for e, o in pairs)
 
 
 def claim_ceiling(ws: Workspace, hid: str) -> str | None:
-    """How far the claim of ``hid`` can go; None on a snapshot that states no pair. A pair the
-    dataset stage can only describe stays there. Otherwise the claim is causal only when the order
+    """How far the claim of ``hid`` can go. A snapshot that states no pair lowers nothing when the
+    order of exposure and outcome is confirmed (None) and holds the claim at an association when
+    it is not. A pair the dataset stage can only describe stays there. Otherwise the claim is
+    causal only when the order
     of exposure and outcome is confirmed, every column the question listed is settled, the screens
     of the columns that matter ran and the other dimensions of the pair hold; anything else, a
     not-knowing above all, is an association. A hypothesis whose family does not adjust is never
@@ -397,8 +350,10 @@ def claim_ceiling(ws: Workspace, hid: str) -> str | None:
     association (the program is refused unless no family that adjusts fits its variables)."""
     hypothesis = hypothesis_of(ws, hid)
     rows = (ws.get("snapshot") or {}).get("pair_fitness") or []
-    if hypothesis is None or not rows:
+    if hypothesis is None:
         return None
+    if not rows:
+        return None if _order_confirmed(ws, hypothesis) else ASSOCIATION
     pairs = [
         p
         for p in rows
@@ -462,46 +417,7 @@ def timing_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
                 "column": name,
             }
         )
-    return [*found, *after_forks(ws, hid, seen), *unconfirmed_fork(ws, hid)]
-
-
-def after_forks(ws: Workspace, hid: str, seen: list[list[str]]) -> list[dict[str, Any]]:
-    """The comparison forks of ``hid`` that add back, one at a time, a column the dictionary labels
-    ``after`` the exposure and the screen found related to it (``after_related``). The label is a
-    model's reading and a wrong one leaves a confounder out, so the plan shows what the estimate
-    does with the column in. A set equal to one in ``seen`` is left out. Execution does not withhold
-    a verdict for these forks; they are a comparison."""
-    program = mapping(ws, "programs").get(hid)
-    if program is None or program.get("family") not in {f.value for f in ADJUSTING}:
-        return []
-    main = list(program.get("covariates") or [])
-    found: list[dict[str, Any]] = []
-    for name in after_related(ws, hid):
-        added = [*main, name]
-        if any(sorted(added) == sorted(other) for other in seen):
-            continue
-        seen.append(added)
-        row = {
-            **program,
-            "experiment_id": f"{hid}-fork-{TIMING_FORK}{name}",
-            "plan_section": f"Hypothesis {hid} robustness",
-            "role": "exploratory",
-            "covariates": added,
-        }
-        fork = programs.with_rule(row, mapping(ws, "decision_rules").get(hid))
-        found.append(
-            {
-                "name": f"{TIMING_FORK}{name}",
-                "change": (
-                    f"Comparison added by code: {name}, which the dictionary labels as measured "
-                    "after the exposure and which relates to it, added to the planned set."
-                ),
-                "program": IndexedExperiment.model_validate(fork),
-                adjustment.COMPARISON: adjustment.COMPARISON_KIND,
-                "column": name,
-            }
-        )
-    return found
+    return [*found, *unconfirmed_fork(ws, hid)]
 
 
 def unconfirmed_fork(ws: Workspace, hid: str) -> list[dict[str, Any]]:
@@ -534,6 +450,17 @@ def unconfirmed_fork(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     ]
 
 
+def _fork_names(ws: Workspace, hid: str) -> set[str]:
+    return {fork["name"] for fork in timing_forks(ws, hid)}
+
+
+def _comparison_words(name: str, forks: set[str]) -> str:
+    """What the plan has for ``name`` among the comparison forks ``forks``, in words: the fork is
+    left out when its set equals the main program's or another comparison's."""
+    fork = f"{TIMING_FORK}{name}"
+    return f"added the comparison {fork}" if fork in forks else "no separate comparison holds it"
+
+
 def _unmatched_lines(ws: Workspace, hid: str) -> list[dict[str, str]]:
     """One line per column whose recorded answer the plan does not match now. Each is written when
     it is read, so that a line never outlives the diagram or the program it describes."""
@@ -541,6 +468,7 @@ def _unmatched_lines(ws: Workspace, hid: str) -> list[dict[str, str]]:
     nodes = {node["name"] for node in (dag or {}).get("nodes") or []}
     exposure = " or ".join((hypothesis_of(ws, hid) or {}).get("exposure") or []) or "the exposure"
     done = settled(ws, hid)
+    forks = _fork_names(ws, hid)
     lines = []
     for name, word in words_of(ws, hid).items():
         if name in done:
@@ -565,7 +493,7 @@ def _unmatched_lines(ws: Workspace, hid: str) -> list[dict[str, str]]:
             {
                 "kind": "diagram" if dag is not None else "program",
                 "column": name,
-                "decision": f"{found}; added the comparison {TIMING_FORK}{name}.",
+                "decision": f"{found}; {_comparison_words(name, forks)}.",
                 "reason": reason,
                 "reopen": REOPEN,
             }
@@ -573,15 +501,36 @@ def _unmatched_lines(ws: Workspace, hid: str) -> list[dict[str, str]]:
     return lines
 
 
+def _kept_words(ws: Workspace, hid: str, name: str, forks: set[str]) -> str:
+    """The decision on a column no answer settled, read from the plan of ``hid`` as it stands."""
+    where = "in" if held_in_plan(ws, hid, name) else "out of"
+    return (
+        f"Kept {name} {where} the planned set and {_comparison_words(name, forks)}; its timing is "
+        "not confirmed."
+    )
+
+
+def _read_line(
+    ws: Workspace, hid: str, line: dict[str, Any], forks: set[str]
+) -> dict[str, str] | None:
+    """A stored line as the plan of ``hid`` stands now; None when no column it describes is left."""
+    row = {key: value for key, value in line.items() if key != "hypotheses"}
+    if line["kind"] in KEPT_KINDS:
+        return {**row, "decision": _kept_words(ws, hid, line["column"], forks)}
+    return row
+
+
 def decided_by_code(ws: Workspace, hid: str) -> list[dict[str, str]]:
     """The decisions code kept for ``hid`` without asking, each with the reason and how to reopen
     it: the lines of the stored record that name ``hid``, then the answers the plan does not
-    match now."""
+    match now. A line on a column no answer settled stores only its reason, and its decision is
+    written when it is read."""
+    forks = _fork_names(ws, hid)
     return [
         *(
-            {k: v for k, v in line.items() if k != "hypotheses"}
+            read
             for line in (ws.get(KEY) or {}).get("decided_by_code") or []
-            if hid in line["hypotheses"]
+            if hid in line["hypotheses"] and (read := _read_line(ws, hid, line, forks))
         ),
         *_unmatched_lines(ws, hid),
     ]

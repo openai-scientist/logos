@@ -10,14 +10,16 @@ researcher never reaches the lock question, the final step reviews the plan as p
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from logos_contract.actions import ActionType
+from logos_contract.handoff_dataset import Timeline
 from logos_engine.harness import Actor, Workspace, current_workspace, object_guard
 
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.tools.lock import LOCK_PLAN
-from logos_experiment_design.workspace import hypotheses_of, mapping, timeline_of, variables_of
+from logos_experiment_design.workspace import hypotheses_of, mapping, timeline_of
 
 OBJECT = "plan"
 #: The most characters of the plan the reviewer is shown; the parts it judges come first.
@@ -54,7 +56,7 @@ def reviewed(ws: Workspace) -> dict[str, Any]:
 def _time_zero(ws: Workspace) -> dict[str, Any]:
     """For each causal claim, the time zero its protocol states and the time order of its exposure,
     so the reviewer judges the text against what the table can show: the status of its place on
-    the timeline, or the dictionary's mark on a snapshot without one."""
+    the timeline."""
     protocols, estimands = mapping(ws, "protocols"), mapping(ws, "estimands")
     timeline = timeline_of(ws)
     found: dict[str, Any] = {}
@@ -63,20 +65,25 @@ def _time_zero(ws: Workspace) -> dict[str, Any]:
             continue
         exposure = (estimands.get(h["id"], {}).get("exposure") or {}).get("variable")
         exposure = exposure or h["exposure"][0]
-        place: dict[str, Any] = {
-            "exposure_time_axis": (variables_of(ws).get(exposure) or {}).get("time_axis")
-        }
-        if timeline is not None:
-            claim = timeline.columns.get(exposure)
-            ordered = all(timeline.precedes(exposure, o) for o in h["outcome"])
-            status = "confirmed" if ordered else (claim.status if claim else "unknown")
-            place = {"exposure_time_status": status}
         found[h["id"]] = {
             "stated": (protocols.get(h["id"]) or {}).get("time_zero", ""),
             "exposure": exposure,
-            **place,
+            "exposure_time_status": exposure_time_status(timeline, exposure, h["outcome"]),
         }
     return found
+
+
+def exposure_time_status(timeline: Timeline, exposure: str, outcomes: Sequence[str]) -> str:
+    """How far the timeline shows ``exposure`` before ``outcomes``: ``confirmed`` when it confirms
+    that order, ``not_before_outcome`` when every place is confirmed and the order does not hold,
+    and otherwise the status of the first place not confirmed, the exposure's before an outcome's.
+    With no outcome to compare, the status of the exposure's own place."""
+    if outcomes and all(timeline.precedes(exposure, o) for o in outcomes):
+        return "confirmed"
+    claims = [timeline.columns.get(column) for column in (exposure, *outcomes)]
+    statuses = [claim.status if claim else "unknown" for claim in claims]
+    unsettled = next((status for status in statuses if status != "confirmed"), None)
+    return unsettled or ("not_before_outcome" if outcomes else "confirmed")
 
 
 def snapshot_guard(action: ActionType, args: dict[str, Any]) -> str | None:
@@ -91,12 +98,12 @@ def snapshot_guard(action: ActionType, args: dict[str, Any]) -> str | None:
 
 
 def readable(ws: Workspace) -> dict[str, Any]:
-    """The stored records the reviewer may read to check the plan: the dataset's profile (aggregates
-    only) and dictionary by column, and the decision rules and SESOI statements by hypothesis id.
+    """The stored records the reviewer may read to check the plan: the dataset's findings (no data
+    row) and dictionary by column, and the decision rules and SESOI statements by hypothesis id.
     The answers of the data host's releases are hidden from every agent and are not listed."""
     snapshot = mapping(ws, "snapshot")
     return {
-        "profile": snapshot.get("profile") or {},
+        "findings": snapshot.get("findings") or [],
         "dictionary": {row["column"]: row for row in snapshot.get("dictionary") or []},
         "decision_rules": mapping(ws, "decision_rules"),
         "sesoi_statements": mapping(ws, "sesoi_statements"),

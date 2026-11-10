@@ -11,6 +11,7 @@ from typing import Any
 
 from logos_analysis.program import program_sha256
 from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
+from logos_contract.handoff_dataset import FLOOR_CEILING
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import (
@@ -43,8 +44,6 @@ from logos_experiment_design.workspace import (
     validation_sources_of,
     variables_of,
 )
-
-FLOOR_CEILING = "floor_ceiling"
 
 PLAN_ID = "analysis-plan"
 LOCK_ID = "analysis-lock"

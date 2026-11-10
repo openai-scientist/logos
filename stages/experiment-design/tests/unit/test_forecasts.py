@@ -19,11 +19,9 @@ def entry(probability=0.5, reason="the cards agree on the sign"):
 
 
 @pytest.fixture
-def ready(tmp_path):
+def ready():
     """Every item before the forecasts is met; the forecasts and the prior knowledge are not."""
-    ctx, ws = world.world(tmp_path)
-    world.fill(ctx, ws, until="forecasts")
-    return ctx, ws
+    return world.filled("forecasts")
 
 
 def forecast(hid, probability=0.5, reason="the cards agree on the sign"):

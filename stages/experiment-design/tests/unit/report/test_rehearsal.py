@@ -33,7 +33,7 @@ def test_complete_plan_maps_plan_time_items_and_awaits_the_rest() -> None:
     for item in ("13b", "13c", "14a", "15", "16a", "17", "18", "20", "1a", "22"):
         assert rows[item]["status"] == "awaiting", item
     assert rows["16a"]["source"] == "the execution stage"
-    assert rows["18"]["source"] == "the paper stage"
+    assert rows["18"]["source"] == "the writing stage"
     assert rehearsal_problems(result, 3) == []
 
 

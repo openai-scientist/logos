@@ -14,11 +14,9 @@ from logos_experiment_design.tools.common import first, refuse, unknown_hypothes
 from logos_experiment_design.workspace import (
     PROTOCOL_FIELDS,
     hypothesis_of,
-    known_after,
     mapping,
     put,
     timeline_of,
-    variables_of,
 )
 
 SET_PROTOCOL = ActionType(name="experiment_design.set_protocol", group=ActionGroup.content_judgment)
@@ -59,7 +57,7 @@ def protocol_problems(ws: Workspace, hid: str, fields: dict[str, Any] | None) ->
         after = [
             v
             for v in (*hypothesis["exposure"], *covariates)
-            if known_after(timeline, v, variables_of(ws).get(v) or {}, hypothesis["outcome"])
+            if timeline.after_any(v, hypothesis["outcome"])
         ]
         if after:
             found.append(

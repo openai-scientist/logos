@@ -15,11 +15,9 @@ from tests.support.world import call
 
 
 @pytest.fixture
-def waiting(tmp_path):
+def waiting():
     """Every item met, the researcher's two questions answered, no tier called."""
-    ctx, ws = world.world(tmp_path)
-    world.fill(ctx, ws, until="covariate_lock")
-    return ctx, ws
+    return world.filled("covariate_lock")
 
 
 def test_the_tools_are_declared_actions_of_the_stage():

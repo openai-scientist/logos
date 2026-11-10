@@ -232,6 +232,13 @@ def test_a_split_by_unit_reaches_the_release_and_the_release_reads_the_units_who
     assert int((by_row == RESERVE).sum()) != int((labels == RESERVE).sum())
 
 
+def test_the_release_reads_the_rows_of_the_split_that_left_the_outcome_out(tmp_path):
+    snapshot = world.snapshot_dict()
+    snapshot["split"] = {**snapshot["split"], "outcomes": ["JobSat"]}
+    _, ws = world.world(tmp_path, snapshot=snapshot)
+    assert releases.rows_arg(ws)["outcomes"] == ["JobSat"]
+
+
 def test_a_split_by_row_names_no_unit_in_the_release(tmp_path):
     _, ws = world.world(tmp_path)
     assert "unit_column" not in releases.rows_arg(ws)

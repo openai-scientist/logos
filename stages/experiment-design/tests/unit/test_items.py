@@ -48,10 +48,15 @@ def test_adjustment_and_external_validation_do_not_apply_when_nothing_calls_for_
     body = world.set_dict()
     for h in body["hypotheses"]:
         h["claim_type"] = "association"
+    for name in ("ordered", "unordered"):
+        (tmp_path / name).mkdir()
+    # positive control: on a timeline that orders the columns the same claims have a default
     snapshot = world.snapshot_dict(validation=False)
-    for row in snapshot["dictionary"]:  # no column is labelled before the exposure: no default
-        row["time_axis"] = "unknown"
-    _, ws = world.world(tmp_path, hypothesis_set=body, snapshot=snapshot)
+    _, placed = world.world(tmp_path / "ordered", hypothesis_set=body, snapshot=snapshot)
+    assert placed.get("hypotheses")[0]["covariates"] == world.DEFAULT_H2
+    snapshot = world.snapshot_dict(validation=False)
+    snapshot["timeline"] = world.unordered_timeline()  # no column before the exposure: no default
+    _, ws = world.world(tmp_path / "unordered", hypothesis_set=body, snapshot=snapshot)
     assert all(h["covariates"] == [] for h in ws.get("hypotheses"))
     assert items.check_adjustment(ws).not_applicable
     assert items.check_external_validation(ws).not_applicable
@@ -155,10 +160,7 @@ def test_an_association_program_without_the_named_covariates_is_red(tmp_path):
     _h2_program(ws, covariates=[])
     reason = items.check_adjustment(ws).reason
     assert reason.startswith("H2: the program's covariates () must equal the default covariates")
-    assert (
-        "(AISelect, Age, Country, EdLevel, OrgSize, WorkExp)" in reason
-        and "call set_program" in reason
-    )
+    assert "(Age, Country, EdLevel, OrgSize, WorkExp)" in reason and "call set_program" in reason
 
 
 def test_an_association_program_with_the_named_covariates_is_green(tmp_path):
@@ -191,7 +193,7 @@ def _h3_world(tmp_path, claim_type="association"):
     body = world.set_dict()
     body["hypotheses"][2]["claim_type"] = claim_type
     ctx, ws = world.world(tmp_path, hypothesis_set=body, keep_defaults=True)
-    assert ws.get("hypotheses")[2]["covariates"] == ["RemoteWork", *world.COVARIATES]
+    assert ws.get("hypotheses")[2]["covariates"] == world.COVARIATES
     call(ctx, ws, "show_levels", **world.LEVELS)
     program = {
         **world.PROGRAMS[2],
@@ -214,7 +216,7 @@ def test_an_association_with_three_exposure_levels_goes_unadjusted_and_the_plan_
     assert _h3_reason(ws) == ""
     texts = covariates.limitation_texts(ws, "H3")
     assert any(
-        "not adjusted for Age, Country, EdLevel, OrgSize, RemoteWork, WorkExp" in t
+        "not adjusted for Age, Country, EdLevel, OrgSize, WorkExp" in t
         and "unadjusted association" in t
         for t in texts
     )
@@ -232,7 +234,7 @@ def test_an_association_whose_rows_keep_two_exposure_levels_still_needs_a_family
 
 def test_a_causal_claim_with_three_exposure_levels_still_needs_a_family_that_adjusts(tmp_path):
     ctx, ws = _h3_world(tmp_path, claim_type="causal")
-    names = ["RemoteWork", *world.COVARIATES]
+    names = world.COVARIATES
     dag = {
         "hypothesis_id": "H3",
         "nodes": [{"name": n, "measured": True} for n in ["AISelect", "JobSat", *names]],

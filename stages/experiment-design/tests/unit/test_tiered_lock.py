@@ -14,11 +14,9 @@ from tests.support import world
 
 
 @pytest.fixture
-def diagnosed(tmp_path):
+def diagnosed():
     """A plan with every program diagnosed on its twin, nothing locked."""
-    ctx, ws = world.world(tmp_path)
-    world.fill(ctx, ws, until="covariate_lock")
-    return ws
+    return world.filled("covariate_lock")[1]
 
 
 def locked_once(ws):

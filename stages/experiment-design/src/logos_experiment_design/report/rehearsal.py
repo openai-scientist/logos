@@ -166,7 +166,7 @@ def rehearsal(plan: AnalysisPlan) -> dict[str, Any]:
                 }
             )
         else:
-            stage = "the execution stage" if item in _EXECUTION_ITEMS else "the paper stage"
+            stage = "the execution stage" if item in _EXECUTION_ITEMS else "the writing stage"
             strobe.append({"item": item, "title": title, "status": "awaiting", "source": stage})
     main = [slot for slot in plan.figure_slots if slot.get("placement") == "main"]
     supplement = [slot for slot in plan.figure_slots if slot.get("placement") != "main"]

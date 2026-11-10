@@ -2,8 +2,6 @@
 refused, a qualifying column is accepted, and a table with no qualifying column gets a plan that
 says there is no negative control."""
 
-import copy
-
 import pytest
 
 from logos_experiment_design import covariates
@@ -60,11 +58,7 @@ def test_an_outcome_of_any_hypothesis_is_refused(programmed):
 
 def test_a_near_copy_of_an_outcome_is_refused(programmed):
     ctx, ws = programmed
-    snapshot = copy.deepcopy(ws.get("snapshot"))
-    snapshot["profile"]["anomalies"].append(
-        {"id": "near", "kind": "near_copy", "columns": ["JobSat", "AISelect"]}
-    )
-    put(ws, "snapshot", snapshot)
+    world.add_finding(ws, world.near_copy("JobSat", "AISelect"))
     error = call(ctx, ws, "set_robustness", **_body("AISelect"))["error"]
     assert "near copy of an outcome" in error
 
@@ -94,10 +88,13 @@ def test_a_known_cause_of_the_exposure_is_refused(programmed):
 
 def test_a_column_the_exposure_screen_did_not_test_is_refused(programmed):
     ctx, ws = programmed
-    tested = {k: v for k, v in covariates.record_of(ws, "H1")["tested"].items() if k != "AISelect"}
+    record = covariates.record_of(ws, "H1")
+    assert "AISelect" in {**record["tested"], **record["not_before_tested"]}  # positive control
+    late = {k: v for k, v in record["not_before_tested"].items() if k != "AISelect"}
     _record(
         ws,
-        tested=tested,
+        tested={k: v for k, v in record["tested"].items() if k != "AISelect"},
+        not_before_tested=late,
         left_out=[{"column": "AISelect", "why": "filled in fewer than half of the rows"}],
     )
     error = call(ctx, ws, "set_robustness", **_body("AISelect"))["error"]

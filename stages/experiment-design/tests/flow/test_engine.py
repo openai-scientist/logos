@@ -226,9 +226,9 @@ async def test_a_present_researcher_locks_a_plan_with_all_items_green(tmp_path):
     # one question of each of the three hypotheses (whom to compare), the
     # estimands, the margin of the three hypotheses (the computed convention of two, the
     # researcher's own value of the one with a transformed outcome), the one question of what the
-    # researcher has seen, the one question of what could explain an opposite result, one question
-    # over every column the exposure could have changed, the lock
-    assert asked == 11
+    # researcher has seen, the one question of what could explain an opposite result, the lock;
+    # the timeline places every column that matters, so no timing question is asked
+    assert asked == 10
     states = last_states(h)
     assert len(states) == 11, states
     _green_with_no_unit_break(states)
@@ -270,6 +270,21 @@ async def test_a_present_researcher_locks_a_plan_with_all_items_green(tmp_path):
         ("H3", 0.5),
     ]
     assert render_sap(plan) == render_sap(AnalysisPlan.model_validate(plan.model_dump()))
+
+
+async def test_a_timeline_that_orders_nothing_asks_the_timing_question_and_holds_the_claim(
+    tmp_path,
+):
+    snapshot = world.snapshot_dict()
+    snapshot["timeline"] = world.unordered_timeline()
+    questions: list[tuple[str, int]] = []
+    h, _ = await start(tmp_path)
+    async with h:
+        state, _ = await drive(h, PRESENT, questions=questions, snapshot=snapshot)
+    assert state["phase"] == "published", state
+    assert [p for p, _ in questions if "Did each exposure come before its outcome?" in p]
+    plan = AnalysisPlan.model_validate(json.loads(uploaded(h)["analysis_plan.json"][1]))
+    assert {r["claim_ceiling"] for r in plan.robustness.values()} == {"association"}
 
 
 def _rename_h3(value: Any) -> Any:

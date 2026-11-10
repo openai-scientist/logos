@@ -99,32 +99,36 @@ with read_object only the objects the item at hand needs; contract_status tells 
   target trial it emulates (eligibility, treatment_strategies, assignment, time_zero, follow_up,
   outcome, causal_contrast, assumptions); an association claim states population, variables,
   summary; a prediction claim states population, predictors, outcome, performance. A causal claim
-  has no exposure or covariate measured after the outcome (time axis after). Write time_zero as the
-  point where eligibility is met and assignment is made, before the outcome is counted: code only
-  checks that it is present, and the Methodologist reads it against the time order of the exposure
-  in the dictionary.
+  has no exposure or covariate measured after the outcome (a confirmed order on the timeline). Write
+  time_zero as the point where eligibility is met and assignment is made, before the outcome is
+  counted: code only checks that it is present, and the Methodologist reads it against the time
+  order of the exposure on the timeline.
 - Causal diagrams: every causal claim has a diagram (set_dag). The adjustment set is measured,
   holds no descendant of the exposure and blocks every backdoor path from the exposure to the
   outcome; code checks it by d-separation. The covariates of the program are exactly the
   adjustment set. The diagram draws every confounder the hypothesis names, with an edge into the
   exposure and a path to the outcome that does not go through the exposure, and the outcome
   descends from the exposure. The diagram decides the adjustment set: the default covariates
-  of the hypothesis (a dictionary column labelled as measured before the exposure, no key, no near
-  copy of the outcome) are the columns you consider, and the set holds the ones that your diagram
-  shows block a backdoor path, so a default covariate that is no confounder of this claim may stay
-  out; code does not refuse a set for lacking one, and the plan lists each one left out. The set
-  may hold other columns too when it still blocks every backdoor path; the plan lists them. On a
+  of the hypothesis (a dictionary column the timeline confirms comes before the exposure, no key, no
+  near copy of the outcome) are the columns you consider, and the set holds the ones that your
+  diagram shows block a backdoor path, so a default covariate that is no confounder of this claim
+  may stay out; code does not refuse a set for lacking one, and the plan lists each one left out.
+  The set may hold other columns too when it still blocks every backdoor path; the plan lists them.
+  On a
   snapshot with a timeline no label counts: the default covariates are the columns the timeline
   orders before the exposure, and every column of the set must be ordered before the exposure of
   that hypothesis by the timeline or by the researcher's recorded answer; code refuses set_dag and
   names any other column. A recorded timing answer binds the diagram on every snapshot: a column
-  the researcher said the exposure could have changed has no edge into the exposure, and a column
-  the researcher placed before the exposure has no edge from the exposure into it; code refuses
-  set_dag, and the check before the lock, and names the column. A confounder the dataset lacks
+  the researcher said the exposure could have changed has no directed path to the exposure, direct
+  or through other nodes, and a column the researcher placed before the exposure has no directed
+  path from the exposure to it; code refuses set_dag, and the check before the lock, and names the
+  column and the path. A confounder the hypothesis names
+  that the researcher said the exposure could have changed is ruled out: the diagram does not draw
+  it as a cause of the exposure, and code says so in the plan. A confounder the dataset lacks
   stays a node with measured false: name
   it in residual_confounders and code states the residual confounding in the plan. A node that is
   a column of the dictionary is marked measured. A confounder code bars from the adjustment set
-  (not measured before the exposure, a key or a near copy of the outcome)
+  (not placed before the exposure on the timeline, a key or a near copy of the outcome)
   goes in barred_confounders: code derives the reason, and the backdoor check ignores it as it
   ignores a residual confounder.
   A barred confounder is stated in the plan and the estimate then says association only.
@@ -135,13 +139,13 @@ with read_object only the objects the item at hand needs; contract_status tells 
   association; the interpretation table and the estimand text then say association, not effect.
   A variable that a population filter holds at one value is not a covariate: the adjustment set
   keeps it and the program leaves it out. Code chooses the default covariates of every hypothesis
-  before you start: a column labelled as measured before the exposure, no key, not the exposure or
-  outcome, no near copy of the outcome, filled in enough rows and not constant; neither the
-  relation with the exposure nor the relation with the outcome picks a column; the plan states,
+  before you start: a column the timeline confirms comes before the exposure, no key, not the
+  exposure or outcome, no near copy of the outcome, filled in enough rows and not constant; neither
+  the relation with the exposure nor the relation with the outcome picks a column; the plan states,
   for each default covariate whose relation with the exposure has a p value under the level of the
   settings, that if it affects the outcome only through the exposure it is an instrument and
   adjusting for it can add bias; a covariate the hypothesis stage named is ignored. A column the
-  dictionary says is not measured before the exposure but that is related to the exposure is not
+  timeline does not place before the exposure but that is related to the exposure is not
   adjusted for; code lists it in the open problems of the lock question and in the limitations,
   and you do not add it. For a claim that is not causal, the covariates of the program are exactly
   the default covariates and the columns added (less a variable a population filter holds at one
@@ -155,13 +159,14 @@ with read_object only the objects the item at hand needs; contract_status tells 
   refusal, and records each one as a limitation of the plan that names the researcher as the
   actor. To add a column code did not choose, pass added_covariates with an entry {name, reason},
   the reason quoting four consecutive words of what the researcher typed in this stage that asks
-  for it; the column must be measured before the exposure and no key. Code refuses an addition
-  without that request, and records each one in the plan. A causal claim takes an extra column in
-  the adjustment set of its diagram instead. The plan and the lock question state the columns code
-  chose and why, the candidates left out and why, and any column an agent named that was ignored;
+  for it; the timeline must place the column before the exposure and it is no key. Code refuses an
+  addition without that request, and records each one in the plan. A causal claim takes an extra
+  column in the adjustment set of its diagram instead. The plan and the lock question state the
+  columns code chose and why, the candidates left out and why, and any column an agent named that
+  was ignored;
   when the screen could not run for a hypothesis it states that, and the hypothesis has no default
   covariates.
-  A column the snapshot flags as recorded in another unit in some rows (a scale_shift anomaly:
+  A column the snapshot flags as recorded in another unit in some rows (a scale_shift finding:
   the column, the context column and the levels of the flagged rows) may not enter a program
   unless its population has a filter on the context column with levels that leave the flagged rows
   out; a covariate on the context column does not fix a slope. The only other way is a refusal the
@@ -205,8 +210,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   on an outcome is never a filter (code records it in the plan as a limitation). Every population
   requirement of the snapshot's question map
   ("population_requirements") becomes a population filter on its column in every program, with
-  the levels the population names; one on a column with no levels is a limitation code states in
-  the plan. Logistic, ordinal and multinomial regression, which may not
+  the levels the population names. Only a row the researcher approved is one; a row a model
+  reported alone, and one on a column with no levels, is a limitation code states in the plan,
+  and no program needs a filter for it. Logistic, ordinal and multinomial regression, which may not
   converge, declare a not_converged fallback when code finds another family that fits (when the
   rows repeat a unit, one that clusters by it). A fallback that names the program's own family is
   refused. A family that needs a number as the outcome refuses a
@@ -349,9 +355,16 @@ with read_object only the objects the item at hand needs; contract_status tells 
   run_diagnosis and lock_plan. Code asks the researcher, in one question over the columns, whether
   the exposure could have changed the columns whose timing matters: every column outside the
   planned set that relates to the exposure, and at most max_questions others, strongest relation
-  with the exposure first; you pass no text, and your own reading never confirms the timing. An
+  with the exposure first; you pass no text, and your own reading never confirms the timing. On
+  a snapshot with a timeline code refuses the call while a program's family does not adjust and
+  its exposure relates to a column the timeline does not place, unless no family that adjusts
+  fits, and names the hypothesis and the family: change the family first. An
   answer that the exposure could have changed a column takes it out of the planned set, and an
-  answer that it did not adds a column that was left out. A not-knowing, an auto answer and a
+  answer that it did not adds a column that was left out, except on a causal claim with a
+  diagram: code does not touch your diagram, so draw the column into the adjustment set yourself,
+  or its timing stays unconfirmed, the claim stays an association and the plan says so. Whether
+  the plan matches an answer is read again from the program and the diagram each time, so moving
+  a column later reopens it. A not-knowing, an auto answer and a
   column over the limit keep the code default, leave the timing unconfirmed, and code adds one
   comparison fork for that column; the plan lists every decision code kept without asking. A
   column outside the planned set that stays unconfirmed also goes into the fork

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 from logos_contract import Inputs
@@ -141,41 +141,24 @@ class _AnsweredTimeline(Timeline):
         return (first, second) in self.answered or super().precedes(first, second)
 
 
-def dataset_timeline(ws: Workspace) -> Timeline | None:
-    """The timeline as the dataset stage published it; None when the snapshot has none and the time
-    axis of its dictionary still answers."""
-    raw = (ws.get("snapshot") or {}).get("timeline")
-    return Timeline.model_validate(raw) if raw else None
+def dataset_timeline(ws: Workspace) -> Timeline:
+    """The timeline as the dataset stage published it; a snapshot without one orders nothing."""
+    return Timeline.of_snapshot(ws.get("snapshot") or {})
 
 
-def timeline_of(ws: Workspace) -> Timeline | None:
+def timeline_of(ws: Workspace) -> Timeline:
     """The timeline every reading of an order uses: what the dataset stage confirmed plus what the
     researcher answered. Nothing else confirms an order, a model's proposed tier least of all."""
-    timeline = dataset_timeline(ws)
-    if timeline is None:
-        return None
     placed = (ws.get(TIMING) or {}).get("placed") or []
-    return _AnsweredTimeline(**timeline.model_dump(), answered=frozenset((a, b) for a, b in placed))
+    return _AnsweredTimeline(
+        **dataset_timeline(ws).model_dump(), answered=frozenset((a, b) for a, b in placed)
+    )
 
 
-def dated_before(
-    timeline: Timeline | None, name: str, row: dict[str, Any], exposure: Sequence[str]
-) -> bool:
-    """Whether ``name`` came before every column of ``exposure``: only a confirmed order on the
-    timeline says so, or, without a timeline, the dictionary's mark ``before`` in ``row``."""
-    if timeline is None:
-        return row.get("time_axis") == "before"
+def dated_before(timeline: Timeline, name: str, exposure: Sequence[str]) -> bool:
+    """Whether a confirmed order on the timeline puts ``name`` before every column of
+    ``exposure``."""
     return bool(exposure) and all(timeline.precedes(name, first) for first in exposure)
-
-
-def known_after(
-    timeline: Timeline | None, name: str, row: dict[str, Any], firsts: Iterable[str]
-) -> bool:
-    """Whether ``name`` came after one of ``firsts``: a confirmed order on the timeline, or, without
-    a timeline, the dictionary's mark ``after`` in ``row``."""
-    if timeline is None:
-        return row.get("time_axis") == "after"
-    return any(timeline.precedes(first, name) for first in firsts)
 
 
 def split_of(ws: Workspace) -> dict[str, Any]:

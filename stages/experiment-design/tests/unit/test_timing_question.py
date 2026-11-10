@@ -7,7 +7,7 @@ from logos_engine.harness import Actor
 
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.timing import (
-    default_in,
+    planned_set,
     ranked_columns,
     settled,
     timing_of,
@@ -23,9 +23,9 @@ THREE = ["Country", "WorkExp", "Age"]
 
 
 @pytest.fixture
-def at_timing(tmp_path):
-    ctx, ws = world.world(tmp_path)
-    world.fill(ctx, ws, until="timing")
+def at_timing():
+    ctx, ws = world.filled("timing")
+    world.open_timeline(ws, *THREE, "EdLevel", "OrgSize")
     put(ws, "limits", {**ws.get("limits"), "max_questions": len(THREE)}, Actor.code)
     assert [r.column for r in ranked_columns(ws)][: len(THREE)] == THREE
     return ctx, ws
@@ -54,7 +54,7 @@ def forks(ws, hid):
 def test_one_answer_per_column_follows_each_word_and_a_left_out_column_reads_unknown(at_timing):
     ctx, ws = at_timing
     a, b, c = THREE
-    assert default_in(ws, a) and default_in(ws, b)
+    assert a in planned_set(ws, "H1") and b in planned_set(ws, "H1")
     replies(ctx, ("researcher", ANSWER, "", {a: "before", b: "changed"}))
     assert call(ctx, ws, "confirm_timing")["ok"]
     questions = timing_questions(ctx)
@@ -67,7 +67,7 @@ def test_one_answer_per_column_follows_each_word_and_a_left_out_column_reads_unk
     assert stored["answers"][c]["choice"] == "unknown"
     for hid in ("H1", "H2"):
         assert a in settled(ws, hid) and b in settled(ws, hid)
-        # b was in the planned set by the dictionary; the researcher said the exposure changed it
+        # b was in the planned set; the researcher said the exposure changed it
         assert b not in mapping(ws, "programs")[hid]["covariates"]
         assert stored["removed"][hid] == [b]
         # the columns ranked below the three are not listed and stay unconfirmed too

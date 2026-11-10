@@ -11,6 +11,7 @@ from typing import Any
 
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import DatasetSnapshot, HypothesisSet, content_hash
+from logos_contract.handoff_dataset import SCALE_SHIFT, UNIT_BREAK
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 from pydantic import ValidationError
@@ -18,7 +19,7 @@ from pydantic import ValidationError
 from logos_experiment_design import families, names
 from logos_experiment_design.collinearity import prelude_collinearity
 from logos_experiment_design.covariates import prelude_covariates
-from logos_experiment_design.workspace import CLAIM_TYPES, LIMIT_FIELDS, put
+from logos_experiment_design.workspace import CLAIM_TYPES, LIMIT_FIELDS, findings_of, put
 
 INVALID_PARAMS = "INVALID_PARAMS"
 _HYPOTHESIS_FIELDS = (
@@ -176,6 +177,7 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
             "required_n": split.get("required_n"),
             "unit_column": split.get("unit_column"),
             "analysis_unit": split.get("analysis_unit"),
+            "outcomes": split.get("outcomes") or [],
         },
         Actor.code,
     )
@@ -193,58 +195,50 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
     put(ws, "findings", body.get("findings") or [], Actor.code)
     put(ws, "sensitivity_requests", body.get("sensitivity_requests") or [], Actor.code)
-    # A scale_shift anomaly lists the column first, then the column whose levels mark the rows.
+    # A scale_shift finding lists the column first, then the column whose levels mark the rows.
     put(
         ws,
         "unit_shifts",
         [
-            {
-                "column": a["columns"][0],
-                "by": a["columns"][1],
-                "levels": list(a.get("levels") or []),
-            }
-            for a in (body.get("profile") or {}).get("anomalies") or []
-            if a.get("kind") == "scale_shift" and len(a.get("columns") or []) == 2
+            {"column": f.columns[0], "by": f.columns[1], "levels": list(f.levels)}
+            for f in findings_of(ws)
+            if f.check_id == SCALE_SHIFT and len(f.columns) == 2
         ],
         Actor.code,
     )
-    # A unit_break anomaly lists the column first, then the column whose value marks the cut.
+    # A unit_break finding lists the column first, then the column whose value marks the cut.
     put(
         ws,
         "unit_breaks",
         [
-            {"column": a["columns"][0], "by": a["columns"][1], "cut": a.get("cut")}
-            for a in (body.get("profile") or {}).get("anomalies") or []
-            if a.get("kind") == "unit_break"
-            and len(a.get("columns") or []) == 2
-            and a.get("cut") is not None
+            {"column": f.columns[0], "by": f.columns[1], "cut": f.cut}
+            for f in findings_of(ws)
+            if f.check_id == UNIT_BREAK and len(f.columns) == 2 and f.cut is not None
         ],
         Actor.code,
     )
     # A column with no levels (an identifier, a measured number) cannot name a population by a
-    # filter: the requirement becomes a limitation that the plan states.
+    # filter: the requirement becomes a limitation that the plan states. So does a row the
+    # researcher did not approve (coverage_by is anything but researcher): a model's reading of the
+    # population is no reason to drop rows, and the plan says it limits the claim.
     no_levels = {
         row["column"]
         for row in body["dictionary"] or []
         if row.get("measure") in NUMERIC_MEASURES or row.get("role") == "key"
     }
-    population = [
-        {"column": row["column"], "requirement": row["requirement"]}
-        for row in body["question_map"] or []
-        if row.get("kind") == "population" and row.get("column")
-    ]
-    put(
-        ws,
-        "population_requirements",
-        [r for r in population if r["column"] not in no_levels],
-        Actor.code,
-    )
-    put(
-        ws,
-        "population_limitations",
-        [r for r in population if r["column"] in no_levels],
-        Actor.code,
-    )
+    required, limited = [], []
+    for row in body["question_map"] or []:
+        if row.get("kind") != "population" or not row.get("column"):
+            continue
+        entry = {"column": row["column"], "requirement": row["requirement"]}
+        if row["column"] in no_levels:
+            limited.append(entry)
+        elif row.get("coverage_by") != "researcher":
+            limited.append({**entry, "why": "unconfirmed"})
+        else:
+            required.append(entry)
+    put(ws, "population_requirements", required, Actor.code)
+    put(ws, "population_limitations", limited, Actor.code)
 
 
 PRELUDE = [prelude_inputs, prelude_covariates, prelude_collinearity]

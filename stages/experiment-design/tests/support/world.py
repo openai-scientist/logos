@@ -6,9 +6,11 @@ releases from it."""
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import itertools
 import json
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -74,6 +76,24 @@ REQUIREMENT = {
 }
 
 
+def confirmed_timeline(columns: dict[str, str] | None = None) -> dict[str, Any]:
+    """The timeline of the world: a confirmed tier per column. The background comes before the
+    exposures and the outcomes after them; ``columns`` overrides the tier of a column."""
+    tiers = {
+        name: "concurrent" if role == "exposure" else "after" if role == "outcome" else axis
+        for name, (_, _, role, _, axis) in _COLUMNS.items()
+    } | (columns or {})
+    return {
+        "tiers": ["before", "concurrent", "after"],
+        "columns": {
+            name: {"value": tier, "source": "codebook", "status": "confirmed"}
+            if tier
+            else {"source": "code", "status": "unknown"}
+            for name, tier in tiers.items()
+        },
+    }
+
+
 def make_frame(n: int = N_ROWS, seed: int = 11) -> pd.DataFrame:
     """A table with the Stack Overflow column names. Remote work adds a little satisfaction; pay
     is log-normal with a few implausible values. Experience, company size, age, education and
@@ -132,10 +152,8 @@ def snapshot_dict(
             "role": role,
             "meaning": f"what {name} holds",
             "unit": unit,
-            "time_axis": axis,
-            "source_marks": {"meaning": "model"},
         }
-        for name, (type_, measure, role, unit, axis) in _COLUMNS.items()
+        for name, (type_, measure, role, unit, _) in _COLUMNS.items()
     ]
     sources = [
         {
@@ -180,40 +198,42 @@ def snapshot_dict(
         "version": 1,
         "pinned": {},
         "sources": sources,
-        "table_model": {},
-        "profile": {
-            "quality": {},
-            "anomalies": [
-                {"id": "check:range:ConvertedCompYearly", "kind": "range_violation"},
-                *(
-                    [
-                        {
-                            "id": "scale:WorkExp:by:Country",
-                            "kind": "scale_shift",
-                            "columns": ["WorkExp", "Country"],
-                            "levels": ["IN"],
-                            "power": 10,
-                            "text": "WorkExp looks recorded in another unit where Country is IN",
-                        }
-                    ]
-                    if unit_shift
-                    else []
-                ),
-                *(
-                    [
-                        {
-                            "id": "break:WorkExp:by:Country",
-                            "kind": "unit_break",
-                            "columns": ["WorkExp", "Country"],
-                            "cut": 19.0,
-                            "text": "WorkExp changes sharply where Country reaches 19",
-                        }
-                    ]
-                    if unit_break
-                    else []
-                ),
-            ],
-        },
+        "timeline": confirmed_timeline(),
+        "findings": [
+            {
+                "id": "check:range:ConvertedCompYearly",
+                "check_id": "range_violation",
+                "category": "conformance",
+            },
+            *(
+                [
+                    {
+                        "id": "scale:WorkExp:by:Country",
+                        "check_id": "scale_shift",
+                        "category": "plausibility",
+                        "columns": ["WorkExp", "Country"],
+                        "levels": ["IN"],
+                        "text": "WorkExp looks recorded in another unit where Country is IN",
+                    }
+                ]
+                if unit_shift
+                else []
+            ),
+            *(
+                [
+                    {
+                        "id": "break:WorkExp:by:Country",
+                        "check_id": "unit_break",
+                        "category": "plausibility",
+                        "columns": ["WorkExp", "Country"],
+                        "cut": 19.0,
+                        "text": "WorkExp changes sharply where Country reaches 19",
+                    }
+                ]
+                if unit_break
+                else []
+            ),
+        ],
         "dictionary": dictionary,
         "cleaning_recipe": {
             "steps": [],
@@ -230,9 +250,6 @@ def snapshot_dict(
             "required_n": None if none else 300,
         },
         "source_roles": {s["id"]: s["role"] for s in sources},
-        "fitness": "fit_with_limits",
-        "fitness_reasons": [],
-        "fitness_rules": [],
         "data_checks": [],
     }
 
@@ -388,10 +405,10 @@ def world(
     """A workspace after the prelude. With ``platform_frame`` the run holds that table as the
     Platform's dataset file and no runner job may be sent; otherwise a data host answers jobs.
 
-    Code gives every claim all the columns labelled before its exposure. H3 is an anova, which
-    ignores covariates, on an exposure of three levels; with a default its plan states that the
-    estimate is unadjusted. The world clears its default unless ``keep_defaults`` is set, as when
-    the dictionary labels no column before it, so the plan of the other tests keeps its text."""
+    Code gives every claim all the columns the timeline orders before its exposure. H3 is an anova,
+    which ignores covariates, on an exposure of three levels; with a default its plan states that
+    the estimate is unadjusted. The world clears its default unless ``keep_defaults`` is set, as
+    when the timeline orders no column before it, so the plan of the other tests keeps its text."""
     snapshot = snapshot or snapshot_dict(**snapshot_options)
     sha256 = FILE_SHA
     files = []
@@ -443,6 +460,45 @@ def clear_default(ws: Workspace, hid: str) -> None:
     )
 
 
+def unordered_timeline() -> dict[str, Any]:
+    """A timeline that places no column of the world: it orders nothing."""
+    return confirmed_timeline(dict.fromkeys(_COLUMNS))
+
+
+def _reclaim(ws: Workspace, claims: dict[str, dict[str, Any]]) -> None:
+    snapshot = ws.get("snapshot")
+    columns = {**snapshot["timeline"]["columns"], **claims}
+    put(ws, "snapshot", {**snapshot, "timeline": {**snapshot["timeline"], "columns": columns}})
+
+
+def open_timeline(ws: Workspace, *names: str) -> None:
+    """The published timeline no longer places ``names``. A plan written before keeps them in its
+    set, so a question can ask about a column the plan adjusts for."""
+    _reclaim(ws, dict.fromkeys(names, {"source": "code", "status": "unknown"}))
+
+
+def place_tier(ws: Workspace, column: str, tier: str, status: str = "confirmed") -> None:
+    """The published timeline holds ``column`` in ``tier``; a tier a model proposed is not
+    confirmed."""
+    source = "codebook" if status == "confirmed" else "model"
+    _reclaim(ws, {column: {"value": tier, "source": source, "status": status}})
+
+
+def near_copy(*columns: str) -> dict[str, Any]:
+    """The finding of the dataset stage that ``columns`` move almost together."""
+    return {
+        "id": f"near_copy:{'+'.join(columns)}",
+        "check_id": "near_copy",
+        "category": "plausibility",
+        "columns": list(columns),
+    }
+
+
+def add_finding(ws: Workspace, finding: dict[str, Any]) -> None:
+    """A finding of the snapshot that the prelude copied to the workspace."""
+    put(ws, "findings", [*(ws.get("findings") or []), finding], Actor.code)
+
+
 def _prelude_covariates_of_the_world(ctx: StubCtx, ws: Workspace) -> None:
     prelude_covariates(ctx, ws)  # type: ignore[arg-type]
     clear_default(ws, "H3")
@@ -481,10 +537,11 @@ def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
 # -- the plan an agent would write -------------------------------------------------------------
 
 COVARIATES = ["WorkExp", "OrgSize", "Age", "EdLevel", "Country"]
-#: The default covariates code chooses for H1 and H2: every column the dictionary labels as measured
-#: before the exposure, no key, no near copy of the outcome, in dictionary order. The diagram of H1
-#: (a causal claim) decides its own set, ``COVARIATES``.
-DEFAULT_H2 = [*COVARIATES, "AISelect"]
+#: The default covariates code chooses for H1 and H2: every column the timeline orders before the
+#: exposure, no key, no near copy of the outcome, in dictionary order. AISelect is an exposure, so
+#: it shares the tier of RemoteWork and is not in it. The diagram of H1 (a causal claim) decides
+#: its own set, ``COVARIATES``.
+DEFAULT_H2 = [*COVARIATES]
 ESTIMANDS = {
     "estimands": [
         {
@@ -690,20 +747,22 @@ def decline_convention(ctx: StubCtx, ws: Workspace, hid: str) -> None:
 def timing_reply(
     ws: Workspace, flip: bool = False, columns: list[str] | None = None
 ) -> tuple[Any, ...]:
-    """The researcher's answer to the timing question that agrees with the dictionary on each of
-    ``columns`` (every ranked column by default), or, with ``flip``, that places each on the
-    other side."""
-    from logos_experiment_design.timing import default_in, ranked_columns
+    """The researcher's answer to the timing question that agrees with the plan on each of
+    ``columns`` (every ranked column by default): ``before`` for a column a planned set holds and
+    ``changed`` for any other, or, with ``flip``, the word for the other side."""
+    from logos_experiment_design.timing import planned_set, ranked_columns
     from logos_experiment_design.tools.timing import ANSWER
 
-    names = columns if columns is not None else [r.column for r in ranked_columns(ws)]
-    words = {c: "before" if default_in(ws, c) != flip else "changed" for c in names}
+    ranked = {r.column: r.hypotheses for r in ranked_columns(ws)}
+    names = columns if columns is not None else list(ranked)
+    planned = {c: any(c in planned_set(ws, h) for h in ranked.get(c, [])) for c in names}
+    words = {c: "before" if planned[c] != flip else "changed" for c in names}
     return ("researcher", ANSWER, "", words)
 
 
-def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
+def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock", resume: str | None = None) -> None:
     """Write every part of the plan, in the order of the contract, with the tools; stop before the
-    item named by ``until``."""
+    item named by ``until``. With ``resume``, the items before it are already written."""
     steps: list[tuple[str, list[dict[str, Any]]]] = [
         ("levels", [LEVELS]),
         ("comparison", [{}]),
@@ -742,7 +801,11 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         "rehearsal": "rehearse",
         "model_form": "choose_model_form",
     }
+    skipping = resume is not None
     for item, calls in steps:
+        skipping = skipping and item != resume
+        if skipping:
+            continue
         if item == until:
             return
         for args in calls:
@@ -757,3 +820,22 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
             assert "error" not in result, (item, result)
             if item == "comparison":
                 del ctx.asked[asked:]  # the tests that follow count the questions of their own tool
+
+
+_DIAGNOSED = "external_validation"  # the first item after the only costly one
+_shared: dict[str, Any] = {}
+
+
+def filled(until: str) -> tuple[StubCtx, Workspace]:
+    """What ``world`` and ``fill`` give for a default world stopped at ``until``, an item at or
+    after ``external_validation``. The design diagnosis takes nearly all the time of a fill, so
+    each process runs it once and every caller gets its own copy, with its own run id."""
+    if not _shared:
+        _shared["folder"] = tempfile.TemporaryDirectory()
+        ctx, ws = world(Path(_shared["folder"].name))
+        fill(ctx, ws, until=_DIAGNOSED)
+        _shared["state"] = (ctx, ws)
+    ctx, ws = copy.deepcopy(_shared["state"])
+    ctx.run_id = f"stub-run-{next(_runs)}"
+    fill(ctx, ws, until=until, resume=_DIAGNOSED)
+    return ctx, ws

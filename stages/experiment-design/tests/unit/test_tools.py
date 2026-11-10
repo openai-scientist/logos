@@ -84,12 +84,10 @@ def test_set_protocol_refuses_a_missing_field_of_the_claim_type(fresh):
 
 def test_set_protocol_refuses_a_covariate_measured_after_the_outcome(tmp_path):
     snapshot = world.snapshot_dict()
-    for row in snapshot["dictionary"]:
-        if row["column"] == "WorkExp":
-            row["time_axis"] = "after"
+    snapshot["timeline"] = world.confirmed_timeline({"WorkExp": "after", "JobSat": "concurrent"})
     ctx, ws = world.world(tmp_path, snapshot=snapshot)
     assert "WorkExp" not in ws.get("hypotheses")[0]["covariates"]  # code never defaults to it
-    # a covariate of the program that the dictionary places after the outcome is still refused
+    # a covariate of the program that the timeline places after the outcome is still refused
     ws.put(
         "hypotheses",
         [{**h, "covariates": [*h["covariates"], "WorkExp"]} for h in ws.get("hypotheses")],
@@ -176,6 +174,7 @@ def test_a_declared_residual_that_does_not_cause_the_outcome_is_not_a_named_conf
 
 def test_set_dag_warns_of_an_instrument_in_the_adjustment_set(fresh):
     ctx, ws = fresh
+    world.place_tier(ws, "AISelect", "before")
     dag = {
         **world.DAG,
         "nodes": [*world.DAG["nodes"], {"name": "AISelect", "measured": True}],
@@ -191,31 +190,17 @@ def test_set_dag_warns_of_an_instrument_in_the_adjustment_set(fresh):
     assert "instrument_adjusted" not in kinds
 
 
-def _time_axis(ws, column, axis):
-    variables = copy.deepcopy(ws.get("variables"))
-    for row in variables:
-        if row["column"] == column:
-            row["time_axis"] = axis
-    ws.put("variables", variables, Actor.code)
-
-
 def test_the_plan_states_a_time_zero_the_data_cannot_show(fresh):
     ctx, ws = fresh
     assert call(ctx, ws, "set_dag", **world.DAG)["ok"]
     # the exposure is recorded before the outcome: time zero can be shown
     assert ws.get("dags")["H1"]["limitations"] == []
-    _time_axis(ws, "RemoteWork", "concurrent")
+    world.place_tier(ws, "RemoteWork", "after")  # the tier of the outcome: neither comes first
     assert items.check_adjustment(ws).reason.endswith("call set_dag again")
     result = call(ctx, ws, "set_dag", **world.DAG)
     (zero,) = [i for i in ws.get("dags")["H1"]["limitations"] if i["kind"] == "time_zero_not_shown"]
-    assert (
-        "the exposure RemoteWork may have been changed by an exposure, so it has no known time "
-        "order with the outcome JobSat" in zero["text"]
-    )
+    assert "the exposure RemoteWork has no known time order with the outcome JobSat" in zero["text"]
     assert "Time zero cannot be shown" in zero["text"] and zero["text"] in result["limitations"]
-    _time_axis(ws, "RemoteWork", "unknown")
-    call(ctx, ws, "set_dag", **world.DAG)
-    assert "has no known time order with" in ws.get("dags")["H1"]["limitations"][0]["text"]
 
 
 def test_set_dag_checks_the_estimands_exposure_not_the_first_variable_of_the_hypothesis(fresh):
@@ -312,7 +297,12 @@ def test_set_program_makes_a_plan_requirement_a_filter(fresh):
 def test_set_program_makes_a_population_requirement_of_the_question_map_a_filter(tmp_path):
     snapshot = world.snapshot_dict()
     snapshot["question_map"] = [
-        {"column": "Country", "kind": "population", "requirement": "Population: developers in US"}
+        {
+            "column": "Country",
+            "kind": "population",
+            "requirement": "Population: developers in US",
+            "coverage_by": "researcher",
+        }
     ]
     ctx, ws = world.world(tmp_path, snapshot=snapshot)
     assert ws.get("population_requirements") == [
@@ -340,13 +330,40 @@ def test_set_program_makes_a_population_requirement_of_the_question_map_a_filter
     assert items.check_adjustment(ws).ok
 
 
+def test_a_population_row_only_a_model_reported_is_a_limitation_and_no_filter(tmp_path):
+    snapshot = world.snapshot_dict()
+    row = {"column": "Country", "kind": "population", "requirement": "Developers in US"}
+    snapshot["question_map"] = [{**row, "coverage_by": "agent"}]
+    ctx, ws = world.world(tmp_path, snapshot=snapshot)
+    assert ws.get("population_requirements") == []
+    assert ws.get("population_limitations") == [
+        {"column": "Country", "requirement": "Developers in US", "why": "unconfirmed"}
+    ]
+    estimated(ctx, ws)
+    assert call(ctx, ws, "set_program", **world.PROGRAMS[0])["ok"]
+    # positive control: the same row approved by the researcher still demands a filter
+    snapshot["question_map"] = [{**row, "coverage_by": "researcher"}]
+    (tmp_path / "approved").mkdir()
+    ctx, ws = world.world(tmp_path / "approved", snapshot=snapshot)
+    estimated(ctx, ws)
+    assert (
+        "add a population filter on Country"
+        in call(ctx, ws, "set_program", **world.PROGRAMS[0])["error"]
+    )
+
+
 def test_a_population_requirement_on_a_column_with_no_levels_is_a_limitation(tmp_path):
     snapshot = world.snapshot_dict()
     identifier = {**snapshot["dictionary"][0], "column": "student_id", "measure": "scale"}
     snapshot["dictionary"] = [*snapshot["dictionary"], identifier]
     snapshot["question_map"] = [
         {"column": "student_id", "kind": "population", "requirement": "Population"},
-        {"column": "Country", "kind": "population", "requirement": "Developers in US"},
+        {
+            "column": "Country",
+            "kind": "population",
+            "requirement": "Developers in US",
+            "coverage_by": "researcher",
+        },
     ]
     ctx, ws = world.world(tmp_path, snapshot=snapshot)
     wanted = {"column": "student_id", "requirement": "Population"}
@@ -368,7 +385,12 @@ def test_a_population_requirement_on_a_key_column_is_a_limitation_whatever_its_m
     snapshot["dictionary"] = [*snapshot["dictionary"], key]
     snapshot["question_map"] = [
         {"column": "farm_id", "kind": "population", "requirement": "Farms in the dataset"},
-        {"column": "Country", "kind": "population", "requirement": "Developers in US"},
+        {
+            "column": "Country",
+            "kind": "population",
+            "requirement": "Developers in US",
+            "coverage_by": "researcher",
+        },
     ]
     _, ws = world.world(tmp_path, snapshot=snapshot)
     assert ws.get("population_limitations") == [

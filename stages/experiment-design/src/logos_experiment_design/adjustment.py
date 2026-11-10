@@ -18,11 +18,17 @@ from typing import Any
 
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_contract.handoff_dataset import NEAR_COPY
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import programs, releases
 from logos_experiment_design.families import ADJUSTING
-from logos_experiment_design.workspace import known_after, mapping, timeline_of, variables_of
+from logos_experiment_design.workspace import (
+    findings_of,
+    mapping,
+    timeline_of,
+    variables_of,
+)
 
 NO_ADJUSTMENT = "no_adjustment"
 WIDE_ADJUSTMENT = "wide_adjustment"
@@ -41,12 +47,11 @@ SENTENCE = (
 
 
 def near_copies_of(ws: Workspace, outcomes: set[str]) -> set[str]:
-    """The columns that the anomalies of the snapshot's profile (kind ``near_copy``) pair with one
-    of ``outcomes``: a column that moves almost together with an outcome."""
+    """The columns that a ``near_copy`` finding of the snapshot pairs with one of ``outcomes``: a
+    column that moves almost together with an outcome."""
     found: set[str] = set()
-    profile = (ws.get("snapshot") or {}).get("profile") or {}
-    for anomaly in profile.get("anomalies") or []:
-        pair = set(anomaly.get("columns") or []) if anomaly.get("kind") == "near_copy" else set()
+    for finding in findings_of(ws):
+        pair = set(finding.columns) if finding.check_id == NEAR_COPY else set()
         if pair & outcomes:
             found |= pair - outcomes
     return found
@@ -76,7 +81,7 @@ def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
         and name not in copies
         and row.get("role") not in ("key", "filter")
         and row.get("type") != "date"
-        and not known_after(timeline, name, row, firsts)
+        and not timeline.after_any(name, firsts)
     ]
     return [*own, *others]
 

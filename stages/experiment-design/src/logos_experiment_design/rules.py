@@ -148,14 +148,23 @@ ENGINE = (
         "tools.timing:_record",
     ),
     Rule(
+        "A recorded timing answer binds the diagram on every snapshot",
+        "tools.dag:_answer_problems",
+    ),
+    Rule(
+        "A confounder the hypothesis names that the researcher said the exposure could have "
+        "changed is ruled out",
+        "tools.dag:ruled_out_confounders",
+    ),
+    Rule(
+        "On a snapshot with a timeline code refuses the call while a program's family does not "
+        "adjust",
+        "timing:unplaced_problems",
+    ),
+    Rule(
         "A column outside the planned set that stays unconfirmed also goes into the fork "
         "timing_unconfirmed_set",
         "timing:unconfirmed_fork",
-    ),
-    Rule(
-        "A column the dictionary labels after the exposure that relates to it stays out of the "
-        "planned set, and code adds a comparison fork that holds it in",
-        "timing:after_forks",
     ),
     Rule(
         "A not-knowing holds the claim at an association",
@@ -432,8 +441,10 @@ ROADMAP = (
 # table), the Van den Akker template, Morris 2019, TARMOS (the preprint) and the STROBE
 # cross-sectional checklist.
 
-_E9 = "ICH E9 R1 estimands and sensitivity analysis (2019), adapted"
-_E9_SOURCE = "https://database.ich.org/sites/default/files/E9-R1_Step4_Guideline_2019_1203.pdf"
+_ESTIMAND_GUIDE = "ICH E9 R1 estimands and sensitivity analysis (2019), adapted"
+_ESTIMAND_GUIDE_SOURCE = (
+    "https://database.ich.org/sites/default/files/E9-R1_Step4_Guideline_2019_1203.pdf"
+)
 _TARGET = "TARGET (Cashin 2025), adapted"
 _TARGET_SOURCE = "https://doi.org/10.1001/jama.2025.13350"
 _TTE = "Target trial emulation (Hernan and Robins 2016), adapted"
@@ -460,8 +471,8 @@ METHOD_CARDS = (
     # measured exposure here, which need not be a well-defined intervention.
     MethodCard(
         "estimands",
-        _E9,
-        _E9_SOURCE,
+        _ESTIMAND_GUIDE,
+        _ESTIMAND_GUIDE_SOURCE,
         (
             # (level assigned)
             Requirement(
@@ -525,7 +536,7 @@ METHOD_CARDS = (
     # TARGET, items 6 and 7: the checklist covers observational studies that emulate a parallel
     # group, individually randomised trial with adjustment for baseline confounders. Its items
     # "should be reported in sufficient detail and clarity". Here they apply to a causal claim
-    # only. Items 8 to 15 and 17 to 21 are reporting items of the paper stage.
+    # only. Items 8 to 15 and 17 to 21 are reporting items of the writing stage.
     MethodCard(
         "protocols",
         _TARGET,
@@ -634,10 +645,10 @@ METHOD_CARDS = (
                 "backdoor path (science.dag:backdoor_problems), which is a stronger demand than "
                 "the disjunctive cause criterion and needs more knowledge of the causes; a cause "
                 "of the outcome alone that blocks no path is not required. Code adds a default: "
-                "every column labelled as measured before the exposure, no key and no near copy "
-                "of the outcome (covariates:apply_defaults), is a candidate; the diagram decides "
-                "which of them enter the set, and neither the relation with the exposure nor the "
-                "relation with the outcome picks a column",
+                "every column the timeline confirms comes before the exposure, no key and no near "
+                "copy of the outcome (covariates:apply_defaults), is a candidate; the diagram "
+                "decides which of them enter the set, and neither the relation with the exposure "
+                "nor the relation with the outcome picks a column",
             ),
             # (level assigned)
             Requirement(
@@ -676,7 +687,7 @@ METHOD_CARDS = (
                 "mediation cannot be told apart.",
                 "should",
                 "missing",
-                "the dictionary's time axis refuses a variable recorded after the outcome "
+                "a confirmed order on the timeline refuses a variable recorded after the outcome "
                 "(tools.protocol:protocol_problems); no check looks at a covariate recorded at "
                 "the same time as the exposure",
             ),
@@ -727,8 +738,8 @@ METHOD_CARDS = (
     # should be stated with the estimand.
     MethodCard(
         "programs",
-        _E9,
-        _E9_SOURCE,
+        _ESTIMAND_GUIDE,
+        _ESTIMAND_GUIDE_SOURCE,
         (
             Requirement(
                 "Implement a method of estimation aligned with the estimand: the family of the "
@@ -950,8 +961,8 @@ METHOD_CARDS = (
     # not alter several aspects at once is desirable.
     MethodCard(
         "robustness",
-        _E9,
-        _E9_SOURCE,
+        _ESTIMAND_GUIDE,
+        _ESTIMAND_GUIDE_SOURCE,
         (
             Requirement(
                 "Pre-specify at least one sensitivity analysis for the main estimator of each "
@@ -1268,8 +1279,8 @@ METHOD_CARDS = (
     # estimand should usually be reflected through an amendment of the protocol.
     MethodCard(
         "lock",
-        _E9,
-        _E9_SOURCE,
+        _ESTIMAND_GUIDE,
+        _ESTIMAND_GUIDE_SOURCE,
         (
             Requirement(
                 "Pre-specify, for each estimand, the aligned estimator and a suitable "
@@ -1492,7 +1503,7 @@ BOUNDARIES = (
     Boundary("hypotheses.population_limitations", "derive", "prelude:prelude_inputs"),
     # Only the researcher's recorded reply enters; an agent's text is never a reply.
     Boundary("hypotheses.prior_knowledge", "derive", "workspace:prior_knowledge_of"),
-    # Only the researcher's recorded reply, or a time axis of file or codebook on every column of
+    # Only the researcher's recorded reply, or an order the timeline confirms for every column of
     # the planned set, confirms the timing; the status is stored beside the forks of the plan.
     Boundary("robustness.timing_confirmed", "derive", "timing:timing_of"),
     Boundary("robustness.timing_source", "derive", "timing:timing_of"),

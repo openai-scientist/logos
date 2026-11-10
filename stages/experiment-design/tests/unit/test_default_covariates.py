@@ -1,12 +1,12 @@
 """Code builds the default adjustment set of each hypothesis before the agent starts: the columns
-the dictionary labels as measured before the exposure, no key and no near copy of the outcome. The
-relation with the exposure and the relation with the outcome never pick a column, a change needs
-the researcher's typed reason, and a screen that cannot run leaves a limitation instead of
-stopping the run.
+the timeline orders before the exposure, no key and no near copy of the outcome. The relation with
+the exposure and the relation with the outcome never pick a column, a change needs the researcher's
+typed reason, and a screen that cannot run leaves a limitation instead of stopping the run.
 
 The table of ``world.make_frame`` is the reference: remote work is drawn first, and experience,
 company size, age, education and country are each drawn from it; the use of AI tools is drawn on
-its own, so it is related to no other column and is still a default covariate of H1 and H2."""
+its own, so it is related to no other column. It shares the tier of remote work, so neither is a
+default covariate of the other's claim."""
 
 import copy
 import json
@@ -27,7 +27,7 @@ from tests.support.world import call, refused_with
 
 OUTCOMES = {"JobSat", "ConvertedCompYearly"}
 EXTRA = {"AfterCol", "ConcurrentCol", "RowId", "PayCopy", "GoodCol"}
-DEFAULT = world.DEFAULT_H2  # the default of H1 and H2: every column labelled before
+DEFAULT = world.DEFAULT_H2  # the default of H1 and H2: every column ordered before the exposure
 
 
 def default_of(ws, hid):
@@ -39,7 +39,7 @@ def default_of(ws, hid):
 
 def test_the_default_holds_each_column_labelled_before_and_the_plan_adjusts_for_it(planned):
     _, ws = planned
-    # the dictionary labels every covariate and both exposures as measured before
+    # the timeline orders every covariate before both exposures
     assert default_of(ws, "H1") == DEFAULT == default_of(ws, "H2")
     programs = mapping(ws, "programs")
     # H1 is causal: its diagram decides the set, and the default is only what it considers
@@ -53,7 +53,7 @@ def test_the_default_holds_each_column_labelled_before_and_the_plan_adjusts_for_
 
 def test_every_claim_gets_the_columns_labelled_before_its_own_exposure(tmp_path):
     _, ws = world.world(tmp_path, keep_defaults=True)
-    assert default_of(ws, "H3") == ["RemoteWork", *world.COVARIATES]
+    assert default_of(ws, "H3") == world.COVARIATES
     assert default_of(ws, "H1") == default_of(ws, "H2") == DEFAULT
 
 
@@ -125,14 +125,18 @@ def test_a_column_unrelated_to_the_exposure_enters_and_its_relation_is_only_reco
     assert "Age" in default_of(ws, "H1") and covariates.record_of(ws, "H1")["tested"]["Age"] < 0.05
 
 
-def test_no_column_labelled_before_leaves_no_default_and_the_plan_says_so(tmp_path):
+def test_a_timeline_that_orders_no_column_leaves_no_default_and_the_plan_says_so(tmp_path):
+    for name in ("ordered", "unordered"):
+        (tmp_path / name).mkdir()
+    # positive control: the same table on a timeline that orders the columns has a default
+    _, placed = world.world(tmp_path / "ordered")
+    assert default_of(placed, "H1") == DEFAULT
     snapshot = world.snapshot_dict()
-    for row in snapshot["dictionary"]:
-        row["time_axis"] = "unknown"
-    _, ws = world.world(tmp_path, snapshot=snapshot)
+    snapshot["timeline"] = world.unordered_timeline()
+    _, ws = world.world(tmp_path / "unordered", snapshot=snapshot)
     assert all(default_of(ws, hid) == [] for hid in ("H1", "H2", "H3"))
     text = " ".join(covariates.limitation_texts(ws, "H1"))
-    assert "found no column labelled as measured before RemoteWork" in text
+    assert "found no column confirmed by the timeline as measured before RemoteWork" in text
 
 
 def test_the_data_host_is_never_asked_for_an_outcome(fresh):
@@ -161,11 +165,25 @@ def test_with_no_split_the_screen_reads_every_row(tmp_path):
     assert default_of(ws, "H1") == DEFAULT
 
 
-def test_a_column_another_hypothesis_uses_as_its_exposure_enters(tmp_path):
-    _, ws = world.world(tmp_path, keep_defaults=True)
-    assert "AISelect" in default_of(ws, "H1") and "AISelect" in default_of(ws, "H2")
-    assert "AISelect" not in default_of(ws, "H3")  # H3's exposure is never its own covariate
-    assert "RemoteWork" in default_of(ws, "H3")  # the exposure of H1 and H2
+def test_a_column_another_hypothesis_uses_as_its_exposure_enters_when_the_timeline_orders_it(
+    tmp_path,
+):
+    for name in ("shared", "ai_first", "remote_first"):
+        (tmp_path / name).mkdir()
+    # on one tier neither exposure comes first, so neither adjusts for the other
+    _, shared = world.world(tmp_path / "shared", keep_defaults=True)
+    assert "AISelect" not in default_of(shared, "H1")
+    assert "RemoteWork" not in default_of(shared, "H3")
+
+    def earlier(folder, column):
+        snapshot = world.snapshot_dict()
+        snapshot["timeline"] = world.confirmed_timeline({column: "before"})
+        return world.world(tmp_path / folder, snapshot=snapshot, keep_defaults=True)[1]
+
+    ai_first = earlier("ai_first", "AISelect")
+    assert "AISelect" in default_of(ai_first, "H1") and "AISelect" in default_of(ai_first, "H2")
+    assert "AISelect" not in default_of(ai_first, "H3")  # H3's exposure is never its own covariate
+    assert "RemoteWork" in default_of(earlier("remote_first", "RemoteWork"), "H3")
 
 
 def snapshot_with_extras():
@@ -175,22 +193,24 @@ def snapshot_with_extras():
         "measure": "scale",
         "meaning": "a column",
         "unit": None,
-        "source_marks": {"meaning": "model"},
     }
     snapshot["dictionary"] += [
-        {**row, "column": "AfterCol", "role": "covariate", "time_axis": "after"},
-        {**row, "column": "ConcurrentCol", "role": "covariate", "time_axis": "concurrent"},
-        {**row, "column": "RowId", "role": "key", "time_axis": "before"},
-        {**row, "column": "PayCopy", "role": "covariate", "time_axis": "before"},
-        {**row, "column": "GoodCol", "role": "covariate", "time_axis": "before"},
+        {**row, "column": "AfterCol", "role": "covariate"},
+        {**row, "column": "ConcurrentCol", "role": "covariate"},
+        {**row, "column": "RowId", "role": "key"},
+        {**row, "column": "PayCopy", "role": "covariate"},
+        {**row, "column": "GoodCol", "role": "covariate"},
     ]
-    snapshot["profile"]["anomalies"].append(
+    snapshot["timeline"] = world.confirmed_timeline(
         {
-            "id": "near:PayCopy",
-            "kind": "near_copy",
-            "columns": ["PayCopy", "ConvertedCompYearly"],
+            "AfterCol": "after",
+            "ConcurrentCol": "concurrent",
+            "RowId": "before",
+            "PayCopy": "before",
+            "GoodCol": "before",
         }
     )
+    snapshot["findings"].append(world.near_copy("PayCopy", "ConvertedCompYearly"))
     return snapshot
 
 
@@ -202,7 +222,7 @@ def test_a_column_that_breaks_a_bar_never_enters_and_a_plain_one_does(tmp_path):
         frame[name] = 3 * remote + noise
     snapshot = snapshot_with_extras()
     for flag in (world.snapshot_dict(unit_break=True), world.snapshot_dict(unit_shift=True)):
-        snapshot["profile"]["anomalies"] += flag["profile"]["anomalies"][1:]
+        snapshot["findings"] += flag["findings"][1:]
     _, ws = world.world(tmp_path, frame=frame, snapshot=snapshot)
     chosen = default_of(ws, "H1")
     assert "GoodCol" in chosen  # positive control: the same column with no bar to break
@@ -210,7 +230,7 @@ def test_a_column_that_breaks_a_bar_never_enters_and_a_plain_one_does(tmp_path):
         assert barred not in chosen, barred
     # a near copy of the outcome of H2 is barred for H2 only; H1's outcome is another column
     assert "PayCopy" in chosen and "PayCopy" not in default_of(ws, "H2")
-    assert set(chosen) == {"GoodCol", "PayCopy", "OrgSize", "Age", "EdLevel", "Country", "AISelect"}
+    assert set(chosen) == {"GoodCol", "PayCopy", "OrgSize", "Age", "EdLevel", "Country"}
     why = {item["column"] for item in covariates.record_of(ws, "H1")["left_out"]}
     assert "WorkExp" not in why  # a flagged column is not even tested
 
@@ -323,7 +343,7 @@ def test_an_addition_obeys_the_bars_of_time_and_key_and_the_claim(tmp_path):
         ("Nope", "is not a column of the dictionary"),
         ("RemoteWork", "is the exposure or the outcome"),
         ("WorkExp", "is already a default covariate"),
-        ("AISelect", "is already a default covariate"),
+        ("AISelect", "is not measured before"),
     ):
         found = covariates.addition_problems(ws, "H2", {name: reason})
         assert any(said in problem for problem in found), (name, found)
@@ -351,7 +371,7 @@ def test_a_diagram_that_leaves_out_a_default_column_is_accepted_and_the_plan_lis
     assert call(ctx, ws, "set_dag", **dag)["ok"]  # the hypothesis names one confounder only
     assert call(ctx, ws, "set_program", **{**world.PROGRAMS[0], "covariates": ["WorkExp"]})["ok"]
     assert items.check_adjustment(ws).ok
-    dropped = ["AISelect", "Age", "Country", "EdLevel", "OrgSize"]
+    dropped = ["Age", "Country", "EdLevel", "OrgSize"]
     assert covariates.left_out_by_diagram(ws, "H1") == dropped
     texts = " ".join(covariates.limitation_texts(ws, "H1"))
     assert f"The diagram leaves {', '.join(dropped)} out of the adjustment set" in texts
@@ -362,7 +382,9 @@ def test_a_diagram_that_leaves_out_a_default_column_is_accepted_and_the_plan_lis
 
 def test_a_column_the_diagram_adds_beyond_the_default_is_allowed_and_listed(asked_extras):
     ctx, ws, _ = asked_extras
-    wide = [*world.COVARIATES, "ConcurrentCol"]  # labelled concurrent: no default covariate
+    # concurrent on the timeline, so no default covariate; the researcher's answer placed it first
+    put(ws, "timing", {"placed": [["ConcurrentCol", "RemoteWork"]]}, covariates.Actor.code)
+    wide = [*world.COVARIATES, "ConcurrentCol"]
     dag = {
         **world.DAG,
         "nodes": [{"name": n, "measured": True} for n in ["RemoteWork", "JobSat", *wide]],
@@ -387,25 +409,27 @@ def test_the_plan_the_sap_and_the_lock_question_state_what_code_chose_and_left_o
     _, ws = planned
     item = assemble(ws).hypotheses[0]
     notes = " ".join(item["covariate_notes"])
-    assert "Code chose the covariates WorkExp, OrgSize, Age, EdLevel, Country, AISelect" in notes
+    assert "Code chose the covariates WorkExp, OrgSize, Age, EdLevel, Country:" in notes
     assert "Neither the relation with RemoteWork nor the relation with the outcome" in notes
     assert "Covariates: Code chose the covariates" in render_sap(assemble(ws))
     assert "Adjusts for: WorkExp, OrgSize, Age, EdLevel, Country." in (plan_words(ws))
     third = " ".join(assemble(ws).hypotheses[2]["covariate_notes"])
-    assert "Code found no column labelled as measured before AISelect" in third
+    assert "Code found no column confirmed by the timeline as measured before AISelect" in third
 
 
-def test_a_default_column_related_to_the_exposure_gets_an_instrument_diagnosis(planned):
-    _, ws = planned
+def test_a_default_column_related_to_the_exposure_gets_an_instrument_diagnosis(tmp_path):
+    frame = world.make_frame()
+    shuffled = frame.assign(Country=frame["Country"].sample(frac=1, random_state=3).to_numpy())
+    _, ws = world.world(tmp_path, frame=shuffled)
     record = covariates.record_of(ws, "H1")
     texts = covariates.limitation_texts(ws, "H1")
-    assert record["tested"]["Age"] < 0.05 and record["tested"]["AISelect"] > 0.05
+    assert record["tested"]["Age"] < 0.05 and record["tested"]["Country"] > 0.05
     (age,) = [t for t in texts if t.startswith("Age is related to RemoteWork (p = ")]
     assert "it is an instrument, and adjusting for it can add bias" in age
     assert "does not pick or drop a column" in age
     # positive control: the column that is in the default but unrelated gets no such sentence
-    assert "AISelect" in covariates.default_of(ws, "H1")
-    assert not any(t.startswith("AISelect is related") for t in texts)
+    assert "Country" in covariates.default_of(ws, "H1")
+    assert not any(t.startswith("Country is related") for t in texts)
 
 
 # -- a screen that cannot run ------------------------------------------------------------------
@@ -475,27 +499,32 @@ def test_the_default_is_the_same_for_a_platform_file_and_a_runner_file(tmp_path)
     assert copy.deepcopy(default_of(held, "H1")) == DEFAULT
 
 
-# -- a related column the dictionary keeps out by time -------------------------------------------
+# -- a related column the timeline does not order before the exposure ----------------------------
 
 
 def test_a_not_before_column_related_to_the_exposure_is_an_open_problem_and_a_limitation(tmp_path):
     frame = world.make_frame()
     remote = (frame["RemoteWork"] == "Remote").to_numpy().astype(float)
     noise = np.random.default_rng(9).normal(0, 0.5, len(frame))
-    frame["AfterCol"] = 3 * remote + noise  # related to the exposure
-    frame["ConcurrentCol"] = np.random.default_rng(3).normal(0, 1, len(frame))  # related to none
-    frame["GoodCol"] = 3 * remote + noise  # marked before: a covariate, never a problem
+    frame["ConcurrentCol"] = 3 * remote + noise  # related to the exposure, on its tier
+    frame["AfterCol"] = 3 * remote + noise  # related, but confirmed after the exposure
+    frame["GoodCol"] = 3 * remote + noise  # ordered before: a covariate, never a problem
     ctx, ws = world.world(tmp_path, frame=frame, snapshot=snapshot_with_extras())
     problems = open_problems(ws)
-    assert any(p.startswith("H1: ") and "AfterCol" in p for p in problems)
-    assert any("Check when it was measured." in p for p in problems)
-    assert not any("ConcurrentCol" in p or "GoodCol" in p for p in problems)
-    assert any("AfterCol" in t and "confounded" in t for t in covariates.limitation_texts(ws, "H1"))
-    assert "AfterCol" not in default_of(ws, "H1")  # the default does not change
+    assert any(p.startswith("H1: ") and "ConcurrentCol" in p for p in problems)
+    assert any("If it did come first, the estimate is confounded by it." in p for p in problems)
+    assert not any("AfterCol" in p or "GoodCol" in p for p in problems)
+    # AISelect shares the tier too, and the screen relates it to nothing: it is no problem
+    assert not any(p.startswith("H1: ") and "AISelect" in p for p in problems)
+    texts = covariates.limitation_texts(ws, "H1")
+    assert any("ConcurrentCol" in t and "confounded" in t for t in texts)
+    assert "ConcurrentCol" not in default_of(ws, "H1")  # the default does not change
     # the request names the exposure and that column only
     (job,) = ctx.screened
     one = [
-        i.args for i in job.table.calls if [c["name"] for c in i.args["candidates"]] == ["AfterCol"]
+        i.args
+        for i in job.table.calls
+        if [c["name"] for c in i.args["candidates"]] == ["ConcurrentCol"]
     ]
     assert one and all(a["exposure"]["name"] in {"RemoteWork", "AISelect"} for a in one)
     assert not any(o in json.dumps(a) for a in one for o in OUTCOMES)
@@ -504,12 +533,12 @@ def test_a_not_before_column_related_to_the_exposure_is_an_open_problem_and_a_li
 def test_a_failed_answer_for_a_not_before_column_leaves_the_list_empty(tmp_path):
     frame = world.make_frame()
     remote = (frame["RemoteWork"] == "Remote").to_numpy().astype(float)
-    frame["AfterCol"] = 3 * remote + np.random.default_rng(9).normal(0, 0.5, len(frame))
+    frame["ConcurrentCol"] = 3 * remote + np.random.default_rng(9).normal(0, 0.5, len(frame))
     _, ws = world.world(tmp_path, frame=frame, snapshot=snapshot_with_extras())
-    assert covariates.record_of(ws, "H1")["not_before"] == ["AfterCol"]  # positive control
+    assert covariates.record_of(ws, "H1")["not_before"] == ["ConcurrentCol"]  # positive control
     record = covariates.record_of(ws, "H1")
     put(ws, covariates.DEFAULTS, {"H1": {**record, "not_before": []}}, covariates.Actor.code)
-    assert not any("AfterCol" in p for p in open_problems(ws))
+    assert not any("ConcurrentCol" in p for p in open_problems(ws))
 
 
 def test_the_lock_question_names_the_strongest_few_and_counts_the_rest(tmp_path):

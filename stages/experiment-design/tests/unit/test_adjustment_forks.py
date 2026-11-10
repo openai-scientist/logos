@@ -77,11 +77,11 @@ def test_a_program_that_already_has_the_wide_set_gets_only_the_other_fork(tmp_pa
 def test_a_column_after_the_outcome_an_identifier_and_a_date_are_not_in_the_wide_set(tmp_path):
     ws = _own_world(tmp_path)
     _with_programs(ws, covariates=[])
+    world.place_tier(ws, "Age", "after")
     rows = copy.deepcopy(ws.get("variables"))
     for row in rows:
         row.update(
             {
-                "Age": {"time_axis": "after"},
                 "OrgSize": {"role": "key"},
                 "EdLevel": {"type": "date"},
             }.get(row["column"], {})
@@ -109,13 +109,7 @@ def test_a_near_copy_of_an_outcome_is_not_in_the_wide_set_and_another_column_is(
     _with_programs(ws, covariates=[])
     before = adjustment.wide_set(ws, mapping(ws, "programs")["H1"])
     assert {"WorkExp", "Age"} <= set(before)
-    snapshot = copy.deepcopy(ws.get("snapshot"))
-    profile = snapshot.setdefault("profile", {})
-    profile["anomalies"] = [
-        *profile.get("anomalies", []),
-        {"id": "near_copy:JobSat+WorkExp", "kind": "near_copy", "columns": ["JobSat", "WorkExp"]},
-    ]
-    put(ws, "snapshot", snapshot, Actor.code)
+    world.add_finding(ws, world.near_copy("JobSat", "WorkExp"))
     wide = adjustment.wide_set(ws, mapping(ws, "programs")["H1"])
     assert "WorkExp" not in wide and "Age" in wide
     assert set(before) - set(wide) == {"WorkExp"}

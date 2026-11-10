@@ -1,23 +1,22 @@
 """confirm_timing: the researcher says, in one question over the columns, which columns came before
 the exposure.
 
-Data alone cannot tell a confounder from a mediator, a collider or a proxy. The plan adjusts for
-the columns the dictionary marks ``before``, and that mark is a reading, not a fact. A claim that
-depends on an unconfirmed mark must not read as settled, so the plan states whether the timing is
-confirmed and, when it is not, carries a limitation that says so.
+Data alone cannot tell a confounder from a mediator, a collider or a proxy. The plan adjusts only
+for the columns the timeline confirms before the exposure; a tier a model proposed places no
+column. A claim that depends on an unconfirmed tier must not read as settled, so the plan states
+whether the timing is confirmed and, when it is not, carries a limitation that says so.
 
-Code asks only about the columns that matter: those of the wide set that no file or codebook dated
+Code asks only about the columns that matter: those of the wide set the timeline does not confirm
 and whose relation with the exposure passed the screen. They are ranked by that relation, the
 strongest first. One question lists every one that a verdict can flip on (a column outside the
 planned set) and at most ``max_questions`` of the others, and the researcher answers each listed
 column with one word. Every other column keeps the code default and is listed in the plan with its
 reason.
 
-Only the researcher's recorded reply, or a time axis that the data file or a codebook gave,
-confirms the timing. A model's reply confirms nothing. Before the lock the question must be
-settled.
+Only the researcher's recorded reply, or a tier the timeline confirms, settles the timing. A
+model's reply confirms nothing. Before the lock the question must be settled.
 
-On a snapshot with a timeline the same question also asks the order of each exposure and outcome
+The same question also asks the order of each exposure and outcome
 of a selected hypothesis that the timeline leaves open, ahead of the columns. An order nobody
 confirms holds the claim at an association. A line shows a passage only when a document backs it:
 without evidence the researcher gets no hint."""
@@ -33,7 +32,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, frame
 from pydantic import BaseModel
 
-from logos_experiment_design import answer_findings, covariates
+from logos_experiment_design import covariates
 from logos_experiment_design.timing import (
     BEFORE,
     CHANGED,
@@ -45,9 +44,8 @@ from logos_experiment_design.timing import (
     TIMING_FORK,
     Ranked,
     adjusting_ids,
-    after_related,
     candidates_of,
-    default_in,
+    held_in_plan,
     impact_of,
     open_orders,
     order_key,
@@ -68,7 +66,6 @@ from logos_experiment_design.workspace import (
     limits_of,
     mapping,
     put,
-    timeline_of,
     variables_of,
 )
 
@@ -142,7 +139,7 @@ def _evidence(ws: Workspace, name: str) -> str:
     a passage the researcher gets no hint. The suggestion confirms nothing; the answer does."""
     timeline = dataset_timeline(ws)
     claim = timeline.columns.get(name) if timeline else None
-    if timeline is None or claim is None or claim.status != "proposed" or claim.evidence is None:
+    if claim is None or claim.status != "proposed" or claim.evidence is None:
         return ""
     return (
         f' On {name}, {claim.evidence.locator} says: "{claim.evidence.quote}". That passage '
@@ -316,22 +313,9 @@ def _drop(ws: Workspace, hid: str, names: list[str]) -> None:
 
 
 def _in_set(ws: Workspace, hid: str, name: str) -> bool:
-    """Whether the plan of ``hid`` adjusts for ``name`` before the answer: on a snapshot with a
-    timeline, the program as it stands; without one, the dictionary's label."""
-    if timeline_of(ws) is not None:
-        return name in planned_set(ws, hid)
-    return default_in(ws, name)
-
-
-def _where(ws: Workspace, name: str, hids: list[str]) -> str:
-    """Where the planned sets of ``hids`` hold ``name``, in words."""
-    inside = [hid for hid in hids if _in_set(ws, hid, name)]
-    if len(inside) == len(hids):
-        return "in the planned set"
-    if not inside:
-        return "out of the planned set"
-    outside = [hid for hid in hids if hid not in inside]
-    return f"in the planned set of {', '.join(inside)} and out of that of {', '.join(outside)}"
+    """Whether the plan of ``hid`` adjusts for ``name`` before the answer: the program as it
+    stands."""
+    return name in planned_set(ws, hid)
 
 
 def _take_in(ws: Workspace, hid: str, name: str) -> None:
@@ -382,9 +366,7 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
             for n in candidates_of(ws, hid)
             if n not in impact and n not in untested and n not in unscreened
         ]
-        kept = "Kept as the dictionary labels them"
-        if timeline_of(ws) is not None:
-            kept = "Left out of the planned set, because the timeline does not place them"
+        kept = "Left out of the planned set, because the timeline does not place them"
         if untested:
             lines.append(
                 _line(
@@ -423,45 +405,6 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
     return lines
 
 
-def _after_lines(ws: Workspace) -> list[dict[str, Any]]:
-    """One line per hypothesis for the columns a model labelled ``after`` the exposure that the
-    screen found related to it: code keeps them out of the planned set and adds a comparison fork
-    that holds each one in, because the label alone decides that they do not adjust."""
-    lines = []
-    for hid in adjusting_ids(ws):
-        names = after_related(ws, hid)
-        if names:
-            lines.append(
-                _line(
-                    "after_label",
-                    _listed(names),
-                    [hid],
-                    f"Kept out of the planned set as the dictionary labels them: {_listed(names)}. "
-                    f"Added one comparison fork for each, named {TIMING_FORK} and the column.",
-                    "The label says the column was measured after the exposure, and the data "
-                    "cannot confirm it. The column is related to the exposure, so a wrong label "
-                    "leaves a confounder out.",
-                )
-            )
-    return lines
-
-
-def _mismatch(ws: Workspace, column: str) -> dict[str, Any]:
-    """The finding for a column the researcher labelled the other way from the agent's mark."""
-    agent = "before" if default_in(ws, column) else "after"
-    researcher = "after" if agent == "before" else "before"
-    return {
-        "kind": "timing",
-        "column": column,
-        "agent": agent,
-        "researcher": researcher,
-        "text": (
-            f"The agent marked {column} as {agent} the exposure and the researcher labelled it "
-            f"{researcher}; the researcher's label is the one used."
-        ),
-    }
-
-
 def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
     ws = current_workspace()
     if ws.get(KEY) is not None:
@@ -483,27 +426,16 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
     order_names = {item.column for item in orders}
     ranked = ranked_columns(ws)
     budget = limits_of(ws).max_questions
-    lines = [*_under_bar_lines(ws), *_after_lines(ws)]
+    lines = _under_bar_lines(ws)
     answers: dict[str, dict[str, str]] = {}
     placed: list[list[str]] = []
     given: dict[str, dict[str, str]] = {}
     removed: dict[str, list[str]] = {}
     added: dict[str, list[str]] = {}
-    mismatches: dict[str, list[dict[str, Any]]] = {}
     by_researcher = False
 
     def keep(item: Ranked, kind: str, why: str) -> None:
-        where = _where(ws, item.column, item.hypotheses)
-        lines.append(
-            _line(
-                kind,
-                item.column,
-                item.hypotheses,
-                f"Kept {item.column} {where} and added the comparison "
-                f"{TIMING_FORK}{item.column}; its timing is not confirmed.",
-                why,
-            )
-        )
+        lines.append(_line(kind, item.column, item.hypotheses, "", why))
 
     # An order and a column that a verdict can flip on are always listed; the budget bounds the
     # other columns.
@@ -574,27 +506,20 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
             answers[item.column] = {"by": by, "choice": "unknown", "text": text}
             keep(item, "unknown", f"The researcher did not say: {not_known}")
             continue
-        timed = timeline_of(ws) is not None
         inside = {hid: _in_set(ws, hid, item.column) for hid in item.hypotheses}
         agreed = all(held == (word == BEFORE) for held in inside.values())
         answers[item.column] = {"by": by, "choice": "agree" if agreed else ALTERNATIVE}
-        if not agreed and not timed:  # a timeline leaves no mark of the agent to compare with
-            for hid in item.hypotheses:
-                mismatches.setdefault(hid, []).append(_mismatch(ws, item.column))
         for hid in item.hypotheses:
             given.setdefault(hid, {})[item.column] = word
-            if inside[hid] == (word == BEFORE):
-                pass
-            elif inside[hid]:
-                _drop(ws, hid, [item.column])
-                removed.setdefault(hid, []).append(item.column)
-            elif _causal_with_diagram(ws, hid):
+            if word == CHANGED:
+                if held_in_plan(ws, hid, item.column):
+                    _drop(ws, hid, [item.column])
+                    removed.setdefault(hid, []).append(item.column)
+            elif inside[hid] or _causal_with_diagram(ws, hid):
                 pass  # the diagram decides the set of a causal claim; code adds no node to it
             elif item.column not in planned_set(ws, hid):
                 _take_in(ws, hid, item.column)
                 added.setdefault(hid, []).append(item.column)
-    for hid in adjusting_ids(ws):
-        answer_findings.replace(ws, hid, "timing", mismatches.get(hid, []))
     put(
         ws,
         KEY,
@@ -630,16 +555,20 @@ def timing_tools() -> list[HarnessTool]:
                 "could have changed each of the few columns whose timing matters, and record "
                 "the reply. You pass no text: your own reading is never the reply. Call it once, "
                 "after set_program for every hypothesis and before run_diagnosis and lock_plan. "
+                "On a snapshot with a timeline it is refused while a program's family does not "
+                "adjust and its exposure relates to a column the timeline does not place, unless "
+                "no family that adjusts fits. "
                 "An answer that the exposure could have changed a column takes it out of the "
-                "planned set, and an answer that it did not adds a column that was left out; a "
+                "planned set, and an answer that it did not adds a column that was left out, "
+                "except on a causal claim with a diagram, where you draw it in yourself; a "
                 "not-knowing, an auto answer and a column over the question's limit leave the "
                 "timing unconfirmed, and code adds a comparison fork for it and lists the "
                 "decision in the plan. On a snapshot with a timeline it also asks the order of "
                 "each exposure and outcome the timeline leaves open; an order nobody confirms "
                 "holds the claim at an association. A recorded answer binds your diagram: when it "
-                "draws, as a cause of the exposure, a column the exposure could have changed, or "
-                "the exposure as a cause of a column placed before it, call set_dag again before "
-                "lock_plan.",
+                "draws, directly or through other nodes, as a cause of the exposure, a column the "
+                "exposure could have changed, or the exposure as a cause of a column placed before "
+                "it, call set_dag again before lock_plan.",
                 TimingArgs,
                 _record,
                 mutates=True,

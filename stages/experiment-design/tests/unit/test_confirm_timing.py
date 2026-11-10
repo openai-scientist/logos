@@ -1,7 +1,6 @@
 """confirm_timing: code asks the researcher about the few columns whose timing matters in one
-question, strongest relation with the exposure first; only the researcher's answer, or a time axis
-of file or codebook, confirms the timing; the rest keeps the code default and is listed in the
-plan."""
+question, strongest relation with the exposure first; only the researcher's answer, or a confirmed
+timeline, confirms the timing; the rest stays out of the question and is listed in the plan."""
 
 import re
 
@@ -24,7 +23,7 @@ from logos_experiment_design.timing import (
 from logos_experiment_design.tools.lock import lock_refusal, open_problems
 from logos_experiment_design.tools.robustness import entry_problems
 from logos_experiment_design.tools.timing import ANSWER, TimingArgs, _drop, timing_pending
-from logos_experiment_design.workspace import mapping, put, variables_of
+from logos_experiment_design.workspace import mapping, put
 from tests.support import world
 from tests.support.world import call
 
@@ -34,10 +33,17 @@ RANK = ["Country", "WorkExp", "Age", "EdLevel", "OrgSize"]
 
 
 @pytest.fixture
-def at_timing(tmp_path):
-    """A workspace with every part of the plan written up to confirm_timing."""
-    ctx, ws = world.world(tmp_path)
-    world.fill(ctx, ws, until="timing")
+def placed():
+    """A workspace with every part of the plan written up to confirm_timing, on a timeline that
+    places every column of the planned sets."""
+    return world.filled("timing")
+
+
+@pytest.fixture
+def at_timing(placed):
+    """The plan of ``placed`` on a timeline that no longer places the columns of ``RANK``."""
+    ctx, ws = placed
+    world.open_timeline(ws, *RANK)
     return ctx, ws
 
 
@@ -59,8 +65,7 @@ def timing_questions(ctx):
 
 
 def asked(ctx, ws, *replies):
-    """Call confirm_timing; with no reply the researcher agrees with the dictionary on every
-    column."""
+    """Call confirm_timing; with no reply the researcher agrees with the plan on every column."""
     script(ctx, *(replies or [world.timing_reply(ws)]))
     return call(ctx, ws, "confirm_timing")
 
@@ -89,8 +94,8 @@ def test_the_agent_passes_no_text():
     assert TimingArgs.model_json_schema().get("properties", {}) == {}
 
 
-def test_the_lock_is_refused_until_the_tool_was_called(at_timing):
-    ctx, ws = at_timing
+def test_the_lock_is_refused_until_the_tool_was_called(placed):
+    ctx, ws = placed
     assert items.unmet(ws) == []
     assert "confirm_timing" in lock_refusal(ws)
     with bound_workspace(ws):
@@ -202,14 +207,15 @@ def test_the_alternative_takes_a_default_column_out_and_confirms_it(at_timing):
 def test_the_alternative_adds_a_left_out_column_where_a_diagram_allows_it(at_timing):
     ctx, ws = at_timing
     limit(ws, 1)
-    rows = [
-        {**r, "time_axis": "unknown"} if r["column"] == "Country" else r
-        for r in ws.get("variables")
-    ]
-    put(ws, "variables", rows, Actor.code)
     for hid in ("H1", "H2"):
         _drop(ws, hid, ["Country"])
-    assert variables_of(ws)["Country"]["time_axis"] == "unknown"
+    dag = mapping(ws, "dags")["H1"]
+    without = {
+        **dag,
+        "nodes": [n for n in dag["nodes"] if n["name"] != "Country"],
+        "edges": [e for e in dag["edges"] if "Country" not in e],
+    }
+    put(ws, "dags", {**mapping(ws, "dags"), "H1": without})
     asked(ctx, ws, world.timing_reply(ws, flip=True, columns=["Country"]))
     # H2 is not causal: the column joins its set and is confirmed
     assert "Country" in mapping(ws, "programs")["H2"]["covariates"]
@@ -219,6 +225,36 @@ def test_the_alternative_adds_a_left_out_column_where_a_diagram_allows_it(at_tim
     assert "Country" not in mapping(ws, "programs")["H1"]["covariates"]
     assert "timing_Country" in fork_names(ws, "H1")
     assert entry_of(ws, "H1")["timing_confirmed"] is False
+
+
+def test_a_changed_answer_takes_a_held_column_out_when_the_timeline_leaves_it_open(at_timing):
+    ctx, ws = at_timing
+    limit(ws, 1)
+    world.open_timeline(ws, "Country")
+    # positive control: the timeline says nothing, and the plan adjusts for the column all the same
+    assert "Country" in mapping(ws, "programs")["H2"]["covariates"]
+    assert "Country" in mapping(ws, "dags")["H1"]["adjustment_set"]
+    asked(ctx, ws, ("researcher", ANSWER, "", {"Country": "changed"}))
+    assert "Country" not in mapping(ws, "programs")["H2"]["covariates"]
+    assert "Country" not in mapping(ws, "dags")["H1"]["adjustment_set"]
+    assert ws.get("timing")["removed"] == {"H1": ["Country"], "H2": ["Country"]}
+    assert "Country" in timing.settled(ws, "H2")
+
+
+def test_a_changed_answer_records_no_removal_where_the_plan_never_held_the_column(at_timing):
+    ctx, ws = at_timing
+    column = left_out_column(ws)
+    assert column not in mapping(ws, "programs")["H1"]["covariates"]
+    h2 = mapping(ws, "programs")["H2"]
+    held = {**h2, "covariates": [*h2["covariates"], column]}
+    put(ws, "programs", {**mapping(ws, "programs"), "H2": held})
+    relate(ws, column)
+    limit(ws, 1)
+    asked(ctx, ws, ("researcher", ANSWER, "", {column: "changed"}))
+    assert ws.get("timing")["answers"][column]["by"] == "researcher"
+    removed = ws.get("timing")["removed"]
+    assert column in removed["H2"]  # positive control: the plan of H2 held it
+    assert column not in removed.get("H1", [])
 
 
 @pytest.mark.parametrize(
@@ -261,36 +297,26 @@ def test_a_question_has_the_frame_the_teaching_fields_and_no_estimate(at_timing)
         assert not re.search(r"\d\.\d|e-\d", q)
 
 
-def test_a_time_axis_from_the_file_or_a_codebook_confirms_a_non_empty_planned_set(at_timing):
-    _, ws = at_timing
-    assert timing_of(ws, "H1") == (False, "not_confirmed")
-    rows = [
-        {**row, "source_marks": {**row["source_marks"], "time_axis": "codebook"}}
-        for row in ws.get("variables")
-    ]
-    put(ws, "variables", rows, Actor.code)
-    assert ranked_columns(ws) == []  # a dated column is never asked
-    assert timing_of(ws, "H1") == (True, "file_or_codebook")
-    # a model mark confirms nothing, and one such column is enough to leave the set unconfirmed
-    rows[2]["source_marks"]["time_axis"] = "model"
-    put(ws, "variables", rows, Actor.code)
+def test_a_confirmed_timeline_settles_a_non_empty_planned_set_and_a_proposed_tier_does_not(placed):
+    _, ws = placed
+    assert ranked_columns(ws) == []  # a placed column is never asked
+    assert timing_of(ws, "H1") == (True, "timeline")
+    # one column whose tier is only a model's proposal is enough to leave the set unconfirmed
+    world.place_tier(ws, "WorkExp", "before", status="proposed")
     assert timing_of(ws, "H1") == (False, "not_confirmed")
 
 
-def test_an_empty_planned_set_needs_the_researcher(at_timing):
-    _, ws = at_timing
+def test_an_empty_planned_set_needs_the_researcher(placed):
+    _, ws = placed
+    assert timing_of(ws, "H1") == (True, "timeline")  # positive control: the set was not empty
     program = {**mapping(ws, "programs")["H1"], "covariates": []}
     put(ws, "programs", {**mapping(ws, "programs"), "H1": program})
-    rows = [
-        {**row, "source_marks": {**row["source_marks"], "time_axis": "file"}}
-        for row in ws.get("variables")
-    ]
-    put(ws, "variables", rows, Actor.code)
     assert timing_of(ws, "H1") == (False, "not_confirmed")
 
 
-def test_the_lock_question_lists_an_unconfirmed_timing_as_a_problem(at_timing):
-    ctx, ws = at_timing
+def test_the_lock_question_lists_an_unconfirmed_timing_as_a_problem(placed):
+    ctx, ws = placed
+    relate(ws, "AISelect")
     asked(ctx, ws, ("researcher", "reject", ""))
     assert any("timing of the columns is not confirmed" in p for p in open_problems(ws))
     assert call(ctx, ws, "record_prior_knowledge")["ok"]
@@ -345,8 +371,7 @@ def test_a_confirmed_column_is_not_unconfirmed_and_adds_no_fork(at_timing):
     ctx, ws = at_timing
     relate(ws, "AISelect")
     assert unconfirmed_columns(ws, "H1")  # positive control: the column counts before the answer
-    words = {**world.timing_reply(ws)[3], "AISelect": "changed"}  # out of the set of H1, as it is
-    asked(ctx, ws, ("researcher", ANSWER, "", words))
+    asked(ctx, ws)  # the researcher agrees with the plan on every column
     assert unconfirmed_columns(ws, "H1") == []
     entry = entry_of(ws, "H1")
     assert "timing_unconfirmed" not in entry
@@ -356,7 +381,8 @@ def test_a_confirmed_column_is_not_unconfirmed_and_adds_no_fork(at_timing):
 def test_a_before_answer_on_a_column_the_diagram_leaves_out_stays_unconfirmed(at_timing):
     ctx, ws = at_timing
     relate(ws, "AISelect")
-    asked(ctx, ws)  # the researcher agrees with the dictionary on every column
+    words = {**world.timing_reply(ws)[3], "AISelect": "before"}  # the plan leaves it out
+    asked(ctx, ws, ("researcher", ANSWER, "", words))
     assert unconfirmed_columns(ws, "H1") == ["AISelect"]
     assert entry_of(ws, "H1")["timing_confirmed"] is False
     assert any(
@@ -364,67 +390,22 @@ def test_a_before_answer_on_a_column_the_diagram_leaves_out_stays_unconfirmed(at
     )
 
 
-def label_after(ws, column, related=True):
-    """Label ``column`` as measured after the exposure and, when ``related``, make the screen of
-    both adjusting hypotheses find it related to the exposure."""
-    rows = [
-        {**r, "time_axis": "after"} if r["column"] == column else r for r in ws.get("variables")
-    ]
-    put(ws, "variables", rows, Actor.code)
-    for hid in ("H1", "H2"):
-        record = covariates.record_of(ws, hid)
-        record["not_before"] = [column] if related else []
-        record["not_before_tested"] = {column: 1e-6 if related else 0.9}
-        put(ws, covariates.DEFAULTS, {**mapping(ws, covariates.DEFAULTS), hid: record})
-
-
 def left_out_column(ws):
     """A wide-set column that the planned set of H1 does not hold: H1 is causal, so its diagram
-    decides the set and may leave a default column out; H2 adjusts for every default column."""
+    decides the set and may leave a default column out."""
     program = mapping(ws, "programs")["H1"]
     planned = set(program["covariates"])
     return next(c for c in adjustment.wide_set(ws, program) if c not in planned)
 
 
-def test_a_related_column_labelled_after_gets_a_fork_and_a_line_decided_by_code(at_timing):
+def test_a_column_the_timeline_confirms_after_the_exposure_gets_no_fork(at_timing):
     ctx, ws = at_timing
     column = left_out_column(ws)
-    label_after(ws, column)
+    relate(ws, column)
+    # positive control: while the timeline leaves it open the column is one a verdict can flip on
+    assert column in unconfirmed_columns(ws, "H1")
+    world.place_tier(ws, column, "after")
     assert column not in adjustment.wide_set(ws, mapping(ws, "programs")["H1"])
-    asked(ctx, ws)
-    entry = entry_of(ws, "H1")
-    fork = next(f for f in entry["forks"] if f["name"] == f"timing_{column}")
-    main = mapping(ws, "programs")["H1"]["covariates"]
-    assert fork["program"]["covariates"] == [*main, column]
-    assert fork["column"] == column
-    assert (
-        fork["comparison"] == "adjustment_set"
-    )  # a comparison; execution withholds nothing for it
-    assert "timing_unconfirmed" not in entry
-    line = next(x for x in entry["code_decided"] if x["kind"] == "after_label")
-    assert column in line["column"] and "confounder" in line["reason"]
-
-
-def test_a_column_labelled_after_that_the_screen_did_not_relate_gets_no_fork(at_timing):
-    # positive control: the same label with a related screen result gets the fork above
-    ctx, ws = at_timing
-    column = left_out_column(ws)
-    label_after(ws, column, related=False)
-    asked(ctx, ws)
-    assert f"timing_{column}" not in fork_names(ws, "H1")
-    assert all(x["kind"] != "after_label" for x in entry_of(ws, "H1").get("code_decided") or [])
-
-
-def test_a_column_that_a_file_or_a_codebook_dated_after_gets_no_fork(at_timing):
-    ctx, ws = at_timing
-    column = left_out_column(ws)
-    label_after(ws, column)
-    rows = [
-        {**r, "source_marks": {**r["source_marks"], "time_axis": "file"}}
-        if r["column"] == column
-        else r
-        for r in ws.get("variables")
-    ]
-    put(ws, "variables", rows, Actor.code)
+    assert column not in unconfirmed_columns(ws, "H1")
     asked(ctx, ws)
     assert f"timing_{column}" not in fork_names(ws, "H1")

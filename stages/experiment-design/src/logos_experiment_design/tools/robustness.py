@@ -78,7 +78,7 @@ class RobustnessArgs(BaseModel):
     anomaly_ids: list[str] = Field(
         default_factory=list,
         description=(
-            "Ids of the snapshot's anomalies and findings the note relies on. Code refuses a note "
+            "Ids of the snapshot's findings the note relies on. Code refuses a note "
             "that leaves out a completeness finding on a column the main program reads."
         ),
     )
@@ -134,7 +134,7 @@ def _widened(hid: str, name: str, main: dict[str, Any], fork: dict[str, Any]) ->
 
 def control_problem(ws: Workspace, hid: str, variable: str) -> str | None:
     """Why ``variable`` may not be the negative control of ``hid``; None when it qualifies. The
-    rules read code facts only: the dictionary, the near-copy anomalies of the profile, the
+    rules read code facts only: the dictionary, the near-copy findings of the snapshot, the
     adjustment set and the exposure screen of the default covariates (the exposure against each
     column, never an outcome)."""
     known = variables_of(ws)
@@ -161,7 +161,7 @@ def control_problem(ws: Workspace, hid: str, variable: str) -> str | None:
     if variable in adjusted:
         return f"{variable} is in the adjustment set"
     related = tested.get(variable, 1.0) < limits_of(ws).covariate_alpha
-    if dated_before(timeline_of(ws), variable, row, hypothesis["exposure"]) and related:
+    if dated_before(timeline_of(ws), variable, hypothesis["exposure"]) and related:
         return f"{variable} is a known cause of the exposure: it is dated before and related to it"
     if variable not in tested:
         why = next(
@@ -267,10 +267,9 @@ def _set(ctx: RunContext, args: RobustnessArgs) -> dict[str, Any]:
         return refuse(reason)
     if hid not in mapping(ws, "programs"):
         return refuse("set the program first; a fork changes it")
-    known = {a["id"] for a in (ws.get("snapshot") or {}).get("profile", {}).get("anomalies", [])}
-    known |= {f.id for f in findings_of(ws)}
+    known = {f.id for f in findings_of(ws)}
     if unknown := [a for a in args.anomaly_ids if a not in known]:
-        return refuse(f"these anomalies or findings are not in the snapshot: {', '.join(unknown)}")
+        return refuse(f"these findings are not in the snapshot: {', '.join(unknown)}")
     forks = [
         {
             "name": f.name,

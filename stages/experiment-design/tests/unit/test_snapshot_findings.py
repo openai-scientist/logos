@@ -42,10 +42,8 @@ def before_robustness(tmp_path):
 
 
 @pytest.fixture
-def before_timing(tmp_path):
-    ctx, ws = world.world(tmp_path)
-    world.fill(ctx, ws, until="timing")
-    return ctx, ws
+def before_timing():
+    return world.filled("timing")
 
 
 def _h1(ws) -> dict:

@@ -1,9 +1,9 @@
 """The default adjustment set of each hypothesis, built by code before the agent starts.
 
 The agent no longer proposes covariates. For each hypothesis code lists the dictionary columns that
-may adjust and keeps the columns the dictionary labels as measured before the exposure
-(``time_axis`` ``before``) that are not a key, not the exposure or outcome of this hypothesis, not a
-near copy of its outcome, and not flagged as recorded in another unit (a ``scale_shift`` or a
+may adjust and keeps the columns the timeline confirms before the exposure that are not a key, not
+the exposure or outcome of this hypothesis, not a near copy of its outcome, and not flagged as
+recorded in another unit (a ``scale_shift`` or a
 ``unit_break``). The table adds its own bars: filled in at least half the rows, numeric or with at
 most ``max_levels`` levels, not constant. A column that another hypothesis uses as its exposure may
 adjust.
@@ -34,7 +34,6 @@ from logos_experiment_design.families import MANY_LEVEL_EXPOSURE
 from logos_experiment_design.workspace import (
     dated_before,
     hypothesis_of,
-    known_after,
     limits_of,
     mapping,
     put,
@@ -101,11 +100,11 @@ def _eligible(ws: Workspace, hypothesis: dict[str, Any], before: bool) -> list[s
     return [
         name
         for name, row in variables_of(ws).items()
-        if dated_before(timeline, name, row, exposure) is before
+        if dated_before(timeline, name, exposure) is before
         and row.get("role") != "key"
         and name not in barred
         # a column the timeline confirms after the exposure can only be a mediator or a collider
-        and (before or timeline is None or not known_after(timeline, name, row, exposure))
+        and (before or not timeline.after_any(name, exposure))
     ]
 
 
@@ -247,17 +246,10 @@ def not_before_problems(ws: Workspace, hid: str) -> list[str]:
     adjusted = {*(program.get("covariates") or []), *(dag.get("adjustment_set") or [])}
     # a column the researcher placed before the exposure is adjusted for now: no note says it is not
     names = [n for n in record_of(ws, hid).get("not_before") or [] if n not in adjusted]
-    if timeline_of(ws) is not None:
-        return [
-            f"{hid}: the timeline does not confirm that {name} came before {exposure}, and {name} "
-            f"is related to {exposure}, so the plan does not adjust for it unless the researcher "
-            f"places it. If it did come first, the estimate is confounded by it."
-            for name in names
-        ]
     return [
-        f"{hid}: the dictionary says {name} is not measured before {exposure}, and {name} is "
-        f"related to {exposure}, so the plan does not adjust for it. If the dictionary is wrong, "
-        f"the estimate is confounded by it. Check when it was measured."
+        f"{hid}: the timeline does not confirm that {name} came before {exposure}, and {name} "
+        f"is related to {exposure}, so the plan does not adjust for it unless the researcher "
+        f"places it. If it did come first, the estimate is confounded by it."
         for name in names
     ]
 
@@ -403,7 +395,7 @@ def addition_problems(ws: Workspace, hid: str, added: dict[str, str]) -> list[st
             found.append(f"{hid}: {name} is the exposure or the outcome of the claim")
         elif row.get("role") == "key":
             found.append(f"{hid}: {name} is a key, so it cannot adjust")
-        elif not dated_before(timeline, name, row, hypothesis["exposure"]):
+        elif not dated_before(timeline, name, hypothesis["exposure"]):
             found.append(
                 f"{hid}: {name} is not measured before the exposure, so it cannot be added"
             )
@@ -494,7 +486,7 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
         return []
     exposure = record.get("exposure") or "the exposure"
     chosen = record.get("chosen") or []
-    labelled = "confirmed by the timeline" if timeline_of(ws) is not None else "labelled"
+    labelled = "confirmed by the timeline"
     lines = []
     if record.get("failed"):
         lines.append(

@@ -45,8 +45,9 @@ class ExperimentDesignSettings(BaseModel):
     collinearity_vif: float = Field(
         10.0, gt=1
     )  # a covariate set whose variance inflation factor is above it is listed in the plan and
-    # raises a signal; not settled by simulation 2026-11-05: G1 8/200 and recall 800/800 at 5, 10
-    # and 20 alike, because no verdict depends on it, so the starting value stays
+    # raises a signal; not settled by simulation 2026-11-05: a false supported claim on 8 of the 200
+    # null tables and recall 800/800 at 5, 10 and 20 alike, because no verdict depends on it, so the
+    # starting value stays
     max_questions: int = Field(
         5, ge=0
     )  # most columns the timing question lists besides those a verdict can flip on; the rest keep

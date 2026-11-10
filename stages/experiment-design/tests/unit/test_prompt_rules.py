@@ -17,6 +17,20 @@ def test_each_rule_phrase_is_in_the_prompt(rule):
     assert _squash(rule.phrase) in _squash(SYSTEM_PROMPT)
 
 
+def test_the_prompt_reads_time_from_the_timeline_and_names_no_field_the_snapshot_dropped():
+    text = _squash(SYSTEM_PROMPT)
+    assert "the timeline confirms comes before the exposure" in text
+    assert "time axis" not in text and "labelled as measured" not in text
+
+
+@pytest.mark.parametrize(
+    "check",
+    ["tools.dag:_answer_problems", "tools.dag:ruled_out_confounders", "timing:unplaced_problems"],
+)
+def test_the_refusals_on_recorded_timing_are_tied_to_a_sentence_of_the_prompt(check):
+    assert check in {rule.check for rule in rules.ENGINE}
+
+
 @pytest.mark.parametrize("rule", rules.ENGINE, ids=lambda r: r.phrase[:50])
 def test_each_rule_names_a_check_that_exists(rule):
     if rule.check == "content":

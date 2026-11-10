@@ -15,10 +15,8 @@ from tests.support.world import call
 
 
 @pytest.fixture
-def ready(tmp_path):
-    ctx, ws = world.world(tmp_path)
-    world.fill(ctx, ws, until="lock")
-    return ctx, ws
+def ready():
+    return world.filled("lock")
 
 
 # -- the preview -------------------------------------------------------------------------------

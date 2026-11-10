@@ -99,10 +99,8 @@ def _decided(ctx, ws) -> list[dict]:
 
 
 @pytest.fixture
-def filled(tmp_path):
-    ctx, ws = world.world(tmp_path)
-    world.fill(ctx, ws, until="timing")
-    return ctx, ws
+def filled():
+    return world.filled("timing")
 
 
 @pytest.mark.parametrize("answer", [_job_failed, _error_answer], ids=["job failed", "error answer"])

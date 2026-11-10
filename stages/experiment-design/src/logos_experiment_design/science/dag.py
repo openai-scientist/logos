@@ -117,6 +117,28 @@ def _ancestors(edges: list[tuple[str, str]], start: set[str]) -> set[str]:
     return found
 
 
+def directed_path(dag: dict, start: str, goal: str) -> list[str] | None:
+    """The shortest chain of nodes the diagram draws from ``start`` to ``goal``, both ends
+    included; None when it draws none, or when its shape is broken."""
+    nodes, edges, problems = _parse(dag)
+    if problems or start == goal or start not in nodes or goal not in nodes:
+        return None
+    came_from: dict[str, str] = {}
+    queue = deque([start])
+    while queue:
+        node = queue.popleft()
+        for source, target in edges:
+            if source == node and target != start and target not in came_from:
+                came_from[target] = node
+                queue.append(target)
+    if goal not in came_from:
+        return None
+    path = [goal]
+    while path[-1] != start:
+        path.append(came_from[path[-1]])
+    return path[::-1]
+
+
 def _connected(
     edges: list[tuple[str, str]], keep: set[str], given: set[str], start: str, goal: str
 ) -> bool:
@@ -197,6 +219,13 @@ def _has_collider(path: list[str]) -> bool:
 
 def _plain(name: str) -> str:
     return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+def named_among(names: Sequence[str], others: Sequence[str]) -> list[str]:
+    """The ``names`` that match one of ``others``: the two agree in letters and digits, whatever
+    the case or the separators, as a confounder the hypothesis names matches a node."""
+    plain = {_plain(other) for other in others}
+    return [name for name in names if _plain(name) in plain]
 
 
 def effect_problems(dag: dict, exposure: str, outcome: str) -> list[str]:

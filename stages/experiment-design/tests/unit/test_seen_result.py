@@ -1,10 +1,7 @@
 """A result the researcher may have seen keeps its label exploratory, and a claim whose emulation of
 the target trial fails reads as an association."""
 
-import copy
-
 from logos_contract import PriorUnseal
-from logos_engine.harness import Actor
 
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.report.interpretation import interpretation
@@ -81,11 +78,7 @@ def test_the_decision_rule_is_refused_with_the_seen_reason(tmp_path):
 
 
 def _emulation_fails(ws):
-    variables = copy.deepcopy(ws.get("variables"))
-    for row in variables:
-        if row["column"] == "RemoteWork":
-            row["time_axis"] = "concurrent"
-    ws.put("variables", variables, Actor.code)
+    world.place_tier(ws, "RemoteWork", "after")  # the tier of the outcome: neither comes first
 
 
 def test_a_failed_emulation_has_no_the_effect_of_in_the_estimand_text(fresh):

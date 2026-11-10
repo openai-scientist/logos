@@ -15,7 +15,9 @@ from tests.support.world import call
 BARRED = "Country"
 
 
-def _bar(ws, **fields):
+def _bar(ws, tier=None, **fields):
+    if tier:
+        world.place_tier(ws, BARRED, tier)
     rows = copy.deepcopy(ws.get("variables"))
     next(r for r in rows if r["column"] == BARRED).update(fields)
     put(ws, "variables", rows, Actor.code)
@@ -56,7 +58,7 @@ def test_the_backdoor_check_ignores_a_barred_confounder_as_it_ignores_a_residual
 @pytest.mark.parametrize(
     ("fields", "reason"),
     [
-        ({"time_axis": "concurrent"}, "does not place it before the exposure"),
+        ({"tier": "concurrent"}, "the timeline does not confirm that it came before the exposure"),
         ({"role": "key"}, "it is a key"),
     ],
 )
@@ -74,11 +76,7 @@ def test_a_barred_confounder_is_stated_with_the_reason_code_derives(fresh, field
 
 def test_a_near_copy_of_the_outcome_is_barred(fresh):
     ctx, ws = fresh
-    snapshot = copy.deepcopy(ws.get("snapshot"))
-    snapshot.setdefault("profile", {}).setdefault("anomalies", []).append(
-        {"kind": "near_copy", "columns": [BARRED, "JobSat"]}
-    )
-    put(ws, "snapshot", snapshot, Actor.code)
+    world.add_finding(ws, world.near_copy(BARRED, "JobSat"))
     result = call(ctx, ws, "set_dag", **_without_barred_in_set(), barred_confounders=[BARRED])
     assert result["ok"]
     (barred,) = [
@@ -101,12 +99,12 @@ def test_an_empty_list_leaves_no_key_so_an_earlier_lock_keeps_its_bytes(fresh):
 
 def test_a_column_that_is_no_longer_barred_leaves_the_limitation(fresh):
     ctx, ws = fresh
-    _bar(ws, time_axis="concurrent")
+    _bar(ws, tier="concurrent")
     assert call(ctx, ws, "set_dag", **_without_barred_in_set(), barred_confounders=[BARRED])["ok"]
     dag = ws.get("dags")["H1"]
     kinds = {i["kind"] for i in limitations(ws, "H1", dag, "RemoteWork", "JobSat")}
     assert "barred_confounding" in kinds  # positive control: while it is barred the text is there
-    _bar(ws, time_axis="before", role="covariate")
+    _bar(ws, tier="before", role="covariate")
     found = limitations(ws, "H1", dag, "RemoteWork", "JobSat")
     assert not any(i["kind"] == "barred_confounding" for i in found)
     assert not any("(None)" in i["text"] for i in found)

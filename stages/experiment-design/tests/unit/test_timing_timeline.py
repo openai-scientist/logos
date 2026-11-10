@@ -20,7 +20,6 @@ from logos_experiment_design.timing import (
     CAUSAL,
     CEILING_WORDS,
     claim_ceiling,
-    default_in,
     open_orders,
     unconfirmed_fork,
 )
@@ -33,7 +32,6 @@ from logos_experiment_design.workspace import (
     mapping,
     put,
     timeline_of,
-    variables_of,
 )
 from tests.support import world
 from tests.support.world import call
@@ -67,10 +65,8 @@ def _pair(exposure: str, outcome: str) -> dict:
     return {"exposure": exposure, "outcome": outcome, "claim_ceiling": "causal", **checks}
 
 
-def with_timeline(ws, strip: bool = True, **changed: Claim) -> None:
-    """Give the snapshot a timeline and, with ``strip``, leave AISelect out of every planned set: a
-    timeline that does not place it would never have let it in. Without ``strip`` the program the
-    agent set before the question still holds it."""
+def with_timeline(ws, **changed: Claim) -> None:
+    """Give the snapshot a timeline that places the background and leaves AISelect open."""
     columns = {
         **{name: _confirmed(tier) for name, tier in CONFIRMED_BY_CODEBOOK.items()},
         "JobSat": Claim(value="result", source="model", status="proposed"),
@@ -89,13 +85,6 @@ def with_timeline(ws, strip: bool = True, **changed: Claim) -> None:
         "pair_fitness": pairs,
     }
     put(ws, "snapshot", snapshot, Actor.code)
-    if not strip:
-        return
-    programs = {
-        hid: {**p, "covariates": [c for c in p.get("covariates") or [] if c != "AISelect"]}
-        for hid, p in mapping(ws, "programs").items()
-    }
-    put(ws, "programs", programs)
 
 
 def relate(ws) -> None:
@@ -116,10 +105,8 @@ def question(ctx) -> str:
 
 
 @pytest.fixture
-def filled(tmp_path):
-    ctx, ws = world.world(tmp_path)
-    world.fill(ctx, ws, until="timing")
-    return ctx, ws
+def filled():
+    return world.filled("timing")
 
 
 @pytest.fixture
@@ -159,6 +146,14 @@ def test_the_question_stays_sealed_and_says_what_an_open_order_costs(timed):
     reply(ctx, ws, {})
     assert question(ctx) in ctx.sealed
     assert "If nobody confirms this order, the claim stands as an association" in question(ctx)
+
+
+def test_a_snapshot_with_no_pairs_still_holds_an_unconfirmed_order_at_an_association(filled):
+    _, ws = filled
+    assert not ws.get("snapshot").get("pair_fitness")
+    assert claim_ceiling(ws, "H1") is None  # a confirmed order has nothing to lower
+    world.open_timeline(ws, "RemoteWork")
+    assert claim_ceiling(ws, "H1") == ASSOCIATION
 
 
 def test_a_not_knowing_holds_the_claim_at_an_association_and_adds_the_fork(timed):
@@ -205,7 +200,7 @@ def test_a_column_placed_before_the_exposure_joins_the_set_and_counts_as_before(
     relate(ws)
     reply(ctx, ws, {"AISelect": "before"})
     assert "AISelect" in mapping(ws, "programs")["H2"]["covariates"]
-    assert dated_before(timeline_of(ws), "AISelect", {}, ["RemoteWork"])
+    assert dated_before(timeline_of(ws), "AISelect", ["RemoteWork"])
     assert "AISelect" in timing.settled(ws, "H2")
 
 
@@ -226,12 +221,14 @@ def test_a_proposed_tier_without_a_passage_gives_no_hint(timed):
     assert "suggests the tier" not in question(ctx) and " says: " not in question(ctx)
 
 
-def test_a_models_before_label_puts_no_column_in_the_default_set(timed):
-    _, ws = timed
-    assert variables_of(ws)["AISelect"]["time_axis"] == "before"
+def test_a_tier_a_model_proposed_puts_no_column_in_the_default_set(filled):
+    _, ws = filled
+    with_timeline(ws, AISelect=Claim(value="background", source="model", status="proposed"))
     eligible = covariates._eligible(ws, hypothesis_of(ws, "H1"), True)
     assert "WorkExp" in eligible and "AISelect" not in eligible
-    assert not default_in(ws, "AISelect")
+    # positive control: the same tier, confirmed, puts it there
+    with_timeline(ws, AISelect=_confirmed("background"))
+    assert "AISelect" in covariates._eligible(ws, hypothesis_of(ws, "H1"), True)
 
 
 def test_the_diagram_states_an_open_time_zero_until_the_researcher_settles_it(filled):
@@ -312,11 +309,19 @@ def test_a_column_the_timeline_does_not_place_stays_barred(timed):
 
 @pytest.fixture
 def held(filled):
-    """A timeline, and the program of H2 still adjusting for AISelect."""
+    """A timeline that leaves AISelect open, and the program of H2 adjusting for it."""
     ctx, ws = filled
-    with_timeline(ws, strip=False)
+    with_timeline(ws)
     relate(ws)
-    assert "AISelect" in mapping(ws, "programs")["H2"]["covariates"]
+    program = mapping(ws, "programs")["H2"]
+    put(
+        ws,
+        "programs",
+        {
+            **mapping(ws, "programs"),
+            "H2": {**program, "covariates": [*program["covariates"], "AISelect"]},
+        },
+    )
     return ctx, ws
 
 
@@ -335,11 +340,14 @@ def test_a_changed_answer_takes_a_planned_column_out_of_the_set(held):
 
 def test_a_before_answer_on_a_planned_column_keeps_it_and_says_nothing_false(filled):
     ctx, ws = filled
-    with_timeline(ws, strip=False)
+    with_timeline(ws)
     # only H2 lists the column and holds it, so the recorded choice is about H2 alone
     record = covariates.record_of(ws, "H2")
     record["tested"]["AISelect"] = 1e-6
     put(ws, covariates.DEFAULTS, {**mapping(ws, covariates.DEFAULTS), "H2": record}, Actor.code)
+    program = mapping(ws, "programs")["H2"]
+    held_too = {**program, "covariates": [*program["covariates"], "AISelect"]}
+    put(ws, "programs", {**mapping(ws, "programs"), "H2": held_too})
     assert "AISelect" in mapping(ws, "programs")["H2"]["covariates"]
     reply(ctx, ws, {ORDER: "before", AI_ORDER: "before", "AISelect": "before"})
     stored = ws.get("timing")
@@ -442,26 +450,19 @@ def test_a_changed_answer_on_a_cause_the_diagram_draws_makes_it_drawn_again(held
     assert problems and "AISelect" in problems[0] and "set_dag" in problems[0]
 
 
-def test_a_snapshot_without_a_timeline_may_adjust_for_a_labelled_column(filled):
-    ctx, ws = filled
-    args = _diagram(ws)
-    bigger = _with_node(args, "AISelect", adjustment_set=[*args["adjustment_set"], "AISelect"])
-    assert call(ctx, ws, "set_dag", **bigger)["ok"] is True
-
-
-def test_a_snapshot_without_a_timeline_keeps_the_old_question(filled):
-    ctx, ws = filled
-    relate(ws)
+def test_a_snapshot_without_a_timeline_orders_nothing(filled):
+    _, ws = filled
+    # positive control: on the published timeline the order is read
+    assert timeline_of(ws).precedes("WorkExp", "RemoteWork")
     assert open_orders(ws) == []
-    assert claim_ceiling(ws, "H1") is None
-    assert ws.get("snapshot").get("timeline") is None
-    assert default_in(ws, "WorkExp")
-    reply(ctx, ws, {})
-    # the old question lists columns only: no line asks the order of an exposure and an outcome
-    asked = ws.get("timing")["asked"]
-    assert "AISelect" in asked and not any(" before " in line for line in asked)
-    assert "If nobody confirms this order" not in question(ctx)
-    assert "claim_ceiling" not in assemble(ws).robustness["H1"]
+    snapshot = {k: v for k, v in ws.get("snapshot").items() if k != "timeline"}
+    put(ws, "snapshot", snapshot, Actor.code)
+    assert not timeline_of(ws).precedes("WorkExp", "RemoteWork")
+    assert [r.column for r in open_orders(ws)] == [
+        AI_ORDER,
+        "RemoteWork before ConvertedCompYearly",
+        ORDER,
+    ]
 
 
 def _late(ws, hid: str, name: str = "AISelect") -> None:
@@ -555,9 +556,10 @@ def test_a_diagram_that_draws_the_exposure_as_a_cause_of_a_before_column_is_refu
     )["ok"]
 
 
-def test_a_recorded_answer_binds_the_diagram_without_a_timeline_too(filled):
+def test_a_recorded_answer_binds_the_diagram_on_a_column_the_timeline_leaves_open(filled):
     ctx, ws = filled
-    ctx.reply = ("researcher", ANSWER, "", {"Country": "changed"})
+    world.open_timeline(ws, "Country")
+    ctx.reply =("researcher", ANSWER, "", {"Country": "changed"})
     call(ctx, ws, "confirm_timing")
     problems = dag_issues(ws, "H1", mapping(ws, "dags")["H1"])
     assert problems and "could have changed Country" in problems[0]
@@ -627,3 +629,103 @@ def test_a_family_that_adjusts_fits_a_two_level_exposure_so_the_gate_holds(fille
     with_timeline(ws)
     assert timing.adjusting_family_fits(ws, "H2")
     assert timing.unadjusted_notes(ws, "H2") == []  # a family that adjusts needs no note
+
+
+def _names_confounder(ws, name: str) -> None:
+    """The hypothesis H1 names ``name`` as a confounder."""
+    rows = [
+        {**h, "confounders": [{"name": name}]} if h["id"] == "H1" else h
+        for h in ws.get("hypotheses")
+    ]
+    put(ws, "hypotheses", rows, Actor.code)
+
+
+def test_a_named_confounder_the_exposure_could_have_changed_stops_binding_the_diagram(held):
+    ctx, ws = held
+    _barred_diagram(ctx, ws)
+    _names_confounder(ws, "AI select")  # matched in letters and digits, as the diagram check does
+    base = _diagram(ws)
+    out = {**base, "edges": [e for e in base["edges"] if e != ["AISelect", "RemoteWork"]]}
+    # positive control: before the answer the hypothesis demands a path into the exposure
+    assert "a path into 'RemoteWork'" in call(ctx, ws, "set_dag", **out)["error"]
+    reply(ctx, ws, {ORDER: "before", AI_ORDER: "before", "AISelect": "changed"})
+    answer = call(ctx, ws, "set_dag", **out)
+    assert answer["ok"] is True
+    assert any("AI select" in text and "researcher" in text for text in answer["limitations"])
+    assert not dag_issues(ws, "H1", mapping(ws, "dags")["H1"])
+
+
+def test_an_answer_under_one_hypothesis_binds_the_diagram_of_another_on_that_exposure(held):
+    ctx, ws = held
+    record = covariates.record_of(ws, "H1")
+    del record["tested"]["AISelect"]
+    put(ws, covariates.DEFAULTS, {**mapping(ws, covariates.DEFAULTS), "H1": record})
+    reply(ctx, ws, {ORDER: "before", AI_ORDER: "before", "AISelect": "changed"})
+    stored = ws.get("timing")
+    assert "AISelect" in stored["words"]["H2"] and "AISelect" not in stored["words"].get("H1", {})
+    base = _diagram(ws)
+    edges = [*base["edges"], ["AISelect", "RemoteWork"], ["AISelect", "JobSat"]]
+    drawn = _with_node(base, "AISelect", edges=edges, barred_confounders=["AISelect"])
+    assert "could have changed AISelect" in call(ctx, ws, "set_dag", **drawn)["error"]
+    # positive control: the same answer under a hypothesis of another exposure does not reach it
+    put(ws, "timing", {**stored, "words": {"H3": stored["words"]["H2"]}}, Actor.code)
+    assert call(ctx, ws, "set_dag", **drawn)["ok"] is True
+
+
+def test_the_line_names_no_comparison_when_the_plan_has_none_for_the_column(held):
+    ctx, ws = held
+    _barred_diagram(ctx, ws)
+    reply(ctx, ws, {ORDER: "before", AI_ORDER: "before", "AISelect": "before"})
+    assert "timing_AISelect" not in [f["name"] for f in timing.timing_forks(ws, "H1")]
+    (line,) = _decided(ws, "H1", "AISelect")
+    assert "added the comparison" not in line["decision"]
+    assert "no separate comparison" in line["decision"]
+
+
+def test_the_line_names_the_comparison_when_the_plan_has_it(held):
+    ctx, ws = held
+    reply(ctx, ws, {ORDER: "before", AI_ORDER: "before", "AISelect": "changed"})
+    programs = {**mapping(ws, "programs")}
+    programs["H2"] = {**programs["H2"], "covariates": [*programs["H2"]["covariates"], "AISelect"]}
+    put(ws, "programs", programs)
+    assert "timing_AISelect" in [f["name"] for f in timing.timing_forks(ws, "H2")]
+    assert "added the comparison timing_AISelect" in _decided(ws, "H2", "AISelect")[0]["decision"]
+
+
+def test_a_kept_line_says_where_the_plan_of_each_hypothesis_holds_the_column_now(held):
+    ctx, ws = held
+    reply(ctx, ws, {ORDER: "before", AI_ORDER: "before", "AISelect": "unknown"})
+    assert "Kept AISelect in the planned set" in _decided(ws, "H2", "AISelect")[0]["decision"]
+    assert "Kept AISelect out of the planned set" in _decided(ws, "H1", "AISelect")[0]["decision"]
+    programs = {**mapping(ws, "programs")}
+    kept = [c for c in programs["H2"]["covariates"] if c != "AISelect"]
+    put(ws, "programs", {**programs, "H2": {**programs["H2"], "covariates": kept}})
+    assert "Kept AISelect out of the planned set" in _decided(ws, "H2", "AISelect")[0]["decision"]
+
+
+def test_a_changed_column_that_reaches_the_exposure_through_a_node_is_refused(held):
+    ctx, ws = held
+    reply(ctx, ws, {ORDER: "before", AI_ORDER: "before", "AISelect": "changed"})
+    base = _diagram(ws)
+    assert ["WorkExp", "RemoteWork"] in base["edges"]
+    chain = _with_node(base, "AISelect", edges=[*base["edges"], ["AISelect", "WorkExp"]])
+    answer = call(ctx, ws, "set_dag", **chain)
+    assert "AISelect -> WorkExp -> RemoteWork" in answer["error"]
+    assert "take that edge out" not in answer["error"]
+    # positive control: the same two nodes joined the other way draw no path into the exposure
+    apart = _with_node(base, "AISelect", edges=[*base["edges"], ["WorkExp", "AISelect"]])
+    assert call(ctx, ws, "set_dag", **apart)["ok"] is True
+
+
+def test_a_before_column_the_exposure_reaches_through_a_node_is_refused(held):
+    ctx, ws = held
+    reply(ctx, ws, {ORDER: "before", AI_ORDER: "before", "AISelect": "before"})
+    base = _diagram(ws)
+    hidden = {"name": "Mid", "measured": False}
+    args = {**base, "nodes": [*base["nodes"], {"name": "AISelect", "measured": True}, hidden]}
+    onward = [*base["edges"], ["RemoteWork", "Mid"], ["Mid", "AISelect"]]
+    answer = call(ctx, ws, "set_dag", **{**args, "edges": onward})
+    assert "RemoteWork -> Mid -> AISelect" in answer["error"] and "before" in answer["error"]
+    # positive control: the column as a cause of the exposure, through the same node, is allowed
+    back = [*base["edges"], ["AISelect", "Mid"], ["Mid", "RemoteWork"]]
+    assert call(ctx, ws, "set_dag", **{**args, "edges": back})["ok"] is True

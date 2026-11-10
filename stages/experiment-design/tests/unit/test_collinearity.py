@@ -35,10 +35,9 @@ def copy_world(tmp_path, **options):
             "meaning": "a column",
             "unit": None,
             "role": "covariate",
-            "time_axis": "before",
-            "source_marks": {"meaning": "model"},
         }
     )
+    snapshot["timeline"] = world.confirmed_timeline({"ExpCopy": "before"})
     return world.world(tmp_path, frame=frame, snapshot=snapshot, **options)
 
 
