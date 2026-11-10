@@ -6,7 +6,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from logos_contract.base import Severity
+from logos_contract import Anchor, Finding, FindingCategory
+from logos_contract.base import FindingKind, Severity
 from pydantic import BaseModel
 
 from ..budget import BudgetExhausted, StageCapReached
@@ -226,6 +227,52 @@ def reviewed_record(ws: Workspace, obj_name: str) -> dict[str, Any] | None:
     return record if record and _same_version(ws, obj_name, record) else None
 
 
+def wire_findings(review: dict[str, Any], *, can_fix: bool) -> list[Finding]:
+    """The findings of a stage review as the wire carries them. Every known risk is blocking and
+    open; no other finding is blocking, so the Platform's blocking findings are the stage's known
+    risks, each once. A blocking finding that was repaired is not listed. A blocking finding that
+    no reviewer confirmed keeps the reviewer's words but is listed as major. A rejected finding
+    is not listed. ``can_fix`` is False when the stage has no repair for a finding: the finding
+    then needs evidence or a tool, not a revision."""
+    known = [HarnessFinding.model_validate(r) for r in review.get("known_risks", [])]
+    risk_keys = {(f.anchor, f.evidence) for f in known}
+    others = []
+    for raw in review.get("findings", []):
+        f = HarnessFinding.model_validate(raw)
+        if f.verification is Verification.rejected or (f.anchor, f.evidence) in risk_keys:
+            continue
+        if f.severity is Severity.blocking and f.verification is Verification.confirmed:
+            continue  # repaired
+        others.append(f)
+    kind = FindingKind.fix if can_fix else FindingKind.needs_evidence
+    wire: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
+    for f in [*known, *others]:
+        if (f.anchor, f.evidence) in seen:
+            continue
+        seen.add((f.anchor, f.evidence))
+        severity = f.severity
+        if severity is Severity.blocking and (f.anchor, f.evidence) not in risk_keys:
+            severity = Severity.major
+        try:
+            category = FindingCategory(f.category)
+        except ValueError:
+            category = FindingCategory.other
+        wire.append(
+            Finding(
+                finding_id=f"F{len(wire) + 1}",
+                anchor=Anchor(locator=f.anchor),
+                severity=severity,
+                kind=kind,
+                category=category,
+                issue=f"{f.failure_scenario or f.evidence} (evidence: {f.evidence})",
+                suggestion=f.fix or None,
+                author="reviewer",
+            )
+        )
+    return wire
+
+
 def outcome_of(record: dict[str, Any]) -> dict[str, Any]:
     """The review summary of the step (rounds, findings, known risks, stop) from a record."""
     return {
@@ -244,6 +291,29 @@ def _changed_fields(old: Any, new: Any) -> set[str] | None:
     return {k for k in old.keys() | new.keys() if old.get(k) != new.get(k)}
 
 
+#: What the researcher is asked to do with a list of findings: a reviewer can be wrong.
+CHECK_THE_FINDINGS = (
+    "A reviewer can be wrong, so check each point against your data and sources, then decide "
+    "whether it changes your answer, and say why if you send it back."
+)
+
+
+#: A question shows this many findings, each cut near these limits; all stay in the record.
+_FINDINGS_SHOWN = 3
+_FINDING_LIMIT = 170
+_FIX_LIMIT = 90
+
+
+def short_text(text: str, limit: int) -> str:
+    """``text`` on one line, cut at the last sentence end within ``limit``, or else at a word."""
+    line = " ".join(text.split())
+    if len(line) <= limit:
+        return line
+    head = line[: limit - 3]
+    end = max(head.rfind(mark) for mark in (". ", "? ", "! "))
+    return head[: end + 1] if end > 0 else head.rsplit(" ", 1)[0].rstrip(",;:") + "..."
+
+
 def review_words(record: dict[str, Any], failed: dict[str, str]) -> str:
     """What the researcher reads before the decision: the confirmed findings of this version, or
     why the version was not reviewed. Plain sentences, no code names."""
@@ -255,11 +325,16 @@ def review_words(record: dict[str, Any], failed: dict[str, str]) -> str:
         )
     elif record["found"]:
         lines.append("An independent review found these problems in what you are about to fix:")
+        found = record["found"]
         lines += [
-            f"- {f['failure_scenario']} A change that would help: {f['fix']}"
-            for f in record["found"]
+            f"- {short_text(f['failure_scenario'], _FINDING_LIMIT)} "
+            f"A change that would help: {short_text(f['fix'], _FIX_LIMIT)}"
+            for f in found[:_FINDINGS_SHOWN]
         ]
+        if len(found) > _FINDINGS_SHOWN:
+            lines.append(f"- and {len(found) - _FINDINGS_SHOWN} more, kept with the known risks")
         lines.append("They stay known risks unless your answer addresses them.")
+        lines.append(CHECK_THE_FINDINGS)
     elif not record.get("stopped") and not failed:
         lines.append("An independent review found no confirmed problem.")
     if record.get("stopped") and not record.get("skipped"):

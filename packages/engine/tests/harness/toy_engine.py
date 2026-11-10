@@ -226,7 +226,10 @@ class ToyCtx:
 
     engine_key = "toy"
 
-    def __init__(self, replies: list[Reply], budget: int = 1_000):
+    def __init__(
+        self, replies: list[Reply], budget: int = 1_000, params: dict[str, Any] | None = None
+    ):
+        self.params = params or {}
         self.llm = ScriptedLLM(replies)
         self.budget = TokenBudget(budget, name="stage")
         self.usage = UsageMeter(budget=self.budget)

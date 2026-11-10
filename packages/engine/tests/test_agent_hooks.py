@@ -1,4 +1,4 @@
-"""The optional ``run_agent`` hooks that let exd and the PI run on the one loop."""
+"""The optional ``run_agent`` hooks that let experiment design and the PI run on the one loop."""
 
 import pytest
 from logos_contract import ModelConfig, ModelRole

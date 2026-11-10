@@ -4,6 +4,7 @@ per red item, every tool call going through the action pipeline."""
 import asyncio
 import inspect
 import json
+import logging
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -14,7 +15,8 @@ from logos_contract.actions import CATALOGUE, ActionType, Level
 from pydantic import BaseModel, Field
 
 from ..agent import AgentLimits, Finish, Tool, run_agent
-from ..context import RunContext
+from ..context import RunContext, RunInterrupted
+from ..redact import scrub
 from ..spec import SpecError
 from .actions import ActionPipeline, InboxKind, Outcome
 from .contract import Actor, ContractItem, ItemState, ItemStatus, Workspace, evaluate
@@ -23,6 +25,8 @@ from .project import PROJECT_TOOL_NAMES, project_tools
 
 if TYPE_CHECKING:
     from .spec import HarnessSpec
+
+logger = logging.getLogger("logos_engine.harness")
 
 
 @dataclass(frozen=True)
@@ -45,7 +49,19 @@ class Repaired(BaseModel):
 BUILTIN_TOOLS = ("read_object", "contract_status", "cannot_repair", *PROJECT_TOOL_NAMES)
 _SHOWN = 2_000  # characters of an object shown in a repair task
 _READ = 8_000  # characters of an object one read returns
+_CODE_CALLS = 3  # calls one item makes by code before its agent task
 _EARLIER = 1_500  # characters of the earlier-attempts section of a repair task
+_RULES = (
+    "The reason, the value and the contract status below are current when this task starts: do "
+    "not read them again. Read an object only when its value is cut or the repair needs another "
+    "one, and call contract_status after a change to see what is still red. The answer is "
+    "accepted only when the item's check passes. If your tools cannot repair it, call "
+    "cannot_repair with the reason, then finish.\n"
+)
+_STANDING = (
+    "The researcher wrote these words when they refused an action of this stage. They stand "
+    "for the whole stage: follow them. When you cannot, say why through cannot_repair.\n"
+)
 _EARLIER_HEADER = "Earlier attempts at this item:"
 _EARLIER_RULE = (
     "Do not repeat an approach that already failed; if no other approach is left, call "
@@ -272,31 +288,51 @@ def _earlier_attempts(notes: Sequence[AttemptNote]) -> str:
     return f"{_EARLIER_HEADER}\n{body}\n{_EARLIER_RULE}\n"
 
 
+def _guidance(ctx: RunContext) -> list[str]:
+    """The research lead's lines of this run (hand-off, directives, known risks to control)."""
+    lines = ctx.params.get("guidance")
+    if not isinstance(lines, list):
+        return []
+    return [line.strip() for line in lines if isinstance(line, str) and line.strip()]
+
+
 def _task(
     spec: "HarnessSpec",
     item: ContractItem,
     status: ItemStatus,
     ws: Workspace,
     notes: Sequence[AttemptNote] = (),
+    guidance: Sequence[str] = (),
+    standing: Sequence[str] = (),
 ) -> str:
     obj = item.covers.partition(".")[0]
     value = ws.get(obj)
-    shown = "(not written yet)" if value is None else _json(value, _SHOWN)
+    if value is None:
+        shown = "(not written yet)"
+    else:
+        shown = _json(value, _SHOWN)
+        total = len(json.dumps(value, ensure_ascii=False, default=str))
+        if total > _SHOWN:
+            shown += f" [cut: {total} characters in all; read_object gives the rest]"
     rows = "\n".join(
         f"- {row['key']}: {row['state']}" + (f" ({row['reason']})" if row["reason"] else "")
         for row in peek(spec.contract, ws)
     )
+    brief = "".join(f"- {line}\n" for line in guidance)
+    words = "".join(f'- "{line}"\n' for line in standing)
+    # The text that is the same in every task comes first, so a provider that caches the start of
+    # a prompt serves it from the cache; what differs per item follows.
     return (
         f"Repair contract item {item.key}.\n"
-        f"Reason it is not met: {status.reason or 'no reason given'}\n"
+        f"{_RULES}"
+        f"Objects in the workspace: {', '.join(_readable(spec, ws)) or 'none yet'}\n"
+        + (f"Guidance from the research lead:\n{brief}" if brief else "")
+        + (f"{_STANDING}{words}" if words else "")
+        + f"Reason it is not met: {status.reason or 'no reason given'}\n"
         f"Field it covers: {item.covers}\n"
         f"Current value of {obj}: {shown}\n"
-        f"Objects in the workspace: {', '.join(_readable(spec, ws)) or 'none yet'}\n"
         f"Contract status:\n{rows}\n"
         f"{_earlier_attempts(notes)}"
-        "Use read_object and contract_status to look before you change anything. The answer is "
-        "accepted only when the item's check passes. If your tools cannot repair it, call "
-        "cannot_repair with the reason, then finish."
     )
 
 
@@ -360,6 +396,7 @@ async def work(
         max_attempts = ctx.settings.item_max_attempts
         wrapped = [_wrapped(ht, action_of(spec, ht.action), pipeline) for ht in spec.tools]
         items = {item.key: item for item in spec.contract}
+        coded: dict[str, list[str]] = {}
         state.status = status
         journal.save()
         while ctx.settings.repair_enabled and not ctx.budget.exhausted:
@@ -383,11 +420,31 @@ async def work(
                 if red is None:
                     break
             item = items[red.key]
+            queued_by_code = (
+                await _call_by_code(ctx, item, red, ws, wrapped, pipeline, coded)
+                if pending is None
+                else None
+            )
+            if queued_by_code is not None:
+                status = refresh(ctx, spec, ws, status)
+                if queued_by_code and status[item.key].state is ItemState.red:
+                    state.waiting[item.key] = queued_by_code
+                state.status = status
+                journal.save()
+                continue
             if pending is None:
                 pending = {
                     "item": item.key,
                     "attempt": state.attempts.get(item.key, 0) + 1,
-                    "task": _task(spec, item, red, ws, state.notes.get(item.key, [])),
+                    "task": _task(
+                        spec,
+                        item,
+                        red,
+                        ws,
+                        state.notes.get(item.key, []),
+                        _guidance(ctx),
+                        ws.researcher_words(),
+                    ),
                     "max_tokens": max(1, allowance - red.spent_tokens),
                     "used_before": ctx.budget.used,
                     "entries_before": len(pipeline.entries()),
@@ -423,6 +480,7 @@ async def work(
             status[item.key] = red.model_copy(update={"spent_tokens": red.spent_tokens + spent})
             status = refresh(ctx, spec, ws, status)
             now = status[item.key]
+            state.cannot_repair = gave_up[-1] if gave_up else ""
             state.notes.setdefault(item.key, []).append(
                 AttemptNote(
                     attempt=pending["attempt"],
@@ -451,15 +509,60 @@ async def work(
             cause = _stuck_cause(gave_up, now, allowance, pending["attempt"], max_attempts)
             if queued and now.state is ItemState.red:
                 state.waiting[item.key] = queued
+            elif cause and item.last_resort is not None and item.last_resort(ws):
+                status = refresh(ctx, spec, ws, status)
             elif cause:
                 reason = gave_up[-1] if gave_up else now.reason
                 stuck = now.model_copy(update={"state": ItemState.needs_you, "reason": reason})
                 _emit_change(ctx, now, stuck)
                 status[item.key] = stuck
-                pipeline.add_needs_you(item.key, reason, cause, state.tried[item.key])
+                pipeline.add_needs_you(
+                    item.key,
+                    item.plain_label,
+                    gave_up[-1] if gave_up else "",
+                    now.reason,
+                    cause,
+                    item.if_stuck,
+                )
             state.status = status
             journal.save()
     return status
+
+
+async def _call_by_code(
+    ctx: RunContext,
+    item: ContractItem,
+    red: ItemStatus,
+    ws: Workspace,
+    tools: Sequence[Tool[Any]],
+    pipeline: ActionPipeline,
+    coded: dict[str, list[str]],
+) -> list[str] | None:
+    """Make the call the item names for itself (``ContractItem.by_code``) instead of starting an
+    agent task. ``None`` when no call was made; else the actions this call queued for the away
+    researcher. A call that fails leaves the item red, and the item gets its agent task."""
+    if item.by_code is None:
+        return None
+    earlier = coded.setdefault(item.key, [])
+    if len(earlier) >= _CODE_CALLS or red.reason in earlier:
+        return None
+    call = item.by_code(ws)
+    if call is None:
+        return None
+    name, args = call
+    tool = next((t for t in tools if t.name == name), None)
+    if tool is None:
+        raise SpecError(f"item {item.key!r} makes its call with {name!r}, which is not a tool")
+    earlier.append(red.reason)
+    before = len(pipeline.entries())
+    try:
+        await tool.run(ctx, args)
+    except RunInterrupted:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the item stays red and its agent task reads why
+        logger.warning("%s: the call %s failed: %s", item.key, name, scrub(f"{exc!r}"))
+        return []
+    return sorted({e.action for e in pipeline.entries()[before:] if e.outcome is Outcome.queued})
 
 
 def _release_answered(

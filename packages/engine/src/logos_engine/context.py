@@ -19,8 +19,6 @@ from logos_contract import (
     REVISION_DIFF,
     REVISION_RESPONSE,
     ArtifactRef,
-    BundleSeal,
-    BundleSealed,
     DatasetImport,
     EnvelopeEntry,
     EnvelopeReceipt,
@@ -44,8 +42,8 @@ from logos_contract import (
     UnsealRequest,
     UnsealResult,
 )
-from logos_contract.activity import CONTENT_RESET, ContentPayload, ContentReset
-from pydantic import BaseModel, SecretStr
+from logos_contract.activity import ContentPayload
+from pydantic import BaseModel, Field, SecretStr
 
 from .budget import TokenBudget
 from .host import DirectoryLogStore, claim
@@ -311,6 +309,8 @@ REVISION_DIFF_FILE = "revision_diff.json"
 REVISION_RESPONSE_FILE = "revision_response.json"
 # (name, schema id, bytes, primary) -> the Platform artifact id. Bound by the runner.
 Uploader = Callable[[str, str, bytes, bool], Awaitable[str]]
+# (output name, bytes): delivers a declared output of the step now. Bound by the runner.
+Deliverer = Callable[[str, bytes], Awaitable[None]]
 MAX_ASKS = 3  # per step
 ASKED_FILE = "asked.json"
 
@@ -325,6 +325,9 @@ class Answer(BaseModel):
     label: str
     text: str  # what the researcher typed; empty unless they chose ``other``
     by: Literal["researcher", "agent"]
+    #: What the researcher sent with the answer beyond a choice (a step's own decisions, such as
+    #: edits to what it showed); empty when they only chose.
+    params: dict[str, Any] = Field(default_factory=dict)
 
 
 OTHER_OPTION = AskOption(id="other", label="None of these: type the answer")
@@ -374,6 +377,7 @@ class RunContext:
         self.new_assumptions: list[Assumption] = []
         self._uploader: Uploader | None = None
         self._platform: PlatformClient | None = None
+        self._deliverer: Deliverer | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._asker: Asker | None = None
         self._ask_close: Callable[[], None] | None = None
@@ -390,9 +394,16 @@ class RunContext:
         allowed = self._max_loops.get((self.step_key, target), 0)
         return max(0, allowed - self._store.record.loops.get(f"{self.step_key}->{target}", 0))
 
-    def bind_uploader(self, uploader: Uploader, loop: asyncio.AbstractEventLoop) -> None:
-        """Runner only: where ``upload`` sends artifacts, and the loop that owns the HTTP client."""
+    def bind_uploader(
+        self,
+        uploader: Uploader,
+        loop: asyncio.AbstractEventLoop,
+        deliverer: Deliverer | None = None,
+    ) -> None:
+        """Runner only: where ``upload`` sends artifacts, where ``deliver`` sends outputs, and the
+        loop that owns the HTTP client."""
         self._uploader = uploader
+        self._deliverer = deliverer
         self._loop = loop
 
     def bind_platform(self, platform: PlatformClient) -> None:
@@ -572,12 +583,6 @@ class RunContext:
         code."""
         return self._blocking(self.import_dataset(body))
 
-    async def seal_bundles(self, seal: BundleSeal) -> BundleSealed:
-        """Seal the digests of a coding agent's bundles through the Platform."""
-        platform = self._require_platform("seal_bundles")
-        self.checkpoint()
-        return await platform.seal_bundles(seal)
-
     async def envelope_post(self, entry: EnvelopeEntry) -> EnvelopeReceipt:
         """Put one program result into the Platform's envelope; ``EnvelopeRefused`` on a 409."""
         platform = self._require_platform("envelope_post")
@@ -613,6 +618,23 @@ class RunContext:
         if self._platform is None:
             raise RuntimeError(f"{what} is only available while a run is being driven")
         return self._platform
+
+    async def deliver(self, name: str) -> None:
+        """Upload ``name``, an output this step wrote with ``write``, now instead of when the step
+        ends, so a viewer sees it while the step runs. It goes up as a delivered output does:
+        each new content of the name as its next version, content its last upload carried not
+        again. An upload the Platform cannot take does not stop the step; the output goes up
+        when it is delivered next. The run's primary artifact goes up only when it publishes."""
+        if name not in self._written:
+            raise StepError("OUTPUT_NOT_WRITTEN", f"{name!r} is not an output this step wrote")
+        if self._deliverer is None:
+            raise RuntimeError("deliver is only available while a run is being driven")
+        self.checkpoint()
+        await self._deliverer(name, self._store.read_output(self.step_key, name))
+
+    def deliver_blocking(self, name: str) -> None:
+        """``deliver`` for sync steps (run in a worker thread); never call it from async code."""
+        self._blocking(self.deliver(name))
 
     def _blocking(self, call: Coroutine[Any, Any, _T]) -> _T:
         if self._loop is None:
@@ -667,46 +689,18 @@ class RunContext:
         except Exception:  # noqa: BLE001 - a content event never fails the run
             logger.exception("content event %s was not sent", payload.KIND)
 
-    def content_reset(self, scope: str, *, step_key: str | None = None) -> None:
-        """The work of ``scope`` is being redone: withdraw its items. Nothing is sent when no
-        item of ``scope`` was sent."""
-        try:
-            sent = self._sent_content()
-            stale = [slot for slot in sent if slot[0] == scope]
-            if not stale:
-                return
-            for slot in stale:
-                del sent[slot]
-            body = ContentReset(key="reset", scope=scope).model_dump(mode="json")
-            self._record_activity(
-                f"{self._engine_key}.{CONTENT_RESET}", body, f"Redoing {scope}", step_key=step_key
-            )
-        except Exception:  # noqa: BLE001 - a content event never fails the run
-            logger.exception("content reset of %s was not sent", scope)
-
-    def content_keys(self, scope: str) -> set[str]:
-        """The keys of the items of ``scope`` this run has sent and not withdrawn."""
-        try:
-            return {key for s, key in self._sent_content() if s == scope}
-        except Exception:  # noqa: BLE001 - content never fails the run
-            logger.exception("content of %s could not be read", scope)
-            return set()
-
     def _sent_content(self) -> dict[tuple[str, str], str]:
         """What this run already sent, rebuilt from its event log after a restart."""
         if self._content_sent is None:
             sent: dict[tuple[str, str], str] = {}
-            prefix, reset = f"{self._engine_key}.", f"{self._engine_key}.{CONTENT_RESET}"
+            prefix = f"{self._engine_key}."
             for event in self._store.events(0, 10**9):
                 if event.event_class != EventClass.activity or not event.type.startswith(prefix):
                     continue
                 scope, key = event.payload.get("scope"), event.payload.get("key")
                 if not isinstance(scope, str) or not isinstance(key, str):
                     continue
-                if event.type == reset:
-                    sent = {slot: d for slot, d in sent.items() if slot[0] != scope}
-                else:
-                    sent[(scope, key)] = sha256(encode(event.payload))
+                sent[(scope, key)] = sha256(encode(event.payload))
             self._content_sent = sent
         return self._content_sent
 
@@ -957,6 +951,7 @@ class RunContext:
             label=labels.get(option_id, OTHER_OPTION.label),
             text=given.text or "",
             by="researcher",
+            params=dict(given.params),
         )
 
     def _read_asked(self) -> list[dict[str, Any]]:

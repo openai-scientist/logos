@@ -1,7 +1,7 @@
 from logos_contract.actions import CATALOGUE, ActionType, PermissionPolicy, Presence
 
-from logos_engine.context import Answer
 from logos_engine.harness import ActionPipeline, Actor, Checkpoint, InboxKind, Outcome
+from logos_engine.harness.actions import MAX_REFUSALS
 
 
 def _action(group: str) -> ActionType:
@@ -17,17 +17,6 @@ def _mark(ran: list):
 
 async def _noop():
     return None
-
-
-class _Counting:
-    calls = 0
-
-    async def __call__(self):
-        self.calls += 1
-
-
-def _answer(option_id: str) -> Answer:
-    return Answer(option_id=option_id, label=option_id, text="", by="researcher")
 
 
 async def test_away_must_ask_queues_and_does_not_run(pipeline_away):
@@ -51,13 +40,6 @@ async def test_do_then_review_runs_and_adds_a_review_item(pipeline_milestones):
     assert pipeline_milestones.inbox()[-1].kind is InboxKind.review_batch
 
 
-async def test_overturn_marks_entry_and_never_reruns(pipeline_milestones):
-    counting = _Counting()
-    await pipeline_milestones.submit(_action("content_judgment"), {}, Actor.agent, counting)
-    pipeline_milestones.overturn(0, _answer("reject"))
-    assert pipeline_milestones.entries()[0].overturned and counting.calls == 1
-
-
 async def test_present_must_ask_runs_only_on_approval(pipeline, ctx):
     ran: list = []
     ctx.replies = ["approve", "reject"]
@@ -65,6 +47,34 @@ async def test_present_must_ask_runs_only_on_approval(pipeline, ctx):
     assert await pipeline.submit(action, {}, Actor.agent, _mark(ran)) is Outcome.done
     assert await pipeline.submit(action, {}, Actor.agent, _mark(ran)) is Outcome.refused
     assert ran == [1] and len(ctx.asked) == 2
+
+
+async def test_a_typed_refusal_keeps_the_words_for_the_agent_and_the_log(pipeline, ctx):
+    ctx.replies = ["other"]
+    ctx.texts = ["Drop the last covariate"]
+    action = CATALOGUE["hypothesis.select_set"]
+    assert await pipeline.submit(action, {}, Actor.agent, _noop) is Outcome.refused
+    entry = pipeline.entries()[-1]
+    assert entry.typed == "Drop the last covariate"
+    assert '"Drop the last covariate"' in entry.reason and "call again" in entry.reason
+
+
+async def test_a_refused_action_is_asked_again_a_bounded_number_of_times(pipeline, ctx):
+    ctx.replies = ["reject"] * 5
+    action = CATALOGUE["hypothesis.select_set"]
+    outcomes = [await pipeline.submit(action, {}, Actor.agent, _noop) for _ in range(5)]
+    assert outcomes == [Outcome.refused] * 5
+    assert len(ctx.asked) == MAX_REFUSALS + 1
+    assert "not asked again" in pipeline.entries()[-1].reason
+
+
+async def test_an_approval_after_a_revision_runs_the_action(pipeline, ctx):
+    ctx.replies = ["reject", "approve"]
+    ran: list = []
+    action = CATALOGUE["hypothesis.select_set"]
+    assert await pipeline.submit(action, {}, Actor.agent, _mark(ran)) is Outcome.refused
+    assert await pipeline.submit(action, {}, Actor.agent, _mark(ran)) is Outcome.done
+    assert ran == [1]
 
 
 async def test_user_actor_is_not_asked(pipeline, ctx):
@@ -184,3 +194,34 @@ async def test_an_action_without_a_checkpoint_keeps_the_old_words(ctx, ws):
     )
     await pipeline.submit(action, {"ids": [1]}, Actor.agent, _noop)
     assert ctx.asked[-1] == 'Allow hypothesis.select_set {"ids": [1]}?'
+
+
+async def test_a_stage_ends_with_a_gap_for_an_action_the_researcher_kept_refusing(pipeline, ctx):
+    from logos_engine.harness.journal import HarnessState
+    from logos_engine.harness.spec import _gaps
+
+    ctx.replies = ["other", "approve"]
+    ctx.texts = ["use a smaller set"]
+    action = CATALOGUE["hypothesis.select_set"]
+    await pipeline.submit(action, {}, Actor.agent, _noop)
+    assert _gaps(HarnessState(entries=pipeline.entries())) == [
+        "select set: the researcher did not approve it, so it did not happen. "
+        'Their words: "use a smaller set"'
+    ]
+    await pipeline.submit(action, {}, Actor.agent, _noop)
+    assert _gaps(HarnessState(entries=pipeline.entries())) == []
+
+
+async def test_an_action_runs_knowing_who_answered_for_it(pipeline, ctx):
+    from logos_engine.harness import answered_by
+
+    seen: list[str] = []
+
+    async def run():
+        seen.append(answered_by())
+
+    action = CATALOGUE["hypothesis.select_set"]
+    ctx.replies = ["approve"]
+    await pipeline.submit(action, {}, Actor.agent, run)
+    await pipeline.submit(action, {}, Actor.user, run)
+    assert seen == ["researcher", "researcher"] and answered_by() == "agent"

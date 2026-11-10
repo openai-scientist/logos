@@ -25,6 +25,24 @@ class AttemptNote(BaseModel):
     note: str = ""
 
 
+class StageReview(BaseModel):
+    """The question at the end of the stage and what the researcher answered."""
+
+    #: Times the researcher sent the stage back with a note.
+    rounds: int = 0
+    #: Every note the researcher gave, oldest first.
+    notes: list[str] = Field(default_factory=list)
+    #: The researcher answered, or no question was due: nothing more is asked.
+    closed: bool = False
+    #: The researcher's own reply accepted the stage. Never set by an assumed answer.
+    accepted: bool = False
+    #: Notes the stage could not act on, as gaps for the hand-off.
+    gaps: list[str] = Field(default_factory=list)
+    #: What the researcher answered about each item the agent could not repair, by item key:
+    #: ``left as a gap`` for an accept, else the note they gave.
+    item_answers: dict[str, str] = Field(default_factory=dict)
+
+
 class HarnessState(BaseModel):
     versions: dict[str, list[Any]] = Field(default_factory=dict)
     user_puts: list[str] = Field(default_factory=list)
@@ -45,7 +63,11 @@ class HarnessState(BaseModel):
     #: Red items whose last repair task queued an action for the away researcher, with the
     #: actions: they get no new task in this run, since only the researcher's answer can help.
     waiting: dict[str, list[str]] = Field(default_factory=dict)
+    #: The reason of the agent's latest ``cannot_repair`` call in this stage; empty when its latest
+    #: repair task did not give up. The next question to the researcher shows it.
+    cannot_repair: str = ""
     review: dict[str, Any] | None = None
+    stage_review: StageReview | None = None
 
 
 class Journal:

@@ -345,6 +345,16 @@ def test_on_call_reports_cached_tokens():
     assert calls[-1]["tokens_cached"] == 5
 
 
+@pytest.mark.parametrize("name", ["cache_read_input_tokens", "prompt_cache_hit_tokens"])
+def test_on_call_reads_the_cache_count_a_gateway_reports_at_the_top_of_the_usage_block(name):
+    calls = []
+    body = {**OK_BODY, "usage": {**OK_BODY["usage"], name: 6}}
+    client(lambda request: httpx.Response(200, json=body), on_call=calls.append).complete(
+        MESSAGES, [TOOL]
+    )
+    assert calls[-1]["tokens_cached"] == 6
+
+
 @pytest.mark.parametrize(
     ("usage", "expected"),
     [
@@ -552,3 +562,28 @@ def test_an_unmetered_call_charges_nothing_and_its_reply_holds_the_attempt():
     assert only["tokens"] == 10 and only["usage_bound"] is None and only["status"] == "success"
     c.complete(MESSAGES, [TOOL])  # the default call is metered
     assert usage.total == 10
+
+
+def test_usage_without_a_cache_field_has_unknown_cached_tokens():
+    calls = []
+    client(lambda request: httpx.Response(200, json=OK_BODY), on_call=calls.append).complete(
+        MESSAGES, [TOOL]
+    )
+    assert calls[-1]["tokens_cached"] is None
+    assert llm_module.reply_from_body(OK_BODY).usage.cached_tokens is None
+
+
+def test_a_reported_zero_cache_count_stays_zero():
+    body = {**OK_BODY, "usage": {**OK_BODY["usage"], "prompt_tokens_details": {"cached_tokens": 0}}}
+    assert llm_module.reply_from_body(body).usage.cached_tokens == 0
+
+
+def test_usage_keys_are_logged_once_without_values(caplog):
+    body = {**OK_BODY, "usage": {**OK_BODY["usage"], "odd_cache_field": 987654}}
+    api = client(lambda request: httpx.Response(200, json=body))
+    with caplog.at_level("INFO", logger="logos_engine.llm"):
+        api.complete(MESSAGES, [TOOL])
+        api.complete(MESSAGES, [TOOL])
+    lines = [r.getMessage() for r in caplog.records if "usage keys" in r.getMessage()]
+    assert len(lines) == 1
+    assert "odd_cache_field" in lines[0] and "987654" not in lines[0]

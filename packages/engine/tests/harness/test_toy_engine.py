@@ -1,9 +1,19 @@
+import json
 from dataclasses import replace
+from typing import Any
 
 import pytest
+from logos_contract.base import Severity
 
 from logos_engine import BudgetExhausted, SpecError, StageCapReached
-from logos_engine.harness import HarnessTool, Reviewer, no_fix, object_guard, to_engine_spec
+from logos_engine.harness import (
+    HarnessFinding,
+    HarnessTool,
+    Reviewer,
+    no_fix,
+    object_guard,
+    to_engine_spec,
+)
 from logos_engine.testing import EngineHarness, FakeLLMFactory, tool_reply
 
 from .toy_engine import (
@@ -245,3 +255,75 @@ async def test_a_stage_cap_reached_in_the_work_step_still_writes_the_handoff_and
         "token cap 450 reached before step review",
     ]
     assert reviews == []  # no reviewer ran, and none could call the model
+
+
+# -- the review reaches the Platform ----------------------------------------------------------
+
+
+def _review_findings(h) -> list[dict]:
+    """The `review.findings/v1` documents the Platform received, in upload order."""
+    return [
+        json.loads(content)
+        for meta, content in h.platform.artifacts.values()
+        if meta.schema_id == "review.findings/v1"
+    ]
+
+
+async def _major(ctx: Any, obj: Any) -> list[HarnessFinding]:
+    return [
+        HarnessFinding(
+            category="wording",
+            severity=Severity.major,
+            anchor="greeting.text",
+            evidence="the text is short",
+            failure_scenario="a reader may find the greeting curt",
+            fix="say more",
+        )
+    ]
+
+
+async def _published_review(tmp_path, spec) -> dict:
+    async with EngineHarness(
+        to_engine_spec(spec), tmp_path, client_factory=_factory(GOOD_REPLIES)
+    ) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "published")
+        await h.wait_delivered(run)
+        (report,) = _review_findings(h)
+    return report
+
+
+async def test_a_known_risk_is_published_as_one_open_blocking_finding(tmp_path):
+    report = await _published_review(tmp_path, TOY_REVIEW_LEFT_OPEN)
+    (finding,) = report["findings"]
+    assert report["passed"] is False
+    assert (finding["severity"], finding["open"], finding["author"]) == (
+        "blocking",
+        True,
+        "reviewer",
+    )
+    assert finding["anchor"]["locator"] == "greeting.text"
+    assert finding["kind"] == "fix"
+    assert "a reader sees no sign the greeting was chosen" in finding["issue"]
+    assert report["reviewed_artifact_id"]
+
+
+async def test_a_stage_with_no_fix_publishes_its_blocking_finding_as_needing_evidence(tmp_path):
+    report = await _published_review(tmp_path, replace(TOY_REVIEW_LEFT_OPEN, fix=no_fix))
+    (finding,) = report["findings"]
+    assert (finding["severity"], finding["kind"]) == ("blocking", "needs_evidence")
+
+
+async def test_a_repaired_blocking_finding_is_not_published_as_open(tmp_path):
+    report = await _published_review(tmp_path, TOY_REVIEW_FIXED)
+    assert report["findings"] == [] and report["passed"] is True
+
+
+async def test_a_major_finding_is_published_with_the_reviewers_severity(tmp_path):
+    spec = replace(
+        TOY_WITH_REVIEW, reviewers=[Reviewer("wording", frozenset({"wording"}), _major, _verify)]
+    )
+    report = await _published_review(tmp_path, spec)
+    (finding,) = report["findings"]
+    assert (finding["severity"], finding["open"]) == ("major", True)
+    assert report["passed"] is True

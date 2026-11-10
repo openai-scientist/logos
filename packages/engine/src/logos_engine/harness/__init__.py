@@ -8,6 +8,7 @@ from .actions import (
     InboxItem,
     InboxKind,
     Outcome,
+    answered_by,
 )
 from .checkpoint import Checkpoint
 from .contract import (
@@ -40,6 +41,7 @@ from .review import (
     ReviewOutcome,
     Verification,
     review_loop,
+    short_text,
 )
 from .spec import HarnessSettings, HarnessSpec, to_engine_spec
 
@@ -68,6 +70,7 @@ __all__ = [
     "Verification",
     "Workspace",
     "agent_fix",
+    "answered_by",
     "bound_workspace",
     "bound_tools",
     "current_tools",
@@ -84,6 +87,7 @@ __all__ = [
     "project_tools",
     "references_resolve",
     "review_loop",
+    "short_text",
     "to_engine_spec",
     "work",
 ]

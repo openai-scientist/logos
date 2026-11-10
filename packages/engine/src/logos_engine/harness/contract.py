@@ -65,6 +65,21 @@ class Workspace:
         """Every version of ``name``, oldest first."""
         return list(self._versions.get(name, []))
 
+    def researcher_words(self, action: str | None = None) -> list[str]:
+        """What the researcher typed when they did not approve an action of this stage, oldest
+        first and without repeats; only those about ``action`` when it is given. They stand as
+        instructions for the rest of the stage: the decision log keeps them through a pause, a
+        restart and a send-back. Empty without a journal."""
+        if self._journal is None:
+            return []
+        return list(
+            dict.fromkeys(
+                e.typed
+                for e in self._journal.state.entries
+                if e.typed and (action is None or e.action == action)
+            )
+        )
+
     def take_user_put(self, name: str) -> bool:
         """True once after a user put on ``name``."""
         if name in self._user_puts:
@@ -99,6 +114,26 @@ class ContractItem:
     check: Callable[[Workspace], CheckResult]
     #: Items that must be met (green or not applicable) before this one gets a repair task.
     requires: tuple[str, ...] = ()
+    #: The one tool call (tool name, arguments) that alone makes this red item met, when the
+    #: workspace holds everything that call needs and the call takes no judgment: no choice of
+    #: the model changes its result. ``None`` when there is no such call. The loop makes the call
+    #: through the action pipeline before it starts an agent task, so the permission level of the
+    #: action still holds. It is made at most three times per item, and not again while the
+    #: item is red for the same reason.
+    by_code: Callable[[Workspace], tuple[str, BaseModel] | None] | None = None
+    #: What the researcher calls this item, as a noun phrase that follows "finish" ("the cleaning
+    #: recipe"). Empty: the key with spaces for underscores.
+    label: str = ""
+    #: What it means for the researcher that this item stays unmet, in plain words. It joins the
+    #: question about the item.
+    if_stuck: str = ""
+    #: What code does when the repair of this red item has ended, before the researcher is asked.
+    #: True when it changed the workspace, so the item is checked again.
+    last_resort: Callable[[Workspace], bool] | None = None
+
+    @property
+    def plain_label(self) -> str:
+        return self.label or self.key.replace("_", " ")
 
 
 class ItemStatus(BaseModel):

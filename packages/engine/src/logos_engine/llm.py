@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import random
 import time
 from collections.abc import Callable
@@ -21,6 +22,8 @@ from .agent import Reply, ToolCall, Usage
 from .context import StepError
 from .provider import ProviderMalformed, ProviderRejected, ProviderUnavailable
 from .spec import SpecError
+
+log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from logos_contract import ModelConfig, ModelRole
@@ -222,6 +225,11 @@ def _usage_of(raw: object) -> Usage | None:
         return None
     details = raw.get("prompt_tokens_details") or raw.get("input_tokens_details")
     cached = _count(details.get("cached_tokens")) if isinstance(details, dict) else None
+    if cached is None:  # gateways that report the cache at the top of the block
+        for name in ("cache_read_input_tokens", "prompt_cache_hit_tokens"):
+            cached = _count(raw.get(name))
+            if cached is not None:
+                break
     return Usage(input_tokens=tokens_in, output_tokens=tokens_out, cached_tokens=cached)
 
 
@@ -262,6 +270,7 @@ class OpenAIClient:
         self.recorder = recorder
         self.max_attempts = cfg.max_retries + 1  # the default; ``complete(max_attempts=)`` per call
         self.checkpoint: Callable[[], None] | None = None
+        self._usage_keys_logged = False
         self._http = httpx.Client(
             timeout=cfg.timeout_sec,
             transport=transport,
@@ -449,6 +458,15 @@ class OpenAIClient:
                 continue  # reported usage was charged when it arrived; a 4xx counts zero
             self.usage.assume(self.role, attempt["tokens"], attempt["usage_bound"])
 
+    def _log_usage_keys(self, body: Any) -> None:
+        """Log the field names of the provider's usage block once: names only, never values."""
+        if self._usage_keys_logged:
+            return
+        raw = body.get("usage") if isinstance(body, dict) else None
+        if isinstance(raw, dict):
+            self._usage_keys_logged = True
+            log.info("provider usage keys: %s", sorted(str(key) for key in raw))
+
     def _success(
         self, response: httpx.Response, started: float, metered: bool, note, attempts: list[dict]
     ) -> Reply:
@@ -464,6 +482,7 @@ class OpenAIClient:
             note(response.status_code, response.text[:2000])
             raise ProviderMalformed(f"malformed model response: {exc!r}") from exc
         note(response.status_code, body)
+        self._log_usage_keys(body)
         usage = reply.usage
         if metered:
             if self.usage is not None and usage is not None:

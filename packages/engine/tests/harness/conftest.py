@@ -17,6 +17,7 @@ class FakeCtx:
         self.emitted: list[tuple[str, dict[str, Any]]] = []
         self.asked: list[str] = []
         self.replies = list(replies or [])
+        self.texts: list[str] = []  # what the researcher types with each reply, in order
 
     def write(self, name: str, value: Any) -> None:
         self.writes[name] = value
@@ -36,7 +37,8 @@ class FakeCtx:
     ) -> Answer:
         self.asked.append(question)
         option_id = self.replies.pop(0) if self.replies else recommended
-        return Answer(option_id=option_id, label=option_id, text="", by="researcher")
+        text = self.texts.pop(0) if self.texts else ""
+        return Answer(option_id=option_id, label=option_id, text=text, by="researcher")
 
 
 @pytest.fixture

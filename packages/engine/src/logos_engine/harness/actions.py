@@ -4,6 +4,7 @@ a decision log entry and, when the researcher should look at it, an inbox item."
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -11,8 +12,8 @@ from typing import TYPE_CHECKING, Any
 from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
 
-from ..context import Answer, AskOption
-from .checkpoint import Checkpoint, render, words
+from ..context import AskOption
+from .checkpoint import Checkpoint, plain_note, render, words
 from .contract import Actor, Workspace
 from .host import HarnessHost
 from .permissions import effective_level, floor_note
@@ -24,6 +25,21 @@ Guard = Callable[[ActionType, dict[str, Any]], str | None]  # a refusal reason, 
 
 APPROVE = "approve"
 REJECT = "reject"
+#: How many times the researcher may refuse the same action before it is not asked again: the
+#: first call and this many revised ones.
+MAX_REFUSALS = 2
+#: The start of the reason of an action the researcher did not approve.
+NOT_APPROVED = "the researcher did not approve"
+
+
+_answered_by: ContextVar[str] = ContextVar("answered_by", default="agent")
+
+
+def answered_by() -> str:
+    """Who gave the answer that let the running action go on: ``researcher`` when the researcher
+    approved it after seeing it (or does it themselves), ``agent`` when no researcher answered, as
+    when a default stands in. A tool that records a statement as the researcher's reads this."""
+    return _answered_by.get()
 
 
 class Outcome(StrEnum):
@@ -41,7 +57,8 @@ class DecisionEntry(BaseModel):
     args_digest: str
     outcome: Outcome
     reason: str = ""
-    overturned: bool = False
+    #: What the researcher typed when they did not approve.
+    typed: str = ""
     at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
@@ -143,11 +160,22 @@ class ActionPipeline:
         plain words for the researcher; without it they see the action and its arguments."""
         level = effective_level(action, self._policy, self._stage_key, hint)
         note = floor_note(action, self._policy)
+        by = "researcher" if actor is Actor.user else "agent"
         for guard in self._guards:
             reason = guard(action, args)
             if reason:
                 return self._finish(action, level, args, actor, Outcome.refused, reason)
         if level is Level.must_ask and actor is not Actor.user:
+            if self._refusals(action) > MAX_REFUSALS:
+                return self._finish(
+                    action,
+                    level,
+                    args,
+                    actor,
+                    Outcome.refused,
+                    f"the researcher refused this {MAX_REFUSALS + 1} times, so it is not asked "
+                    "again; call finish",
+                )
             notes = await self._before_ask(action) if self._before_ask is not None else ""
             if self._policy.presence is Presence.away:
                 self._add_item(InboxKind.question, action, args, blocks, text, notes)
@@ -165,18 +193,33 @@ class ActionPipeline:
                 counted=False,
             )
             if answer.option_id != APPROVE:
-                return self._finish(action, level, args, actor, Outcome.refused, "not approved")
-        await run()
+                typed = answer.text.strip()
+                reason = (
+                    f'{NOT_APPROVED} this and wrote: "{typed}". Change your call to follow '
+                    "these words and call again"
+                    if typed
+                    else f"{NOT_APPROVED} this"
+                )
+                return self._finish(action, level, args, actor, Outcome.refused, reason, typed)
+            by = answer.by
+        token = _answered_by.set(by)
+        try:
+            await run()
+        finally:
+            _answered_by.reset(token)
         if level is Level.do_then_review:
             self._add_item(InboxKind.review_batch, action, args, blocks, text)
         return self._finish(action, level, args, actor, Outcome.done, note)
 
-    def overturn(self, entry_index: int, answer: Answer) -> None:
-        """Record that the researcher rejected an action that already ran. The action is never
-        run again; undoing its effect is the caller's step."""
-        if answer.option_id != APPROVE:
-            self._entries[entry_index].overturned = True
-            self._save()
+    def _refusals(self, action: ActionType) -> int:
+        """How many times the researcher has refused this action."""
+        return sum(
+            1
+            for e in self._entries
+            if e.action == action.name
+            and e.outcome is Outcome.refused
+            and e.reason.startswith(NOT_APPROVED)
+        )
 
     def _finish(
         self,
@@ -186,6 +229,7 @@ class ActionPipeline:
         actor: Actor,
         outcome: Outcome,
         reason: str = "",
+        typed: str = "",
     ) -> Outcome:
         entry = DecisionEntry(
             action=action.name,
@@ -196,6 +240,7 @@ class ActionPipeline:
             args_digest=_digest(args),
             outcome=outcome,
             reason=reason,
+            typed=typed,
         )
         self._entries.append(entry)
         self._save()
@@ -228,7 +273,7 @@ class ActionPipeline:
             why=(
                 "It needs your approval and you were away."
                 if asking
-                else "It ran on its own; reject it to overturn it."
+                else "It ran on its own; you can send the stage back when it ends."
             ),
             blocks=list(blocks),
         )
@@ -242,6 +287,8 @@ class ActionPipeline:
         asking: bool,
         notes: str = "",
     ) -> str:
+        if asking and (history := self._history(action)):
+            notes = f"{notes}\n{history}" if notes else history
         checkpoint = self._checkpoints.get(action.name)
         if checkpoint is not None:
             content = text or words(args)
@@ -252,24 +299,54 @@ class ActionPipeline:
         question = f"Allow {shown}?" if asking else f"Review {shown}"
         return f"{question}\n{notes}" if notes else question
 
-    def add_needs_you(self, item_key: str, reason: str, cause: str, tried: Sequence[str]) -> None:
-        """Ask the researcher about a contract item the run could not repair; ``cause`` says why
-        the run stopped trying. Such an item is ``must_ask`` at every preset: the run never
-        settles it alone."""
-        tools = ", ".join(tried) if tried else "none"
+    def _history(self, action: ActionType) -> str:
+        """What the researcher wrote when they refused this action before, and why the agent's
+        latest repair task said it could not meet the request: the researcher sees that their
+        words were heard and what came of them."""
+        lines: list[str] = []
+        same = (e.typed for e in self._entries if e.action == action.name and e.typed)
+        if written := list(dict.fromkeys(same)):
+            lines.append("You wrote earlier: " + "; ".join(f'"{w}"' for w in written))
+        reason = self._journal.state.cannot_repair if self._journal else ""
+        if note := plain_note(reason):
+            lines.append(f"The agent said it could not do this: {note}")
+        return "\n".join(lines)
+
+    def add_needs_you(
+        self,
+        item_key: str,
+        label: str,
+        note: str,
+        missing: str,
+        cause: str,
+        if_stuck: str = "",
+    ) -> None:
+        """Ask the researcher about a contract item the run could not repair. The question is
+        written here: ``label`` names the item in plain words, ``note`` (what the agent said) and
+        ``missing`` (what the check found) are shown only when they hold no word of the code, each
+        behind a prefix that names the speaker. ``cause`` says why the run stopped trying, and
+        ``if_stuck`` what that means for the researcher. The tools tried stay in the journal. Such
+        an item is ``must_ask`` at every preset: the run never settles it alone."""
+        question = f"The agent could not finish {label}."
+        if shown := plain_note(note):
+            question += f" The agent's note: {shown}"
+        elif shown := plain_note(missing):
+            question += f" What is missing: {shown}"
+        if if_stuck:
+            question += f" {if_stuck}"
         self._publish(
             InboxItem(
                 id=self._next_id(),
                 kind=InboxKind.needs_you,
                 action=f"{self._stage_key}.repair",
                 object_ref=item_key,
-                question=f"Item {item_key} is not met: {reason}",
+                question=question,
                 options=[
                     AskOption(id="fix", label="I will fix it"),
                     AskOption(id="leave", label="Leave it as a gap"),
                 ],
                 recommended="fix",
-                why=f"{cause} Tools tried: {tools}.",
+                why=cause,
                 blocks=[item_key],
             )
         )

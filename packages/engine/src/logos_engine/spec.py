@@ -67,12 +67,14 @@ StepFn = Callable[["RunContext"], "StepResult | Awaitable[StepResult]"]
 
 @dataclass(frozen=True)
 class Step:
-    """``run`` may be sync (runs in a thread) or async."""
+    """``run`` may be sync (runs in a thread) or async. ``retryable`` allows one retry after an
+    exception."""
 
     key: str
     label: str
     phase: Phase
     run: StepFn
+    retryable: bool = False
 
 
 # question: (prompt, options) with the first option as the default.
@@ -109,12 +111,17 @@ class EngineSpec:
     max_loops: Mapping[tuple[str, str], int] = field(default_factory=dict)
     gates: Sequence[GateSpec] = ()
     input_schemas: Sequence[str] = ()
+    # The inputs without which a run cannot start; the Platform checks them at accept.
+    required_input_schemas: Sequence[str] = ()
     profiles: Sequence[ResearchProfile] = (ResearchProfile(),)
     integrations: Sequence[str] = ()
     optional_integrations: Sequence[str] = ()
     activity_types: Sequence[str] = ()
     feedback_schemas: Sequence[str] = ()
     auto_revision: bool = False
+    # Upload each declared output but the primary as soon as the step that wrote it is done, and
+    # again when a rerun changes it; False uploads them once, when the run publishes.
+    deliver_each_step: bool = False
     reuses_prior_run: bool = False
     # Engine state outside the steps, copied after the engine copied the finished steps of the
     # prior run: (prior run dir, new run dir, prior run id, new run id). None means none.
@@ -131,6 +138,10 @@ class EngineSpec:
     # steps reused from a prior run), with the step key: the engine sends that step's content
     # events again (``RunContext.content`` drops what this run already sent). None: no replay.
     replay: Callable[[RunContext, str], Awaitable[None]] | None = None
+    # Where a run ends early, by its settings: the step after which it publishes and the output
+    # that is then its primary artifact. None (or a hook that returns None) runs every step and
+    # publishes ``primary_artifact``.
+    early_end: Callable[[RunContext], tuple[str, str] | None] | None = None
 
     def __post_init__(self) -> None:
         self.steps = tuple(self.steps)
@@ -204,6 +215,8 @@ class EngineSpec:
             raise SpecError("primary_artifact must be declared in output_schemas")
         for schema in [*self.input_schemas, *self.feedback_schemas]:
             parse_schema_id(schema)
+        if missing := sorted(set(self.required_input_schemas) - set(self.input_schemas)):
+            raise SpecError(f"required inputs must be input_schemas: {', '.join(missing)}")
         for activity in self.activity_types:
             if not activity.startswith(self.engine_key + "."):
                 raise SpecError("activity_types must use the engine_key prefix")
