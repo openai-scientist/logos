@@ -1,0 +1,293 @@
+"""The sections of the data card a researcher reads and pastes into a paper: the verdict, what each
+pair of variables can carry, the rows from the file to the parts, the cleaning, the limits, the
+source and how to cite it. Everything is built from the card and the snapshot, so a number here is
+the number of the files, and the words are plain: no name the code uses for itself."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from logos_contract.artifacts import DataCard
+from logos_contract.handoff import DatasetSnapshot, Fitness
+from logos_contract.handoff_dataset import PairDimension, PairFitness
+from logos_tables.quality import names_small
+
+VERDICT_WORDS = {
+    Fitness.fit: "fit for the question",
+    Fitness.fit_with_limits: "usable, with limits",
+    Fitness.not_fit: "not fit for the question",
+}
+CEILING_WORDS = {
+    "descriptive": "describe what the data shows; no association can be claimed",
+    "association": "report an association; no cause can be claimed",
+    "causal": "a causal claim is open, if the design supports it",
+}
+#: The strongest claim first.
+_CEILING_ORDER = ("causal", "association", "descriptive")
+#: The axes of a pair, in the order the table reads them, with the words for a reader.
+AXIS_LABELS = {
+    "timing": "Time order",
+    "measurement": "Measurement",
+    "sample_strength": "Enough rows",
+    "missing": "Missing answers",
+    "positivity": "Contrast between groups",
+    "cluster": "Repeated units",
+    "generalisation": "Who it speaks for",
+}
+STATUS_WORDS = {"ok": "ok", "limited": "limited", "unknown": "not known"}
+PART_WORDS = {
+    "exploration": "exploration part",
+    "confirmation": "confirmation part",
+    "reserve": "reserve part",
+}
+#: How many open items the page lists before it says how many more the data card file holds.
+_OPEN_ITEMS_SHOWN = 8
+_UNPLACED = "no place on the timeline"
+_CODE_ATTRIBUTES = {
+    "self_report": "self-reported answers",
+    "instrument": "an instrument or test",
+    "administrative": "records kept for another purpose",
+    "cross_section": "one point in time",
+    "panel": "the same units followed over time",
+    "repeated_cross_section": "different units at several points in time",
+    "probability": "a random draw from the larger group",
+    "self_selected": "people chose to take part",
+    "census": "every unit of the group",
+    "unknown": "not known",
+}
+
+
+#: Names the code gives a state in a reason text, and the words a reader gets. Only these are
+#: replaced: any other word with an underscore may be the name of a column.
+_PLAIN_WORDS = {
+    "self_selected": "self-selected",
+    "cross_section": "cross-section",
+    "no_covariates": "no covariates to adjust for",
+    "not_read": "not read",
+    "fit_with_limits": "usable, with limits",
+    "not_fit": "not fit",
+    # why a screening check could not judge a pair
+    "many_levels": "a column has too many levels to compare",
+    "too_few_rows": "too few rows",
+    "check_failed": "the check could not run",
+    "not_finite": "a number could not be computed",
+}
+
+
+def plain(text: str) -> str:
+    """``text`` with the code's names for a state in plain words."""
+    for name, words in _PLAIN_WORDS.items():
+        text = re.sub(rf"(?<![\w]){name}(?![\w])", words, text)
+    return text
+
+
+@dataclass(frozen=True)
+class FlowStep:
+    name: str
+    label: str
+    rows: int | None  # None: withheld because it is a small count
+
+
+def strongest_ceiling(pairs: Sequence[PairFitness]) -> str | None:
+    """The claim the weakest pair allows: a claim about the question holds for every pair."""
+    if not pairs:
+        return None
+    weakest = max((p.claim_ceiling for p in pairs), key=_CEILING_ORDER.index)
+    return weakest
+
+
+def verdict_lines(
+    fitness: tuple[Fitness, list[str], list[str]] | None,
+    accepted_by: str | None,
+    pairs: Sequence[PairFitness],
+) -> list[str]:
+    if fitness is None:
+        return ["- Verdict: not computed yet; the question map, split or source attributes wait"]
+    accepted = f"accepted by the {accepted_by}" if accepted_by else "not accepted"
+    lines = [f"- Verdict: {VERDICT_WORDS[fitness[0]]} ({accepted})"]
+    ceiling = strongest_ceiling(pairs)
+    if ceiling is not None:
+        lines.append(f"- Strongest claim the data can carry: {CEILING_WORDS[ceiling]}")
+    return lines
+
+
+def _cell(dimension: PairDimension) -> str:
+    return STATUS_WORDS[dimension.status]
+
+
+def pair_table(pairs: Sequence[PairFitness]) -> list[str]:
+    """One row per exposure and outcome pair, one column per axis, then a note for each axis that
+    is not ok. A note shared by every pair is written once."""
+    if not pairs:
+        return []
+    axes = list(AXIS_LABELS)
+    head = ["Pair", "Claim at most", *(AXIS_LABELS[a] for a in axes)]
+    lines = ["| " + " | ".join(head) + " |", "|" + " --- |" * len(head)]
+    for p in pairs:
+        row = [
+            f"{p.exposure} → {p.outcome}",
+            p.claim_ceiling,
+            *(_cell(getattr(p, a)) for a in axes),
+        ]
+        lines.append("| " + " | ".join(row) + " |")
+    notes = []
+    for axis in axes:
+        reasons: dict[str, list[str]] = {}
+        for p in pairs:
+            dimension = getattr(p, axis)
+            if dimension.status != "ok" and dimension.reason:
+                reasons.setdefault(dimension.reason, []).append(f"{p.exposure} → {p.outcome}")
+        for reason, named in reasons.items():
+            who = "all pairs" if len(named) == len(pairs) else ", ".join(named)
+            notes.append(f"- {AXIS_LABELS[axis]} ({who}): {plain(reason)}")
+    return [*lines, "", *notes] if notes else lines
+
+
+def row_flow(card: DataCard, snapshot: DatasetSnapshot) -> list[FlowStep]:
+    """The rows from the file to the parts the analysis uses. The counts are those the snapshot
+    publishes: a count between 1 and ``min_cell - 1`` is withheld."""
+    split = snapshot.split or {}
+    steps = [FlowStep("read", "Rows in the file", card.n_rows)]
+    cleaned = snapshot.cleaning_recipe.get("rows")
+    if cleaned is not None:
+        steps.append(FlowStep("cleaned", "Rows after cleaning", cleaned))
+    population = next((r for r in snapshot.question_map if "n_population" in r), None)
+    if population is not None:
+        steps.append(
+            FlowStep(
+                "population",
+                "Rows of the population the question is about",
+                population["n_population"],
+            )
+        )
+        steps.append(
+            FlowStep(
+                "population_complete",
+                "Rows of that population with an answer on every column of the question",
+                population["n_population_complete"],
+            )
+        )
+    if split:
+        complete = split.get("n_complete")
+        if complete is not None and names_small(complete, card.n_rows, card.min_cell):
+            complete = None  # the rows left out are few, and the card would name them
+        if (answered := _answered_outcome(snapshot)) is not None:
+            steps.append(FlowStep("completers", "Rows that answered the outcome", answered[0]))
+        steps.append(
+            FlowStep("complete", "Rows with an answer on every column of the question", complete)
+        )
+        # the split divides every row of the file, so a part can hold more rows than the step above
+        for name, rows in (split.get("parts") or {}).items():
+            if name in PART_WORDS and rows != 0:
+                steps.append(FlowStep(name, f"{PART_WORDS[name].capitalize()}, of all rows", rows))
+    return steps
+
+
+def _answered_outcome(snapshot: DatasetSnapshot) -> tuple[int | None] | None:
+    """The rows that hold a value of the first outcome that the ``completers`` check compared
+    (None inside the tuple: withheld), or None when no outcome was compared: the people who remain
+    when the outcome is the answer."""
+    outcomes = {r.get("column") for r in snapshot.question_map if r.get("kind") == "outcome"}
+    for f in snapshot.findings:
+        if f.check_id == "completers" and f.columns[:1] and f.columns[0] in outcomes:
+            return (f.counts.get("n_filled"),)
+    return None
+
+
+def question_columns(snapshot: DatasetSnapshot) -> list[str]:
+    """The columns the question map names, in order of first mention."""
+    return list(dict.fromkeys(r["column"] for r in snapshot.question_map if r.get("column")))
+
+
+def missing_by_question(card: DataCard, snapshot: DatasetSnapshot) -> list[tuple[str, int | None]]:
+    """The empty cells of each column of the question, as the card counts them (None: withheld)."""
+    held = {v.name: v.summary.n_missing for v in card.variables}
+    return [(c, held[c]) for c in question_columns(snapshot) if c in held]
+
+
+def missing_lines(missing: Sequence[tuple[str, int | None]]) -> list[str]:
+    return [f"- {name}: {'withheld' if n is None else n} empty cells" for name, n in missing]
+
+
+def flow_lines(steps: Sequence[FlowStep]) -> list[str]:
+    return [f"- {s.label}: {'withheld' if s.rows is None else s.rows}" for s in steps]
+
+
+_STEP_WORDS = {
+    "set_invalid_missing": "values that break a rule you confirmed were set to missing",
+    "set_missing_codes": "the codes {codes} were read as missing",
+    "normalise_text": "spelling and spacing were tidied",
+    "cast": "the type was changed to {type}",
+    "keep_word_as_level": "the word {codes} was kept as an answer",
+    "drop_duplicate_rows": "rows equal in every column were dropped",
+}
+
+
+def recipe_lines(recipe: Mapping[str, Any]) -> list[str]:
+    steps = recipe.get("steps") or []
+    if not steps:
+        return ["- No value of the file was changed."]
+    lines = []
+    for step in steps:
+        text = _STEP_WORDS.get(step["kind"], "the column was changed").format(
+            codes=", ".join(map(str, step.get("codes") or [])), type=step.get("type")
+        )
+        where = "" if step["kind"] == "drop_duplicate_rows" else f"{step['column']}: "
+        lines.append(f"- {where}{text}")
+    return lines
+
+
+def open_items(card: DataCard) -> list[str]:
+    """What the run could not settle. The columns with no place on the timeline are one sentence:
+    the time order of a pair is asked once there are hypotheses."""
+    unplaced = [g for g in card.gaps if g.endswith(_UNPLACED)]
+    others = [g for g in card.gaps if not g.endswith(_UNPLACED)]
+    lines = []
+    if unplaced:
+        lines.append(
+            f"- {len(unplaced)} columns have no place on the timeline yet; the time order of a "
+            "pair is asked once there are hypotheses"
+        )
+    lines += [f"- {plain(gap)}" for gap in others[:_OPEN_ITEMS_SHOWN]]
+    if len(others) > _OPEN_ITEMS_SHOWN:
+        lines.append(f"- {len(others) - _OPEN_ITEMS_SHOWN} more are in the data card file")
+    return lines
+
+
+def source_lines(card: DataCard) -> list[str]:
+    source = card.source
+    lines = [
+        f"- File: {source.filename} ({source.format}, {source.size_bytes or 0} bytes)",
+        f"- SHA-256: {source.sha256}",
+        *([f"- Member: {source.member}"] if source.member else []),
+        *([f"- Sheet: {source.sheet}"] if source.sheet else []),
+        f"- Codebook: {source.codebook or 'none'}",
+        f"- Licence: {source.license or 'not recorded'}",
+    ]
+    if source.connection_kind:
+        when = f" on {source.fetched_at}" if source.fetched_at else ""
+        lines.append(f"- Read through a {source.connection_kind} connection{when}")
+    cite = source.citation or (
+        "no citation is recorded; take it from the publisher of the file, and give the SHA-256 "
+        "above so a reader can check the file"
+    )
+    return [*lines, f"- How to cite: {cite}"]
+
+
+def provenance_lines(provenance: Mapping[str, Any] | None) -> list[str]:
+    """When the data was collected, who made it and whether the people consented: the
+    researcher's words, or Unknown for what they did not say."""
+    said = provenance or {}
+    labels = (
+        ("collected_when", "When it was collected"),
+        ("created_by", "Created by"),
+        ("consent", "Consent of the people"),
+    )
+    return [f"- {label}: {said.get(key) or 'Unknown'}" for key, label in labels]
+
+
+def attribute_words(value: str | None) -> str:
+    return _CODE_ATTRIBUTES.get(value or "", value or "not known")

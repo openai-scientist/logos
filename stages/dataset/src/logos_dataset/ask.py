@@ -16,13 +16,25 @@ _KEPT = "kept"
 __all__ = [
     "REPAIRS",
     "SUBMIT",
+    "drop_empty",
     "keep",
     "kept",
     "obj",
+    "prompt_json",
     "repair_errors",
     "repair_problems",
     "strings",
 ]
+
+
+def prompt_json(value: Any) -> str:
+    """``value`` as the JSON a prompt shows."""
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+def drop_empty(item: dict[str, Any]) -> dict[str, Any]:
+    """``item`` without the fields a prompt need not show: None, an empty list or mapping."""
+    return {k: x for k, x in item.items() if x not in (None, [], {})}
 
 
 def keep(trace: Any, items: dict[str, Any]) -> None:

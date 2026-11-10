@@ -3,10 +3,10 @@ import time
 import numpy as np
 import pandas as pd
 import pytest
+from logos_tables.profiling import profile
 
-from logos_dataset.profiling import profile
 from logos_dataset.reading import Loaded
-from tests.unit.test_profiling import _source
+from tests.support import source_frame
 
 
 def wide_frame(rows: int = 50_000, columns: int = 200) -> pd.DataFrame:
@@ -33,7 +33,7 @@ def wide_frame(rows: int = 50_000, columns: int = 200) -> pd.DataFrame:
 @pytest.mark.slow
 def test_profile_of_50000_rows_by_200_columns_takes_under_60_seconds(settings):
     frame = wide_frame()
-    loaded = Loaded(frame=frame, source=_source())
+    loaded = Loaded(frame=frame, source=source_frame())
     started = time.monotonic()
     variables = profile(frame, loaded, settings)
     seconds = time.monotonic() - started

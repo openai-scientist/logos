@@ -12,12 +12,11 @@ dependencies = [
     "pyreadstat>=1.2.8",
     "openpyxl>=3.1",
     "logos-contract",
+    "logos-discovery",
+    "logos-tables",
     "logos-engine[typesafe]",
+    "pypdf>=5",
 ]
-
-[project.optional-dependencies]
-# Microsoft Data Formulator (MIT) for the explore step; heavy (~140 packages), so optional.
-df = ["data-formulator==0.8.0b1"]
 
 [project.scripts]
 dataset-api = "logos_dataset.main:main"
@@ -53,11 +52,12 @@ pythonpath = ["."]
 markers = [
     "slow: runs the whole engine; run before a merge, not on every edit",
     "live: calls a real LLM; needs keys; opt-in",
-    "df: runs the real Data Formulator analyst; needs the df extra",
 ]
 asyncio_mode = "auto"
 xfail_strict = true
 
 [tool.uv.sources]
 logos-contract = { workspace = true }
+logos-discovery = { workspace = true }
 logos-engine = { workspace = true }
+logos-tables = { workspace = true }
