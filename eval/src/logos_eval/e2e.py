@@ -1,0 +1,444 @@
+"""Drive one real research run through the Platform's HTTP API, from an uploaded table to the end
+of the execution stage, and write a proof of it.
+
+    task e2e:run -- --file data.csv --out runs/e2e [--url http://127.0.0.1:8080/api/v1]
+
+Everything goes over HTTP. The driver signs in as the development admin (the sign-in code is
+emailed; on a developer machine the Platform writes it to its log, so pass it with ``--code`` or
+type it when asked), sets the stage and review models of ``deploy/.env`` on the Platform, creates a
+project, uploads the table and starts a ``dataset_first`` run. A scripted researcher answers every
+open gate, and the driver accepts each completed stage. Keys travel to the Platform only; nothing
+here prints or writes them. Only the hand-off objects and the events are saved, never a data row.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx
+from logos_contract.actions import CATALOGUE
+from logos_contract.handoff import HANDOFF_SCHEMAS
+
+from logos_eval import e2e_checks as checks
+from logos_eval.env import EnvError, RunEnv, load_run_env
+
+DEFAULT_URL = "http://127.0.0.1:8080/api/v1"
+DEFAULT_ORIGIN = "http://localhost:3000"
+DEFAULT_EMAIL = "admin@example.com"
+DEFAULT_PROBLEM = (
+    "How do work setting and pay relate to the job satisfaction of professional developers?"
+)
+INTENT = {"kind": "explain", "text": "Understand what relates to the outcome in this table"}
+LAST_STAGE = checks.STAGES[-1]
+SELECT_SET = CATALOGUE["hypothesis.select_set"].name
+LOCK_PLAN = CATALOGUE["experiment_design.lock_plan"].name
+FINISHED = ("completed", "failed", "budget_exceeded", "stopped")
+#: Polls in a row that may fail on a server error or a lost connection before the driver gives up.
+TRANSIENT_POLLS = 5
+EVENT_PAGE = 1000
+
+
+class PlatformError(RuntimeError):
+    """The Platform answered with an error (status 0: not at all); ``code`` is its stable code."""
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(f"{status} {code}: {message}")
+        self.status, self.code, self.message = status, code, message
+
+
+class Platform:
+    """The Platform API as one signed-in browser would call it."""
+
+    def __init__(
+        self,
+        base_url: str,
+        origin: str = DEFAULT_ORIGIN,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.http = httpx.Client(
+            base_url=base_url.rstrip("/"),
+            headers={"Origin": origin},
+            timeout=httpx.Timeout(120.0),
+            transport=transport,
+        )
+        self.csrf: str | None = None
+
+    def call(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        headers = {"X-CSRF-Token": self.csrf} if self.csrf and method != "GET" else {}
+        try:
+            response = self.http.request(method, path, headers=headers, **kwargs)
+        except httpx.HTTPError as exc:
+            raise PlatformError(0, "UNREACHABLE", f"{path}: {type(exc).__name__}") from exc
+        if response.status_code >= 400:
+            try:
+                body = response.json()
+                code = str((body.get("error") or {}).get("code") or "UNKNOWN")
+                message = str(body.get("message") or "")
+            except (ValueError, AttributeError):
+                code, message = "UNKNOWN", response.text[:200]
+            raise PlatformError(response.status_code, code, message)
+        return response
+
+    def envelope(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+        return self.call(method, path, **kwargs).json()
+
+    def data(self, method: str, path: str, **kwargs: Any) -> Any:
+        return self.envelope(method, path, **kwargs)["data"]
+
+    # -- sign-in and setup ----------------------------------------------------------------
+
+    def start_sign_in(self, email: str) -> None:
+        self.call("POST", "/auth/email/start", json={"email": email})
+
+    def sign_in(self, email: str, code: str) -> None:
+        self.csrf = self.data("POST", "/auth/email/verify", json={"email": email, "code": code})[
+            "csrf_token"
+        ]
+
+    def set_models(self, env: RunEnv) -> None:
+        for role, model in (("stage", env.stage), ("review", env.review)):
+            self.call("PUT", f"/admin/models/{role}", json={**model.as_request(), "extra": {}})
+        for name, value in env.integrations.items():
+            self.call("PUT", f"/admin/integrations/{name}", json={"value": value})
+
+    def create_project(self, name: str) -> str:
+        return self.data("POST", "/projects", json={"name": name})["id"]
+
+    def upload(self, project_id: str, name: str, path: Path) -> str:
+        """The new dataset version's id."""
+        with path.open("rb") as handle:
+            envelope = self.envelope(
+                "POST",
+                f"/projects/{project_id}/datasets",
+                data={"name": name},
+                files={"file": (path.name, handle, "text/csv")},
+            )
+        return envelope["meta"]["upload"]["version_id"]
+
+    def start_run(
+        self, project_id: str, version_id: str, problem: str, domains: list[str]
+    ) -> dict[str, Any]:
+        body = {
+            "problem": problem,
+            "intent": INTENT,
+            "dataset_version_id": version_id,
+            "domains": domains,
+            "interaction_mode": "light",
+        }
+        return self.data("POST", f"/projects/{project_id}/runs", json=body)
+
+    # -- one run -----------------------------------------------------------------------------
+
+    def run(self, project_id: str, run_id: str) -> dict[str, Any]:
+        return self.data("GET", f"/projects/{project_id}/runs/{run_id}")
+
+    def stages(self, project_id: str, run_id: str) -> list[dict[str, Any]]:
+        return self.data("GET", f"/projects/{project_id}/runs/{run_id}/stages")
+
+    def events(self, project_id: str, run_id: str, after: int) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        while True:
+            page = self.data(
+                "GET",
+                f"/projects/{project_id}/runs/{run_id}/events",
+                params={"after": after, "limit": EVENT_PAGE},
+            )
+            found.extend(page)
+            if len(page) < EVENT_PAGE:
+                return found
+            after = page[-1]["seq"]
+
+    def answer_gate(
+        self, project_id: str, run_id: str, stage_run_id: str, gate_id: str, body: dict[str, Any]
+    ) -> None:
+        path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/gates/{gate_id}"
+        self.call("POST", path, json=body)
+
+    def accept(
+        self, project_id: str, run_id: str, stage_run_id: str, selection: dict[str, list[str]]
+    ) -> dict[str, Any]:
+        path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/accept"
+        return self.data("POST", path, json={"selection": selection})
+
+    def artifacts(self, project_id: str, run_id: str, stage_run_id: str) -> list[dict[str, Any]]:
+        return self.data(
+            "GET",
+            f"/projects/{project_id}/runs/{run_id}/artifacts",
+            params={"stage_run_id": stage_run_id},
+        )
+
+    def download(self, project_id: str, run_id: str, artifact_id: str) -> bytes:
+        return self.call(
+            "GET", f"/projects/{project_id}/runs/{run_id}/artifacts/{artifact_id}/download"
+        ).content
+
+
+# -- the scripted researcher ----------------------------------------------------------------
+
+
+def decide(gate: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """The answer to an open gate and the rule that gave it. A review gate is approved. The pinned
+    selection and lock questions are approved: the question offers approve or reject on the
+    agent's own call, so the first two hypotheses cannot be picked here. Any other question takes
+    the recommended option."""
+    if gate.get("kind") != "question":
+        return {"action": "approve"}, "review gate: approve"
+    options = [o["option_id"] for o in gate.get("options") or []]
+    prompt = gate.get("prompt") or ""
+    for pinned in (SELECT_SET, LOCK_PLAN):
+        if pinned in prompt and "approve" in options:
+            return {"action": "answer", "option_id": "approve"}, f"{pinned}: approve"
+    recommended = gate.get("default_option_id")
+    if recommended not in options:
+        raise PlatformError(0, "NO_RECOMMENDED_OPTION", f"gate {gate.get('gate_id')} has none")
+    return {"action": "answer", "option_id": recommended}, "recommended option"
+
+
+def offered_ids(selection: dict[str, Any]) -> dict[str, list[str]]:
+    """The first two ids a gate offers, under the key the accept route expects."""
+    return {selection["key"]: list(selection["valid_ids"])[:2]}
+
+
+# -- the driver ---------------------------------------------------------------------------------
+
+
+@dataclass
+class Config:
+    problem: str = DEFAULT_PROBLEM
+    domains: list[str] = field(default_factory=list)
+    limit_seconds: float = 3 * 3600
+    poll_seconds: float = 10.0
+    email: str = DEFAULT_EMAIL
+
+
+@dataclass
+class Record:
+    run_id: str | None = None
+    project_id: str | None = None
+    stages: list[dict[str, Any]] = field(default_factory=list)
+    answers: list[dict[str, Any]] = field(default_factory=list)
+    failure: dict[str, Any] | None = None
+    events: list[dict[str, Any]] = field(default_factory=list)
+
+    def fail(self, stage: str | None, code: str, message: str) -> None:
+        self.failure = {"stage": stage, "code": code, "message": message}
+        print(f"FAILED stage={stage} code={code}: {message}", file=sys.stderr)
+
+
+def save_objects(platform: Platform, record: Record, stage: dict[str, Any], out: Path) -> None:
+    """Download the hand-off objects of a completed stage: the newest version of each schema. No
+    other file is downloaded, so no dataset file reaches the out folder."""
+    assert record.project_id and record.run_id
+    wanted = set(HANDOFF_SCHEMAS.values())
+    newest: dict[str, dict[str, Any]] = {}
+    for item in platform.artifacts(record.project_id, record.run_id, stage["stage_run_id"]):
+        schema = item.get("schema_id")
+        if schema in wanted and (
+            schema not in newest or (item["version"] or 0) >= (newest[schema]["version"] or 0)
+        ):
+            newest[schema] = item
+    target = out / checks.OBJECTS_DIR
+    target.mkdir(parents=True, exist_ok=True)
+    for schema, item in newest.items():
+        body = platform.download(record.project_id, record.run_id, item["id"])
+        if hashlib.sha256(body).hexdigest() != item["sha256"]:
+            raise PlatformError(0, "ARTIFACT_HASH", f"{schema} does not match its listed sha256")
+        json.loads(body)  # a hand-off object is JSON
+        (target / checks.schema_filename(schema)).write_bytes(body)
+
+
+def write_run_files(record: Record, out: Path) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    run = {
+        "run_id": record.run_id,
+        "project_id": record.project_id,
+        "stages": record.stages,
+        "answers": record.answers,
+        "failure": record.failure,
+    }
+    (out / checks.RUN_FILE).write_text(json.dumps(run, indent=2), encoding="utf-8")
+    lines = (json.dumps(e, ensure_ascii=False, sort_keys=True) for e in record.events)
+    (out / checks.EVENTS_FILE).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+
+def _latest(stages: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {s["stage_key"]: s for s in stages}
+
+
+def drive(
+    platform: Platform,
+    record: Record,
+    config: Config,
+    out: Path,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """Poll the started run, answer its gates and accept its stages until the execution stage is
+    accepted, the run ends, a stage fails or the limit passes. Fills ``record``."""
+    assert record.project_id and record.run_id
+    project_id, run_id = record.project_id, record.run_id
+    deadline = clock() + config.limit_seconds
+    answered: set[tuple[str, str]] = set()  # a gate id is unique only within its stage
+    accepted: set[str] = set()
+    selections: dict[str, dict[str, Any]] = {}
+    seq = 0
+    bad_polls = 0
+    while True:
+        try:
+            new = platform.events(project_id, run_id, seq)
+            run = platform.run(project_id, run_id)
+            record.stages = platform.stages(project_id, run_id)
+            bad_polls = 0
+        except PlatformError as exc:
+            bad_polls += 1
+            transient = exc.status == 0 or exc.status >= 500
+            if not transient or bad_polls > TRANSIENT_POLLS:
+                raise
+            sleep(config.poll_seconds)
+            continue
+        record.events.extend(new)
+        seq = new[-1]["seq"] if new else seq
+        for event in new:
+            payload = event.get("payload") or {}
+            if event.get("type") in ("run.gate_opened", "run.published") and payload.get(
+                "selection"
+            ):
+                selections[event.get("stage_run_id") or ""] = payload["selection"]
+        healing = (run.get("recovery") or {}).get("state") == "healing"
+        for key, stage in _latest(record.stages).items():
+            if stage["status"] == "FAILED" and not healing:
+                failure = stage.get("failure") or {}
+                record.fail(key, str(failure.get("code")), str(failure.get("message")))
+                return
+        for stage in record.stages:
+            sid, key = stage["stage_run_id"], stage["stage_key"]
+            gate = stage.get("open_gate")
+            if gate and (sid, gate["gate_id"]) not in answered:
+                body, rule = decide(gate)
+                platform.answer_gate(project_id, run_id, sid, gate["gate_id"], body)
+                answered.add((sid, gate["gate_id"]))
+                record.answers.append(
+                    {
+                        "stage": key,
+                        "gate_id": gate["gate_id"],
+                        "kind": gate["kind"],
+                        "prompt": (gate.get("prompt") or "")[:300],
+                        "rule": rule,
+                        "answer": body,
+                    }
+                )
+                print(f"answered {key} {gate['gate_id']}: {rule}")
+            if stage["status"] == "COMPLETED" and sid not in accepted:
+                save_objects(platform, record, stage, out)
+                chosen = offered_ids(selections[sid]) if sid in selections else {}
+                platform.accept(project_id, run_id, sid, chosen)
+                accepted.add(sid)
+                print(f"accepted {key}")
+        if any(
+            s["stage_key"] == LAST_STAGE and s["stage_run_id"] in accepted for s in record.stages
+        ):
+            record.stages = platform.stages(project_id, run_id)
+            record.events.extend(platform.events(project_id, run_id, seq))
+            return
+        if run["status"] in FINISHED:
+            last = (record.stages or [{}])[-1]
+            record.fail(
+                last.get("stage_key"),
+                f"RUN_{run['status'].upper()}",
+                run.get("failure_message") or "",
+            )
+            return
+        if clock() > deadline:
+            current = (run.get("current_stage") or {}).get("stage_key")
+            record.fail(
+                current, "E2E_TIMEOUT", f"the run took more than {config.limit_seconds:.0f}s"
+            )
+            return
+        sleep(config.poll_seconds)
+
+
+def sign_in(platform: Platform, email: str, code: str | None) -> None:
+    """A given code is used as it is: asking for another would replace it."""
+    if code is None:
+        platform.start_sign_in(email)
+        if not sys.stdin.isatty():
+            raise PlatformError(
+                0, "CODE_REQUIRED", "a code was sent: start again with --code from the log"
+            )
+        code = input(f"Sign-in code for {email} (from the Platform log): ").strip()
+    platform.sign_in(email, code)
+
+
+def start(
+    platform: Platform, record: Record, env: RunEnv, csv_path: Path, config: Config, tag: str
+) -> None:
+    platform.set_models(env)
+    record.project_id = platform.create_project(f"E2E run {tag}")
+    version_id = platform.upload(record.project_id, f"e2e-{csv_path.stem}-{tag}", csv_path)
+    run = platform.start_run(record.project_id, version_id, config.problem, config.domains)
+    if run.get("pipeline_key") != "dataset_first":
+        raise PlatformError(0, "WRONG_PIPELINE", f"the run uses {run.get('pipeline_key')!r}")
+    record.run_id = run["id"]
+    print(f"run {record.run_id} started in project {record.project_id}")
+
+
+def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="logos_eval.e2e", description=__doc__.splitlines()[0])
+    parser.add_argument("--file", type=Path, required=True, help="the table to upload (CSV)")
+    parser.add_argument(
+        "--out", type=Path, required=True, help="folder for the saved run and proof"
+    )
+    parser.add_argument("--url", default=DEFAULT_URL, help="the Platform API base URL")
+    parser.add_argument("--origin", default=DEFAULT_ORIGIN, help="an Origin the Platform allows")
+    parser.add_argument("--email", default=DEFAULT_EMAIL, help="the development admin's address")
+    parser.add_argument("--code", help="the sign-in code from the Platform log")
+    parser.add_argument("--problem", default=DEFAULT_PROBLEM)
+    parser.add_argument("--domain", action="append", default=[], help="a research domain")
+    parser.add_argument("--hours", type=float, default=3.0, help="wall-clock limit")
+    parser.add_argument("--poll", type=float, default=10.0, help="seconds between polls")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    if not args.file.is_file():
+        print(f"no such file: {args.file}", file=sys.stderr)
+        return 2
+    try:
+        env = load_run_env()
+    except EnvError as exc:
+        print(f"models: {exc}", file=sys.stderr)
+        return 2
+    config = Config(args.problem, args.domain, args.hours * 3600, args.poll, args.email)
+    record = Record()
+    platform = Platform(args.url, args.origin)
+    tag = time.strftime("%Y%m%d-%H%M%S")
+    try:
+        sign_in(platform, config.email, args.code)
+        start(platform, record, env, args.file, config, tag)
+        drive(platform, record, config, args.out)
+    except PlatformError as exc:
+        record.fail(None, exc.code, exc.message)
+    except KeyboardInterrupt:
+        record.fail(None, "INTERRUPTED", "the driver was stopped")
+    finally:
+        write_run_files(record, args.out)
+    proof = checks.build_proof(args.out, args.file)
+    checks.write_proof(args.out, proof)
+    for check in proof["checks"]:
+        print(f"{check['status']:9} {check['title']}: {check['reason']}")
+    print(f"proof: {args.out / checks.PROOF_MD}")
+    return checks.exit_code(proof)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

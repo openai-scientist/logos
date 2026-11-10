@@ -1,0 +1,666 @@
+"""The independent recomputation script, on a synthetic table built here with a hand-made plan and
+bundle in the shapes of the real objects. The published values are computed in this file by routes
+other than the script's own: closed-form numpy, scipy tests, a GLM, pairwise comparison."""
+
+from __future__ import annotations
+
+import ast
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import stats
+from statsmodels.api import GLM
+from statsmodels.genmod.families import Binomial
+from statsmodels.stats.proportion import confint_proportions_2indep
+
+SCRIPT = Path(__file__).resolve().parents[1] / "recompute" / "recompute.py"
+_spec = importlib.util.spec_from_file_location("recompute_under_test", SCRIPT)
+assert _spec is not None and _spec.loader is not None
+recompute = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(recompute)
+
+N_ROWS = 3000
+MIN_CELL = 5
+GROUPS = ["Remote", "In-person"]
+
+
+# -- the synthetic world ------------------------------------------------------------------------
+
+
+def make_table() -> pd.DataFrame:
+    rng = np.random.default_rng(7)
+    group = rng.choice(["Remote", "In-person", "Hybrid"], N_ROWS, p=[0.4, 0.4, 0.2])
+    employed = rng.choice(["Employed", "Student"], N_ROWS, p=[0.9, 0.1])
+    experience = rng.integers(0, 40, N_ROWS).astype(float)
+    satisfaction = np.clip(
+        np.round(6 + 0.8 * (group == "Remote") + 0.03 * experience + rng.normal(0, 2, N_ROWS)),
+        0,
+        10,
+    )
+    pay = np.exp(10 + 0.2 * (group == "Remote") + 0.01 * experience + rng.normal(0, 0.5, N_ROWS))
+    size = rng.choice(["S", "M", "L"], N_ROWS, p=[0.5, 0.3, 0.2]).astype(object)
+    chance = 0.3 + 0.2 * (group == "Remote")
+    flag = np.where(rng.random(N_ROWS) < chance, "Yes", "No")
+    frame = pd.DataFrame(
+        {
+            "Id": np.arange(N_ROWS).astype(str),
+            "Group": group,
+            "Emp": employed,
+            "Sat": satisfaction.astype(int).astype(str),
+            "Exp": experience.astype(int).astype(str),
+            "Pay": np.round(pay, 2).astype(str),
+            "Size": size,
+            "Flag": flag,
+        }
+    )
+    eligible = np.flatnonzero((frame.Group != "Hybrid") & (frame.Emp == "Employed"))
+    for k, row in enumerate(eligible[:20]):  # ten levels of two rows each: all below the cell floor
+        frame.loc[row, "Size"] = f"X{k // 2}"
+    frame.loc[eligible[30:60], "Sat"] = "NA"
+    frame.loc[eligible[60:90], "Exp"] = ""
+    frame.loc[eligible[90:120], "Size"] = ""
+    return frame
+
+
+def csv_bytes(frame: pd.DataFrame) -> bytes:
+    return frame.to_csv(index=False).encode()
+
+
+def release_args() -> dict[str, Any]:
+    kinds = {
+        "Group": "categorical",
+        "Emp": "categorical",
+        "Sat": "numeric",
+        "Exp": "numeric",
+        "Pay": "numeric",
+        "Size": "categorical",
+        "Flag": "categorical",
+    }
+    return {
+        "columns": [{"name": n, "kind": k, "levels": [], "missing": []} for n, k in kinds.items()],
+        "max_levels": 30,
+        "min_cell": MIN_CELL,
+        "population": population(),
+        "related": [],
+    }
+
+
+def population() -> list[dict[str, Any]]:
+    return [
+        {"variable": "Group", "levels": GROUPS, "min": None, "max": None},
+        {"variable": "Emp", "levels": ["Employed"], "min": None, "max": None},
+    ]
+
+
+def program(eid: str, family: str, outcome: str, exposure: str, **extra: Any) -> dict[str, Any]:
+    base = {
+        "alpha": 0.05,
+        "controls": [],
+        "covariates": [],
+        "datasets": ["primary"],
+        "event_level": None,
+        "experiment_id": eid,
+        "exposure": [exposure],
+        "fallbacks": [],
+        "family": family,
+        "hypothesis_ids": [eid.split("-")[0]],
+        "missing_data": "complete_case",
+        "outcome": [outcome],
+        "population": population(),
+        "reference_level": "In-person",
+        "role": "primary",
+        "rows": "confirmation",
+        "transforms": [],
+        "type": "analysis",
+    }
+    return {**base, **extra}
+
+
+PROGRAMS = [
+    program(
+        "H1-main",
+        "linear_regression",
+        "Sat_score",
+        "Group",
+        covariates=["Exp", "Size"],
+        transforms=[
+            {"into": "Sat_score", "kind": "scale_mean", "levels": [], "variables": ["Sat"]}
+        ],
+    ),
+    program(
+        "H2-main",
+        "linear_regression",
+        "Pay",
+        "Group",
+        covariates=["Exp"],
+        transforms=[{"into": None, "kind": "log", "levels": [], "variables": ["Pay"]}],
+    ),
+    program("H3-main", "mean_difference", "Sat", "Group"),
+    program(
+        "H4-main", "logistic_regression", "Flag", "Group", covariates=["Exp"], event_level="Yes"
+    ),
+    program("H5-main", "two_proportion", "Flag", "Group", event_level="Yes"),
+    program("H6-main", "pearson", "Sat", "Exp"),
+    program("H7-main", "spearman", "Sat", "Exp"),
+    program("H8-main", "rank_difference", "Sat", "Group"),
+]
+
+
+def split_draw(sha: str) -> np.ndarray:
+    return np.random.default_rng([int(sha[:8], 16), 1]).random(N_ROWS) < 0.2
+
+
+# -- expected values by other routes -------------------------------------------------------------
+
+
+def numbers(series: pd.Series) -> pd.Series:
+    return pd.to_numeric(series, errors="coerce")
+
+
+def collapsed_size(size: pd.Series) -> pd.Series:
+    """Size with the levels held by fewer rows than the floor (over the population) joined."""
+    counts = size.value_counts()
+    rare = set(counts[counts < MIN_CELL].index)
+    return size.map(lambda s: "rare" if s in rare else s)
+
+
+def analysed(table: pd.DataFrame, confirmation: np.ndarray) -> pd.DataFrame:
+    """Every column read as numbers or text, restricted to the population and the part."""
+    everyone = table[table.Group.isin(GROUPS) & (table.Emp == "Employed")].copy()
+    size = collapsed_size(everyone.Size.replace("", np.nan).dropna())
+    everyone["Size2"] = size
+    frame = everyone[confirmation[everyone.index.to_numpy()]].copy()
+    frame["Sat"], frame["Exp"], frame["Pay"] = (numbers(frame[c]) for c in ("Sat", "Exp", "Pay"))
+    return frame
+
+
+def estimate(
+    metric: str,
+    value: float,
+    ci: tuple[float, float],
+    ci90: tuple[float, float],
+    p: float,
+    n: int,
+    df: int | None,
+    min_cell: int | None,
+) -> dict[str, Any]:
+    keep = lambda v: float(f"{v:.10g}")  # noqa: E731 - the bundle keeps ten significant digits
+    return {
+        "metric": metric,
+        "value": keep(value),
+        "ci_low": keep(ci[0]),
+        "ci_high": keep(ci[1]),
+        "ci90_low": keep(ci90[0]),
+        "ci90_high": keep(ci90[1]),
+        "p_value": keep(p),
+        "n_used": n,
+        "residual_df": df,
+        "min_cell": min_cell,
+    }
+
+
+def wald(metric, value, se, p, n, df, min_cell, quantile) -> dict[str, Any]:
+    return estimate(
+        metric,
+        value,
+        (value - quantile(0.975) * se, value + quantile(0.975) * se),
+        (value - quantile(0.95) * se, value + quantile(0.95) * se),
+        p,
+        n,
+        df,
+        min_cell,
+    )
+
+
+def expected_linear(frame, outcome, covariates) -> dict[str, Any]:
+    d = frame.dropna(subset=[outcome, *covariates]).copy()
+    y = d[outcome].to_numpy(float)
+    columns = [np.ones(len(d)), (d.Group == "Remote").to_numpy(float)]
+    for name in covariates:
+        if name == "Size2":
+            levels = sorted(d.Size2.unique())[1:]
+            columns += [(d.Size2 == level).to_numpy(float) for level in levels]
+        else:
+            columns.append(d[name].to_numpy(float))
+    x = np.column_stack(columns)
+    inverse = np.linalg.inv(x.T @ x)
+    beta = inverse @ x.T @ y
+    resid = y - x @ beta
+    leverage = np.einsum("ij,jk,ik->i", x, inverse, x)
+    scaled = x * (resid / (1 - leverage))[:, None]
+    cov = inverse @ (scaled.T @ scaled) @ inverse
+    se, df = float(np.sqrt(cov[1, 1])), len(y) - x.shape[1]
+    p = 2 * stats.t.sf(abs(beta[1] / se), df)
+    return wald(
+        "linear_coefficient",
+        float(beta[1]),
+        se,
+        p,
+        len(y),
+        df,
+        int(d.Group.value_counts().min()),
+        lambda q: stats.t.ppf(q, df),
+    )
+
+
+def expected_h1(frame):
+    return expected_linear(frame, "Sat", ["Exp", "Size2"])
+
+
+def expected_h2(frame):
+    d = frame[frame.Pay > 0].copy()
+    d["LogPay"] = np.log(d.Pay)
+    return expected_linear(d, "LogPay", ["Exp"])
+
+
+def expected_h3(frame):
+    d = frame.dropna(subset=["Sat"])
+    a, b = d.Sat[d.Group == "Remote"].to_numpy(float), d.Sat[d.Group == "In-person"].to_numpy(float)
+    test = stats.ttest_ind(a, b, equal_var=False)
+    ci, ci90 = test.confidence_interval(0.95), test.confidence_interval(0.90)
+    return estimate(
+        "mean_difference",
+        float(a.mean() - b.mean()),
+        (ci.low, ci.high),
+        (ci90.low, ci90.high),
+        float(test.pvalue),
+        len(a) + len(b),
+        None,
+        min(len(a), len(b)),
+    )
+
+
+def expected_h4(frame):
+    d = frame.dropna(subset=["Exp"])
+    x = np.column_stack(
+        [np.ones(len(d)), (d.Group == "Remote").to_numpy(float), d.Exp.to_numpy(float)]
+    )
+    y = (d.Flag == "Yes").to_numpy(float)
+    fit = GLM(y, x, family=Binomial()).fit()
+    table = pd.crosstab(d.Group, d.Flag).to_numpy()
+    return wald(
+        "log_odds_ratio",
+        float(fit.params[1]),
+        float(fit.bse[1]),
+        float(fit.pvalues[1]),
+        len(d),
+        None,
+        int(table.min()),
+        stats.norm.ppf,
+    )
+
+
+def expected_h5(frame):
+    on, off = frame[frame.Group == "Remote"], frame[frame.Group == "In-person"]
+    x1, n1, x2, n2 = (on.Flag == "Yes").sum(), len(on), (off.Flag == "Yes").sum(), len(off)
+    ci = confint_proportions_2indep(x1, n1, x2, n2, method="newcomb", compare="diff", alpha=0.05)
+    ci90 = confint_proportions_2indep(x1, n1, x2, n2, method="newcomb", compare="diff", alpha=0.10)
+    pooled = (x1 + x2) / (n1 + n2)
+    z = (x1 / n1 - x2 / n2) / np.sqrt(pooled * (1 - pooled) * (1 / n1 + 1 / n2))
+    return estimate(
+        "difference_of_proportions",
+        x1 / n1 - x2 / n2,
+        ci,
+        ci90,
+        float(2 * stats.norm.sf(abs(z))),
+        n1 + n2,
+        None,
+        int(min(x1, n1 - x1, x2, n2 - x2)),
+    )
+
+
+def fisher(r: float, n: int) -> tuple[tuple[float, float], tuple[float, float]]:
+    def limits(q):
+        half = stats.norm.ppf(q) / np.sqrt(n - 3)
+        return float(np.tanh(np.arctanh(r) - half)), float(np.tanh(np.arctanh(r) + half))
+
+    return limits(0.975), limits(0.95)
+
+
+def correlation(frame, metric, r) -> dict[str, Any]:
+    n = len(frame)
+    p = 2 * stats.t.sf(abs(r) * np.sqrt((n - 2) / (1 - r**2)), n - 2)
+    ci, ci90 = fisher(r, n)
+    return estimate(metric, r, ci, ci90, float(p), n, n - 2, None)
+
+
+def expected_h6(frame):
+    d = frame.dropna(subset=["Sat", "Exp"])
+    return correlation(d, "pearson_r", float(np.corrcoef(d.Sat, d.Exp)[0, 1]))
+
+
+def expected_h7(frame):
+    d = frame.dropna(subset=["Sat", "Exp"])
+    return correlation(d, "spearman_rho", float(np.corrcoef(d.Sat.rank(), d.Exp.rank())[0, 1]))
+
+
+def expected_h8(frame):
+    d = frame.dropna(subset=["Sat"])
+    a, b = d.Sat[d.Group == "Remote"].to_numpy(float), d.Sat[d.Group == "In-person"].to_numpy(float)
+    wins = (a[:, None] > b[None, :]) + 0.5 * (a[:, None] == b[None, :])
+    a12 = float(wins.mean())
+    n1, n2 = len(a), len(b)
+    q1, q2 = a12 / (2 - a12), 2 * a12**2 / (1 + a12)
+    se = np.sqrt(
+        (a12 * (1 - a12) + (n1 - 1) * (q1 - a12**2) + (n2 - 1) * (q2 - a12**2)) / (n1 * n2)
+    )
+    value = a12 - 0.5
+    ci = (value - stats.norm.ppf(0.975) * se, value + stats.norm.ppf(0.975) * se)
+    ci90 = (value - stats.norm.ppf(0.95) * se, value + stats.norm.ppf(0.95) * se)
+    p = stats.mannwhitneyu(a, b, alternative="two-sided").pvalue
+    return estimate("a12_minus_half", value, ci, ci90, float(p), n1 + n2, None, min(n1, n2))
+
+
+EXPECTED = [
+    expected_h1,
+    expected_h2,
+    expected_h3,
+    expected_h4,
+    expected_h5,
+    expected_h6,
+    expected_h7,
+    expected_h8,
+]
+
+
+# -- the objects ---------------------------------------------------------------------------------
+
+
+def make_world() -> dict[str, Any]:
+    table = make_table()
+    raw = csv_bytes(table)
+    sha = hashlib.sha256(raw).hexdigest()
+    draw = split_draw(sha)
+    labels = np.where(draw, 2, 1).astype(np.int8)
+    frame = analysed(table, ~draw)
+    records, hypotheses, diagnosis = [], [], {}
+    for prog, expect in zip(PROGRAMS, EXPECTED, strict=True):
+        hid = prog["hypothesis_ids"][0]
+        found = expect(frame)
+        records.append(
+            {
+                "experiment_id": prog["experiment_id"],
+                "hypothesis_id": hid,
+                "kind": "main",
+                "estimate": found,
+                "n_used": found["n_used"],
+                "fallback": None,
+                "not_computed": None,
+            }
+        )
+        hypotheses.append({"id": hid, "program": prog})
+        diagnosis[hid] = {"twin": {"releases": [f"release-{hid}"]}}
+    releases = [{"id": f"release-{h}", "args": release_args()} for h in diagnosis]
+    return {
+        "raw": raw,
+        "snapshot": {
+            "sources": [{"id": "primary", "role": "primary", "sha256": sha, "rows": N_ROWS}],
+            "source_roles": {"primary": "primary"},
+            "cleaning_recipe": {"steps": []},
+            "data_checks": [],
+            "split": {
+                "fractions": {"confirmation": 0.8, "reserve": 0.2},
+                "parts": {
+                    "confirmation": int((labels == 1).sum()),
+                    "reserve": int((labels == 2).sum()),
+                    "exploration": 0,
+                },
+            },
+        },
+        "plan": {
+            "hypotheses": hypotheses,
+            "robustness": {},
+            "design_diagnosis": {"hypotheses": diagnosis, "releases": releases},
+        },
+        "lock": {"split_digest": hashlib.sha256(labels.tobytes()).hexdigest()},
+        "bundle": {"confirmatory_results": records},
+    }
+
+
+@pytest.fixture(scope="module")
+def world() -> dict[str, Any]:
+    return make_world()
+
+
+def execute(tmp_path: Path, world: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    paths = {}
+    for name in ("snapshot", "plan", "lock", "bundle"):
+        paths[name] = tmp_path / f"{name}.json"
+        paths[name].write_text(json.dumps(world[name]), encoding="utf-8")
+    csv = tmp_path / "table.csv"
+    csv.write_bytes(world["raw"])
+    out = tmp_path / "report.json"
+    code = recompute.main(
+        [
+            "--csv",
+            str(csv),
+            "--snapshot",
+            str(paths["snapshot"]),
+            "--plan",
+            str(paths["plan"]),
+            "--lock",
+            str(paths["lock"]),
+            "--bundle",
+            str(paths["bundle"]),
+            "--out",
+            str(out),
+        ]
+    )
+    return code, json.loads(out.read_text(encoding="utf-8"))
+
+
+def status_of(report: dict[str, Any], experiment_id: str) -> str:
+    return next(p["status"] for p in report["programs"] if p["experiment_id"] == experiment_id)
+
+
+def record_of(world: dict[str, Any], experiment_id: str) -> dict[str, Any]:
+    return next(
+        r for r in world["bundle"]["confirmatory_results"] if r["experiment_id"] == experiment_id
+    )
+
+
+# -- behaviour -----------------------------------------------------------------------------------
+
+
+def test_every_program_matches(tmp_path, world):
+    code, report = execute(tmp_path, world)
+    assert [p["status"] for p in report["programs"]] == ["match"] * len(PROGRAMS)
+    assert all(c["status"] == "match" for c in report["checks"])
+    assert {c["name"] for c in report["checks"]} >= {"file_sha256", "split_digest"}
+    assert report["ok"] is True and code == 0
+
+
+def test_the_rare_level_group_changes_the_published_value(tmp_path, world):
+    """Positive control: a published value built with the rare levels placed in another level does
+    not match, so the merge of rare levels is part of what the script reproduces."""
+    table = make_table()
+    raw_sha = world["snapshot"]["sources"][0]["sha256"]
+    frame = analysed(table, ~split_draw(raw_sha))
+    frame["Size2"] = (
+        frame["Size"]
+        .replace("", np.nan)
+        .map(lambda s: "S" if isinstance(s, str) and s.startswith("X") else s)
+    )
+    without = expected_linear(frame, "Sat", ["Exp", "Size2"])
+    changed = copy.deepcopy(world)
+    record_of(changed, "H1-main")["estimate"] = without
+    _, report = execute(tmp_path, changed)
+    assert status_of(report, "H1-main") == "mismatch"
+
+
+@pytest.mark.parametrize("field", ["value", "ci_low", "p_value"])
+def test_a_changed_number_is_a_mismatch(tmp_path, world, field):
+    changed = copy.deepcopy(world)
+    record_of(changed, "H1-main")["estimate"][field] *= 1.01
+    code, report = execute(tmp_path, changed)
+    assert status_of(report, "H1-main") == "mismatch"
+    assert status_of(report, "H2-main") == "match"
+    bad = next(
+        f
+        for p in report["programs"]
+        if p["experiment_id"] == "H1-main"
+        for f in p["fields"]
+        if f["status"] == "mismatch"
+    )
+    assert bad["field"] == field and bad["published"] != bad["recomputed"]
+    assert code == 1 and report["ok"] is False
+
+
+def test_a_changed_row_count_is_a_mismatch(tmp_path, world):
+    changed = copy.deepcopy(world)
+    record = record_of(changed, "H3-main")
+    record["n_used"] += 1
+    record["estimate"]["n_used"] += 1
+    code, report = execute(tmp_path, changed)
+    assert status_of(report, "H3-main") == "mismatch"
+    assert code == 1
+
+
+def test_a_wrong_sign_is_a_mismatch(tmp_path, world):
+    changed = copy.deepcopy(world)
+    estimate_ = record_of(changed, "H4-main")["estimate"]
+    estimate_["value"] = -estimate_["value"]
+    estimate_["ci_low"], estimate_["ci_high"] = -estimate_["ci_high"], -estimate_["ci_low"]
+    code, report = execute(tmp_path, changed)
+    assert status_of(report, "H4-main") == "mismatch"
+    assert code == 1
+
+
+def test_an_unknown_family_is_unproven_and_never_a_match(tmp_path, world):
+    changed = copy.deepcopy(world)
+    changed["plan"]["hypotheses"][0]["program"]["family"] = "ordinal_regression"
+    code, report = execute(tmp_path, changed)
+    first = report["programs"][0]
+    assert first["status"] == "unproven" and "ordinal_regression" in first["reason"]
+    assert report["summary"]["unproven"] == 1 and report["ok"] is False
+    assert code == 1
+
+
+def test_a_missing_published_result_is_unproven(tmp_path, world):
+    changed = copy.deepcopy(world)
+    changed["bundle"]["confirmatory_results"] = [
+        r for r in changed["bundle"]["confirmatory_results"] if r["experiment_id"] != "H5-main"
+    ]
+    code, report = execute(tmp_path, changed)
+    assert status_of(report, "H5-main") == "unproven" and code == 1
+
+
+def test_a_plan_without_a_release_leaves_categorical_programs_unproven(tmp_path, world):
+    changed = copy.deepcopy(world)
+    changed["plan"]["design_diagnosis"]["releases"] = []
+    code, report = execute(tmp_path, changed)
+    assert status_of(report, "H1-main") == "unproven"
+    assert any("release" in p.get("reason", "") for p in report["programs"])
+    assert code == 1
+
+
+def test_a_release_with_rows_reads_only_the_named_parts():
+    """A level held only by confirmation rows is shown by a release of every row and hidden by a
+    release that names the reserve part."""
+    sha = "ab" * 32
+    fractions = {"confirmation": 0.8, "reserve": 0.2}
+    labels = recompute.part_labels(2000, sha, fractions)
+    column = np.full(2000, "A", dtype=object)
+    column[np.flatnonzero(labels == recompute.CONFIRMATION)[:20]] = "B"
+    frame = pd.DataFrame({"Col": column})
+    args = {
+        "columns": [{"name": "Col", "kind": "categorical", "levels": [], "missing": []}],
+        "max_levels": 30,
+        "min_cell": MIN_CELL,
+        "population": [],
+        "related": [],
+    }
+    rows = {"seed_sha256": sha, "fractions": fractions, "parts": ["reserve"]}
+    assert recompute.Release(frame, args).shown["Col"] == ["A", "B"]  # positive control
+    only_reserve = recompute.Release(frame, {**args, "rows": rows})
+    assert only_reserve.shown["Col"] == ["A"] and only_reserve.merged["Col"] is False
+    assert (labels == recompute.RESERVE).sum() > 0
+
+
+def test_a_coded_ordinal_column_is_a_category_and_a_scale_one_stays_a_number():
+    frame = pd.DataFrame({"year": ["1", "2", "3", "4"] * 10, "grade": ["1.5", "2", "3", "4"] * 10})
+    args = {
+        "columns": [{"name": "year", "kind": "numeric"}, {"name": "grade", "kind": "numeric"}],
+        "min_cell": 5,
+        "max_levels": 30,
+    }
+    measures = {"year": "ordinal", "grade": "ordinal"}
+    release = recompute.Release(frame, args, measures)
+    assert release.kind == {"year": "categorical", "grade": "numeric"}
+    assert sorted(release.column(frame, "year").unique()) == ["1", "2", "3", "4"]
+    as_scale = recompute.Release(frame, args, {"year": "scale"})
+    assert as_scale.kind["year"] == "numeric"
+
+
+def test_a_changed_split_digest_fails_the_check(tmp_path, world):
+    changed = copy.deepcopy(world)
+    changed["lock"]["split_digest"] = "0" * 64
+    code, report = execute(tmp_path, changed)
+    check = next(c for c in report["checks"] if c["name"] == "split_digest")
+    assert check["status"] == "mismatch" and code == 1
+
+
+def test_a_changed_file_fails_the_digest_check(tmp_path, world):
+    changed = copy.deepcopy(world)
+    changed["raw"] = world["raw"] + b"999999,Remote,Employed,5,5,5.0,S,Yes\n"
+    code, report = execute(tmp_path, changed)
+    check = next(c for c in report["checks"] if c["name"] == "file_sha256")
+    assert check["status"] == "mismatch" and code == 1
+
+
+def test_the_report_names_what_the_objects_did_not_state(tmp_path, world):
+    _, report = execute(tmp_path, world)
+    text = " ".join(report["findings"])
+    assert "no answer" in text and "HC3" in text and "release" in text
+
+
+def leaks(report_text: str, values: list[str]) -> list[str]:
+    return [v for v in values if v in report_text]
+
+
+def test_the_report_holds_no_row_and_no_cell(tmp_path, world):
+    _, report = execute(tmp_path, world)
+    text = json.dumps(report)
+    table = make_table()
+    labels = ["Remote", "In-person", "Employed", "Student", "X3"]
+    assert set(labels) <= set(table.to_numpy().ravel()), "the labels must be cells of the table"
+    # positive control: the matcher finds a label when one is present
+    assert leaks(text + " Remote", labels) == ["Remote"]
+    assert leaks(text, labels) == []
+
+
+def test_the_script_imports_nothing_from_logos():
+    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    imported = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported += [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            imported.append(node.module or "")
+        elif isinstance(node, ast.Call) and getattr(node.func, "id", "") == "__import__":
+            imported += [a.value for a in node.args if isinstance(a, ast.Constant)]
+    assert imported, "the parser found no import: the check would pass on any file"
+    assert not [name for name in imported if "logos" in name.split(".")[0].lower()]
+    assert {name.split(".")[0] for name in imported} <= {
+        "__future__",
+        "argparse",
+        "hashlib",
+        "json",
+        "math",
+        "sys",
+        "warnings",
+        "collections",
+        "pathlib",
+        "typing",
+        "numpy",
+        "pandas",
+        "scipy",
+        "statsmodels",
+    }

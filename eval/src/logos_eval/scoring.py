@@ -88,23 +88,3 @@ def score_search(
         recall_shortlist=None if shortlist is None else recall(_union(shortlist)),
         precision_shortlist=precision,
     )
-
-
-def score_novelty(
-    target: Target,
-    retrieved: Sequence[Mapping[str, Any]],
-    verdict: str | None,
-    verdict_paper_ids: Sequence[str],
-) -> dict[str, Any]:
-    """The target counts as having tested the claim when it was retrieved, the verdict is
-    ``tested`` and the papers the verdict names include the target."""
-    wanted = reference_keys(target)
-    target_ids = {str(r.get("paper_id")) for r in retrieved if paper_keys(r) & wanted}
-    named = target_ids & {str(p) for p in verdict_paper_ids}
-    tested = verdict == "tested" and bool(named)
-    return {
-        "target_found": bool(target_ids),
-        "verdict": verdict,
-        "tested_by_target": tested,
-        "score": 1.0 if tested else 0.0,
-    }

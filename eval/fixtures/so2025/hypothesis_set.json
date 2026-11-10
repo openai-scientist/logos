@@ -1,0 +1,199 @@
+{
+  "id": "so2025-hypothesis-set",
+  "version": 1,
+  "pinned": {},
+  "hypotheses": [
+    {
+      "statement": "Among employed professional developers, working fully remote rather than fully in-person raises job satisfaction.",
+      "claim_key": "remote_work->job_satisfaction",
+      "claim_type": "causal",
+      "primary": true,
+      "draft_estimand": {
+        "population": "employed professional developers who answered the 2025 survey",
+        "exposure_contrast": "fully remote versus fully in-person work",
+        "outcome": "job satisfaction on the 0-10 scale (JobSat)",
+        "summary_measure": "difference in mean job satisfaction, adjusted for confounders"
+      },
+      "variables": [
+        "RemoteWork",
+        "JobSat",
+        "WorkExp",
+        "OrgSize",
+        "Age",
+        "EdLevel",
+        "Country"
+      ],
+      "exposure": [
+        "RemoteWork"
+      ],
+      "outcome": [
+        "JobSat"
+      ],
+      "covariates": [
+        "WorkExp",
+        "OrgSize",
+        "Age",
+        "EdLevel",
+        "Country"
+      ],
+      "prediction": "> 0",
+      "constructs": [
+        "work setting",
+        "job satisfaction"
+      ],
+      "confounders": [
+        {
+          "variable": "WorkExp",
+          "source": "background knowledge of the survey: set by the fixture author, not a card"
+        },
+        {
+          "variable": "OrgSize",
+          "source": "background knowledge of the survey: set by the fixture author, not a card"
+        },
+        {
+          "variable": "Age",
+          "source": "background knowledge of the survey: set by the fixture author, not a card"
+        },
+        {
+          "variable": "EdLevel",
+          "source": "background knowledge of the survey: set by the fixture author, not a card"
+        },
+        {
+          "variable": "Country",
+          "source": "background knowledge of the survey: set by the fixture author, not a card"
+        }
+      ],
+      "prior_effect_range": null,
+      "sesoi_suggestion": {
+        "value": 0.5,
+        "metric": "difference in mean job satisfaction (0-10 points)",
+        "source": "half a point on an 11-point satisfaction scale, set before the data"
+      },
+      "falsification": "The adjusted difference is below half a point or favours in-person work.",
+      "contribution_type": "extension",
+      "origin": "literature",
+      "evidence_trail": [],
+      "draft_power": null
+    },
+    {
+      "statement": "Among employed professional developers, fully remote workers earn more per year than fully in-person workers.",
+      "claim_key": "remote_work->yearly_pay",
+      "claim_type": "association",
+      "primary": false,
+      "draft_estimand": {
+        "population": "employed professional developers who answered the 2025 survey, with a yearly pay between 1,000 and 1,000,000 USD",
+        "exposure_contrast": "fully remote versus fully in-person work",
+        "outcome": "yearly pay in USD (ConvertedCompYearly), on the log scale",
+        "summary_measure": "difference in mean log pay, adjusted for covariates"
+      },
+      "variables": [
+        "RemoteWork",
+        "ConvertedCompYearly",
+        "WorkExp",
+        "OrgSize",
+        "Age",
+        "EdLevel",
+        "Country"
+      ],
+      "exposure": [
+        "RemoteWork"
+      ],
+      "outcome": [
+        "ConvertedCompYearly"
+      ],
+      "covariates": [
+        "WorkExp",
+        "OrgSize",
+        "Age",
+        "EdLevel",
+        "Country"
+      ],
+      "prediction": "> 0",
+      "constructs": [
+        "work setting",
+        "pay"
+      ],
+      "confounders": [
+        {
+          "variable": "WorkExp",
+          "source": "background knowledge of the survey: set by the fixture author, not a card"
+        },
+        {
+          "variable": "Country",
+          "source": "background knowledge of the survey: set by the fixture author, not a card"
+        },
+        {
+          "variable": "OrgSize",
+          "source": "background knowledge of the survey: set by the fixture author, not a card"
+        }
+      ],
+      "prior_effect_range": null,
+      "sesoi_suggestion": {
+        "value": 0.05,
+        "metric": "difference in mean log yearly pay",
+        "source": "a 5 % pay difference, set before the data"
+      },
+      "falsification": "The adjusted log pay difference is below 0.05 or negative.",
+      "contribution_type": "replication",
+      "origin": "literature",
+      "evidence_trail": [],
+      "draft_power": null
+    },
+    {
+      "statement": "Among employed professional developers, daily use of AI tools goes with a different job satisfaction than less frequent or no use.",
+      "claim_key": "daily_ai_use->job_satisfaction",
+      "claim_type": "association",
+      "primary": false,
+      "draft_estimand": {
+        "population": "employed professional developers who answered the 2025 survey who answered the AI use question",
+        "exposure_contrast": "daily AI tool use versus any other answer",
+        "outcome": "job satisfaction on the 0-10 scale (JobSat)",
+        "summary_measure": "difference in mean job satisfaction, adjusted for covariates"
+      },
+      "variables": [
+        "AISelect",
+        "JobSat",
+        "WorkExp",
+        "Age",
+        "OrgSize"
+      ],
+      "exposure": [
+        "AISelect"
+      ],
+      "outcome": [
+        "JobSat"
+      ],
+      "covariates": [
+        "WorkExp",
+        "Age",
+        "OrgSize"
+      ],
+      "prediction": "!= 0",
+      "constructs": [
+        "AI tool use",
+        "job satisfaction"
+      ],
+      "confounders": [
+        {
+          "variable": "WorkExp",
+          "source": "background knowledge of the survey: set by the fixture author, not a card"
+        },
+        {
+          "variable": "Age",
+          "source": "background knowledge of the survey: set by the fixture author, not a card"
+        }
+      ],
+      "prior_effect_range": null,
+      "sesoi_suggestion": {
+        "value": 0.5,
+        "metric": "difference in mean job satisfaction (0-10 points)",
+        "source": "half a point on an 11-point satisfaction scale, set before the data"
+      },
+      "falsification": "The adjusted difference lies within half a point of zero.",
+      "contribution_type": "true_gap",
+      "origin": "data",
+      "evidence_trail": [],
+      "draft_power": null
+    }
+  ]
+}

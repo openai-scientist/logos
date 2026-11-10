@@ -1,0 +1,337 @@
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from logos_eval import e2e
+from logos_eval.env import ModelEnv, RunEnv
+
+FIXTURES = Path(__file__).parents[1] / "fixtures" / "so2025"
+KEY = "sk-test-secret-key-0001"
+STAGE_FILES = {
+    "dataset": [("dataset.snapshot/v1", "dataset_snapshot.json")],
+    "hypothesis": [("hypothesis.set/v1", "hypothesis_set.json")],
+    "experiment_design": [
+        ("experiment_design.plan/v1", "analysis_plan.json"),
+        ("experiment_design.lock/v1", "lock.json"),
+    ],
+    "execution": [("execution.bundle/v1", "evidence_bundle.json")],
+}
+KEYS = ("dataset", "hypothesis", "experiment_design", "execution")
+SELECTION = {"key": "hypothesis_ids", "noun_singular": "hypothesis", "valid_ids": ["a", "b", "c"]}
+
+
+class FakePlatform:
+    """A Platform with four stages. Each stage opens one gate; answering it completes the stage;
+    accepting it starts the next."""
+
+    def __init__(self, fail_stage: str | None = None, error_on: tuple[str, str] | None = None):
+        self.calls: list[tuple[str, str]] = []
+        self.bodies: dict[str, Any] = {}
+        self.stage_index = 0
+        self.state = "gate"  # gate -> done (answered) -> accepted
+        self.fail_stage = fail_stage
+        self.error_on = error_on
+        self.events: list[dict[str, Any]] = []
+        self.accepted: list[tuple[str, dict[str, Any]]] = []
+        self._open_stage()
+
+    # -- state -----------------------------------------------------------------------------
+
+    def _open_stage(self) -> None:
+        key = KEYS[self.stage_index]
+        gate = {
+            "gate_id": "ask_user-1",  # the engine numbers gates per stage, so stages share ids
+            "kind": "question",
+            "prompt": "Allow hypothesis.select_set {...}?" if key == "hypothesis" else "Go on?",
+            "options": [
+                {"option_id": "approve", "label": "A"},
+                {"option_id": "other", "label": "B"},
+            ],
+            "default_option_id": "other" if key != "hypothesis" else "approve",
+            "selection": SELECTION if key == "hypothesis" else None,
+        }
+        self.events.append(
+            {
+                "seq": len(self.events) + 1,
+                "type": "run.gate_opened",
+                "stage_key": key,
+                "stage_run_id": f"sr-{key}",
+                "ts": "2026-11-01T10:00:00Z",
+                "payload": gate,
+            }
+        )
+
+    def stage_rows(self) -> list[dict[str, Any]]:
+        rows = []
+        for index in range(self.stage_index + 1):
+            key = KEYS[index]
+            if index < self.stage_index or self.state == "accepted":
+                status = "ACCEPTED"
+            elif self.fail_stage == key:
+                status = "FAILED"
+            else:
+                status = "COMPLETED" if self.state == "done" else "RUNNING"
+            gate = None
+            if index == self.stage_index and self.state == "gate":
+                gate = self.events[-1]["payload"]
+            rows.append(
+                {
+                    "stage_run_id": f"sr-{key}",
+                    "stage_key": key,
+                    "status": status,
+                    "open_gate": gate,
+                    "failure": {"code": "ENGINE_BOOM", "message": "it broke"}
+                    if status == "FAILED"
+                    else None,
+                    "created_at": "2026-11-01T10:00:00Z",
+                    "finished_at": None,
+                }
+            )
+        return rows
+
+    # -- routes ----------------------------------------------------------------------------
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        method, path = request.method, request.url.path.removeprefix("/api/v1")
+        self.calls.append((method, path))
+        assert request.headers["Origin"] == "http://localhost:3000"
+        if method != "GET" and path != "/auth/email/start" and path != "/auth/email/verify":
+            assert request.headers["X-CSRF-Token"] == "csrf-1", path
+        if self.error_on == (method, path):
+            return httpx.Response(
+                409, json={"success": False, "message": "no", "error": {"code": "NOPE"}}
+            )
+        content = request.content
+        if content and request.headers["content-type"].startswith("application/json"):
+            self.bodies[f"{method} {path}"] = json.loads(content)
+        if path == "/auth/email/start":
+            return self._ok({})
+        if path == "/auth/email/verify":
+            return self._ok({"csrf_token": "csrf-1"})
+        if path.startswith("/admin/"):
+            return self._ok({})
+        if path == "/projects":
+            return self._ok({"id": "p1"})
+        if path == "/projects/p1/datasets":
+            return httpx.Response(201, json={"data": {}, "meta": {"upload": {"version_id": "v1"}}})
+        if method == "POST" and path == "/projects/p1/runs":
+            return self._ok({"id": "r1", "pipeline_key": "dataset_first"})
+        return self._run_route(method, path, request)
+
+    def _run_route(self, method: str, path: str, request: httpx.Request) -> httpx.Response:
+        base = "/projects/p1/runs/r1"
+        key = KEYS[self.stage_index]
+        if path == base:
+            ended = self.fail_stage is not None and key == self.fail_stage
+            return self._ok(
+                {
+                    "status": "failed" if ended else "running",
+                    "recovery": {"state": "none"},
+                    "current_stage": {"stage_key": key},
+                }
+            )
+        if path == f"{base}/stages":
+            return self._ok(self.stage_rows())
+        if path == f"{base}/events":
+            after = int(request.url.params["after"])
+            return self._ok([e for e in self.events if e["seq"] > after])
+        if path.endswith("/gates/ask_user-1") and method == "POST":
+            self.state = "done"
+            self.events.append(
+                {"seq": len(self.events) + 1, "type": "run.published", "stage_key": key,
+                 "stage_run_id": f"sr-{key}", "ts": "2026-11-01T10:05:00Z", "payload": {}}
+            )  # fmt: skip
+            return self._ok({})
+        if path.endswith("/accept"):
+            self.accepted.append((key, json.loads(request.content)["selection"]))
+            self.state = "accepted"
+            if self.stage_index < len(KEYS) - 1:
+                self.stage_index += 1
+                self.state = "gate"
+                self._open_stage()
+            return self._ok({})
+        if path == f"{base}/artifacts":
+            return self._ok(
+                [
+                    {
+                        "id": "art-" + schema.replace("/", "_"),
+                        "schema_id": schema,
+                        "version": 1,
+                        "sha256": hashlib.sha256((FIXTURES / name).read_bytes()).hexdigest(),
+                    }
+                    for schema, name in STAGE_FILES[key]
+                ]
+                + [{"id": "art-csv", "schema_id": None, "version": None, "sha256": "0" * 64}]
+            )
+        if "/download" in path:
+            artifact = path.split("/")[-2].removeprefix("art-")
+            names = {k.replace("/", "_"): v for fs in STAGE_FILES.values() for k, v in fs}
+            name = names[artifact]
+            return httpx.Response(200, content=(FIXTURES / name).read_bytes())
+        raise AssertionError(f"unexpected call {method} {path}")
+
+    @staticmethod
+    def _ok(data: Any) -> httpx.Response:
+        return httpx.Response(
+            200, json={"success": True, "message": "OK", "data": data, "meta": {}}
+        )
+
+
+def env() -> RunEnv:
+    stage = ModelEnv("openai_compatible", "m-stage", "http://llm", KEY)
+    review = ModelEnv("openai_compatible", "m-review", "http://llm", "sk-other-key")
+    return RunEnv(stage=stage, review=review, integrations={"openalex": "oa-key"})
+
+
+def signed_in(fake: FakePlatform) -> e2e.Platform:
+    platform = e2e.Platform(e2e.DEFAULT_URL, transport=httpx.MockTransport(fake.handle))
+    e2e.sign_in(platform, "admin@example.com", "123456")
+    return platform
+
+
+def run_flow(fake: FakePlatform, tmp_path: Path, **config: Any) -> tuple[e2e.Record, Path]:
+    out = tmp_path / "out"
+    csv_path = tmp_path / "t.csv"
+    csv_path.write_text("a,b\n1,2\n", encoding="utf-8")
+    platform = signed_in(fake)
+    record = e2e.Record()
+    settings = e2e.Config(poll_seconds=0, **config)
+    e2e.start(platform, record, env(), csv_path, settings, "tag")
+    clock = iter(range(10_000)).__next__
+    e2e.drive(platform, record, settings, out, sleep=lambda _: None, clock=lambda: float(clock()))
+    e2e.write_run_files(record, out)
+    return record, out
+
+
+def test_e2e_driver_walks_a_run_through_four_stages_and_saves_only_handoff_objects(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform()
+    record, out = run_flow(fake, tmp_path)
+    assert record.failure is None
+    assert [k for k, _ in fake.accepted] == list(KEYS)
+    assert [s["status"] for s in record.stages] == ["ACCEPTED"] * 4
+    assert {p.name for p in (out / "objects").iterdir()} == {
+        "dataset.snapshot.v1.json",
+        "hypothesis.set.v1.json",
+        "experiment_design.plan.v1.json",
+        "experiment_design.lock.v1.json",
+        "execution.bundle.v1.json",
+    }
+    assert ("GET", "/projects/p1/runs/r1/artifacts/art-csv/download") not in fake.calls
+    # The pinned selection question is approved; any other takes the recommended option.
+    by_stage = {a["stage"]: a for a in record.answers}
+    assert by_stage["hypothesis"]["answer"] == {"action": "answer", "option_id": "approve"}
+    assert "select_set" in by_stage["hypothesis"]["rule"]
+    assert by_stage["dataset"]["answer"]["option_id"] == "other"
+    assert by_stage["dataset"]["rule"] == "recommended option"
+    # The gate's offered ids are the selection at accept: the first two.
+    assert dict(fake.accepted)["hypothesis"] == {"hypothesis_ids": ["a", "b"]}
+    assert dict(fake.accepted)["dataset"] == {}
+    assert len(record.events) >= 8
+
+
+def test_e2e_driver_sets_models_and_starts_a_dataset_first_run_without_keys_in_the_out_folder(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform()
+    _, out = run_flow(fake, tmp_path)
+    assert fake.bodies["PUT /admin/models/stage"]["api_key"] == KEY
+    assert fake.bodies["PUT /admin/models/review"]["model"] == "m-review"
+    assert fake.bodies["PUT /admin/integrations/openalex"] == {"value": "oa-key"}
+    run_body = fake.bodies["POST /projects/p1/runs"]
+    assert run_body["dataset_version_id"] == "v1" and run_body["problem"] == e2e.DEFAULT_PROBLEM
+    assert run_body["interaction_mode"] == "light"
+    written = "".join(p.read_text(encoding="utf-8") for p in out.rglob("*.json*") if p.is_file())
+    assert KEY not in written and "sk-other-key" not in written and "oa-key" not in written
+
+
+def test_e2e_driver_reports_the_stage_code_and_message_of_a_failed_stage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record, out = run_flow(FakePlatform(fail_stage="hypothesis"), tmp_path)
+    assert record.failure == {
+        "stage": "hypothesis",
+        "code": "ENGINE_BOOM",
+        "message": "it broke",
+    }
+    assert "stage=hypothesis code=ENGINE_BOOM" in capsys.readouterr().err
+    saved = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert saved["failure"]["code"] == "ENGINE_BOOM" and saved["stages"]
+
+
+def test_e2e_driver_ends_with_a_clear_failure_when_the_time_limit_passes(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform()
+    # No gate is ever answered: the stage stays open.
+    fake.handle = _frozen(fake)  # type: ignore[method-assign]
+    platform = e2e.Platform(e2e.DEFAULT_URL, transport=httpx.MockTransport(fake.handle))
+    platform.csrf = "csrf-1"
+    record = e2e.Record(run_id="r1", project_id="p1")
+    ticks = iter(range(0, 1000, 100))
+    config = e2e.Config(limit_seconds=250, poll_seconds=0)
+    e2e.drive(
+        platform, record, config, tmp_path / "out",
+        sleep=lambda _: None, clock=lambda: float(next(ticks)),
+    )  # fmt: skip
+    assert record.failure is not None and record.failure["code"] == "E2E_TIMEOUT"
+    assert record.failure["stage"] == "dataset"
+
+
+def _frozen(fake: FakePlatform):
+    real = fake.handle
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and "/gates/" in request.url.path:
+            return httpx.Response(200, json={"success": True, "data": {}, "meta": {}})
+        return real(request)
+
+    return handle
+
+
+def test_e2e_an_api_error_carries_its_status_and_stable_code(tmp_path: Path) -> None:
+    fake = FakePlatform(error_on=("POST", "/projects"))
+    platform = signed_in(fake)
+    with pytest.raises(e2e.PlatformError) as caught:
+        platform.create_project("x")
+    assert (caught.value.status, caught.value.code) == (409, "NOPE")
+
+
+def test_e2e_a_lost_connection_is_a_platform_error_with_status_zero() -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    platform = e2e.Platform(e2e.DEFAULT_URL, transport=httpx.MockTransport(refuse))
+    with pytest.raises(e2e.PlatformError) as caught:
+        platform.start_sign_in("admin@example.com")
+    assert caught.value.status == 0 and caught.value.code == "UNREACHABLE"
+
+
+def test_e2e_sign_in_without_a_code_and_without_a_terminal_asks_for_the_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    platform = e2e.Platform(e2e.DEFAULT_URL, transport=httpx.MockTransport(FakePlatform().handle))
+    with pytest.raises(e2e.PlatformError) as caught:
+        e2e.sign_in(platform, "admin@example.com", None)
+    assert caught.value.code == "CODE_REQUIRED"
+
+
+def test_e2e_review_gates_are_approved_and_other_questions_take_the_recommended_option() -> None:
+    assert e2e.decide({"kind": "artifact_review"})[0] == {"action": "approve"}
+    lock = {"kind": "question", "prompt": "Allow experiment_design.lock_plan?", "options": [
+        {"option_id": "approve", "label": "A"}, {"option_id": "reject", "label": "R"}],
+        "default_option_id": "reject"}  # fmt: skip
+    assert e2e.decide(lock)[0]["option_id"] == "approve"
+    other = {**lock, "prompt": "Pick a column", "default_option_id": "reject"}
+    assert e2e.decide(other)[0]["option_id"] == "reject"
+    with pytest.raises(e2e.PlatformError):
+        e2e.decide({**other, "default_option_id": "missing"})

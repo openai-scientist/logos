@@ -22,12 +22,12 @@ def rows() -> list[dict[str, Any]]:
     scored = {"recall_corpus": 0.5, "recall_shortlist": 0.25, "precision_shortlist": None}
     other = {"recall_corpus": 0.1, "recall_shortlist": 0.05, "precision_shortlist": 0.2}
     return [
-        {"id": "a", "search": scored, "novelty": None, "tokens": 100, "wall_sec": 10.0},
+        {"id": "a", "search": scored, "tokens": 100, "wall_sec": 10.0},
         {
-            "id": "b", "search": other, "novelty": None, "tokens": 200, "wall_sec": 20.0,
+            "id": "b", "search": other, "tokens": 200, "wall_sec": 20.0,
             "error": "boom",
         },
-        {"id": "c", "search": None, "novelty": None, "tokens": 0, "wall_sec": 1.0},
+        {"id": "c", "search": None, "tokens": 0, "wall_sec": 1.0},
     ]  # fmt: skip
 
 
@@ -36,7 +36,6 @@ def test_summary_skips_missing_values_and_table_lists_every_case() -> None:
     assert summary["recall_corpus"]["mean"] == pytest.approx(0.3)
     assert summary["recall_corpus"]["n"] == 2
     assert summary["precision_shortlist"]["n"] == 1
-    assert "novelty" not in summary
     table = format_table(rows(), summary)
     assert all(case in table for case in ("a ", "b ", "c "))
     assert "boom" in table and "95% CI" in table
@@ -55,7 +54,7 @@ async def test_run_all_stops_before_a_case_when_the_cap_is_reached(
     cases = [build_case({**WORK, "id": f"https://openalex.org/W{i}"}, [], "ml") for i in range(4)]
     model = ModelEnv("openai_compatible", "m", "http://x", "k")
     env = RunEnv(stage=model, review=model, integrations={})
-    plan = run.Plan(frozenset({"search"}), Path("."), ("arxiv",))
+    plan = run.Plan(Path("."), ("arxiv",))
     out, stopped = await run.run_all(cases, env, plan, max_tokens=3000)
     assert stopped and len(out) == 2 and budgets == [3000, 1500]
 

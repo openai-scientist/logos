@@ -1,0 +1,1036 @@
+"""The proof of an end-to-end run, computed by code from the files the driver saved.
+
+Layout of the out folder (written by ``logos_eval.e2e``): ``run.json`` (the run, its stage runs, the
+researcher's answers and any failure), ``events.jsonl`` (the event timeline) and
+``objects/<schema>.json`` (the hand-off objects each stage published). Every check answers
+``pass``, ``fail`` or ``unproven``; a fact the files do not hold is ``unproven``, never ``pass``.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import math
+import sys
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from logos_contract.base import CONTRACT_VERSION
+from logos_contract.handoff import (
+    HANDOFF_SCHEMAS,
+    AnalysisPlan,
+    DatasetSnapshot,
+    EvidenceBundle,
+    HypothesisSet,
+    LiteratureBase,
+    Lock,
+    content_hash,
+)
+from pydantic import ValidationError
+
+PASS, FAIL, UNPROVEN = "pass", "fail", "unproven"
+STAGES = ("dataset", "hypothesis", "experiment_design", "execution")
+RUN_FILE = "run.json"
+EVENTS_FILE = "events.jsonl"
+OBJECTS_DIR = "objects"
+RECOMPUTE_REPORT = "recompute_report.json"
+#: The hand-off objects the paper engine reads: the fields of ``Inputs`` in
+#: ``stages/paper/src/logos_paper/assemble.py``. The hypothesis set is checked with them because
+#: the plan pins it.
+PAPER_INPUTS = (DatasetSnapshot, AnalysisPlan, Lock, EvidenceBundle, LiteratureBase)
+CHECKED_HANDOFF = (
+    DatasetSnapshot,
+    LiteratureBase,
+    HypothesisSet,
+    AnalysisPlan,
+    Lock,
+    EvidenceBundle,
+)
+#: Stage statuses that mean the stage ended.
+_ENDED = frozenset({"COMPLETED", "ACCEPTED", "FAILED"})
+PROOF_JSON = "proof.json"
+PROOF_MD = "proof.md"
+
+UNSEAL_ACTION = "execution.unseal"
+#: Keys that hold an estimate, an interval or a p-value of a result.
+SEALED_KEYS = frozenset(
+    {
+        "estimate",
+        "ci_low",
+        "ci_high",
+        "ci90_low",
+        "ci90_high",
+        "p_value",
+        "p_adjusted",
+        "permutation_p",
+    }
+)
+_ESTIMATE_FIELDS = ("value", "ci_low", "ci_high", "ci90_low", "ci90_high", "p_value")
+#: A number needs this many digits to be searched for by value; shorter ones match by chance.
+_MIN_DIGITS = 5
+#: A cell of the input table is a leak candidate when it is at least this long and this rare.
+_CELL_MIN_LENGTH = 8
+_CELL_MAX_COUNT = 2
+_CELL_SAMPLE = 300
+
+
+@dataclass(frozen=True)
+class Check:
+    key: str
+    title: str
+    status: str
+    reason: str
+    detail: dict[str, Any] = field(default_factory=dict)
+
+
+def rollup(statuses: Iterable[str]) -> str:
+    found = set(statuses)
+    if FAIL in found:
+        return FAIL
+    if UNPROVEN in found or not found:
+        return UNPROVEN
+    return PASS
+
+
+# -- the saved files ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Saved:
+    run: dict[str, Any]
+    events: list[dict[str, Any]]
+    objects: dict[str, Any]
+
+
+def schema_filename(schema_id: str) -> str:
+    return schema_id.replace("/", ".") + ".json"
+
+
+def load_saved(out: Path) -> Saved:
+    """Read what the driver saved; a file that is missing is an empty value, so a check on it is
+    ``unproven``."""
+    run: dict[str, Any] = {}
+    run_file = out / RUN_FILE
+    if run_file.is_file():
+        run = json.loads(run_file.read_text(encoding="utf-8"))
+    events: list[dict[str, Any]] = []
+    events_file = out / EVENTS_FILE
+    if events_file.is_file():
+        events = [
+            json.loads(line)
+            for line in events_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+    objects: dict[str, Any] = {}
+    for schema_id in HANDOFF_SCHEMAS.values():
+        path = out / OBJECTS_DIR / schema_filename(schema_id)
+        if path.is_file():
+            objects[schema_id] = json.loads(path.read_text(encoding="utf-8"))
+    return Saved(run=run, events=events, objects=objects)
+
+
+def _load(objects: Mapping[str, Any], cls: type) -> tuple[Any, str | None]:
+    """The validated object, or ``None`` and why not."""
+    schema_id = HANDOFF_SCHEMAS[cls]
+    raw = objects.get(schema_id)
+    if raw is None:
+        return None, f"{schema_id} was not saved"
+    try:
+        return cls.model_validate(raw), None
+    except ValidationError as exc:
+        return None, f"{schema_id} does not match the contract ({exc.error_count()} errors)"
+
+
+def _latest_stages(run: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    latest: dict[str, dict[str, Any]] = {}
+    for stage in run.get("stages") or []:
+        latest[stage["stage_key"]] = stage  # the list is in start order: the last one wins
+    return latest
+
+
+# -- 1: every stage ended and was accepted ----------------------------------------------------
+
+
+def check_stages(run: Mapping[str, Any]) -> Check:
+    title = "Each of the four stages ended and was accepted"
+    if not run:
+        return Check("stages", title, UNPROVEN, f"{RUN_FILE} was not saved")
+    latest = _latest_stages(run)
+    states = {key: (latest[key]["status"] if key in latest else "not started") for key in STAGES}
+    detail: dict[str, Any] = {"stages": states}
+    if run.get("failure"):
+        detail["failure"] = run["failure"]
+    bad = {key: state for key, state in states.items() if state != "ACCEPTED"}
+    if bad:
+        return Check("stages", title, FAIL, "not accepted: " + _pairs(bad), detail)
+    return Check("stages", title, PASS, "all four stages are ACCEPTED", detail)
+
+
+def _pairs(values: Mapping[str, Any]) -> str:
+    return ", ".join(f"{k} {v}" for k, v in values.items())
+
+
+# -- 2: the hash chain --------------------------------------------------------------------------
+
+
+def check_hash_chain(objects: Mapping[str, Any]) -> Check:
+    title = "Hash chain: snapshot, plan, lock and bundle"
+    snapshot, e_snap = _load(objects, DatasetSnapshot)
+    plan, e_plan = _load(objects, AnalysisPlan)
+    lock, e_lock = _load(objects, Lock)
+    bundle, e_bundle = _load(objects, EvidenceBundle)
+    hypotheses, e_hyp = _load(objects, HypothesisSet)
+    links: list[dict[str, str]] = []
+
+    def link(name: str, status: str, reason: str) -> None:
+        links.append({"link": name, "status": status, "reason": reason})
+
+    def missing(name: str, *errors: str | None) -> None:
+        reasons = [e for e in errors if e]
+        status = FAIL if any("does not match" in r for r in reasons) else UNPROVEN
+        link(name, status, "; ".join(reasons))
+
+    def compare(name: str, expected: Any, actual: Any, absent: str) -> None:
+        if actual is None:
+            link(name, UNPROVEN, absent)
+        elif actual == expected:
+            link(name, PASS, f"{str(actual)[:16]} equal")
+        else:
+            link(name, FAIL, f"saved {str(expected)[:16]} but the pin says {str(actual)[:16]}")
+
+    if plan and lock:
+        plan_hash = content_hash(plan)
+        compare("lock.spec_hash = hash of the plan", plan_hash, lock.spec_hash, "no spec_hash")
+        compare(
+            "lock.pinned[plan] = hash of the plan",
+            plan_hash,
+            lock.pinned.get(plan.id),
+            f"the lock does not pin {plan.id}",
+        )
+    else:
+        missing("lock.spec_hash = hash of the plan", e_plan, e_lock)
+        missing("lock.pinned[plan] = hash of the plan", e_plan, e_lock)
+    if lock and snapshot:
+        compare(
+            "lock.snapshot_version = snapshot.version",
+            snapshot.version,
+            lock.snapshot_version,
+            "no snapshot_version",
+        )
+        digest = snapshot.split.get("mask_digest") or "none"
+        compare("lock.split_digest = snapshot split digest", digest, lock.split_digest, "none")
+    else:
+        missing("lock.snapshot_version = snapshot.version", e_lock, e_snap)
+        missing("lock.split_digest = snapshot split digest", e_lock, e_snap)
+    if plan and snapshot:
+        compare(
+            "plan.pinned[snapshot] = hash of the snapshot",
+            content_hash(snapshot),
+            plan.pinned.get(snapshot.id),
+            f"the plan does not pin {snapshot.id}",
+        )
+    else:
+        missing("plan.pinned[snapshot] = hash of the snapshot", e_plan, e_snap)
+    if plan and hypotheses:
+        compare(
+            "plan.pinned[hypothesis set] = hash of the set",
+            content_hash(hypotheses),
+            plan.pinned.get(hypotheses.id),
+            f"the plan does not pin {hypotheses.id}",
+        )
+    else:
+        missing("plan.pinned[hypothesis set] = hash of the set", e_plan, e_hyp)
+    for name, obj, err in (
+        ("lock", lock, e_lock),
+        ("plan", plan, e_plan),
+        ("snapshot", snapshot, e_snap),
+    ):
+        label = f"bundle.pinned[{name}] = hash of the {name}"
+        if bundle and obj:
+            compare(label, content_hash(obj), bundle.pinned.get(obj.id), f"not pinned: {obj.id}")
+        else:
+            missing(label, e_bundle, err)
+    status = rollup(item["status"] for item in links)
+    failed = [item["link"] for item in links if item["status"] == FAIL]
+    open_ = [item["link"] for item in links if item["status"] == UNPROVEN]
+    if status == PASS:
+        reason = f"all {len(links)} links hold"
+    else:
+        reason = "; ".join(
+            part
+            for part in (
+                f"broken: {', '.join(failed)}" if failed else "",
+                f"not carried or not saved: {', '.join(open_)}" if open_ else "",
+            )
+            if part
+        )
+    return Check("hash_chain", title, status, reason, {"links": links})
+
+
+# -- 3: the seal --------------------------------------------------------------------------------
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _digits(value: float) -> int:
+    return sum(ch.isdigit() for ch in format(abs(value), ".6g"))
+
+
+def sealed_numbers(results: Iterable[Mapping[str, Any]]) -> list[float]:
+    """The estimates, interval ends and p-values of the results that have enough digits to be
+    found by value."""
+    found: list[float] = []
+    for result in results:
+        estimate = result.get("estimate")
+        values = [estimate.get(name) for name in _ESTIMATE_FIELDS] if estimate else []
+        values.append(result.get("permutation_p"))
+        found.extend(float(v) for v in values if _is_number(v) and _digits(v) >= _MIN_DIGITS)
+    return found
+
+
+def _holds_number(node: Any) -> bool:
+    if _is_number(node):
+        return True
+    if isinstance(node, Mapping):
+        return any(_holds_number(v) for v in node.values())
+    if isinstance(node, list | tuple):
+        return any(_holds_number(v) for v in node)
+    return False
+
+
+def find_sealed(
+    node: Any, numbers: Sequence[float], *, by_key: bool = True, path: str = ""
+) -> list[str]:
+    """Paths in ``node`` that hold a sealed value: a key of ``SEALED_KEYS`` with a number under it
+    (``by_key``), or a number equal to one of ``numbers`` (alone or inside a string)."""
+    hits: list[str] = []
+    if isinstance(node, Mapping):
+        for key, value in node.items():
+            here = f"{path}.{key}" if path else str(key)
+            if by_key and key in SEALED_KEYS and _holds_number(value):
+                hits.append(here)
+            else:
+                hits.extend(find_sealed(value, numbers, by_key=by_key, path=here))
+    elif isinstance(node, list | tuple):
+        for index, value in enumerate(node):
+            hits.extend(find_sealed(value, numbers, by_key=by_key, path=f"{path}[{index}]"))
+    elif _is_number(node):
+        if any(math.isclose(node, n, rel_tol=1e-9, abs_tol=0.0) for n in numbers):
+            hits.append(path)
+    elif isinstance(node, str):
+        shown = [format(n, ".6g") for n in numbers]
+        if any(text in node for text in shown):
+            hits.append(path)
+    return hits
+
+
+def _when(text: str | None) -> datetime | None:
+    if not text:
+        return None
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def _stage_of(event: Mapping[str, Any], stage_ids: Mapping[str, str]) -> str | None:
+    return event.get("stage_key") or stage_ids.get(event.get("stage_run_id") or "")
+
+
+def unseal_cutoff(
+    events: Sequence[Mapping[str, Any]], bundle: EvidenceBundle
+) -> tuple[int | None, str]:
+    """The sequence number of the first sign of the unseal and where it came from: the earlier of
+    the engine's record of the unseal action and the first event at or after the time the bundle's
+    envelope log gives for the unseal."""
+    candidates: list[tuple[int, str]] = []
+    for event in events:
+        payload = event.get("payload") or {}
+        if (
+            str(event.get("type", "")).endswith(".action")
+            and payload.get("action") == UNSEAL_ACTION
+            and payload.get("outcome") == "done"
+        ):
+            candidates.append((event["seq"], "the unseal action event"))
+            break
+    logged = next(
+        (e for e in bundle.envelope_log if e.get("kind") == "unseal" and e.get("unsealed_at")), None
+    )
+    unsealed_at = _when(logged["unsealed_at"]) if logged else None
+    if unsealed_at is not None:
+        for event in events:
+            moment = _when(event.get("ts"))
+            if moment is not None and moment >= unsealed_at:
+                candidates.append((event["seq"], "the first event after the logged unseal time"))
+                break
+    return min(candidates) if candidates else (None, "no sign of the unseal in the timeline")
+
+
+def check_seal(
+    events: Sequence[Mapping[str, Any]], objects: Mapping[str, Any], run: Mapping[str, Any]
+) -> Check:
+    title = "Seal: no estimate, interval or p-value before the unseal"
+    bundle, err = _load(objects, EvidenceBundle)
+    if bundle is None:
+        return Check("seal", title, UNPROVEN, err or "no bundle")
+    if not events:
+        return Check("seal", title, UNPROVEN, f"{EVENTS_FILE} holds no events")
+    numbers = sealed_numbers(bundle.confirmatory_results)
+    if not numbers:
+        return Check("seal", title, UNPROVEN, "the bundle's results hold no number to look for")
+    cutoff, source = unseal_cutoff(events, bundle)
+    if cutoff is None:
+        return Check("seal", title, UNPROVEN, source)
+    stage_ids = {s["stage_run_id"]: s["stage_key"] for s in run.get("stages") or []}
+    before = [e for e in events if e["seq"] < cutoff]
+    after = [e for e in events if e["seq"] >= cutoff]
+
+    def scan(batch: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        for event in batch:
+            # Keys are read in the execution stage's events only: the earlier stages quote
+            # literature numbers. A value of the bundle's results is searched in every event.
+            by_key = _stage_of(event, stage_ids) == "execution"
+            for path in find_sealed(event.get("payload"), numbers, by_key=by_key):
+                found.append({"seq": event["seq"], "type": event.get("type"), "path": path})
+            if event.get("summary") and find_sealed(event["summary"], numbers, by_key=False):
+                found.append({"seq": event["seq"], "type": event.get("type"), "path": "summary"})
+        return found
+
+    leaks = scan(before)
+    published = [
+        HANDOFF_SCHEMAS[cls]
+        for cls in (DatasetSnapshot, HypothesisSet, AnalysisPlan, Lock)
+        if HANDOFF_SCHEMAS[cls] in objects
+    ]
+    object_leaks = [
+        {"schema": schema, "path": path}
+        for schema in published
+        for path in find_sealed(objects[schema], numbers, by_key=False)
+    ]
+    detail: dict[str, Any] = {
+        "first_unseal_seq": cutoff,
+        "cutoff_source": source,
+        "events_before": len(before),
+        "events_after": len(after),
+        "numbers_searched": len(numbers),
+    }
+    control = scan(after)
+    if control:
+        detail["control"] = f"the matcher found {len(control)} sealed values in events after it"
+    else:
+        found = find_sealed(bundle.model_dump(mode="json"), numbers, by_key=False)
+        if found:
+            detail["control"] = "the matcher found the bundle's values in the saved bundle only"
+    if leaks or object_leaks:
+        detail["leaks"] = (leaks + object_leaks)[:10]
+        return Check(
+            "seal",
+            title,
+            FAIL,
+            f"{len(leaks)} events before seq {cutoff} and {len(object_leaks)} earlier objects "
+            "hold a sealed value",
+            detail,
+        )
+    if "control" not in detail:
+        return Check(
+            "seal",
+            title,
+            UNPROVEN,
+            "nothing before the unseal holds a sealed value, but the matcher found none after "
+            "it either, so it is not shown to work",
+            detail,
+        )
+    return Check(
+        "seal",
+        title,
+        PASS,
+        f"no sealed value in {len(before)} events before seq {cutoff} ({source}); "
+        f"{detail['control']}",
+        detail,
+    )
+
+
+# -- 4: the verdicts ----------------------------------------------------------------------------
+
+
+def _main_ids(plan: AnalysisPlan) -> dict[str, str]:
+    return {h["id"]: h["program"]["experiment_id"] for h in plan.hypotheses}
+
+
+def check_verdicts(objects: Mapping[str, Any]) -> Check:
+    title = "Each verdict equals the judge recomputed on the saved plan and results"
+    plan, e_plan = _load(objects, AnalysisPlan)
+    bundle, e_bundle = _load(objects, EvidenceBundle)
+    if plan is None or bundle is None:
+        return Check("verdicts", title, UNPROVEN, "; ".join(e for e in (e_plan, e_bundle) if e))
+    results = {r.get("experiment_id"): r for r in bundle.confirmatory_results}
+    reported = {v.get("experiment_id"): v for v in bundle.verdicts}
+    try:
+        from logos_execution.report.judge import judge
+    except ImportError as exc:
+        return _nearest_verdicts(title, plan, reported, results, type(exc).__name__)
+    try:
+        recomputed = judge(plan, results)
+    except (KeyError, TypeError, ValueError, IndexError) as exc:
+        return Check(
+            "verdicts", title, FAIL, f"the judge cannot run on the saved plan: {type(exc).__name__}"
+        )
+    differences: list[str] = []
+    for verdict in recomputed:
+        saved = reported.get(verdict["experiment_id"])
+        if saved is None:
+            differences.append(f"{verdict['experiment_id']}: no verdict in the bundle")
+            continue
+        differences.extend(
+            f"{verdict['experiment_id']}.{key}: bundle {saved.get(key)!r}, judge {value!r}"
+            for key, value in verdict.items()
+            if saved.get(key) != value
+        )
+    detail = {"recomputed": len(recomputed), "bundle_verdicts": len(bundle.verdicts)}
+    if not recomputed:
+        return Check("verdicts", title, UNPROVEN, "the plan has no hypothesis to judge", detail)
+    if differences:
+        return Check(
+            "verdicts",
+            title,
+            FAIL,
+            f"{len(differences)} differences",
+            {**detail, "diff": differences[:10]},
+        )
+    return Check(
+        "verdicts", title, PASS, f"{len(recomputed)} main verdicts equal the judge's", detail
+    )
+
+
+def _nearest_verdicts(
+    title: str,
+    plan: AnalysisPlan,
+    reported: Mapping[Any, Mapping[str, Any]],
+    results: Mapping[Any, Mapping[str, Any]],
+    error: str,
+) -> Check:
+    """When the judge cannot be imported: each hypothesis has a main verdict with the p-value of
+    its posted result. This does not recompute the verdict, so the best it can give is unproven."""
+    problems: list[str] = []
+    for hid, experiment_id in _main_ids(plan).items():
+        verdict = reported.get(experiment_id)
+        estimate = (results.get(experiment_id) or {}).get("estimate")
+        if verdict is None:
+            problems.append(f"{hid}: no verdict")
+        elif estimate and verdict.get("p") != estimate.get("p_value"):
+            problems.append(f"{hid}: the verdict p differs from the result p")
+    why = f"logos_execution cannot be imported ({error}); nearest check"
+    if problems:
+        return Check("verdicts", title, FAIL, f"{why}: {'; '.join(problems)}")
+    return Check(
+        "verdicts",
+        title,
+        UNPROVEN,
+        f"{why} passed (every hypothesis has a verdict with its result's p), but the verdicts "
+        "were not recomputed",
+    )
+
+
+# -- 5: the replicator --------------------------------------------------------------------------
+
+
+def check_replicator(objects: Mapping[str, Any]) -> Check:
+    title = "The replicator's hashes are equal"
+    bundle, err = _load(objects, EvidenceBundle)
+    if bundle is None:
+        return Check("replicator", title, UNPROVEN, err or "no bundle")
+    report = bundle.replicator_report
+    entries = report.get("entries") or []
+    if not entries:
+        return Check("replicator", title, UNPROVEN, "the replicator report has no entries")
+    unequal = [
+        e.get("entry_id") for e in entries if not e.get("now") or e.get("now") != e.get("then")
+    ]
+    detail = {"entries": len(entries), "unequal": unequal}
+    if unequal:
+        return Check("replicator", title, FAIL, f"hashes differ or are missing: {unequal}", detail)
+    if report.get("all_equal") is not True:
+        return Check(
+            "replicator", title, FAIL, "every entry is equal but all_equal is not true", detail
+        )
+    return Check("replicator", title, PASS, f"all {len(entries)} hashes are equal", detail)
+
+
+# -- 5b: the independent recomputation ------------------------------------------------------------
+
+
+def check_recompute(out: Path) -> Check:
+    title = "Independent recomputation of the confirmatory estimates"
+    path = out / RECOMPUTE_REPORT
+    if not path.is_file():
+        return Check(
+            "recompute",
+            title,
+            UNPROVEN,
+            f"{RECOMPUTE_REPORT} was not written; run "
+            "python -m logos_eval.e2e_recompute --out <folder> --csv <file>",
+        )
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return Check("recompute", title, UNPROVEN, f"{RECOMPUTE_REPORT} is unreadable: {exc}")
+    if not isinstance(report, dict):
+        return Check("recompute", title, UNPROVEN, f"{RECOMPUTE_REPORT} is not a report")
+    programs = report.get("programs") or []
+    inputs = report.get("checks") or []
+    summary = report.get("summary") or {}
+    detail: dict[str, Any] = {"summary": summary, "programs": len(programs)}
+    if report.get("ok") is True:
+        return Check(
+            "recompute", title, PASS, f"all {len(programs)} programs and inputs match", detail
+        )
+    wrong = [
+        str(item.get("experiment_id") or item.get("name"))
+        for item in (*inputs, *programs)
+        if item.get("status") == "mismatch"
+    ]
+    if wrong:
+        detail["mismatch"] = wrong
+        return Check("recompute", title, FAIL, f"mismatch: {', '.join(wrong)}", detail)
+    open_ = [p for p in programs if p.get("status") != "match"]
+    reasons = sorted({str(p.get("reason")) for p in open_ if p.get("reason")})
+    findings = [str(f) for f in report.get("findings") or []]
+    why = "; ".join(reasons[:3] or findings[:1]) or "no reason given"
+    detail["unproven_reasons"] = reasons
+    return Check(
+        "recompute",
+        title,
+        UNPROVEN,
+        f"{len(open_)} of {len(programs)} programs are unproven, none mismatch: {why}",
+        detail,
+    )
+
+
+# -- 5c: the hand-off to the paper team -----------------------------------------------------------
+
+
+def _execution_ended(run: Mapping[str, Any]) -> bool:
+    return _latest_stages(run).get("execution", {}).get("status") in _ENDED
+
+
+def check_contract(objects: Mapping[str, Any], run: Mapping[str, Any]) -> Check:
+    title = "Hand-off objects match the contract and the paper's inputs are present"
+    version = f"contract version {CONTRACT_VERSION}"
+    invalid: list[str] = []
+    absent: list[str] = []
+    valid: list[str] = []
+    for cls in CHECKED_HANDOFF:
+        loaded, error = _load(objects, cls)
+        schema_id = HANDOFF_SCHEMAS[cls]
+        if loaded is not None:
+            valid.append(schema_id)
+        elif schema_id in objects:
+            invalid.append(error or schema_id)
+        else:
+            absent.append(schema_id)
+    needed = {HANDOFF_SCHEMAS[cls] for cls in (*PAPER_INPUTS, HypothesisSet)}
+    missing = sorted(needed & set(absent))
+    detail = {
+        "contract_version": CONTRACT_VERSION,
+        "valid": valid,
+        "invalid": invalid,
+        "missing": missing,
+        "paper_reads": [HANDOFF_SCHEMAS[cls] for cls in PAPER_INPUTS],
+    }
+    if invalid:
+        return Check("contract", title, FAIL, f"{'; '.join(invalid)} ({version})", detail)
+    if missing and _execution_ended(run):
+        return Check(
+            "contract", title, FAIL, f"not saved: {', '.join(missing)} ({version})", detail
+        )
+    if missing:
+        return Check(
+            "contract",
+            title,
+            UNPROVEN,
+            f"not saved: {', '.join(missing)}, and the execution stage has not ended ({version})",
+            detail,
+        )
+    return Check("contract", title, PASS, f"{len(valid)} objects validate ({version})", detail)
+
+
+# -- 6: no row in the out folder ---------------------------------------------------------------
+
+
+_CELL_MAX_BYTES = 2**31 - 1  # the largest limit csv accepts on every platform
+
+
+def rare_cells(csv_path: Path) -> list[str]:
+    """A deterministic sample of string cells that occur at most twice in the table."""
+    counts: Counter[str] = Counter()
+    csv.field_size_limit(_CELL_MAX_BYTES)  # a free-text survey answer can pass the default limit
+    with csv_path.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.reader(handle)
+        next(reader, None)
+        for row in reader:
+            for cell in row:
+                cell = cell.strip()
+                if len(cell) >= _CELL_MIN_LENGTH and not _is_numeric_text(cell):
+                    counts[cell] += 1
+    rare = [cell for cell, n in counts.items() if n <= _CELL_MAX_COUNT]
+    rare.sort(key=lambda cell: hashlib.sha256(cell.encode()).hexdigest())
+    return rare[:_CELL_SAMPLE]
+
+
+def _is_numeric_text(text: str) -> bool:
+    try:
+        float(text.replace(",", ""))
+    except ValueError:
+        return False
+    return True
+
+
+def out_text(out: Path) -> str:
+    """Everything in the out folder except the proof itself, as text."""
+    parts: list[str] = []
+    for path in sorted(out.rglob("*")):
+        if path.is_file() and path.name not in (PROOF_JSON, PROOF_MD):
+            parts.append(path.read_text(encoding="utf-8", errors="replace"))
+    return "\n".join(parts)
+
+
+def check_no_row_leak(csv_path: Path | None, out: Path) -> Check:
+    title = "No row of the input table is in the out folder"
+    if csv_path is None or not csv_path.is_file():
+        return Check("row_leak", title, UNPROVEN, "the input table was not given")
+    try:
+        cells = rare_cells(csv_path)
+    except (OSError, UnicodeDecodeError, csv.Error) as exc:
+        return Check("row_leak", title, UNPROVEN, f"the table cannot be read: {type(exc).__name__}")
+    if not cells:
+        return Check("row_leak", title, UNPROVEN, "the table has no rare string cell to look for")
+    text = out_text(out)
+    # Positive control: the same scan must find a cell planted in a copy of the text.
+    planted = cells[0]
+    if planted not in f"{text}\n{planted}":
+        return Check("row_leak", title, UNPROVEN, "the scan did not find a planted cell")
+    leaked = [cell for cell in cells if cell in text]
+    detail = {"cells_sampled": len(cells), "leaked": len(leaked)}
+    if leaked:
+        return Check(
+            "row_leak", title, FAIL, f"{len(leaked)} sampled cells are in the folder", detail
+        )
+    return Check(
+        "row_leak",
+        title,
+        PASS,
+        f"none of {len(cells)} rare string cells is in the folder; the scan finds a planted cell",
+        detail,
+    )
+
+
+# -- 7: facts per stage ---------------------------------------------------------------------------
+
+
+def _minutes(stage: Mapping[str, Any], events: Sequence[Mapping[str, Any]]) -> float | None:
+    start, end = _when(stage.get("created_at")), _when(stage.get("finished_at"))
+    if start is None or end is None:
+        stamps = [m for m in (_when(e.get("ts")) for e in events) if m is not None]
+        if len(stamps) < 2:
+            return None
+        start, end = min(stamps), max(stamps)
+    return round((end - start).total_seconds() / 60, 1)
+
+
+def _tokens(events: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """The last cost event of each stage run, summed: the engine reports a running total."""
+    last: dict[str, Mapping[str, Any]] = {}
+    for event in events:
+        if event.get("type") == "run.cost":
+            last[event.get("stage_run_id") or ""] = event.get("payload") or {}
+    if not last:
+        return None
+    roles: dict[str, dict[str, int]] = {}
+    for payload in last.values():
+        for role, usage in (payload.get("usage") or {}).items():
+            slot = roles.setdefault(role, {"input": 0, "output": 0})
+            slot["input"] += int(usage.get("input_tokens") or 0)
+            slot["output"] += int(usage.get("output_tokens") or 0)
+    total = sum(v["input"] + v["output"] for v in roles.values())
+    return {"total": total, "by_role": roles}
+
+
+def _ends(event: Mapping[str, Any], suffix: str) -> bool:
+    return str(event.get("type", "")).endswith(suffix)
+
+
+def stage_facts(saved: Saved) -> dict[str, dict[str, Any]]:
+    stage_ids = {s["stage_run_id"]: s["stage_key"] for s in saved.run.get("stages") or []}
+    latest = _latest_stages(saved.run)
+    answers = saved.run.get("answers") or []
+    facts: dict[str, dict[str, Any]] = {}
+    for key in STAGES:
+        events = [e for e in saved.events if _stage_of(e, stage_ids) == key]
+        states: dict[str, str] = {}
+        for event in events:
+            if _ends(event, ".item"):
+                payload = event.get("payload") or {}
+                states[payload.get("key")] = payload.get("state")
+        stage = latest.get(key, {})
+        facts[key] = {
+            "status": stage.get("status"),
+            "events": len(events),
+            "minutes": _minutes(stage, events) if events else None,
+            "tokens": _tokens(events),
+            "cost": None,  # events carry tokens, not money
+            "repair_attempts": sum(
+                1
+                for e in events
+                if _ends(e, ".agent.done")
+                and str((e.get("payload") or {}).get("agent", "")).startswith("repair-")
+            ),
+            "cannot_repair": sum(
+                1
+                for e in events
+                if _ends(e, ".agent.tool")
+                and (e.get("payload") or {}).get("tool") == "cannot_repair"
+            ),
+            "questions_asked": sum(1 for e in events if e.get("type") == "run.gate_opened"),
+            "questions_answered": sum(1 for a in answers if a.get("stage") == key),
+            "gaps": {
+                "items_needing_the_researcher": sorted(
+                    k for k, s in states.items() if s == "needs_you"
+                ),
+                "assumptions": sum(1 for e in events if _ends(e, ".assumption")),
+            },
+        }
+    return facts
+
+
+def _count(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def stage_counters(saved: Saved) -> dict[str, dict[str, Any]]:
+    """Counts per stage from the events alone. A counter is information, never a pass or a fail,
+    and an event type that is not in the timeline counts as 0. The events carry no start of a
+    repair task, so a started repair is one whose agent ended; a miscorrection is not in the
+    events and is not counted."""
+    stage_ids = {s["stage_run_id"]: s["stage_key"] for s in saved.run.get("stages") or []}
+    counters: dict[str, dict[str, Any]] = {}
+    for key in STAGES:
+        events = [e for e in saved.events if _stage_of(e, stage_ids) == key]
+        states: dict[str, str] = {}
+        regressions = 0
+        actions: Counter[str] = Counter()
+        row: dict[str, Any] = {
+            "repairs_started": 0,
+            "repairs_green": 0,
+            "repairs_not_accepted": 0,
+            "items_left_red": 0,
+            "items_left_needs_you": 0,
+            "regressions": 0,
+            "gates_opened": 0,
+            "review_rounds": 0,
+            "review_findings": 0,
+            "review_blocking": 0,
+            "inbox_items": 0,
+            "tool_errors": 0,
+            "failed_calls": 0,
+            "rejections": 0,
+            "ask_limit_mentions": 0,
+        }
+        for event in events:
+            payload = event.get("payload") or {}
+            if event.get("type") == "run.gate_opened":
+                row["gates_opened"] += 1
+            elif _ends(event, ".item"):
+                item, state = payload.get("key"), payload.get("state")
+                if states.get(item) == "green" and state in ("red", "needs_you"):
+                    regressions += 1
+                states[item] = state
+            elif _ends(event, ".agent.done"):
+                row["tool_errors"] += _count(payload.get("tool_errors"))
+                row["failed_calls"] += _count(payload.get("failed_calls"))
+                row["rejections"] += _count(payload.get("rejections"))
+                if str(payload.get("agent", "")).startswith("repair-"):
+                    row["repairs_started"] += 1
+                    green = payload.get("reason") == "accepted"
+                    row["repairs_green" if green else "repairs_not_accepted"] += 1
+            elif _ends(event, ".action"):
+                actions[str(payload.get("outcome"))] += 1
+            elif _ends(event, ".review"):
+                row["review_rounds"] += 1
+                row["review_findings"] += _count(payload.get("findings"))
+                row["review_blocking"] += _count(payload.get("blocking"))
+            elif _ends(event, ".inbox_item"):
+                row["inbox_items"] += 1
+            text = json.dumps(event, default=str).lower()
+            if "asklimit" in text or "limit reached" in text:
+                row["ask_limit_mentions"] += 1
+        row["items_left_red"] = sum(1 for s in states.values() if s == "red")
+        row["items_left_needs_you"] = sum(1 for s in states.values() if s == "needs_you")
+        row["regressions"] = regressions
+        row["actions"] = dict(sorted(actions.items()))
+        counters[key] = row
+    return counters
+
+
+def verdict_rows(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
+    bundle, _ = _load(objects, EvidenceBundle)
+    if bundle is None:
+        return []
+    results = {r.get("experiment_id") for r in bundle.confirmatory_results}
+    return [
+        {
+            "hypothesis_id": v.get("hypothesis_id"),
+            "verdict": v.get("verdict"),
+            "gate": v.get("gate"),
+            "source_record_id": v.get("experiment_id"),
+            "source_result_in_bundle": v.get("experiment_id") in results,
+            "interpretation_row": v.get("row"),
+        }
+        for v in bundle.verdicts
+    ]
+
+
+def check_facts(saved: Saved) -> tuple[Check, dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    title = "Facts per stage and the source of each verdict"
+    facts = stage_facts(saved)
+    verdicts = verdict_rows(saved.objects)
+    silent = [key for key, f in facts.items() if not f["events"]]
+    detail = {"stages": facts, "verdicts": verdicts}
+    if silent:
+        reason = f"the timeline has no event of: {', '.join(silent)}"
+        return Check("facts", title, UNPROVEN, reason, detail), facts, verdicts
+    if not verdicts:
+        return (
+            Check("facts", title, UNPROVEN, "the bundle holds no verdict", detail),
+            facts,
+            verdicts,
+        )
+    return (
+        Check("facts", title, PASS, "facts read from the timeline and the bundle", detail),
+        facts,
+        verdicts,
+    )
+
+
+# -- the proof -----------------------------------------------------------------------------
+
+
+def build_proof(out: Path, csv_path: Path | None) -> dict[str, Any]:
+    saved = load_saved(out)
+    facts_check, facts, verdicts = check_facts(saved)
+    checks = [
+        check_stages(saved.run),
+        check_hash_chain(saved.objects),
+        check_seal(saved.events, saved.objects, saved.run),
+        check_verdicts(saved.objects),
+        check_replicator(saved.objects),
+        check_recompute(out),
+        check_contract(saved.objects, saved.run),
+        check_no_row_leak(csv_path, out),
+        facts_check,
+    ]
+    return {
+        "run_id": saved.run.get("run_id"),
+        "contract_version": CONTRACT_VERSION,
+        "overall": rollup(c.status for c in checks),
+        "checks": [asdict(c) for c in checks],
+        "stage_facts": facts,
+        "counters": stage_counters(saved),
+        "verdicts": verdicts,
+        "researcher_answers": saved.run.get("answers") or [],
+    }
+
+
+def exit_code(proof: Mapping[str, Any]) -> int:
+    return 0 if all(c["status"] == PASS for c in proof["checks"]) else 1
+
+
+def render_markdown(proof: Mapping[str, Any]) -> str:
+    lines = [f"# End-to-end proof of run {proof.get('run_id') or 'unknown'}", ""]
+    lines.append(f"Overall: **{proof['overall']}**")
+    lines += ["", "| Check | Result | Reason |", "| --- | --- | --- |"]
+    for check in proof["checks"]:
+        reason = str(check["reason"]).replace("|", "/")
+        lines.append(f"| {check['title']} | {check['status']} | {reason} |")
+    for check in proof["checks"]:
+        if check["key"] == "hash_chain":
+            lines += ["", "## Links of the hash chain", ""]
+            lines += [
+                f"- {i['status']}: {i['link']} ({i['reason']})" for i in check["detail"]["links"]
+            ]
+    lines += ["", "## Facts per stage", ""]
+    lines += ["| Stage | Status | Minutes | Tokens | Repairs | Cannot repair | Questions | Gaps |"]
+    lines += ["| --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for key, f in proof["stage_facts"].items():
+        tokens = f["tokens"]["total"] if f["tokens"] else "n/a"
+        gaps = f["gaps"]
+        gap_text = (
+            f"{len(gaps['items_needing_the_researcher'])} items, {gaps['assumptions']} assumptions"
+        )
+        lines.append(
+            f"| {key} | {f['status']} | {f['minutes'] if f['minutes'] is not None else 'n/a'} "
+            f"| {tokens} | {f['repair_attempts']} | {f['cannot_repair']} "
+            f"| {f['questions_asked']} asked, {f['questions_answered']} answered | {gap_text} |"
+        )
+    lines += ["", "Cost in money is not carried by the events.", "", "## Counters", ""]
+    lines += [
+        f"Contract version: {proof.get('contract_version', 'unknown')}. Counters come from the "
+        "events only and are neither a pass nor a fail.",
+        "",
+        "| Stage | Repairs | Green | Left red | Left needs_you | Regressions | Actions | Gates "
+        "| Review rounds | Findings (blocking) | Inbox | Tool errors | Rejections | Ask limit |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for key, c in (proof.get("counters") or {}).items():
+        actions = ", ".join(f"{k} {v}" for k, v in c["actions"].items()) or "none"
+        lines.append(
+            f"| {key} | {c['repairs_started']} | {c['repairs_green']} | {c['items_left_red']} "
+            f"| {c['items_left_needs_you']} | {c['regressions']} | {actions} | {c['gates_opened']} "
+            f"| {c['review_rounds']} | {c['review_findings']} ({c['review_blocking']}) "
+            f"| {c['inbox_items']} | {c['tool_errors']} | {c['rejections']} "
+            f"| {c['ask_limit_mentions']} |"
+        )
+    lines += ["", "## Verdicts", ""]
+    lines += ["| Hypothesis | Verdict | Gate | Source record |", "| --- | --- | --- | --- |"]
+    for v in proof["verdicts"]:
+        lines.append(
+            f"| {v['hypothesis_id']} | {v['verdict']} | {v['gate']} | {v['source_record_id']} |"
+        )
+    lines += ["", "## Answers of the scripted researcher", ""]
+    for a in proof["researcher_answers"]:
+        lines.append(f"- {a['stage']} / {a['gate_id']}: {a['rule']} -> {json.dumps(a['answer'])}")
+    return "\n".join(lines) + "\n"
+
+
+def write_proof(out: Path, proof: Mapping[str, Any]) -> None:
+    (out / PROOF_JSON).write_text(
+        json.dumps(proof, indent=2, ensure_ascii=False, sort_keys=True), encoding="utf-8"
+    )
+    (out / PROOF_MD).write_text(render_markdown(proof), encoding="utf-8")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Rebuild the proof of a saved out folder: ``python -m logos_eval.e2e_checks OUT [CSV]``."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args:
+        print("usage: python -m logos_eval.e2e_checks OUT [CSV]", file=sys.stderr)
+        return 2
+    out = Path(args[0])
+    proof = build_proof(out, Path(args[1]) if len(args) > 1 else None)
+    write_proof(out, proof)
+    return exit_code(proof)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

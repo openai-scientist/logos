@@ -8,7 +8,7 @@ from logos_dataset.client import make_client_factory as dataset_factory
 from logos_dataset.settings import DatasetSettings
 from logos_engine import LLMConfig, OpenAIClient, ProviderUnavailable, UsageMeter
 from logos_experiment_design.client import make_client_factory as design_factory
-from logos_experiment_design.config import ExperimentDesignSettings
+from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_hypothesis.llm.factory import client_factory as hypothesis_factory
 from logos_hypothesis.settings import HypothesisSettings
 

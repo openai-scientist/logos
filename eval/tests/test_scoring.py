@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from datetime import date
 from typing import Any
 
 import pytest
 
-from logos_eval.cases import Reference, Target
+from logos_eval.cases import Reference
 from logos_eval.env import EnvError, _model, parse_env
-from logos_eval.scoring import paper_keys, score_novelty, score_search
+from logos_eval.scoring import paper_keys, score_search
 from logos_eval.stats import mean_ci
 
 
@@ -69,21 +68,6 @@ def test_no_gold_gives_no_recall() -> None:
 def test_duplicate_gold_hits_count_once() -> None:
     corpus = [row("a" * 12, doi="10.1/a"), row("b" * 12, oa="W1")]
     assert score_search(GOLD, corpus, None).recall_corpus == pytest.approx(1 / 4)
-
-
-TARGET = Target(
-    openalex_id="W77", doi="10.9/t", title="The target paper title", date=date(2026, 7, 1)
-)
-
-
-def test_novelty_needs_the_target_named_by_a_tested_verdict() -> None:
-    retrieved = [row("The target paper title", pid="p-t"), row("Other", pid="p-o")]
-    ok = score_novelty(TARGET, retrieved, "tested", ["p-t"])
-    assert ok == {"target_found": True, "verdict": "tested", "tested_by_target": True, "score": 1.0}
-    assert score_novelty(TARGET, retrieved, "tested", ["p-o"])["score"] == 0.0
-    assert score_novelty(TARGET, retrieved, "related", ["p-t"])["score"] == 0.0
-    missing = score_novelty(TARGET, [row("Other", pid="p-o")], "new", [])
-    assert missing["target_found"] is False and missing["score"] == 0.0
 
 
 def test_mean_ci_is_deterministic_and_skips_none() -> None:
