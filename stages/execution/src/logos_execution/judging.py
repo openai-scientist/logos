@@ -1,0 +1,556 @@
+"""What code does once the Platform has released the results: check each result against its
+receipt, run the external validation, judge, flag, grade, compute the confounding E-value and the
+sensitivity block of each main verdict, and rerun every program for the replicator. No model text
+enters a number here."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from logos_analysis.program import prepare
+from logos_analysis.registry import Analysis
+from logos_analysis.sensitivity import confounding_block
+from logos_contract.artifacts import AnalysisFamily
+from logos_contract.envelope import UnsealResult
+from logos_engine import RunContext
+from logos_engine.harness import Workspace
+
+from logos_execution import branches, handoff, names, programs
+from logos_execution.data.controls import control_problem
+from logos_execution.data.missingness import limitation_of
+from logos_execution.data.results import program_result
+from logos_execution.data.tables import part_rows
+from logos_execution.data.validation import validation_program
+from logos_execution.report.certainty_words import cell_key
+from logos_execution.report.claims import (
+    assumption_notes,
+    ceiling_notes,
+    ceiling_of,
+    data_limits,
+    failed_musts,
+)
+from logos_execution.report.evalue import COMMON_OUTCOME, Contrast, confounding_evalue
+from logos_execution.report.grade import (
+    UNCONFIRMED_LABEL_NOTE,
+    UNCONFIRMED_LABEL_REASON,
+    grade,
+    identification,
+    identification_reason,
+    imprecision_reason,
+    inconsistency_reason,
+    lose_not_fresh_point,
+)
+from logos_execution.report.judge import (
+    ADJUSTMENT_DEPENDENT,
+    ADJUSTMENT_FLIPS,
+    COMPARISON,
+    UNCONFIRMED_TIMING,
+    adjustment_comparisons,
+    adjustment_flip_note,
+    depends_on_adjustment,
+    flags,
+    fork_verdict,
+    judge,
+    main_adjustment,
+    metric_mismatch,
+    next_step_after_failed_musts,
+    next_step_after_flags,
+    other_sign_forks,
+    realised_power,
+    same_margin_claim,
+    sesoi_sensitivity,
+    verdict_moves,
+    withhold_for_timing,
+)
+from logos_execution.report.package import replicator_report
+from logos_execution.screening import screen_exposures
+from logos_execution.table_one import describe_exposure_groups
+from logos_execution.validation import prepared, renames, validation_card
+from logos_execution.workspace import (
+    DataUnavailable,
+    base_seed,
+    card_for,
+    held,
+    hypothesis_of,
+    limits_of,
+    listing,
+    lock_of,
+    log_event,
+    mapping,
+    plan_of,
+    put,
+    sealed,
+    snapshot_of,
+    validation_frame,
+)
+
+
+def store_results(ws: Workspace, released: UnsealResult) -> None:
+    """Write the unseal and the released results. A result whose hash is not its receipt's is not
+    trusted: it is left out and recorded as a deviation, and its program is judged as not
+    computed."""
+    receipts = programs.receipts(ws)
+    results: dict[str, Any] = {}
+    for entry in released.entries:
+        if (
+            entry.entry_id in receipts
+            and receipts[entry.entry_id]["result_sha256"] == entry.result_sha256
+        ):
+            results[entry.entry_id] = entry.result
+        else:
+            programs.deviate(
+                ws,
+                f"result of {entry.entry_id}",
+                "the released result does not match the receipt of the post, so it was not used",
+            )
+    put(
+        ws,
+        "unseal",
+        {
+            "unsealed_at": released.unsealed_at,
+            "last_confirmatory_at": released.last_confirmatory_at,
+            "approved_by": released.approved_by,
+        },
+    )
+    put(ws, "results", results)
+    log_event(
+        ws,
+        {
+            "kind": "unseal",
+            "approved_by": released.approved_by,
+            "unsealed_at": released.unsealed_at,
+            "last_confirmatory_at": released.last_confirmatory_at,
+            "entries": sorted(results),
+        },
+    )
+
+
+def validate_externally(ctx: RunContext, ws: Workspace) -> None:
+    """Run the main program of each hypothesis that names an external validation on all rows of
+    the validation source. A source or a variable that cannot be used is a recorded reason, not an
+    error."""
+    plan, snapshot, limits = plan_of(ws), snapshot_of(ws), limits_of(ws)
+    seed = base_seed(lock_of(ws)) + handoff.VALIDATION_OFFSET
+    done: dict[str, Any] = {}
+    for hid, entry in (plan.external_validation or {}).items():
+        source_id = entry["source_id"]
+        main = programs.main_program(plan, hid)
+        try:
+            frame = prepared(validation_frame(ctx, ws, source_id))
+        except DataUnavailable as error:
+            done[hid] = {"source_id": source_id, "reason": str(error)}
+            continue
+        mapped, notes = validation_program(main, entry, snapshot)
+        if mapped is None:
+            done[hid] = {"source_id": source_id, "reason": notes[-1], "notes": notes}
+            continue
+        try:
+            columns = renames(main, mapped, entry.get("unadjusted_for") or [])
+            card = validation_card(card_for(ctx, ws, hid, []), columns, snapshot, source_id)
+            result = program_result(
+                mapped,
+                card,
+                frame,
+                np.ones(len(frame), dtype=bool),
+                seed,
+                limits.permutation_k,
+                kind="validation",
+            )
+        except Exception as error:  # noqa: BLE001 - a failed validation is a recorded reason
+            done[hid] = {
+                "source_id": source_id,
+                "reason": f"the validation raised {type(error).__name__}",
+                "notes": notes,
+            }
+            continue
+        result.pop("seconds")
+        done[hid] = {
+            "source_id": source_id,
+            "experiment_id": mapped.experiment_id,
+            "notes": notes,
+            "seed": seed,
+            "result": result,
+        }
+    put(ws, "replication", done)
+
+
+def _contrast(analysis: Analysis) -> Contrast | None:
+    """The contrast the estimate of a program is read on, from the rows it was computed on: one
+    standard deviation of a numeric exposure; for a two-valued exposure, the contrast as fitted
+    (the other level against the reference level, or the higher value against the lower one)."""
+    row = analysis.row
+    name = row.exposure[0]
+    column = analysis.frame[name]
+    outcome = analysis.frame[row.outcome[0]]
+    event_rate = None
+    if row.event_level is not None and not pd.api.types.is_numeric_dtype(outcome):
+        event_rate = float((outcome == row.event_level).mean())
+    if pd.api.types.is_numeric_dtype(column):
+        values = np.unique(column.dropna().to_numpy(dtype=float))
+        if len(values) == 2:
+            fitted = row.family == AnalysisFamily.mean_difference
+            return Contrast(
+                f"{name} at {values[1]:g} compared with {values[0]:g}",
+                1.0 if fitted else float(values[1] - values[0]),
+                event_rate,
+            )
+        spread = float(column.std(ddof=1)) if len(values) > 2 else 0.0
+        if not spread > 0:
+            return None
+        return Contrast(f"one standard deviation of {name} ({spread:.3g})", spread, event_rate)
+    levels = sorted(column.dropna().unique())
+    if len(levels) != 2 or row.reference_level not in levels:
+        return None
+    other = next(level for level in levels if level != row.reference_level)
+    return Contrast(f"{name} at {other} compared with {row.reference_level}", 1.0, event_rate)
+
+
+def exposure_contrasts(ctx: RunContext, ws: Workspace) -> dict[str, Contrast | None]:
+    """For each hypothesis with a causal claim, or an association claim whose program adjusts for
+    covariates, the contrast of its main program (None when the rows cannot be rebuilt). The
+    E-value and the sensitivity block are stated on this contrast."""
+    plan, found = plan_of(ws), {}
+    for hypothesis in plan.hypotheses:
+        adjusted = hypothesis["claim_type"] == "association" and hypothesis["program"].get(
+            "covariates"
+        )
+        if hypothesis["claim_type"] != "causal" and not adjusted:
+            continue
+        slot = programs.slot_of(plan, hypothesis["program"]["experiment_id"])
+        found[hypothesis["id"]] = None
+        if slot is None:
+            continue
+        try:
+            program, card = programs.resolve(ctx, ws, slot)
+            data = held(ctx, ws)
+        except (DataUnavailable, programs.NotDerived):
+            continue
+        analysis = prepare(
+            program,
+            card,
+            data.primary,
+            programs.seed_of(ws, slot),
+            part_rows(data.labels, names.CONFIRMATION),
+        )
+        if not isinstance(analysis, str):
+            found[hypothesis["id"]] = _contrast(analysis)
+    return found
+
+
+def _margin_estimate(result: dict[str, Any], rule: dict[str, Any]) -> dict[str, Any] | None:
+    """The estimate of ``result`` when the margin of ``rule`` can be held against it, else None."""
+    estimate = result.get("estimate")
+    if estimate is None or rule.get("sesoi") is None or metric_mismatch(estimate, rule):
+        return None
+    return estimate
+
+
+def _label_unconfirmed(plan: Any, hid: str) -> bool:
+    """True when the main program of ``hid`` adjusts for covariates and the plan leaves their
+    timing label unconfirmed."""
+    covariates = (hypothesis_of(plan, hid) or {}).get("program", {}).get("covariates")
+    return bool(covariates) and (plan.robustness.get(hid) or {}).get("timing_confirmed") is False
+
+
+def _timing_fork_disagrees(
+    plan: Any, verdict: dict[str, Any], forks: Sequence[dict[str, Any]]
+) -> bool:
+    """True when the comparison fork that adds the columns of unconfirmed timing computed a verdict
+    that places the effect elsewhere against the margin than the planned verdict of the main
+    program (``trivial`` and ``equivalent`` agree); False without that fork or result."""
+    entry = plan.robustness.get(verdict["hypothesis_id"]) or {}
+    fork = next(
+        (f for f in entry.get("forks") or [] if f.get(COMPARISON) == UNCONFIRMED_TIMING), None
+    )
+    found = fork and next(
+        (v for v in forks if v["experiment_id"] == fork["program"]["experiment_id"]), None
+    )
+    if not found or found["verdict"] == "not_computed":
+        return False
+    return not same_margin_claim(
+        found["verdict"], verdict.get("planned_verdict", verdict["verdict"])
+    )
+
+
+def _assumed(plan: Any, verdict: dict[str, Any], forks: Sequence[dict[str, Any]]) -> list[str]:
+    """The note of an unconfirmed timing label that costs no point: its fork agrees with the main
+    program, or the plan holds no fork that computed."""
+    if _label_unconfirmed(plan, verdict["hypothesis_id"]) and not _timing_fork_disagrees(
+        plan, verdict, forks
+    ):
+        return [UNCONFIRMED_LABEL_NOTE]
+    return []
+
+
+def _weaknesses(
+    plan: Any,
+    verdict: dict[str, Any],
+    results: dict[str, Any],
+    margin: dict[str, Any] | None,
+    sesoi: float | None,
+    forks: Sequence[dict[str, Any]],
+) -> list[str]:
+    """The reasons of the grade points a main program loses beyond its flags: an interval that
+    crosses the margin, a timing label the plan leaves unconfirmed for an adjusted program when the
+    timing fork reaches another verdict than the main program (without that, the label is a note,
+    see ``_assumed``), a comparison fork with the other sign, and, for a causal claim, an
+    identification that is fragile. A fork that ``adjustment_flips`` already costs is not counted
+    again."""
+    hid = verdict["hypothesis_id"]
+    found: list[str | None] = []
+    if margin is not None and sesoi is not None:
+        found.append(imprecision_reason(margin, sesoi))
+    if _label_unconfirmed(plan, hid) and _timing_fork_disagrees(plan, verdict, forks):
+        found.append(UNCONFIRMED_LABEL_REASON)
+    if ADJUSTMENT_FLIPS not in (verdict.get("flags") or []):
+        found.append(inconsistency_reason(other_sign_forks(plan, hid, results)))
+    found.append(
+        identification_reason(
+            verdict.get("identification"), (hypothesis_of(plan, hid) or {}).get("claim_type", "")
+        )
+    )
+    return [reason for reason in found if reason]
+
+
+def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = None) -> None:
+    """Verdicts of the main programs, the forks and the validations; flags; grades; E-values.
+    ``contrasts`` holds the exposure contrast of each causal hypothesis (``exposure_contrasts``);
+    a hypothesis without one gets an E-value gap."""
+    plan = plan_of(ws)
+    results = handoff.all_results(ws)
+    verdicts = judge(plan, results)
+    gates = {v["hypothesis_id"]: v["gate"] for v in verdicts}
+    adjustment = {v["hypothesis_id"]: main_adjustment(v) for v in verdicts}
+    forks = [
+        fork_verdict(
+            plan,
+            r,
+            gate=gates[r["hypothesis_id"]],
+            adjustment=adjustment[r["hypothesis_id"]],
+        )
+        for r in results.values()
+        if r.get("kind") == programs.FORK
+    ]
+    validations = [fork_verdict(plan, r) for r in results.values() if r.get("kind") == "validation"]
+    snapshot = snapshot_of(ws)
+    limits = data_limits(snapshot)
+    unmet = {
+        v["hypothesis_id"]: failed_musts(snapshot, hypothesis_of(plan, v["hypothesis_id"]) or {})
+        for v in verdicts
+    }
+    raised: dict[str, list[str]] = {}
+    for verdict in verdicts:
+        hid = verdict["hypothesis_id"]
+        control = next(
+            (
+                r
+                for r in results.values()
+                if r.get("kind") == programs.NEGATIVE_CONTROL and r["hypothesis_id"] == hid
+            ),
+            None,
+        )
+        named = ((plan.robustness.get(hid) or {}).get("negative_control") or {}).get("variable")
+        if control is not None and named:
+            main = programs.main_program(plan, hid)
+            if control_problem(snapshot, main, named):
+                control = None  # a refused control is no evidence of bias
+        verdict["flags"] = flags(
+            hid,
+            verdict["verdict"],
+            results.get(verdict["experiment_id"]),
+            forks,
+            control,
+            verdict["alpha"],
+        )
+        if depends_on_adjustment(
+            results.get(verdict["experiment_id"]),
+            adjustment_comparisons(plan, hid, results),
+            (hypothesis_of(plan, hid) or {}).get("program", {}).get("sesoi"),
+        ) or verdict_moves(
+            verdict["verdict"],
+            [f for f in forks if f["hypothesis_id"] == hid and f.get(COMPARISON)],
+        ):
+            verdict["flags"].append(ADJUSTMENT_DEPENDENT)
+        if note := adjustment_flip_note(plan, hid, results):
+            verdict["flags"].append(ADJUSTMENT_FLIPS)
+            verdict["adjustment_note"] = note
+        raised[hid] = verdict["flags"]
+        next_step_after_flags(verdict)
+        next_step_after_failed_musts(verdict, unmet[hid])
+    sensitivity = sesoi_sensitivity(plan, results, verdicts)
+    for verdict in verdicts:
+        if verdict["hypothesis_id"] in sensitivity:
+            verdict["sesoi_sensitivity"] = sensitivity[verdict["hypothesis_id"]]
+    realised = realised_power(plan, results, verdicts)
+    for verdict in verdicts:
+        if verdict["hypothesis_id"] in realised:
+            verdict["realised_power"] = realised[verdict["hypothesis_id"]]
+    for verdict in verdicts:
+        # after the sensitivity, which holds the verdict of the planned set against other margins
+        if withhold_for_timing(plan, verdict, forks):
+            next_step_after_flags(verdict)
+            next_step_after_failed_musts(verdict, unmet[verdict["hypothesis_id"]])
+    # No verdict or flag reads the block; the grade of a causal claim reads its identification.
+    for verdict in verdicts:
+        result = results.get(verdict["experiment_id"]) or {}
+        contrast = (contrasts or {}).get(verdict["hypothesis_id"])
+        rare = None
+        if contrast is not None and contrast.event_rate is not None:
+            rare = contrast.event_rate < COMMON_OUTCOME
+        verdict["confounding_sensitivity"] = confounding_block(
+            result.get("unmeasured_confounding"),
+            result.get("estimate"),
+            claim_type=(hypothesis_of(plan, verdict["hypothesis_id"]) or {}).get("claim_type", ""),
+            outcome_sd=result.get("outcome_sd"),
+            scale=None if contrast is None else contrast.scale,
+            rare=rare,
+        )
+        verdict["identification"] = identification(verdict["confounding_sensitivity"])
+        if ceiling := ceiling_of(plan, verdict["hypothesis_id"]):
+            verdict["claim_ceiling"] = ceiling
+    mains = {v["experiment_id"] for v in verdicts}
+    grades: dict[str, Any] = {}
+    for verdict in [*verdicts, *forks, *validations]:
+        hypothesis = hypothesis_of(plan, verdict["hypothesis_id"]) or {}
+        exploratory = (
+            verdict["experiment_id"] not in mains or hypothesis.get("label") == "exploratory"
+        )
+        result = results.get(verdict["experiment_id"]) or {}
+        rule = hypothesis.get("decision_rule") or {}
+        margin = _margin_estimate(result, rule)
+        weaknesses = (
+            _weaknesses(plan, verdict, results, margin, rule["sesoi"] if margin else None, forks)
+            if verdict["experiment_id"] in mains
+            else []
+        )
+        limitation = (
+            limitation_of(results.get(f"{verdict['hypothesis_id']}-sensitivity"))
+            if verdict["experiment_id"] in mains
+            else None
+        )
+        grades[verdict["experiment_id"]] = grade(
+            verdict["verdict"],
+            verdict.get("flags") or [],
+            True,
+            exploratory,
+            limitations=[limitation] if limitation else (),
+            failed_musts=unmet[verdict["hypothesis_id"]]
+            if verdict["experiment_id"] in mains
+            else (),
+            notes=[
+                *limits,
+                *assumption_notes(snapshot, hypothesis),
+                *_assumed(plan, verdict, forks),
+                *ceiling_notes(hypothesis.get("claim_type", ""), verdict.get("claim_ceiling")),
+            ]
+            if verdict["experiment_id"] in mains
+            else (),
+            flag_reasons={ADJUSTMENT_FLIPS: verdict["adjustment_note"]}
+            if verdict.get("adjustment_note")
+            else None,
+            weaknesses=weaknesses,
+        )
+        if margin is not None:
+            verdict["certainty_cell"] = cell_key(
+                grades[verdict["experiment_id"]]["grade"], margin, rule["sesoi"]
+            )
+    evalues = {}
+    for hypothesis in plan.hypotheses:
+        result = results.get(hypothesis["program"]["experiment_id"]) or {}
+        evalues[hypothesis["id"]] = confounding_evalue(
+            result.get("estimate"),
+            result.get("outcome_sd"),
+            hypothesis["claim_type"],
+            (contrasts or {}).get(hypothesis["id"]),
+        )
+    put(ws, "verdicts", [*verdicts, *forks, *validations])
+    put(ws, "flags", raised)
+    put(ws, "grades", grades)
+    put(ws, "evalues", evalues)
+
+
+def rerun(ctx: RunContext, ws: Workspace) -> None:
+    """Compute every program that has a receipt again and compare its hash with the receipt's."""
+    plan, reruns = plan_of(ws), {}
+    receipts = programs.receipts(ws)
+    posted = mapping(ws, "results")
+    for slot in programs.slots(plan, sensitivity=True):
+        if slot.entry_id not in receipts:
+            continue
+        try:
+            reruns[slot.entry_id] = programs.compute(ctx, ws, slot)
+        except Exception as error:  # noqa: BLE001 - a program that cannot be computed again
+            # A program posted as failed twice reproduces when it fails again the same way; any
+            # other program that fails now has no result now and is not equal.
+            if posted.get(slot.entry_id, {}).get("estimate", 0) is None:
+                reruns[slot.entry_id] = programs.failed_twice(slot, programs.failure_reason(error))
+    put(ws, "replicator", replicator_report(handoff.package_of(ws), reruns))
+
+
+def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
+    """Mark the verdict of each hypothesis whose claim earlier runs on this dataset file already
+    unsealed, with their count and run ids. A first run is left as it is. A claim that earlier runs
+    unsealed loses one grade point (a rerun on the same rows spends no Holm level, so the grade
+    carries the cost). The label changes no verdict, flag or next step."""
+    prior = ctx.request.inputs
+    if not prior.prior_unseals:
+        return
+    plan = plan_of(ws)
+    mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
+    unreadable = prior.earlier_runs("")
+    verdicts = listing(ws, "verdicts")
+    grades = mapping(ws, "grades")
+    for verdict in verdicts:
+        if verdict["experiment_id"] not in mains:
+            continue
+        key = (hypothesis_of(plan, verdict["hypothesis_id"]) or {}).get("claim_key", "")
+        label: dict[str, Any] = {}
+        if earlier := prior.earlier_runs(key) if key else None:
+            label |= {
+                "claim_key": key,
+                "earlier_runs": earlier.count,
+                "run_ids": earlier.run_ids,
+            }
+        if unreadable is not None:
+            label["unreadable_run_ids"] = unreadable.run_ids
+        if label:
+            verdict["not_fresh"] = label
+        if label.get("earlier_runs") and verdict["experiment_id"] in grades:
+            grades[verdict["experiment_id"]] = lose_not_fresh_point(
+                grades[verdict["experiment_id"]]
+            )
+            if verdict.get("certainty_cell"):
+                where = verdict["certainty_cell"].split("/", 1)[1]
+                verdict["certainty_cell"] = f"{grades[verdict['experiment_id']]['grade']}/{where}"
+    put(ws, "verdicts", verdicts)
+    put(ws, "grades", grades)
+
+
+def derive(ctx: RunContext, ws: Workspace) -> None:
+    """Everything that follows from the released results, in order. A step whose last object is
+    saved is not run again, so a run that a stop cut in the middle finishes only what is missing.
+    Nothing here posts to the Platform."""
+    if ws.get("replication") is None:
+        validate_externally(ctx, ws)
+    if ws.get("evalues") is None:  # the last object ``judge_results`` saves
+        branches.record_fallbacks(ws, handoff.all_results(ws))
+        branches.record_separation_merges(ws, handoff.all_results(ws))
+        judge_results(ws, exposure_contrasts(ctx, ws))
+    label_not_fresh(ctx, ws)
+    if ws.get("replicator") is None:
+        rerun(ctx, ws)
+    screen_exposures(ctx, ws)
+    describe_exposure_groups(ctx, ws)
+
+
+def finish_derivation(ctx: RunContext, ws: Workspace) -> None:
+    """On every start of the work step: finish the derivation that a stop cut after the Platform
+    released the results. ``request_unseal`` runs it, and a tool call that a stop cut is never run
+    again, so without this the replicator, and any judging after the cut, would stay undone. Does
+    nothing while the results are sealed or when the derivation is complete."""
+    if sealed(ws) or ws.get("results") is None:
+        return
+    derive(ctx, ws)

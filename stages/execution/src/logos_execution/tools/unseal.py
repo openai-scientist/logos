@@ -1,0 +1,132 @@
+"""request_unseal and rerun_program: the two tools around the Platform's envelope."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_contract.actions import CATALOGUE, Level
+from logos_contract.envelope import UnsealRequest
+from logos_engine import EnvelopeRefused, Tool
+from logos_engine.context import RunContext
+from logos_engine.harness import HarnessTool, Workspace, current_workspace
+from logos_engine.harness.loop import peek
+from pydantic import BaseModel, Field
+
+from logos_execution import items, judging, programs
+from logos_execution.tools.common import refuse
+from logos_execution.workspace import lock_of, mapping, plan_of, put, sealed
+
+UNSEAL = CATALOGUE["execution.unseal"]
+RERUN = CATALOGUE["execution.rerun"]
+#: The items that must be green before the results may be opened.
+BEFORE_UNSEAL = ("lock", "rehearsal", "confirmatory", "robustness")
+
+
+def unseal_refusal(ws: Workspace) -> str | None:
+    """Why the results cannot be opened yet, or None. Used by the tool and by the guard that keeps
+    the researcher from being asked early."""
+    if ended := ws.get("blind_end"):
+        return "the run ended before the unseal: " + "; ".join(ended)
+    if unmet := items.unmet(ws, BEFORE_UNSEAL):
+        return "these items are not met: " + "; ".join(unmet)
+    return None
+
+
+class NoArgs(BaseModel):
+    pass
+
+
+def _must_ask(_args: BaseModel) -> Level:
+    """The results open only on the researcher's answer, whatever the preset."""
+    return Level.must_ask
+
+
+def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if sealed(ws):
+        if reason := unseal_refusal(ws):
+            return refuse(reason)
+        lock = lock_of(ws)
+        request = UnsealRequest(
+            lock_id=lock.id,
+            spec_hash=lock.spec_hash,
+            entry_ids=sorted(programs.receipts(ws)),
+            approved_by="user",  # the action pipeline runs this only after the researcher approves
+            contract_status={row["key"]: row["state"] for row in peek(items.CONTRACT, ws)},
+        )
+        try:
+            released = ctx.unseal_blocking(request)
+        except EnvelopeRefused as refused:
+            return refuse(f"the Platform refused the unseal ({refused.code}): {refused.message}")
+        judging.store_results(ws, released)
+    elif ws.get("verdicts") is not None:
+        return refuse("the results are unsealed already")
+    # a run cut after the unseal and before the judging finishes the judging here
+    judging.derive(ctx, ws)
+    mains = {s.entry_id for s in programs.slots(plan_of(ws)) if s.kind == programs.MAIN}
+    return {
+        "ok": True,
+        "unsealed_at": mapping(ws, "unseal")["unsealed_at"],
+        "verdicts": {
+            v["hypothesis_id"]: v["verdict"]
+            for v in ws.get("verdicts") or []
+            if v["experiment_id"] in mains
+        },
+        "next": "read verdicts, flags, grades, replication and replicator; then explore",
+    }
+
+
+class RerunArgs(BaseModel):
+    entry_id: str = Field(description="The program whose computation failed (see envelope).")
+
+
+def _rerun(ctx: RunContext, args: RerunArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if not sealed(ws):
+        return refuse("the envelope is closed: a posted result is final")
+    slot = programs.slot_of(plan_of(ws), args.entry_id)
+    if slot is None:
+        known = ", ".join(s.entry_id for s in programs.slots(plan_of(ws)))
+        return refuse(f"{args.entry_id} is not a program of the plan; the programs are {known}")
+    entry = mapping(ws, "envelope").get(slot.entry_id) or {}
+    if "result_sha256" in entry:
+        return refuse(f"{slot.entry_id} was posted: a posted result is final")
+    if "error" not in entry:
+        return refuse(f"{slot.entry_id} has no error to repair; nothing was computed or posted")
+    reason = entry["error"]
+    fresh = programs.compute_and_post(ctx, ws, slot, rerun=True)
+    put(ws, "envelope", {**mapping(ws, "envelope"), slot.entry_id: fresh})
+    programs.deviate(ws, f"rerun of {slot.entry_id}", f"rerun after a technical failure: {reason}")
+    if "error" in fresh:
+        return refuse(f"{slot.entry_id} failed again: {fresh['error']}")
+    return {"ok": True, "entry_id": slot.entry_id, "received_at": fresh.get("received_at")}
+
+
+def unseal_tools() -> list[HarnessTool]:
+    return [
+        HarnessTool(
+            Tool(
+                "request_unseal",
+                "Open the results of the confirmatory analysis, once the lock, the rehearsal and "
+                "every posted program are in order. Code then judges each hypothesis, flags and "
+                "grades it, runs the external validation and reruns every program to check its "
+                "hash. After this call you may explore.",
+                NoArgs,
+                _unseal,
+                mutates=True,
+            ),
+            UNSEAL.name,
+            hint=_must_ask,
+        ),
+        HarnessTool(
+            Tool(
+                "rerun_program",
+                "Compute and post again a program whose computation failed before the unseal "
+                "(its entry in the object envelope has an error). A posted result is final.",
+                RerunArgs,
+                _rerun,
+                mutates=True,
+            ),
+            RERUN.name,
+        ),
+    ]

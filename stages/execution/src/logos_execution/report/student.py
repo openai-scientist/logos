@@ -1,0 +1,204 @@
+"""The student report: the summary of findings, then the decision timeline, in plain words.
+
+Code builds both from the evidence bundle, the plan and the decision log, and calls no model. Every
+number is a number of the bundle; a value the bundle does not hold reads "not available"."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from logos_analysis.registry.core import CI_LEVEL
+from logos_contract.artifacts import StoryDecision
+from logos_contract.artifacts.evidence import CERTAINTY, CERTAINTY_OF_GRADE
+from logos_contract.handoff import AnalysisPlan, EvidenceBundle
+
+from logos_execution.report.bundle import METHOD_VERSION
+from logos_execution.report.claims import held_claim_of
+from logos_execution.report.contribution import contribution
+from logos_execution.report.grade import _GRADES
+from logos_execution.report.render import _PLAIN_VERDICT, ASSOCIATION_NOTE, _table, fmt
+
+NOT_AVAILABLE = "not available"
+_ODDS_METRIC = "log_odds_ratio"
+_LEVEL = f"{CI_LEVEL:.0%}"
+_HEADER = [
+    "Hypothesis",
+    "Outcome and exposure",
+    "Rows analysed",
+    f"Estimate [{_LEVEL} interval]",
+    "In standard deviations of the outcome",
+    "Ratio [interval]",
+    "Verdict",
+    "Certainty",
+    "Range in the literature",
+    "In plain words",
+    "What an unsettled result still tells",
+]
+
+
+def _names(value: Any) -> str:
+    return ", ".join(str(v) for v in value) if isinstance(value, list) else str(value)
+
+
+def _interval(estimate: Mapping[str, Any], scale: Any = float) -> str:
+    return f"[{fmt(scale(estimate['ci_low']))}, {fmt(scale(estimate['ci_high']))}]"
+
+
+def _in_deviations(bundle: EvidenceBundle, hid: str) -> str:
+    """The effect in standard deviations of the outcome, as the confounding E-value entry of the
+    bundle states it; only a continuous outcome of a causal claim has one."""
+    for entry in bundle.robustness:
+        is_entry = entry.get("kind") == "confounding_evalue" and entry.get("hypothesis_id") == hid
+        if is_entry and entry.get("d") is not None:
+            return fmt(entry["d"])
+    return NOT_AVAILABLE
+
+
+def _ratio(estimate: Mapping[str, Any]) -> str:
+    """The odds ratio of a binary outcome, with its interval; other outcomes have no ratio."""
+    if estimate["metric"] != _ODDS_METRIC:
+        return NOT_AVAILABLE
+    return f"{fmt(math.exp(estimate['value']))} {_interval(estimate, math.exp)}"
+
+
+def _literature(hypothesis: Mapping[str, Any]) -> str:
+    """The range of published effects, only when the plan's hypothesis carries one."""
+    found = hypothesis.get("prior_effect_range")
+    if not found:
+        return NOT_AVAILABLE
+    return f"{fmt(found['low'])} to {fmt(found['high'])} ({found['measure']})"
+
+
+def _word(certainty: str) -> str:
+    return certainty.replace("_", " ")
+
+
+def _certainty(grade: Mapping[str, Any]) -> str:
+    word = _word(CERTAINTY_OF_GRADE[grade["grade"]])
+    head = f"Certainty: {word} (grade {grade['grade']}, {grade['points']} points)."
+    reasons = grade.get("reasons") or []
+    if not reasons:
+        return f"{head} Nothing lowered it."
+    return f"{head} Lowered because: {'; '.join(reasons)}."
+
+
+def _how_certainty_is_computed() -> str:
+    top = max(_GRADES)
+    scale = ", ".join(
+        f"grade {letter} is {points} points ({_word(CERTAINTY_OF_GRADE[letter])})"
+        for points, letter in _GRADES.items()
+    )
+    return (
+        f"How certainty is computed: a result starts at {top} points. Code takes one point away "
+        "for each weakness it finds, and no step adds a point back. "
+        f"On that scale {scale}, and fewer points is grade D "
+        f"({_word(CERTAINTY_OF_GRADE['D'])}). The four certainty words are those of GRADE: "
+        f"{', '.join(_word(c) for c in CERTAINTY)}. Each weakness is listed beside the grade."
+    )
+
+
+def summary_rows(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[list[Any]]:
+    """One row per hypothesis, in the order of the verdicts, with the cells of ``_HEADER``."""
+    items = {h["id"]: h for h in plan.hypotheses}
+    mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
+    results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
+    rows: list[list[Any]] = []
+    for verdict in bundle.verdicts:
+        if verdict["experiment_id"] not in mains:
+            continue
+        hid = verdict["hypothesis_id"]
+        item = items.get(hid) or {}
+        program = item.get("program") or {}
+        estimate = (results.get(verdict["experiment_id"]) or {}).get("estimate")
+        word = verdict["verdict"]
+        known = estimate is not None
+        gives = contribution(word, estimate, item.get("decision_rule") or {})
+        rows.append(
+            [
+                hid,
+                f"{_names(program.get('outcome'))} by {_names(program.get('exposure'))}",
+                estimate["n_used"] if known else NOT_AVAILABLE,
+                f"{fmt(estimate['value'])} {_interval(estimate)}" if known else "no estimate",
+                _in_deviations(bundle, hid) if known else NOT_AVAILABLE,
+                _ratio(estimate) if known else NOT_AVAILABLE,
+                word,
+                _certainty(bundle.grade[hid]),
+                _literature(item),
+                _PLAIN_VERDICT.get(word, word),
+                gives or "nothing to add",
+            ]
+        )
+    return rows
+
+
+def summary_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
+    lines = ["## Summary of findings", ""]
+    lines += _table(_HEADER, summary_rows(bundle, plan))
+    lines += ["", _how_certainty_is_computed(), ""]
+    if any(held_claim_of(plan, h) != "causal" for h in plan.hypotheses):
+        lines += [ASSOCIATION_NOTE, ""]
+    for entry in bundle.deviation_log:
+        if entry.get("kind") == METHOD_VERSION:
+            lines += [f"Method changed after the lock: {entry['reason']}", ""]
+    return lines
+
+
+def _who(decision: StoryDecision) -> str:
+    if decision.confirmed:
+        return "you"
+    return {"agent": "the agent", "code": "a rule of the code", "pi": "the AI reviewer"}.get(
+        decision.actor, decision.actor
+    )
+
+
+def _what(decision: StoryDecision) -> str:
+    step, _, name = decision.action.rpartition(".")
+    if name == "ask":
+        return f"question in {step.rpartition('.')[2].replace('_', ' ')}"
+    return name.replace("_", " ")
+
+
+def timeline_lines(decisions: Sequence[StoryDecision]) -> list[str]:
+    """One row per logged decision, oldest first: what was decided, who decided, how it ended, the
+    reason, the words the researcher typed and the objects it changed."""
+    lines = ["## Decision timeline", ""]
+    if not decisions:
+        return [*lines, "The run logged no decisions.", ""]
+    rows = [
+        [
+            i,
+            _what(d),
+            _who(d),
+            d.outcome,
+            d.reason or "none given",
+            d.typed or "none",
+            ", ".join(d.affected) or "none",
+        ]
+        for i, d in enumerate(decisions, 1)
+    ]
+    lines += _table(
+        ["Step", "Decision", "Decided by", "Outcome", "Why", "You wrote", "What it changed"], rows
+    )
+    lines += [
+        "",
+        "The log does not record which numbers existed when each decision was made.",
+        "",
+    ]
+    return lines
+
+
+def student_report_md(
+    bundle: EvidenceBundle, plan: AnalysisPlan, decisions: Sequence[StoryDecision]
+) -> str:
+    """The report: the table of findings first, then the timeline of decisions."""
+    out = [
+        "# Report for the researcher",
+        "",
+        "Each row below is one hypothesis you tested. The full results are in results.md.",
+        "",
+    ]
+    out += summary_lines(bundle, plan)
+    out += timeline_lines(decisions)
+    return "\n".join(out).rstrip("\n") + "\n"
