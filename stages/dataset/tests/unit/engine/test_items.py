@@ -7,10 +7,21 @@ import copy
 
 import pandas as pd
 import pytest
+from logos_tables.split import mask_digest, split_labels
 
-from logos_dataset import derived, handoff, items
+from logos_dataset import derived, handoff, items, tables
+from logos_dataset.derived import decision_of
 from logos_dataset.workspace import PRIMARY, put, put_anomalies
-from tests.support import call, mapped, meanings, prepared, with_row
+from tests.support import (
+    call,
+    mapped,
+    meanings,
+    one_check,
+    one_no_rule,
+    one_row,
+    prepared,
+    with_row,
+)
 
 
 @pytest.fixture
@@ -120,8 +131,10 @@ def test_row_numbering_is_not_a_key_across_sources(state):
 # -- cleaning recipe ----------------------------------------------------------------------------
 
 
-def test_an_empty_recipe_is_green(state):
-    assert items.check_cleaning_recipe(state[1]).ok
+def test_an_empty_recipe_is_red_only_for_the_code_the_table_plants(state):
+    """Six rows of Pay hold 2000000 far from the rest: the one anomaly that needs an answer."""
+    reason = red(items.check_cleaning_recipe, state[1])
+    assert reason.endswith("code:Pay:2000000")
 
 
 def test_a_step_that_cites_no_anomaly_is_red(state):
@@ -148,17 +161,17 @@ def test_a_recipe_changed_after_its_replay_is_red(state):
 def test_a_validity_anomaly_needs_a_step_or_a_plan_requirement(state):
     ctx, ws = state
     meanings(ws)
-    call(ctx, ws, "set_dictionary_row", column="Pay", min=1000, max=1_000_000, rule_source="model")
+    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="model")
     assert "check:range:Pay" in red(items.check_cleaning_recipe, ws)
     call(ctx, ws, "write_recipe_step", kind="select_rows", column="Pay", cites="check:range:Pay")
-    assert items.check_cleaning_recipe(ws).ok
+    assert "check:range:Pay" not in red(items.check_cleaning_recipe, ws)
 
 
 def test_a_validity_anomaly_of_a_question_variable_says_how_to_write_its_plan_requirement(state):
     ctx, ws = state
     mapped(ctx, ws)
     args = {"kind": "range", "columns": ["JobSat"], "params": {"min": 1, "max": 5}}
-    call(ctx, ws, "propose_check", source_mark="model", **args)
+    one_check(ctx, ws, source_mark="model", **args)
     reason = red(items.check_cleaning_recipe, ws)
     assert "a plan requirement must answer" in reason and "check:range:JobSat" in reason
     assert "write_recipe_step, kind set_invalid_missing" in reason
@@ -178,7 +191,7 @@ def test_a_validity_anomaly_of_a_question_variable_says_how_to_write_its_plan_re
 def test_a_step_that_a_later_role_turns_into_a_cut_of_a_question_variable_is_red(state):
     ctx, ws = state
     meanings(ws)
-    call(ctx, ws, "set_dictionary_row", column="Pay", min=1000, max=1_000_000, rule_source="model")
+    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="model")
     result = call(
         ctx,
         ws,
@@ -281,6 +294,43 @@ def test_the_split_follows_the_recipe(state):
     assert ws.get("split")["inputs"]["recipe"] != before and items.check_split(ws).ok
 
 
+def test_a_table_with_a_repeated_unit_is_split_by_unit_and_no_unit_crosses_parts(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    by_row = ws.get("split")
+    assert (by_row["method"], by_row["unit_column"]) == ("random_rows", None)
+    put(ws, "repeated_units", [{"column": "YearsCode", "n_units": 25, "n_rows": 600}])
+    assert "out of date" in red(items.check_split, ws)
+    derived.refresh_split(ctx, ws)
+    split = ws.get("split")
+    assert (split["method"], split["unit_column"]) == ("by_unit", "YearsCode")
+    assert "once per unit of YearsCode" in split["reason"]
+    assert items.check_split(ws).ok and split["mask_digest"] != by_row["mask_digest"]
+    assert sum(split["parts"].values()) == split["n_rows"] == 600
+    table = tables.read_table(ctx, PRIMARY)
+    sha = next(s["sha256"] for s in ws.get("sources") if s["id"] == PRIMARY)
+    labels = split_labels(len(table), sha, split["fractions"], table["YearsCode"])
+    assert mask_digest(labels) == split["mask_digest"]
+    assert pd.Series(labels).groupby(table["YearsCode"].to_numpy()).nunique().max() == 1
+    assert decision_of(split).unit_column == "YearsCode"
+
+
+def test_the_coarsest_repeated_column_is_the_unit_and_the_choice_is_in_the_reason(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    put(
+        ws,
+        "repeated_units",
+        [
+            {"column": "YearsCode", "n_units": 25, "n_rows": 600},
+            {"column": "Education", "n_units": 4, "n_rows": 600},
+        ],
+    )
+    derived.refresh_split(ctx, ws)
+    assert ws.get("split")["unit_column"] == "Education"
+    assert "once per unit of Education" in ws.get("split")["reason"]
+
+
 # -- data checks, fitness, disclosure, harmonisation --------------------------------------------
 
 
@@ -288,23 +338,21 @@ def test_every_question_column_needs_a_check_and_the_outcome_needs_leakage_flags
     ctx, ws = state
     mapped(ctx, ws)
     assert "RemoteWork, JobSat" in red(items.check_data_checks, ws)
-    call(
+    one_check(
         ctx,
         ws,
-        "propose_check",
         kind="levels",
         columns=["RemoteWork"],
         params={"allowed": ["Remote"]},
         source_mark="model",
     )
-    call(ctx, ws, "propose_check", kind="not_missing", columns=["JobSat"], source_mark="model")
+    one_check(ctx, ws, kind="not_missing", columns=["JobSat"], source_mark="model")
     assert "leakage flags" in red(items.check_data_checks, ws)
     put(ws, "leakage", {"outcome": "JobSat", "flags": []})
     assert "JobSat" in red(items.check_data_checks, ws)
-    call(
+    one_check(
         ctx,
         ws,
-        "propose_check",
         kind="range",
         columns=["JobSat"],
         params={"min": 1, "max": 10},
@@ -329,18 +377,17 @@ def test_a_numeric_question_column_needs_a_two_sided_range_or_a_recorded_reason(
     mapped(ctx, ws)
     numeric_question(ws)
     assert "JobSat, WorkExp, Pay" in unexamined(ws)
-    call(
+    one_check(
         ctx,
         ws,
-        "propose_check",
         kind="range",
         columns=["Pay"],
         params={"min": 0},
         source_mark="model",
     )
     assert "Pay" in unexamined(ws)  # one side is not a range
-    assert "error" in call(ctx, ws, "record_no_rule", kind="no_bound", columns=["Pay"], reason=" ")
-    done = call(ctx, ws, "record_no_rule", kind="no_bound", columns=["Pay"], reason="open scale")
+    assert "error" in one_no_rule(ctx, ws, kind="no_bound", columns=["Pay"], reason=" ")
+    done = one_no_rule(ctx, ws, kind="no_bound", columns=["Pay"], reason="open scale")
     assert done["ok"]
     assert "JobSat, WorkExp" in unexamined(ws) and "WorkExp, Pay" not in unexamined(ws)
 
@@ -350,28 +397,26 @@ def test_no_unit_entries_and_order_candidates_appear_in_the_snapshot(state):
     mapped(ctx, ws)
     numeric_question(ws)
     for column in ("Pay", "WorkExp"):
-        call(
+        one_check(
             ctx,
             ws,
-            "propose_check",
             kind="range",
             columns=[column],
             params={"min": 0, "max": 99},
             source_mark="model",
         )
     put(ws, "leakage", {"outcome": "JobSat", "flags": []})
-    call(
+    one_check(
         ctx,
         ws,
-        "propose_check",
         kind="range",
         columns=["JobSat"],
         params={"min": 1, "max": 10},
         source_mark="model",
     )
-    call(ctx, ws, "propose_check", kind="not_missing", columns=["RemoteWork"], source_mark="model")
+    one_check(ctx, ws, kind="not_missing", columns=["RemoteWork"], source_mark="model")
     assert items.check_data_checks(ws).ok
-    call(ctx, ws, "record_no_rule", kind="no_unit", columns=["Pay"], reason="r")
+    one_no_rule(ctx, ws, kind="no_unit", columns=["Pay"], reason="r")
     put_anomalies(
         ws,
         [
@@ -417,7 +462,7 @@ def test_fitness_waits_for_its_inputs_then_must_be_accepted_and_current(state):
     )
     assert "not accepted" in red(items.check_fitness, ws)
     call(ctx, ws, "accept_fitness")
-    assert items.check_fitness(ws).ok and ws.get("fitness")["verdict"] == "fit"
+    assert items.check_fitness(ws).ok and ws.get("fitness")["verdict"] == "fit_with_limits"
     call(
         ctx,
         ws,
@@ -428,6 +473,45 @@ def test_fitness_waits_for_its_inputs_then_must_be_accepted_and_current(state):
         source="model",
     )
     assert "out of date" in red(items.check_fitness, ws)
+
+
+def _set_attributes(ctx, ws, **fields):
+    args = {
+        "measurement": "instrument",
+        "design": "panel",
+        "sampling": "probability",
+        "source": "model",
+        **fields,
+    }
+    call(ctx, ws, "set_source_attributes", **args)
+
+
+def test_fitness_is_red_until_the_larger_set_is_named_unless_the_sample_is_a_census(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    _set_attributes(ctx, ws)
+    call(ctx, ws, "accept_fitness")
+    assert "larger set" in red(items.check_fitness, ws)
+    _set_attributes(ctx, ws, larger_set="  ")
+    assert "larger set" in red(items.check_fitness, ws)
+    _set_attributes(ctx, ws, larger_set="all adults in the country")
+    call(ctx, ws, "accept_fitness")
+    assert items.check_fitness(ws).ok
+    _set_attributes(ctx, ws, sampling="census")
+    call(ctx, ws, "accept_fitness")
+    assert items.check_fitness(ws).ok
+
+
+def test_fitness_is_red_when_stored_attributes_do_not_say_whether_the_sample_represents_it(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    _set_attributes(ctx, ws, larger_set="all adults")
+    call(ctx, ws, "accept_fitness")
+    stored = {k: v for k, v in ws.get("source_attributes").items() if k != "represents"}
+    put(ws, "source_attributes", stored)
+    assert "represents" in red(items.check_fitness, ws)
+    put(ws, "source_attributes", {**stored, "sampling": "self_selected", "represents": "yes"})
+    assert "cannot be said to represent" in red(items.check_fitness, ws)
 
 
 def test_a_small_count_in_the_card_is_a_disclosure_violation(state):
@@ -503,14 +587,115 @@ def test_a_numeric_column_needs_a_unit_with_a_mark_or_a_recorded_reason(state):
     assert items.check_dictionary(ws).ok
     with_row(ws, "WorkExp", unit=None)
     assert "WorkExp" in red(items.check_dictionary, ws)
-    assert "error" in call(
-        ctx, ws, "record_no_rule", kind="no_unit", columns=["WorkExp"], reason=""
-    )
-    assert call(ctx, ws, "record_no_rule", kind="no_unit", columns=["WorkExp"], reason="a count")[
-        "ok"
-    ]
+    assert "error" in one_no_rule(ctx, ws, kind="no_unit", columns=["WorkExp"], reason="")
+    assert one_no_rule(ctx, ws, kind="no_unit", columns=["WorkExp"], reason="a count")["ok"]
     assert items.check_dictionary(ws).ok
 
 
 def row_marks(ws, column):
     return next(r for r in ws.get("dictionary") if r["column"] == column)["source_marks"]
+
+
+# -- numeric oddities found by code ---------------------------------------------------------------
+
+CODE = {
+    "id": "code:Pay:999",
+    "kind": "suspect_code",
+    "columns": ["Pay"],
+    "value": "999",
+    "counts": {"n_rows": 30},
+    "source": "code",
+}
+COPY = {
+    "id": "near_copy:Pay+WorkExp",
+    "kind": "near_copy",
+    "columns": ["Pay", "WorkExp"],
+    "source": "code",
+}
+
+
+def test_a_suspect_code_needs_a_step_or_a_plan_requirement_and_a_near_copy_does_not(state):
+    ctx, ws = state
+    planted = "code:Pay:2000000"  # the fixture's own suspect code
+    put_anomalies(ws, [COPY])
+    assert COPY["id"] not in red(items.check_cleaning_recipe, ws)
+    put_anomalies(ws, [CODE])
+    assert CODE["id"] in red(items.check_cleaning_recipe, ws)
+    for cites in (CODE["id"], planted):
+        step = {"kind": "set_missing_codes", "column": "Pay", "codes": ["999", "2000000"]}
+        found = call(ctx, ws, "write_recipe_step", cites=cites, **step)
+        assert found.get("ok"), found
+    assert items.check_cleaning_recipe(ws).ok
+
+
+def test_the_prelude_states_each_numeric_oddity_without_an_estimate():
+    from logos_dataset.prelude import numeric_anomalies
+
+    found, gaps = numeric_anomalies(
+        {
+            "suspect_codes": [{"column": "Pay", "value": 999.0, "negative": True, "n_rows": None}],
+            "near_copies": {"pairs": [["Pay", "WorkExp"]], "compared": 2, "limited": True},
+            "scale_shifts": [{"column": "Pay", "by": "Set", "levels": ["b"], "power": 10}],
+        }
+    )
+    by_kind = {a["kind"]: a for a in found}
+    assert (
+        by_kind["suspect_code"]["id"] == "code:Pay:-999"
+        and by_kind["suspect_code"]["value"] == "-999"
+    )
+    assert by_kind["suspect_code"]["counts"] == {"n_rows": None}
+    assert "move almost together" in by_kind["near_copy"]["text"]
+    assert not any(ch.isdigit() for ch in by_kind["near_copy"]["text"])
+    assert (
+        by_kind["scale_shift"]["levels"] == ["b"]
+        and "another unit" in by_kind["scale_shift"]["text"]
+    )
+    assert gaps and "first 2 numeric columns" in gaps[0]
+
+
+def test_an_older_runner_answer_without_the_oddities_states_none():
+    from logos_dataset.prelude import numeric_anomalies
+
+    assert numeric_anomalies({"patterns": [], "n_missing": {}}) == ([], [])
+
+
+def test_extreme_values_become_an_anomaly_with_a_plain_reason_and_no_row_value():
+    from logos_dataset.prelude import numeric_anomalies
+
+    answer = {
+        "extremes": [
+            {"column": "Pay", "n_beyond": None, "skew": 0.62, "negative": False, "lopsided": True},
+            {"column": "Age", "n_beyond": 7, "skew": 0.1, "negative": True, "lopsided": False},
+            {"column": "RowNo", "n_beyond": 9, "skew": 0.7, "negative": False, "lopsided": True},
+        ]
+    }
+    found, _ = numeric_anomalies(answer, identifiers=["RowNo"])
+    by_column = {a["columns"][0]: a for a in found}
+    assert set(by_column) == {"Pay", "Age"}
+    pay, age = by_column["Pay"], by_column["Age"]
+    assert pay["kind"] == "extreme_values" and pay["id"] == "extreme:Pay"
+    assert "some values lie very far" in pay["text"] and "long right tail" in pay["text"]
+    assert pay["counts"] == {"n_rows": None}
+    assert "7 values lie very far" in age["text"] and "lopsided" not in age["text"]
+
+
+def test_duplicate_rows_above_the_share_are_an_anomaly_without_the_share_or_a_small_count():
+    from logos_dataset.prelude import duplicate_anomalies
+
+    (found,) = duplicate_anomalies({"rows": 1000, "duplicate_rows": 121}, 0.01, 5)
+    assert found["kind"] == "duplicate_rows" and found["counts"] == {"n_rows": 121}
+    assert "121 rows repeat an earlier row" in found["text"] and "1%" in found["text"]
+    assert duplicate_anomalies({"rows": 1000, "duplicate_rows": 10}, 0.01, 5) == []
+    (small,) = duplicate_anomalies({"rows": 100, "duplicate_rows": 3}, 0.01, 5)
+    assert small["counts"] == {"n_rows": None} and "some rows repeat" in small["text"]
+    assert duplicate_anomalies({"rows": 0, "duplicate_rows": 0}, 0.01, 5) == []
+
+
+def test_the_prelude_reports_the_duplicates_of_the_primary_table(tmp_path):
+    from tests.fixtures import pair
+
+    frame = pair.primary_frame()
+    frame = pd.concat([frame, frame.iloc[:20]], ignore_index=True)
+    ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
+    duplicates = [a for a in ws.get("anomalies") if a["kind"] == "duplicate_rows"]
+    assert len(duplicates) == 1 and duplicates[0]["counts"] == {"n_rows": 20}

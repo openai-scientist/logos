@@ -2,18 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import math
 from statistics import NormalDist
 from typing import Literal
 
-import numpy as np
 from logos_contract.handoff import SplitKind
-from logos_tables.split import split_seed
 from pydantic import BaseModel
-
-EXPLORATION, CONFIRMATION, RESERVE = 0, 1, 2
-PART_NAMES = {EXPLORATION: "exploration", CONFIRMATION: "confirmation", RESERVE: "reserve"}
 
 SplitCode = Literal["too_few_rows", "underpowered"]
 
@@ -25,6 +19,8 @@ class SplitDecision(BaseModel):
     required_n: int  # rows the confirmation part needs
     reason: str
     code: SplitCode | None = None
+    method: Literal["random_rows", "by_unit"] = "random_rows"
+    unit_column: str | None = None  # the column whose units the split keeps whole (by_unit)
 
 
 def required_n(effect_size: float, alpha: float, power: float) -> int:
@@ -48,13 +44,22 @@ def decide_split(
     effect_size: float,
     alpha: float,
     power: float,
+    unit: str | None = None,
 ) -> SplitDecision:
+    """The split of the rows. With ``unit`` (the column whose values repeat across rows) the parts
+    are drawn once per unit, so no unit has rows in two parts."""
     need = required_n(effect_size, alpha, power)
     e, r = exploration_fraction, reserve_fraction
 
     def decision(
         kind: SplitKind, fractions: dict[str, float], reason: str, code: SplitCode | None = None
     ) -> SplitDecision:
+        by_unit = unit is not None and kind != SplitKind.none
+        if by_unit:
+            reason += (
+                f"; the parts are drawn once per unit of {unit}, so no unit has rows in two "
+                "parts, and a part holds about its share of the rows, not exactly"
+            )
         return SplitDecision(
             kind=kind,
             fractions=fractions,
@@ -62,6 +67,8 @@ def decide_split(
             required_n=need,
             reason=reason,
             code=code,
+            method="by_unit" if by_unit else "random_rows",
+            unit_column=unit if by_unit else None,
         )
 
     if n_complete < min_rows:
@@ -96,25 +103,3 @@ def decide_split(
         f"a reserve would leave the confirmation part under {need} rows",
         "underpowered",
     )
-
-
-def split_labels(n_rows: int, seed_sha256: str, decision: SplitDecision) -> np.ndarray:
-    """A part label per row. The exploration rows are those of ``exploration_mask``."""
-    seed = split_seed(seed_sha256)
-    labels = np.full(n_rows, CONFIRMATION, dtype=np.int8)
-    explore = decision.fractions.get("exploration", 0.0)
-    reserve = decision.fractions.get("reserve", 0.0)
-    if explore:
-        is_exploration = np.random.default_rng(seed).random(n_rows) < explore
-        labels[is_exploration] = EXPLORATION
-    else:
-        is_exploration = np.zeros(n_rows, dtype=bool)
-    if reserve:
-        share = reserve / (1 - explore)
-        draw = np.random.default_rng([seed, 1]).random(n_rows) < share
-        labels[draw & ~is_exploration] = RESERVE
-    return labels
-
-
-def mask_digest(labels: np.ndarray) -> str:
-    return hashlib.sha256(np.ascontiguousarray(labels, dtype=np.int8).tobytes()).hexdigest()

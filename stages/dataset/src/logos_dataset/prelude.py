@@ -10,6 +10,7 @@ run came with."""
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,8 @@ from logos_contract.artifacts import AccessRecord, Disclosure, Split, Variable
 from logos_contract.case import IntentKind
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
-from logos_tables.profiling import profile, repeat_gaps
+from logos_tables.profiling import profile, repeat_gaps, repeated_units
+from logos_tables.quality import suppress_counts
 from logos_tables.reading import Loaded
 from pydantic import ValidationError
 
@@ -211,7 +213,7 @@ def read_sources(
             for column, report in answers[1]["keys"].items()
         ]
         if sid == PRIMARY:
-            _primary(ctx, ws, planned[0][0], r, answers[2:])
+            _primary(ctx, ws, planned[0][0], r, answers[2:], answers[0]["quality"])
     put(ws, "profile", quality, Actor.code)
     entries = [
         {"source_id": sid, "rows": r.info.rows, "columns": r.info.columns}
@@ -229,7 +231,8 @@ def _survey(
     variables: list[Variable],
 ) -> list[dict[str, Any]]:
     """Quality and candidate keys of every source; for the primary also its hash, the
-    structured missingness and the text variants. One job when the table is on a runner."""
+    structured missingness, the numeric oddities and the text variants. One job when the table is
+    on a runner."""
     s = ctx.settings
     calls = [tables.call("quality", min_cell=s.min_cell), tables.call("keys", columns=identifiers)]
     if source_id == PRIMARY:
@@ -243,6 +246,11 @@ def _survey(
                 low=s.missing_pattern_low,
                 min_cell=s.min_cell,
                 max_levels=s.max_levels,
+                identifiers=identifiers,
+                missing_codes={v.name: v.missing_values for v in variables if v.missing_values},
+                max_columns=s.numeric_compare_max,
+                outlier_distance=s.outlier_distance,
+                skew_max=s.skew_max,
             ),
             tables.call("text_variants"),
         ]
@@ -250,7 +258,12 @@ def _survey(
 
 
 def _primary(
-    ctx: RunContext, ws: Workspace, planned: Planned, read: _Read, answers: list[dict[str, Any]]
+    ctx: RunContext,
+    ws: Workspace,
+    planned: Planned,
+    read: _Read,
+    answers: list[dict[str, Any]],
+    quality: dict[str, Any],
 ) -> None:
     """The data card draft, the first dictionary, the empty recipe and the anomalies."""
     hashed, missing, variants = answers
@@ -270,7 +283,12 @@ def _primary(
     params = ctx.params
     if planned.title and not local.dataset_info(ctx).get("name"):
         params = {**ctx.params, "dataset": {**local.dataset_info(ctx), "name": planned.title}}
-    gaps = [*loaded.gaps, *repeat_gaps(read.variables)]
+    identifiers = [v.name for v in read.variables if v.kind == "identifier"]
+    oddities, limit_gaps = numeric_anomalies(missing, identifiers)
+    oddities += duplicate_anomalies(
+        quality, ctx.settings.duplicate_share_max, ctx.settings.min_cell
+    )
+    gaps = [*loaded.gaps, *repeat_gaps(read.variables), *limit_gaps]
     card = build_card(
         loaded,
         read.variables,
@@ -286,6 +304,7 @@ def _primary(
     )
     put(ws, "data_card", card, Actor.code)
     put(ws, "dictionary", [_row(v) for v in read.variables], Actor.code)
+    put(ws, "repeated_units", repeated_units(read.variables), Actor.code)
     put(ws, "plan_requirements", [], Actor.code)
     put(ws, "data_checks", {"checks": [], "runs": {}}, Actor.code)
     recipe = {
@@ -308,7 +327,141 @@ def _primary(
         for p in missing["patterns"]
     ]
     put(ws, "anomalies", [], Actor.code)
-    put_anomalies(ws, found + variants["variants"])
+    put_anomalies(ws, found + oddities + variants["variants"] + column_anomalies(read.variables))
+
+
+_COLUMN_REASONS = {
+    "outside_scope": "{name} holds free text, which is outside the supported scope: the stage "
+    "reads categorical and numeric columns, so do not use it as a variable of the analysis",
+    "measure_assumed": "{name} holds whole numbers, read as an ordered scale: they may be codes "
+    "of a nominal scale (for example region 1, 2, 3), so confirm the measure before you use it",
+}
+
+
+def column_anomalies(variables: list[Variable]) -> list[dict[str, Any]]:
+    """One anomaly per column that the profile flagged as free text or as an assumed measure."""
+    return [
+        {
+            "id": f"{kind}:{v.name}",
+            "kind": kind,
+            "columns": [v.name],
+            "text": reason.format(name=v.name),
+            "source": "code",
+        }
+        for v in variables
+        for kind, reason in _COLUMN_REASONS.items()
+        if kind in v.flags
+    ]
+
+
+def _value_text(item: dict[str, Any]) -> str:
+    value = float(item["value"])
+    shown = str(int(value)) if value == int(value) else repr(value)
+    return f"-{shown}" if item.get("negative") else shown
+
+
+def duplicate_anomalies(
+    quality: dict[str, Any], share_max: float, min_cell: int
+) -> list[dict[str, Any]]:
+    """One anomaly when the share of rows identical to an earlier row is above ``share_max``.
+    The count shows only from ``min_cell`` rows; the share is never shown."""
+    rows, duplicates = quality.get("rows") or 0, quality.get("duplicate_rows") or 0
+    if not rows or duplicates / rows <= share_max:
+        return []
+    shown = suppress_counts({"n_rows": duplicates}, min_cell)["n_rows"]
+    held = f"{shown} rows" if shown is not None else "some rows"
+    return [
+        {
+            "id": "duplicate_rows",
+            "kind": "duplicate_rows",
+            "columns": [],
+            "counts": {"n_rows": shown},
+            "text": f"{held} repeat an earlier row in every column, more than "
+            f"{share_max:.0%} of the table: the same record may be entered twice, which counts it "
+            "twice in every analysis",
+            "source": "code",
+        }
+    ]
+
+
+def numeric_anomalies(
+    answer: dict[str, Any], identifiers: Collection[str] = ()
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The anomalies of the suspect codes, near-copies, unit shifts and extreme values that the
+    table op found (an identifier column has no extreme values), and the gap to record when the
+    comparison of columns was limited. An older runner answers none of them."""
+    found: list[dict[str, Any]] = []
+    for item in answer.get("suspect_codes", []):
+        column, value, rows = item["column"], _value_text(item), item["n_rows"]
+        held = f"{rows} rows" if rows is not None else "some rows"
+        found.append(
+            {
+                "id": f"code:{column}:{value}",
+                "kind": "suspect_code",
+                "columns": [column],
+                "value": value,
+                "counts": {"n_rows": rows},
+                "text": f"{column} holds the value {value} in {held}, far from the rest of the "
+                "column: it may be a code for a missing or invalid answer",
+                "source": "code",
+            }
+        )
+    copies = answer.get("near_copies", {})
+    for first, second in copies.get("pairs", []):
+        found.append(
+            {
+                "id": f"near_copy:{first}+{second}",
+                "kind": "near_copy",
+                "columns": [first, second],
+                "text": f"{first} and {second} move almost together: one may be derived from the "
+                "other or recorded after it, so it may be leakage",
+                "source": "code",
+            }
+        )
+    for item in answer.get("scale_shifts", []):
+        column, by, levels = item["column"], item["by"], item["levels"]
+        found.append(
+            {
+                "id": f"scale:{column}:by:{by}",
+                "kind": "scale_shift",
+                "columns": [column, by],
+                "levels": levels,
+                "power": item["power"],
+                "text": f"{column} looks recorded in another unit where {by} is "
+                f"{', '.join(levels)}: the groups differ by about a power of ten ({item['power']})",
+                "source": "code",
+            }
+        )
+    for item in answer.get("extremes", []):
+        column, rows = item["column"], item["n_beyond"]
+        if column in identifiers:
+            continue
+        parts = []
+        if item.get("n_beyond") != 0:
+            held = f"{rows} values" if rows is not None else "some values"
+            parts.append(f"{held} lie very far from the middle of the column")
+        if item["lopsided"]:
+            side = "left" if item.get("negative") else "right"
+            parts.append(f"its middle is lopsided, with a long {side} tail")
+        found.append(
+            {
+                "id": f"extreme:{column}",
+                "kind": "extreme_values",
+                "columns": [column],
+                "counts": {"n_rows": rows},
+                "skew": item["skew"],
+                "text": f"{column}: {' and '.join(parts)}; a mean or a regression on it may follow "
+                "a few rows, so read it with a robust measure or state the limit",
+                "source": "code",
+            }
+        )
+    gaps = []
+    if copies.get("limited"):
+        gaps.append(
+            f"near-copies and unit shifts were compared in the first {copies['compared']} "
+            "numeric columns only"
+        )
+    return found, gaps
 
 
 def _harmonisation(ws: Workspace, done: dict[str, _Read]) -> None:

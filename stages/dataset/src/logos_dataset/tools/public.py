@@ -157,7 +157,7 @@ def search_refusal(ws: Any, args: dict[str, Any]) -> str | None:
         if unknown := [g for g in args["gaps"] if g not in known]:
             return f"these are not gap requirements of the question map: {', '.join(unknown)}"
     if reason == "representativeness":
-        sampling = (ws.get("source_attributes") or {}).get("sampling", {}).get("value")
+        sampling = (ws.get("source_attributes") or {}).get("sampling")
         if sampling not in UNSAMPLED:
             return "the sample is not recorded as self_selected or unknown"
     return None

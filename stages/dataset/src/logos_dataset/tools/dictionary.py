@@ -1,5 +1,6 @@
 """The dictionary tools: meanings from a model, attributes the agent states, the researcher's
-confirmation of a key, and the source attributes the fitness verdict reads.
+confirmation of a key, the source attributes the fitness verdict reads and the researcher's
+confirmation of them.
 
 A column starts with the type and the label that code and the file gave. Every attribute that
 the agent writes carries the source mark ``model``; the researcher's confirmation of a key
@@ -18,8 +19,15 @@ from pydantic import BaseModel, Field
 
 from logos_dataset import derived, describe
 from logos_dataset.prompts import with_lead_feedback
-from logos_dataset.tools.common import cut_columns, has_codebook, refuse
+from logos_dataset.tools.common import (
+    batch_outcome,
+    cut_columns,
+    has_codebook,
+    refusal_of,
+    refuse,
+)
 from logos_dataset.workspace import (
+    ATTRIBUTE_KEYS,
     PRIMARY,
     dictionary_of,
     put,
@@ -37,7 +45,14 @@ SET_SOURCE_ATTRIBUTES = ActionType(
     name="dataset.set_source_attributes", group=ActionGroup.content_judgment
 )
 
+CONFIRM_SOURCE_ATTRIBUTES = ActionType(
+    name="dataset.confirm_source_attributes",
+    group=ActionGroup.content_judgment,
+    floor=Level.must_ask,
+)
+
 _MEANING_MAX = 300
+_LARGER_SET_MAX = 200
 RuleSource = Literal["file", "codebook", "model"]
 
 
@@ -168,13 +183,16 @@ def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | No
     return None
 
 
-def _set_dictionary_row(ctx: RunContext, args: SetRowArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    row = row_of(ws, args.column)
-    if row is None:
-        return refuse(f"{args.column} is not in the dictionary")
-    if reason := _refusal(ctx, args, row):
-        return refuse(reason)
+class SetRowsArgs(BaseModel):
+    rows: list[SetRowArgs] = Field(
+        min_length=1,
+        description="One entry per column. Send every column of the item in one call: each entry "
+        "is checked on its own, the good ones are stored and each refused one comes back with "
+        "its reason.",
+    )
+
+
+def _apply_row(args: SetRowArgs, row: dict[str, Any]) -> dict[str, Any]:
     new, marks = dict(row), dict(row["source_marks"])
     for attr in _ATTRIBUTES:
         value = getattr(args, attr)
@@ -192,14 +210,86 @@ def _set_dictionary_row(ctx: RunContext, args: SetRowArgs) -> dict[str, Any]:
     if args.model_fields_set & set(_RULES):
         new["source_mark"] = args.rule_source
     new["source_marks"] = marks
-    put(ws, "dictionary", [new if r["column"] == args.column else r for r in dictionary_of(ws)])
-    if {"unit", "type", "role"} & args.model_fields_set:
-        derived.refresh_order_candidates(ctx, ws)
-    result: dict[str, Any] = {"ok": True, "column": args.column}
-    if args.model_fields_set & set(_RULES):
-        derived.run_checks(ctx, ws)
-        result["checks"] = _runs_of(ws, args.column)
-    return result
+    return new
+
+
+_TIMING = {
+    "before": "measured before the outcome",
+    "concurrent": "recorded at the same time as the outcome",
+    "after": "measured after the outcome",
+    "unknown": "timing relative to the outcome unknown",
+}
+_SOURCES = {"file": "the data file", "codebook": "the codebook", "model": "the assistant's reading"}
+_ROLE_WORDS = {"other": "no analysis role", "filter": "used as a filter"}
+
+
+def _bounds(entry: SetRowArgs) -> str:
+    if entry.min is not None and entry.max is not None:
+        return f"valid from {entry.min:g} to {entry.max:g}"
+    if entry.min is not None:
+        return f"valid from {entry.min:g} up"
+    return f"valid up to {entry.max:g}"
+
+
+def _row_line(entry: SetRowArgs) -> str:
+    parts: list[str] = []
+    if entry.meaning:
+        parts.append(entry.meaning.strip())
+    if entry.type:
+        parts.append(f"type {entry.type}")
+    if entry.unit:
+        parts.append(entry.unit.strip())
+    if entry.role:
+        parts.append(_ROLE_WORDS.get(entry.role, entry.role))
+    if entry.time_axis:
+        parts.append(_TIMING[entry.time_axis])
+    if entry.min is not None or entry.max is not None:
+        parts.append(_bounds(entry))
+    if entry.levels:
+        parts.append(f"only these values: {', '.join(entry.levels)}")
+    if entry.unique:
+        parts.append("every value occurs once")
+    if entry.key_scope:
+        parts.append(f"key {entry.key_scope.replace('_', ' ')}")
+    if entry.rule_source:
+        parts.append(f"source: {_SOURCES[entry.rule_source]}")
+    return f"{entry.column}: {', '.join(parts)}"
+
+
+def _describe_rows(args: SetRowsArgs) -> str:
+    return "\n".join(_row_line(entry) for entry in args.rows)
+
+
+def _set_dictionary_row(ctx: RunContext, args: SetRowsArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    rows = {r["column"]: r for r in dictionary_of(ws)}
+    accepted: list[dict[str, Any]] = []
+    refused: list[dict[str, Any]] = []
+    ruled: list[str] = []
+    reorder = False
+    for entry in args.rows:
+        row = rows.get(entry.column)
+        if row is None:
+            refused.append(refusal_of(entry.column, f"{entry.column} is not in the dictionary"))
+            continue
+        if reason := _refusal(ctx, entry, row):
+            refused.append(refusal_of(entry.column, reason))
+            continue
+        rows[entry.column] = _apply_row(entry, row)
+        accepted.append({"column": entry.column})
+        reorder = reorder or bool({"unit", "type", "role"} & entry.model_fields_set)
+        if entry.model_fields_set & set(_RULES):
+            ruled.append(entry.column)
+    if accepted:
+        put(ws, "dictionary", [rows[r["column"]] for r in dictionary_of(ws)])
+        if reorder:
+            derived.refresh_order_candidates(ctx, ws)
+        if ruled:
+            derived.run_checks(ctx, ws)
+            for item in accepted:
+                if item["column"] in ruled:
+                    item["checks"] = _runs_of(ws, item["column"])
+    return batch_outcome(accepted, refused)
 
 
 def _runs_of(ws: Any, column: str) -> list[dict[str, Any]]:
@@ -244,13 +334,33 @@ class AttributesArgs(BaseModel):
     measurement: Literal["self_report", "instrument", "administrative"]
     design: Literal["cross_section", "panel", "repeated_cross_section"]
     sampling: Literal["probability", "self_selected", "census", "unknown"]
-    source: RuleSource = Field(description="Where these three statements come from.")
+    larger_set: str = Field(
+        "",
+        max_length=_LARGER_SET_MAX,
+        description="The larger set the sample is drawn from, in plain words, for example "
+        "'all Stack Overflow users in 2025'. Empty only when the table is a census.",
+    )
+    represents: Literal["yes", "no", "unknown"] = Field(
+        "unknown", description="Whether the sample represents the larger set."
+    )
+    source: RuleSource = Field(description="Where these statements come from.")
+
+
+def _attributes_refusal(args: AttributesArgs, ws: Any) -> str | None:
+    if args.source == "codebook" and not has_codebook(ws):
+        return "no codebook was read for this dataset; use file or model as the source"
+    if args.sampling == "self_selected" and args.represents == "yes":
+        return (
+            "a self-selected sample cannot be said to represent the larger set: use represents "
+            "no or unknown, or change the sampling"
+        )
+    return None
 
 
 def _set_source_attributes(ctx: RunContext, args: AttributesArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if args.source == "codebook" and not has_codebook(ws):
-        return refuse("no codebook was read for this dataset; use file or model as the source")
+    if reason := _attributes_refusal(args, ws):
+        return refuse(reason)
     put(
         ws,
         "source_attributes",
@@ -258,10 +368,35 @@ def _set_source_attributes(ctx: RunContext, args: AttributesArgs) -> dict[str, A
             "measurement": args.measurement,
             "design": args.design,
             "sampling": args.sampling,
-            "source_marks": {k: args.source for k in ("measurement", "design", "sampling")},
+            "larger_set": args.larger_set.strip(),
+            "represents": args.represents,
+            "source_marks": {k: args.source for k in ATTRIBUTE_KEYS},
+            "confirmed": False,  # new statements are confirmed again
         },
     )
     return {"ok": True}
+
+
+# -- confirm_source_attributes -----------------------------------------------------------------
+
+
+class ConfirmAttributesArgs(BaseModel):
+    pass
+
+
+def _confirm_source_attributes(ctx: RunContext, args: ConfirmAttributesArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    stored = ws.get("source_attributes")
+    if stored is None:
+        return refuse("no source attributes are stated yet; call set_source_attributes first")
+    confirmed = {
+        **stored,
+        "confirmed": True,
+        "source_marks": {k: "researcher" for k in ATTRIBUTE_KEYS},
+    }
+    # The researcher approved this call, so the new version is theirs.
+    put(ws, "source_attributes", confirmed, Actor.user)
+    return {"ok": True, **{k: confirmed.get(k) for k in ATTRIBUTE_KEYS}}
 
 
 def dictionary_tools() -> list[HarnessTool]:
@@ -282,14 +417,18 @@ def dictionary_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "set_dictionary_row",
-                "Set attributes of one dictionary row: meaning, type, unit, role, time axis, a "
-                "valid range or levels or uniqueness (with rule_source) and the scope of a key. "
-                "A rule is run at once as a data check.",
-                SetRowArgs,
+                "Set attributes of dictionary rows, one entry per column: meaning, type, unit, "
+                "role, time axis, a valid range or levels or uniqueness (with rule_source) and "
+                "the scope of a key. Send every column of the item in one call; the contract "
+                "status names the columns left. Each entry is checked on its own: the accepted "
+                "ones are stored, each refused one comes back with its reason. A rule is run at "
+                "once as a data check.",
+                SetRowsArgs,
                 _set_dictionary_row,
                 mutates=True,
             ),
             SET_DICTIONARY_ROW.name,
+            describe=_describe_rows,
         ),
         HarnessTool(
             Tool(
@@ -305,12 +444,26 @@ def dictionary_tools() -> list[HarnessTool]:
             Tool(
                 "set_source_attributes",
                 "State how the primary source was measured (self_report, instrument or "
-                "administrative), its design and its sampling, with where each statement comes "
-                "from. The fitness verdict reads them.",
+                "administrative), its design and its sampling, the larger set the sample is "
+                "drawn from (empty only for a census) and whether the sample represents it "
+                "(yes, no or unknown; a self-selected sample is never yes), with where the "
+                "statements come from. The fitness verdict reads them.",
                 AttributesArgs,
                 _set_source_attributes,
                 mutates=True,
             ),
             SET_SOURCE_ATTRIBUTES.name,
+        ),
+        HarnessTool(
+            Tool(
+                "confirm_source_attributes",
+                "Ask the researcher to confirm the measurement, design, sampling, larger set and "
+                "representativeness you stated with set_source_attributes. Until they confirm, the "
+                "data card marks the statements as not confirmed.",
+                ConfirmAttributesArgs,
+                _confirm_source_attributes,
+                mutates=True,
+            ),
+            CONFIRM_SOURCE_ATTRIBUTES.name,
         ),
     ]

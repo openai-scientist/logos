@@ -25,16 +25,20 @@ from importlib import metadata
 
 from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
-from logos_engine.harness import ContractItem, HarnessSpec, to_engine_spec
+from logos_engine.harness import ContractItem, HarnessSpec, agent_fix, to_engine_spec
 
 from logos_dataset import handoff, items, names
+from logos_dataset.checkpoints import CHECKPOINTS
 from logos_dataset.guards import GUARDS
 from logos_dataset.prelude import PRELUDE
+from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, dataset_tools
 from logos_dataset.tools.public import SHOWN
 
 ENGINE_KEY = names.ENGINE_KEY
+#: The most turns of the repair task that answers a blocking review finding.
+REPAIR_TURNS = 12
 
 SYSTEM_PROMPT = """\
 You turn the researcher's data sources into a dataset snapshot that says what the data can and
@@ -42,6 +46,12 @@ cannot answer. You repair one contract item at a time with your tools; code chec
 and tells you what is missing. You never see a data row: you see names, labels, types, value
 counts and the aggregates your tools return. Numbers, checks, counts, the split, the leakage
 flags and the fitness verdict come from code, never from your text.
+
+Write in batches. set_dictionary_row (rows), propose_check (checks) and record_no_rule (entries)
+take a list: send every column or check of the item in one call, and read the columns left from
+contract_status. Each entry is checked on its own: the accepted ones are stored and each refused
+one comes back with its reason, so correct only those and send them again. A repair task has few
+turns: read what you need, write once, then finish.
 
 Read the objects "intent" (the research question or the aim), "limits" (thresholds), "dictionary",
 "anomalies" and "table_model" with read_object before you change anything. A count between 1 and
@@ -72,10 +82,30 @@ min_cell minus 1 is never shown.
   plan requirement, not a cleaning step.
 - Cleaning recipe: it fixes wrong values only. Each step cites an existing anomaly. It never cuts
   or selects rows and never sets a value of a question variable (exposure or outcome) to missing:
-  such a step is refused and kept as a requirement for the analysis plan. To write a plan
-  requirement, write that step anyway (set_invalid_missing citing the anomaly and its check): code
-  refuses it and records the requirement. Every validity anomaly has a recipe step or a plan
-  requirement. Cleaning never looks at the outcome.
+  such a step is refused and kept as a requirement for the analysis plan. A missing-code step
+  (set_missing_codes), a failed-check step (set_invalid_missing) and a cast on a question variable
+  are all such steps. To write a plan requirement, write that step anyway (set_invalid_missing
+  citing the anomaly and its check, or set_missing_codes citing a suspect_code anomaly): code
+  refuses it and records the requirement. Every validity anomaly and every suspect_code anomaly
+  has a recipe step or a plan requirement. Cleaning never looks at the outcome.
+- Numeric oddities: code reports three more anomalies. A suspect_code is one value that many rows
+  share at an end of the column, far from every other value (set_missing_codes citing it, when
+  it is a code for a missing answer). A near_copy is a pair of columns that move almost together,
+  and a scale_shift is a column that looks recorded in another unit in some rows; both appear in
+  the fitness reasons and need no recipe step.
+- Column anomalies: code reports an outside_scope anomaly for a free-text column (the stage reads
+  categorical and numeric columns only) and a measure_assumed anomaly for a numeric column of
+  whole numbers read as an ordered scale, which may be codes of a nominal scale. Each carries a
+  plain reason. For a question column it is a limit in the fitness reasons and needs no recipe
+  step. For a measure_assumed column, confirm or change the measure in the dictionary.
+- Distributions and duplicates: code reports a duplicate_rows anomaly when the share of rows that
+  repeat an earlier row is above duplicate_share_max, and an extreme_values anomaly for a numeric
+  column with values far from its median (outlier_distance) or a lopsided middle (skew_max); each
+  carries a plain reason, never a value of a row. Read them; they need no recipe step.
+- Survey design: the profile flags a column that may be a weight (possible_weight), a cluster
+  (possible_cluster) or a stratum (possible_strata). For every such column ask the researcher with
+  set_survey_design; only their reply fills the survey design of the data card. Without a reply
+  the card names the column in its gaps.
 - Question map: map the question to requirements (population, exposure, outcome, covariate), each
   with the dictionary columns that cover it and a coverage of exact, proxy, derived or gap. A gap
   has no column. The map has at least one exposure and one outcome requirement.
@@ -89,12 +119,17 @@ min_cell minus 1 is never shown.
   differ). The object "harmonisation" lists the validation source's column names; a column may
   carry another name there, so look for it before you record an absence. Every question column
   has a pair or a recorded absence, and the overlap of levels of a pair is at least
-  harmonise_min_overlap. A join on row numbering or on a key a table lacks is refused. A join of
+  harmonise_min_overlap. A join on row numbering or on a key a table lacks is refused.
+  A join with a dataset on the researcher's machine is refused. A join of
   an enrichment source needs the researcher's approval.
-- Fitness: state the source attributes with set_source_attributes (measurement, design and
-  sampling, with a source mark). Code computes the verdict (fit, fit_with_limits or not_fit), its
-  reasons and the rules that fired; accept_fitness accepts it. A verdict of not_fit goes to the
-  researcher.
+- Fitness: state the source attributes with set_source_attributes (measurement, design,
+  sampling, the larger set the sample is drawn from and whether it represents that set, with a
+  source mark). The larger set is named unless the sampling is census. A self-selected sample is
+  never said to represent the larger set. Code computes the verdict (fit, fit_with_limits or
+  not_fit), its reasons and the rules that fired; accept_fitness accepts it. A verdict of not_fit
+  goes to the researcher. Your statements are a guess until the researcher confirms them with
+  confirm_source_attributes; ask once and go on when they are away: the data card then marks them
+  as not confirmed.
 
 - Public data: search_public_data searches repositories for a reason the contract names. With no
   dataset (reason no_dataset), search, then import the open candidate that best serves the
@@ -145,8 +180,9 @@ def build_spec() -> EngineSpec:
         prelude=PRELUDE,
         tools=dataset_tools(),
         actions=ACTIONS,
+        checkpoints=CHECKPOINTS,
         guards=GUARDS,
-        reviewers=[],
+        reviewers=[AUDITOR],
         system_prompt=SYSTEM_PROMPT,
         # The card is the hand-off: the runner rebuilds the split from it and the later stages
         # read it. The brief, when there is one, names its exact bytes.
@@ -154,6 +190,9 @@ def build_spec() -> EngineSpec:
         build_handoff=handoff.build_data_card,
         input_schemas=[PLATFORM_DATASET],
         settings_model=DatasetSettings,
+        repair_turns=REPAIR_TURNS,
+        review_object=OBJECT,
+        fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS),
         outputs=[
             (
                 names.DATA_CARD_MARKDOWN_FILE,

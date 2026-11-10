@@ -27,6 +27,15 @@ class DatasetSettings(BaseModel):
     # a pair of numeric columns with one unit is a consistency candidate when the rarer order holds
     # for more than none and at most this share of the rows where both are present
     order_violation_max: float = Field(0.15, gt=0, lt=0.5)
+    # numeric columns compared for near-copies and for a unit that changes between groups of rows;
+    # with more, the first ones in file order are compared and the data card records the limit
+    numeric_compare_max: int = Field(200, ge=2)
+    # share of identical rows above which the table gets a duplicate_rows anomaly
+    duplicate_share_max: float = Field(0.01, ge=0, lt=1)
+    # a numeric column has extreme values when one lies this many robust spreads from its median
+    # (outlier_distance) or when its quartile skewness reaches skew_max (0 to 1)
+    outlier_distance: float = Field(10.0, gt=0)
+    skew_max: float = Field(0.5, gt=0, le=1)
     # association with the outcome from which a column is flagged as a leakage suspect
     leakage_threshold: float = Field(0.95, gt=0, le=1)
     # least share of a primary column's levels a validation column must also have

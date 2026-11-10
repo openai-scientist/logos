@@ -11,8 +11,8 @@ from logos_dataset.guards import join_guard, outcome_guard
 from logos_dataset.tools.fitness import fitness_tools
 from logos_dataset.tools.question import DEFINE_OUTCOME
 from logos_dataset.tools.sources import JOIN_PUBLIC_DATA
-from logos_dataset.workspace import dictionary_of, put
-from tests.support import call, mapped, meanings, prepared
+from logos_dataset.workspace import dictionary_of, put, survey_design
+from tests.support import call, mapped, meanings, one_check, one_no_rule, one_row, prepared
 
 
 @pytest.fixture
@@ -44,14 +44,14 @@ def row(ws, column: str) -> dict:
 def test_set_dictionary_row_refusals(state, args, fragment):
     ctx, ws = state
     before = dictionary_of(ws)
-    refused(call(ctx, ws, "set_dictionary_row", **args), fragment)
+    refused(one_row(ctx, ws, **args), fragment)
     assert dictionary_of(ws) == before
 
 
 def test_a_rule_runs_its_check_and_marks_the_row(state):
     ctx, ws = state
-    result = call(ctx, ws, "set_dictionary_row", column="Pay", min=1000, rule_source="file")
-    assert result["ok"] and result["checks"]
+    result = one_row(ctx, ws, column="Pay", min=1000, rule_source="file")
+    assert result["ok"] and result["accepted"][0]["checks"]
     assert row(ws, "Pay")["min"] == 1000 and row(ws, "Pay")["source_mark"] == "file"
 
 
@@ -59,17 +59,16 @@ def test_a_new_meaning_unconfirms_the_key(state):
     ctx, ws = state
     call(ctx, ws, "confirm_key_meaning", column="ResponseId")
     assert row(ws, "ResponseId")["key_confirmed"]
-    call(ctx, ws, "set_dictionary_row", column="ResponseId", meaning="the respondent number")
+    one_row(ctx, ws, column="ResponseId", meaning="the respondent number")
     assert not row(ws, "ResponseId")["key_confirmed"]
 
 
 def test_row_numbering_is_refused_as_a_key_across_sources(state):
     ctx, ws = state
     refused(
-        call(
+        one_row(
             ctx,
             ws,
-            "set_dictionary_row",
             column="ResponseId",
             role="key",
             key_scope="across_sources",
@@ -80,7 +79,7 @@ def test_row_numbering_is_refused_as_a_key_across_sources(state):
 
 def test_a_question_column_is_not_cut(state):
     ctx, ws = state
-    call(ctx, ws, "set_dictionary_row", column="Pay", min=1000, max=1_000_000, rule_source="model")
+    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="model")
     call(
         ctx,
         ws,
@@ -90,7 +89,7 @@ def test_a_question_column_is_not_cut(state):
         cites="check:range:Pay",
         check_id="range:Pay",
     )
-    refused(call(ctx, ws, "set_dictionary_row", column="Pay", role="outcome"), "never cut")
+    refused(one_row(ctx, ws, column="Pay", role="outcome"), "never cut")
 
 
 def test_confirm_key_meaning_is_for_keys_and_signed_by_the_researcher(state):
@@ -105,6 +104,96 @@ def test_source_attributes_refuse_a_codebook_that_was_not_read(state):
     args = {"measurement": "instrument", "design": "panel", "sampling": "census"}
     refused(call(ctx, ws, "set_source_attributes", source="codebook", **args), "no codebook")
     assert call(ctx, ws, "set_source_attributes", source="file", **args)["ok"]
+
+
+def test_source_attributes_stay_unconfirmed_until_the_researcher_confirms(state):
+    ctx, ws = state
+    refused(call(ctx, ws, "confirm_source_attributes"), "set_source_attributes")
+    args = {"measurement": "instrument", "design": "panel", "sampling": "census", "source": "model"}
+    call(ctx, ws, "set_source_attributes", **args)
+    assert ws.get("source_attributes")["confirmed"] is False
+    assert call(ctx, ws, "confirm_source_attributes")["ok"]
+    stored = ws.get("source_attributes")
+    assert stored["confirmed"] is True and stored["sampling"] == "census"
+    assert set(stored["source_marks"].values()) == {"researcher"}
+    call(ctx, ws, "set_source_attributes", **{**args, "sampling": "probability"})
+    assert ws.get("source_attributes")["confirmed"] is False
+
+
+def test_source_attributes_keep_the_larger_set_and_whether_the_sample_represents_it(state):
+    ctx, ws = state
+    args = {"measurement": "self_report", "design": "cross_section", "source": "model"}
+    call(ctx, ws, "set_source_attributes", sampling="probability", **args)
+    assert ws.get("source_attributes")["represents"] == "unknown"
+    call(
+        ctx,
+        ws,
+        "set_source_attributes",
+        sampling="probability",
+        larger_set="all adults in the country",
+        represents="yes",
+        **args,
+    )
+    stored = ws.get("source_attributes")
+    assert (stored["larger_set"], stored["represents"]) == ("all adults in the country", "yes")
+    call(ctx, ws, "confirm_source_attributes")
+    stored = ws.get("source_attributes")
+    assert stored["source_marks"]["larger_set"] == "researcher"
+    assert stored["source_marks"]["represents"] == "researcher"
+
+
+def test_a_self_selected_sample_is_refused_when_it_is_said_to_represent_the_larger_set(state):
+    ctx, ws = state
+    args = {
+        "measurement": "self_report",
+        "design": "cross_section",
+        "sampling": "self_selected",
+        "larger_set": "all developers",
+        "source": "model",
+    }
+    refused(call(ctx, ws, "set_source_attributes", represents="yes", **args), "cannot be said")
+    assert ws.get("source_attributes") is None
+    assert call(ctx, ws, "set_source_attributes", represents="unknown", **args)["ok"]
+
+
+def test_the_survey_design_is_the_researchers_recorded_reply(state):
+    ctx, ws = state
+    assert ws.get("survey_design") is None
+    assert call(ctx, ws, "set_survey_design", column="Pay", role="weight")["ok"]
+    assert call(ctx, ws, "set_survey_design", column="Education", role="cluster")["ok"]
+    assert ws.get("survey_design")["answers"] == {"Pay": "weight", "Education": "cluster"}
+    assert survey_design(ws) == {"weight": "Pay", "cluster": "Education"}
+    call(ctx, ws, "set_survey_design", column="Pay", role="none")
+    assert survey_design(ws) == {"cluster": "Education"}
+
+
+@pytest.mark.parametrize(
+    ("args", "fragment"),
+    [
+        ({"column": "Nope", "role": "weight"}, "not in the dictionary"),
+        ({"column": "RemoteWork", "role": "weight"}, "not a scale variable"),
+    ],
+)
+def test_set_survey_design_refusals_leave_no_design(state, args, fragment):
+    ctx, ws = state
+    refused(call(ctx, ws, "set_survey_design", **args), fragment)
+    assert ws.get("survey_design") is None
+
+
+def test_two_columns_cannot_hold_the_same_design_role(state):
+    ctx, ws = state
+    call(ctx, ws, "set_survey_design", column="Education", role="strata")
+    refused(call(ctx, ws, "set_survey_design", column="Employment", role="strata"), "already has")
+    assert survey_design(ws) == {"strata": "Education"}
+
+
+def test_the_survey_design_is_a_pinned_question_the_agent_cannot_answer_alone():
+    from logos_dataset.checkpoints import CHECKPOINTS
+    from logos_dataset.tools import ACTIONS
+
+    action = ACTIONS["dataset.set_survey_design"]
+    assert action.floor is Level.must_ask
+    assert "dataset.set_survey_design" in CHECKPOINTS
 
 
 # -- checks and recipe --------------------------------------------------------------------------
@@ -123,38 +212,37 @@ def test_source_attributes_refuse_a_codebook_that_was_not_read(state):
 )
 def test_propose_check_refusals(state, args, fragment):
     ctx, ws = state
-    refused(call(ctx, ws, "propose_check", **{"source_mark": "model", **args}), fragment)
+    refused(one_check(ctx, ws, **{"source_mark": "model", **args}), fragment)
 
 
 def test_a_check_runs_once_and_its_id_is_taken(state):
     ctx, ws = state
     args = {"kind": "not_greater", "columns": ["YearsCode", "WorkExp"], "source_mark": "model"}
-    first = call(ctx, ws, "propose_check", id="order", **args)
-    assert first["ok"] and first["status"]
-    refused(call(ctx, ws, "propose_check", id="order", **args), "exists")
+    first = one_check(ctx, ws, id="order", **args)
+    assert first["ok"] and first["accepted"][0]["status"]
+    refused(one_check(ctx, ws, id="order", **args), "exists")
 
 
 def test_a_small_failing_count_is_hidden_from_the_agent(tmp_path):
     ctx, ws = prepared(tmp_path, settings={"min_cell": 10})
-    result = call(
+    result = one_check(
         ctx,
         ws,
-        "propose_check",
         kind="range",
         columns=["Pay"],
         params={"max": 1_000_000},
         source_mark="model",
     )
-    assert result["ok"] and result["above"] is None and result["failing"] is None
+    [kept] = result["accepted"]
+    assert result["ok"] and kept["above"] is None and kept["failing"] is None
     assert ws.get("data_checks")["runs"]["range:Pay"]["failing"] == 6
 
 
 def test_a_plan_choice_step_is_recorded_as_a_requirement_not_applied(state):
     ctx, ws = state
-    call(
+    one_check(
         ctx,
         ws,
-        "propose_check",
         kind="range",
         columns=["Pay"],
         params={"max": 1_000_000},
@@ -420,7 +508,25 @@ def test_no_bound_is_refused_for_a_question_variable(state):
     ctx, ws = state
     mapped(ctx, ws)
     refused(
-        call(ctx, ws, "record_no_rule", kind="no_bound", columns=["JobSat"], reason="subjective"),
+        one_no_rule(ctx, ws, kind="no_bound", columns=["JobSat"], reason="subjective"),
         "plausible range",
     )
     assert not ws.get("check_waivers")
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"kind": "set_missing_codes", "codes": ["2000000"]},
+        {"kind": "cast", "type": "int"},
+    ],
+    ids=["missing_code", "cast"],
+)
+def test_a_missing_code_or_cast_on_the_outcome_is_a_plan_requirement_not_a_step(state, step):
+    ctx, ws = state
+    rows = [{**r, "role": "outcome"} if r["column"] == "Pay" else r for r in dictionary_of(ws)]
+    put(ws, "dictionary", rows)
+    result = call(ctx, ws, "write_recipe_step", column="Pay", cites="code:Pay:2000000", **step)
+    refused(result, "recorded as a plan requirement")
+    assert ws.get("plan_requirements")[0]["anomaly_id"] == "code:Pay:2000000"
+    assert ws.get("cleaning_recipe")["steps"] == []

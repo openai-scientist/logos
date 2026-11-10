@@ -51,15 +51,20 @@ MAP = {
 MODEL = "model"
 
 
-def row(column: str, **fields: Any) -> tuple[str, dict[str, Any]]:
-    return ("set_dictionary_row", {"column": column, **fields})
+def row(column: str, **fields: Any) -> dict[str, Any]:
+    return {"column": column, **fields}
 
 
-def check(kind: str, columns: list[str], **params: Any) -> tuple[str, dict[str, Any]]:
-    return (
-        "propose_check",
-        {"kind": kind, "columns": columns, "params": params, "source_mark": MODEL},
-    )
+def write_rows(*rows: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    return ("set_dictionary_row", {"rows": list(rows)})
+
+
+def check(kind: str, columns: list[str], **params: Any) -> dict[str, Any]:
+    return {"kind": kind, "columns": columns, "params": params, "source_mark": MODEL}
+
+
+def write_checks(*checks: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    return ("propose_check", {"checks": list(checks)})
 
 
 # contract item -> for each repair task of that item, the tool calls of each turn
@@ -72,37 +77,56 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
         ],
         [
             [
-                row("RemoteWork", time_axis="before"),
-                row("WorkExp", time_axis="before"),
-                row("Pay", min=1000, max=1_000_000, rule_source=MODEL),
+                write_rows(
+                    row("RemoteWork", time_axis="before"),
+                    row("WorkExp", time_axis="before"),
+                    row("Pay", min=1000, max=1_000_000, rule_source=MODEL),
+                )
             ]
         ],
     ],
     "question_map": [[[("map_question", MAP)], [("define_outcome", {"column": "JobSat"})]]],
+    # The recipe is repaired twice: first for the anomalies of the table, then for the one that the
+    # range check of the data_checks item adds (check:range:Pay), which is a plan requirement.
     "cleaning_recipe": [
         [
-            [
-                (
-                    "write_recipe_step",
-                    {"kind": "select_rows", "column": "Pay", "cites": "check:range:Pay"},
-                )
-            ],
             [
                 (
                     "write_recipe_step",
                     {"kind": "normalise_text", "column": "Education", "cites": "text:Education"},
                 )
             ],
-        ]
+            [
+                (
+                    "write_recipe_step",
+                    {
+                        "kind": "set_missing_codes",
+                        "column": "Pay",
+                        "codes": ["2000000"],
+                        "cites": "code:Pay:2000000",
+                    },
+                )
+            ],
+        ],
+        [
+            [
+                (
+                    "write_recipe_step",
+                    {"kind": "select_rows", "column": "Pay", "cites": "check:range:Pay"},
+                )
+            ]
+        ],
     ],
     "data_checks": [
         [
             [
-                check("not_greater", ["WorkExp", "YearsCode"]),
-                check("range", ["JobSat"], min=1, max=10),
-                check("range", ["WorkExp"], min=0, max=60),
-                check("levels", ["RemoteWork"], allowed=pair.SETTINGS),
-                check("levels", ["Employment"], allowed=["Employed", "Not employed"]),
+                write_checks(
+                    check("not_greater", ["WorkExp", "YearsCode"]),
+                    check("range", ["JobSat"], min=1, max=10),
+                    check("range", ["WorkExp"], min=0, max=60),
+                    check("levels", ["RemoteWork"], allowed=pair.SETTINGS),
+                    check("levels", ["Employment"], allowed=["Employed", "Not employed"]),
+                )
             ]
         ]
     ],
@@ -134,6 +158,8 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
                         "measurement": "self_report",
                         "design": "cross_section",
                         "sampling": "self_selected",
+                        "larger_set": "all developers who answer the survey",
+                        "represents": "no",
                         "source": MODEL,
                     },
                 )
@@ -146,7 +172,8 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
 
 class ScriptedModel:
     """One model for both roles. A repair task follows ``SCRIPT``; a structured call (the tools it
-    is given include ``submit``) is answered from the prompt it is shown."""
+    is given include ``submit``) is answered from the prompt it is shown; the independent review
+    answers ``review`` (no findings unless a test sets some)."""
 
     max_tokens = 1
 
@@ -156,9 +183,32 @@ class ScriptedModel:
         self.tasks: Counter[str] = Counter()
         self.structured: Counter[str] = Counter()
         self.seen: list[str] = []
+        self.review: dict[str, Any] | None = {"findings": []}  # None: an answer nobody can read
+        self.rounds: list[
+            dict[str, Any]
+        ] = []  # the answer of review round n, when a test sets them
+        self.reviewed: list[str] = []
+        self.fixes: list[str] = []  # the tasks the review's repair agent was given
+        self.fix_steps: list[list[tuple[str, dict[str, Any]]]] = []  # its tool calls by turn
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
         self.seen.append(json.dumps(messages))
+        if "an independent reviewer" in messages[0]["content"]:
+            self.reviewed.append(messages[1]["content"])
+            if self.rounds:
+                answer = self.rounds[min(len(self.reviewed), len(self.rounds)) - 1]
+            else:
+                answer = self.review
+            content = "not json" if answer is None else json.dumps(answer)
+            return Reply(content=content, usage=Usage(10, 5))
+        if messages[1]["content"].startswith("An independent review found"):
+            if not any(m["role"] == "assistant" for m in messages):
+                self.fixes.append(messages[1]["content"])
+            turn = sum(1 for m in messages if m["role"] == "assistant")
+            steps = (
+                self.fix_steps[turn] if turn < len(self.fix_steps) else [("finish", {"note": "x"})]
+            )
+            return self._reply(*steps)
         names = {t.get("function", t)["name"] for t in tools}
         if "submit" in names:
             return self._reply(("submit", self._answer(messages)))
@@ -319,11 +369,108 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
         "self-reported answers",
         "one cross-section",
         "self-selected sample",
+        # WorkExp is YearsCode minus one in most rows of the fixture: a true near-copy
+        "these columns move almost together: YearsCode and WorkExp; one may be derived from the "
+        "other or recorded after it, so it may be leakage; check how each is made before you use "
+        "both",
+        # the outcome of the fixture is a whole-number scale that no file or codebook describes
+        "JobSat holds whole numbers, read as an ordered scale: they may be codes of a nominal "
+        "scale (for example region 1, 2, 3), so confirm the measure before you use it",
     ]
     assert snapshot.source_roles == {"primary": "primary", "validation": "validation"}
     assert snapshot.split["kind"] == "two_way" and len(snapshot.split["mask_digest"]) == 64
+    validation = next(s for s in snapshot.sources if s["role"] == "validation")
+    pairs = validation["harmonisation"]["pairs"]
+    paired = {p["primary_column"]: p["validation_column"] for p in pairs}
+    assert paired["RemoteWork"] == "WorkSetting"
+    assert [a["column"] for a in validation["harmonisation"]["absent"]] == ["Employment"]
+    assert "harmonisation" not in next(s for s in snapshot.sources if s["role"] == "primary")
     assert (model.structured["describe"], model.structured["dataset"]) == (1, 1)
     assert asked == 2  # the key meaning and the outcome; the refused join asked nothing
+
+
+async def test_the_data_auditor_reviews_the_snapshot_and_a_quoted_finding_is_confirmed(tmp_path):
+    h, model = await start(tmp_path)
+    model.review = {
+        "findings": [
+            {
+                "category": "provenance",
+                "severity": "major",
+                "anchor": "[dictionary]",
+                "evidence": "What RemoteWork holds",
+                "failure_scenario": "the meaning has no source in the files",
+                "fix": "cite the codebook",
+            }
+        ]
+    }
+    async with h:
+        await run_to_end(h)
+    [path] = list(h.runs_root.rglob("review.json"))
+    review = json.loads(path.read_text(encoding="utf-8"))
+    [finding] = review["findings"]
+    assert finding["anchor"] == "snapshot.dictionary" and finding["verification"] == "confirmed"
+    assert review["known_risks"] == []
+    [shown] = model.reviewed
+    assert shown.startswith("OBJECT snapshot\n[split.")
+    assert "What RemoteWork holds" in shown
+    assert shown.index("[split.") < shown.index("[dictionary.") < shown.index("[profile.")
+
+
+def finding(severity: str, anchor: str, evidence: str) -> dict[str, str]:
+    return {
+        "category": "provenance",
+        "severity": severity,
+        "anchor": anchor,
+        "evidence": evidence,
+        "failure_scenario": "the meaning has no source in the files",
+        "fix": "state where the meaning comes from",
+    }
+
+
+async def test_a_confirmed_blocking_finding_is_repaired_and_round_two_sees_only_the_changed_field(
+    tmp_path,
+):
+    h, model = await start(tmp_path)
+    meaning = "Where the respondent works: remote, hybrid or in person"
+    model.rounds = [
+        {"findings": [finding("blocking", "[dictionary]", "What RemoteWork holds")]},
+        {
+            "findings": [
+                finding("major", "[dictionary]", meaning),
+                finding("major", "[fitness_reasons.0]", "self-reported answers"),
+            ]
+        },
+    ]
+    model.fix_steps = [[write_rows(row("RemoteWork", meaning=meaning))]]
+    async with h:
+        await run_to_end(h)
+    [task] = model.fixes
+    assert "dictionary" in task and "What RemoteWork holds" in task
+    first, second = model.reviewed
+    assert "What RemoteWork holds" in first and "What RemoteWork holds" not in second
+    assert meaning in second
+    [path] = list(h.runs_root.rglob("review.json"))
+    review = json.loads(path.read_text(encoding="utf-8"))
+    assert review["rounds"] == 2 and review["known_risks"] == []
+    assert [(f["anchor"], f["severity"]) for f in review["findings"]] == [
+        ("snapshot.dictionary", "blocking"),
+        ("snapshot.dictionary", "major"),  # the finding on the unchanged fitness_reasons is dropped
+    ]
+    files = uploaded(h)
+    snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
+    assert any(entry["meaning"] == meaning for entry in snapshot.dictionary)
+    assert files["data_card.json"][0].metadata["gaps"] == []
+    assert set(last_states(h).values()) <= {"green", "not_applicable"}
+
+
+async def test_a_reviewer_with_no_answer_is_a_gap_of_the_published_hand_off(tmp_path):
+    h, model = await start(tmp_path)
+    model.review = None
+    async with h:
+        await run_to_end(h)
+    gaps = uploaded(h)["data_card.json"][0].metadata["gaps"]
+    assert [g for g in gaps if g.startswith("review by the Data Auditor not done: ")] != []
+    assert len(gaps) == 1
 
 
 async def test_anomalies_plan_requirements_and_the_recipe_are_in_the_snapshot(tmp_path):
@@ -335,10 +482,15 @@ async def test_anomalies_plan_requirements_and_the_recipe_are_in_the_snapshot(tm
         "text:Education",
         "check:range:Pay",
         "check:not_greater:WorkExp+YearsCode",
+        "extreme:Bonus",
     } <= ids
+    (extreme,) = [a for a in snapshot.profile["anomalies"] if a["id"] == "extreme:Bonus"]
+    assert extreme["kind"] == "extreme_values"
+    assert "Bonus" in extreme["text"] and "Bonus" in extreme["columns"]
     recipe = snapshot.cleaning_recipe
     assert [(s["kind"], s["column"], s["cites"]) for s in recipe["steps"]] == [
-        ("normalise_text", "Education", "text:Education")
+        ("normalise_text", "Education", "text:Education"),
+        ("set_missing_codes", "Pay", "code:Pay:2000000"),
     ]
     assert recipe["hash"] == recipe["replayed_hash"]
     assert [(p["column"], p["anomaly_id"]) for p in recipe["plan_requirements"]] == [

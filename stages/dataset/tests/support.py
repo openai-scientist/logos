@@ -183,6 +183,21 @@ def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
         return held.tool.run(ctx, held.tool.args(**args))  # type: ignore[operator]
 
 
+def one_row(ctx: StubCtx, ws: Workspace, **fields: Any) -> Any:
+    """``set_dictionary_row`` with a single entry."""
+    return call(ctx, ws, "set_dictionary_row", rows=[fields])
+
+
+def one_check(ctx: StubCtx, ws: Workspace, **fields: Any) -> Any:
+    """``propose_check`` with a single entry."""
+    return call(ctx, ws, "propose_check", checks=[fields])
+
+
+def one_no_rule(ctx: StubCtx, ws: Workspace, **fields: Any) -> Any:
+    """``record_no_rule`` with a single entry."""
+    return call(ctx, ws, "record_no_rule", entries=[fields])
+
+
 def with_row(ws, column: str, **fields):
     rows = [{**r, **fields} if r["column"] == column else r for r in dictionary_of(ws)]
     put(ws, "dictionary", rows)

@@ -9,11 +9,66 @@ from logos_contract.handoff import Fitness
 
 from logos_dataset.data.split import SplitDecision
 
+_DECLARED_REPEATS = (
+    "the source is {}: rows of one unit are treated as independent, so intervals may be too "
+    "narrow; keep one row per unit or read the intervals with care"
+)
 _ATTRIBUTE_LIMITS = (
     ("measurement", "self_report", "self_report", "self-reported answers"),
     ("design", "cross_section", "cross_section", "one cross-section"),
     ("sampling", "self_selected", "self_selected", "self-selected sample"),
+    ("design", "panel", "not_independent_rows", _DECLARED_REPEATS.format("a panel")),
+    (
+        "design",
+        "repeated_cross_section",
+        "not_independent_rows",
+        _DECLARED_REPEATS.format("repeated cross-sections"),
+    ),
 )
+
+
+def _repeat_reason(repeated: Mapping[str, Any]) -> str:
+    named = "; ".join(
+        f"{u['column']} ({u['n_units']} units in {u['n_rows']} rows)" for u in repeated["units"]
+    )
+    shape = (
+        "with a time column, so the table looks longitudinal"
+        if repeated.get("time_columns")
+        else "so the table is in long or panel format"
+    )
+    return (
+        f"rows repeat one unit: {named}, {shape}; every analysis treats rows as independent, "
+        "so intervals may be too narrow; keep one row per unit or read the intervals with care"
+    )
+
+
+_SHOWN = 4  # pairs or columns named in one reason
+
+
+def _near_copy_reason(anomalies: Sequence[Mapping[str, Any]]) -> str:
+    pairs = [f"{a['columns'][0]} and {a['columns'][1]}" for a in anomalies]
+    more = f" and {len(pairs) - _SHOWN} more pairs" if len(pairs) > _SHOWN else ""
+    return (
+        f"these columns move almost together: {'; '.join(pairs[:_SHOWN])}{more}; one may be "
+        "derived from the other or recorded after it, so it may be leakage; check how each is made "
+        "before you use both"
+    )
+
+
+def _scale_shift_reason(anomalies: Sequence[Mapping[str, Any]]) -> str:
+    named = [
+        f"{a['columns'][0]} where {a['columns'][1]} is {', '.join(a.get('levels', []))}"
+        for a in anomalies
+    ]
+    more = f" and {len(named) - _SHOWN} more columns" if len(named) > _SHOWN else ""
+    return (
+        f"a column looks recorded in another unit in some rows: {'; '.join(named[:_SHOWN])}{more}; "
+        "a value from those rows is not comparable with the others until the unit is the same"
+    )
+
+
+def _column_reason(anomalies: Sequence[Mapping[str, Any]]) -> str:
+    return "; ".join(a["text"] for a in anomalies[:_SHOWN])
 
 
 def _get(row: Any, key: str) -> Any:
@@ -25,11 +80,17 @@ def fitness(
     source_attributes: Mapping[str, Any],
     plan_requirements: Sequence[Any],
     split: SplitDecision,
+    repeated: Mapping[str, Any] | None = None,
+    anomalies: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[Fitness, list[str], list[str]]:
     """The verdict, one reason per limit, and the ids of the rules that fired.
 
     A question row carries ``kind`` (population, exposure, outcome, covariate), ``coverage``
-    and ``column``. A plan requirement carries the ``column`` it concerns.
+    and ``column``. A plan requirement carries the ``column`` it concerns. ``repeated`` lists the
+    ``units`` (``column``, ``n_units``, ``n_rows``) whose values repeat and the ``time_columns``;
+    a repeat is a limit, never a rejection. ``anomalies`` are those code found: a ``near_copy``
+    or ``scale_shift`` (``columns``, and for a shift the ``levels``) is a limit too, and so is an
+    ``outside_scope`` or ``measure_assumed`` anomaly of a question column.
     """
     reasons: list[str] = []
     rules: list[str] = []
@@ -50,6 +111,23 @@ def fitness(
         if source_attributes.get(key) == value:
             rules.append(rule)
             reasons.append(reason)
+    if repeated and repeated.get("units"):
+        rules.append("repeated_units")
+        reasons.append(_repeat_reason(repeated))
+    for kind, reason in (("near_copy", _near_copy_reason), ("scale_shift", _scale_shift_reason)):
+        if found := [a for a in anomalies if a.get("kind") == kind]:
+            rules.append(kind)
+            reasons.append(reason(found))
+    in_question = {r.get("column") for r in question_map} - {None}
+    for kind in ("outside_scope", "measure_assumed"):
+        found = [
+            a
+            for a in anomalies
+            if a.get("kind") == kind and set(a.get("columns", [])) & in_question
+        ]
+        if found:
+            rules.append(kind)
+            reasons.append(_column_reason(found))
     if any(r["kind"] in ("exposure", "outcome") and r["coverage"] == "proxy" for r in question_map):
         rules.append("proxy")
         reasons.append("a proxy stands for the exposure or outcome")

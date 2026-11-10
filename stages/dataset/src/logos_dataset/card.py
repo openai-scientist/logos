@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from logos_contract.artifacts import AccessRecord, DataCard, Disclosure, Split, Variable
-from logos_tables.profiling import is_merged
-from logos_tables.split import make_split
+from logos_contract.handoff import Fitness
+from logos_tables.profiling import is_merged, repeated_units
+from logos_tables.split import coarsest_unit, make_split
 
 if TYPE_CHECKING:
     from logos_tables.reading import Loaded
@@ -33,12 +35,15 @@ def build_card(
 ) -> DataCard:
     """Validate the card with the contract model; raises ``ValidationError`` when it is wrong.
 
-    ``split`` is the ready split of the table; without it the card splits ``n_rows`` rows.
+    ``split`` is the ready split of the table; without it the card splits ``n_rows`` rows, by the
+    unit column when a column of the table repeats a unit.
     ``disclosure`` is the level a local runner applied; a Platform file has none."""
     dataset = params.get("dataset") or {}
     source = loaded.source
     if dataset.get("dataset_version_id"):
         source = source.model_copy(update={"dataset_version_id": dataset["dataset_version_id"]})
+    unit = coarsest_unit(repeated_units(variables))
+    units = loaded.frame[unit] if unit is not None and unit in loaded.frame.columns else None
     return DataCard(
         title=dataset.get("name") or PurePosixPath(source.filename).stem,
         description=dataset.get("description") or None,
@@ -48,7 +53,7 @@ def build_card(
         source=source,
         variables=variables,
         access=[AccessRecord(actor="code", what="univariate profile of every column", rows="all")],
-        split=split or make_split(source.sha256, n_rows, settings),
+        split=split or make_split(source.sha256, n_rows, settings, units),
         caveats=[SCALE_EXTREMES_CAVEAT],
         gaps=gaps,
         disclosure=disclosure,
@@ -98,8 +103,52 @@ def _design_line(card: DataCard) -> str:
     return "Survey design: " + ", ".join(f"{k} {name}" for k, name in slots if name)
 
 
-def render_markdown(card: DataCard) -> str:
-    """The card as text a researcher reads. Aggregates only; never a data row."""
+_ATTRIBUTES = (
+    ("measurement", "Measurement"),
+    ("design", "Design"),
+    ("sampling", "Sampling"),
+    ("larger_set", "Larger set"),
+    ("represents", "Sample represents the larger set"),
+)
+
+
+def _attribute_lines(attributes: Mapping[str, Any]) -> list[str]:
+    """One line per source attribute. An unconfirmed one is the agent's guess, never a fact."""
+    confirmed = bool(attributes.get("confirmed"))
+    lines = [
+        f"- {label}: {attributes[key]} (confirmed by the researcher)"
+        if confirmed
+        else f"- {label}: not confirmed by the researcher; the agent read it as {attributes[key]}"
+        for key, label in _ATTRIBUTES
+        if attributes.get(key)
+    ]
+    return lines or ["- not stated yet"]
+
+
+def _fitness_lines(
+    fitness: tuple[Fitness, list[str], list[str]] | None, accepted: bool
+) -> list[str]:
+    if fitness is None:
+        return ["- Verdict: not computed yet; the question map, split or source attributes wait"]
+    kind, reasons, rules = fitness
+    return [
+        f"- Verdict: {kind.value} ({'accepted by the researcher' if accepted else 'not accepted'})",
+        *[f"- Reason: {_cell(r)}" for r in reasons],
+        *([f"- Rules: {', '.join(rules)}"] if rules else []),
+    ]
+
+
+def render_markdown(
+    card: DataCard,
+    fitness: tuple[Fitness, list[str], list[str]] | None = None,
+    accepted: bool = False,
+    attributes: Mapping[str, Any] | None = None,
+) -> str:
+    """The card as text a researcher reads. Aggregates only; never a data row.
+
+    With ``attributes`` the card adds the source attributes and the verdict section: the code
+    verdict with its reasons and rules (``fitness``, none until it is computed). An attribute
+    reads as a fact only when the researcher confirmed it."""
     source = card.source
     facts = [
         f"File: {source.filename} ({source.format}, {source.size_bytes or 0} bytes)",
@@ -109,9 +158,10 @@ def render_markdown(card: DataCard) -> str:
         f"Codebook: {source.codebook or 'none'}",
     ]
     if card.split:
+        by_unit = f"; by unit of {card.split.unit_column}" if card.split.unit_column else ""
         facts.append(
             f"Split: seed {card.split.seed}; {card.split.n_exploration} exploration rows, "
-            f"{card.split.n_confirmation} confirmation rows"
+            f"{card.split.n_confirmation} confirmation rows{by_unit}"
         )
     lines = [f"# {_cell(card.title)}", ""]
     if card.description:
@@ -123,6 +173,10 @@ def render_markdown(card: DataCard) -> str:
         f"- {a.actor} saw {'no' if a.rows == 'none' else a.rows} rows: {a.what}"
         for a in card.access
     ] or ["- none"]
+    if attributes is not None:
+        lines += ["", "## Source attributes", "", *_attribute_lines(attributes)]
+        lines += ["", "## Fitness for the question", "", *_fitness_lines(fitness, accepted)]
+        lines += [f"- Counts below {card.min_cell} are never shown"]
     lines += ["", "## Gaps", ""]
     lines += [f"- {gap}" for gap in card.gaps] or ["- none"]
     if card.decisions:

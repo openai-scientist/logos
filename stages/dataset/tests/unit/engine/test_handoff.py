@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 
@@ -13,10 +14,10 @@ from logos_engine import StepError
 from logos_engine.harness import bound_workspace
 from logos_engine.store import encode
 
-from logos_dataset import handoff
+from logos_dataset import derived, handoff
 from logos_dataset.prelude import prelude_sources
 from logos_dataset.workspace import put
-from tests.support import StubCtx, call, mapped, prepared
+from tests.support import StubCtx, call, mapped, one_check, prepared
 
 
 def test_a_run_with_no_dataset_starts_with_no_source_and_hands_off_nothing():
@@ -72,10 +73,9 @@ def test_the_card_gaps_carry_plan_requirements_and_leakage(tmp_path):
 def test_the_snapshot_validates_and_hides_small_counts(tmp_path):
     ctx, ws = prepared(tmp_path, settings={"min_cell": 10})
     mapped(ctx, ws)
-    call(
+    one_check(
         ctx,
         ws,
-        "propose_check",
         kind="range",
         columns=["Pay"],
         params={"max": 1_000_000},
@@ -135,3 +135,101 @@ def test_binding_is_not_needed_to_build_the_card(tmp_path):
     ctx, ws = prepared(tmp_path)
     with bound_workspace(ws):
         assert handoff.build_data_card(ws)["variables"]
+
+
+def _attributes(ctx, ws, sampling="self_selected"):
+    call(
+        ctx,
+        ws,
+        "set_source_attributes",
+        measurement="self_report",
+        design="cross_section",
+        sampling=sampling,
+        source="model",
+    )
+
+
+def test_the_card_shows_the_verdict_its_reasons_and_its_rules(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    assert "not computed yet" in handoff.build_data_card_markdown(ws)
+    _attributes(ctx, ws)
+    text = handoff.build_data_card_markdown(ws)
+    kind, reasons, rules = derived.verdict(ws)
+    assert f"Verdict: {kind.value}" in text
+    assert kind.value != "fit" and reasons and rules
+    for line in [*reasons, *rules]:
+        assert line in text
+    assert "not accepted" in text
+    call(ctx, ws, "accept_fitness")
+    assert "accepted by the researcher" in handoff.build_data_card_markdown(ws)
+
+
+def test_unconfirmed_source_attributes_read_as_the_agents_guess_with_a_gap(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    _attributes(ctx, ws, sampling="census")
+    text = handoff.build_data_card_markdown(ws)
+    assert "Sampling: not confirmed" in text and "Sampling: census" not in text
+    assert any("not confirmed" in g for g in handoff.build_data_card(ws)["gaps"])
+    call(ctx, ws, "confirm_source_attributes")
+    text = handoff.build_data_card_markdown(ws)
+    assert "Sampling: census (confirmed by the researcher)" in text
+    assert not any("not confirmed" in g for g in handoff.build_data_card(ws)["gaps"])
+    assert "not confirmed" not in text
+
+
+def _flag(ws, column: str, flag: str) -> None:
+    card = copy.deepcopy(ws.get("data_card"))
+    next(v for v in card["variables"] if v["name"] == column)["flags"].append(flag)
+    put(ws, "data_card", card)
+
+
+def test_a_flagged_column_without_a_reply_leaves_no_design_and_a_gap_that_names_it(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    _flag(ws, "Pay", "possible_weight")
+    _flag(ws, "Education", "possible_cluster")
+    card = handoff.build_data_card(ws)
+    assert card["design"] is None
+    gaps = [g for g in card["gaps"] if g.startswith("survey design:")]
+    assert len(gaps) == 2 and "Pay may be a weight" in gaps[0] and "Education may be a" in gaps[1]
+    assert "Survey design: none recorded" in handoff.build_data_card_markdown(ws)
+
+
+def test_the_researchers_reply_fills_the_survey_design_of_the_card(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    _flag(ws, "Pay", "possible_weight")
+    _flag(ws, "Education", "possible_cluster")
+    call(ctx, ws, "set_survey_design", column="Pay", role="weight")
+    call(ctx, ws, "set_survey_design", column="Education", role="none")
+    card = handoff.build_data_card(ws)
+    assert card["design"] == {"weight": "Pay", "cluster": None, "strata": None}
+    assert not any(g.startswith("survey design:") for g in card["gaps"])
+    assert "Survey design: weight Pay" in handoff.build_data_card_markdown(ws)
+
+
+def test_the_card_shows_the_larger_set_and_whether_the_sample_represents_it_as_unconfirmed(
+    tmp_path,
+):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    call(
+        ctx,
+        ws,
+        "set_source_attributes",
+        measurement="self_report",
+        design="cross_section",
+        sampling="self_selected",
+        larger_set="all developers",
+        represents="no",
+        source="model",
+    )
+    text = handoff.build_data_card_markdown(ws)
+    assert "Larger set: not confirmed by the researcher; the agent read it as all dev" in text
+    assert "Sample represents the larger set: not confirmed" in text and "as no" in text
+    call(ctx, ws, "confirm_source_attributes")
+    text = handoff.build_data_card_markdown(ws)
+    assert "Larger set: all developers (confirmed by the researcher)" in text
+    assert "Sample represents the larger set: no (confirmed by the researcher)" in text

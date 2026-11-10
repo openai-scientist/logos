@@ -25,13 +25,14 @@ from logos_tables.harmonise import normalise_text
 from logos_tables.masks import as_missing
 from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep, apply_recipe, frame_hash
+from logos_tables.split import mask_digest, split_labels
 
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.recipe import recipe_refusal, refusal_requirement
 from logos_dataset.data.sources import SourceInfo, read_source
-from logos_dataset.data.split import decide_split, mask_digest, split_labels
+from logos_dataset.data.split import decide_split
 from logos_dataset.data.table_model import evaluate_join
-from logos_dataset.derived import PART_LABELS, decision_of
+from logos_dataset.derived import PART_LABELS, decision_of, repeated_of
 from logos_dataset.engine import build_spec
 from logos_dataset.settings import DatasetSettings
 from tests.fakes import case_params
@@ -334,7 +335,9 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
             settings.split_power,
         )
         assert split["kind"] == fresh.kind and split["sizes"] == fresh.sizes
-        labels = split_labels(split["n_rows"], infos["primary"]["sha256"], decision_of(split))
+        labels = split_labels(
+            split["n_rows"], infos["primary"]["sha256"], decision_of(split).fractions
+        )
         assert split["parts"] == {n: int((labels == c).sum()) for n, c in PART_LABELS.items()}
         assert split["mask_digest"] == mask_digest(labels)
         assert card["split"] is not None
@@ -345,7 +348,14 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
             snapshot.fitness_reasons
         )
         again = fitness(
-            snapshot.question_map, infos["primary"]["attributes"], plan, decision_of(split)
+            snapshot.question_map,
+            infos["primary"]["attributes"],
+            plan,
+            decision_of(split),
+            repeated_of(
+                _last_version(h, run_id, "repeated_units"),
+                _last_version(h, run_id, "dictionary") or [],
+            ),
         )
         assert again == (snapshot.fitness, snapshot.fitness_reasons, snapshot.fitness_rules)
 

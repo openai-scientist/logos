@@ -8,7 +8,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from logos_contract.artifacts import AccessRecord, Chosen, DataCard, DatasetBrief, Question
+from logos_contract.artifacts import (
+    AccessRecord,
+    Chosen,
+    DataCard,
+    DatasetBrief,
+    Question,
+    SurveyDesign,
+)
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine import StepError
 from logos_engine.harness import Workspace
@@ -19,6 +26,7 @@ from logos_dataset.card import render_markdown
 from logos_dataset.derived import verdict
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.workspace import (
+    DESIGN_FLAGS,
     EXPLANATORY,
     PRIMARY,
     anomalies_of,
@@ -28,6 +36,8 @@ from logos_dataset.workspace import (
     outcome_column,
     question_rows,
     sources_of,
+    survey_answers,
+    survey_design,
 )
 
 SNAPSHOT_ID = "dataset-snapshot"
@@ -75,6 +85,21 @@ def _card(ws: Workspace) -> DataCard:
     ]
     gaps += [f"plan: {p['what']}: {p['reason']}" for p in ws.get("plan_requirements") or []]
     gaps += [f"{f['column']}: {f['flag']}" for f in (ws.get("leakage") or {}).get("flags", [])]
+    if (attributes := ws.get("source_attributes")) and not attributes.get("confirmed"):
+        gaps.append(
+            "source attributes: measurement, design, sampling, the larger set and whether the "
+            "sample represents it are the agent's reading; the researcher has not confirmed them"
+        )
+    answers = survey_answers(ws)
+    for v in card.variables:
+        roles = [DESIGN_FLAGS[f].replace("strata", "stratum") for f in v.flags if f in DESIGN_FLAGS]
+        if roles and v.name not in answers:
+            gaps.append(
+                f"survey design: {v.name} may be a {' or '.join(roles)} of the sample and the "
+                "researcher has not said; analyses assume a simple random sample"
+            )
+    if design := survey_design(ws):
+        card.design = SurveyDesign(**design)
     card.gaps = list(dict.fromkeys([*card.gaps, *gaps]))
     for record in (ws.get("questions") or {}).get("access", []):
         access = AccessRecord.model_validate(record)
@@ -88,7 +113,18 @@ def build_data_card(ws: Workspace) -> dict[str, Any]:
 
 
 def build_data_card_markdown(ws: Workspace) -> str:
-    return render_markdown(_card(ws))
+    stored = ws.get("fitness")
+    shown = (
+        (Fitness(stored["verdict"]), stored["reasons"], stored["rules"])
+        if stored is not None
+        else verdict(ws)
+    )
+    return render_markdown(
+        _card(ws),
+        fitness=shown,
+        accepted=bool(stored and stored.get("accepted")),
+        attributes=ws.get("source_attributes") or {},
+    )
 
 
 # -- dataset_snapshot.json --------------------------------------------------------------------
@@ -113,7 +149,12 @@ def _fitness(ws: Workspace) -> tuple[Fitness, list[str], list[str]]:
     if stored is not None:
         return Fitness(stored["verdict"]), stored["reasons"], stored["rules"]
     computed = verdict(ws)
-    return computed if computed is not None else (Fitness.not_fit, [], [])
+    if computed is not None:
+        return computed
+    missing = (
+        "the verdict was not computed: the question map, split or source attributes are missing"
+    )
+    return Fitness.not_fit, [missing], []
 
 
 def _data_checks(ws: Workspace) -> list[dict]:
@@ -147,8 +188,19 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     kind, reasons, rules = _fitness(ws)
     outcome = outcome_column(ws)
     attributes = ws.get("source_attributes")
+    # The later stages map the validation source's columns through its harmonisation pairs.
+    harmonisation = ws.get("harmonisation")
+    pairs_of = (
+        {harmonisation["source_id"]: {k: harmonisation[k] for k in ("pairs", "absent")}}
+        if harmonisation
+        else {}
+    )
     sources = [
-        {**s, **({"attributes": attributes} if attributes and s["id"] == PRIMARY else {})}
+        {
+            **s,
+            **({"attributes": attributes} if attributes and s["id"] == PRIMARY else {}),
+            **({"harmonisation": pairs_of[s["id"]]} if s["id"] in pairs_of else {}),
+        }
         for s in sources_of(ws)
     ]
     rows = [

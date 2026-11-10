@@ -41,6 +41,9 @@ from logos_dataset.workspace import (
 )
 
 _SHA = re.compile(r"[a-f0-9]{64}")
+#: The anomaly kinds that need a recipe step or a plan requirement. A near_copy or a scale_shift
+#: has none: it is stated in the fitness reasons instead.
+ANSWERED_KINDS = ("validity", "suspect_code")
 _DIMENSIONS = ("completeness", "validity", "consistency", "uniqueness")
 _RULE_FIELDS = ("min", "max", "levels", "unique")
 _SHOWN_PROBLEMS = 3
@@ -212,18 +215,21 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
     answered = {s["cites"] for s in steps} | {
         p["anomaly_id"] for p in ws.get("plan_requirements") or []
     }
-    open_validity = [a for a in anomalies if a["kind"] == "validity" and a["id"] not in answered]
+    open_validity = [
+        a for a in anomalies if a["kind"] in ANSWERED_KINDS and a["id"] not in answered
+    ]
     asked = [a["id"] for a in open_validity if _on_question_variable(a, roles)]
     problems.append(
         _named(
-            "a recipe step or a plan requirement must answer these validity anomalies",
+            "a recipe step or a plan requirement must answer these validity and suspect_code "
+            "anomalies",
             [a["id"] for a in open_validity if a["id"] not in asked],
         )
         or ""
     )
     problems.append(
         _named(
-            "a plan requirement must answer these validity anomalies of a question variable "
+            "a plan requirement must answer these anomalies of a question variable "
             "(write it with write_recipe_step, kind set_invalid_missing, citing the anomaly and "
             "its check: code refuses the step and records the plan requirement)",
             asked,
@@ -275,6 +281,11 @@ def check_split(ws: Workspace) -> CheckResult:
         return CheckResult(False, stale)
     decision = decide(ws, split["n_rows"], split["n_complete"])
     if (decision.kind.value, decision.sizes) != (split["kind"], split["sizes"]):
+        return CheckResult(False, stale)
+    if (decision.method, decision.unit_column) != (
+        split.get("method", "random_rows"),
+        split.get("unit_column"),
+    ):
         return CheckResult(False, stale)
     if not _SHA.fullmatch(str(split.get("mask_digest", ""))):
         return CheckResult(False, "the split has no mask digest")
@@ -360,6 +371,22 @@ def check_fitness(ws: Workspace) -> CheckResult:
             if not value
         ]
         return CheckResult(False, "fitness waits for " + ", ".join(missing))
+    attributes = ws.get("source_attributes") or {}
+    problems = []
+    if attributes.get("sampling") != "census" and not str(attributes.get("larger_set", "")).strip():
+        problems.append(
+            "the larger set the sample is drawn from is not named: state larger_set with "
+            "set_source_attributes (empty only for a census)"
+        )
+    if attributes.get("represents") not in ("yes", "no", "unknown"):
+        problems.append(
+            "it is not stated whether the sample represents the larger set: state represents "
+            "with set_source_attributes"
+        )
+    if attributes.get("sampling") == "self_selected" and attributes.get("represents") == "yes":
+        problems.append("a self-selected sample cannot be said to represent the larger set")
+    if problems:
+        return _red(problems)
     stored = ws.get("fitness")
     if stored is None:
         return CheckResult(False, "fitness is not accepted: call accept_fitness")
