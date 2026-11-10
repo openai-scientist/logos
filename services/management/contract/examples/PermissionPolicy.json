@@ -1,0 +1,10 @@
+{
+  "overrides": {
+    "hypothesis.accept_protocol": "must_ask"
+  },
+  "presence": "present",
+  "presets": {
+    "experiment_design": "co_work",
+    "hypothesis": "milestones"
+  }
+}

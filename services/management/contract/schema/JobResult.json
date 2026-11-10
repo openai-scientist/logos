@@ -1130,6 +1130,21 @@
       "default": null,
       "title": "Counts"
     },
+    "environment": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Environment"
+    },
     "error": {
       "anyOf": [
         {
@@ -1216,6 +1231,22 @@
       ],
       "title": "Status",
       "type": "string"
+    },
+    "table": {
+      "anyOf": [
+        {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Table"
     }
   },
   "required": [

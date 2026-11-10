@@ -2,6 +2,7 @@
   "job_id": "j1",
   "result": {
     "counts": null,
+    "environment": null,
     "error": null,
     "patterns": null,
     "profile": null,
@@ -60,7 +61,8 @@
     ],
     "runner_version": "example",
     "split_mask_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
-    "status": "done"
+    "status": "done",
+    "table": null
   },
   "state": "finished",
   "waiting": null

@@ -340,8 +340,8 @@ def test_a_record_rejects_an_unknown_grade():
         EvidenceRecord(**_record(grade="E"))
 
 
-def test_the_contract_version_is_6_6_0():
-    assert CONTRACT_VERSION == "6.6.0"
+def test_the_contract_version_is_6_16_0():
+    assert CONTRACT_VERSION == "6.18.0"
 
 
 def test_a_record_defaults_to_round_one():
@@ -390,6 +390,20 @@ def test_a_profile_job_needs_its_ask_and_no_spec():
     assert request.profile.options.min_cell == 5 and request.profile.variables == []
     with pytest.raises(ValidationError):
         JobRequest.model_validate(_NO_EXECUTE_INPUTS | dict(kind="profile"))
+
+
+def test_a_table_job_needs_its_ask_with_at_least_one_call():
+    from logos_contract import TableAsk, TableCall
+
+    ask = TableAsk(filename="t.csv", calls=[TableCall(op="hash")])
+    request = _roundtrip(JobRequest, _NO_EXECUTE_INPUTS | dict(kind="table", table=ask))
+    assert request.table.calls[0].op == "hash" and request.table.recipe is None
+    with pytest.raises(ValidationError):
+        JobRequest.model_validate(_NO_EXECUTE_INPUTS | dict(kind="table"))
+    with pytest.raises(ValidationError):
+        TableAsk(filename="t.csv", calls=[])
+    with pytest.raises(ValidationError):
+        TableCall(op="rows")  # only the operations of the table package
 
 
 def test_a_count_job_needs_a_card_and_a_non_empty_count():
@@ -559,3 +573,30 @@ def test_a_bundle_seal_round_trips_and_checks_calibration_names():
     with pytest.raises(ValidationError):
         Calibration.model_validate(calibration | dict(checks=[check | dict(name="other")]))
     assert CALLBACK_BUNDLE_SEAL == "/bundle-seal"
+
+
+def test_claim_key_sorts_lowercases_and_normalises_the_direction():
+    from logos_contract.artifacts import claim_key
+
+    assert claim_key(["B  x", "a"], ["Y"], "≠ 0") == "a+b x|y|!=0"
+    assert claim_key(["a"], ["y"], "> 0") == "a|y|>0"
+
+
+def test_claim_scope_is_stable_under_order_and_differs_by_estimand_and_population():
+    from logos_contract.artifacts import EvidenceRecord, claim_scope
+
+    adults = {"variable": "Age", "min": 18, "max": 65}
+    eu = {"variable": "region", "levels": ["B", "a"]}
+    base = claim_scope("Mean  Difference", "the mean", [adults, eu])
+    assert base == claim_scope("mean difference", "The Mean", [eu, adults])
+    assert base == claim_scope(
+        "mean difference",
+        "the mean",
+        [{"max": 65.0, "min": 18, "variable": "age"}, {**eu, "levels": ["a", "B"]}],
+    )
+    assert len(base) == 12
+    assert base != claim_scope("mean difference", "the mean", [adults])
+    assert base != claim_scope("mean difference", "the mean", [{**adults, "max": 64}, eu])
+    assert base != claim_scope("risk ratio", "the mean", [adults, eu])
+    assert base != claim_scope("mean difference", "the median", [adults, eu])
+    assert EvidenceRecord.model_fields["claim_scope"].default is None

@@ -287,6 +287,15 @@
       "title": "InteractionMode",
       "type": "string"
     },
+    "Level": {
+      "enum": [
+        "auto",
+        "do_then_review",
+        "must_ask"
+      ],
+      "title": "Level",
+      "type": "string"
+    },
     "ModelConfig": {
       "additionalProperties": false,
       "properties": {
@@ -347,6 +356,17 @@
         },
         "stage": {
           "$ref": "#/$defs/ModelConfig"
+        },
+        "vision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -354,6 +374,30 @@
         "review"
       ],
       "title": "Models",
+      "type": "object"
+    },
+    "PermissionPolicy": {
+      "properties": {
+        "overrides": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Level"
+          },
+          "title": "Overrides",
+          "type": "object"
+        },
+        "presence": {
+          "$ref": "#/$defs/Presence",
+          "default": "present"
+        },
+        "presets": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Preset"
+          },
+          "title": "Presets",
+          "type": "object"
+        }
+      },
+      "title": "PermissionPolicy",
       "type": "object"
     },
     "PipelineFeedback": {
@@ -395,6 +439,23 @@
       ],
       "title": "PipelineFeedback",
       "type": "object"
+    },
+    "Presence": {
+      "enum": [
+        "present",
+        "away"
+      ],
+      "title": "Presence",
+      "type": "string"
+    },
+    "Preset": {
+      "enum": [
+        "co_work",
+        "milestones",
+        "autopilot"
+      ],
+      "title": "Preset",
+      "type": "string"
     },
     "ResearchProfile": {
       "properties": {
@@ -483,6 +544,17 @@
     },
     "models": {
       "$ref": "#/$defs/Models"
+    },
+    "permission_policy": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PermissionPolicy"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "platform_run_id": {
       "title": "Platform Run Id",

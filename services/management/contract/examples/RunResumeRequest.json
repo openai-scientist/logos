@@ -14,7 +14,8 @@
       "extra": {},
       "model": "draft-example",
       "provider": "openai_compatible"
-    }
+    },
+    "vision": null
   },
   "token_budget": 8000000
 }

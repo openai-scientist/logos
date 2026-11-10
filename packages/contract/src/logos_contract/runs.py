@@ -3,6 +3,7 @@ from typing import Any, Literal, Self
 
 from pydantic import ConfigDict, Field, SecretStr, field_validator, model_validator
 
+from .actions import PermissionPolicy
 from .base import (
     ContractModel,
     GateKind,
@@ -32,6 +33,7 @@ class Models(ContractModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
     stage: ModelConfig
     review: ModelConfig
+    vision: ModelConfig | None = None
 
     @model_validator(mode="after")
     def validate_models(self) -> Self:
@@ -97,6 +99,8 @@ class RunCreateRequest(ContractModel):
     token_budget: int = Field(gt=0)
     callback_url: str
     settings: dict[str, Any] = Field(default_factory=dict)
+    #: Absent: the engine derives the permission levels from ``interaction_mode``.
+    permission_policy: PermissionPolicy | None = None
 
     @field_validator("contract_version")
     @classmethod
@@ -108,9 +112,11 @@ class RunCreateRequest(ContractModel):
     def to_wire(self) -> dict[str, Any]:
         """Reveal credentials only for an outgoing engine HTTP request."""
         data = self.model_dump(mode="json", by_alias=True)
-        for role in ("stage", "review"):
-            key = getattr(self.models, role).api_key
-            data["models"][role]["api_key"] = key.get_secret_value() if key else None
+        for role in ("stage", "review", "vision"):
+            config = getattr(self.models, role)
+            if config is not None:
+                key = config.api_key
+                data["models"][role]["api_key"] = key.get_secret_value() if key else None
         data["integrations"] = {
             name: key.get_secret_value() for name, key in self.integrations.items()
         }
@@ -128,9 +134,11 @@ class RunResumeRequest(ContractModel):
         """Reveal credentials only for an outgoing engine HTTP request."""
         data = self.model_dump(mode="json", by_alias=True, exclude_none=True)
         if self.models is not None:
-            for role in ("stage", "review"):
-                key = getattr(self.models, role).api_key
-                data["models"][role]["api_key"] = key.get_secret_value() if key else None
+            for role in ("stage", "review", "vision"):
+                config = getattr(self.models, role)
+                if config is not None:
+                    key = config.api_key
+                    data["models"][role]["api_key"] = key.get_secret_value() if key else None
         if self.integrations is not None:
             data["integrations"] = {
                 name: key.get_secret_value() for name, key in self.integrations.items()

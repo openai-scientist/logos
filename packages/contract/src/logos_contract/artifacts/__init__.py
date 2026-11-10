@@ -39,6 +39,8 @@ from .evidence import (
     Grade,
     NextStep,
     Suggestion,
+    claim_key,
+    claim_scope,
 )
 from .execution import (
     EXECUTION_RESULTS,
@@ -55,6 +57,7 @@ from .experiment_design import (
     ExperimentIndex,
     Fallback,
     IndexedExperiment,
+    RowFilter,
     Transform,
 )
 from .hypothesis import (
@@ -109,6 +112,8 @@ __all__ = [
     "EvidenceRecords",
     "Grade",
     "NextStep",
+    "claim_key",
+    "claim_scope",
     "Suggestion",
     "ExecutionRun",
     "Flag",
@@ -128,6 +133,7 @@ __all__ = [
     "ExperimentIndex",
     "Fallback",
     "IndexedExperiment",
+    "RowFilter",
     "Transform",
     "Quantity",
     "EvidenceArtifact",

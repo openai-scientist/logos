@@ -1,0 +1,18 @@
+{
+  "calls": [
+    {
+      "args": {
+        "groups": [
+          [
+            "score",
+            "group"
+          ]
+        ]
+      },
+      "op": "complete"
+    }
+  ],
+  "filename": "data.csv",
+  "max_unpacked_bytes": 1500000000,
+  "recipe": null
+}

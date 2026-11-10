@@ -1,6 +1,6 @@
 {
   "callback_url": "http://platform.test/api/v1/internal/engines/hypothesis/runs/s1",
-  "contract_version": "6.6.0",
+  "contract_version": "6.18.0",
   "inputs": {
     "artifacts": [],
     "decisions": null,
@@ -61,8 +61,10 @@
       "extra": {},
       "model": "draft-example",
       "provider": "openai_compatible"
-    }
+    },
+    "vision": null
   },
+  "permission_policy": null,
   "platform_run_id": "r1",
   "profile": {
     "domain": null,

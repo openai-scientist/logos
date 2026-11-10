@@ -1,4 +1,4 @@
-"""Jobs that the execution engine queues on the Platform and a runner computes.
+"""Jobs that an engine queues on the Platform and a runner computes next to the data.
 
 A job result holds aggregates only. No data row appears in a request or a result.
 """
@@ -20,7 +20,7 @@ from .artifacts.dataset import (
 from .artifacts.experiment_design import AnalysisFamily, ExperimentIndex
 from .base import ContractModel
 
-JobKind = Literal["execute", "dry_run", "profile", "count", "agent_trial", "explore"]
+JobKind = Literal["execute", "dry_run", "profile", "count", "agent_trial", "explore", "table"]
 JobStatus = Literal["done", "not_computed", "snapshot_changed", "failed_technical"]
 RowStatus = Literal["computed", "not_computed"]
 NotComputed = Literal[
@@ -75,6 +75,10 @@ __all__ = [
     "Recomputed",
     "RowResult",
     "RowStatus",
+    "TableAsk",
+    "TableCall",
+    "TableOp",
+    "TableRecipe",
     "Variant",
     "VariantResult",
 ]
@@ -103,6 +107,45 @@ class ProfileAsk(ContractModel):
     # non-empty: recompute these variables' summaries as given and report which of their
     # missing_values codes occur in the column; empty: profile the whole file
     variables: list[Variable] = []
+
+
+#: The computations a ``table`` job may ask for. Each returns aggregates of one table only.
+TableOp = Literal[
+    "quality",
+    "keys",
+    "hash",
+    "missingness",
+    "text_variants",
+    "checks",
+    "order_candidates",
+    "recipe",
+    "complete",
+    "leakage",
+    "overlap",
+    "relations",
+]
+
+
+class TableCall(ContractModel):
+    op: TableOp
+    args: dict[str, Any] = {}
+
+
+class TableRecipe(ContractModel):
+    """Cleaning steps applied to the table, in order, before the calls; ``checks`` are the data
+    checks a step cites."""
+
+    steps: list[dict[str, Any]] = []
+    checks: list[dict[str, Any]] = []
+
+
+class TableAsk(ContractModel):
+    """Calls over one table, computed where the table is; one answer per call, in order."""
+
+    filename: str  # the original file name; the format is detected from it
+    max_unpacked_bytes: int = Field(1_500_000_000, ge=1)
+    recipe: TableRecipe | None = None
+    calls: list[TableCall] = Field(min_length=1)
 
 
 class Bundle(ContractModel):
@@ -145,6 +188,7 @@ class JobRequest(ContractModel):
     bundles: list[Bundle] = []  # "agent_trial": the code to run on the synthetic copy
     plant: Plant | None = None  # "agent_trial": the effect planted in the synthetic copy
     explore: ExploreAsk | None = None  # "explore"
+    table: TableAsk | None = None  # "table"
     disclosure: Disclosure = "standard"  # the Platform sets it from the dataset version
     limits: JobLimits = JobLimits()
 
@@ -166,6 +210,8 @@ class JobRequest(ContractModel):
             raise ValueError("a count job carries a card and at least one variable set")
         if self.kind == "explore" and (self.card is None or self.explore is None):
             raise ValueError("an explore job carries a card and its explore ask")
+        if self.kind == "table" and self.table is None:
+            raise ValueError("a table job carries its table ask")
         return self
 
 
@@ -268,6 +314,10 @@ class JobResult(ContractModel):
     recomputed: list[Recomputed] | None = None  # "profile" with variables
     counts: list[int] | None = None  # "count": complete cases per variable set
     patterns: list[Pattern] | None = None  # "explore": the pairs that passed the screen
+    table: list[dict[str, Any]] | None = None  # "table": one answer per call, in order
+    # What computed the job: the runner build, the Python and library versions it imported and,
+    # when a sandbox ran, the digest of the sandbox image. Absent on results of older runners.
+    environment: dict[str, str] | None = None
 
 
 class JobState(ContractModel):

@@ -1,8 +1,13 @@
 """Import of a public dataset file into the Platform, asked by an engine for its run."""
 
+from typing import Literal
+
 from logos_contract.base import ContractModel
 
-__all__ = ["IMPORT_HOSTS", "DatasetImport"]
+__all__ = ["EXTRA_SOURCES_PARAM", "IMPORT_HOSTS", "DatasetImport", "ExtraSource"]
+
+#: The key of ``inputs.params`` that lists the sources of a dataset run besides the primary one.
+EXTRA_SOURCES_PARAM = "extra_sources"
 
 #: Hosts the Platform may download a public dataset file from, per source key. A download may
 #: follow up to three https redirects to a storage host outside this list only when that host
@@ -29,3 +34,13 @@ class DatasetImport(ContractModel):
     license: str | None = None
     citation: str | None = None
     source_url: str
+
+
+class ExtraSource(ContractModel):
+    """A source of a dataset run besides the primary one. It arrives as another
+    ``platform.dataset/v1`` input with this ``artifact_id``."""
+
+    artifact_id: str
+    role: Literal["enrichment", "validation"]
+    filename: str
+    licence: str | None = None

@@ -768,6 +768,13 @@
           "default": null,
           "title": "Contact Email"
         },
+        "evalue_alpha": {
+          "default": 0.05,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Evalue Alpha",
+          "type": "number"
+        },
         "llm_timeout_seconds": {
           "default": 180.0,
           "exclusiveMinimum": 0,

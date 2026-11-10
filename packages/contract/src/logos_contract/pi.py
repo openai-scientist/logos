@@ -151,6 +151,8 @@ class OversightSettings(ContractModel):
     llm_timeout_seconds: float = Field(180.0, gt=0)
     #: Sent to OpenAlex as ``mailto`` so lookups use its polite pool.
     contact_email: str | None = None
+    #: The level of the e-value ledger: a claim is promoted when its product reaches 1 / alpha.
+    evalue_alpha: float = Field(0.05, gt=0, lt=1)
 
 
 class ConsultationRequest(ContractModel):
@@ -282,6 +284,12 @@ class Claim(ContractModel):
     status: Literal["sourced", "unsourced"]  # set by code
     e_product: float | None = None  # product of the claim's e-values across rounds
     promoted: bool = False  # the product reached 1 / alpha
+    # e-BH over every claim group of the project at e_bh_alpha, for the group of the product above:
+    # it controls the false discovery rate across the e_bh_groups groups without an independence
+    # assumption. It is evidence, not a verdict.
+    e_bh_discovery: bool = False
+    e_bh_groups: int | None = None
+    e_bh_alpha: float | None = None
 
 
 class ReportRecord(ContractModel):

@@ -1,0 +1,27 @@
+{
+  "$id": "urn:research-contract:TableRecipe",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Cleaning steps applied to the table, in order, before the calls; ``checks`` are the data\nchecks a step cites.",
+  "properties": {
+    "checks": {
+      "default": [],
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Checks",
+      "type": "array"
+    },
+    "steps": {
+      "default": [],
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Steps",
+      "type": "array"
+    }
+  },
+  "title": "TableRecipe",
+  "type": "object"
+}

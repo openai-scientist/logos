@@ -1,6 +1,9 @@
 """Evidence records: one immutable record per judged row, with its grade, and the job attempts."""
 
-from typing import Literal
+import hashlib
+import json
+from collections.abc import Iterable, Mapping
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -18,10 +21,60 @@ __all__ = [
     "Grade",
     "NextStep",
     "Suggestion",
+    "claim_key",
+    "claim_scope",
 ]
 
 Grade = Literal["A", "B", "C", "D"]
 Suggestion = Literal["rerun", "refine", "pivot", "underpowered", "proceed"]
+
+
+def claim_key(exposure: list[str], outcome: list[str], direction: str) -> str:
+    """The key of what a hypothesis claims: ``exposure|outcome|direction``.
+
+    Names are lower-cased with single spaces, sorted and joined by ``+``; the direction has no
+    spaces and ``≠`` reads ``!=``. Code builds every key with this function, so two claims match
+    when their keys are equal."""
+
+    def side(names: list[str]) -> str:
+        return "+".join(sorted({" ".join(n.lower().split()) for n in names if n.strip()}))
+
+    return f"{side(exposure)}|{side(outcome)}|{''.join(direction.split()).replace('≠', '!=')}"
+
+
+def claim_scope(
+    effect_measure: str | None, summary_measure: str | None, population: Iterable[Mapping[str, Any]]
+) -> str:
+    """A 12-character digest of what a claim is about besides its key: the estimand's effect
+    measure and summary measure, and the population filters.
+
+    Words are lower-cased with single spaces. A filter is its variable, its sorted levels and its
+    bounds; the filters are sorted, so the order of the filters, of the levels and of the keys
+    does not change the digest. Two records multiply in the evidence ledger only when their claim
+    key and their scope are equal."""
+
+    def words(text: str | None) -> str:
+        return " ".join((text or "").lower().split())
+
+    def bound(value: Any) -> float | None:
+        return None if value is None else float(value)
+
+    filters = sorted(
+        (
+            [
+                words(f.get("variable")),
+                sorted({words(level) for level in f.get("levels") or []}),
+                bound(f.get("min")),
+                bound(f.get("max")),
+            ]
+            for f in population
+        ),
+        key=json.dumps,
+    )
+    canonical = json.dumps(
+        [words(effect_measure), words(summary_measure), filters], separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()[:12]
 
 
 class EvidenceRecord(ContractModel):
@@ -40,20 +93,31 @@ class EvidenceRecord(ContractModel):
     p: float | None = None
     p_adj: float | None = None
     claim_key: str | None = None  # "exposure|outcome|direction", set by code
-    # kappa * p^(kappa - 1) with kappa 0.5; a confirmatory record on rows not used before
+    # Set by code with claim_scope(): the digest of the estimand and the population filters. Records
+    # multiply in the e-value product only when claim_key and claim_scope are equal; a record
+    # without a scope (written by an earlier version) forms a group of its own.
+    claim_scope: str | None = None
+    # kappa * p^(kappa - 1) with kappa 0.5 of a valid p in the claimed direction, on rows not used
+    # before; none for an equivalence claim or an omnibus test of a negative effect
     e_value: float | None = None
+    # Set by code on every record whose test used a set of rows, whatever its e_value, and it names
+    # the rows themselves: "confirmatory:<sha256 of the primary file>:<split digest>",
+    # "reserve:<sha256 of the primary file>:<split digest>" or "validation:<sha256 of the source>";
+    # the first run that used a set of rows owns it in the e-value product
+    evidence_rows: str | None = None
     sesoi: float | None = None
     verdict: Verdict
     reason: str
-    rule_id: Literal["verdict/2"] = "verdict/2"
+    rule_id: Literal["verdict/2", "verdict/3"] = "verdict/2"
     flags: list[Flag] = []
     negative_control: NegativeControl | None = None
     diagnostics: list[DiagnosticResult] = []
     confirmatory: bool
     computed_by: Literal["registry", "sealed_agent_code"] = "registry"
+    bundle_sha256: str | None = None  # the sealed agent code that computed the row
     deviations: list[str] = []
     grade: Grade
-    grade_rule: Literal["grade/1"] = "grade/1"
+    grade_rule: Literal["grade/1", "grade/2"] = "grade/1"
     grade_reasons: list[str] = []
     seal_id: str
     spec_sha256: str
