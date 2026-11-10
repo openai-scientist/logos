@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from logos_execution.report.claims import FailedMust
+
 _GRADES = {4: "A", 3: "B", 2: "C"}
 _FLAG_REASONS = {
     "not_robust": "not robust: a robustness fork reaches a different verdict",
@@ -12,14 +14,25 @@ _FLAG_REASONS = {
     "negative_control_associated": "the negative control outcome is associated with the exposure",
     "permutation_disagrees": "the permutation p value and the model p value disagree",
 }
+#: Flags that lose no point: a declared, planned step, and a comparison that is not the verdict.
+_NO_POINT_FLAGS = frozenset({"fallback_used", "adjustment_dependent"})
 
 
 def grade(
-    verdict: str, flags: Sequence[str], observational: bool, exploratory: bool
+    verdict: str,
+    flags: Sequence[str],
+    observational: bool,
+    exploratory: bool,
+    limitations: Sequence[str] = (),
+    failed_musts: Sequence[FailedMust] = (),
 ) -> dict[str, Any]:
     """The grade, its points and one reason for every point lost. A flag costs a point except
-    ``fallback_used``, which is a declared, planned step. A verdict that is not computed has no
-    result to rest on and is grade D."""
+    ``fallback_used``, which is a declared, planned step, and ``adjustment_dependent``, a
+    comparison with other adjustment sets that is never the verdict. Each recorded limitation (a
+    tipping point of the missing-data sensitivity analysis, or an imputation that failed) costs a
+    point and its reason is the limitation's own text. Each failed requirement of an earlier stage
+    costs a point and its reason is its own line; the grade then lists them under
+    ``failed_musts``. A verdict that is not computed has no result to rest on and is grade D."""
     if verdict == "not_computed":
         return {
             "grade": "D",
@@ -35,9 +48,22 @@ def grade(
         points -= 1
         reasons.append("exploratory: not a confirmatory test")
     for flag in flags:
-        if flag == "fallback_used":
+        if flag in _NO_POINT_FLAGS:
             continue
         points -= 1
         reasons.append(_FLAG_REASONS.get(flag, f"flag raised: {flag}"))
+    for limitation in limitations:
+        points -= 1
+        reasons.append(f"missing-data sensitivity: {limitation}")
+    for must in failed_musts:
+        points -= 1
+        reasons.append(f"required step not met ({must.kind}, {must.source}): {must.reason}")
     points = max(points, 0)
-    return {"grade": _GRADES.get(points, "D"), "points": points, "reasons": reasons}
+    result: dict[str, Any] = {
+        "grade": _GRADES.get(points, "D"),
+        "points": points,
+        "reasons": reasons,
+    }
+    if failed_musts:
+        result["failed_musts"] = [must.as_dict() for must in failed_musts]
+    return result

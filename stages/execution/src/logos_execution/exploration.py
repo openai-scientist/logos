@@ -5,10 +5,29 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
+import pandas as pd
 from logos_engine.harness import Workspace
 
-from logos_execution.data.subgroups import LINEAR_FAMILIES
+from logos_execution.data.subgroups import LINEAR_FAMILIES, unit_column
 from logos_execution.workspace import limits_of, listing, mapping, plan_of
+
+
+def crossing_gap(frame: pd.DataFrame, labels: np.ndarray) -> str | None:
+    """A sentence that says how many units have rows in more than one part, or None when the
+    table has no repeated unit or no unit crosses. The split is by row, so such units make the
+    parts dependent: a finding of one part is then not tested on fully separate data."""
+    column = unit_column(frame)
+    if column is None:
+        return None
+    parts = pd.Series(labels).groupby(frame[column].to_numpy()).nunique()
+    crossing = int((parts > 1).sum())
+    if crossing == 0:
+        return None
+    return (
+        f"{crossing} of {len(parts)} units of {column} have rows in more than one part: "
+        "the exploration and the confirmation rows are not fully separate"
+    )
 
 
 def surprising(ledger: list[dict[str, Any]]) -> list[int]:
@@ -19,9 +38,9 @@ def surprising(ledger: list[dict[str, Any]]) -> list[int]:
 def decided(ws: Workspace) -> set[int]:
     """The ledger entries that have a candidate card or a reason for setting them aside."""
     found = mapping(ws, "candidates")
-    return {c["ledger_index"] for c in found.get("cards", [])} | {
-        a["ledger_index"] for a in found.get("set_aside", [])
-    }
+    return {
+        c["ledger_index"] for c in found.get("cards", []) if c.get("ledger_index") is not None
+    } | {a["ledger_index"] for a in found.get("set_aside", [])}
 
 
 def streak(ledger: list[dict[str, Any]]) -> int:

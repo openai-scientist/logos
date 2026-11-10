@@ -80,3 +80,23 @@ def survey(
         level, size = interaction
         y = y + size * ((group == "b") & (site == level))
     return pd.DataFrame({"group": group, "age": age, "y": y.round(4), "site": site})
+
+
+def clustered(
+    seed: int, clusters: int = 40, size: int = 10, icc: float = 0.3, unit: str = "school_id"
+) -> pd.DataFrame:
+    """A table without any effect whose exposure and modifier are fixed inside each cluster; the
+    column ``unit`` names the cluster and ``icc`` is the share of the outcome shared in it."""
+    rng = np.random.default_rng(seed)
+    cluster = np.repeat(np.arange(clusters), size)
+    n = clusters * size
+    shared = rng.normal(size=clusters)[cluster]
+    return pd.DataFrame(
+        {
+            "group": rng.choice(["a", "b"], clusters)[cluster],
+            "age": rng.normal(size=n).round(3),
+            "y": (np.sqrt(icc) * shared + np.sqrt(1 - icc) * rng.normal(size=n)).round(4),
+            "site": rng.choice(["n", "s", "e"], clusters)[cluster],
+            unit: cluster,
+        }
+    )

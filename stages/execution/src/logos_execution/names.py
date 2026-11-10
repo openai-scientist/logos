@@ -1,6 +1,11 @@
 """Wire names of the engine, in one place. The engine key is also the Platform's stage key."""
 
-from logos_contract import EVIDENCE_RECORDS, EXECUTION_RESULTS, PLATFORM_DATASET
+from logos_contract import (
+    EVIDENCE_RECORDS,
+    EXECUTION_RESULTS,
+    EXPERIMENT_DESIGN_EXP_PLAN,
+    PLATFORM_DATASET,
+)
 from logos_contract.handoff import (
     HANDOFF_SCHEMAS,
     AnalysisPlan,
@@ -16,6 +21,9 @@ SNAPSHOT = HANDOFF_SCHEMAS[DatasetSnapshot]
 PLAN = HANDOFF_SCHEMAS[AnalysisPlan]
 LOCK = HANDOFF_SCHEMAS[Lock]
 DATASET_FILE = PLATFORM_DATASET
+#: The previous stage's primary artifact. The Platform sends a stage's primary to the next engine
+#: and refuses the hand-over unless that engine accepts it; this stage does not read it.
+EXP_PLAN = EXPERIMENT_DESIGN_EXP_PLAN
 
 BUNDLE = HANDOFF_SCHEMAS[EvidenceBundle]
 RECORDS = EVIDENCE_RECORDS

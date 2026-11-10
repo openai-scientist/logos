@@ -19,6 +19,7 @@ from logos_engine.publish import PlatformClosed, PlatformError
 
 from logos_execution import names
 from logos_execution.data.controls import negative_control_program
+from logos_execution.data.missingness import sensitivity_result
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.workspace import (
@@ -36,7 +37,7 @@ from logos_execution.workspace import (
     put,
 )
 
-MAIN, FORK, NEGATIVE_CONTROL = "main", "fork", "negative_control"
+MAIN, FORK, NEGATIVE_CONTROL, SENSITIVITY = "main", "fork", "negative_control", "sensitivity"
 CONFIRMATORY, ROBUSTNESS = "confirmatory", "robustness"
 
 
@@ -57,9 +58,12 @@ class Slot:
     variable: str | None = None  # the outcome of a negative control
 
 
-def slots(plan: AnalysisPlan) -> list[Slot]:
+def slots(plan: AnalysisPlan, *, sensitivity: bool = False) -> list[Slot]:
     """Per hypothesis in plan order: the main program (confirmatory), its forks, its negative
-    control (robustness)."""
+    control (robustness). With ``sensitivity``, after them and in the same order, the missing-data
+    sensitivity analysis of each main program (robustness); it comes last so that it moves no
+    seed of the programs before it. It is not a program of the plan, so the callers that run or
+    list the plan's programs leave it out."""
     found: list[Slot] = []
 
     def add(entry_id: str, hid: str, kind: str, envelope_kind: str, program, variable=None) -> None:
@@ -75,6 +79,9 @@ def slots(plan: AnalysisPlan) -> list[Slot]:
         variable = (robustness.get("negative_control") or {}).get("variable")
         if variable:
             add(f"{hid}-negative-control", hid, NEGATIVE_CONTROL, ROBUSTNESS, None, variable)
+    for hypothesis in plan.hypotheses if sensitivity else []:
+        hid = hypothesis["id"]
+        add(f"{hid}-sensitivity", hid, SENSITIVITY, ROBUSTNESS, hypothesis["program"])
     return found
 
 
@@ -93,9 +100,18 @@ def main_program(plan: AnalysisPlan, hid: str) -> IndexedExperiment:
 
 def resolve(ctx: RunContext, ws: Workspace, slot: Slot) -> tuple[IndexedExperiment, DataCard]:
     """The program of the slot and the card it runs with: the card the rehearsal rebuilt for its
-    hypothesis, widened by one release for a negative control. ``NotDerived`` when a control
-    cannot be derived; ``DataUnavailable`` when the tables are not there."""
+    hypothesis, widened by one release for a negative control and for each covariate of a fork
+    that the card lacks. ``NotDerived`` when a control or a fork cannot be derived;
+    ``DataUnavailable`` when the tables are not there."""
     plan = plan_of(ws)
+    if slot.kind == FORK:
+        program = IndexedExperiment.model_validate(slot.program)
+        card = card_for(ctx, ws, slot.hypothesis_id, [])
+        try:
+            # a comparison fork may adjust for columns the hypothesis's own release left out
+            return program, card_for(ctx, ws, slot.hypothesis_id, list(program.covariates))
+        except DataUnavailable as error:
+            raise NotDerived(f"{slot.entry_id} was not derived: {error}") from None
     if slot.kind != NEGATIVE_CONTROL:
         return IndexedExperiment.model_validate(slot.program), card_for(
             ctx, ws, slot.hypothesis_id, []
@@ -113,10 +129,51 @@ def resolve(ctx: RunContext, ws: Workspace, slot: Slot) -> tuple[IndexedExperime
     return program, card
 
 
+def sensitivity(
+    ctx: RunContext, ws: Workspace, slot: Slot, program: IndexedExperiment, card: DataCard
+) -> dict[str, Any]:
+    """The result of the missing-data sensitivity analysis of a main program. It has no estimate
+    of its own (``estimate`` is None, so it is no program result); the analysis sits under
+    ``sensitivity``. A computation that raises is a gap there, never a failed run."""
+    limits = limits_of(ws)
+    found = held(ctx, ws)
+    try:
+        body = sensitivity_result(
+            program,
+            card,
+            found.primary,
+            part_rows(found.labels, names.CONFIRMATION),
+            seed_of(ws, slot),
+            share_at=limits.missing_data_sensitivity_at,
+            imputations=limits.sensitivity_imputations,
+            deltas=limits.sensitivity_deltas,
+            min_cell=limits.min_cell,
+        )
+    except Exception as error:  # noqa: BLE001 - a failed analysis is a recorded gap
+        reason = f"the sensitivity analysis raised {type(error).__name__}"
+        body = {"status": "gap", "gap": reason, "limitation": reason}
+    return {
+        "experiment_id": slot.entry_id,
+        "hypothesis_id": slot.hypothesis_id,
+        "kind": slot.kind,
+        "estimate": None,
+        "not_computed": None,
+        "fallback": None,
+        "diagnostics": [],
+        "permutation_p": None,
+        "permutation_floor": None,
+        "outcome_sd": None,
+        "n_used": 0,
+        "sensitivity": body,
+    }
+
+
 def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
     """The result of the slot's program on the confirmation part, without its run time."""
     program, card = resolve(ctx, ws, slot)
     found = held(ctx, ws)
+    if slot.kind == SENSITIVITY:
+        return sensitivity(ctx, ws, slot, program, card)
     result = program_result(
         program,
         card,
@@ -221,7 +278,7 @@ def compute_and_post(
 def post_kind(ctx: RunContext, ws: Workspace, envelope_kind: str) -> None:
     """Compute and post every program of one envelope kind that has no receipt yet. Each entry is
     written as soon as it exists, so a receipt is never lost when a later post fails."""
-    for slot in slots(plan_of(ws)):
+    for slot in slots(plan_of(ws), sensitivity=True):
         envelope = mapping(ws, "envelope")
         if slot.envelope_kind != envelope_kind or "result_sha256" in envelope.get(
             slot.entry_id, {}

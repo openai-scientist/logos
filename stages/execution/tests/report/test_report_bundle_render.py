@@ -5,6 +5,8 @@ import pytest
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract.handoff import EvidenceBundle, NextStepKind, content_hash
 
+from logos_execution.report.bundle import _robustness
+from logos_execution.report.iceman import rate
 from logos_execution.report.package import replicator_report
 from logos_execution.report.render import fmt, results_md
 from tests.report import scenario
@@ -156,6 +158,27 @@ def test_every_number_in_the_report_is_a_number_of_the_bundle():
     assert NUMBER.findall(text)  # the check saw numbers
 
 
+def test_a_candidate_prints_its_credibility_rating_labelled_as_an_adaptation():
+    p = scenario.parts()
+    record = rate(
+        timing="before",
+        test={"computed": True, "p_one_sided": 0.0005, "sign_agrees": True, "p_adjusted": 0.4},
+        entry={"surprise": True, "noise_bar": 2.5},
+    )
+    first, second = p["candidates"]
+    rated = first.model_copy(
+        update={"details": {**first.details, "card": {**first.details["card"], "iceman": record}}}
+    )
+    bundle, _ = scenario.bundle(candidates=[rated, second])
+    text = results_md(bundle, s.plan())
+    assert "highest rating the form allows: moderate" in text
+    assert "adaptation of ICEMAN version 1.1, a form for effect modification in randomised" in text
+    assert "Direction hypothesised beforehand: Definitely no" in text
+    assert text.count("Credibility of the modification") == 1  # the unrated candidate prints none
+    allowed = bundle_numbers(bundle) | {f"{CI_LEVEL * 100:.0f}"}
+    assert [n for n in NUMBER.findall(text) if n not in allowed] == []
+
+
 def test_a_run_without_estimates_still_renders():
     results = {
         "H1-main": s.result("H1-main", "H1", None),
@@ -225,3 +248,185 @@ def test_a_replicator_that_did_not_run_is_not_presented_as_a_run():
     section = text.split("## Replicator", 1)[1]
     assert section.lstrip().startswith("The replicator did not run.")
     assert "| Entry |" not in section
+
+
+def test_a_flagged_missingness_enters_the_diagnostics_and_the_report():
+    p = scenario.parts()
+    flagged = {
+        "experiment_id": "H1-main",
+        "flag": "differential_missingness",
+        "sentence": "In H1-main, the outcome is missing more often in the arm 'b' than in 'a'.",
+    }
+    dry_runs = {**p["dry_runs"], "H1-main": {**p["dry_runs"]["H1-main"], "missingness": flagged}}
+    bundle, _ = scenario.bundle(dry_runs=dry_runs)
+    EvidenceBundle.model_validate(bundle.model_dump(by_alias=True, mode="json"))
+    assert bundle.diagnostics == [{"kind": "missingness_by_arm", **flagged}]
+    assert flagged["sentence"] in results_md(bundle, s.plan())
+    assert all(d.get("kind") != "missingness_by_arm" for d in scenario.bundle()[0].diagnostics)
+
+
+def test_a_verdict_that_depends_on_the_threshold_says_so_with_its_values():
+    bundle, _ = scenario.bundle()
+    first = bundle.verdicts[0]
+    first["sesoi_sensitivity"] = {
+        "half": "supported",
+        "double": "inconclusive",
+        "half_sesoi": 0.25,
+        "double_sesoi": 1.0,
+        "stable": False,
+    }
+    text = results_md(bundle, s.plan())
+    assert "The verdict depends on the threshold" in text
+    assert f"it is {first['verdict']} at the SESOI 0.5, supported at half of it (0.25)" in text
+    assert "inconclusive at double (1)" in text
+    first["sesoi_sensitivity"] = {**first["sesoi_sensitivity"], "stable": True}
+    assert "depends on the threshold" not in results_md(bundle, s.plan())
+
+
+def test_a_deviation_has_its_type_the_locked_wording_and_what_code_knows_of_its_effect():
+    bundle, p = scenario.bundle(
+        deviation_log=[
+            {
+                "what": "result of H1-main",
+                "why": "the released result does not match the receipt",
+                "at": "t",
+            },
+            {"what": "H2-fork-1 used a rank test", "why": "the data are skewed", "at": "t"},
+            {"what": "the sample was narrower", "why": "a filter", "at": "t"},
+        ]
+    )
+    plan = p["plan"]
+    h1 = plan.hypotheses[0]
+    fork = plan.robustness["H2"]["forks"][0]
+    discarded, forked, unnamed = bundle.deviation_log[:3]
+    assert discarded["type"] == "result_not_used"
+    assert discarded["original"] == f"H1-main: {h1['statement']}"
+    assert "judged not computed" in discarded["impact"]
+    assert f"H1 has verdict {bundle.verdicts[0]['verdict']}" in discarded["impact"]
+    assert f"grade {bundle.grade['H1']['grade']}" in discarded["impact"]
+    assert discarded["why"] and discarded["at"] == "t"  # the reason and the time stay
+    assert forked["type"] == "reported"
+    assert forked["original"] == f"H2-fork-1: {fork['change']}"
+    assert "H2 has verdict" in forked["impact"]
+    assert "no plan id is named" in unnamed["original"]
+    assert "does not say which verdict" in unnamed["impact"]
+
+
+def test_a_rerun_deviation_is_a_technical_rerun_and_the_ids_are_matched_whole():
+    bundle, _ = scenario.bundle(
+        deviation_log=[
+            {"what": "rerun of H1-main", "why": "x", "at": "t"},
+            {"what": "H1-main-extra is no plan id", "why": "x", "at": "t"},
+        ]
+    )
+    rerun, other = bundle.deviation_log[:2]
+    assert rerun["type"] == "technical_rerun" and "computed again" in rerun["impact"]
+    assert other["original"].startswith("no plan id is named")
+
+
+def test_the_deviations_section_prints_the_type_the_original_wording_and_the_impact():
+    bundle, p = scenario.bundle(
+        deviation_log=[{"what": "result of H1-main", "why": "x", "at": "t"}]
+    )
+    text = results_md(bundle, p["plan"])
+    line = next(row for row in text.splitlines() if row.startswith("- what: result of H1-main"))
+    assert "type: result_not_used" in line and "original: H1-main:" in line and "impact:" in line
+
+
+def test_an_evalue_gap_is_a_recorded_robustness_entry_and_the_report_says_why():
+    bundle, p = scenario.bundle(evalues={"H1": {"gap": "the exposure contrast could not be read"}})
+    [entry] = [r for r in bundle.robustness if r["kind"] == "confounding_evalue_gap"]
+    assert entry["hypothesis_id"] == "H1" and "contrast" in entry["reason"]
+    assert not any(r["kind"] == "confounding_evalue" for r in bundle.robustness)
+    assert "No confounding E-value for H1: the exposure contrast could not be read." in results_md(
+        bundle, p["plan"]
+    )
+
+
+def test_a_sensitivity_result_reaches_the_robustness_of_the_bundle():
+    result = {
+        "experiment_id": "H1-sensitivity",
+        "hypothesis_id": "H1",
+        "kind": "sensitivity",
+        "sensitivity": {"status": "gap", "reason": "not available under a survey design"},
+    }
+    [entry] = [
+        e
+        for e in _robustness([], {"H1-sensitivity": result}, set(), {}, {}, [])
+        if e["kind"] == "missing_data_sensitivity"
+    ]
+    assert entry["hypothesis_id"] == "H1" and entry["status"] == "gap"
+    assert "survey design" in entry["reason"]
+
+
+def test_the_evalue_line_names_its_contrast():
+    bundle, p = scenario.bundle()
+    line = next(
+        row for row in results_md(bundle, p["plan"]).splitlines() if "Confounding E-value" in row
+    )
+    assert "Contrast: one standard deviation of RemoteWork" in line
+
+
+def test_the_report_says_when_a_flag_changed_the_next_step():
+    verdicts = scenario.parts()["verdicts"]
+    primary = next(
+        v for v in verdicts if v["gate"] == "primary" and v["experiment_id"] == "H1-main"
+    )
+    primary["next_step"] = "revise_plan"
+    primary["next_step_note"] = "the table gives write_paper; the flag x changes it to revise_plan"
+    bundle, p = scenario.bundle(verdicts=verdicts)
+    assert bundle.next_step == NextStepKind.revise_plan
+    assert "the flag x changes it to revise_plan" in results_md(bundle, p["plan"])
+
+
+def _with_sensitivity(entry):
+    bundle, p = scenario.bundle()
+    robustness = [*bundle.robustness, {"kind": "missing_data_sensitivity", **entry}]
+    return bundle.model_copy(update={"robustness": robustness}), p
+
+
+def test_the_report_prints_the_pooled_grid_beside_the_complete_case_estimate_and_tipping():
+    row = {"delta_sd": 0.0, "estimate": 0.38, "ci_low": 0.2, "ci_high": 0.56, "p_value": 0.001}
+    shifted = {**row, "delta_sd": -1.0, "estimate": 0.11}
+    bundle, p = _with_sensitivity(
+        {
+            "hypothesis_id": "H1",
+            "status": "done",
+            "incomplete_share": 0.35,
+            "imputations": 20,
+            "outcome_sd": 1.1,
+            "sesoi": 0.2,
+            "complete_case": {"estimate": 0.52},
+            "grid": [row, shifted],
+            "tipping_point_sd": -1.0,
+            "limitation": "the estimate no longer reaches the smallest effect of interest",
+        }
+    )
+    text = results_md(bundle, p["plan"])
+    line = next(r for r in text.splitlines() if "Missing-data sensitivity for H1" in r)
+    assert "complete-case estimate 0.52 stays the result" in line
+    assert "| -1 | 0.11 |" in text
+    assert "Tipping point: the estimate no longer reaches" in text
+
+
+def test_the_report_says_why_a_sensitivity_analysis_did_not_run():
+    for entry, words in (
+        ({"status": "not_needed", "incomplete_share": 0.01, "share_at": 0.05}, "not run"),
+        ({"status": "gap", "gap": "sensitivity not available for this family"}, "gap: sensitivity"),
+    ):
+        bundle, p = _with_sensitivity({"hypothesis_id": "H1", **entry})
+        line = next(
+            r for r in results_md(bundle, p["plan"]).splitlines() if "sensitivity for H1" in r
+        )
+        assert words in line
+
+
+def test_a_covariate_difference_of_the_incomplete_rows_is_printed():
+    bundle, p = scenario.bundle()
+    diagnostics = [
+        {"kind": "missingness_by_arm", "covariate_sentence": "rows left out differ on 'age'."}
+    ]
+    bundle = bundle.model_copy(update={"diagnostics": [*bundle.diagnostics, *diagnostics]})
+    assert "Complete rows against incomplete rows: rows left out differ on 'age'." in results_md(
+        bundle, p["plan"]
+    )

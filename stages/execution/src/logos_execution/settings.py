@@ -7,9 +7,21 @@ class ExecutionSettings(BaseModel):
     min_cell: int = Field(5, ge=1)  # a count below it is never shown
     permutation_k: int = Field(100, ge=1)  # permutations behind the permutation p of a program
     drift_tolerance: float = Field(0.2, ge=0)  # share by which the rows may differ from the plan
+    differential_missing_flag: float = Field(0.10, ge=0, le=1)  # gap in missing shares that flags
+    # share of incomplete rows on a program's variables above which the missing-data sensitivity
+    # analysis runs
+    missing_data_sensitivity_at: float = Field(0.05, ge=0, le=1)
+    sensitivity_imputations: int = Field(20, ge=2)  # imputed tables behind the sensitivity pool
+    # shifts of the imputed outcome, in standard deviations of the observed outcome
+    sensitivity_deltas: list[float] = [-1.0, -0.5, -0.25, 0.25, 0.5, 1.0]
     explore_min_procedures: int = Field(3, ge=0)  # procedures that make the exploration complete
     explore_max_procedures: int = Field(12, ge=1)  # most procedures of the exploration
     explore_permutations: int = Field(100, ge=1)  # outcome permutations behind a noise bar
+    explore_max_failed_share: float = Field(0.2, ge=0, le=1)  # failed permuted fits that void a bar
     explore_noise_streak: int = Field(3, ge=1)  # procedures in a row under their bar end it
     explore_max_candidates: int = Field(5, ge=0)  # most candidate cards of a run
     explore_max_modifiers: int = Field(8, ge=1)  # most modifiers of one procedure
+    scan_fdr: float = Field(0.05, gt=0, lt=1)  # false discovery rate of the exposure screen
+    # a screened pair is a candidate only above this effect, in standard deviations of the outcome
+    scan_margin: float = Field(0.2, ge=0)
+    scan_min_rows: int = Field(30, ge=5)  # complete rows a screened test needs

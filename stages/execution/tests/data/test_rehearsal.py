@@ -42,10 +42,18 @@ def _snapshot() -> DatasetSnapshot:
 
 
 def _plan(
-    frame: pd.DataFrame, *, with_args: bool = True, min_cell: int | None = None
+    frame: pd.DataFrame,
+    *,
+    with_args: bool = True,
+    min_cell: int | None = None,
+    rows: dict | None = None,
 ) -> AnalysisPlan:
     """A plan whose release log and golden output were made from ``frame``."""
-    args = {**ARGS, **({"min_cell": min_cell} if min_cell is not None else {})}
+    args = {
+        **ARGS,
+        **({"min_cell": min_cell} if min_cell is not None else {}),
+        **({"rows": rows} if rows is not None else {}),
+    }
     answer = json.loads(json.dumps(OPS["relations"](frame, args)))
     card = twin_card(answer, DICTIONARY, args["min_cell"])
     this = program()
@@ -155,6 +163,43 @@ def test_the_release_keeps_the_population_of_the_hypotheses_release(frame):
     ]
     counts = {v.value: v.count for v in wider.variable("site").values}
     assert sum(counts.values()) == int((frame["group"] == "a").sum())
+
+
+ROWS = {
+    "seed_sha256": "ab" * 32,
+    "fractions": {"confirmation": 0.8, "reserve": 0.2},
+    "parts": ["reserve"],
+}
+
+
+def test_a_release_that_read_only_some_parts_is_answered_the_same_again(frame):
+    plan = _plan(frame, rows=ROWS)
+    (entry,) = rehearse(plan, _snapshot(), frame, 5)
+    assert entry["answer_equal"] is True and entry["golden_equal"] is True
+    assert entry["problem"] is None
+    # positive control: the logged answer is not the answer over every row
+    (every,) = rehearse(_plan(frame), _snapshot(), frame, 5)
+    assert entry["answer_sha256"] != every["answer_sha256"]
+    logged = plan.design_diagnosis["releases"][0]["args"]
+    answer = json.loads(json.dumps(OPS["relations"](frame, logged)))
+    assert cards(plan, _snapshot(), frame, 5)["H1"] == twin_card(answer, DICTIONARY, 5)
+    assert answer["n"] < len(frame) // 2
+
+
+def test_the_release_for_another_column_reads_the_same_rows(frame):
+    plan = _plan(frame, rows=ROWS)
+    base = cards(plan, _snapshot(), frame, 5)["H1"]
+    wider, release = extend_card(plan, "H1", base, _snapshot(), frame, "site", 5)
+    asked = {
+        **ARGS,
+        "columns": [{"name": "site", "kind": "categorical", "levels": [], "missing": []}],
+        "related": [],
+        "rows": ROWS,
+    }
+    answer = json.loads(json.dumps(OPS["relations"](frame, asked)))
+    assert release["answer_sha256"] == _sha(answer)
+    counts = {v.value: v.count for v in wider.variable("site").values}
+    assert sum(counts.values()) == answer["n"] < len(frame) // 2
 
 
 def test_a_column_the_card_describes_already_needs_no_release(frame):

@@ -7,24 +7,45 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+import pandas as pd
+from logos_analysis.program import prepare
+from logos_analysis.registry import Analysis
+from logos_contract.artifacts import AnalysisFamily
 from logos_contract.envelope import UnsealResult
 from logos_engine import RunContext
 from logos_engine.harness import Workspace
 
-from logos_execution import handoff, programs
+from logos_execution import handoff, names, programs
+from logos_execution.data.missingness import limitation_of
 from logos_execution.data.results import program_result
+from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
-from logos_execution.report.evalue import confounding_evalue
+from logos_execution.report.claims import failed_musts
+from logos_execution.report.evalue import Contrast, confounding_evalue
 from logos_execution.report.grade import grade
-from logos_execution.report.judge import flags, fork_verdict, judge, main_adjustment
+from logos_execution.report.judge import (
+    ADJUSTMENT_DEPENDENT,
+    adjustment_comparisons,
+    depends_on_adjustment,
+    flags,
+    fork_verdict,
+    judge,
+    main_adjustment,
+    next_step_after_failed_musts,
+    next_step_after_flags,
+    sesoi_sensitivity,
+)
 from logos_execution.report.package import replicator_report
+from logos_execution.screening import screen_exposures
 from logos_execution.validation import prepared, renames, validation_card
 from logos_execution.workspace import (
     DataUnavailable,
     base_seed,
     card_for,
+    held,
     hypothesis_of,
     limits_of,
+    listing,
     lock_of,
     log_event,
     mapping,
@@ -124,8 +145,69 @@ def validate_externally(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "replication", done)
 
 
-def judge_results(ws: Workspace) -> None:
-    """Verdicts of the main programs, the forks and the validations; flags; grades; E-values."""
+def _contrast(analysis: Analysis) -> Contrast | None:
+    """The contrast the estimate of a program is read on, from the rows it was computed on: one
+    standard deviation of a numeric exposure; for a two-valued exposure, the contrast as fitted
+    (the other level against the reference level, or the higher value against the lower one)."""
+    row = analysis.row
+    name = row.exposure[0]
+    column = analysis.frame[name]
+    outcome = analysis.frame[row.outcome[0]]
+    event_rate = None
+    if row.event_level is not None and not pd.api.types.is_numeric_dtype(outcome):
+        event_rate = float((outcome == row.event_level).mean())
+    if pd.api.types.is_numeric_dtype(column):
+        values = np.unique(column.dropna().to_numpy(dtype=float))
+        if len(values) == 2:
+            fitted = row.family == AnalysisFamily.mean_difference
+            return Contrast(
+                f"{name} at {values[1]:g} compared with {values[0]:g}",
+                1.0 if fitted else float(values[1] - values[0]),
+                event_rate,
+            )
+        spread = float(column.std(ddof=1)) if len(values) > 2 else 0.0
+        if not spread > 0:
+            return None
+        return Contrast(f"one standard deviation of {name} ({spread:.3g})", spread, event_rate)
+    levels = sorted(column.dropna().unique())
+    if len(levels) != 2 or row.reference_level not in levels:
+        return None
+    other = next(level for level in levels if level != row.reference_level)
+    return Contrast(f"{name} at {other} compared with {row.reference_level}", 1.0, event_rate)
+
+
+def exposure_contrasts(ctx: RunContext, ws: Workspace) -> dict[str, Contrast | None]:
+    """For each hypothesis with a causal claim, the contrast of its main program (None when the
+    rows cannot be rebuilt). The E-value is stated on this contrast."""
+    plan, found = plan_of(ws), {}
+    for hypothesis in plan.hypotheses:
+        if hypothesis["claim_type"] != "causal":
+            continue
+        slot = programs.slot_of(plan, hypothesis["program"]["experiment_id"])
+        found[hypothesis["id"]] = None
+        if slot is None:
+            continue
+        try:
+            program, card = programs.resolve(ctx, ws, slot)
+            data = held(ctx, ws)
+        except (DataUnavailable, programs.NotDerived):
+            continue
+        analysis = prepare(
+            program,
+            card,
+            data.primary,
+            programs.seed_of(ws, slot),
+            part_rows(data.labels, names.CONFIRMATION),
+        )
+        if not isinstance(analysis, str):
+            found[hypothesis["id"]] = _contrast(analysis)
+    return found
+
+
+def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = None) -> None:
+    """Verdicts of the main programs, the forks and the validations; flags; grades; E-values.
+    ``contrasts`` holds the exposure contrast of each causal hypothesis (``exposure_contrasts``);
+    a hypothesis without one gets an E-value gap."""
     plan = plan_of(ws)
     results = handoff.all_results(ws)
     verdicts = judge(plan, results)
@@ -142,6 +224,11 @@ def judge_results(ws: Workspace) -> None:
         if r.get("kind") == programs.FORK
     ]
     validations = [fork_verdict(plan, r) for r in results.values() if r.get("kind") == "validation"]
+    snapshot = snapshot_of(ws)
+    unmet = {
+        v["hypothesis_id"]: failed_musts(snapshot, hypothesis_of(plan, v["hypothesis_id"]) or {})
+        for v in verdicts
+    }
     raised: dict[str, list[str]] = {}
     for verdict in verdicts:
         hid = verdict["hypothesis_id"]
@@ -161,7 +248,17 @@ def judge_results(ws: Workspace) -> None:
             control,
             verdict["alpha"],
         )
+        if depends_on_adjustment(
+            results.get(verdict["experiment_id"]), adjustment_comparisons(plan, hid, results)
+        ):
+            verdict["flags"].append(ADJUSTMENT_DEPENDENT)
         raised[hid] = verdict["flags"]
+        next_step_after_flags(verdict)
+        next_step_after_failed_musts(verdict, unmet[hid])
+    sensitivity = sesoi_sensitivity(plan, results, verdicts)
+    for verdict in verdicts:
+        if verdict["hypothesis_id"] in sensitivity:
+            verdict["sesoi_sensitivity"] = sensitivity[verdict["hypothesis_id"]]
     mains = {v["experiment_id"] for v in verdicts}
     grades: dict[str, Any] = {}
     for verdict in [*verdicts, *forks, *validations]:
@@ -169,14 +266,29 @@ def judge_results(ws: Workspace) -> None:
         exploratory = (
             verdict["experiment_id"] not in mains or hypothesis.get("label") == "exploratory"
         )
+        limitation = (
+            limitation_of(results.get(f"{verdict['hypothesis_id']}-sensitivity"))
+            if verdict["experiment_id"] in mains
+            else None
+        )
         grades[verdict["experiment_id"]] = grade(
-            verdict["verdict"], verdict.get("flags") or [], True, exploratory
+            verdict["verdict"],
+            verdict.get("flags") or [],
+            True,
+            exploratory,
+            limitations=[limitation] if limitation else (),
+            failed_musts=unmet[verdict["hypothesis_id"]]
+            if verdict["experiment_id"] in mains
+            else (),
         )
     evalues = {}
     for hypothesis in plan.hypotheses:
         result = results.get(hypothesis["program"]["experiment_id"]) or {}
         evalues[hypothesis["id"]] = confounding_evalue(
-            result.get("estimate"), result.get("outcome_sd"), hypothesis["claim_type"]
+            result.get("estimate"),
+            result.get("outcome_sd"),
+            hypothesis["claim_type"],
+            (contrasts or {}).get(hypothesis["id"]),
         )
     put(ws, "verdicts", [*verdicts, *forks, *validations])
     put(ws, "flags", raised)
@@ -189,7 +301,7 @@ def rerun(ctx: RunContext, ws: Workspace) -> None:
     plan, reruns = plan_of(ws), {}
     receipts = programs.receipts(ws)
     posted = mapping(ws, "results")
-    for slot in programs.slots(plan):
+    for slot in programs.slots(plan, sensitivity=True):
         if slot.entry_id not in receipts:
             continue
         try:
@@ -202,8 +314,39 @@ def rerun(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "replicator", replicator_report(handoff.package_of(ws), reruns))
 
 
+def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
+    """Mark the verdict of each hypothesis whose claim earlier runs on this dataset file already
+    unsealed, with their count and run ids. A first run is left as it is. The label changes no
+    verdict, flag, grade or next step."""
+    prior = ctx.request.inputs
+    if not prior.prior_unseals:
+        return
+    plan = plan_of(ws)
+    mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
+    unreadable = prior.earlier_runs("")
+    verdicts = listing(ws, "verdicts")
+    for verdict in verdicts:
+        if verdict["experiment_id"] not in mains:
+            continue
+        key = (hypothesis_of(plan, verdict["hypothesis_id"]) or {}).get("claim_key", "")
+        label: dict[str, Any] = {}
+        if earlier := prior.earlier_runs(key) if key else None:
+            label |= {
+                "claim_key": key,
+                "earlier_runs": earlier.count,
+                "run_ids": earlier.run_ids,
+            }
+        if unreadable is not None:
+            label["unreadable_run_ids"] = unreadable.run_ids
+        if label:
+            verdict["not_fresh"] = label
+    put(ws, "verdicts", verdicts)
+
+
 def derive(ctx: RunContext, ws: Workspace) -> None:
     """Everything that follows from the released results, in order."""
     validate_externally(ctx, ws)
-    judge_results(ws)
+    judge_results(ws, exposure_contrasts(ctx, ws))
+    label_not_fresh(ctx, ws)
     rerun(ctx, ws)
+    screen_exposures(ctx, ws)

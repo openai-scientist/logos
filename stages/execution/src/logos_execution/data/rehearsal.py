@@ -93,11 +93,11 @@ def extend_card(
 
     The hypothesis's card holds only the variables of its program. A column outside it (the
     negative control outcome, a modifier of the exploration) is described by one more
-    ``relations`` release over that column alone, with the population of the hypothesis's logged
-    release and nothing related, answered by the same table operation. Its description is
-    merged into a copy of the card; the other variables are unchanged. A card that describes
-    the column already comes back as it is with no release. Raises ``ValueError`` with a plain
-    reason when the snapshot does not describe the column or the table cannot answer."""
+    ``relations`` release over that column alone, with the population and the rows of the
+    hypothesis's logged release and nothing related, answered by the same table operation. Its
+    description is merged into a copy of the card; the other variables are unchanged. A card that
+    describes the column already comes back as it is with no release. Raises ``ValueError`` with a
+    plain reason when the snapshot does not describe the column or the table cannot answer."""
     if card.variable(column) is not None:
         return card, None
     row = next((r for r in snapshot.dictionary if r.get("column") == column), None)
@@ -118,6 +118,7 @@ def extend_card(
         "population": list(logged.get("population") or []),
         "min_cell": _min_cell(release, min_cell)[0],
         "max_levels": logged.get("max_levels", 30),
+        **({"rows": logged["rows"]} if logged.get("rows") else {}),
     }
     answer = _ask(args, primary_frame)
     if "error" in answer:

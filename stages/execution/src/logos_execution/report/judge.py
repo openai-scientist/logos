@@ -14,17 +14,58 @@ from typing import Any
 from logos_analysis.multiplicity import holm
 from logos_contract.handoff import AnalysisPlan
 
+from logos_execution.report.claims import FailedMust
+
 _PLACEHOLDER = re.compile(r"\{\{ref:([^}]*)\}\}")
 # Rows that are never matched by their conditions: the first two are fallbacks, the third is the
 # row of a result without an estimate.
 _UNMATCHED_KEYS = ("never", "otherwise", "estimate_available")
-GATE_CLOSED = (
-    "gate closed: the primary hypothesis is not supported, so this hypothesis is not adjusted "
-    "and cannot be called significant"
+HOLM = "Holm across the family of {n} hypotheses adjusts this p value"
+NO_ADJUSTMENT = "judged by its own p value, with no Holm adjustment"
+#: A flag that changes a ``write_paper`` next step, strongest first, with the step and the reason.
+#: A negative control outcome that the exposure should not touch is associated with it, so the
+#: design carries a bias that a new test of the same design would repeat: the plan changes. A fork
+#: that reaches another verdict shows that the answer depends on an analysis choice; choosing the
+#: choice by its result would add a path, so the locked plan is tested again on new rows.
+_FLAG_NEXT_STEP = (
+    (
+        "negative_control_associated",
+        "revise_plan",
+        "the negative control outcome is associated with the exposure, so the design carries a "
+        "bias that a new test of the same design would repeat",
+    ),
+    (
+        "not_robust",
+        "replicate",
+        "a robustness fork reaches another verdict, so the answer depends on an analysis choice "
+        "that only a new test of the locked plan on new rows can settle",
+    ),
 )
-GATE_OPEN = "gate open: the primary hypothesis is supported, so Holm adjusts this p value"
-PRIMARY = "primary hypothesis, tested at its own alpha"
-NO_GATE = "judged by its own p value, with no gate"
+
+
+#: The flag for a result that moves with the adjustment set. It is a comparison, never the
+#: verdict: a fork with no covariates differs by design when the adjustment matters, so the flag
+#: changes neither the next step nor the grade.
+ADJUSTMENT_DEPENDENT = "adjustment_dependent"
+#: The key code gives a comparison fork in the plan (see the experiment design stage).
+COMPARISON = "comparison"
+
+#: A fork on another scale: the sentence code writes, as no margin can be named in it.
+OWN_SCALE = (
+    "On its own scale ({metric}) this robustness check gives {value} with interval [{low}, "
+    "{high}] and p value {p}. The margin of the main program is on another scale, so only the p "
+    "value and the sign are read."
+)
+_AN_EFFECT = "an_effect"
+_NOT_SHOWN = "not_shown"
+#: What each verdict says once no margin can be read.
+_WITHOUT_MARGIN = {
+    "supported": "predicted",
+    "contradicted": "opposite",
+    "trivial": _AN_EFFECT,
+    "equivalent": _NOT_SHOWN,
+    "inconclusive": _NOT_SHOWN,
+}
 
 
 def _direction(rule: Mapping[str, Any]) -> str:
@@ -53,6 +94,7 @@ def _facts(estimate: Mapping[str, Any], rule: Mapping[str, Any], p_below: bool) 
         "interval_within_sesoi": has_margin and -sesoi < low and high < sesoi,
         "equivalence_interval_within_sesoi": has_margin and -sesoi < low90 and high90 < sesoi,
         "interval_outside_sesoi": has_margin and (low > sesoi or high < -sesoi),
+        "equivalence_interval_outside_sesoi": has_margin and (low90 > sesoi or high90 < -sesoi),
     }
 
 
@@ -93,6 +135,8 @@ def _fill(
             return f"{estimate['value']:.3g}"
         if field == "interval":
             return f"[{estimate['ci_low']:.3g}, {estimate['ci_high']:.3g}]"
+        if field == "interval90":
+            return f"[{estimate['ci90_low']:.3g}, {estimate['ci90_high']:.3g}]"
         if field == "p_value":
             return f"{estimate['p_value']:.3g}"
         return None
@@ -156,12 +200,17 @@ def _verdict(
     }
 
 
+def _family_size(plan: AnalysisPlan) -> int:
+    return len(plan.family_structure["order"])
+
+
 def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
     """One verdict per hypothesis of the family, in family order.
 
-    The primary is tested at its own alpha with its own p. The secondaries are adjusted by Holm
-    only when the primary is supported; otherwise each is judged as not below alpha, with the
-    reason "gate closed". A secondary without a p keeps its place in the Holm family with p = 1.
+    Holm adjusts the p value of every hypothesis, the primary included, so no verdict depends on
+    the order of the family. The primary only carries the gate label ``primary`` and is reported
+    first; every other hypothesis carries ``open``. A hypothesis without a p keeps its place in the
+    Holm family with p = 1.
     """
     structure = plan.family_structure
     order = list(structure["order"])
@@ -175,36 +224,68 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
         estimate = (result_of(hid) or {}).get("estimate")
         return None if estimate is None else estimate["p_value"]
 
+    raw = [own_p(hid) if own_p(hid) is not None else 1.0 for hid in order]
+    adjusted = dict(zip(order, holm(raw), strict=True))
+    reason = HOLM.format(n=len(order))
     verdicts: dict[str, dict[str, Any]] = {}
-    p_primary = own_p(primary)
-    verdicts[primary] = _verdict(
-        hypotheses[primary],
-        hypotheses[primary]["program"]["experiment_id"],
-        result_of(primary),
-        p_adjusted=p_primary,
-        p_below=p_primary is not None and p_primary < hypotheses[primary]["decision_rule"]["alpha"],
-        gate="primary",
-        reason=PRIMARY,
-    )
-    gate_open = verdicts[primary]["verdict"] == "supported"
-    secondaries = [hid for hid in order if hid != primary]
-    adjusted: dict[str, float] = {}
-    if gate_open and secondaries:
-        raw = [own_p(hid) if own_p(hid) is not None else 1.0 for hid in secondaries]
-        adjusted = dict(zip(secondaries, holm(raw), strict=True))
-    for hid in secondaries:
-        alpha = hypotheses[hid]["decision_rule"]["alpha"]
-        p_adj = adjusted.get(hid) if own_p(hid) is not None else None
+    for hid in order:
+        p_adj = adjusted[hid] if own_p(hid) is not None else None
         verdicts[hid] = _verdict(
             hypotheses[hid],
             hypotheses[hid]["program"]["experiment_id"],
             result_of(hid),
             p_adjusted=p_adj,
-            p_below=gate_open and p_adj is not None and p_adj < alpha,
-            gate="open" if gate_open else "closed",
-            reason=GATE_OPEN if gate_open else GATE_CLOSED,
+            p_below=p_adj is not None and p_adj < hypotheses[hid]["decision_rule"]["alpha"],
+            gate="primary" if hid == primary else "open",
+            reason=reason,
         )
     return [verdicts[hid] for hid in order]
+
+
+def _with_sesoi(plan: AnalysisPlan, hypothesis_id: str, factor: float) -> AnalysisPlan:
+    """The plan with the SESOI of one hypothesis times ``factor`` and everything else as it is."""
+    changed = [
+        {
+            **h,
+            "decision_rule": {**h["decision_rule"], "sesoi": h["decision_rule"]["sesoi"] * factor},
+        }
+        if h["id"] == hypothesis_id
+        else h
+        for h in plan.hypotheses
+    ]
+    return plan.model_copy(update={"hypotheses": changed})
+
+
+def sesoi_sensitivity(
+    plan: AnalysisPlan,
+    results: Mapping[str, Mapping[str, Any]],
+    verdicts: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """For each confirmatory hypothesis with a SESOI and an estimate, the verdict the same judge
+    gives at half and at double its SESOI, with every other input fixed. ``stable`` is whether both
+    equal the verdict at the planned SESOI. It never changes that verdict."""
+    found: dict[str, dict[str, Any]] = {}
+    hypotheses = _hypotheses(plan)
+    for verdict in verdicts:
+        hid = verdict["hypothesis_id"]
+        rule = hypotheses[hid]["decision_rule"]
+        if (
+            hypotheses[hid].get("label") == "exploratory"
+            or rule.get("sesoi") is None
+            or verdict["verdict"] == "not_computed"
+        ):
+            continue
+        moved = {}
+        for name, factor in (("half", 0.5), ("double", 2.0)):
+            judged = judge(_with_sesoi(plan, hid, factor), results)
+            moved[name] = next(v["verdict"] for v in judged if v["hypothesis_id"] == hid)
+        found[hid] = {
+            **moved,
+            "half_sesoi": rule["sesoi"] * 0.5,
+            "double_sesoi": rule["sesoi"] * 2.0,
+            "stable": all(v == verdict["verdict"] for v in moved.values()),
+        }
+    return found
 
 
 def fork_verdict(
@@ -219,33 +300,142 @@ def fork_verdict(
 
     A fork is judged by the same decision as its main program, so that it differs from it only
     through the analysis choice it varies. ``gate`` is the gate state of its main program
-    ("primary", "open", "closed" or "none"). When it is closed, the fork's p is not below alpha
-    either. The fork's p is multiplied by ``adjustment`` (the main program's adjusted p over its
-    own p, from ``main_adjustment``), capped at 1, before the comparison with alpha; the label and
-    the reason follow the gate, not the factor."""
+    ("primary", "open" or "none"). The fork's p is multiplied by ``adjustment`` (the main
+    program's adjusted p over its own p, from ``main_adjustment``), capped at 1, before the
+    comparison with alpha. A fork of a main program is labelled ``open`` and gives the Holm
+    reason; a replication result (``none``) is judged by its own p."""
     hypothesis = _hypotheses(plan)[result["hypothesis_id"]]
     estimate = result.get("estimate")
     alpha = hypothesis["decision_rule"]["alpha"]
     p = None if estimate is None else estimate["p_value"]
     adjusted = None if p is None else min(1.0, p * adjustment)
-    closed = gate == "closed"
-    label = gate if gate in ("open", "closed") else "none"
-    return _verdict(
-        hypothesis,
+    adjusts = gate in ("primary", "open")
+    own_scale = estimate is not None and _on_another_scale(plan, hypothesis, result)
+    verdict = _verdict(
+        {**hypothesis, "decision_rule": {**hypothesis["decision_rule"], "sesoi": None}}
+        if own_scale
+        else hypothesis,
         result["experiment_id"],
         result,
-        p_adjusted=None if closed else adjusted,
-        p_below=not closed and adjusted is not None and adjusted < alpha,
-        gate=label,
-        reason={"closed": GATE_CLOSED, "open": GATE_OPEN}.get(label, NO_GATE),
+        p_adjusted=adjusted,
+        p_below=adjusted is not None and adjusted < alpha,
+        gate="open" if adjusts else "none",
+        reason=HOLM.format(n=_family_size(plan)) if adjusts else NO_ADJUSTMENT,
+    )
+    if _is_comparison(plan, result):
+        verdict[COMPARISON] = True
+    if own_scale:
+        verdict["own_scale"] = True
+        verdict["unresolved"] = []
+        verdict["statement"] = OWN_SCALE.format(
+            metric=estimate["metric"],
+            value=f"{estimate['value']:.3g}",
+            low=f"{estimate['ci_low']:.3g}",
+            high=f"{estimate['ci_high']:.3g}",
+            p=f"{estimate['p_value']:.3g}",
+        )
+    return verdict
+
+
+def _plan_fork(plan: AnalysisPlan, hid: str, experiment_id: str) -> Mapping[str, Any] | None:
+    forks = (plan.robustness.get(hid) or {}).get("forks") or []
+    return next(
+        (f for f in forks if (f.get("program") or {}).get("experiment_id") == experiment_id), None
     )
 
 
+def _is_comparison(plan: AnalysisPlan, result: Mapping[str, Any]) -> bool:
+    fork = _plan_fork(plan, result["hypothesis_id"], result["experiment_id"])
+    return bool(fork and fork.get(COMPARISON))
+
+
+def adjustment_comparisons(
+    plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
+) -> list[tuple[str, Mapping[str, Any]]]:
+    """The comparison forks of ``hid`` that have a result, as (name, result) in plan order."""
+    forks = (plan.robustness.get(hid) or {}).get("forks") or []
+    return [
+        (f["name"], results[f["program"]["experiment_id"]])
+        for f in forks
+        if f.get(COMPARISON) and f["program"]["experiment_id"] in results
+    ]
+
+
+def depends_on_adjustment(
+    main_result: Mapping[str, Any] | None,
+    comparisons: Sequence[tuple[str, Mapping[str, Any]]],
+) -> bool:
+    """Whether a computed comparison fork has the other sign than the planned set, or an estimate
+    outside the interval of the planned set. A fork or a main program without an estimate is no
+    evidence either way."""
+    main = (main_result or {}).get("estimate")
+    if main is None:
+        return False
+    for _, result in comparisons:
+        other = result.get("estimate")
+        if other is None:
+            continue
+        if (
+            other["value"] * main["value"] < 0
+            or not main["ci_low"] <= other["value"] <= main["ci_high"]
+        ):
+            return True
+    return False
+
+
+def _on_another_scale(
+    plan: AnalysisPlan, hypothesis: Mapping[str, Any], result: Mapping[str, Any]
+) -> bool:
+    """True for a fork whose number cannot be held against the margin of its main program: it
+    has another metric, or it changes the exposure, the outcome or how either is transformed."""
+    forks = (plan.robustness.get(hypothesis["id"]) or {}).get("forks") or []
+    fork = next(
+        (
+            f["program"]
+            for f in forks
+            if (f.get("program") or {}).get("experiment_id") == result["experiment_id"]
+        ),
+        None,
+    )
+    if fork is None:
+        return False
+    main = hypothesis["program"]
+    metric = hypothesis["decision_rule"].get("metric")
+    return (
+        (bool(metric) and result["estimate"]["metric"] != metric)
+        or fork["exposure"] != main["exposure"]
+        or fork["outcome"] != main["outcome"]
+        or _scale_transforms(fork, main) != _scale_transforms(main, main)
+    )
+
+
+def _scale_transforms(program: Mapping[str, Any], main: Mapping[str, Any]) -> list[Any]:
+    """The transforms of ``program`` that write the exposure or the outcome of ``main``."""
+    columns = {*main["exposure"], *main["outcome"]}
+    return [
+        t
+        for t in program.get("transforms") or []
+        if (t.get("into") in columns) or (not t.get("into") and columns & set(t["variables"]))
+    ]
+
+
+def _disagrees(fork: Mapping[str, Any], main_verdict: str) -> bool:
+    """Whether a computed fork reaches another conclusion. A fork on another scale has no margin,
+    so it can only say that an effect has the predicted sign, the opposite sign or is not shown;
+    it is compared with its main program on that alone."""
+    if not fork.get("own_scale"):
+        return fork["verdict"] != main_verdict
+    main_says = _WITHOUT_MARGIN.get(main_verdict, main_verdict)
+    says = _WITHOUT_MARGIN.get(fork["verdict"], fork["verdict"])
+    if main_says == _AN_EFFECT:  # a real effect inside the margin: its sign is not in the verdict
+        return says == _NOT_SHOWN
+    return says != main_says
+
+
 def main_adjustment(verdict: Mapping[str, Any]) -> float:
-    """The factor that took a main program's p to its adjusted p: 1 for a primary, a closed gate
-    or a program without a p."""
+    """The factor that took a main program's p to its adjusted p: 1 for a program without a p."""
     p, adjusted = verdict.get("p"), verdict.get("p_adjusted")
-    if verdict["gate"] != "open" or not p or adjusted is None:
+    if not p or adjusted is None:
         return 1.0
     return max(1.0, adjusted / p)
 
@@ -274,15 +464,17 @@ def flags(
 ) -> list[str]:
     """The flags of one hypothesis. ``forks`` are verdicts from ``fork_verdict`` and
     ``negative_control`` is the control program's result; entries of another hypothesis are
-    ignored. A flag never changes the verdict. A fork that was not computed is no evidence either
-    way, so it does not raise ``not_robust``. The permutation p cannot be below the result's
-    ``permutation_floor``; when that is not below alpha, the two p values cannot be compared and
-    ``permutation_disagrees`` is not raised."""
+    ignored. A flag never changes the verdict. A comparison fork (a set of covariates that code
+    adds) raises no ``not_robust``; ``depends_on_adjustment`` reads it. A fork that was not
+    computed is no evidence either way, so it does not raise ``not_robust``. The permutation p
+    cannot be below the result's ``permutation_floor``; when that is not below alpha, the two p
+    values cannot be compared and ``permutation_disagrees`` is not raised."""
     raised: list[str] = []
     if any(
         f["hypothesis_id"] == hypothesis_id
+        and not f.get(COMPARISON)
         and f["verdict"] != "not_computed"
-        and f["verdict"] != main_verdict
+        and _disagrees(f, main_verdict)
         for f in forks
     ):
         raised.append("not_robust")
@@ -309,3 +501,38 @@ def flags(
     if (main_result or {}).get("fallback") is not None:
         raised.append("fallback_used")
     return raised
+
+
+def next_step_after_flags(verdict: dict[str, Any]) -> None:
+    """Change ``next_step`` of a main verdict whose flags say that the paper is not the next step.
+
+    Only a ``write_paper`` step changes: the first flag of ``_FLAG_NEXT_STEP`` that the verdict
+    carries sets the step, and ``next_step_note`` keeps the table's step and the reason. The
+    verdict, the flags and the grade do not change, and the run still ends."""
+    if verdict.get("next_step") != "write_paper":
+        return
+    for flag, step, why in _FLAG_NEXT_STEP:
+        if flag in (verdict.get("flags") or []):
+            verdict["next_step_note"] = (
+                f"the table of the hypothesis gives write_paper; the flag {flag} changes it to "
+                f"{step}: {why}"
+            )
+            verdict["next_step"] = step
+            return
+
+
+def next_step_after_failed_musts(verdict: dict[str, Any], failed: Sequence[FailedMust]) -> None:
+    """Change ``next_step`` of a main verdict when a requirement of an earlier stage failed.
+
+    Only a ``write_paper`` step changes, to ``replicate``: a step that the flags already changed
+    stays. ``next_step_note`` names the kinds that failed. The verdict word, the statement and
+    the gate do not change, and the run still ends."""
+    if not failed or verdict.get("next_step") != "write_paper":
+        return
+    kinds = ", ".join(must.kind for must in failed)
+    verdict["next_step_note"] = (
+        f"the table of the hypothesis gives write_paper; the failed requirement {kinds} changes "
+        "it to replicate: the claim rests on a requirement of an earlier stage that was not met, "
+        "so only a new test that meets it can settle the claim"
+    )
+    verdict["next_step"] = "replicate"

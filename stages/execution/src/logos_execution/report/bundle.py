@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -27,11 +28,74 @@ def _next_step(primary: Mapping[str, Any] | None) -> tuple[NextStepKind | None, 
         return None, f"the next step {raw!r} of the primary hypothesis is not a known kind"
 
 
+#: The type of a deviation that code recorded, by the start of its ``what``. A deviation that the
+#: agent reported has the type ``reported``: code cannot classify its words.
+_DEVIATION_TYPES = (("result of ", "result_not_used"), ("rerun of ", "technical_rerun"))
+_DEVIATION_EFFECT = {
+    "result_not_used": "the released result was left out, so the program is judged not computed",
+    "technical_rerun": "the program was computed again from the locked plan; the rerun's result "
+    "is the one used",
+}
+
+
+def _plan_wording(plan: AnalysisPlan) -> dict[str, tuple[str, str]]:
+    """Each id a deviation can name -> (hypothesis id, the locked wording of that part of the
+    plan): the statement of a hypothesis and of its main program, the change a fork makes, the
+    reason of a negative control."""
+    found: dict[str, tuple[str, str]] = {}
+    for hypothesis in plan.hypotheses:
+        hid = hypothesis["id"]
+        found[hid] = found[hypothesis["program"]["experiment_id"]] = (hid, hypothesis["statement"])
+        robustness = plan.robustness.get(hid) or {}
+        for fork in robustness.get("forks") or []:
+            found[fork["program"]["experiment_id"]] = (hid, fork["change"])
+        control = robustness.get("negative_control") or {}
+        if control.get("reason"):
+            found[f"{hid}-negative-control"] = (hid, control["reason"])
+    return found
+
+
+def _describe_deviation(
+    entry: Mapping[str, Any],
+    wording: Mapping[str, tuple[str, str]],
+    verdicts: Mapping[str, Mapping[str, Any]],
+    grades: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """A deviation with its type, the locked wording of every plan part it names and what code
+    knows of its effect: the verdict and grade of each hypothesis it touches. The parts are the
+    plan ids found in ``what``; an entry that names none says so."""
+    described = dict(entry)
+    what = str(entry.get("what") or "")
+    if not what:
+        described.setdefault("type", str(entry.get("kind") or "reported"))
+        return described
+    kind = next((t for start, t in _DEVIATION_TYPES if what.startswith(start)), "reported")
+    named = [i for i in wording if re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", what)]
+    touched = sorted({wording[i][0] for i in named})
+    described["type"] = kind
+    described["original"] = (
+        " | ".join(f"{i}: {wording[i][1]}" for i in named)
+        if named
+        else "no plan id is named, so no locked wording is attached"
+    )
+    effect = _DEVIATION_EFFECT.get(kind, "")
+    reached = [
+        f"{hid} has verdict {verdicts[hid]['verdict']} and grade {grades[hid]['grade']}"
+        for hid in touched
+        if hid in verdicts and hid in grades
+    ]
+    described["impact"] = (
+        "; ".join(part for part in [effect, *reached] if part)
+        or "no hypothesis is named, so the entry does not say which verdict it touches"
+    )
+    return described
+
+
 def _robustness(
     verdicts: Sequence[Mapping[str, Any]],
     results: Mapping[str, Mapping[str, Any]],
     main_ids: set[str],
-    evalues: Mapping[str, Mapping[str, float] | None],
+    evalues: Mapping[str, Mapping[str, Any] | None],
     dry_runs: Mapping[str, Mapping[str, Any]],
     post_hoc: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -68,8 +132,26 @@ def _robustness(
                     "associated": "negative_control_associated" in flags_of.get(hid, []),
                 }
             )
+        if result.get("kind") == "sensitivity":
+            entries.append(
+                {
+                    "kind": "missing_data_sensitivity",
+                    "hypothesis_id": result["hypothesis_id"],
+                    **result["sensitivity"],
+                }
+            )
     for hid, evalue in evalues.items():
-        if evalue is not None:
+        if evalue is None:
+            continue
+        if "gap" in evalue:
+            entries.append(
+                {
+                    "kind": "confounding_evalue_gap",
+                    "hypothesis_id": hid,
+                    "reason": evalue["gap"],
+                }
+            )
+        else:
             entries.append({"kind": "confounding_evalue", "hypothesis_id": hid, **evalue})
     for experiment_id in sorted(main_ids):
         variables = (dry_runs.get(experiment_id) or {}).get("variables")
@@ -91,7 +173,7 @@ def build_bundle(
     verdicts: Sequence[Mapping[str, Any]],
     results: Mapping[str, Mapping[str, Any]],
     grades: Mapping[str, Mapping[str, Any]],
-    evalues: Mapping[str, Mapping[str, float] | None],
+    evalues: Mapping[str, Mapping[str, Any] | None],
     dry_runs: Mapping[str, Mapping[str, Any]],
     figures: Sequence[Mapping[str, Any]],
     package: Mapping[str, Any],
@@ -101,6 +183,7 @@ def build_bundle(
     tried_ledger: Sequence[Mapping[str, Any]],
     candidates: Sequence[LaneCandidate],
     post_hoc: Sequence[Mapping[str, Any]] = (),
+    screen: Mapping[str, Any] | None = None,
 ) -> EvidenceBundle:
     """Fill every field of the bundle.
 
@@ -115,9 +198,12 @@ def build_bundle(
     mains = [v for v in verdicts if v["experiment_id"] in main_ids]
     primary = next((v for v in mains if v["gate"] == "primary"), None)
     next_step, why = _next_step(primary)
-    deviations = [dict(entry) for entry in deviation_log]
+    wording = _plan_wording(plan)
+    verdict_of = {v["hypothesis_id"]: v for v in mains}
+    grades_of = {v["hypothesis_id"]: grades[v["experiment_id"]] for v in mains}
+    deviations = [_describe_deviation(e, wording, verdict_of, grades_of) for e in deviation_log]
     if why is not None:
-        deviations.append({"kind": "next_step", "reason": why})
+        deviations.append({"kind": "next_step", "type": "next_step", "reason": why})
     return EvidenceBundle(
         id=bundle_id,
         version=version,
@@ -134,7 +220,13 @@ def build_bundle(
             for eid, result in sorted(results.items())
             if result.get("kind") in ("main", "fork")
             for d in result.get("diagnostics") or []
-        ],
+        ]
+        + [
+            {"kind": "missingness_by_arm", **found}
+            for eid in sorted(main_ids)
+            if (found := (dry_runs.get(eid) or {}).get("missingness"))
+        ]
+        + ([] if screen is None else [{"kind": "exposure_screen", **screen}]),
         robustness=_robustness(verdicts, results, main_ids, evalues, dry_runs, post_hoc),
         deviation_log=deviations,
         tried_ledger=[dict(entry) for entry in tried_ledger],

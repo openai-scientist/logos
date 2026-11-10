@@ -2,7 +2,8 @@ import numpy as np
 import pytest
 
 from logos_execution.data.candidates import confirm, replicate, untouched
-from tests.data.builders import program, survey, survey_card
+from logos_execution.data.subgroups import interaction_scan
+from tests.data.builders import clustered, program, survey, survey_card
 
 ALPHA = 0.05
 MOST = 3
@@ -61,6 +62,25 @@ def test_a_fake_candidate_is_rarely_confirmed():
         for seed in range(40)
     )
     assert hits <= 6
+
+
+def test_a_fake_candidate_of_clustered_rows_is_rarely_confirmed_and_is_tested_by_units():
+    hits = 0
+    for seed in range(100):
+        frame = clustered(seed, clusters=60, size=20)
+        labels = np.random.default_rng(seed).random(len(frame)) < 0.5  # a split by row
+        scan = interaction_scan(
+            program(covariates=["age"]), survey_card(), frame, labels, "site", 5, seed
+        )
+        if not scan.cells:
+            continue
+        best = max(scan.cells, key=lambda c: abs(c.z))
+        candidate = _candidate(level=best.level, estimate=best.estimate)
+        test = confirm([candidate], frame, ~labels, ALPHA, seed, MOST)[0]
+        hits += test["tier"] == "reserve"
+    assert hits <= 15  # the same units in both parts keep it above 5%; by row it was above 40%
+    assert scan.unit_column == "school_id"
+    assert test["computed"] and test["z"] != 0
 
 
 def test_a_sign_that_disagrees_is_not_confirmed():
@@ -136,3 +156,30 @@ def test_confirm_accepts_the_json_of_the_program_and_the_card():
         "card": this["card"].model_dump(mode="json"),
     }
     assert confirm([as_json], frame, _half(4000), ALPHA, 1, MOST)[0]["tier"] == "reserve"
+
+
+def test_candidates_tested_by_earlier_runs_on_the_same_reserve_rows_raise_the_family():
+    frame = survey(n=4000, interaction=("s", 0.8), seed=7)
+
+    run_one = confirm([_candidate("s")], frame, _half(4000), ALPHA, 1, MOST)[0]
+    run_two = confirm([_candidate("s")], frame, _half(4000), ALPHA, 1, MOST, prior_reserve_tests=4)[
+        0
+    ]
+
+    assert run_one["p_one_sided"] == run_two["p_one_sided"]  # the same data, the same test
+    assert run_one["p_adjusted"] == pytest.approx(min(1.0, run_one["p_one_sided"] * MOST))
+    assert run_two["p_adjusted"] == pytest.approx(min(1.0, run_two["p_one_sided"] * (MOST + 4)))
+    assert run_two["p_adjusted"] > run_one["p_adjusted"]
+
+
+def test_a_candidate_that_passes_in_a_first_run_can_miss_the_bar_in_a_later_one():
+    frame = survey(n=4000, interaction=("s", 0.8), seed=7)
+    first = confirm([_candidate("s")], frame, _half(4000), ALPHA, 1, MOST)[0]
+    # a family so large that the same p can no longer pass
+    family = int(ALPHA / first["p_one_sided"]) + 2
+
+    later = confirm(
+        [_candidate("s")], frame, _half(4000), ALPHA, 1, MOST, prior_reserve_tests=family
+    )[0]
+
+    assert first["tier"] == "reserve" and later["tier"] is None

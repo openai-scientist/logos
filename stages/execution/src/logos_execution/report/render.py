@@ -42,6 +42,7 @@ _FLAG_WORDS = {
     "negative_control_associated": "the negative control outcome is associated with the exposure",
     "permutation_disagrees": "the permutation p value and the model p value disagree",
     "fallback_used": "a declared fallback was used",
+    "adjustment_dependent": "this result depends on the adjustment set",
 }
 
 
@@ -102,11 +103,46 @@ _ESTIMATE_HEADER = [
 ]
 
 
+def _sensitivity_lines(verdict: dict[str, Any], item: dict[str, Any]) -> list[str]:
+    """The sentence that says the verdict depends on the SESOI, with the values and verdicts; none
+    when the verdict holds at half and at double the SESOI (or none was computed)."""
+    moved = verdict.get("sesoi_sensitivity")
+    sesoi = (item.get("decision_rule") or {}).get("sesoi")
+    if not moved or moved["stable"] or sesoi is None:
+        return []
+    return [
+        "",
+        f"The verdict depends on the threshold: it is {verdict['verdict']} at the SESOI "
+        f"{sesoi:.3g}, {moved['half']} at half of it ({moved['half_sesoi']:.3g}) and "
+        f"{moved['double']} at double ({moved['double_sesoi']:.3g}).",
+    ]
+
+
+def _not_fresh_lines(verdict: dict[str, Any]) -> list[str]:
+    """Earlier runs on this dataset file that unsealed the claim; nothing on a first run."""
+    label = verdict.get("not_fresh")
+    if not label:
+        return []
+    lines = [""]
+    if label.get("earlier_runs"):
+        lines.append(
+            f"Not fresh: {fmt(label['earlier_runs'])} earlier run(s) on this dataset file already "
+            f"unsealed {label['claim_key']} ({fmt(label['run_ids'])})."
+        )
+    if label.get("unreadable_run_ids"):
+        lines.append(
+            "Earlier run(s) on this dataset file unsealed results whose claims could not be read "
+            f"({fmt(label['unreadable_run_ids'])}), so this claim may not be fresh."
+        )
+    return lines
+
+
 def _hypothesis_lines(
     verdict: dict[str, Any],
     result: dict[str, Any],
     grade: dict[str, Any],
     item: dict[str, Any],
+    comparisons: list[str] | None = None,
 ) -> list[str]:
     hid = verdict["hypothesis_id"]
     flags = verdict.get("flags") or []
@@ -125,6 +161,9 @@ def _hypothesis_lines(
         _ESTIMATE_HEADER,
         [_estimate_row(verdict["experiment_id"], result.get("estimate"), verdict["p_adjusted"])],
     )
+    lines += comparisons or []
+    lines += _sensitivity_lines(verdict, item)
+    lines += _not_fresh_lines(verdict)
     if result.get("not_computed"):
         lines += ["", f"Not computed: {result['not_computed']}"]
     if result.get("fallback") is not None:
@@ -149,9 +188,52 @@ def _hypothesis_lines(
         )
     lines += ["", "Points lost:"]
     lines += [f"- {reason}" for reason in grade["reasons"]] or ["- none"]
+    if grade.get("failed_musts"):
+        lines += ["", "Requirements of earlier stages not met:"]
+        lines += [
+            f"- {must['kind']} ({must['source']}): {must['reason']}"
+            for must in grade["failed_musts"]
+        ]
     if verdict.get("unresolved"):
         lines += ["", f"Unresolved references in the statement: {fmt(verdict['unresolved'])}"]
     return [*lines, ""]
+
+
+def _set_line(label: str, covariates: list[str], estimate: dict[str, Any] | None) -> str:
+    size = f"{len(covariates)} covariate{'' if len(covariates) == 1 else 's'}"
+    if estimate is None:
+        return f"- {label} ({size}): not computed"
+    return (
+        f"- {label} ({size}): estimate {fmt(estimate['value'])}, {_LEVEL} interval "
+        f"[{fmt(estimate['ci_low'])}, {fmt(estimate['ci_high'])}]"
+    )
+
+
+def _adjustment_lines(
+    item: dict[str, Any], main: dict[str, Any], plan: AnalysisPlan, bundle: EvidenceBundle
+) -> list[str]:
+    """How the estimate moves under the adjustment sets code compared: one line for the planned set
+    and one for each comparison fork. Empty when the hypothesis has no comparison fork."""
+    forks = [
+        f
+        for f in (plan.robustness.get(item.get("id")) or {}).get("forks") or []
+        if f.get("comparison")
+    ]
+    if not forks:
+        return []
+    found = {e["experiment_id"]: e for e in bundle.robustness if e.get("kind") == "fork"}
+    lines = [
+        "",
+        "Adjustment sets (comparisons, never the verdict; a wide set may hold a mediator or a "
+        "collider):",
+        _set_line("Planned set", item["program"].get("covariates") or [], main.get("estimate")),
+    ]
+    for fork in forks:
+        entry = found.get(fork["program"]["experiment_id"]) or {}
+        lines.append(
+            _set_line(fork["name"], fork["program"].get("covariates") or [], entry.get("estimate"))
+        )
+    return lines
 
 
 def _by_name(variables: Any) -> list[tuple[str, dict[str, Any]]]:
@@ -159,6 +241,44 @@ def _by_name(variables: Any) -> list[tuple[str, dict[str, Any]]]:
     if isinstance(variables, dict):
         return sorted(variables.items())
     return sorted((row["name"], row) for row in variables)
+
+
+def _sensitivity_entry_lines(e: dict[str, Any]) -> list[str]:
+    """The missing-data sensitivity analysis of one hypothesis: what ran, the pooled estimates
+    beside the complete-case one, and the tipping point or why there is no analysis."""
+    hid = e["hypothesis_id"]
+    share = fmt(e.get("incomplete_share"))
+    if e.get("status") == "not_needed":
+        return [
+            f"- Missing-data sensitivity for {hid}: not run; the share of incomplete rows "
+            f"({share}) is not above the limit ({fmt(e.get('share_at'))})."
+        ]
+    if e.get("status") != "done":
+        return [f"- Missing-data sensitivity for {hid}: not available, gap: {fmt(e.get('gap'))}."]
+    case = e["complete_case"]
+    lines = [
+        f"- Missing-data sensitivity for {hid}: the share of incomplete rows is {share}. The "
+        f"complete-case estimate {fmt(case['estimate'])} stays the result. Below, "
+        f"{fmt(e['imputations'])} tables completed under missing at random, with the imputed "
+        "outcome shifted by the given number of standard deviations of the outcome "
+        f"({fmt(e['outcome_sd'])}), pooled with Rubin's rules:",
+        "",
+    ]
+    lines += _table(
+        ["Shift (sd)", "Estimate", "CI low", "CI high", "p"],
+        [
+            [row["delta_sd"], row["estimate"], row["ci_low"], row["ci_high"], row["p_value"]]
+            for row in e["grid"]
+        ],
+    )
+    lines.append("")
+    if e.get("tipping_point_sd") is not None:
+        lines.append(f"  Tipping point: {e['limitation']}.")
+    elif e.get("sesoi") is not None:
+        lines.append("  Tipping point: none in the grid.")
+    else:
+        lines.append(f"  Tipping point: none; gap: {fmt(e.get('gap'))}.")
+    return lines
 
 
 def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
@@ -194,13 +314,23 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
                 f"{'associated with the exposure' if e['associated'] else 'not associated'}."
             )
     for e in (e for e in entries if e.get("kind") == "confounding_evalue"):
+        scale = (
+            f"the contrast is {fmt(e['d'])} standard deviations of the outcome"
+            if e.get("d") is not None
+            else fmt(e.get("conversion"))
+        )
         lines.append(
             f"- Confounding E-value for {e['hypothesis_id']}: {fmt(e['point'])} for the estimate, "
-            f"{fmt(e['interval'])} for the interval limit nearest zero (the estimate is "
-            f"{fmt(e['d'])} standard deviations of the outcome). An unmeasured confounder would "
+            f"{fmt(e['interval'])} for the interval limit nearest zero. Contrast: "
+            f"{fmt(e.get('contrast'))} ({scale}). An unmeasured confounder would "
             "need a risk ratio at least this large with both the exposure and the outcome, "
             "beyond the measured covariates, to explain the estimate away."
         )
+    lines += [
+        f"- No confounding E-value for {e['hypothesis_id']}: {fmt(e['reason'])}."
+        for e in entries
+        if e.get("kind") == "confounding_evalue_gap"
+    ]
     missing = [
         [e["experiment_id"], name, cell.get("kind"), cell.get("missing")]
         for e in entries
@@ -211,6 +341,13 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
         lines += ["", "Missing cells among the rows each program kept after its filters:", ""]
         lines += _table(["Program", "Variable", "Kind", "Missing"], missing)
         lines.append("")
+    for d in bundle.diagnostics:
+        if d.get("kind") == "missingness_by_arm" and d.get("sentence"):
+            lines.append(f"- Missing data by exposure arm: {d['sentence']}")
+        if d.get("kind") == "missingness_by_arm" and d.get("covariate_sentence"):
+            lines.append(f"- Complete rows against incomplete rows: {d['covariate_sentence']}")
+    for e in (e for e in entries if e.get("kind") == "missing_data_sensitivity"):
+        lines += _sensitivity_entry_lines(e)
     for e in (e for e in entries if e.get("kind") == "post_hoc"):
         lines.append(f"- Post hoc (not part of the plan): {_pairs(e)}")
     return [*lines, ""]
@@ -234,11 +371,84 @@ def _candidate_cell(entry: dict[str, Any]) -> str:
     return f"{entry['candidate']}: {outcome}"
 
 
+_ICEMAN_ITEMS = (
+    ("timing", "When the modifier was measured"),
+    ("direction", "Direction hypothesised beforehand"),
+    ("prior_evidence", "Prior evidence"),
+    ("chance", "Chance"),
+    ("number_of_modifiers", "Number of modifiers"),
+    ("cut_points", "Cut points"),
+)
+
+
+def _iceman_lines(record: dict[str, Any] | None) -> list[str]:
+    """The credibility rating of a candidate in plain words, labelled as an adaptation."""
+    if not record:
+        return []
+    overall = record.get("overall")
+    lines = [
+        "  - Credibility of the modification, highest rating the form allows: "
+        f"{overall or 'not rated'}. {record['note']} {record['adaptation']}"
+    ]
+    lines += [
+        f"    - {label}: {item['rating']} ({item['comment']})"
+        for key, label in _ICEMAN_ITEMS
+        if (item := (record.get("items") or {}).get(key))
+    ]
+    return lines
+
+
+def _screen_lines(bundle: EvidenceBundle) -> list[str]:
+    """The exposure screen: what code tested, what stayed under the false discovery level, and
+    what became of it. The words are the exploration's: a candidate, never a verdict."""
+    found = next((d for d in bundle.diagnostics if d.get("kind") == "exposure_screen"), None)
+    if found is None:
+        return []
+    if not found.get("ran"):
+        return [
+            "Exposure screen: not run. " + "; ".join(found.get("gaps") or ["no reason recorded"]),
+            "",
+        ]
+    adjusted = "; ".join(
+        f"{outcome}: {', '.join(names) or 'nothing'}"
+        for outcome, names in (found.get("adjusted_for") or {}).items()
+    )
+    lines = [
+        "Exposure screen. After the unseal, code fitted each outcome of the plan on "
+        f"{fmt(found.get('exposures'))} other columns of the {fmt(found.get('rows'))} "
+        f"exploration rows with one fixed adjustment ({adjusted}). "
+        f"{fmt(found.get('tests'))} tests ran and {fmt(found.get('skipped'))} were skipped. "
+        "The false discovery rate was held at "
+        f"{fmt(found.get('level'))} (Benjamini-Hochberg), and a pair counted only with an effect "
+        f"above {fmt(found.get('margin'))} standard deviations of the outcome. It is post hoc: "
+        "no pair of the screen is a verdict.",
+        "",
+    ]
+    if listed := found.get("in_plan"):
+        lines.append(
+            "Pairs the plan already tests (listed, not candidates): "
+            + "; ".join(f"{p['exposure']} and {p['outcome']}" for p in listed)
+            + "."
+        )
+    shown = found.get("candidates") or []
+    lines += ["Screen candidates:" if shown else "Screen candidates: none."]
+    for c in shown:
+        result = c.get("result") or "no candidate card: the settings left no room"
+        lines.append(
+            f"- {c.get('card') or 'no card'}: {c['exposure']} and {c['outcome']} "
+            f"(estimate {fmt(c.get('estimate'))}, adjusted p {fmt(c.get('q_value'))}, "
+            f"n {fmt(c.get('n'))}): {result}."
+        )
+    return [*lines, ""]
+
+
 def _candidate_lines(bundle: EvidenceBundle) -> list[str]:
     lines = ["## Exploration", ""]
+    lines += _screen_lines(bundle)
     ledger = bundle.tried_ledger
     if not ledger:
-        lines += ["Nothing was tried.", ""]
+        screened = any(d.get("kind") == "exposure_screen" for d in bundle.diagnostics)
+        lines += ["No subgroup procedure was tried." if screened else "Nothing was tried.", ""]
     else:
         lines += [
             "Every procedure tried after the unseal, with its signal (the largest |z| of an "
@@ -289,6 +499,7 @@ def _candidate_lines(bundle: EvidenceBundle) -> list[str]:
         where = (
             f"{card['modifier']} = {card['level']}" if card.get("modifier") else candidate.claim_key
         )
+        measure = "association" if card.get("kind") == "screen" else "interaction"
         if card.get("direction"):
             where += f", {card['direction']}"
         lines.append(
@@ -296,10 +507,11 @@ def _candidate_lines(bundle: EvidenceBundle) -> list[str]:
         )
         if test.get("computed"):
             lines.append(
-                f"  - Test on held-back rows: n {fmt(test.get('n'))}, interaction "
+                f"  - Test on held-back rows: n {fmt(test.get('n'))}, {measure} "
                 f"{fmt(test.get('estimate'))}, one-sided p {fmt(test.get('p_one_sided'))}, "
                 f"adjusted p {fmt(test.get('p_adjusted'))}."
             )
+        lines += _iceman_lines(card.get("iceman"))
         replication = (card.get("confirmation") or {}).get("replication") or {}
         if replication.get("reason"):
             lines.append(f"  - Not replicated: {replication['reason']}.")
@@ -400,6 +612,9 @@ def _next_step_words(bundle: EvidenceBundle) -> str:
     if bundle.next_step is None:
         return "none; the primary hypothesis names no next step and the deviations list the reason."
     words = _NEXT_STEP_WORDS.get(bundle.next_step.value, bundle.next_step.value)
+    primary = next((v for v in bundle.verdicts if v.get("gate") == "primary"), {})
+    if primary.get("next_step_note"):
+        return f"{words} ({bundle.next_step.value}); {primary['next_step_note']}."
     return (
         f"{words} ({bundle.next_step.value}), the step the locked interpretation table gives "
         "the verdict of the primary hypothesis."
@@ -458,6 +673,12 @@ def results_md(bundle: EvidenceBundle, plan: AnalysisPlan) -> str:
             results.get(verdict["experiment_id"]) or {},
             bundle.grade[verdict["hypothesis_id"]],
             plan_items.get(verdict["hypothesis_id"]) or {},
+            _adjustment_lines(
+                plan_items.get(verdict["hypothesis_id"]) or {},
+                results.get(verdict["experiment_id"]) or {},
+                plan,
+                bundle,
+            ),
         )
     out += _robustness_lines(bundle)
     out += ["## Deviations", ""]

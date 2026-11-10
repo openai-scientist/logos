@@ -27,6 +27,7 @@ from logos_engine import EngineSpec
 from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
 
 from logos_execution import handoff, names
+from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
 from logos_execution.prelude import PRELUDE
@@ -48,8 +49,8 @@ The objects are "snapshot", "plan", "lock", "files", "lock_check", "rehearsal", 
 estimate), "drift" (programs whose rows differ from the plan by more than the tolerance),
 "envelope" (one receipt per posted program, or an error), "deviations", and after the unseal
 "unseal", "results", "verdicts", "flags", "grades", "evalues", "replication", "replicator",
-"ledger", "candidates" and "post_hoc". Read with read_object only what the item at hand needs;
-contract_status tells what is missing.
+"screen", "ledger", "candidates" and "post_hoc". Read with read_object only what the item at hand
+needs; contract_status tells what is missing.
 
 Order of work:
 - Before the unseal, an entry of the envelope with an error is repaired with rerun_program; a
@@ -58,6 +59,16 @@ Order of work:
 - request_unseal opens the results once the lock, the rehearsal and every posted program are in
   order. Code then judges, validates and reruns. A flag never changes a verdict; it lowers the
   grade. Do not argue with a verdict: report it.
+- Right after the unseal, code screens the table without a choice of yours. It fits each outcome of
+  the plan on every other column of the exploration rows that is a number or has two values (not
+  an identifier, not an outcome, not a column the dictionary places after the outcome), with the
+  same adjustment for every column: the covariates of that outcome. It holds the false discovery
+  rate at scan_fdr across all its tests (Benjamini-Hochberg), shared with the screens and scans
+  that earlier runs made on the same rows. A pair the plan already tests is listed, never a
+  candidate. Code proposes every other pair under that level with an effect above scan_margin
+  standard deviations of the outcome as a candidate while the settings leave room, and you cannot
+  drop one. Read the object "screen" and its candidates first. Its candidates take the same
+  confirm_candidates test as the others, and they are post hoc: never a verdict.
 - After the unseal, explore. Scan each hypothesis once without modifiers first: code then scans
   up to explore_max_modifiers categorical covariates of its main program (not its exposure,
   outcome or population filters), and the streak rule below does not end the exploration before
@@ -66,9 +77,11 @@ Order of work:
   the largest interaction of the exposure with a level of the modifiers, and the noise bar is
   what the same scan finds when the outcome carries no signal. Only a scan whose signal passes its
   bar is a surprise. Modifiers are categorical columns that are not the exposure, the outcome or a
-  population filter of the program; only linear families are scanned. Stop when the tool says to
-  stop: the settings cap the procedures and end the exploration after a streak of procedures
-  under their bar.
+  population filter of the program, and that the dictionary does not place after the exposure;
+  only linear families are scanned. A scan takes at most
+  explore_max_modifiers modifiers. A scan already in the ledger is refused. Stop when the tool
+  says to stop: the settings cap the procedures
+  and end the exploration after a streak of procedures under their bar.
 - Propose every surprising ledger entry as a candidate: the reserve rows decide, not you. Code
   takes the modifier, level and direction from the entry; your sentence may hold no number that is
   not in the entry, and it may state a caution (a best cell that merges many small levels, a
@@ -78,9 +91,11 @@ Order of work:
   reserve rows, then on the validation source, and sets its tier.
   The adjusted p of a candidate is its one-sided p times explore_max_candidates (Bonferroni over
   the most candidates a run may have), in whatever round it is confirmed. Without reserve rows
-  the tier says the rows were already unsealed.
-- post_hoc runs a variant of a main program after the unseal. It is labelled post hoc and is never
-  a verdict or a record. Its reason may hold no number except in a plan identifier such as H1.
+  the tier says the rows were already unsealed. Code also rates each confirmed candidate's
+  credibility with an adaptation of the ICEMAN form; the rating changes no verdict and no tier.
+- post_hoc runs a variant of a main program after the unseal. It changes the covariates or the
+  population. It is labelled post hoc and is never a verdict or a record. Its reason may hold no
+  number except in a plan identifier such as H1.
 - Record every departure from the plan with deviate; the researcher approves it. Its text may
   hold no number except in a plan identifier such as H1: numbers come from code. The tools record
   a rerun for you.
@@ -105,12 +120,13 @@ def build_spec() -> EngineSpec:
         prelude=PRELUDE,
         tools=engineer_tools(),
         actions=ACTIONS,
+        checkpoints=CHECKPOINTS,
         guards=GUARDS,
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.BUNDLE_FILE, names.BUNDLE),
         build_handoff=handoff.build_bundle,
-        input_schemas=[names.SNAPSHOT, names.PLAN, names.LOCK, names.DATASET_FILE],
+        input_schemas=[names.SNAPSHOT, names.PLAN, names.LOCK, names.EXP_PLAN, names.DATASET_FILE],
         settings_model=ExecutionSettings,
         review_object=OBJECT,
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk

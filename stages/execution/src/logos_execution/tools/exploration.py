@@ -4,7 +4,7 @@ code confirm the candidates on rows the scan never saw. All of them wait for the
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from logos_contract.actions import CATALOGUE
@@ -15,17 +15,26 @@ from logos_engine.harness import (
     HarnessTool,
     Workspace,
     current_workspace,
+    load_views,
     no_unreferenced_digits,
 )
 from logos_tables.harmonise import normalise_text
 from logos_tables.split import RESERVE as RESERVE_PART
 from pydantic import BaseModel, Field
 
-from logos_execution import exploration, handoff, names, programs
+from logos_execution import exploration, handoff, names, programs, screening
 from logos_execution.data.candidates import confirm, replicate, untouched
-from logos_execution.data.subgroups import subgroup_scan
+from logos_execution.data.screen import KIND as SCREEN_KIND
+from logos_execution.data.subgroups import (
+    PROCEDURE,
+    modifier_timing,
+    prior_tests,
+    subgroup_scan,
+    time_axes,
+)
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
+from logos_execution.report.iceman import rate
 from logos_execution.tools.common import refuse, sealed_refusal
 from logos_execution.validation import pairs, prepared, renames, validation_card
 from logos_execution.workspace import (
@@ -72,22 +81,28 @@ def _explore(ctx: RunContext, args: ExploreArgs) -> dict[str, Any]:
     if len(modifiers) > limits.explore_max_modifiers:
         return refuse(f"a procedure takes at most {limits.explore_max_modifiers} modifiers")
     main = programs.main_program(plan, args.hypothesis_id)
+    axes = time_axes(snapshot_of(ws).dictionary)
     ledger = listing(ws, "ledger")
     index = len(ledger)
     try:
         found = held(ctx, ws)
         if not modifiers:
             modifiers = _categorical_covariates(
-                main, card_for(ctx, ws, args.hypothesis_id, []), limits.explore_max_modifiers
+                main, card_for(ctx, ws, args.hypothesis_id, []), limits.explore_max_modifiers, axes
             )
             if not modifiers:
                 return refuse(
                     f"the main program of {args.hypothesis_id} has no categorical covariate; "
-                    "name the modifiers"
+                    "name the modifiers (one measured after the exposure is not scanned)"
                 )
         card = card_for(ctx, ws, args.hypothesis_id, modifiers)
     except DataUnavailable as error:
         return refuse(str(error))
+    if (earlier := _same_scan(ledger, args.hypothesis_id, modifiers)) is not None:
+        return refuse(
+            f"ledger entry {earlier} already scanned {args.hypothesis_id} on {modifiers}; a "
+            "second scan would draw a new noise bar for the same question. Read that entry"
+        )
     part = names.EXPLORATION if (found.labels == 0).any() else names.CONFIRMATION
     entry = subgroup_scan(
         main,
@@ -98,17 +113,39 @@ def _explore(ctx: RunContext, args: ExploreArgs) -> dict[str, Any]:
         limits.min_cell,
         limits.explore_permutations,
         base_seed(lock_of(ws)) + LEDGER_OFFSET + index,
+        max_failed_share=limits.explore_max_failed_share,
+        axes=axes,
+        prior_scans=prior_tests(load_views(ctx), PROCEDURE, lock_of(ws).split_digest),
     )
     if "refused" in entry:
         return refuse(entry["refused"])
     entry |= {"index": index, "part": part}
+    if gap := exploration.crossing_gap(found.primary, found.labels):
+        entry["gaps"] = [*entry.get("gaps", []), gap]
     put(ws, "ledger", [*ledger, entry])
     return entry
 
 
-def _categorical_covariates(main: IndexedExperiment, card: DataCard, most: int) -> list[str]:
+def _same_scan(
+    ledger: list[dict[str, Any]], hypothesis_id: str, modifiers: list[str]
+) -> int | None:
+    """The index of the ledger entry that scanned this hypothesis on these modifiers."""
+    for entry in ledger:
+        asked = entry["arguments"]
+        if asked["hypothesis_id"] == hypothesis_id and set(asked["modifiers"]) == set(modifiers):
+            return entry["index"]
+    return None
+
+
+def _categorical_covariates(
+    main: IndexedExperiment,
+    card: DataCard,
+    most: int,
+    axes: Mapping[str, str | None] | None = None,
+) -> list[str]:
     """The covariates of the main program that the card describes with levels and that are not its
-    exposure, outcome or a population filter, the first ``most`` in the program's order."""
+    exposure, outcome, a population filter or a column measured after the exposure, the first
+    ``most`` in the program's order."""
     used = {*main.exposure, *main.outcome, *(f.variable for f in main.population)}
     found = [
         name
@@ -116,6 +153,7 @@ def _categorical_covariates(main: IndexedExperiment, card: DataCard, most: int) 
         if name not in used
         and (described := card.variable(name)) is not None
         and described.measure != "scale"
+        and modifier_timing(main, axes or {}, name)[0] != "after"
     ]
     return found[:most]
 
@@ -215,6 +253,7 @@ def _propose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
         "modifier": cell["modifier"],
         "level": cell["level"],
         "direction": "positive" if cell["interaction"] > 0 else "negative",
+        "timing": (entry.get("timing") or {}).get(cell["modifier"], "unknown"),
         "statement": args.statement,
         "tier": None,
         "confirmation": None,
@@ -312,9 +351,11 @@ def _confirm(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
     if reason := sealed_refusal(ws):
         return refuse(reason)
     found = mapping(ws, "candidates")
-    waiting = [c for c in found.get("cards", []) if c.get("confirmation") is None]
-    if not waiting:
+    every = [c for c in found.get("cards", []) if c.get("confirmation") is None]
+    if not every:
         return refuse("no candidate waits for a tier; propose one first")
+    screened = [c for c in every if c.get("kind") == SCREEN_KIND]
+    waiting = [c for c in every if c.get("kind") != SCREEN_KIND]
     plan, ledger = plan_of(ws), listing(ws, "ledger")
     alpha = float(plan.family_structure.get("alpha", 0.05))
     try:
@@ -327,17 +368,19 @@ def _confirm(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
                 "card": card_for(ctx, ws, c["hypothesis_id"], [c["modifier"]]),
                 "modifier": c["modifier"],
                 "level": c["level"],
-                "estimate": next(e for e in ledger if e["index"] == c["ledger_index"])["best_cell"][
-                    "interaction"
-                ],
+                "timing": c.get("timing", "unknown"),
+                "entry": entry,
+                "estimate": entry["best_cell"]["interaction"],
             }
             for c in waiting
+            for entry in [next(e for e in ledger if e["index"] == c["ledger_index"])]
         ]
     except DataUnavailable as error:
         return refuse(str(error))
     seed = base_seed(lock_of(ws)) + handoff.RESERVE_OFFSET
     has_reserve = bool((data.labels == RESERVE_PART).any())
     part = names.RESERVE if has_reserve else names.CONFIRMATION
+    prior_reserve = prior_tests(load_views(ctx), "reserve", lock_of(ws).split_digest)
     tests = confirm(
         built,
         data.primary,
@@ -345,14 +388,30 @@ def _confirm(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
         alpha,
         seed,
         limits_of(ws).explore_max_candidates,
+        prior_reserve_tests=prior_reserve,
     )
     releases = [
         *plan.design_diagnosis.get("releases", []),
         *[e for e in listing(ws, "envelope_log") if e.get("kind") == "release"],
     ]
-    done: dict[str, Any] = {}
+    done: dict[str, Any] = screening.confirm_cards(
+        ctx,
+        ws,
+        screened,
+        rows=part_rows(data.labels, part),
+        part=part,
+        has_reserve=has_reserve,
+        alpha=alpha,
+        prior_reserve_tests=prior_reserve,
+        releases=releases,
+    )
+    gaps = [g] if (g := exploration.crossing_gap(data.primary, data.labels)) else []
+    for result in done.values():
+        if gaps:
+            result["confirmation"]["gaps"] = gaps
     for candidate, test in zip(built, tests, strict=True):
         tier, replication = test.pop("tier"), None
+        rated = rate(timing=candidate["timing"], test=test, entry=candidate["entry"])
         if not has_reserve:
             if tier is not None:
                 touched = not untouched(candidate, releases)
@@ -362,11 +421,13 @@ def _confirm(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
             tier = replication.get("tier") or tier
         done[candidate["id"]] = {
             "tier": tier,
+            "iceman": rated,
             "confirmation": {
                 "part": part,
                 "seed": seed,
                 "test": test,
                 "replication": replication,
+                **({"gaps": gaps} if gaps else {}),
                 "outcome": f"tier {tier}" if tier else f"not confirmed on the {part} rows",
             },
         }
