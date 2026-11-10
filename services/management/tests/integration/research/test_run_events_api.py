@@ -75,9 +75,7 @@ async def test_the_hypotheses_gate_drops_and_keeps(harness: Harness) -> None:
         events = (await client.get(f"{runs}/{run['id']}/events")).json()["data"]
         resolved = next(e for e in events if e["type"] == "gate.resolved")
         assert resolved["stage_key"] == "r1-hypothesize"
-        assert resolved["payload"]["summary"] == (
-            "Approved the hypotheses without 1 hypothesis and keeping T1, set aside by the debate."
-        )
+        assert resolved["payload"]["summary"] == "Approved the hypotheses without 1 hypothesis."
         assert resolved["payload"]["answer"]["kept"] == ["T1"]
 
         same = await client.post(

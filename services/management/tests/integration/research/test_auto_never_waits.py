@@ -11,8 +11,8 @@ from management.research.models import PiConsultation, ResearchRun, StageDecisio
 from management.research.orchestrator import resume_interrupted_runs
 from management.research.pi import apply as pi_apply
 from management.research.pi import service as pi_service
-from management.research.pi.service import STAGE_REVIEW_TIMEOUT, sweep
-from tests.helpers.pi_env import critic_reply, decided, next_outcome, pi_env
+from management.research.pi.service import PI_ANSWER_TIMEOUT, sweep
+from tests.helpers.pi_env import decided, next_outcome, pi_env
 
 pytestmark = pytest.mark.slow
 
@@ -127,7 +127,7 @@ async def test_auto_apply_error_takes_the_fallback_and_the_stage_goes_on(tmp_pat
     monkeypatch.setattr(pi_apply, "apply_decision", apply_once_broken)
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        outcome = await next_outcome(env)
+        outcome = next_outcome(env)
         await env.pi.respond(outcome, decided(outcome, ACCEPT_H1))
         row = await env.consultation(outcome)
         assert row.status == "applied"
@@ -146,7 +146,7 @@ async def test_auto_fallback_that_fails_too_hands_over(tmp_path, monkeypatch):
     monkeypatch.setattr(pi_apply, "apply_decision", broken)
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        outcome = await next_outcome(env)
+        outcome = next_outcome(env)
         await env.pi.respond(outcome, decided(outcome, ACCEPT_H1))
         assert (await env.consultation(outcome)).status == "awaiting_researcher"
 
@@ -159,9 +159,8 @@ async def test_auto_pi_failing_on_the_outcome_is_retried_then_the_fallback_accep
 ):
     monkeypatch.setattr(pi_service, "CHARTER_RETRY_DELAY", timedelta(0))
     async with pi_env(tmp_path, "auto") as env:
-        await env.settle_charter()
         env.pi.unreachable = True
-        await critic_reply(env)
+        await env.settle_charter()
         outcomes = await _kinds(env, "stage_outcome")
         assert [c.status for c in outcomes] == ["failed"]
         assert await env.events("pi.recommendation") == []
@@ -181,7 +180,6 @@ async def test_auto_pi_failing_once_on_the_outcome_is_retried_and_decides(tmp_pa
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
         env.pi.unreachable = True
-        await critic_reply(env)
         env.pi.unreachable = False
         await sweep(env.harness.app.state)
         retried = env.pi.of_kind("stage_outcome")[-1]
@@ -209,9 +207,8 @@ async def test_light_pi_failing_on_the_outcome_waits_for_the_researcher(tmp_path
     monkeypatch.setattr(pi_service, "CHARTER_RETRY_DELAY", timedelta(0))
     async with pi_env(tmp_path, "light") as env:
         await env.settle_charter()
-        assert (await env.gate(await env.current(), action="approve")).status_code == 200
         env.pi.unreachable = True
-        await critic_reply(env)
+        assert (await env.gate(await env.current(), action="approve")).status_code == 200
         await sweep(env.harness.app.state)
         outcomes = await _kinds(env, "stage_outcome")
         assert [c.status for c in outcomes] == ["failed"]
@@ -234,9 +231,9 @@ async def test_auto_sweep_asks_again_for_an_outcome_stuck_in_sent(tmp_path, monk
     monkeypatch.setattr(pi_service, "CHARTER_RETRY_DELAY", timedelta(0))
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        outcome = await next_outcome(env)
+        outcome = next_outcome(env)
         assert (await env.consultation(outcome)).status == "sent"
-        await _age(env, outcome, STAGE_REVIEW_TIMEOUT.total_seconds() / 60 + 1)
+        await _age(env, outcome, PI_ANSWER_TIMEOUT.total_seconds() / 60 + 1)
         await sweep(env.harness.app.state)
         old = await env.consultation(outcome)
         assert old.status == "failed" and old.failure["code"] == "pi_timeout"
@@ -248,7 +245,7 @@ async def test_auto_sweep_asks_again_for_an_outcome_stuck_in_sent(tmp_path, monk
 async def test_light_sweep_leaves_a_charter_stuck_in_sent_to_the_researcher(tmp_path):
     async with pi_env(tmp_path, "light") as env:
         request = env.pi.of_kind("charter")[0]
-        await _age(env, request, STAGE_REVIEW_TIMEOUT.total_seconds() / 60 + 1)
+        await _age(env, request, PI_ANSWER_TIMEOUT.total_seconds() / 60 + 1)
         await sweep(env.harness.app.state)
         assert (await env.consultation(request)).status == "sent"
 

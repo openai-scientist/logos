@@ -20,10 +20,10 @@ CACHE_KEY = "platform_settings"
 class PlatformSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # Ask the PI Critic for a stage_review at each stage end. Off: the PI decides the outcome alone.
-    pi_critic_enabled: bool = False
     max_auto_revisions: int = Field(2, ge=0)
     max_iterations: int = Field(3, ge=1)
+    # Evidence rounds a run may use: a send-back out of a stage that published records starts one.
+    max_rounds: int = Field(3, ge=1)
     # Tokens (input + output) a run may spend: the default for a new run and the most it may have.
     run_default_token_budget: int = Field(4_000_000, gt=0)
     run_max_token_budget: int = Field(20_000_000, gt=0)

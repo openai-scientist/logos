@@ -99,12 +99,12 @@ async def test_s1_flow_light_mode(api):
     )
     assert accepted.status_code == 200, accepted.text
     request = fakes["experiment_design"].requests[0]
-    assert request.inputs.artifacts[0].schema_id == "hypothesis.hypotheses/v1"
+    assert request.inputs.artifacts[0].schema_id == "hypothesis.hypotheses/v2"
     assert request.inputs.decisions.selection == {"hypothesis_ids": ["H1", "H2"]}
     artifacts_path = f"{PROJECTS}/{project['id']}/runs/{run['id']}/artifacts"
     published = (
         await client.get(
-            f"{artifacts_path}?stage_run_id={stage['stage_run_id']}&schema=hypothesis.hypotheses/v1"
+            f"{artifacts_path}?stage_run_id={stage['stage_run_id']}&schema=hypothesis.hypotheses/v2"
         )
     ).json()["data"]
     assert request.inputs.artifacts[0].artifact_id == next(
@@ -132,7 +132,7 @@ async def test_s1_flow_light_mode(api):
     first = stages[0]["stage_run_id"]
     base = f"{PROJECTS}/{project['id']}/runs/{run['id']}/artifacts"
     filtered = (
-        await client.get(f"{base}?stage_run_id={first}&schema=hypothesis.hypotheses/v1&version=1")
+        await client.get(f"{base}?stage_run_id={first}&schema=hypothesis.hypotheses/v2&version=1")
     ).json()["data"]
     assert filtered and all(a["stage_run_id"] == first for a in filtered)
     assert (await client.get(f"{base}?schema=other/v1")).json()["data"] == []

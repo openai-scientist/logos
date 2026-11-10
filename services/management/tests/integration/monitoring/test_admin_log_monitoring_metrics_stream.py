@@ -11,8 +11,7 @@ from management.monitoring.router import admin_log_monitoring as router_module
 from management.monitoring.router.admin_log_monitoring import stream_monitoring
 from management.monitoring.stream import monitoring_changed
 from tests.helpers.harness import Harness
-from tests.helpers.monitoring import login_admin, request_event
-from tests.integration.monitoring.test_admin_log_monitoring_stream import _request_for
+from tests.helpers.monitoring import login_admin, request_event, request_for
 
 SERVICE = "platform-api:test"
 TIMEOUT = 5
@@ -38,7 +37,7 @@ async def _open(harness: Harness, cookie: str, **params):
         "metrics_window_seconds": None,
         **params,
     }
-    response = await stream_monitoring(_request_for(harness, cookie), **query)
+    response = await stream_monitoring(request_for(harness, cookie), **query)
     return response.body_iterator
 
 

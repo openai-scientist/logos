@@ -22,7 +22,7 @@ from tests.helpers.pi_env import Env, decided
 from tests.helpers.projects import PROJECTS, create_project
 
 PROFILE = "dataset.profile/v1"
-HYPOTHESES = "hypothesis.hypotheses/v1"
+HYPOTHESES = "hypothesis.hypotheses/v2"
 PLAN = "experiment_design.exp_plan/v1"
 KEYS = ("dataset", "hypothesis", "experiment_design")
 ENGINES = {

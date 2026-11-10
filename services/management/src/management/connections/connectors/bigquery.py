@@ -1,9 +1,11 @@
 import asyncio
+import functools
 import json
 import logging
 import re
 import threading
-from collections.abc import AsyncIterator, Callable
+import time
+from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import Executor
 from contextlib import asynccontextmanager, suppress
 from typing import Any
@@ -202,10 +204,15 @@ class _Session:
         self._lock = threading.Lock()
         self._client: Any = None
         self._ended = False
+        self._gone = threading.Event()
 
     @property
     def ended(self) -> bool:
         return self._ended
+
+    def wait(self, seconds: float) -> bool:
+        """On a worker thread: pause for `seconds`, or less if the session is ended meanwhile."""
+        return self._gone.wait(seconds)
 
     def check(self) -> None:
         """On a worker thread, between two calls: stop here if nobody is waiting any more."""
@@ -232,6 +239,7 @@ class _Session:
             if self._ended:
                 return
             self._ended = True
+            self._gone.set()
             client = self._client
         if client is not None:
             # Closes idle connections only, so it does not block.
@@ -325,11 +333,12 @@ class BigQueryConnector:
 
         The library's own retry goes on for ten minutes and has no timeout for a request.
         Here a request waits `timeout` for its answer, and a failure worth trying again is
-        tried again within `timeout`, unless the session has been ended meanwhile.
+        tried again within `timeout`. The pause between two tries ends as soon as the session
+        is ended, so a caller that has gone is not waited for until the pause is over.
         """
         import requests
         from google.api_core import exceptions as api
-        from google.api_core.retry import Retry
+        from google.api_core.retry import Retry, exponential_sleep_generator, retry_target
 
         transient = (
             api.TooManyRequests,
@@ -342,7 +351,45 @@ class BigQueryConnector:
         def worth_retrying(exc: BaseException) -> bool:
             return not session.ended and isinstance(exc, transient)
 
-        return {"timeout": timeout, "retry": Retry(predicate=worth_retrying, timeout=timeout)}
+        initial, maximum, multiplier = 1.0, 60.0, 2.0  # the library's own defaults
+
+        def pauses() -> Iterator[float]:
+            # The library sleeps the value it is given and cannot be woken. Wait here, where the
+            # session can end the wait, and hand it a pause of nothing. A pause that would run
+            # past the time given is passed on as it is, so that the library gives up.
+            start = time.monotonic()
+            for pause in exponential_sleep_generator(initial, maximum, multiplier):
+                if time.monotonic() + pause > start + timeout:
+                    yield pause
+                    continue
+                if session.wait(pause):
+                    raise _Ended
+                yield 0.0
+
+        class EndableRetry(Retry):
+            def __call__(
+                self, func: Callable[..., Any], on_error: Any = None
+            ) -> Callable[..., Any]:
+                @functools.wraps(func)
+                def retrying(*args: Any, **kwargs: Any) -> Any:
+                    return retry_target(
+                        functools.partial(func, *args, **kwargs),
+                        worth_retrying,
+                        pauses(),
+                        timeout=timeout,
+                        on_error=on_error,
+                    )
+
+                return retrying
+
+        retry = EndableRetry(
+            predicate=worth_retrying,
+            initial=initial,
+            maximum=maximum,
+            multiplier=multiplier,
+            timeout=timeout,
+        )
+        return {"timeout": timeout, "retry": retry}
 
     def _dry_run(self, session: _Session, client: Any, sql: str, timeout: float) -> Any:
         """On a worker thread: have BigQuery plan a statement without running it. Free."""

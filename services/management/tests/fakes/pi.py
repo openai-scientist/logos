@@ -23,7 +23,6 @@ PI_SERVICE_KEY = "test-pi-service-key-0123456789abcdef"
 def pi_overrides():
     return {
         "pi_service": {"base_url": "http://pi.test", "service_key": PI_SERVICE_KEY},
-        "pi_critic_enabled": True,
     }
 
 

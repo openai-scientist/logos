@@ -543,9 +543,7 @@ async def answer_gate(
             "kept": body.kept,
             "note": clean_note,
             "answer": dict(gate.answer),
-            "summary": gate_answer_summary(
-                spec.get("selection"), body.option_id, body.dropped, body.kept
-            ),
+            "summary": gate_answer_summary(spec.get("selection"), body.option_id, body.dropped),
         },
         created_at=now,
     )
@@ -759,7 +757,6 @@ async def stop_run(
             "charter",
             "gate_question",
             "gate_review",
-            "stage_review",
             "stage_outcome",
             "failure",
         ),

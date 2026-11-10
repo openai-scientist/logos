@@ -228,6 +228,6 @@ class RunEventItem(BaseModel):
 class GateAnswer(BaseModel):
     option_id: str = Field(min_length=1, max_length=64)
     dropped: list[str] = Field(default_factory=list)
-    # Held-back hypotheses the reviewer keeps despite their objection (hypotheses gate only).
+    # Accepted and recorded for older clients; no stage acts on it.
     kept: list[str] = Field(default_factory=list)
     note: str | None = Field(default=None, max_length=2000)

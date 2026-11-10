@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     pipelines: dict[str, list[PipelineStage]] = Field(default_factory=dict)
     # The AI PI service. Unset: no PI, and the pipeline runs as before.
     pi_service: EngineSettings | None = None
-    default_pipeline: str = "default"
+    default_pipeline: str = "dataset_first"
     # The pipeline a run with a dataset starts.
     dataset_pipeline: str = "dataset_first"
     # Email goes through Resend. Without a key, local and test write each message to the log.
@@ -112,6 +112,14 @@ class Settings(BaseSettings):
     # The most one BigQuery query may scan, and so be billed for, in bytes. BigQuery bills at
     # least 10 MiB for each table a query reads, so a lower limit would refuse every query.
     connection_bigquery_max_bytes_billed: int = Field(default=1024**3, ge=10 * 1024**2)
+    # The key the analysis runner sends with every call. Without one, the runner routes refuse all.
+    runner_service_key: SecretStr | None = None
+    # A claimed job goes back to the queue once its own time limit plus this margin has passed.
+    job_claim_margin_seconds: int = Field(default=300, ge=0)
+    # A job claimed this many times without a result is finished as a technical failure.
+    job_max_claims: int = Field(default=3, ge=1)
+    # How long one claim call waits for a job before it answers that there is none.
+    job_long_poll_seconds: int = Field(default=25, ge=0, le=120)
     # Bounded and redacted technical events use a 14-day proposed retention by default.
     monitoring_event_retention_days: int = Field(default=14, ge=1, le=365)
     monitoring_event_max_bytes: int = Field(default=4096, ge=512, le=16_384)
@@ -168,6 +176,7 @@ class Settings(BaseSettings):
             self.engines,
             self.pipelines,
             self.default_pipeline,
+            self.dataset_pipeline,
             self.engine_callback_base_url or self.public_base_url,
         )
         alert_settings = (

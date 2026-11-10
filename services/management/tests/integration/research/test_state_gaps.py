@@ -19,7 +19,7 @@ from management.research.orchestrator import (
     restart_unreached_stages,
     resume_interrupted_runs,
 )
-from management.research.pi.service import STAGE_REVIEW_TIMEOUT, sweep
+from management.research.pi.service import PI_ANSWER_TIMEOUT, sweep
 from tests.helpers.identity import mutation_headers
 from tests.helpers.pi_env import CHARTER, pi_env
 from tests.helpers.projects import PROJECTS
@@ -242,7 +242,7 @@ async def _age(env, request, minutes):
 async def test_auto_charter_that_the_pi_never_answers_is_timed_out(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         request = env.pi.of_kind("charter")[0]
-        await _age(env, request, STAGE_REVIEW_TIMEOUT.total_seconds() / 60 + 1)
+        await _age(env, request, PI_ANSWER_TIMEOUT.total_seconds() / 60 + 1)
         await sweep(env.harness.app.state)
         row = await env.consultation(request)
         assert row.status == "failed" and row.failure["code"] == "pi_timeout"
@@ -251,7 +251,7 @@ async def test_auto_charter_that_the_pi_never_answers_is_timed_out(tmp_path):
 async def test_light_charter_that_the_pi_never_answers_leaves_the_researcher_an_exit(tmp_path):
     async with pi_env(tmp_path, "light") as env:
         request = env.pi.of_kind("charter")[0]
-        await _age(env, request, STAGE_REVIEW_TIMEOUT.total_seconds() / 60 + 1)
+        await _age(env, request, PI_ANSWER_TIMEOUT.total_seconds() / 60 + 1)
         await sweep(env.harness.app.state)
         assert env.fakes["hypothesis"].requests == []  # still waiting for a charter
         written = await env.client.put(

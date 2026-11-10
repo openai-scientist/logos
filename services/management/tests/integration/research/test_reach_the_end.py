@@ -1,7 +1,8 @@
-"""Every run can reach experiment design: one disruption at one stage, the recovery the design
-gives, and the run ends with experiment_design ACCEPTED and `completed`.
+"""Every run can reach the end: one disruption at one stage, the recovery the design gives, and
+the run ends with execution ACCEPTED and `completed`.
 
-Light mode, the `dataset_first` pipeline (dataset, hypothesis, experiment_design) on fake engines.
+Light mode, the `dataset_first` pipeline (dataset, hypothesis, experiment_design, execution) on
+fake engines; the execution fake publishes evidence records with a suggested next step.
 Gate answers and stage accepts are normal flow. A recovery step by the researcher is counted in
 `Ctx.actions`; a transient case that needs one fails. A case that cannot get the stage going again
 is a dead end and fails on the assertion that the stage is running again.
@@ -15,7 +16,8 @@ from uuid import UUID
 
 import httpx
 import pytest
-from logos_contract import PLATFORM_DATASET
+from logos_contract import EVIDENCE_RECORDS, EXECUTION_RUN, PLATFORM_DATASET
+from logos_contract.artifacts import EvidenceRecords, NextStep
 from logos_contract.base import REVIEW_FINDINGS
 from sqlalchemy import select
 
@@ -35,9 +37,9 @@ from tests.helpers.projects import PROJECTS, create_project
 from tests.helpers.research import make_scheduled_stages_due
 
 PROFILE = "dataset.profile/v1"
-HYPOTHESES = "hypothesis.hypotheses/v1"
+HYPOTHESES = "hypothesis.hypotheses/v2"
 PLAN = "experiment_design.exp_plan/v1"
-KEYS = ("dataset", "hypothesis", "experiment_design")
+KEYS = ("dataset", "hypothesis", "experiment_design", "execution")
 ENGINES = {
     key: {"base_url": f"http://{key}.test", "service_key": "test-service-key"} for key in KEYS
 }
@@ -46,9 +48,37 @@ PIPELINES = {
         {"stage_key": "hypothesis", "engine": "hypothesis"},
         {"stage_key": "experiment_design", "engine": "experiment_design"},
     ],
-    "dataset_first": [{"stage_key": key, "engine": key} for key in KEYS],
+    "dataset_first": [
+        {"stage_key": "dataset", "engine": "dataset"},
+        {"stage_key": "hypothesis", "engine": "hypothesis"},
+        {
+            "stage_key": "experiment_design",
+            "engine": "experiment_design",
+            "loop_back_to": ["hypothesis"],
+        },
+        {
+            "stage_key": "execution",
+            "engine": "execution",
+            "loop_back_to": ["hypothesis", "experiment_design"],
+        },
+    ],
 }
 TRANSIENT = "PROVIDER_UNAVAILABLE"
+
+
+def records(suggestion="proceed", action="accept", target=None):
+    step = NextStep(
+        suggestion=suggestion,
+        action=action,
+        target_stage_key=target,
+        rule="the rule that fired",
+    )
+    return (
+        EVIDENCE_RECORDS,
+        EvidenceRecords(engine_run_id="fake", next_step=step)
+        .model_dump_json(by_alias=True)
+        .encode(),
+    )
 
 
 def _fakes(harness):
@@ -73,6 +103,13 @@ def _fakes(harness):
             input_schemas=[HYPOTHESES, PROFILE, REVIEW_FINDINGS, PLATFORM_DATASET],
             callback_transport=harness.transport,
         ),
+        "execution": FakeEngine(
+            engine_key="execution",
+            stage_keys=["execution"],
+            output_schema=EXECUTION_RUN,
+            input_schemas=[PLAN, REVIEW_FINDINGS],
+            callback_transport=harness.transport,
+        ),
     }
 
 
@@ -80,6 +117,7 @@ def _fakes(harness):
 async def ctx(tmp_path):
     async with open_harness(tmp_path, engines=ENGINES, pipelines=PIPELINES) as harness:
         fakes = _fakes(harness)
+        fakes["execution"].extra_artifacts = [records()]
         registry = EngineRegistry(
             {
                 key: EngineClient(
@@ -377,7 +415,7 @@ async def assert_the_end(ctx, *, actions, heals):
     data = await run_data(ctx)
     assert data["status"] == "completed", data["status"]
     assert data["recovery"]["state"] == "none"
-    assert (await newest(ctx, "experiment_design")).status == "ACCEPTED"
+    assert (await newest(ctx, "execution")).status == "ACCEPTED"
     leftover = [r.stage_key for r in await rows(ctx) if r.status in {"PENDING", "RUNNING"}]
     assert leftover == []
     async with ctx.harness.factory() as db:
@@ -408,7 +446,7 @@ DISRUPTIONS = [
 
 
 @pytest.mark.parametrize(("case", "key"), DISRUPTIONS)
-async def test_disruption_then_recovery_reaches_experiment_design(ctx, case, key):
+async def test_disruption_then_recovery_reaches_the_end(ctx, case, key):
     first = key == KEYS[0]
     if case.arm and first:
         await case.arm(ctx, key)
@@ -426,7 +464,7 @@ async def test_disruption_then_recovery_reaches_experiment_design(ctx, case, key
 
 
 @pytest.mark.parametrize("key", KEYS)
-async def test_redo_a_finished_stage_reaches_experiment_design_again(ctx, key):
+async def test_redo_a_finished_stage_reaches_the_end_again(ctx, key):
     await start_run(ctx)
     for each in KEYS:
         await finish(ctx, each)
@@ -439,3 +477,36 @@ async def test_redo_a_finished_stage_reaches_experiment_design_again(ctx, key):
         await finish(ctx, later)
 
     await assert_the_end(ctx, actions=1, heals=0)
+
+
+async def test_a_pivot_goes_round_again_and_then_reaches_the_end(ctx):
+    ctx.fakes["execution"].extra_artifacts = [records("pivot", "send_back", "hypothesis")]
+    await start_run(ctx)
+    for each in KEYS[:-1]:
+        await finish(ctx, each)
+    row = await newest(ctx, "execution")
+    await ctx.fakes["execution"].open_review_gate(row.engine_run_id)
+    gate = (await run_data(ctx))["current_stage"]["open_gate"]["gate_id"]
+    approved = await ctx.client.post(
+        run_url(ctx, f"/stages/{row.id}/gates/{gate}"),
+        json={"action": "approve"},
+        headers=headers(ctx),
+    )
+    assert approved.status_code == 200, approved.text
+
+    ctx.fakes["execution"].extra_artifacts = [records()]
+    await act(
+        ctx,
+        "POST",
+        f"/stages/{row.id}/send-back",
+        target_stage_key="hypothesis",
+        note="the primary hypothesis is not supported",
+    )
+    assert (await newest(ctx, "hypothesis")).status == "RUNNING"
+    for later in KEYS[1:]:
+        await finish(ctx, later)
+
+    await assert_the_end(ctx, actions=1, heals=0)
+    async with ctx.harness.factory() as db:
+        assert (await db.get(ResearchRun, UUID(ctx.run["id"]))).round == 2
+    assert [r.round for r in ctx.fakes["execution"].requests] == [1, 2]

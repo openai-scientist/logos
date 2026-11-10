@@ -2,9 +2,8 @@ import io
 
 import openpyxl
 import pytest
-from httpx import AsyncClient
 
-from tests.helpers.datasets import CSV, stored_files, upload_dataset
+from tests.helpers.datasets import CSV, save, stored_files, upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
@@ -14,17 +13,6 @@ PEOPLE = (
     b"Ann Lee,ann@example.com,+84 912 345 678,Hanoi,S-001,7\n"
     b"Bo Tran,see bo@example.com,0912.345.679,Hue,S-002,8\n"
 )
-
-
-async def save(client: AsyncClient, session: dict, project_id: str, section: str, **values):
-    url = f"{PROJECTS}/{project_id}/settings"
-    version = (await client.get(url)).json()["data"]["version"]
-    response = await client.patch(
-        f"{url}/{section}",
-        json={"version": version, "values": values},
-        headers=mutation_headers(session["csrf_token"]),
-    )
-    assert response.status_code == 200, response.text
 
 
 def xlsx(rows: list[list]) -> bytes:

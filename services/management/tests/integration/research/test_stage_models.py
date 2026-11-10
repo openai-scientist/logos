@@ -152,7 +152,7 @@ async def test_artifact_versions_allow_same_filename_but_not_duplicate_version(s
     fields = dict(
         run_id=run.id,
         stage_run_id=stage.id,
-        schema_id="hypothesis.hypotheses/v1",
+        schema_id="hypothesis.hypotheses/v2",
         kind="other",
         filename="result.json",
         content_type="application/json",

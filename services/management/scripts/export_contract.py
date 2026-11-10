@@ -31,6 +31,7 @@ def _models(parent: type[c.ContractModel]) -> dict[str, type[c.ContractModel]]:
 
 WIRE_MODELS = _models(c.ContractModel)
 DIRECTORIES = (
+    "",  # manifest.json
     "schema",
     "examples",
     "pi/schema",
@@ -51,7 +52,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
     models = {"stage": model, "review": model | {"model": "review-example"}}
     ref = {
         "artifact_id": "a1",
-        "schema": "hypothesis.hypotheses/v1",
+        "schema": "hypothesis.hypotheses/v2",
         "version": 1,
         "sha256": "0" * 64,
         "download_url": "http://platform.test/internal/artifacts/a1",
@@ -102,6 +103,114 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "domains": ["information retrieval"],
         "charter": charter,
     }
+    case_dataset = {
+        "dataset_version_id": "d1",
+        "snapshot_sha256": "1" * 64,
+        "card_sha256": "2" * 64,
+        "storage": "platform",
+    }
+    estimate = {
+        "metric": "mean_difference",
+        "value": 0.4,
+        "ci_low": 0.1,
+        "ci_high": 0.7,
+        "ci90_low": 0.15,
+        "ci90_high": 0.65,
+        "p_value": 0.01,
+        "n_used": 120,
+    }
+    row_result = {
+        "experiment_id": "E1",
+        "status": "computed",
+        "family": "mean_difference",
+        "estimate": estimate,
+        "diagnostics": [{"check": "vif_above_10", "value": 2.1, "bad": False}],
+        "variants": [{"variant": "no_covariates", "status": "computed", "estimate": estimate}],
+        "negative_control": {"k": 20, "n_significant": 1},
+    }
+    job_result = {
+        "status": "done",
+        "rows": [row_result],
+        "runner_version": "example",
+        "split_mask_sha256": "3" * 64,
+    }
+    ingest_report = {
+        "source": {"filename": "data.csv", "format": "csv", "sha256": "1" * 64},
+        "measures": {"score": "scale"},
+    }
+    profile_result = {
+        "report": ingest_report,
+        "variables": [
+            {
+                "name": "score",
+                "position": 0,
+                "type": "numeric",
+                "measure": "scale",
+                "measure_source": "code",
+                "summary": {"n_valid": 120, "n_missing": 0},
+            }
+        ],
+        "n_rows": 120,
+        "split": {
+            "seed": 1,
+            "exploration_fraction": 0.3,
+            "n_exploration": 36,
+            "n_confirmation": 84,
+        },
+        "disclosure": "standard",
+    }
+    bundle_digest = {
+        "experiment_id": "E1",
+        "sha256": "d287bb7f9d15abdc5b6e98536263815744b6ef21c8f3c839fc434ca70d8efe99",
+    }
+    bundle = bundle_digest | {"code": "print(1)"}
+    calibration = {
+        "experiment_id": "E1",
+        "passed": True,
+        "checks": [{"name": "planted", "passed": True, "estimate": 0.4, "p_value": 0.01}],
+    }
+    job_request = {
+        "kind": "execute",
+        "dataset_version_id": "d1",
+        "snapshot_sha256": "1" * 64,
+        "seal_id": "seal1",
+        "spec_sha256": "4" * 64,
+        "spec": {
+            "plan_sha256": "5" * 64,
+            "experiments": [
+                {
+                    "experiment_id": "E1",
+                    "type": "analysis",
+                    "hypothesis_ids": ["H1"],
+                    "datasets": ["D1"],
+                    "baselines": [],
+                    "metrics": [],
+                    "controls": [],
+                    "outcome": ["score"],
+                    "exposure": ["group"],
+                    "plan_section": "## Experiment E1",
+                    "family": "mean_difference",
+                }
+            ],
+        },
+        "card": {
+            "title": "Example survey",
+            "n_rows": 120,
+            "n_columns": 1,
+            "source": {"filename": "data.csv", "format": "csv", "sha256": "1" * 64},
+            "variables": [
+                {
+                    "name": "score",
+                    "position": 0,
+                    "type": "numeric",
+                    "measure": "scale",
+                    "measure_source": "code",
+                    "summary": {"n_valid": 120, "n_missing": 0},
+                }
+            ],
+        },
+        "seed": 7,
+    }
     request = {
         "contract_version": c.CONTRACT_VERSION,
         "platform_run_id": "r1",
@@ -131,25 +240,6 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "locator": "plan:baselines",
         "checked_by": "c2",
     }
-    critic_point = {
-        "point_id": "C1",
-        "severity": "serious",
-        "lens": "risk",
-        "ref": "risk:R1",
-        "locator": "plan:baselines",
-        "point": "The plan does not control the known risk R1",
-        "suggestion": "Name the baseline in the plan",
-    }
-    critic_report = {
-        "verdict": "serious",
-        "summary": "One accepted risk is not controlled.",
-        "points": [critic_point],
-        "obligations": [
-            {"obligation_id": "R1", "status": "unresolved", "note": "No baseline in the plan"}
-        ],
-        "model": "openai_compatible/critic-example",
-        "model_shared_with": None,
-    }
     pi_result = {
         "consultation_id": "c1",
         "status": "decided",
@@ -158,11 +248,36 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "confidence": 0.7,
         "handoff": ["Keep the baseline from the charter"],
         "brief": "Accepted H1.",
-        "critic_response": [
-            {"point_id": "C1", "response": "accepted", "reason": "R1 stays an open risk"}
-        ],
         "directives_applied": [{"entry_id": "n1", "how": "Small models only"}],
         "trace": [{"actor": "pi", "tool": "read_artifact", "summary": "Read hypothesis H1"}],
+    }
+    claim_source = {"kind": "result", "id": "e1/E1"}
+    claim = {
+        "claim_id": "C1",
+        "text": "Misleading passages raise the error rate",
+        "kind": "empirical",
+        "sources": [claim_source],
+        "grade": "B",
+        "status": "sourced",
+    }
+    report_record = {
+        "record_id": "e1/E1",
+        "analysis_id": "E1",
+        "hypothesis_ids": ["H1"],
+        "role": "primary",
+        "verdict": "supported",
+        "grade": "B",
+        "confirmatory": True,
+    }
+    attempt_count = {"hypothesis_id": "H1", "analyses": 1, "not_tested": 0}
+    pi_report = {
+        "schema": c.PI_REPORT,
+        "platform_run_id": "run-1",
+        "text": "H1 is supported by one confirmatory analysis.",
+        "claims": [claim],
+        "records": [report_record],
+        "attempts": [attempt_count],
+        "job_attempts": 1,
     }
     consult_request = {
         "contract_version": c.CONTRACT_VERSION,
@@ -195,8 +310,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             }
         ],
         "obligations": [obligation],
-        "critique": critic_report,
-        "models": {"lead": model, "critic": model | {"model": "critic-example"}},
+        "models": {"lead": model},
         "settings": {"llm_timeout_seconds": 180, "contact_email": "lab@example.org"},
         "token_budget": 600000,
         "callback_url": "http://platform.test/api/v1/internal/pi/consultations/c1/result",
@@ -213,7 +327,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
     }
     delivered = {
         "artifact_id": "a1",
-        "schema": "hypothesis.hypotheses/v1",
+        "schema": "hypothesis.hypotheses/v2",
         "version": 1,
         "primary": True,
     }
@@ -223,6 +337,70 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "Problem": research_case["problem"],
         "Reference": research_case["references"][0],
         "ResearchCase": research_case,
+        "CaseDataset": case_dataset,
+        "Estimate": estimate,
+        "DiagnosticResult": row_result["diagnostics"][0],
+        "VariantResult": row_result["variants"][0],
+        "NegativeControl": row_result["negative_control"],
+        "RowResult": row_result,
+        "JobResult": job_result,
+        "JobLimits": {},
+        "ProfileOptions": {},
+        "ProfileAsk": {"options": {}, "filename": "data.csv"},
+        "IngestReport": ingest_report,
+        "ProfileResult": profile_result,
+        "Recomputed": {
+            "name": "score",
+            "summary": {"n_valid": 120, "n_missing": 0},
+            "absent_codes": ["-9"],
+        },
+        "LocalDatasetRegistration": {
+            "name": "Workplace survey",
+            "original_filename": "data.csv",
+            "sha256": "1" * 64,
+            "size_bytes": 4096,
+            "row_count": 120,
+            "column_names": ["score"],
+            "disclosure": "strict",
+        },
+        "LocalDatasetRegistered": {
+            "dataset_id": "ds1",
+            "dataset_version_id": "d1",
+            "version_number": 1,
+        },
+        "JobRequest": job_request,
+        "Bundle": bundle,
+        "Plant": {"direction": 1, "seed": 7},
+        "CalibrationCheck": calibration["checks"][0],
+        "Calibration": calibration,
+        "BundleDigest": bundle_digest,
+        "BundleSeal": {"bundles": [bundle_digest], "calibrations": [calibration]},
+        "BundleSealed": {"bundle_seal_ids": ["bs1"]},
+        "DatasetImport": {
+            "source": "zenodo",
+            "record_id": "1234567",
+            "doi": "10.5281/zenodo.1234567",
+            "file_url": "https://zenodo.org/records/1234567/files/survey.csv",
+            "filename": "survey.csv",
+            "title": "Workplace survey 2024",
+            "license": "CC-BY-4.0",
+            "citation": "Author (2024). Workplace survey 2024. Zenodo.",
+            "source_url": "https://zenodo.org/records/1234567",
+        },
+        "JobState": {"job_id": "j1", "state": "finished", "result": job_result},
+        "Seal": {
+            "seal_id": "seal1",
+            "research_run_id": "r1",
+            "plan_sha256": "5" * 64,
+            "spec_sha256": "4" * 64,
+            "case_version": 2,
+            "dataset_version_id": "d1",
+            "snapshot_sha256": "1" * 64,
+            "card_sha256": "2" * 64,
+            "split_mask_sha256": "3" * 64,
+            "confirmatory": True,
+            "created_at": now,
+        },
         "Clarification": {
             "question": "Which retrieval benchmark do you trust?",
             "answer": "The long-document one the lab built",
@@ -240,15 +418,6 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "ConsultArtifact": consult_ref,
         "NotebookEntry": consult_request["notebook"][0],
         "Obligation": obligation,
-        "CriticPoint": critic_point,
-        "ObligationCheck": critic_report["obligations"][0],
-        "CriticReport": critic_report,
-        "CriticResolution": {
-            "point_id": "C1",
-            "status": "maintained",
-            "reason": "The seed is still inconsistent",
-        },
-        "CriticResponse": pi_result["critic_response"][0],
         "DirectiveApplied": pi_result["directives_applied"][0],
         "PIModels": consult_request["models"],
         "OversightSettings": consult_request["settings"],
@@ -262,6 +431,11 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "NoteDraft": {"kind": "lesson", "text": "Name baselines early"},
         "TraceStep": pi_result["trace"][0],
         "ConsultationResult": pi_result,
+        "ClaimSource": claim_source,
+        "Claim": claim,
+        "ReportRecord": report_record,
+        "AttemptCount": attempt_count,
+        "PIReport": pi_report,
         "ConsultationState": {"consultation_id": "c1", "status": "decided", "result": pi_result},
         "PIHealth": {
             "status": "ok",
@@ -353,13 +527,13 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "open_gate": gate,
         },
         "StepInfo": {"step_key": "work", "label": "Work", "order": 1},
-        "OutputDecl": {"schema": "hypothesis.hypotheses/v1", "primary": True},
+        "OutputDecl": {"schema": "hypothesis.hypotheses/v2", "primary": True},
         "Capabilities": {
             "engine_key": "hypothesis",
             "engine_version": "example",
             "contract_version": c.CONTRACT_VERSION,
             "stage_keys": ["hypothesis"],
-            "output_schemas": [{"schema": "hypothesis.hypotheses/v1", "primary": True}],
+            "output_schemas": [{"schema": "hypothesis.hypotheses/v2", "primary": True}],
             "steps": [{"step_key": "work", "label": "Work", "order": 1}],
             "activity_types": ["hypothesis.screen.scored"],
             "auto_revision": False,
@@ -372,7 +546,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "active_runs": 0,
         },
         "ArtifactMeta": {
-            "schema": "hypothesis.hypotheses/v1",
+            "schema": "hypothesis.hypotheses/v2",
             "version": 1,
             "primary": True,
             "filename": "hypotheses.json",
@@ -429,7 +603,7 @@ _PAYLOADS = {
 def wire_schema(model: type[c.ContractModel]) -> dict[str, Any]:
     schema = model.model_json_schema(by_alias=True)
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
-    schema["$id"] = f"urn:research-contract:{c.CONTRACT_VERSION}:{model.__name__}"
+    schema["$id"] = f"urn:research-contract:{model.__name__}"
     envelope = schema if model is c.EventEnvelope else schema.get("$defs", {}).get("EventEnvelope")
     if envelope is not None:
         definitions = schema.setdefault("$defs", {})
@@ -470,6 +644,8 @@ def render_contract() -> dict[str, str]:
     def render(value):
         return json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
+    # Schema ids carry no version, so a version bump changes only this file.
+    output["manifest.json"] = render({"contract_version": c.CONTRACT_VERSION})
     for name, model in sorted(WIRE_MODELS.items()):
         example = model.model_validate(samples[name]).model_dump(mode="json", by_alias=True)
         output[f"{folder(model)}schema/{name}.json"] = render(wire_schema(model))
@@ -484,7 +660,7 @@ def render_contract() -> dict[str, str]:
             name = f"{engine_key}.{kind}"
             schema = model.model_json_schema(by_alias=True)
             schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
-            schema["$id"] = f"urn:research-contract:{c.CONTRACT_VERSION}:{name}"
+            schema["$id"] = f"urn:research-contract:{name}"
             example = model.model_validate(model.EXAMPLE).model_dump(
                 mode="json", by_alias=True, exclude_none=True
             )

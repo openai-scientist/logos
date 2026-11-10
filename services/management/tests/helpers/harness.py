@@ -139,3 +139,5 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
         await app.state.notification_hub.close()
         await app.state.invite_candidates_hub.close()
         await engine.dispose()
+    # Tests share route handlers across apps (tests/conftest.py), and those see no overrides.
+    assert not app.dependency_overrides, "set fakes on app.state; dependency_overrides is ignored"

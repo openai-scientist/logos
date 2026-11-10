@@ -10,6 +10,7 @@ from uuid import UUID
 
 from logos_contract import (
     Amendment,
+    CaseDataset,
     Charter,
     Clarification,
     Inputs,
@@ -18,6 +19,7 @@ from logos_contract import (
     Problem,
     Reference,
     ResearchCase,
+    Seal,
 )
 from logos_contract.artifacts import DATASET_BRIEF, DatasetBrief
 from logos_contract.case import TEXT_MIN
@@ -27,9 +29,8 @@ from sqlalchemy import select
 from management.core.errors import APIError
 from management.research.models import RunArtifact
 
-#: The brief's objective source, as the case records it.
+#: The chosen question's source, as the case records it.
 _PROBLEM_SOURCE = {
-    "researcher": "researcher",
     "researcher_refined": "researcher",
     "proposed": "dataset_proposed",
 }
@@ -154,6 +155,12 @@ def settle(run, *, problem: Problem | None = None, charter: Charter | None = Non
     _save(run, settled)
 
 
+def set_dataset(run, dataset: CaseDataset) -> None:
+    """Bind the case to the dataset snapshot and data card the accepted dataset stage produced.
+    This is the Platform's record, not a change of the question, so the version stays."""
+    _save(run, load(run).model_copy(update={"dataset": dataset}))
+
+
 #: Why the Platform amended a settled case itself: the researcher redid the dataset stage.
 REDONE_REASON = (
     "The dataset stage was redone and accepted with another research question; "
@@ -217,17 +224,31 @@ def with_case(inputs: Inputs, run) -> Inputs:
     return inputs.model_copy(update={"params": {**params, "case": run.research_case}})
 
 
+def with_seal(inputs: Inputs, seal: Seal | None) -> Inputs:
+    """A copy of `inputs` that carries the run's latest seal at `params.seal`; without a seal the
+    stale one is dropped."""
+    params = {k: v for k, v in inputs.params.items() if k != "seal"}
+    if seal is not None:
+        params["seal"] = seal.model_dump(mode="json", by_alias=True)
+    return inputs.model_copy(update={"params": params})
+
+
 def title(case: ResearchCase, dataset_name: str | None) -> str:
     if case.problem is not None:
         return case.problem.text
     return f"Explore dataset {dataset_name}" if dataset_name else "Explore dataset"
 
 
+def explores_dataset(run) -> bool:
+    """True when the run's problem comes from the dataset stage's chosen question."""
+    return load(run).intent.kind == IntentKind.explore_dataset
+
+
 async def problem_from_brief(db, app_state, stage_run) -> Problem:
     """The problem the accepted dataset stage settled on, read from its newest brief.
 
-    Raises 409 CASE_PROBLEM_MISSING when the brief is absent or unreadable; the stage then stays
-    completed and the researcher redoes it."""
+    Raises 409 CASE_PROBLEM_MISSING when the brief is absent, unreadable or holds no chosen
+    question; the stage then stays completed and the researcher redoes it."""
     artifact = await db.scalar(
         select(RunArtifact)
         .where(RunArtifact.stage_run_id == stage_run.id, RunArtifact.schema_id == DATASET_BRIEF)
@@ -238,14 +259,16 @@ async def problem_from_brief(db, app_state, stage_run) -> Problem:
         if artifact is None:
             raise ValueError("no brief")
         body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
-        objective = DatasetBrief.model_validate_json(body).objective
-        return Problem(text=objective.text, source=_PROBLEM_SOURCE[objective.source])
+        chosen = DatasetBrief.model_validate_json(body).chosen
+        if chosen is None:
+            raise ValueError("no chosen question")
+        return Problem(text=chosen.text, source=_PROBLEM_SOURCE[chosen.source])
     except (OSError, ValueError):  # pydantic's ValidationError is a ValueError
         raise APIError(
             409,
             "CASE_PROBLEM_MISSING",
-            "The dataset stage left no readable brief, so the research problem is unknown. "
-            "Redo the dataset stage, then accept it.",
+            "The dataset stage left no chosen question, so the research problem is unknown. "
+            "Pick a question at the dataset gate, or redo the dataset stage, then accept it.",
         ) from None
 
 

@@ -57,7 +57,8 @@ class DatasetVersion(Base):
     __table_args__ = (
         UniqueConstraint("dataset_id", "version_number", name="uq_dataset_versions_number"),
         CheckConstraint(
-            "source_type IN ('upload', 'connection')", name="ck_dataset_versions_source_type"
+            "source_type IN ('upload', 'connection', 'public')",
+            name="ck_dataset_versions_source_type",
         ),
     )
 
@@ -76,7 +77,8 @@ class DatasetVersion(Base):
         String(16), nullable=False, default="upload", server_default="upload"
     )
     # For a version read from a connection: which one, what was read and when. A copy rather
-    # than a foreign key, so deleting the connection leaves the version as it was.
+    # than a foreign key, so deleting the connection leaves the version as it was. For a public
+    # dataset: the host, the record, the licence, the citation and the file it came from.
     source_details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     created_by_user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
