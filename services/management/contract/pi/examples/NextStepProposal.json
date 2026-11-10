@@ -1,0 +1,11 @@
+{
+  "claim_keys": [
+    "remote_work|job_satisfaction|>0"
+  ],
+  "known_risks": [
+    "F2: leakage on H1; the next stage checks the split first."
+  ],
+  "next_step": "replicate",
+  "question": "Does remote work raise job satisfaction?",
+  "reason": ""
+}

@@ -1,0 +1,54 @@
+{
+  "$defs": {
+    "NextStepKind": {
+      "enum": [
+        "collect_more_data",
+        "explore_signal",
+        "replicate",
+        "write_paper",
+        "revise_plan"
+      ],
+      "title": "NextStepKind",
+      "type": "string"
+    }
+  },
+  "$id": "urn:research-contract:NextStepProposal",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The PI's proposed next step for the claims it names, checked by code against the computed\nfacts: ``replicate`` only for a claim with a supported verdict and an independent snapshot.",
+  "properties": {
+    "claim_keys": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Claim Keys",
+      "type": "array"
+    },
+    "known_risks": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Known Risks",
+      "type": "array"
+    },
+    "next_step": {
+      "$ref": "#/$defs/NextStepKind"
+    },
+    "question": {
+      "title": "Question",
+      "type": "string"
+    },
+    "reason": {
+      "default": "",
+      "title": "Reason",
+      "type": "string"
+    }
+  },
+  "required": [
+    "question",
+    "claim_keys",
+    "next_step"
+  ],
+  "title": "NextStepProposal",
+  "type": "object"
+}

@@ -1,0 +1,76 @@
+{
+  "$id": "urn:research-contract:CaseDataset",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The dataset snapshot a case is bound to.",
+  "properties": {
+    "card_sha256": {
+      "title": "Card Sha256",
+      "type": "string"
+    },
+    "connection_kind": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Connection Kind"
+    },
+    "dataset_version_id": {
+      "title": "Dataset Version Id",
+      "type": "string"
+    },
+    "fetched_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Fetched At"
+    },
+    "selection": {
+      "anyOf": [
+        {
+          "enum": [
+            "table",
+            "query",
+            "timeseries"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Selection"
+    },
+    "snapshot_sha256": {
+      "title": "Snapshot Sha256",
+      "type": "string"
+    },
+    "storage": {
+      "enum": [
+        "platform",
+        "local"
+      ],
+      "title": "Storage",
+      "type": "string"
+    }
+  },
+  "required": [
+    "dataset_version_id",
+    "snapshot_sha256",
+    "card_sha256",
+    "storage"
+  ],
+  "title": "CaseDataset",
+  "type": "object"
+}

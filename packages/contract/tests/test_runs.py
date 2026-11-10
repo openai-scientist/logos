@@ -56,7 +56,7 @@ def test_request_secrets_hidden_and_explicit_wire_unmasks(request_data):
 
 def test_request_rejects_incompatible_contract(request_data):
     with pytest.raises(ValidationError, match="incompatible contract_version"):
-        RunCreateRequest(**(request_data | {"contract_version": "1.0"}))
+        RunCreateRequest(**(request_data | {"contract_version": "2.0"}))
 
 
 def test_secret_models_reject_unknown_fields(request_data):

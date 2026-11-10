@@ -1,0 +1,76 @@
+{
+  "disclosure": "standard",
+  "n_rows": 120,
+  "report": {
+    "codebook_match": null,
+    "gaps": [],
+    "label_sources": {},
+    "labels": {},
+    "measures": {
+      "score": "scale"
+    },
+    "source": {
+      "citation": null,
+      "codebook": null,
+      "connection_kind": null,
+      "dataset_version_id": null,
+      "delimiter": null,
+      "encoding": null,
+      "fetched_at": null,
+      "filename": "data.csv",
+      "format": "csv",
+      "license": null,
+      "member": null,
+      "selection": null,
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "sheet": null,
+      "size_bytes": null
+    },
+    "user_missing": {},
+    "value_labels": {},
+    "warnings": []
+  },
+  "split": {
+    "exploration_fraction": 0.3,
+    "mask_sha256": null,
+    "method": "random_rows",
+    "n_confirmation": 84,
+    "n_exploration": 36,
+    "seed": 1,
+    "unit_column": null
+  },
+  "variables": [
+    {
+      "blank_means": null,
+      "concept": null,
+      "delimiter": null,
+      "description": null,
+      "flags": [],
+      "kind": "single",
+      "label": null,
+      "label_source": null,
+      "measure": "scale",
+      "measure_source": "code",
+      "missing_source": null,
+      "missing_values": [],
+      "name": "score",
+      "position": 0,
+      "role": "input",
+      "summary": {
+        "max": null,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "n_distinct": null,
+        "n_missing": 0,
+        "n_valid": 120,
+        "p25": null,
+        "p75": null,
+        "sd": null
+      },
+      "type": "numeric",
+      "values": [],
+      "values_source": null
+    }
+  ]
+}

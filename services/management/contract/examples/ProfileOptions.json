@@ -1,0 +1,10 @@
+{
+  "exploration_fraction": 0.3,
+  "high_missing": 0.5,
+  "max_levels": 30,
+  "max_unpacked_bytes": 1500000000,
+  "min_cell": 5,
+  "numeric_share": 0.98,
+  "ordinal_max_levels": 11,
+  "text_codes_max": 5
+}

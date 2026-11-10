@@ -1,0 +1,56 @@
+{
+  "$id": "urn:research-contract:EnvelopeEntry",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One program result the engine posts: a confirmatory main program or a robustness check.",
+  "properties": {
+    "entry_id": {
+      "title": "Entry Id",
+      "type": "string"
+    },
+    "finished_at": {
+      "title": "Finished At",
+      "type": "string"
+    },
+    "job_id": {
+      "title": "Job Id",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "confirmatory",
+        "robustness"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "lock_id": {
+      "title": "Lock Id",
+      "type": "string"
+    },
+    "result": {
+      "additionalProperties": true,
+      "title": "Result",
+      "type": "object"
+    },
+    "result_sha256": {
+      "title": "Result Sha256",
+      "type": "string"
+    },
+    "spec_hash": {
+      "title": "Spec Hash",
+      "type": "string"
+    }
+  },
+  "required": [
+    "lock_id",
+    "spec_hash",
+    "entry_id",
+    "kind",
+    "job_id",
+    "finished_at",
+    "result",
+    "result_sha256"
+  ],
+  "title": "EnvelopeEntry",
+  "type": "object"
+}

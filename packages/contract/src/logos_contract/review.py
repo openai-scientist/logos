@@ -108,22 +108,6 @@ class ResearchProfile(ContractModel):
         return self.domain is None and self.research_type is None
 
 
-class PipelineRecommendation(ContractModel):
-    action: Literal["proceed", "refine", "pivot"]
-    target_stage_key: str | None = None
-    selection: dict[str, list[str]] = Field(default_factory=dict)
-    profile: ResearchProfile | None = None
-    outcome: Literal["positive", "negative", "inconclusive"] | None = None
-    reason: str
-    evidence_artifact_ids: list[str] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def validate_target(self) -> Self:
-        if self.action != "proceed" and not self.target_stage_key:
-            raise ValueError("refine and pivot require target_stage_key")
-        return self
-
-
 class PipelineFeedback(ContractModel):
     """What a later stage (or the researcher, or the PI) asks the target stage to change. In a
     revision (``Inputs.revision``) each finding is anchored to the target's accepted artifact."""

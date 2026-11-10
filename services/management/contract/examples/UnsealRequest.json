@@ -1,0 +1,11 @@
+{
+  "approved_by": "auto",
+  "contract_status": {
+    "confirmatory": "green"
+  },
+  "entry_ids": [
+    "H1-main"
+  ],
+  "lock_id": "lock",
+  "spec_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+}

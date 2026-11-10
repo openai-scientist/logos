@@ -1,0 +1,54 @@
+{
+  "$defs": {
+    "Level": {
+      "enum": [
+        "auto",
+        "do_then_review",
+        "must_ask"
+      ],
+      "title": "Level",
+      "type": "string"
+    },
+    "Presence": {
+      "enum": [
+        "present",
+        "away"
+      ],
+      "title": "Presence",
+      "type": "string"
+    },
+    "Preset": {
+      "enum": [
+        "co_work",
+        "milestones",
+        "autopilot"
+      ],
+      "title": "Preset",
+      "type": "string"
+    }
+  },
+  "$id": "urn:research-contract:PermissionPolicy",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "overrides": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Level"
+      },
+      "title": "Overrides",
+      "type": "object"
+    },
+    "presence": {
+      "$ref": "#/$defs/Presence",
+      "default": "present"
+    },
+    "presets": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Preset"
+      },
+      "title": "Presets",
+      "type": "object"
+    }
+  },
+  "title": "PermissionPolicy",
+  "type": "object"
+}

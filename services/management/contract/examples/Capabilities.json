@@ -3,7 +3,7 @@
     "hypothesis.screen.scored"
   ],
   "auto_revision": false,
-  "contract_version": "4.0.0",
+  "contract_version": "1.0.0",
   "engine_key": "hypothesis",
   "engine_version": "example",
   "feedback_schemas": [],
@@ -13,7 +13,7 @@
   "output_schemas": [
     {
       "primary": true,
-      "schema": "hypothesis.hypotheses/v1"
+      "schema": "hypothesis.hypotheses/v2"
     }
   ],
   "profiles": [
@@ -25,6 +25,8 @@
   "providers": [
     "openai_compatible"
   ],
+  "reads_from_previous": [],
+  "required_input_schemas": [],
   "reuses_prior_run": false,
   "revises": false,
   "settings_schema": {},

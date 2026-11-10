@@ -3,7 +3,8 @@
     "ModelRole": {
       "enum": [
         "stage",
-        "review"
+        "review",
+        "vision"
       ],
       "title": "ModelRole",
       "type": "string"
@@ -33,7 +34,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.0.0:RunUsage",
+  "$id": "urn:research-contract:RunUsage",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "usage": {
