@@ -18,14 +18,14 @@ def test_parse_settings_reads_bool_int_float_and_string() -> None:
         [
             "literature_max_results_per_query=5",
             "saturation_k=3",
-            "screening_band=0.1",
+            "conflict_minority_share=0.1",
             "openalex_email=a@b.c",
         ]
     )
     assert values == {
         "literature_max_results_per_query": 5,
         "saturation_k": 3,
-        "screening_band": 0.1,
+        "conflict_minority_share": 0.1,
         "openalex_email": "a@b.c",
     }
     assert parse_settings([]) == {}
@@ -44,7 +44,7 @@ def test_settings_suffix_lowers_booleans() -> None:
         ("novelty_probe=true", "unknown setting"),
         ("literature_published_before=2020-01-01", "fixed by the bench"),
         ("saturation_k=0", "invalid value for saturation_k"),
-        ("screening_band=0.9", "invalid value for screening_band"),
+        ("conflict_minority_share=0.9", "invalid value for conflict_minority_share"),
     ],
 )
 def test_parse_settings_rejects_bad_pairs(item: str, message: str) -> None:

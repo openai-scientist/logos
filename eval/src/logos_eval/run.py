@@ -137,7 +137,8 @@ def _case_settings(
 
 
 async def _until_ended(h: EngineHarness, run_id: str) -> dict[str, Any]:
-    """Approve the selection when the engine asks, until the run has ended."""
+    """Approve the selection when the engine asks, until the run has ended. The question for the
+    student's claim has no approve option: it takes its default, which is to skip."""
     async with asyncio.timeout(CASE_TIMEOUT_SEC):
         while True:
             state = await h.state(run_id)
@@ -145,8 +146,10 @@ async def _until_ended(h: EngineHarness, run_id: str) -> dict[str, Any]:
                 return state
             gate = state.get("open_gate")
             if gate:
+                offered = {o["option_id"] for o in gate["options"]}
+                option = "approve" if "approve" in offered else gate["default_option_id"]
                 answered = await h.answer(
-                    run_id, gate["gate_id"], action="answer", option_id="approve"
+                    run_id, gate["gate_id"], action="answer", option_id=option
                 )
                 if answered.status_code != 200:
                     raise RuntimeError(f"the selection was not accepted: {answered.text[:200]}")

@@ -22,14 +22,15 @@ STAGE_FILES = {
         ("experiment_design.lock/v1", "lock.json"),
     ],
     "execution": [("execution.bundle/v1", "evidence_bundle.json")],
+    "writing": [],
 }
-KEYS = ("dataset", "hypothesis", "experiment_design", "execution")
+KEYS = ("dataset", "hypothesis", "experiment_design", "execution", "writing")
 REPORT_FILES = {"report.json": b'{"text": "closed"}', "report.md": b"# Closed\n"}
 SELECTION = {"key": "hypothesis_ids", "noun_singular": "hypothesis", "valid_ids": ["a", "b", "c"]}
 
 
 class FakePlatform:
-    """A Platform with four stages. Each stage opens one gate; answering it completes the stage;
+    """A Platform with five stages. Each stage opens one gate; answering it completes the stage;
     accepting it starts the next."""
 
     def __init__(
@@ -274,14 +275,14 @@ def run_flow(fake: FakePlatform, tmp_path: Path, **config: Any) -> tuple[e2e.Rec
     return record, out
 
 
-def test_e2e_driver_walks_a_run_through_four_stages_and_saves_only_handoff_objects(
+def test_e2e_driver_walks_a_run_through_five_stages_and_saves_only_handoff_objects(
     tmp_path: Path,
 ) -> None:
     fake = FakePlatform()
     record, out = run_flow(fake, tmp_path)
     assert record.failure is None
     assert [k for k, _ in fake.accepted] == list(KEYS)
-    assert [s["status"] for s in record.stages] == ["ACCEPTED"] * 4
+    assert [s["status"] for s in record.stages] == ["ACCEPTED"] * 5
     assert {p.name for p in (out / "objects").iterdir()} == {
         "dataset.snapshot.v1.json",
         "hypothesis.set.v1.json",
@@ -531,6 +532,36 @@ def test_e2e_dissent_leaves_every_other_question_to_its_usual_answer() -> None:
     still = {"lock", "select"}
     assert e2e.decide(other, still)[0]["option_id"] == "reject" and still == {"lock", "select"}
     assert e2e.decide({"kind": "artifact_review"}, still)[0] == {"action": "approve"}
+
+
+def _claim_question() -> dict[str, Any]:
+    return {
+        "kind": "question",
+        "prompt": f"Decision: {e2e.STATE_CLAIM_WORDS}, or skip.\nThe data shows: 12 columns.",
+        "options": [{"option_id": "state"}, {"option_id": "skip"}, {"option_id": "other"}],
+        "default_option_id": "skip",
+    }
+
+
+def test_e2e_the_claim_question_is_answered_with_the_given_claim_and_skipped_without_one() -> None:
+    claim = {"outcome": "JobSat", "exposure": "RemoteWork", "direction": "> 0"}
+    body, rule = e2e.decide(_claim_question(), None, claim)
+    assert body == {"action": "answer", "option_id": "state", "params": claim}
+    assert rule == "state the claim of the student"
+    assert e2e.decide(_claim_question())[0] == {"action": "answer", "option_id": "skip"}
+    # a claim does not change the answer to any other question
+    other = {**_pinned("Pick a column"), "default_option_id": "reject"}
+    assert e2e.decide(other, None, claim)[0]["option_id"] == "reject"
+
+
+def test_e2e_the_claim_flag_is_read_from_the_command_line() -> None:
+    base = ["--file", "t.csv", "--out", "o"]
+    assert e2e.parse_args(base).claim is None
+    assert e2e.parse_args([*base, "--claim", "JobSat", "RemoteWork", "> 0"]).claim == [
+        "JobSat",
+        "RemoteWork",
+        "> 0",
+    ]
 
 
 def test_e2e_the_dissent_flag_is_read_from_the_command_line() -> None:

@@ -188,21 +188,108 @@ def _unit_ids(units: pd.Series) -> tuple[np.ndarray, int]:
     return ids, count
 
 
+#: Rows that repeat each other count as copies only above what chance explains: the repeated rows
+#: are compared with those after each column is shuffled on its own (seeded, so a table gives the
+#: same count wherever it is read); a real excess passes this many standard deviations.
+CHANCE_SHUFFLES = 20
+CHANCE_SPREADS = 3.0
+CHANCE_SEED = 20240501
+ID_WORDS = ("id", "uuid", "key")
+
+
+def _is_id_name(name: str) -> bool:
+    """A column name that reads as an id, a uuid or a key: the word closes the name, alone or after
+    an underscore, or ``Id`` or ``ID`` closes a name after a lowercase letter."""
+    lowered = name.lower()
+    if any(lowered == w or lowered.endswith("_" + w) for w in ID_WORDS):
+        return True
+    return len(name) > 2 and name[-2:] in ("Id", "ID") and "a" <= name[-3] <= "z"
+
+
+def _pattern_codes(frame: pd.DataFrame, skip: set[str]) -> np.ndarray | None:
+    """The pattern of every row as integer codes, one column per compared column. A column that is
+    skipped, or that differs on every row, takes no part; None when no column is compared."""
+    names = [
+        c
+        for c in frame.columns
+        if c not in skip and not (len(frame) > 1 and frame[c].nunique(dropna=False) == len(frame))
+    ]
+    if not names or len(frame) < 2:
+        return None
+    return np.column_stack([pd.factorize(frame[c])[0] for c in names])
+
+
+def _repeats(codes: np.ndarray) -> int:
+    return int(pd.DataFrame(codes).duplicated().sum())
+
+
+def _copy_classes(frame: pd.DataFrame, skip: set[str]) -> np.ndarray | None:
+    """The class of every row among the rows identical in every compared column, numbered in order
+    of first appearance; None when the rows repeat only by chance."""
+    codes = _pattern_codes(frame, skip)
+    if codes is None:
+        return None
+    observed = _repeats(codes)
+    if observed == 0:
+        return None
+    rng = np.random.default_rng(CHANCE_SEED)
+    chance = [
+        _repeats(np.column_stack([rng.permutation(codes[:, j]) for j in range(codes.shape[1])]))
+        for _ in range(CHANCE_SHUFFLES)
+    ]
+    if not observed - float(np.mean(chance)) > CHANCE_SPREADS * float(np.std(chance)):
+        return None
+    return pd.DataFrame(codes).groupby(list(range(codes.shape[1])), sort=False).ngroup().to_numpy()
+
+
+def _shared_draws(
+    ids: np.ndarray, count: int, frame: pd.DataFrame, units: pd.Series | None
+) -> np.ndarray:
+    """The draw of each row when rows that are copies of each other share one: the units (or rows)
+    holding copies of one row are joined, and each joined set draws as its lowest number."""
+    skip = {str(c) for c in frame.columns if _is_id_name(str(c))}
+    if units is not None and units.name is not None:
+        skip.add(str(units.name))
+    classes = _copy_classes(frame, skip)
+    if classes is None:
+        return ids
+    lowest = pd.Series(ids).groupby(classes).transform("min").to_numpy()
+    parent = list(range(count))
+
+    def root(node: int) -> int:
+        while parent[node] != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    for a, b in set(zip(ids.tolist(), lowest.tolist(), strict=True)):
+        ra, rb = root(a), root(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+    return np.array([root(i) for i in range(count)], dtype=np.int64)[ids]
+
+
 def part_labels(
-    n_rows: int, sha256: str, fractions: dict[str, float], units: pd.Series | None = None
+    n_rows: int,
+    sha256: str,
+    fractions: dict[str, float],
+    units: pd.Series | None = None,
+    frame: pd.DataFrame | None = None,
 ) -> np.ndarray:
     """A part per row (0 exploration, 1 confirmation, 2 reserve), drawn from the file's digest:
     the first eight hex digits seed a generator; the exploration rows are the first draw; the
     reserve rows are a second draw, seeded with the pair (seed, 1), among the rest. With ``units``
     (the unit column of every row) each unit is drawn once, in the sorted order of its text, and
-    every row of the unit gets its part."""
+    every row of the unit gets its part. With ``frame`` (the table) rows that are copies of each
+    other are drawn once too."""
     seed = int(sha256[:8], 16)
     explore = float(fractions.get("exploration", 0.0))
     reserve = float(fractions.get("reserve", 0.0))
     if units is None:
-        draws, ids = n_rows, None
+        ids, draws = np.arange(n_rows), n_rows
     else:
         ids, draws = _unit_ids(units)
+    shared = ids if frame is None else _shared_draws(ids, draws, frame, units)
     labels = np.full(draws, CONFIRMATION, dtype=np.int8)
     is_exploration = np.zeros(draws, dtype=bool)
     if explore:
@@ -211,7 +298,7 @@ def part_labels(
     if reserve:
         draw = np.random.default_rng([seed, 1]).random(draws) < reserve / (1 - explore)
         labels[draw & ~is_exploration] = RESERVE
-    return labels if ids is None else labels[ids]
+    return labels[shared]
 
 
 def _units_of(frame: pd.DataFrame, column: str | None) -> pd.Series | None:
@@ -326,6 +413,7 @@ class Release:
                 str(asked["seed_sha256"]),
                 asked["fractions"],
                 _units_of(frame, asked.get("unit_column")),
+                frame,
             )
             read = frame[np.isin(labels, [codes[p] for p in asked["parts"]])]
         rows = read[_in_population(read, args.get("population") or [])]
@@ -984,6 +1072,7 @@ def run(csv: Path, snapshot: dict, plan: dict, lock: dict, bundle: dict) -> dict
         str(stated_sha),
         fractions,
         _units_of(table, _snapshot_unit(snapshot.get("split") or {})),
+        table,
     )
     checks.append(_check("split_digest", lock.get("split_digest"), labels_digest(labels)))
     parts = (snapshot.get("split") or {}).get("parts") or {}
