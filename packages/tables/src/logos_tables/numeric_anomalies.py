@@ -1,7 +1,7 @@
 """Measurable oddities of numeric columns that code reports, so that no agent has to notice them:
 a code that many rows share at an end of a column, far from every other value, values far from
 the median or a lopsided middle in one column, two columns that move almost together, and a
-column recorded in another unit in some groups of rows.
+column recorded in another unit in some groups of rows or from one point of an ordered column on.
 
 Each function returns names, levels and counts only. A value leaves only when at least five rows
 hold it; a relation between a column and another leaves as the fact that they move together, with
@@ -20,7 +20,12 @@ from logos_tables.quality import suppress_counts
 
 MIN_CODE_ROWS = 5  # fewest rows that share a suspect code
 MIN_CODE_SHARE = 0.002  # least share of the non-missing rows that share a suspect code
+MAX_NEGATIVE_CODES = 3  # most different negative values that can all be codes
+MAX_NEGATIVE_SHARE = 0.25  # most of the non-missing rows that negative codes can hold
 CODE_DISTANCE = 10.0  # robust spreads between a suspect code and the rest of the column
+PATTERN_GAP_STEPS = 2.0  # steps of the column's own grid between a pattern code and the next value
+PATTERN_ZERO_DISTANCE = 4.0  # robust spreads between a zero code and the median of the column
+PATTERN_MAX_SHARE = 0.05  # most of the non-missing rows that a pattern code can hold
 MAD_SCALE = 1.4826  # makes the median absolute deviation a standard deviation for normal data
 IQR_SCALE = 0.7413  # makes the interquartile range a standard deviation for normal data
 NEAR_COPY_R = 0.98  # least absolute Pearson correlation of two columns that move together
@@ -29,6 +34,14 @@ SCALE_GROUP_ROWS = 30  # fewest rows of a group that is compared
 SCALE_MAX_LEVELS = 20  # most levels of a column that groups the rows
 SCALE_TOLERANCE = 0.25  # a ratio from a fifth less to a quarter more counts as that power
 SCALE_POWERS = (10, 100, 1000)
+BREAK_MIN_RATIO = 1.5  # least change of the median at the point where the unit changes
+BREAK_TOLERANCE = 0.25  # how far the whole sides and the spreads may stray from that change
+BREAK_WINDOW = 3  # levels of the ordered column on each side of the point
+BREAK_MIN_SHARE = 0.1  # least share of the filled rows on each side of the point
+BREAK_LEVEL_ROWS = 5  # fewest filled rows of a level of the ordered column
+BREAK_MIN_LEVELS = 8  # fewest values of a column that orders the rows
+BREAK_MAX_LEVELS = 120  # most values of a column that orders the rows
+BREAK_MAX_ORDERS = 20  # most columns tried as the one that orders the rows
 
 
 def _numbers(series: pd.Series) -> pd.Series:
@@ -53,11 +66,44 @@ def _spread(values: pd.Series) -> float:
     return IQR_SCALE * float(values.quantile(0.75) - values.quantile(0.25))
 
 
+def _lone_negatives(numbers: pd.Series, floor: int) -> set[float]:
+    """The negative values of a column that is otherwise never negative, when they are few, each
+    shared by at least ``floor`` rows and a small part of the column: they look like codes."""
+    counts = numbers[numbers < 0].value_counts()
+    if (
+        len(counts) > MAX_NEGATIVE_CODES
+        or (counts < floor).any()
+        or counts.sum() > MAX_NEGATIVE_SHARE * len(numbers)
+    ):
+        return set()
+    return {float(v) for v in counts.index}
+
+
+def _is_pattern_code(value: float, side: int, rest: pd.Series, total: int, rows: int) -> bool:
+    """A value that looks typed in as a code: all nines (9, 99, 999) above every other value, or
+    zero below every other value and more than ``PATTERN_ZERO_DISTANCE`` spreads under the median.
+    It holds a small part of the column and stands at least ``PATTERN_GAP_STEPS`` steps of the
+    column's own grid (the median gap between neighbouring distinct values) from the next value,
+    so a scale that runs on to 99 does not count. Such a code can lie within ten spreads."""
+    if rows > PATTERN_MAX_SHARE * total:
+        return False
+    steps = np.diff(np.sort(rest.unique()))
+    nearest = float(rest.max() if side > 0 else rest.min())
+    if steps.size == 0 or abs(value - nearest) < PATTERN_GAP_STEPS * float(np.median(steps)):
+        return False
+    if side > 0:
+        return value > 0 and value.is_integer() and set(str(int(value))) == {"9"}
+    return value == 0 and float(rest.median()) > PATTERN_ZERO_DISTANCE * _spread(rest)
+
+
 def _stranded(numbers: pd.Series, floor: int, side: int) -> list[tuple[float, int]]:
     """The values at one end of a column (``side`` 1 the top, -1 the bottom) that each hold at
-    least ``floor`` rows and stand more than ``CODE_DISTANCE`` spreads from every other value."""
+    least ``floor`` rows and stand more than ``CODE_DISTANCE`` spreads from every other value, or
+    are the only negative values of the column, or look typed in as a code
+    (``_is_pattern_code``)."""
     found: list[tuple[float, int]] = []
     rest = numbers
+    lone = _lone_negatives(numbers, floor) if side < 0 else set()
     while not rest.empty:
         value = float(rest.max() if side > 0 else rest.min())
         rows = int((rest == value).sum())
@@ -66,7 +112,16 @@ def _stranded(numbers: pd.Series, floor: int, side: int) -> list[tuple[float, in
             break
         spread = _spread(rest)
         nearest = float(rest.max() if side > 0 else rest.min())
-        if spread <= 0 or abs(value - nearest) <= CODE_DISTANCE * spread:
+        if spread <= 0:
+            break
+        # a shared negative value below a column that is otherwise never negative is a code,
+        # however near it stands: a spread of hundreds hides -99
+        far = abs(value - nearest) > CODE_DISTANCE * spread
+        if (
+            value not in lone
+            and not far
+            and not _is_pattern_code(value, side, rest, len(numbers), rows)
+        ):
             break
         found.append((value, rows))
     return found
@@ -80,7 +135,9 @@ def suspect_codes(
 ) -> list[dict[str, Any]]:
     """A value at an end of a column that at least ``MIN_CODE_ROWS`` rows (and ``MIN_CODE_SHARE``
     of the filled ones) share, with more than ``CODE_DISTANCE`` robust spreads between it and every
-    other value. A value inside the column's range is never a suspect, so a rounded salary with
+    other value, or that is negative where no other value is, or that is a short row of nines above
+    the rest of the column or a zero far below it. A value inside the column's range is
+    never a suspect, so a rounded salary with
     higher salaries above it is left alone. A declared missing code is no suspect, and a column
     whose other rows barely vary is left alone. A negative value leaves as its magnitude with
     ``negative`` true."""
@@ -230,6 +287,92 @@ def scale_shifts(
             found.append(
                 {"column": str(column), "by": str(by), "levels": sorted(affected), "power": power}
             )
+    return found
+
+
+def _level_medians(numbers: pd.Series, order: pd.Series) -> pd.Series:
+    """The median of each value of ``order`` with enough filled rows, in the order of its values."""
+    groups = numbers.groupby(order.loc[numbers.index])
+    return groups.median()[groups.size() >= BREAK_LEVEL_ROWS].sort_index()
+
+
+def _deviation(numbers: pd.Series) -> float:
+    return float((numbers - numbers.median()).abs().median())
+
+
+def _unit_break(numbers: pd.Series, order: pd.Series) -> tuple[float, float] | None:
+    """The ratio and the place of the one jump of ``numbers`` along ``order``: the point with the
+    largest change of the median between the levels just before and just after it. It counts when
+    that change is at least ``BREAK_MIN_RATIO``, the medians within each side stay closer together
+    than that change, and the whole sides and their spreads change by the same ratio."""
+    medians = _level_medians(numbers, order)
+    if len(medians) < 2 * BREAK_WINDOW or (medians <= 0).any():
+        return None
+    logs = np.log(medians.to_numpy(dtype=float))
+    jumps = [
+        abs(logs[i : i + BREAK_WINDOW].mean() - logs[i - BREAK_WINDOW : i].mean())
+        for i in range(BREAK_WINDOW, len(logs) - BREAK_WINDOW + 1)
+    ]
+    cut = medians.index[BREAK_WINDOW + int(np.argmax(jumps))]
+    near = float(np.exp(max(jumps)))
+    held = order.loc[numbers.index]
+    before, after = numbers[held < cut], numbers[held >= cut]
+    least = max(SCALE_GROUP_ROWS, BREAK_MIN_SHARE * len(numbers))
+    if near < BREAK_MIN_RATIO or min(len(before), len(after)) < least:
+        return None
+    place = medians.index.get_loc(cut)
+    wander = max(np.ptp(logs[:place]), np.ptp(logs[place:]))
+    if wander >= float(np.log(near)):
+        return None
+    low, high = sorted((before, after), key=lambda side: float(side.median()))
+    if float(low.median()) <= 0 or _deviation(low) == 0:
+        return None
+    ratio = float(high.median()) / float(low.median())
+    tolerance = 1 + BREAK_TOLERANCE
+    if not near / tolerance <= ratio <= near * tolerance:
+        return None
+    if not ratio / tolerance <= _deviation(high) / _deviation(low) <= ratio * tolerance:
+        return None
+    return ratio, float(cut)
+
+
+def unit_breaks(
+    frame: pd.DataFrame,
+    numeric: Sequence[str],
+    identifiers: Sequence[str],
+    missing_codes: Mapping[str, Sequence[str]],
+    max_columns: int,
+) -> list[dict[str, Any]]:
+    """A numeric column that looks recorded in another unit from one point of an ordered column on
+    (a month, a year, a wave): one of the first ``BREAK_MAX_ORDERS`` columns of whole numbers of at
+    least zero with ``BREAK_MIN_LEVELS`` to ``BREAK_MAX_LEVELS`` values, not an identifier, and the
+    strongest such jump. Declared missing codes are left out. A steady trend has no single jump,
+    and a change of the median alone leaves the spread as it was, so neither counts. The answer
+    names the columns and the point: the size of a jump is a relation between two columns, and it
+    stays here."""
+    numbers: dict[str, pd.Series] = {}
+    for name in numeric[:max_columns]:
+        if name in frame.columns and name not in identifiers:
+            values = _numbers(frame[name])
+            codes = {_code_of(text) for text in missing_codes.get(name, ())} - {None}
+            numbers[str(name)] = values[~values.isin(codes)]
+    orders = [
+        c
+        for c, values in numbers.items()
+        if BREAK_MIN_LEVELS <= values.nunique() <= BREAK_MAX_LEVELS
+        and bool((values == values.round()).all())
+        and float(values.min()) >= 0
+    ][:BREAK_MAX_ORDERS]
+    found: list[dict[str, Any]] = []
+    for column, values in numbers.items():
+        hits = [
+            (*hit, by)
+            for by in orders
+            if by != column and (hit := _unit_break(values, numbers[by].reindex(frame.index)))
+        ]
+        if hits:
+            _, cut, by = max(hits)
+            found.append({"column": column, "by": by, "cut": cut})
     return found
 
 

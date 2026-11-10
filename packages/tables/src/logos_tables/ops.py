@@ -20,20 +20,23 @@ from pydantic import BaseModel, Field
 from logos_tables.association import association_scan
 from logos_tables.blind import leakage_flags
 from logos_tables.checks import DataCheck, order_candidates, run_check
+from logos_tables.covariate_screen import covariate_screen
 from logos_tables.harmonise import is_numeric, level_set, overlap_share
 from logos_tables.imputation import ImputationError, sensitivity
 from logos_tables.keys import key_report
-from logos_tables.masks import as_missing
+from logos_tables.masks import TOKEN_ANOMALY, TOKEN_ATTR, as_missing
 from logos_tables.numeric_anomalies import (
     extreme_values,
     near_copies,
     scale_shifts,
     suspect_codes,
+    unit_breaks,
 )
 from logos_tables.quality import missingness_patterns, profile_quality, text_variants
-from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash
+from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash, kept_words
 from logos_tables.relations import UNKNOWN_COLUMN, relations
-from logos_tables.split import PART_NAMES, mask_digest, split_labels
+from logos_tables.split import PART_NAMES, mask_digest, parts_shared, split_labels
+from logos_tables.unit_icc import unit_icc
 
 Answer = dict[str, Any]
 
@@ -64,6 +67,11 @@ def cleaned(frame: pd.DataFrame, recipe: TableRecipe) -> pd.DataFrame:
 
 class _MinCell(BaseModel):
     min_cell: int = Field(ge=1)
+
+
+class _Quality(BaseModel):
+    min_cell: int = Field(ge=1)
+    identifiers: list[str] = []  # columns that take no part in the count of repeated rows
 
 
 class _Keys(BaseModel):
@@ -103,7 +111,7 @@ class _Recipe(BaseModel):
 class _SplitBy(BaseModel):
     seed_sha256: str
     fractions: dict[str, float]
-    unit_column: str  # the split draws once per unit of this column
+    unit_column: str | None = None  # the split draws once per unit of this column; absent: per row
 
 
 class _Complete(BaseModel):
@@ -149,7 +157,17 @@ class _Overlap(BaseModel):
 
 
 def _quality(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
-    return {"quality": profile_quality(frame, _MinCell.model_validate(args).min_cell)}
+    """The quality profile, and the words of ``MISSING_TOKENS`` that at least ``min_cell`` rows of
+    a text column hold and that ``as_missing`` made missing: a word can be an answer (a sleep
+    disorder named "None"). A number column with such cells is not reported."""
+    a = _Quality.model_validate(args)
+    words = [
+        {"column": column, "kind": TOKEN_ANOMALY, "levels": [word], "counts": {"n_rows": n}}
+        for column, found in frame.attrs.get(TOKEN_ATTR, {}).items()
+        for word, n in found.items()
+        if n >= a.min_cell
+    ]
+    return {"quality": profile_quality(frame, a.min_cell, a.identifiers), "token_words": words}
 
 
 def _keys(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
@@ -177,6 +195,7 @@ def _missingness(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
         "suspect_codes": suspect_codes(typed, a.numeric, a.missing_codes, a.min_cell),
         "near_copies": near_copies(typed, a.numeric, a.identifiers, a.max_columns),
         "scale_shifts": scale_shifts(typed, a.numeric, a.max_columns),
+        "unit_breaks": unit_breaks(typed, a.numeric, a.identifiers, a.missing_codes, a.max_columns),
         "extremes": extreme_values(
             typed,
             a.numeric,
@@ -213,17 +232,19 @@ def _recipe(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     a = _Recipe.model_validate(args)
     recipe = TableRecipe(steps=a.steps, checks=a.checks)
     try:
-        first = frame_hash(cleaned(frame, recipe))
+        out = cleaned(frame, recipe)
+        first = frame_hash(out)
         replayed = frame_hash(cleaned(frame, recipe))
     except RecipeError as exc:
         return {"error": f"a step cannot be applied ({exc})"}
-    return {"hash": first, "replayed_hash": replayed, "rows": len(frame)}
+    return {"hash": first, "replayed_hash": replayed, "rows": len(out)}
 
 
 def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     """Rows complete on each set of columns; a column the table lacks is left out of its set.
-    With ``split`` the answer also holds the rows of each part of the split by unit and the
-    digest of its part labels."""
+    With ``split`` the answer also holds the rows of each part of the split, the digest of its part
+    labels and how many units and sets of copies (``overlap``) have rows in more than one part;
+    the split keeps each unit and each set of copies whole, so both are 0."""
     a = _Complete.model_validate(args)
     counts = [
         int(frame[[c for c in group if c in frame.columns]].notna().all(axis=1).sum())
@@ -231,17 +252,18 @@ def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     ]
     answer: Answer = {"rows": len(frame), "complete": counts}
     if a.split is not None:
-        if a.split.unit_column not in frame.columns:
+        unit = a.split.unit_column
+        if unit is not None and unit not in frame.columns:
             return {"error": UNKNOWN_COLUMN}
-        labels = split_labels(
-            len(frame), a.split.seed_sha256, a.split.fractions, frame[a.split.unit_column]
-        )
+        units = None if unit is None else frame[unit]
+        labels = split_labels(len(frame), a.split.seed_sha256, a.split.fractions, units, frame)
         answer["parts"] = {
             name: int((labels == code).sum())
             for code, name in PART_NAMES.items()
             if name in a.split.fractions
         }
         answer["mask_digest"] = mask_digest(labels)
+        answer["overlap"] = parts_shared(labels, units, frame)
     return answer
 
 
@@ -368,6 +390,8 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "leakage": _leakage,
     "overlap": _overlap,
     "relations": relations,
+    "covariate_screen": covariate_screen,
+    "unit_icc": unit_icc,
 }
 
 
@@ -386,4 +410,5 @@ def answer_calls(
 
 def answer(raw: pd.DataFrame, ask: TableAsk) -> list[Answer]:
     """The answers to ``ask`` over a table as read from its file (cells as the file gave them)."""
-    return answer_calls(as_missing(stored(raw)), ask.calls, ask.recipe)
+    kept = kept_words(ask.recipe.steps) if ask.recipe is not None else None
+    return answer_calls(as_missing(stored(raw), kept), ask.calls, ask.recipe)

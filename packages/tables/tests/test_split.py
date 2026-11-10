@@ -16,10 +16,12 @@ from logos_tables.split import (
     make_split,
     mask_digest,
     mask_sha256,
+    parts_shared,
     split_labels,
     split_seed,
     unit_numbers,
 )
+from logos_tables.units import unit_candidates
 
 
 def _split(seed: int = 7, fraction: float = 0.3) -> Split:
@@ -149,3 +151,145 @@ def test_the_unit_column_is_the_coarsest_repeated_one_and_the_first_by_name_on_a
         {"column": "class", "n_units": 20, "n_rows": 900},
     ]
     assert coarsest_unit(found) == "class"
+
+
+def _people(n_people: int = 500, rows: int = 2, seed: int = 3) -> pd.DataFrame:
+    """People with ``rows`` rows each under ``subject``: a person's sex and birth year stay the
+    same, the measure changes from row to row."""
+    rng = np.random.default_rng(seed)
+    who = np.repeat(np.arange(n_people), rows)
+    return pd.DataFrame(
+        {
+            "subject": [f"p{i}" for i in who],
+            "sex": np.where(rng.random(n_people) < 0.5, "f", "m")[who],
+            "birth_year": rng.integers(1950, 2005, n_people)[who],
+            "gender": rng.choice(["a", "b"], len(who)),
+            "score": rng.normal(size=len(who)),
+        }
+    )
+
+
+def test_a_repeated_person_is_a_unit_whatever_the_column_is_called():
+    found = unit_candidates(_people())
+    assert [(u["column"], u["n_units"], u["n_rows"]) for u in found] == [("subject", 500, 1000)]
+
+
+def test_a_column_with_two_values_whose_other_columns_vary_is_no_unit():
+    frame = _people().drop(columns=["subject"])
+    assert unit_candidates(frame) == []  # gender repeats, and no other column is constant in it
+    assert unit_candidates(_people(), identifiers=["subject"]) == []
+
+
+def test_a_grouping_of_a_finer_repeating_column_is_no_unit():
+    frame = _people()
+    frame["age"] = frame["birth_year"].map(lambda y: 2024 - y)
+    frame["age_group"] = frame["age"] // 10
+    frame["band_label"] = "g" + frame["age_group"].astype(str)
+    frame["band_code"] = frame["age_group"] * 2
+    found = [u["column"] for u in unit_candidates(frame)]
+    assert "subject" in found
+    assert "age_group" not in found
+    assert "band_label" not in found
+
+
+def test_a_person_found_from_the_data_never_has_rows_in_two_parts():
+    frame = _people()
+    units = frame["subject"]
+    by_row = split_labels(len(frame), "ab" * 32, THREE_WAY)
+    assert parts_shared(by_row, units)["units"] > 250  # positive control: rows drawn alone
+    by_unit = split_labels(len(frame), "ab" * 32, THREE_WAY, units, frame)
+    assert parts_shared(by_unit, units, frame) == {"units": 0, "copies": 0}
+
+
+def _with_copies() -> pd.DataFrame:
+    rng = np.random.default_rng(5)
+    base = pd.DataFrame(
+        {
+            "row_id": np.arange(5000),
+            "age": rng.integers(18, 80, 5000),
+            "pay": rng.normal(50, 10, 5000).round(3),
+            "hours": rng.normal(40, 5, 5000).round(3),
+        }
+    )
+    again = base.iloc[:45].copy()
+    again["row_id"] = np.arange(5000, 5045)  # the same record entered again under a new number
+    return pd.concat([base, again], ignore_index=True)
+
+
+def test_copies_share_one_draw_and_never_cross_the_parts():
+    frame = _with_copies()
+    alone = split_labels(len(frame), "ab" * 32, THREE_WAY)
+    assert parts_shared(alone, None, frame)["copies"] > 10  # positive control: pairs cross
+    together = split_labels(len(frame), "ab" * 32, THREE_WAY, None, frame)
+    assert parts_shared(together, None, frame) == {"units": 0, "copies": 0}
+    assert (together[5000:5045] == together[:45]).all()
+
+
+def test_a_copy_under_another_unit_keeps_both_units_in_one_part():
+    frame = _with_copies()
+    frame["site"] = [f"s{i % 400}" for i in range(len(frame))]
+    labels = split_labels(len(frame), "ab" * 32, THREE_WAY, frame["site"], frame)
+    assert parts_shared(labels, frame["site"], frame) == {"units": 0, "copies": 0}
+    assert (labels[5000:5045] == labels[:45]).all()
+
+
+def test_a_table_without_copies_keeps_its_digests_when_the_table_is_given():
+    frame = _with_copies().iloc[:5000]
+    labels = split_labels(len(frame), "ab" * 32, THREE_WAY, None, frame)
+    assert mask_digest(labels) == mask_digest(split_labels(len(frame), "ab" * 32, THREE_WAY))
+    ids = np.repeat(np.arange(500), 2)
+    people = pd.DataFrame({"id": ids, "x": np.random.default_rng(1).normal(size=1000)})
+    with_frame = split_labels(1000, "ab" * 32, THREE_WAY, people["id"], people)
+    assert mask_digest(with_frame) == mask_digest(
+        split_labels(1000, "ab" * 32, THREE_WAY, people["id"])
+    )
+
+
+def test_rows_that_repeat_only_by_chance_are_not_copies():
+    rng = np.random.default_rng(2)
+    survey = pd.DataFrame({f"q{j}": rng.integers(0, 2, 3000) for j in range(3)})
+    assert (
+        split_labels(3000, "ab" * 32, THREE_WAY, None, survey).tolist()
+        == split_labels(3000, "ab" * 32, THREE_WAY).tolist()
+    )
+
+
+def test_the_same_file_and_seed_give_the_same_part_in_every_run_and_row_order():
+    frame = _people()
+    first = split_labels(len(frame), "ab" * 32, THREE_WAY, frame["subject"], frame)
+    again = split_labels(len(frame), "ab" * 32, THREE_WAY, frame["subject"], frame)
+    assert np.array_equal(first, again)
+    order = np.random.default_rng(9).permutation(len(frame))
+    shuffled = frame.iloc[order].reset_index(drop=True)
+    moved = split_labels(len(shuffled), "ab" * 32, THREE_WAY, shuffled["subject"], shuffled)
+    assert np.array_equal(moved, first[order])
+
+
+def test_a_floor_of_units_leaves_a_few_sites_out_of_the_choice():
+    found = [
+        {"column": "site", "n_units": 4, "n_rows": 2000},
+        {"column": "subject", "n_units": 500, "n_rows": 2000},
+    ]
+    assert coarsest_unit(found) == "site"
+    assert coarsest_unit(found, min_units=30) == "subject"
+    assert coarsest_unit(found[:1], min_units=30) is None
+
+
+def test_the_copies_of_one_table_are_checked_once_across_split_calls(monkeypatch):
+    from logos_tables import split as split_module
+
+    calls = []
+    real = split_module.copy_classes
+    monkeypatch.setattr(
+        split_module, "copy_classes", lambda *a, **k: calls.append(1) or real(*a, **k)
+    )
+    frame = _with_copies()
+    first = split_labels(len(frame), "ab" * 32, THREE_WAY, None, frame)
+    again = split_labels(len(frame), "ab" * 32, THREE_WAY, None, frame)
+    parts_shared(first, None, frame)
+    assert np.array_equal(first, again) and len(calls) == 1
+    # Another table with other copies gets its own classes, not the kept ones.
+    other = _with_copies().iloc[10:].reset_index(drop=True)
+    other_labels = split_labels(len(other), "ab" * 32, THREE_WAY, None, other)
+    assert len(calls) == 2 and parts_shared(other_labels, None, other)["copies"] == 0
+    assert len(calls) == 2

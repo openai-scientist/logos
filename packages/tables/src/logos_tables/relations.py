@@ -11,8 +11,11 @@ hold fewer, the smallest shown level joins them, so the group count cannot be su
 total to find a rare level. A cell is read as the analysis reads it: stripped, a stored number
 ``1.0`` equal to ``1``, and a missing code of the column spec counted as missing. A correlation
 leaves as a rounded rank coefficient, and as nothing when fewer than ``min_cell`` rows hold both
-columns. No row, no cell of a single row and no relation to any column outside ``related`` leaves. A
-population or a complete-case set with fewer than ``min_cell`` rows answers with an error.
+columns. With ``exposure_fit`` the answer also holds one rounded R squared: that of an exposure on
+the other columns it names (categorical ones as indicators), all of them among ``related``. No row,
+no cell of a single row and no relation to any column
+outside ``related`` leaves. A population or a complete-case set with fewer than ``min_cell`` rows
+answers with an error.
 
 Which rows. With ``rows`` the answer reads only the rows of the named parts of the exploration
 split, chosen before the population filter, so a release can leave the confirmation rows out;
@@ -61,7 +64,7 @@ class Filter(BaseModel):
 class Rows(BaseModel):
     """The parts of the exploration split the answer reads: the rows whose label (from
     ``split_labels`` of the table's length, the file's sha256, the fractions and, for a split by
-    unit, the ``unit_column``) is in ``parts``."""
+    unit, the ``unit_column``; the table itself tells the copies) is in ``parts``."""
 
     seed_sha256: str
     fractions: dict[str, float]
@@ -69,10 +72,21 @@ class Rows(BaseModel):
     parts: list[Literal["exploration", "confirmation", "reserve"]]
 
 
+class ExposureFit(BaseModel):
+    """The linear fit of one exposure on covariates whose R squared the answer states. Every
+    name is a column of ``related``, so no outcome is read."""
+
+    exposure: str
+    covariates: list[str]
+
+
 class RelationsArgs(BaseModel):
     columns: list[Column]
     related: list[str] = []
+    exposure_fit: ExposureFit | None = None
     population: list[Filter] = []
+    # a count only: how many complete rows these filters keep, under ``complete_within``
+    complete_within: list[Filter] = []
     min_cell: int = Field(ge=1)
     max_levels: int = Field(ge=2)
     rows: Rows | None = None  # absent: every row of the table
@@ -129,15 +143,15 @@ def _part_rows(frame: pd.DataFrame, rows: Rows | None) -> pd.DataFrame:
     if rows.unit_column is not None and rows.unit_column not in frame.columns:
         raise ValueError(f"the split is by unit {rows.unit_column}, a column the table lacks")
     units = None if rows.unit_column is None else frame[rows.unit_column]
-    labels = split_labels(len(frame), rows.seed_sha256, rows.fractions, units)
+    labels = split_labels(len(frame), rows.seed_sha256, rows.fractions, units, frame)
     wanted = [code for code, name in PART_NAMES.items() if name in rows.parts]
     return frame[np.isin(labels, wanted)]
 
 
-def _population(frame: pd.DataFrame, a: RelationsArgs) -> pd.DataFrame:
+def _population(frame: pd.DataFrame, a: RelationsArgs, filters: list[Filter]) -> pd.DataFrame:
     keep = pd.Series(True, index=frame.index)
     codes = {c.name: c.missing for c in a.columns}
-    for f in a.population:
+    for f in filters:
         cells = frame[f.variable]
         missing = codes.get(f.variable, [])
         if f.levels:
@@ -254,13 +268,71 @@ def _correlation(coded: dict[str, pd.Series], related: list[str], a: RelationsAr
     return {"columns": related, "matrix": matrix, "n_min": n_min, "method": "spearman"}
 
 
+def exposure_r2(
+    exposure: pd.Series, covariates: dict[str, pd.Series], numeric: dict[str, bool]
+) -> tuple[float, int] | None:
+    """The R squared of the linear fit of ``exposure`` on ``covariates`` with an intercept, and the
+    complete rows it used. A numeric covariate enters as its value, any other as one indicator per
+    level but the first. ``None`` when the exposure has no spread or no row is complete. The VIF of
+    the exposure is ``1 / (1 - R squared)``: the factor by which its covariates inflate the
+    variance of its coefficient in a linear model."""
+    complete = exposure.notna()
+    for values in covariates.values():
+        complete &= values.notna()
+    y = exposure[complete].to_numpy(dtype=float)
+    if len(y) == 0 or y.std() == 0:
+        return None
+    parts = [np.ones((len(y), 1))]
+    for name, values in covariates.items():
+        kept = values[complete]
+        if numeric[name]:
+            parts.append(kept.to_numpy(dtype=float).reshape(-1, 1))
+        else:
+            parts.append(pd.get_dummies(kept, drop_first=True).to_numpy(dtype=float))
+    design = np.hstack(parts)
+    beta = np.linalg.lstsq(design, y, rcond=None)[0]
+    residual = float(np.sum((y - design @ beta) ** 2))
+    total = float(np.sum((y - y.mean()) ** 2))
+    return min(1.0, max(0.0, 1.0 - residual / total)), int(len(y))
+
+
+def _exposure_answer(coded: dict[str, pd.Series], a: RelationsArgs) -> Answer | None:
+    """The ``exposure_r2`` answer, or ``None`` when no fit was asked. ``r2`` is ``None`` when the
+    exposure is not numeric, or the complete rows number fewer than ``min_cell`` more than the
+    fitted terms (a fit with as many terms as rows would give the rows away)."""
+    fit = a.exposure_fit
+    if fit is None:
+        return None
+    numeric = {c.name: c.kind == "numeric" for c in a.columns}
+    out: Answer = {"exposure": fit.exposure, "r2": None, "n": 0}
+    if not numeric[fit.exposure]:
+        return out
+    covariates = {name: coded[name] for name in fit.covariates}
+    result = exposure_r2(coded[fit.exposure], covariates, numeric)
+    if result is None:
+        return out
+    terms = 1 + sum(
+        1 if numeric[n] else max(0, int(coded[n].nunique()) - 1) for n in fit.covariates
+    )
+    r2, n = result
+    out["n"] = n
+    if n - terms >= a.min_cell:
+        out["r2"] = _round(r2)
+    return out
+
+
 def relations(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     a = RelationsArgs.model_validate(args)
     names = [c.name for c in a.columns]
-    wanted = {*names, *a.related, *(f.variable for f in a.population)}
+    wanted = {*names, *a.related, *(f.variable for f in [*a.population, *a.complete_within])}
     if not wanted <= {str(c) for c in frame.columns} or not set(a.related) <= set(names):
         return {"error": UNKNOWN_COLUMN}
-    rows = _population(_part_rows(frame, a.rows), a)
+    if a.exposure_fit is not None and not {
+        a.exposure_fit.exposure,
+        *a.exposure_fit.covariates,
+    } <= set(a.related):
+        return {"error": UNKNOWN_COLUMN}
+    rows = _population(_part_rows(frame, a.rows), a, a.population)
     if len(rows) < a.min_cell:
         return {"error": TOO_FEW_ROWS}
     columns: Answer = {}
@@ -274,12 +346,22 @@ def relations(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             coded[column.name] = values
         else:
             columns[column.name], coded[column.name] = _categorical(rows[column.name], column, a)
-    filled = int(pd.DataFrame(coded, index=rows.index).notna().all(axis=1).sum())
+    whole = pd.DataFrame(coded, index=rows.index).notna().all(axis=1)
+    filled = int(whole.sum())
     if filled < a.min_cell:
         return {"error": TOO_FEW_ROWS}
+    within: Answer = {}
+    if a.complete_within:
+        kept = int(whole.loc[_population(rows, a, a.complete_within).index].sum())
+        if kept < a.min_cell:
+            return {"error": TOO_FEW_ROWS}
+        within = {"complete_within": kept}
+    fitted = _exposure_answer(coded, a)
     return {
         "n": int(len(rows)),
         "complete": filled,
+        **within,
         "columns": columns,
         "correlation": _correlation(coded, a.related, a),
+        **({} if fitted is None else {"exposure_r2": fitted}),
     }

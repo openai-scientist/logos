@@ -82,6 +82,20 @@ def _calls() -> list[TableCall]:
             "min_cell": 5,
             "max_levels": 5,
         },
+        "covariate_screen": {
+            "exposure": {"name": "years", "kind": "numeric"},
+            "candidates": [
+                {"name": "exp", "kind": "numeric"},
+                {"name": "setting", "kind": "categorical"},
+            ],
+            "min_cell": 5,
+            "max_levels": 5,
+        },
+        "unit_icc": {
+            "column": {"name": "years", "kind": "numeric"},
+            "unit": "setting",
+            "max_levels": 5,
+        },
     }
     assert set(args) == set(OPS)  # every operation is exercised
     return [TableCall(op=op, args=a) for op, a in args.items()]
@@ -102,6 +116,12 @@ def test_every_answer_is_json_aggregates_of_the_table(raw):
     # Remote and In person (Office mapped) of Remote, In person, Hybrid
     assert by_op["overlap"]["overlap"] == pytest.approx(0.6667)
     assert by_op["relations"]["n"] == 35 and by_op["relations"]["correlation"]["n_min"] > 0
+    screen = by_op["covariate_screen"]["covariate_screen"]
+    assert screen["exposure"] == "years"
+    assert [t["column"] for t in screen["tests"]] + [s["column"] for s in screen["skipped"]] == [
+        "exp",
+        "setting",
+    ]
     recipe = by_op["recipe"]
     assert recipe["hash"] == recipe["replayed_hash"] != by_op["hash"]["hash"]
 
@@ -280,8 +300,67 @@ def test_a_group_under_thirty_rows_is_not_compared_for_scale():
     assert _oddities(_scales(10, n=25), numeric=["mid"])["scale_shifts"] == []
 
 
+def _months(factor, trend=0.0, shift=0.0, seed=7, rows=40, months=24):
+    rng = np.random.default_rng(seed)
+    month = np.repeat(np.arange(1, months + 1), rows)
+    values = rng.normal(80, 12, len(month)) + shift * (month >= 13) + trend * month
+    values = np.where(month >= 13, values * factor, values)
+    return pd.DataFrame({"weight": values, "month": month})
+
+
+def test_a_column_that_jumps_with_its_spread_from_one_month_on_is_a_unit_break():
+    answer = _oddities(_months(2.2))
+    assert answer["unit_breaks"] == [{"column": "weight", "by": "month", "cut": 13.0}]
+    # the jump of 2.2 is no power of ten, so the scale shift rule cannot see it
+    assert answer["scale_shifts"] == []
+
+
+def test_a_column_of_negative_numbers_does_not_order_the_rows():
+    frame = _months(2.2)
+    frame["month"] -= 30
+    assert _oddities(frame)["unit_breaks"] == []
+
+
+def test_an_identifier_does_not_order_the_rows():
+    assert _oddities(_months(2.2), identifiers=["month"])["unit_breaks"] == []
+
+
+def test_a_steady_trend_is_not_a_unit_break():
+    assert _oddities(_months(1.0, trend=4.0))["unit_breaks"] == []
+
+
+def test_a_jump_of_the_median_alone_is_not_a_unit_break():
+    assert _oddities(_months(1.0, shift=60.0))["unit_breaks"] == []
+
+
 def test_a_ratio_of_five_is_not_a_scale_shift():
     assert _oddities(_scales(5), numeric=["mid"])["scale_shifts"] == []
+
+
+def test_a_shared_negative_code_near_a_wide_column_is_a_suspect_code():
+    rng = np.random.default_rng(8)
+    rain = pd.Series([*rng.normal(870, 225, 780).clip(1).round(), *[-99.0] * 20])
+    found = _oddities(pd.DataFrame({"rain": rain}))["suspect_codes"]
+    assert [(f["column"], f["value"], f["negative"]) for f in found] == [("rain", 99.0, True)]
+
+
+def test_two_shared_negative_codes_near_a_wide_column_are_both_suspect_codes():
+    rng = np.random.default_rng(8)
+    rain = pd.Series([*rng.normal(870, 225, 760).clip(1).round(), *[-99.0] * 20, *[-9.0] * 20])
+    found = _oddities(pd.DataFrame({"rain": rain}))["suspect_codes"]
+    assert sorted((f["value"], f["negative"]) for f in found) == [(9.0, True), (99.0, True)]
+
+
+def test_a_small_scale_that_crosses_zero_has_no_negative_code():
+    rng = np.random.default_rng(9)
+    change = pd.Series(rng.integers(-2, 3, 800).astype(float))
+    assert _oddities(pd.DataFrame({"change": change}))["suspect_codes"] == []
+
+
+def test_a_column_that_crosses_zero_has_no_negative_code():
+    rng = np.random.default_rng(9)
+    change = pd.Series([*rng.normal(0, 20, 780).round(), *[-99.0] * 20])
+    assert _oddities(pd.DataFrame({"change": change}))["suspect_codes"] == []
 
 
 def test_a_code_in_a_column_where_half_the_rows_share_a_value_is_still_a_suspect_code():
@@ -315,6 +394,21 @@ def test_complete_counts_the_parts_of_a_split_by_unit_and_a_missing_unit_column_
     assert set(plain) == {"rows", "complete"}
 
 
+def test_complete_counts_the_parts_of_a_split_by_row_and_keeps_copies_whole():
+    rng = np.random.default_rng(4)
+    base = pd.DataFrame({"x": rng.normal(size=600).round(4), "y": rng.integers(0, 90, 600)})
+    frame = pd.concat([base, base.iloc[:40]], ignore_index=True)
+    fractions = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
+    split = {"seed_sha256": "ab" * 32, "fractions": fractions}
+    call = TableCall(op="complete", args={"groups": [["x"]], "split": split})
+    (found,) = answer(frame, TableAsk(filename="t.csv", calls=[call]))
+    assert found["overlap"] == {"units": 0, "copies": 0}
+    labels = split_labels(len(frame), "ab" * 32, fractions, None, frame)
+    assert found["mask_digest"] == mask_digest(labels)
+    # Positive control: drawn row by row, the 40 pairs cross the parts and the digest differs.
+    assert found["mask_digest"] != mask_digest(split_labels(len(frame), "ab" * 32, fractions))
+
+
 def test_a_column_with_far_values_and_a_long_tail_is_an_extreme_in_the_answer():
     x = pd.Series(np.random.default_rng(3).lognormal(0, 2, 500))
     (found,) = _oddities(pd.DataFrame({"income": x}))["extremes"]
@@ -331,3 +425,105 @@ def test_the_extreme_settings_of_the_ask_reach_the_screening():
 
 def test_a_symmetric_column_has_no_extremes_in_the_answer():
     assert _oddities(pd.DataFrame({"x": _normal()}))["extremes"] == []
+
+
+def _words_table() -> pd.DataFrame:
+    """sleep_disorder: None 600, Insomnia 200, Apnea 200. region: NA 300 of 1000 (North America).
+    age: a number column with 60 NA cells."""
+    disorder = ["None"] * 600 + ["Insomnia"] * 200 + ["Apnea"] * 200
+    region = ["NA"] * 300 + ["EU"] * 400 + ["Asia"] * 300
+    age = [str(20 + i % 40) for i in range(940)] + ["NA"] * 60
+    return pd.DataFrame({"sleep_disorder": disorder, "region": region, "age": age})
+
+
+def _words_ask(*steps: dict) -> TableAsk:
+    recipe = TableRecipe(steps=list(steps)) if steps else None
+    calls = [
+        TableCall(op="quality", args={"min_cell": 5}),
+        TableCall(op="complete", args={"groups": [["sleep_disorder"], ["region"], ["age"]]}),
+    ]
+    return TableAsk(filename="t.csv", recipe=recipe, calls=calls)
+
+
+def test_a_word_that_many_text_rows_hold_is_reported_as_missing_and_a_number_column_is_not():
+    (words, _) = answer(_words_table(), _words_ask())
+    found = {(w["column"], w["levels"][0]): w["counts"]["n_rows"] for w in words["token_words"]}
+    assert found == {("sleep_disorder", "None"): 600, ("region", "NA"): 300}
+    assert all(w["kind"] == "token_as_missing" for w in words["token_words"])
+
+
+def test_a_kept_word_stays_a_level_and_the_other_tokens_stay_missing():
+    keep = {
+        "kind": "keep_word_as_level",
+        "column": "sleep_disorder",
+        "cites": "x",
+        "codes": ["None"],
+    }
+    plain = answer(_words_table(), _words_ask())
+    kept = answer(_words_table(), _words_ask(keep))
+    # before the answer 600 rows are missing; after it the three levels hold 1000 valid rows
+    assert plain[1]["complete"] == [400, 700, 940]
+    assert kept[1]["complete"] == [1000, 700, 940]
+    # the word is no longer an anomaly; "NA" in region and in the number column are unchanged
+    assert [w["column"] for w in kept[0]["token_words"]] == ["region"]
+
+
+def test_a_number_column_with_na_cells_stays_missing_and_raises_nothing():
+    table = pd.DataFrame({"age": [str(20 + i % 40) for i in range(940)] + ["NA"] * 60})
+    ask = TableAsk(filename="t.csv", calls=[TableCall(op="quality", args={"min_cell": 5})])
+    (words,) = answer(table, ask)
+    assert words["token_words"] == []
+    assert as_missing(table)["age"].isna().sum() == 60
+
+
+def test_a_keep_step_without_a_word_cannot_apply():
+    bad = {"kind": "keep_word_as_level", "column": "region", "cites": "x"}
+    (found,) = answer(
+        _words_table(),
+        TableAsk(
+            filename="t.csv",
+            recipe=TableRecipe(steps=[bad]),
+            calls=[TableCall(op="quality", args={"min_cell": 5})],
+        ),
+    )
+    assert "names no word" in found["error"]
+
+
+def _codes(values):
+    return [
+        (f["value"], f["negative"], f["n_rows"])
+        for f in _oddities(pd.DataFrame({"x": values}))["suspect_codes"]
+    ]
+
+
+def test_a_nine_above_a_likert_scale_is_a_suspect_code():
+    rng = np.random.default_rng(10)
+    x = rng.integers(1, 6, 1000).astype(float)
+    x[:10] = 9
+    assert _codes(x) == [(9.0, False, 10)]
+
+
+def test_a_ninety_nine_just_above_the_ages_is_a_suspect_code():
+    rng = np.random.default_rng(11)
+    x = rng.integers(18, 96, 1000).astype(float)
+    x[:10] = 99
+    assert _codes(x) == [(99.0, False, 10)]
+
+
+def test_zeros_far_below_a_measure_are_a_suspect_code():
+    x = np.random.default_rng(12).normal(120, 25, 1000).round()
+    x[:8] = 0
+    assert _codes(x) == [(0.0, False, 8)]
+
+
+def test_a_nine_that_is_an_answer_inside_a_wider_scale_is_not_a_suspect_code():
+    rng = np.random.default_rng(13)
+    x = rng.integers(1, 11, 1000).astype(float)
+    assert _codes(x) == []
+
+
+def test_a_nine_pattern_under_the_row_floor_is_not_a_suspect_code():
+    rng = np.random.default_rng(14)
+    x = rng.integers(1, 6, 1000).astype(float)
+    x[:4] = 9
+    assert _codes(x) == []

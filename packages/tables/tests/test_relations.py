@@ -382,3 +382,120 @@ def test_rows_of_a_split_by_unit_keep_every_unit_in_one_part():
     assert kept["n"] != by_row["n"]  # positive control: the unit changes which rows are read
     with pytest.raises(ValueError, match="by unit"):
         relations(frame, {**asked, "rows": {**rows("exploration"), "unit_column": "school"}})
+
+
+def test_complete_within_counts_the_complete_rows_a_filter_keeps_and_nothing_else():
+    frame = pd.DataFrame(
+        {
+            "status": ["Employed"] * 60 + ["Student"] * 40,
+            "pay": [*range(60), *[None] * 40],
+        }
+    )
+    columns = [
+        {"name": "status", "kind": "categorical", "levels": [], "missing": []},
+        {"name": "pay", "kind": "numeric", "levels": [], "missing": []},
+    ]
+    args = {"columns": columns, "related": [], "min_cell": 5, "max_levels": 10}
+    employed = [{"variable": "status", "levels": ["Employed"], "min": None, "max": None}]
+    student = [{"variable": "status", "levels": ["Student"], "min": None, "max": None}]
+    plain = relations(frame, args)
+    assert "complete_within" not in plain  # positive control below
+    counted = relations(frame, {**args, "complete_within": employed})
+    assert counted["complete_within"] == 60
+    assert counted["columns"] == plain["columns"] and counted["complete"] == plain["complete"]
+    assert relations(frame, {**args, "complete_within": student}) == {"error": TOO_FEW_ROWS}
+
+
+def _fit_frame(n=600, seed=3):
+    rng = np.random.default_rng(seed)
+    group = rng.choice(list("abcdef"), size=n)
+    means = {"a": 3.0, "b": -3.0, "c": 2.5, "d": -2.5, "e": 1.5, "f": -1.5}
+    z = rng.normal(size=n)
+    x = np.array([means[g] for g in group]) + 0.8 * z + rng.normal(size=n)
+    y = 2.0 * x + rng.normal(size=n)
+    return pd.DataFrame({"x": x, "g": group, "z": z, "y": y})
+
+
+def _fit_args(covariates, **more):
+    columns = [num("x"), cat("g"), num("z")]
+    return args(
+        columns,
+        related=["x", "g", "z"],
+        exposure_fit={"exposure": "x", "covariates": covariates},
+        **more,
+    )
+
+
+def test_the_exposure_r2_on_a_dummied_covariate_is_the_share_of_variance_between_its_levels():
+    frame = _fit_frame()
+    out = relations(frame, _fit_args(["g"]))["exposure_r2"]
+    x = frame["x"]
+    between = frame.groupby("g")["x"].transform("mean")
+    eta2 = float(((between - x.mean()) ** 2).sum() / ((x - x.mean()) ** 2).sum())
+    assert out["exposure"] == "x" and out["n"] == len(frame)
+    assert out["r2"] == pytest.approx(eta2, abs=1e-5)
+    assert 1 / (1 - out["r2"]) > 4  # strong: the planted levels explain most of x
+    # positive control: the rank matrix the twin copies sees far less of it
+    rank = relations(frame, _fit_args(["g"]))["correlation"]["matrix"][0][1]
+    assert abs(rank) < 0.5
+
+
+def test_the_exposure_r2_of_two_uncorrelated_numeric_covariates_adds_their_squared_correlations():
+    rng = np.random.default_rng(8)
+    n = 2000
+    a = rng.normal(size=n)
+    b = rng.normal(size=n)
+    b = b - np.polyval(np.polyfit(a, b, 1), a)  # exactly uncorrelated with a
+    x = 0.6 * a + 0.5 * b + rng.normal(scale=0.4, size=n)
+    frame = pd.DataFrame({"x": x, "a": a, "b": b})
+    columns = [num("x"), num("a"), num("b")]
+    fit = {"exposure": "x", "covariates": ["a", "b"]}
+    out = relations(frame, args(columns, related=["x", "a", "b"], exposure_fit=fit))
+    expected = np.corrcoef(x, a)[0, 1] ** 2 + np.corrcoef(x, b)[0, 1] ** 2
+    assert out["exposure_r2"]["r2"] == pytest.approx(expected, abs=1e-5)
+
+
+def test_the_exposure_r2_ignores_rows_with_a_missing_cell_and_reads_no_other_column():
+    frame = _fit_frame()
+    full = relations(frame, _fit_args(["g"]))["exposure_r2"]
+    holed = frame.copy()
+    holed.loc[:99, "z"] = None
+    out = relations(holed, _fit_args(["g"]))["exposure_r2"]
+    assert out["n"] == full["n"] == len(frame)  # z is not a covariate
+    shuffled = frame.assign(y=frame["y"].sample(frac=1, random_state=1).to_numpy())
+    assert relations(shuffled, _fit_args(["g"]))["exposure_r2"] == full  # the outcome never enters
+
+
+def test_an_exposure_fit_names_only_related_columns_and_a_categorical_exposure_has_no_r2():
+    frame = _fit_frame()
+    outside = args(
+        [num("x"), cat("g"), num("y")],
+        related=["x", "g"],
+        exposure_fit={"exposure": "x", "covariates": ["y"]},
+    )
+    assert relations(frame, outside) == {"error": UNKNOWN_COLUMN}
+    categorical = args(
+        [num("x"), cat("g")],
+        related=["x", "g"],
+        exposure_fit={"exposure": "g", "covariates": ["x"]},
+    )
+    assert relations(frame, categorical)["exposure_r2"] == {"exposure": "g", "r2": None, "n": 0}
+
+
+def test_a_fit_with_about_as_many_terms_as_rows_leaves_no_r2():
+    rng = np.random.default_rng(5)
+    names = ["x", *(f"c{i}" for i in range(6))]  # 7 terms with the intercept
+    frame = pd.DataFrame(rng.normal(size=(8, 7)), columns=names)
+    fit = {"exposure": "x", "covariates": names[1:]}
+
+    def ask(min_cell):
+        columns = [num(n) for n in names]
+        return args(columns, related=names, exposure_fit=fit, min_cell=min_cell)
+
+    held = relations(frame, ask(1))["exposure_r2"]
+    assert held["n"] == 8 and held["r2"] is not None  # positive control: one row is left over
+    assert relations(frame, ask(2))["exposure_r2"] == {"exposure": "x", "r2": None, "n": 8}
+
+
+def test_no_exposure_fit_asked_adds_no_key():
+    assert "exposure_r2" not in relations(_fit_frame(), args([num("x")], related=["x"]))

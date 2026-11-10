@@ -418,6 +418,11 @@ def profile(frame: pd.DataFrame, loaded: Loaded, settings: ProfileOptions) -> li
     ]
 
 
+def is_id_name(name: str) -> bool:
+    """True when a column name reads as an id, a uuid or a key."""
+    return _ID_NAME.search(name) is not None
+
+
 def _repeating_ids(variables: list[Variable]) -> list[Variable]:
     return [
         v
@@ -433,7 +438,8 @@ def repeat_gaps(variables: list[Variable]) -> list[str]:
     """A column named like an id whose values repeat means rows may not be independent."""
     return [
         f"{v.name} repeats: rows may not be independent (long or panel format); "
-        "this version treats rows as independent"
+        "the linear and logistic regressions cluster their standard errors by it; the other "
+        "families treat rows as independent"
         for v in _repeating_ids(variables)
     ]
 
