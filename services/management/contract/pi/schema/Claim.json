@@ -1,0 +1,119 @@
+{
+  "$defs": {
+    "ClaimSource": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "result",
+            "ref",
+            "assumption"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quote"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "ClaimSource",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:Claim",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "claim_id": {
+      "title": "Claim Id",
+      "type": "string"
+    },
+    "e_product": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "E Product"
+    },
+    "grade": {
+      "anyOf": [
+        {
+          "enum": [
+            "A",
+            "B",
+            "C",
+            "D"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Grade"
+    },
+    "kind": {
+      "enum": [
+        "empirical",
+        "literature",
+        "assumption",
+        "interpretation"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "promoted": {
+      "default": false,
+      "title": "Promoted",
+      "type": "boolean"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/ClaimSource"
+      },
+      "title": "Sources",
+      "type": "array"
+    },
+    "status": {
+      "enum": [
+        "sourced",
+        "unsourced"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "text": {
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "claim_id",
+    "text",
+    "kind",
+    "status"
+  ],
+  "title": "Claim",
+  "type": "object"
+}

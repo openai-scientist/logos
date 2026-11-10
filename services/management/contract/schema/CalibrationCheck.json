@@ -1,0 +1,61 @@
+{
+  "$id": "urn:research-contract:CalibrationCheck",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "detail": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Detail"
+    },
+    "estimate": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Estimate"
+    },
+    "name": {
+      "enum": [
+        "planted",
+        "reversed",
+        "null"
+      ],
+      "title": "Name",
+      "type": "string"
+    },
+    "p_value": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "P Value"
+    },
+    "passed": {
+      "title": "Passed",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "name",
+    "passed"
+  ],
+  "title": "CalibrationCheck",
+  "type": "object"
+}

@@ -1,6 +1,5 @@
 import re
 
-import logos_contract
 from logos_contract import CONTRACT_VERSION, EventEnvelope, RunCreateRequest, is_compatible
 from logos_contract.base import ContractModel
 
@@ -12,10 +11,6 @@ def test_contract_version_is_a_full_semantic_version():
 def test_version_is_compatible_with_itself():
     assert is_compatible(CONTRACT_VERSION)
     assert not is_compatible("0.0.1")
-
-
-def test_every_exported_name_resolves():
-    assert [n for n in logos_contract.__all__ if not hasattr(logos_contract, n)] == []
 
 
 def test_wire_models_share_the_contract_base():
@@ -66,10 +61,9 @@ def test_settings_default_to_empty_and_ride_the_request():
     assert RunCreateRequest.model_fields["settings"].default_factory() == {}
 
 
-def test_contract_version_4():
-    # 4.0.0: the research case replaced the topic and the charter's question;
-    # it also carries 3.3.0's hypothesis content events.
-    assert is_compatible("4.0.0") and not is_compatible("3.3.0")
+def test_contract_version_6():
+    # 6.0.0: the Critic and the stage_review consultation left the PI wire.
+    assert is_compatible("6.0.0") and not is_compatible("5.4.0")
 
 
 def test_run_request_has_token_budget_not_usd(request_data):

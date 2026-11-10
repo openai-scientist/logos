@@ -1,0 +1,5 @@
+{
+  "bad": false,
+  "check": "vif_above_10",
+  "value": 2.1
+}

@@ -6,6 +6,7 @@ from typing import Any, Literal, Self
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
+from .artifacts.evidence import Grade
 from .base import ContractModel, InteractionMode, is_compatible
 from .case import Charter, ResearchCase
 from .events import TokenUsage
@@ -13,6 +14,7 @@ from .review import Finding, ResearchProfile
 from .runs import ArtifactRef, FailureInfo, Gate, ModelConfig
 
 PI_CHARTER = "pi.charter/v1"
+PI_REPORT = "pi.report/v1"
 
 
 class ConsultationKind(StrEnum):
@@ -22,7 +24,6 @@ class ConsultationKind(StrEnum):
     stage_outcome = "stage_outcome"
     failure = "failure"
     close = "close"
-    stage_review = "stage_review"
 
 
 class Authority(StrEnum):
@@ -111,7 +112,7 @@ class NotebookEntry(ContractModel):
     actor: Literal["pi", "user"]
     stage_key: str | None = None
     at: datetime
-    #: ``pi_notes.id``; the Critic cites a directive by it.
+    #: ``pi_notes.id``.
     entry_id: str | None = None
 
 
@@ -129,58 +130,8 @@ class Obligation(ContractModel):
     locator: str | None = None
     #: Set with ``unresolved``.
     note: str | None = None
-    #: The consultation id of the Critic that set the status.
+    #: The consultation id that set the status.
     checked_by: str | None = None
-
-
-class CriticPoint(ContractModel):
-    point_id: str
-    severity: Literal["serious", "minor"]
-    lens: Literal["charter", "risk", "directive", "integrity"]
-    #: ``charter:<field>[i]`` | ``risk:<obligation_id>`` | ``directive:<entry_id>`` |
-    #: ``integrity:<tag>``
-    ref: str
-    locator: str | None = None
-    point: str
-    suggestion: str | None = None
-    #: ``fix``: a revision of this stage can resolve it. ``needs_evidence``: it needs an external
-    #: lookup, verification or evidence. ``later``: the next stage owns it.
-    fix_class: Literal["fix", "needs_evidence", "later"] = "fix"
-
-
-class ObligationCheck(ContractModel):
-    obligation_id: str
-    status: Literal["controlled", "unresolved"]
-    locator: str | None = None
-    note: str | None = None
-
-
-class CriticResolution(ContractModel):
-    """The Critic's answer, in a repeat review, on one serious point of its earlier report."""
-
-    point_id: str
-    status: Literal["resolved", "maintained"]
-    reason: str
-
-
-class CriticReport(ContractModel):
-    """The independent stage-end review. The PI answers its serious points."""
-
-    verdict: Literal["sound", "concerns", "serious"]
-    summary: str
-    points: list[CriticPoint] = Field(default_factory=list)
-    obligations: list[ObligationCheck] = Field(default_factory=list)
-    #: In a repeat review: one entry per serious point of the earlier report.
-    resolutions: list[CriticResolution] = Field(default_factory=list)
-    #: ``provider/model`` the Critic ran with.
-    model: str | None = None
-    model_shared_with: Literal["lead"] | None = None
-
-
-class CriticResponse(ContractModel):
-    point_id: str
-    response: Literal["accepted", "rejected"]
-    reason: str
 
 
 class DirectiveApplied(ContractModel):
@@ -191,7 +142,6 @@ class DirectiveApplied(ContractModel):
 class PIModels(ContractModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
     lead: ModelConfig
-    critic: ModelConfig
 
 
 class OversightSettings(ContractModel):
@@ -220,10 +170,6 @@ class ConsultationRequest(ContractModel):
     artifacts: list[ConsultArtifact] = Field(default_factory=list)
     notebook: list[NotebookEntry] = Field(default_factory=list)
     obligations: list[Obligation] = Field(default_factory=list)
-    #: For kind `stage_outcome`: the Critic report, or none when it was unavailable.
-    critique: CriticReport | None = None
-    #: For a repeat `stage_review` of the same stage: the Critic's latest earlier report.
-    prior_critique: CriticReport | None = None
     models: PIModels
     settings: OversightSettings = Field(default_factory=OversightSettings)
     #: Tokens the run still has for this consultation (input + output).
@@ -253,9 +199,8 @@ class ConsultationRequest(ContractModel):
     def to_wire(self) -> dict[str, Any]:
         """Reveal credentials only for an outgoing PI HTTP request."""
         data = self.model_dump(mode="json", by_alias=True)
-        for role in ("lead", "critic"):
-            key = getattr(self.models, role).api_key
-            data["models"][role]["api_key"] = key.get_secret_value() if key else None
+        key = self.models.lead.api_key
+        data["models"]["lead"]["api_key"] = key.get_secret_value() if key else None
         return data
 
 
@@ -317,9 +262,60 @@ class NoteDraft(ContractModel):
 class TraceStep(ContractModel):
     """One step of the PI agent loop: what it looked at or did, never full content."""
 
-    actor: Literal["pi", "critic"]
+    actor: Literal["pi"]
     tool: str
     summary: str
+
+
+class ClaimSource(ContractModel):
+    kind: Literal["result", "ref", "assumption"]
+    id: str  # a record_id, a card_id, or an assumption id
+    quote: str | None = None  # ref only: the abstract's own words
+
+
+class Claim(ContractModel):
+    claim_id: str
+    text: str
+    kind: Literal["empirical", "literature", "assumption", "interpretation"]
+    sources: list[ClaimSource] = Field(default_factory=list)
+    grade: Grade | None = None  # set by code: the weakest grade of the cited records
+    status: Literal["sourced", "unsourced"]  # set by code
+    e_product: float | None = None  # product of the claim's e-values across rounds
+    promoted: bool = False  # the product reached 1 / alpha
+
+
+class ReportRecord(ContractModel):
+    """One evidence record of the latest round, as the report lists it (copied by code)."""
+
+    record_id: str
+    analysis_id: str
+    hypothesis_ids: list[str]
+    role: str
+    verdict: str
+    grade: Grade
+    confirmatory: bool
+    deviations: list[str] = Field(default_factory=list)
+
+
+class AttemptCount(ContractModel):
+    """How many analyses of one hypothesis were tried, and how many were not tested."""
+
+    hypothesis_id: str
+    analyses: int = Field(ge=0)
+    not_tested: int = Field(ge=0)
+
+
+class PIReport(ContractModel):
+    """The closing report: the PI's text and claims; every number in it is filled by code."""
+
+    schema_id: Literal["pi.report/v1"] = Field(PI_REPORT, alias="schema")
+    platform_run_id: str
+    text: str
+    claims: list[Claim] = Field(default_factory=list)
+    records: list[ReportRecord] = Field(default_factory=list)
+    attempts: list[AttemptCount] = Field(default_factory=list)
+    job_attempts: int = Field(0, ge=0)
+    failed_job_attempts: int = Field(0, ge=0)
 
 
 class ConsultationResult(ContractModel):
@@ -338,12 +334,10 @@ class ConsultationResult(ContractModel):
     handoff: list[str] = Field(default_factory=list)
     notebook: list[NoteDraft] = Field(default_factory=list)
     brief: str = ""
-    #: For kind `stage_review`.
-    report: CriticReport | None = None
-    critic_response: list[CriticResponse] = Field(default_factory=list)
     directives_applied: list[DirectiveApplied] = Field(default_factory=list)
-    usage: dict[Literal["lead", "critic"], TokenUsage] = Field(default_factory=dict)
+    usage: dict[Literal["lead"], TokenUsage] = Field(default_factory=dict)
     trace: list[TraceStep] = Field(default_factory=list)
+    report: PIReport | None = None  # a close consultation's report
 
     @model_validator(mode="after")
     def validate_result(self) -> Self:

@@ -1,0 +1,126 @@
+{
+  "bundles": [],
+  "card": {
+    "access": [],
+    "caveats": [],
+    "dataset_id": "D1",
+    "decisions": [],
+    "description": null,
+    "design": null,
+    "disclosure": null,
+    "gaps": [],
+    "min_cell": 5,
+    "n_columns": 1,
+    "n_rows": 120,
+    "source": {
+      "citation": null,
+      "codebook": null,
+      "dataset_version_id": null,
+      "delimiter": null,
+      "encoding": null,
+      "filename": "data.csv",
+      "format": "csv",
+      "license": null,
+      "member": null,
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "sheet": null,
+      "size_bytes": null
+    },
+    "split": null,
+    "title": "Example survey",
+    "unit_of_observation": null,
+    "unit_source": null,
+    "variables": [
+      {
+        "blank_means": null,
+        "concept": null,
+        "delimiter": null,
+        "description": null,
+        "flags": [],
+        "kind": "single",
+        "label": null,
+        "label_source": null,
+        "measure": "scale",
+        "measure_source": "code",
+        "missing_source": null,
+        "missing_values": [],
+        "name": "score",
+        "position": 0,
+        "role": "input",
+        "summary": {
+          "max": null,
+          "mean": null,
+          "median": null,
+          "min": null,
+          "n_distinct": null,
+          "n_missing": 0,
+          "n_valid": 120,
+          "p25": null,
+          "p75": null,
+          "sd": null
+        },
+        "type": "numeric",
+        "values": [],
+        "values_source": null
+      }
+    ]
+  },
+  "count": null,
+  "dataset_version_id": "d1",
+  "disclosure": "standard",
+  "explore": null,
+  "kind": "execute",
+  "limits": {
+    "max_seconds": 1800,
+    "min_residual_df": 10,
+    "negative_control_k": 20
+  },
+  "plant": null,
+  "profile": null,
+  "seal_id": "seal1",
+  "seed": 7,
+  "snapshot_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "spec": {
+    "experiments": [
+      {
+        "alpha": 0.05,
+        "baselines": [],
+        "compute_budget": null,
+        "controls": [],
+        "covariates": [],
+        "datasets": [
+          "D1"
+        ],
+        "event_level": null,
+        "experiment_id": "E1",
+        "exposure": [
+          "group"
+        ],
+        "fallbacks": [],
+        "family": "mean_difference",
+        "hypothesis_ids": [
+          "H1"
+        ],
+        "method": null,
+        "metric": null,
+        "metrics": [],
+        "missing_data": "complete_case",
+        "outcome": [
+          "score"
+        ],
+        "plan_section": "## Experiment E1",
+        "reference_level": null,
+        "role": null,
+        "rows": null,
+        "seeds": null,
+        "sesoi": null,
+        "sesoi_source": null,
+        "transforms": [],
+        "type": "analysis"
+      }
+    ],
+    "plan_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+    "schema": "experiment_design.experiment_index/v2"
+  },
+  "spec_sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+}

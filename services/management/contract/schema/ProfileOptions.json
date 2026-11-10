@@ -1,0 +1,59 @@
+{
+  "$id": "urn:research-contract:ProfileOptions",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "exploration_fraction": {
+      "default": 0.3,
+      "exclusiveMaximum": 1,
+      "exclusiveMinimum": 0,
+      "title": "Exploration Fraction",
+      "type": "number"
+    },
+    "high_missing": {
+      "default": 0.5,
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "High Missing",
+      "type": "number"
+    },
+    "max_levels": {
+      "default": 30,
+      "minimum": 2,
+      "title": "Max Levels",
+      "type": "integer"
+    },
+    "max_unpacked_bytes": {
+      "default": 1500000000,
+      "minimum": 1,
+      "title": "Max Unpacked Bytes",
+      "type": "integer"
+    },
+    "min_cell": {
+      "default": 5,
+      "minimum": 1,
+      "title": "Min Cell",
+      "type": "integer"
+    },
+    "numeric_share": {
+      "default": 0.98,
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Numeric Share",
+      "type": "number"
+    },
+    "ordinal_max_levels": {
+      "default": 11,
+      "minimum": 2,
+      "title": "Ordinal Max Levels",
+      "type": "integer"
+    },
+    "text_codes_max": {
+      "default": 5,
+      "minimum": 0,
+      "title": "Text Codes Max",
+      "type": "integer"
+    }
+  },
+  "title": "ProfileOptions",
+  "type": "object"
+}

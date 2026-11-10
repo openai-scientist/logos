@@ -1,0 +1,1227 @@
+{
+  "$defs": {
+    "AnalysisFamily": {
+      "enum": [
+        "mean_difference",
+        "rank_difference",
+        "anova",
+        "kruskal",
+        "linear_regression",
+        "logistic_regression",
+        "ordinal_regression",
+        "multinomial_regression",
+        "chi_square",
+        "fisher_exact",
+        "two_proportion",
+        "mcnemar",
+        "pearson",
+        "spearman"
+      ],
+      "title": "AnalysisFamily",
+      "type": "string"
+    },
+    "DataSource": {
+      "properties": {
+        "citation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Citation"
+        },
+        "codebook": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Codebook"
+        },
+        "dataset_version_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dataset Version Id"
+        },
+        "delimiter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delimiter"
+        },
+        "encoding": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Encoding"
+        },
+        "filename": {
+          "minLength": 1,
+          "title": "Filename",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "csv",
+            "tsv",
+            "xlsx",
+            "sav",
+            "zsav",
+            "dta",
+            "parquet"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "license": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "License"
+        },
+        "member": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Member"
+        },
+        "sha256": {
+          "pattern": "^[a-fA-F0-9]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "sheet": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sheet"
+        },
+        "size_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size Bytes"
+        }
+      },
+      "required": [
+        "filename",
+        "format",
+        "sha256"
+      ],
+      "title": "DataSource",
+      "type": "object"
+    },
+    "DiagnosticResult": {
+      "properties": {
+        "bad": {
+          "title": "Bad",
+          "type": "boolean"
+        },
+        "check": {
+          "enum": [
+            "expected_cell_below_5",
+            "separation",
+            "not_converged",
+            "vif_above_10",
+            "heteroscedasticity"
+          ],
+          "title": "Check",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "check",
+        "bad"
+      ],
+      "title": "DiagnosticResult",
+      "type": "object"
+    },
+    "Estimate": {
+      "properties": {
+        "ci90_high": {
+          "title": "Ci90 High",
+          "type": "number"
+        },
+        "ci90_low": {
+          "title": "Ci90 Low",
+          "type": "number"
+        },
+        "ci_high": {
+          "title": "Ci High",
+          "type": "number"
+        },
+        "ci_low": {
+          "title": "Ci Low",
+          "type": "number"
+        },
+        "metric": {
+          "title": "Metric",
+          "type": "string"
+        },
+        "min_cell": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Cell"
+        },
+        "n_used": {
+          "title": "N Used",
+          "type": "integer"
+        },
+        "p_value": {
+          "title": "P Value",
+          "type": "number"
+        },
+        "residual_df": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Residual Df"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "metric",
+        "value",
+        "ci_low",
+        "ci_high",
+        "ci90_low",
+        "ci90_high",
+        "p_value",
+        "n_used"
+      ],
+      "title": "Estimate",
+      "type": "object"
+    },
+    "IngestReport": {
+      "description": "Everything a file says about itself but its cells.",
+      "properties": {
+        "codebook_match": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Codebook Match"
+        },
+        "gaps": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Gaps",
+          "type": "array"
+        },
+        "label_sources": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "title": "Label Sources",
+          "type": "object"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "title": "Labels",
+          "type": "object"
+        },
+        "measures": {
+          "additionalProperties": {
+            "enum": [
+              "nominal",
+              "ordinal",
+              "scale"
+            ],
+            "type": "string"
+          },
+          "default": {},
+          "title": "Measures",
+          "type": "object"
+        },
+        "source": {
+          "$ref": "#/$defs/DataSource"
+        },
+        "user_missing": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "title": "User Missing",
+          "type": "object"
+        },
+        "value_labels": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "default": {},
+          "title": "Value Labels",
+          "type": "object"
+        },
+        "warnings": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "title": "IngestReport",
+      "type": "object"
+    },
+    "NegativeControl": {
+      "properties": {
+        "k": {
+          "title": "K",
+          "type": "integer"
+        },
+        "n_significant": {
+          "title": "N Significant",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "k",
+        "n_significant"
+      ],
+      "title": "NegativeControl",
+      "type": "object"
+    },
+    "Pattern": {
+      "description": "One variable pair the exploration screen found, with its adjusted p-value.",
+      "properties": {
+        "estimate": {
+          "$ref": "#/$defs/Estimate"
+        },
+        "exposure": {
+          "title": "Exposure",
+          "type": "string"
+        },
+        "family": {
+          "$ref": "#/$defs/AnalysisFamily"
+        },
+        "outcome": {
+          "title": "Outcome",
+          "type": "string"
+        },
+        "p_adjusted": {
+          "title": "P Adjusted",
+          "type": "number"
+        },
+        "pattern_id": {
+          "title": "Pattern Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern_id",
+        "outcome",
+        "exposure",
+        "family",
+        "estimate",
+        "p_adjusted"
+      ],
+      "title": "Pattern",
+      "type": "object"
+    },
+    "ProfileResult": {
+      "properties": {
+        "disclosure": {
+          "enum": [
+            "standard",
+            "strict"
+          ],
+          "title": "Disclosure",
+          "type": "string"
+        },
+        "n_rows": {
+          "minimum": 0,
+          "title": "N Rows",
+          "type": "integer"
+        },
+        "report": {
+          "$ref": "#/$defs/IngestReport"
+        },
+        "split": {
+          "$ref": "#/$defs/Split"
+        },
+        "variables": {
+          "items": {
+            "$ref": "#/$defs/Variable"
+          },
+          "title": "Variables",
+          "type": "array"
+        }
+      },
+      "required": [
+        "report",
+        "variables",
+        "n_rows",
+        "split",
+        "disclosure"
+      ],
+      "title": "ProfileResult",
+      "type": "object"
+    },
+    "Recomputed": {
+      "properties": {
+        "absent_codes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Absent Codes",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/Summary"
+        }
+      },
+      "required": [
+        "name",
+        "summary"
+      ],
+      "title": "Recomputed",
+      "type": "object"
+    },
+    "RowResult": {
+      "properties": {
+        "computed_by": {
+          "default": "registry",
+          "enum": [
+            "registry",
+            "sealed_agent_code"
+          ],
+          "title": "Computed By",
+          "type": "string"
+        },
+        "diagnostics": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DiagnosticResult"
+          },
+          "title": "Diagnostics",
+          "type": "array"
+        },
+        "estimate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Estimate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "experiment_id": {
+          "title": "Experiment Id",
+          "type": "string"
+        },
+        "fallback": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_converged",
+                "expected_cell_below_5",
+                "separation"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fallback"
+        },
+        "family": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnalysisFamily"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "negative_control": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NegativeControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "missing_variable",
+                "levels",
+                "too_few_rows",
+                "not_converged",
+                "separation",
+                "disclosure",
+                "split_mismatch",
+                "snapshot_changed",
+                "unsupported",
+                "error",
+                "design_unsupported",
+                "design_invalid",
+                "undeclared_column",
+                "sandbox_unavailable",
+                "calibration_failed",
+                "bundle_mismatch"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "status": {
+          "enum": [
+            "computed",
+            "not_computed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "variants": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/VariantResult"
+          },
+          "title": "Variants",
+          "type": "array"
+        }
+      },
+      "required": [
+        "experiment_id",
+        "status"
+      ],
+      "title": "RowResult",
+      "type": "object"
+    },
+    "Split": {
+      "description": "Rows split once, before anyone looks at relations between variables.",
+      "properties": {
+        "exploration_fraction": {
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Exploration Fraction",
+          "type": "number"
+        },
+        "mask_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mask Sha256"
+        },
+        "method": {
+          "const": "random_rows",
+          "default": "random_rows",
+          "title": "Method",
+          "type": "string"
+        },
+        "n_confirmation": {
+          "minimum": 0,
+          "title": "N Confirmation",
+          "type": "integer"
+        },
+        "n_exploration": {
+          "minimum": 0,
+          "title": "N Exploration",
+          "type": "integer"
+        },
+        "seed": {
+          "title": "Seed",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seed",
+        "exploration_fraction",
+        "n_exploration",
+        "n_confirmation"
+      ],
+      "title": "Split",
+      "type": "object"
+    },
+    "Summary": {
+      "description": "Univariate statistics over all rows. Code computes them; a model never writes a number.",
+      "properties": {
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        },
+        "mean": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mean"
+        },
+        "median": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Median"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "n_distinct": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Distinct"
+        },
+        "n_missing": {
+          "minimum": 0,
+          "title": "N Missing",
+          "type": "integer"
+        },
+        "n_valid": {
+          "minimum": 0,
+          "title": "N Valid",
+          "type": "integer"
+        },
+        "p25": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P25"
+        },
+        "p75": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P75"
+        },
+        "sd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sd"
+        }
+      },
+      "required": [
+        "n_valid",
+        "n_missing"
+      ],
+      "title": "Summary",
+      "type": "object"
+    },
+    "ValueLabel": {
+      "description": "One stored value of a categorical variable, in the order of the scale for an ordinal one.",
+      "properties": {
+        "count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Count"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "missing": {
+          "default": false,
+          "title": "Missing",
+          "type": "boolean"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "ValueLabel",
+      "type": "object"
+    },
+    "Variable": {
+      "additionalProperties": true,
+      "properties": {
+        "blank_means": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Blank Means"
+        },
+        "concept": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Concept"
+        },
+        "delimiter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delimiter"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "flags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Flags",
+          "type": "array"
+        },
+        "kind": {
+          "default": "single",
+          "enum": [
+            "single",
+            "multi_response",
+            "free_text",
+            "identifier"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "label_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "file",
+                "codebook",
+                "code",
+                "llm",
+                "researcher"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label Source"
+        },
+        "measure": {
+          "enum": [
+            "nominal",
+            "ordinal",
+            "scale"
+          ],
+          "title": "Measure",
+          "type": "string"
+        },
+        "measure_source": {
+          "enum": [
+            "file",
+            "codebook",
+            "code",
+            "llm",
+            "researcher"
+          ],
+          "title": "Measure Source",
+          "type": "string"
+        },
+        "missing_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "file",
+                "codebook",
+                "code",
+                "llm",
+                "researcher"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Missing Source"
+        },
+        "missing_values": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing Values",
+          "type": "array"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "position": {
+          "minimum": 0,
+          "title": "Position",
+          "type": "integer"
+        },
+        "role": {
+          "default": "input",
+          "enum": [
+            "input",
+            "target",
+            "both",
+            "none",
+            "partition",
+            "split"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/Summary"
+        },
+        "type": {
+          "enum": [
+            "numeric",
+            "string",
+            "date"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "values": {
+          "items": {
+            "$ref": "#/$defs/ValueLabel"
+          },
+          "title": "Values",
+          "type": "array"
+        },
+        "values_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "file",
+                "codebook",
+                "code",
+                "llm",
+                "researcher"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Values Source"
+        }
+      },
+      "required": [
+        "name",
+        "position",
+        "type",
+        "measure",
+        "measure_source",
+        "summary"
+      ],
+      "title": "Variable",
+      "type": "object"
+    },
+    "VariantResult": {
+      "properties": {
+        "estimate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Estimate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "missing_variable",
+                "levels",
+                "too_few_rows",
+                "not_converged",
+                "separation",
+                "disclosure",
+                "split_mismatch",
+                "snapshot_changed",
+                "unsupported",
+                "error",
+                "design_unsupported",
+                "design_invalid",
+                "undeclared_column",
+                "sandbox_unavailable",
+                "calibration_failed",
+                "bundle_mismatch"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "status": {
+          "enum": [
+            "computed",
+            "not_computed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "variant": {
+          "enum": [
+            "no_covariates",
+            "winsorized",
+            "rank_family"
+          ],
+          "title": "Variant",
+          "type": "string"
+        }
+      },
+      "required": [
+        "variant",
+        "status"
+      ],
+      "title": "VariantResult",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:JobResult",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "counts": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Counts"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "patterns": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/Pattern"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Patterns"
+    },
+    "profile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProfileResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "recomputed": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/Recomputed"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Recomputed"
+    },
+    "rows": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/RowResult"
+      },
+      "title": "Rows",
+      "type": "array"
+    },
+    "runner_version": {
+      "title": "Runner Version",
+      "type": "string"
+    },
+    "split_mask_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Split Mask Sha256"
+    },
+    "status": {
+      "enum": [
+        "done",
+        "not_computed",
+        "snapshot_changed",
+        "failed_technical"
+      ],
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "runner_version"
+  ],
+  "title": "JobResult",
+  "type": "object"
+}

@@ -3,7 +3,7 @@
     "hypothesis.screen.scored"
   ],
   "auto_revision": false,
-  "contract_version": "4.0.0",
+  "contract_version": "6.6.0",
   "engine_key": "hypothesis",
   "engine_version": "example",
   "feedback_schemas": [],
@@ -13,7 +13,7 @@
   "output_schemas": [
     {
       "primary": true,
-      "schema": "hypothesis.hypotheses/v1"
+      "schema": "hypothesis.hypotheses/v2"
     }
   ],
   "profiles": [

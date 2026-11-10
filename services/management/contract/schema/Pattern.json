@@ -1,0 +1,133 @@
+{
+  "$defs": {
+    "AnalysisFamily": {
+      "enum": [
+        "mean_difference",
+        "rank_difference",
+        "anova",
+        "kruskal",
+        "linear_regression",
+        "logistic_regression",
+        "ordinal_regression",
+        "multinomial_regression",
+        "chi_square",
+        "fisher_exact",
+        "two_proportion",
+        "mcnemar",
+        "pearson",
+        "spearman"
+      ],
+      "title": "AnalysisFamily",
+      "type": "string"
+    },
+    "Estimate": {
+      "properties": {
+        "ci90_high": {
+          "title": "Ci90 High",
+          "type": "number"
+        },
+        "ci90_low": {
+          "title": "Ci90 Low",
+          "type": "number"
+        },
+        "ci_high": {
+          "title": "Ci High",
+          "type": "number"
+        },
+        "ci_low": {
+          "title": "Ci Low",
+          "type": "number"
+        },
+        "metric": {
+          "title": "Metric",
+          "type": "string"
+        },
+        "min_cell": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Cell"
+        },
+        "n_used": {
+          "title": "N Used",
+          "type": "integer"
+        },
+        "p_value": {
+          "title": "P Value",
+          "type": "number"
+        },
+        "residual_df": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Residual Df"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "metric",
+        "value",
+        "ci_low",
+        "ci_high",
+        "ci90_low",
+        "ci90_high",
+        "p_value",
+        "n_used"
+      ],
+      "title": "Estimate",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:Pattern",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One variable pair the exploration screen found, with its adjusted p-value.",
+  "properties": {
+    "estimate": {
+      "$ref": "#/$defs/Estimate"
+    },
+    "exposure": {
+      "title": "Exposure",
+      "type": "string"
+    },
+    "family": {
+      "$ref": "#/$defs/AnalysisFamily"
+    },
+    "outcome": {
+      "title": "Outcome",
+      "type": "string"
+    },
+    "p_adjusted": {
+      "title": "P Adjusted",
+      "type": "number"
+    },
+    "pattern_id": {
+      "title": "Pattern Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pattern_id",
+    "outcome",
+    "exposure",
+    "family",
+    "estimate",
+    "p_adjusted"
+  ],
+  "title": "Pattern",
+  "type": "object"
+}

@@ -37,6 +37,39 @@
       "title": "Amendment",
       "type": "object"
     },
+    "CaseDataset": {
+      "description": "The dataset snapshot a case is bound to.",
+      "properties": {
+        "card_sha256": {
+          "title": "Card Sha256",
+          "type": "string"
+        },
+        "dataset_version_id": {
+          "title": "Dataset Version Id",
+          "type": "string"
+        },
+        "snapshot_sha256": {
+          "title": "Snapshot Sha256",
+          "type": "string"
+        },
+        "storage": {
+          "enum": [
+            "platform",
+            "local"
+          ],
+          "title": "Storage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dataset_version_id",
+        "snapshot_sha256",
+        "card_sha256",
+        "storage"
+      ],
+      "title": "CaseDataset",
+      "type": "object"
+    },
     "Charter": {
       "description": "`pi.charter/v1`: the PI's reading of the case, fixed before results exist, in the spirit\nof a pre-registration. No field repeats the researcher's part of the case.",
       "properties": {
@@ -240,7 +273,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.0.0:ResearchCase",
+  "$id": "urn:research-contract:ResearchCase",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "amendments": {
@@ -282,6 +315,17 @@
       "maxLength": 4000,
       "title": "Context",
       "type": "string"
+    },
+    "dataset": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CaseDataset"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "dataset_version_id": {
       "anyOf": [

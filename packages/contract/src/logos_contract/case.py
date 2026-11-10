@@ -101,6 +101,15 @@ class Amendment(ContractModel):
     at: datetime
 
 
+class CaseDataset(ContractModel):
+    """The dataset snapshot a case is bound to."""
+
+    dataset_version_id: str
+    snapshot_sha256: str
+    card_sha256: str
+    storage: Literal["platform", "local"]
+
+
 class ResearchCase(ContractModel):
     version: int = Field(1, ge=1)
     status: Literal["draft", "settled"] = "draft"
@@ -111,6 +120,7 @@ class ResearchCase(ContractModel):
     references: list[Reference] = Field(default_factory=list, max_length=MAX_REFERENCES)
     domains: list[str] = Field(default_factory=list, max_length=MAX_DOMAINS)
     dataset_version_id: str | None = None
+    dataset: CaseDataset | None = None
     #: The researcher's answers to the PI's open questions.
     clarifications: list[Clarification] = Field(default_factory=list, max_length=MAX_CLARIFICATIONS)
     #: Changes after the case settled, oldest first.

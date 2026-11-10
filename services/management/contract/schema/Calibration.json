@@ -1,0 +1,90 @@
+{
+  "$defs": {
+    "CalibrationCheck": {
+      "properties": {
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        },
+        "estimate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Estimate"
+        },
+        "name": {
+          "enum": [
+            "planted",
+            "reversed",
+            "null"
+          ],
+          "title": "Name",
+          "type": "string"
+        },
+        "p_value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P Value"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "passed"
+      ],
+      "title": "CalibrationCheck",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:Calibration",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Whether one bundle recovers a planted effect, its reverse and a null in synthetic data.",
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/CalibrationCheck"
+      },
+      "title": "Checks",
+      "type": "array"
+    },
+    "experiment_id": {
+      "title": "Experiment Id",
+      "type": "string"
+    },
+    "passed": {
+      "title": "Passed",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "experiment_id",
+    "passed",
+    "checks"
+  ],
+  "title": "Calibration",
+  "type": "object"
+}

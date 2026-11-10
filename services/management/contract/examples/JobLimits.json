@@ -1,0 +1,5 @@
+{
+  "max_seconds": 1800,
+  "min_residual_df": 10,
+  "negative_control_k": 20
+}
