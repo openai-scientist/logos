@@ -77,8 +77,10 @@ Order of work:
   the plan on every other column of the exploration rows that is a number or has two values (not
   an identifier, not an outcome, not a column the dictionary places after the outcome), with the
   same adjustment for every column: the covariates of that outcome. It holds the false discovery
-  rate at scan_fdr across all its tests (Benjamini-Hochberg), shared with the screens and scans
-  that earlier runs made on the same rows. A pair the plan already tests is listed, never a
+  rate at scan_fdr across all its tests (Benjamini-Hochberg). The level is divided by one more
+  than the number of procedures (screens and scans) the project already tried on the same rows:
+  a conservative bar that lowers false findings, not a guarantee for the project's false
+  discovery rate. A pair the plan already tests is listed, never a
   candidate. When adjusting also for up to five other columns tied to both sides at least halves
   the estimate of a pair, code says so and the reserve and validation tests adjust for them too:
   such a column may be a common cause or a step on the way.

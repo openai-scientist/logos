@@ -146,24 +146,43 @@ def test_two_verdicts_on_other_snapshots_that_disagree_make_the_claim_contested(
     assert views.brief.index("is contested") > 0
 
 
-def test_the_tried_ledger_counts_earlier_runs_on_the_same_snapshot_and_rows_only():
+def test_the_tried_ledger_counts_every_run_on_the_same_snapshot_and_rows_only():
     mine = uuid4()
     scan = {"test_kind": "subgroup_scan"}
     found = [
         a_test(1, payload=scan),
         a_test(2, payload=scan),
         a_test(3, payload=scan, rows="d" * 64),
-        a_test(4, payload=scan, run=mine),
+        a_test(4, payload=scan, run=mine),  # a scan of the same run was tried on the same rows too
         a_test(5, payload={"test_kind": "confirmatory"}),
+        a_test(6, payload=scan, snapshot=SNAP_B),
     ]
 
-    counts = {(t.rows, t.procedure): t.count for t in tried_counts(found, str(mine))}
+    counts = {(t.snapshot_sha256, t.rows, t.procedure): t.count for t in tried_counts(found)}
 
     assert counts == {
-        (ROWS, "subgroup_scan"): 2,
-        ("d" * 64, "subgroup_scan"): 1,
-        (ROWS, "confirmatory"): 1,
+        (SNAP_A, ROWS, "subgroup_scan"): 3,
+        (SNAP_A, "d" * 64, "subgroup_scan"): 1,
+        (SNAP_A, ROWS, "confirmatory"): 1,
+        (SNAP_B, ROWS, "subgroup_scan"): 1,
     }
+
+
+def test_the_tried_ledger_counts_a_screen_of_many_tests_as_one_procedure():
+    screen = {"test_kind": "exposure_scan", "count": 46}
+    found = [a_test(1, payload=screen), a_test(2, payload=screen | {"count": 4})]
+
+    (counted,) = tried_counts(found)
+
+    assert (counted.count, counted.procedures) == (50, 2)
+
+
+def test_the_brief_names_both_units_of_the_ledger():
+    found = [a_test(1, payload={"test_kind": "exposure_scan", "count": 46})]
+
+    views = views_of(found, snapshot=SNAP_A)
+
+    assert "46 exposure_scan tests in 1 procedures already tried on these rows" in views.brief
 
 
 def test_the_brief_stays_under_its_cap_with_fifty_runs_and_cuts_the_oldest_first():

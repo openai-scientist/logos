@@ -35,7 +35,11 @@ async def build_project_views(db, app_state, run: ResearchRun) -> ProjectViews |
             )
         ).all()
         if all(r.run_id == run.id for r in records):
-            return None  # a run reads its own work from the hand-off objects
+            # a run reads its own work from the hand-off objects; only the tests it has already
+            # tried count, since a later stage of the run reads them as tried on the same rows
+            records = [r for r in records if r.kind == "test"]
+            if not records:
+                return None
         settings = await load_platform_settings(db)
         problem = load(run).problem
         return build_views(

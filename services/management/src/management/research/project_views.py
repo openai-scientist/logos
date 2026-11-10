@@ -135,21 +135,23 @@ def claim_views(records: Sequence[Any], viewer_snapshot: str | None) -> list[Cla
     return views
 
 
-def tried_counts(records: Sequence[Any], run_id: str) -> list[TriedCount]:
+def tried_counts(records: Sequence[Any]) -> list[TriedCount]:
     """The project tried ledger: how often each procedure was tried on the same snapshot and
-    rows. A test of the viewing run itself is not counted: the stage counts its own."""
+    rows, in two units. ``count`` adds up the tests (a screen of 46 pairs is 46); ``procedures``
+    counts each screen or scan once. Every run counts, the viewing one too: a scan of an earlier
+    stage of the same run was tried on the same rows. It is a public count, not a guarantee."""
     groups: dict[tuple[str, str | None, str], list[Any]] = defaultdict(list)
     for r in records:
         kind = (r.payload or {}).get("test_kind")
         if r.kind == "test" and r.snapshot_sha256 and isinstance(kind, str):
-            if str(r.run_id) != run_id:
-                groups[(r.snapshot_sha256, r.rows, kind)].append(r)
+            groups[(r.snapshot_sha256, r.rows, kind)].append(r)
     return [
         TriedCount(
             snapshot_sha256=snapshot,
             rows=rows,
             procedure=kind,
             count=sum(r.payload.get("count", 1) for r in found),
+            procedures=len(found),
             run_ids=sorted({str(r.run_id) for r in found}),
         )
         for (snapshot, rows, kind), found in sorted(
@@ -295,7 +297,14 @@ def render_brief(
         age += 1
     for t in tried:
         if t.snapshot_sha256 == snapshot_sha256:
-            ranked.append((age, 3, f"{t.count} {t.procedure} tests in earlier runs on these rows"))
+            ranked.append(
+                (
+                    age,
+                    3,
+                    f"{t.count} {t.procedure} tests in {t.procedures} procedures already tried "
+                    "on these rows",
+                )
+            )
             age += 1
     for line in found_lessons:
         ranked.append((age, 4, line))
@@ -346,7 +355,7 @@ def build_views(
     """All the views of one project for one run, from its records."""
     rows = ordered(records)
     claims = claim_views(rows, viewer_snapshot)
-    tried = tried_counts(rows, run_id)
+    tried = tried_counts(rows)
     work = open_work(rows, claims)
     found = lessons(rows, lesson_min_runs)
     brief, cut = render_brief(

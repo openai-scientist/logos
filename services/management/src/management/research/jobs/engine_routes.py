@@ -16,7 +16,7 @@ from management.core.engine_auth import require_engine_service
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.db.session import get_db
-from management.research.jobs import envelope, service
+from management.research.jobs import envelope, scan_rules, service
 from management.research.models import ResearchRun, StageRun
 
 # A stage run in one of these states is over: it takes no new work.
@@ -47,6 +47,8 @@ async def submit(
             "JOB_DATASET_MISMATCH",
             "The job names a dataset version that is not the run's. Use the run's dataset version.",
         )
+    if why := scan_rules.refusal(engine_key, body):
+        raise APIError(403, "SCAN_NOT_ALLOWED", why)
     # The level of disclosure comes from the dataset version, never from the engine's body.
     version = await db.get(DatasetVersion, UUID(body.dataset_version_id))
     body = body.model_copy(update={"disclosure": version.disclosure})
