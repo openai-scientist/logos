@@ -28,7 +28,7 @@ def test_a_missing_checkpoint_is_found():
 def test_each_checkpoint_has_four_plain_parts():
     for name, checkpoint in CHECKPOINTS.items():
         for part in fields(checkpoint):
-            if part.name in ("idea", "otherwise"):
+            if part.name in ("idea", "otherwise", "header"):
                 continue  # checked in its own test: it names a source with a year
             text = getattr(checkpoint, part.name)
             assert text.strip(), f"{name}: {part.name} is empty"
