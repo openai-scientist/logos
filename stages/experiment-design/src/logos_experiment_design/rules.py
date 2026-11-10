@@ -95,12 +95,30 @@ ENGINE = (
         "tools.prior:prior_pending",
     ),
     Rule(
+        "call record_premortem once before lock_plan",
+        "tools.premortem:premortem_pending",
+    ),
+    Rule(
         "lock_plan is refused until confirm_timing has run",
         "tools.timing:timing_pending",
     ),
     Rule(
         "are reserved names that code adds: a fork of yours may not take them",
         "tools.robustness:entry_problems",
+    ),
+    Rule(
+        "no fork name of yours may start with timing_",
+        "tools.robustness:entry_problems",
+    ),
+    Rule(
+        "every column outside the planned set that relates to the exposure, and at most "
+        "max_questions others, strongest relation with the exposure first",
+        "tools.timing:_record",
+    ),
+    Rule(
+        "A column outside the planned set that stays unconfirmed also goes into the fork "
+        "timing_unconfirmed_set",
+        "timing:unconfirmed_fork",
     ),
     Rule(
         "a smaller spread gap would, if the real spread were that much larger, take the power "
@@ -257,6 +275,11 @@ ENGINE = (
     Rule(
         "a negative control that is a dictionary column and no outcome of any hypothesis",
         "tools.robustness:entry_problems",
+    ),
+    Rule(
+        "The negative control is no key, no outcome, no near copy of an outcome, not the "
+        "exposure, not in the adjustment set, no known cause of the exposure",
+        "tools.robustness:control_problem",
     ),
     Rule(
         "the confounding E-value sensitivity analysis for a causal claim",
@@ -1287,6 +1310,10 @@ BOUNDARIES = (
     Boundary("pinned", "derive", "plan:assemble"),
     Boundary("hypotheses", "derive", "plan:assemble"),
     Boundary("not_studied", "derive", "plan:assemble"),
+    # The reasons are the researcher's own lines, split by code; an agent passes no text.
+    Boundary("premortem", "derive", "workspace:premortem_of"),
+    # Code writes every entry from the settings; the agent passes no text into the tree.
+    Boundary("if_then", "derive", "if_then:build"),
     Boundary("set_aside", "derive", "plan:assemble"),
     Boundary("set_aside", "check", "tools.aside:aside_problem"),
     Boundary("hypotheses.claim_type", "derive", "plan:_hypothesis"),
@@ -1300,6 +1327,7 @@ BOUNDARIES = (
     # the planned set, confirms the timing; the status is stored beside the forks of the plan.
     Boundary("robustness.timing_confirmed", "derive", "timing:timing_of"),
     Boundary("robustness.timing_source", "derive", "timing:timing_of"),
+    Boundary("robustness.timing_unconfirmed", "derive", "timing:unconfirmed_columns"),
     # Code requires every field, the intercurrent strategy from the five named ones, a contrast
     # that fits the exposure's type and released labels, and variables that are the hypothesis's.
     # The effect measure must be one a registry family fitting the variables can produce. The
@@ -1337,6 +1365,9 @@ BOUNDARIES = (
     # the exposure and no key.
     Boundary("hypotheses.added_covariates", "check", "covariates:addition_problems"),
     Boundary("hypotheses.covariate_notes", "derive", "covariates:limitation_texts"),
+    # Code computes the variance inflation factor of the default covariates and the exposure from
+    # the data host and lists each factor above the limit; no outcome is read, nothing is dropped.
+    Boundary("hypotheses.collinearity", "derive", "collinearity:plan_entry"),
     # The label must equal what the current diagnosis allows (power against min_power and its
     # recorded limits). Before a diagnosis exists the label is not tested.
     Boundary("hypotheses.label", "check", "tools.decision:rule_problems"),

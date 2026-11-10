@@ -129,6 +129,8 @@ def test_the_lock_waits_for_the_question(tmp_path):
     assert reasons and "record_prior_knowledge" in reasons[0]
     assert "record_prior_knowledge" in items.check_lock(ws).reason
     asked(ctx, ws, "researcher", "approve")
+    assert "record_premortem" in lock_refusal(ws)  # the next question of the lock
+    assert call(ctx, ws, "record_premortem")["ok"]
     assert lock_refusal(ws) is None
     assert call(ctx, ws, "lock_plan")["ok"]
 

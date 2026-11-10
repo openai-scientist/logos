@@ -42,4 +42,31 @@ class ExperimentDesignSettings(BaseModel):
     covariate_filled_min: float = Field(
         0.5, gt=0, le=1
     )  # least share of the rows a default covariate must fill in
+    collinearity_vif: float = Field(
+        20.0, gt=1
+    )  # a covariate set whose variance inflation factor is above it is listed in the plan and
+    # raises a signal; calibrated 2026-11-05 on 200 planted and 200 null simulated tables (G1
+    # 8/200, recall 800/800; the verdicts do not depend on it, the pick is the fewest signals)
+    max_questions: int = Field(
+        5, ge=0
+    )  # most timing questions on columns no verdict can flip on; the rest keep the code default
+    margin_tolerance: float = Field(
+        0.25, ge=0
+    )  # relative gap of the researcher's margin from the agent's above which the plan lists it
+    rehearsal_permutations: int = Field(
+        20, ge=1
+    )  # runs of the planned analysis on a twin with the exposure scrambled, before the model
+    # form is chosen; a starting value until calibration
     table_job_timeout_seconds: int = Field(1800, ge=1)  # the data host may take this long to answer
+    branch_sparse_rows: int = Field(
+        10, ge=1
+    )  # a level of the exposure or of a categorical covariate with fewer rows than this is sparse
+    # and the plan merges it by the rule it states; a starting value until calibration
+    branch_row_tolerance: float = Field(
+        0.2, ge=0
+    )  # share by which the analysed rows may differ from the planned rows before the plan reruns
+    # its power at those rows; a starting value until calibration
+    branch_missing_share: float = Field(
+        0.2, ge=0, le=1
+    )  # share of incomplete rows above which the plan names its missing-data branch, which is
+    # deferred; a starting value until calibration

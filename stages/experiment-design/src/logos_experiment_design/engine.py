@@ -32,7 +32,7 @@ from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
 from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
 
-from logos_experiment_design import handoff, names
+from logos_experiment_design import handoff, names, story
 from logos_experiment_design.checkpoints import CHECKPOINTS
 from logos_experiment_design.guards import GUARDS
 from logos_experiment_design.items import CONTRACT
@@ -258,7 +258,12 @@ with read_object only the objects the item at hand needs; contract_status tells 
   repair its program until it computes, or call cannot_repair and the researcher decides.
 - Robustness: at least one fork per hypothesis that computes on the twin, a negative control that
   is a dictionary column and no outcome of any hypothesis (or the reason there is none), the
-  confounding E-value sensitivity analysis for a causal claim, and a complete-case note. Every
+  confounding E-value sensitivity analysis for a causal claim, and a complete-case note. The
+  negative control is no key, no outcome, no near copy of an outcome, not the exposure, not in the
+  adjustment set, no known cause of the exposure (a column dated before it and related to it), and
+  the exposure screen must have tested it; give the mechanism reason (why it should show no
+  relation to the exposure) with it. When no column qualifies, give no variable: the plan then says
+  there is no negative control. Every
   fork is compiled on the main program's population (the twin holds only those rows), so a fork
   cannot widen the population: its filter on the exposure keeps no level the main program drops.
   Code adds two comparison forks, no_adjustment and wide_adjustment, to every hypothesis whose
@@ -298,18 +303,36 @@ with read_object only the objects the item at hand needs; contract_status tells 
   design and the literature. A forecast is a model forecast and decides nothing: no verdict, grade,
   gate or next step reads it. Code scores it after the results are opened. lock_plan is refused
   while a hypothesis has no forecast.
+- Student forecasts: call record_student_forecasts once, after record_forecasts and before
+  lock_plan. Code asks the researcher for their own probability that each verdict will be
+  supported; you pass no number, and the researcher may skip. lock_plan does not wait for it. The
+  lock keeps the researcher's number next to your forecast, and code scores both after the results
+  are opened.
 - Timing: call confirm_timing once, after set_program for every hypothesis and before
-  run_diagnosis and lock_plan. Code asks the researcher whether the exposure could have changed
-  any column of the plan; you pass no text, and your own reading never confirms the timing. A
-  typed reply takes the columns it names out of the planned set. A skip leaves the timing
-  unconfirmed, and the plan says so. The comparison forks no_adjustment and wide_adjustment are
-  reserved names that code adds: a fork of yours may not take them. lock_plan is refused until
-  confirm_timing has run.
+  run_diagnosis and lock_plan. Code asks the researcher, one column at a time, whether the exposure
+  could have changed the columns whose timing matters: every column outside the planned set that
+  relates to the exposure, and at most max_questions others, strongest relation with the exposure
+  first; you pass no text, and your own reading never confirms the timing. An
+  answer that the exposure could have changed a column takes it out of the planned set, and an
+  answer that it did not adds a column that was left out. A not-knowing, an auto answer and a
+  column over the limit keep the code default, leave the timing unconfirmed, and code adds one
+  comparison fork for that column; the plan lists every decision code kept without asking. A
+  column outside the planned set that stays unconfirmed also goes into the fork
+  timing_unconfirmed_set, which adds all of them to the planned set; at run time a verdict of
+  supported that this fork does not bear out is withheld. The
+  comparison forks no_adjustment and wide_adjustment are reserved names that code adds: a fork of
+  yours may not take them, and no fork name of yours may start with timing_. lock_plan is refused
+  until confirm_timing has run.
 - Lock: call record_prior_knowledge once before lock_plan: code asks the researcher what they have
   already seen of this data, you pass no text, and lock_plan is refused until it has run. The plan
-  states the reply, or that none was recorded. lock_plan is the researcher's action. Code builds the
-  figure slots, the renders and the rehearsal and checks them first. After the lock no tool changes
-  the plan.
+  states the reply, or that none was recorded. Then call record_premortem once before lock_plan:
+  code asks the researcher what could explain a result opposite to the prediction, you pass no
+  text, and lock_plan is refused until it has run. The researcher may give no reason; the plan then
+  carries none, and nothing else changes. Code writes the if-then tree of the plan from the
+  settings: for each signal that the execution stage measures before the unseal it registers the
+  branch that answers it. You do not write or change the tree. lock_plan is the researcher's
+  action. Code builds the figure slots, the renders and the rehearsal and checks them first.
+  After the lock no tool changes the plan.
 
 When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item, say
 so with cannot_repair. Finish when the item you were given is met."""
@@ -357,6 +380,7 @@ def harness_spec() -> HarnessSpec:
             (names.REHEARSAL_FILE, names.REHEARSAL, handoff.build_rehearsal),
             (names.RELEASE_LOG_FILE, names.RELEASE_LOG, handoff.build_release_log),
             (names.DESIGN_DIAGNOSIS_FILE, names.DESIGN_DIAGNOSIS, handoff.build_design_diagnosis),
+            (names.STORY_FILE, names.STORY, story.build_story),
         ],
     )
 

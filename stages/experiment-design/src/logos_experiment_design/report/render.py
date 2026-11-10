@@ -5,7 +5,7 @@ from typing import Any
 
 from logos_contract.handoff import AnalysisPlan
 
-from logos_experiment_design import adjustment
+from logos_experiment_design import adjustment, collinearity
 from logos_experiment_design.families import EFFECT_MEASURES, measure_words
 from logos_experiment_design.timing import timing_words
 
@@ -308,6 +308,16 @@ def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
     return lines
 
 
+def _code_decided_lines(plan: AnalysisPlan) -> list[str]:
+    """Every decision code kept without asking the researcher, one line each, with the reason and
+    how to reopen it."""
+    return [
+        f"- {hid}: {line['decision']} Why: {line['reason']} {line['reopen']}"
+        for hid, entry in plan.robustness.items()
+        for line in entry.get("code_decided") or []
+    ]
+
+
 def _label_limits(plan: AnalysisPlan, hid: str) -> list[str]:
     """The limits the diagnosis recorded on the label, in words."""
     return list((_diagnosis(plan, hid) or {}).get("label_limits") or [])
@@ -543,6 +553,7 @@ def render_sap(plan: AnalysisPlan) -> str:
                 for name, reason in sorted((item.get("added_covariates") or {}).items())
             ],
             *[f"- Covariates: {text}" for text in item.get("covariate_notes") or []],
+            *collinearity.plan_lines(item),
             *[
                 f"- Limitation: {u['column']} looks recorded in another unit where {u['by']} is "
                 f"{', '.join(u['levels'])}; "
@@ -607,6 +618,8 @@ def render_sap(plan: AnalysisPlan) -> str:
     out += ["## Family structure", "", *_family_lines(plan), "", "## Robustness", ""]
     for item in _hypotheses(plan):
         out += [f"### {item['id']}", "", *_robustness_lines(plan, item["id"]), ""]
+    if decided := _code_decided_lines(plan):
+        out += ["## Code decided for you", "", *decided, ""]
     out += ["## Design diagnosis", ""]
     for item in _hypotheses(plan):
         out += [f"### {item['id']}", "", *_diagnosis_lines(_diagnosis(plan, item["id"])), ""]

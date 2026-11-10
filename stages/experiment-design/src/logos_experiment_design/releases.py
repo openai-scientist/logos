@@ -34,6 +34,7 @@ from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
 from logos_tables.recipe import kept_words
+from logos_tables.tiers import tier_of
 
 from logos_experiment_design import programs
 from logos_experiment_design.families import MANY_LEVEL_EXPOSURE, RECODING, TWO_LEVEL_EXPOSURE
@@ -376,31 +377,75 @@ def _platform_stored(ctx: RunContext) -> bool:
     return any(i.ref.schema_id == PLATFORM_DATASET for i in ctx.inputs)
 
 
+def _role_pairs(ws: Workspace) -> list[tuple[str | None, str | None]]:
+    """The (outcome, exposure) pairs of the hypotheses of the plan, each once; one empty pair when
+    the plan has no hypothesis yet."""
+    pairs = {
+        (outcome, exposure)
+        for h in hypotheses_of(ws)
+        for outcome in h["outcome"]
+        for exposure in h["exposure"] or [None]
+    }
+    return sorted(pairs, key=str) or [(None, None)]
+
+
+def grouped_by_roles(
+    ws: Workspace, op: TableOp, calls: list[dict[str, Any]]
+) -> dict[tuple[str | None, str | None], list[int]]:
+    """The positions of ``calls`` grouped by the pair of roles under which each call reads the most
+    of an outcome, the first such pair on a tie: a call is refused before unseal when it breaks the
+    rule under any pair of the plan, so it travels with the pair it breaks it for."""
+    pairs = _role_pairs(ws)
+    groups: dict[tuple[str | None, str | None], list[int]] = {}
+    for position, args in enumerate(calls):
+        call = TableCall(op=op, args=args)
+        pair = max(pairs, key=lambda p: tier_of(call, *p))  # max keeps the first of equals
+        groups.setdefault(pair, []).append(position)
+    return groups
+
+
 def ask(
     ctx: RunContext, ws: Workspace, calls: list[dict[str, Any]], op: TableOp = RELATIONS
 ) -> tuple[str, list[dict[str, Any]]]:
-    """One table job with a call of ``op`` (``relations`` unless named) per element of ``calls``:
-    the job's id and the answers, in order. A file the Platform sent is answered in the engine, any
-    other as a runner job. Raises ``StepError`` when the job did not finish."""
+    """One table job per pair of roles with a call of ``op`` (``relations`` unless named) per
+    element of ``calls`` that belongs to the pair: the id of the jobs and the answers, in the order
+    of ``calls``. A file the Platform sent is answered in the engine, any other as a runner job.
+    The run is never unsealed here, so a call that reads an outcome with another column is refused
+    in its answer. Raises ``StepError`` when a job did not finish."""
     info = dataset_info(ctx, ws)
     if not info["dataset_version_id"] or not info["sha256"]:
         raise StepError("DATASET_MISSING", "The run names no dataset to release aggregates from.")
-    table = TableAsk(
-        filename=info["filename"] or "dataset",
-        recipe=cleaning_recipe(ws),
-        calls=[TableCall(op=op, args=args) for args in calls],
-    )
-    request = JobRequest(
-        kind="table",
-        dataset_version_id=info["dataset_version_id"],
-        snapshot_sha256=info["sha256"],
-        table=table,
-    )
-    job_id = "job-" + sha256_of(request.model_dump(mode="json", by_alias=True))[:16]
+    answers: list[dict[str, Any] | None] = [None] * len(calls)
+    ids: list[str] = []
+    for (outcome, exposure), positions in grouped_by_roles(ws, op, calls).items():
+        table = TableAsk(
+            filename=info["filename"] or "dataset",
+            recipe=cleaning_recipe(ws),
+            calls=[TableCall(op=op, args=calls[i]) for i in positions],
+            outcome=outcome,
+            exposure=exposure,
+        )
+        request = JobRequest(
+            kind="table",
+            dataset_version_id=info["dataset_version_id"],
+            snapshot_sha256=info["sha256"],
+            table=table,
+        )
+        ids.append(sha256_of(request.model_dump(mode="json", by_alias=True)))
+        for position, found in zip(positions, _answers(ctx, ws, request, table), strict=True):
+            answers[position] = found
+    job_id = "job-" + (ids[0] if len(ids) == 1 else sha256_of(ids))[:16]
+    return job_id, [a for a in answers if a is not None]
+
+
+def _answers(
+    ctx: RunContext, ws: Workspace, request: JobRequest, table: TableAsk
+) -> list[dict[str, Any]]:
+    """The answers of one table job, in the order of its calls."""
     frame = _platform_frame(ctx, ws, table)
     if frame is not None:
         # the answers pass the output firewall of the runner before any model sees them
-        return job_id, answer_screened(
+        return answer_screened(
             as_missing(stored(frame), kept_words(table.recipe.steps) if table.recipe else None),
             table,
         )
@@ -409,9 +454,9 @@ def ask(
         # by waiting
         raise StepError("DATASET_CHANGED", _PLATFORM_FILE_CHANGED)
     result = _run(ctx, request, int(ctx.settings.table_job_timeout_seconds))
-    if result.table is None or len(result.table) != len(calls):
+    if result.table is None or len(result.table) != len(table.calls):
         raise StepError("RUNNER_FAILED", f"The data host sent no complete answer. {_START_RUNNER}")
-    return job_id, result.table
+    return result.table
 
 
 def release_missing(ctx: RunContext, ws: Workspace, calls: list[dict[str, Any]]) -> str | None:

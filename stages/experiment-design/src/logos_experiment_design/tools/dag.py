@@ -58,7 +58,7 @@ def _confounders_of(hypothesis: dict[str, Any]) -> list[str]:
 
 #: How the dictionary's time axis of the exposure reads when it does not mark it ``before``.
 _UNORDERED = {
-    "concurrent": "is recorded at the same time as",
+    "concurrent": "may have been changed by an exposure, so it has no known time order with",
     "unknown": "has no known time order with",
     None: "has no recorded time order with",
 }

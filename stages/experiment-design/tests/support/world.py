@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 from logos_contract import PLATFORM_DATASET, Inputs, JobRequest, JobResult, PriorUnseal
 from logos_contract.actions import Level, Presence
+from logos_contract.base import InteractionMode
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot, HypothesisSet
 from logos_contract.runs import ArtifactRef
 from logos_engine import Answer, InputFile
@@ -25,7 +26,7 @@ from logos_engine.harness import Actor, Outcome, Workspace, bound_workspace
 from logos_engine.harness.actions import DecisionEntry
 from logos_engine.harness.journal import Journal
 from logos_engine.store import encode
-from logos_tables import ops
+from logos_tables.firewall import answer_gated
 
 from logos_experiment_design.prelude import PRELUDE
 from logos_experiment_design.settings import ExperimentDesignSettings
@@ -249,7 +250,7 @@ def host(frame: pd.DataFrame) -> Callable[[JobRequest], JobResult]:
 
     def answer(request: JobRequest) -> JobResult:
         assert request.kind == "table" and request.table is not None
-        table = ops.answer_calls(frame, request.table.calls, request.table.recipe)
+        table = answer_gated(frame, request.table)
         return JobResult(status="done", table=table, runner_version="test")
 
     return answer
@@ -271,7 +272,12 @@ class StubCtx:
         prior_unseals: list[PriorUnseal] | None = None,
     ):
         self.run_id = f"stub-run-{next(_runs)}"
-        self.request = SimpleNamespace(inputs=Inputs(prior_unseals=prior_unseals or []))
+        self.request = SimpleNamespace(
+            inputs=Inputs(prior_unseals=prior_unseals or []),
+            permission_policy=None,
+            interaction_mode=InteractionMode.light,
+            stage_key=self.engine_key,
+        )
         self.settings = settings
         self.params = params
         self.inputs = inputs
@@ -280,17 +286,36 @@ class StubCtx:
         self.sent: list[JobRequest] = []
         #: The jobs the prelude sent for the default covariates, kept apart from ``sent``.
         self.screened: list[JobRequest] = []
+        #: The jobs the prelude sent for the variance inflation factors.
+        self.collinearity: list[JobRequest] = []
         self.asked: list[str] = []
+        #: The questions the run did not wait for: ``(question, options, default, reason)``.
+        self.assumed: list[tuple[str, list[str], str, str]] = []
+        #: The questions asked with the agent's recommendation kept sealed.
+        self.sealed: list[str] = []
         #: What the researcher answers a question with: ``by`` and the chosen option id.
         self.reply: tuple[str, str, str] = ("researcher", "approve", "")
 
     def ask(
-        self, question: str, options: list[Any], recommended: str, why: str, *, counted: bool = True
+        self,
+        question: str,
+        options: list[Any],
+        recommended: str,
+        why: str,
+        *,
+        counted: bool = True,
+        sealed: bool = False,
     ) -> Answer:
         self.asked.append(question)
+        if sealed:
+            self.sealed.append(question)
         by, option_id, text = self.reply
         label = next((o.label for o in options if o.id == option_id), "other")
         return Answer(option_id=option_id, label=label, text=text, by=by)  # type: ignore[arg-type]
+
+    def assume(self, question: str, options: list[str], default: str, reason: str) -> str:
+        self.assumed.append((question, options, default, reason))
+        return default
 
     def run_job_blocking(
         self, request: JobRequest, *, timeout_seconds: float, fresh: bool = False
@@ -386,7 +411,9 @@ def world(
     with bound_workspace(ws):
         for step in PRELUDE:
             step(ctx, ws)  # type: ignore[arg-type]
-    ctx.screened, ctx.sent = ctx.sent, []
+    ctx.screened = [j for j in ctx.sent if j.table.calls[0].op == "covariate_screen"]
+    ctx.collinearity = [j for j in ctx.sent if j.table.calls[0].op == "collinearity"]
+    ctx.sent = []
     return ctx, ws
 
 
@@ -526,8 +553,8 @@ ROBUSTNESS = [
                 "program": {"family": "mean_difference", "covariates": []},
             }
         ],
-        "negative_control_variable": "Country",
-        "negative_control_reason": "the country does not follow from the work setting",
+        "negative_control_variable": "AISelect",
+        "negative_control_reason": "the use of AI tools does not follow from the work setting",
         "sensitivity": "confounding_evalue",
         "missing_note": "answers are assumed to be missing independently of the outcome",
     },
@@ -540,8 +567,8 @@ ROBUSTNESS = [
                 "program": {"family": "rank_difference", "covariates": []},
             }
         ],
-        "negative_control_variable": "EdLevel",
-        "negative_control_reason": "the education level is fixed before the work setting",
+        "negative_control_variable": "AISelect",
+        "negative_control_reason": "the use of AI tools does not follow from the work setting",
         "missing_note": "answers are assumed to be missing independently of the outcome",
     },
     {
@@ -620,6 +647,7 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         ("forecasts", [FORECASTS]),
         ("timing", [{}]),
         ("prior_knowledge", [{}]),
+        ("premortem", [{}]),
     ]
     tool = {
         "estimands": "define_estimands",
@@ -634,6 +662,7 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         "forecasts": "record_forecasts",
         "timing": "confirm_timing",
         "prior_knowledge": "record_prior_knowledge",
+        "premortem": "record_premortem",
     }
     for item, calls in steps:
         if item == until:
@@ -641,7 +670,7 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         for args in calls:
             if item == "decision_rules":
                 decline_convention(ctx, ws, args["hypothesis_id"])
-            if item in ("timing", "prior_knowledge"):
+            if item in ("timing", "prior_knowledge", "premortem"):
                 ctx.reply = ("researcher", "approve", "")  # I have seen none of the data values
             result = call(ctx, ws, tool[item], **args)
             assert "error" not in result, (item, result)

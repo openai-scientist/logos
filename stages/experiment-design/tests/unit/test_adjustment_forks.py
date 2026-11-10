@@ -140,7 +140,7 @@ def test_the_sap_and_the_preregistration_state_that_a_wide_set_is_a_comparison(p
     _, ws = planned
     for text in (render_sap(plan.assemble(ws)), render_preregistration(plan.assemble(ws))):
         assert "wide_adjustment" in text
-        assert "limit its verdict" in text
+        assert "only a comparison and may hold a mediator or a collider" in text
 
 
 def test_the_comparison_forks_stay_out_of_the_design_diagnosis(planned):

@@ -12,14 +12,21 @@ from typing import Any
 from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
 from logos_engine.harness import Workspace
 
-from logos_experiment_design import adjustment, covariates, programs
+from logos_experiment_design import (
+    adjustment,
+    answer_findings,
+    collinearity,
+    covariates,
+    if_then,
+    programs,
+)
 from logos_experiment_design.families import metric_of
 from logos_experiment_design.pairing import unpaired
 from logos_experiment_design.report.figures import figure_slots
 from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.report.structure import family_structure
 from logos_experiment_design.science.noncentrality import detectable_effect
-from logos_experiment_design.timing import timing_entry
+from logos_experiment_design.timing import timing_entry, timing_forks
 from logos_experiment_design.workspace import (
     aside_of,
     diagnosis_alpha,
@@ -28,6 +35,7 @@ from logos_experiment_design.workspace import (
     label_limits_of,
     limits_of,
     mapping,
+    premortem_of,
     prior_knowledge_of,
     validation_sources_of,
 )
@@ -155,6 +163,11 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "statement": h["statement"],
         "claim_type": h["claim_type"],
         "role": "primary" if h["primary"] else "secondary",
+        "contribution_type": h["contribution_type"],
+        # absent when no card covers the claim, so such a plan keeps its hash
+        **({"prior_art_summary": found} if (found := h.get("prior_art_summary")) else {}),
+        # absent when the cards quote no effect for the pair, so such a plan keeps its hash
+        **({"prior_effect_range": found} if (found := h.get("prior_effect_range")) else {}),
         # left out unless the student stated the claim, so every other plan keeps its hash
         **({"origin": h["origin"]} if h.get("origin") == "student" else {}),
         "label": rule["label"] if rule else None,
@@ -174,9 +187,12 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "waived_covariates": programs.waived_of(ws, hid),
         "added_covariates": covariates.added_of(ws, hid),
         "covariate_notes": covariates.limitation_texts(ws, hid),
+        **({"collinearity": found} if (found := collinearity.plan_entry(ws, hid)) else {}),
         # absent when no program reads a column of mixed units, so a plan without one is unchanged
         **({"unit_limitations": units} if units else {}),
         **({"break_limitations": breaks} if breaks else {}),
+        # absent when the researcher's answers matched the agent's, so such a plan keeps its hash
+        **({"answer_findings": found} if (found := answer_findings.findings_of(ws, hid)) else {}),
         "program": program.model_dump(mode="json") if program else {},
         "decision_rule": shown or {},
         "interpretation": (
@@ -207,7 +223,7 @@ def _robustness(ws: Workspace) -> dict[str, Any]:
             ]
             + [
                 {**f, "program": f["program"].model_dump(mode="json")}
-                for f in adjustment.code_forks(ws, hid)
+                for f in [*adjustment.code_forks(ws, hid), *timing_forks(ws, hid)]
             ],
         }
     return result
@@ -245,6 +261,8 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         family_structure=family_structure(hypotheses, limits_of(ws).alpha),
         set_aside=[{"id": hid, **record} for hid, record in aside_of(ws).items()],
         not_studied=list(ws.get("not_studied") or []),
+        premortem=premortem_of(ws),
+        if_then=if_then.build(limits_of(ws)),
     )
 
 
@@ -256,7 +274,10 @@ def program_hashes(ws: Workspace) -> list[str]:
         if main is not None:
             found.append(programs.sha(main))
         found += [programs.sha(p) for _, p in programs.fork_programs(ws, h["id"])]
-        found += [programs.sha(f["program"]) for f in adjustment.code_forks(ws, h["id"])]
+        found += [
+            programs.sha(f["program"])
+            for f in [*adjustment.code_forks(ws, h["id"]), *timing_forks(ws, h["id"])]
+        ]
     return sorted(found)
 
 
@@ -277,9 +298,12 @@ def lock_for(ws: Workspace, plan: AnalysisPlan, locked_by: str, locked_at: str) 
     inputs = mapping(ws, "inputs")
     digest = (mapping(ws, "split").get("mask_digest")) or "none"
     stored = mapping(ws, "forecasts")
+    student = mapping(ws, "student_forecasts")
     return Lock(
         forecasts=[
-            Forecast(hypothesis_id=h["id"], **stored[h["id"]])
+            Forecast(
+                hypothesis_id=h["id"], student_probability=student.get(h["id"]), **stored[h["id"]]
+            )
             for h in hypotheses_of(ws)
             if h["id"] in stored
         ],

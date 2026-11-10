@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Answer, AskOption, Tool
-from logos_engine.context import RunContext
+from logos_engine.context import OTHER_OPTION, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, frame
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import releases
+from logos_experiment_design import answer_findings, releases
 from logos_experiment_design.families import BOUNDS, measure_words, metric_of, metric_words
 from logos_experiment_design.plan import current_diagnosis
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
@@ -69,6 +70,8 @@ NON_NEGATIVE = frozenset(
 SIGNED_DIRECTIONS = ("> 0", "< 0")
 #: The option ids of the question to the researcher; they are the ids every approval gate uses.
 ACCEPT, DECLINE = "approve", "reject"
+#: A typed answer counts as a number only when it is exactly one.
+NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)")
 CONVENTION_NOTE = (
     "This SESOI is a generic convention (a standardized small effect), not a judgment about the "
     "field or about what matters for the question; the researcher can replace it with a source "
@@ -641,9 +644,69 @@ def _per_unit(ws: Workspace, column: str) -> str:
     return f"each extra unit of {column} (one unit is {stated})"
 
 
-def margin_question(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> str:
+SEALED_MARGIN_SUGGESTED = (
+    "Type one number, in the units the question names, if you can say why a change of that size "
+    "would matter to a reader. If you have no value in mind, say so: the plan then says the "
+    "value is the agent's proposal, not your judgment. Do not pick a number to get a result."
+)
+SEALED_MARGIN_OTHERWISE = (
+    "A larger value makes it easier to conclude that no effect matters and harder to conclude "
+    "that one does; a smaller value does the reverse. Anything but one number is not compared "
+    "with the agent's proposal."
+)
+
+
+def _sealed_margin_lines(ctx: RunContext, ws: Workspace, hid: str) -> list[str]:
+    """The question about the margin without a value: the quantity in plain words and the spread
+    of the outcome (and the exposure of a slope) as its scale. It names neither the proposal nor
+    the generic small effect."""
+    metric = _metric(ws, hid) or "the metric of the program"
+    estimand = mapping(ws, "estimands").get(hid) or {}
+    exposure = estimand.get("exposure") or {}
+    outcome = (estimand.get("outcome") or {}).get("variable")
+    contrast = exposure.get("contrast")
+    if metric in OUTCOME_UNITS and outcome and exposure.get("variable"):
+        if isinstance(contrast, list) and len(contrast) == 2:
+            change = (
+                f"difference in {outcome} between {contrast[1]} and {contrast[0]} "
+                f"on {exposure['variable']}"
+            )
+        else:
+            change = f"change in {outcome} for {_per_unit(ws, exposure['variable'])}"
+        lines = [f"For {hid}: what is the smallest {change} worth acting on?"]
+    else:
+        each = (
+            f", for {_per_unit(ws, exposure['variable'])}"
+            if metric == LOG_ODDS and exposure.get("variable")
+            else ""
+        )
+        lines = [
+            f"For {hid}: what is the smallest effect worth acting on, as a value of {metric} "
+            f"({measure_words(metric)}){each}?"
+        ]
+    columns = _spread_columns(ws, hid)
+    if columns:
+        _release_spread(ctx, ws, hid)
+        for name in columns:
+            spread = releases.released_sd(ws, name)
+            if spread:
+                lines.append(f"For scale: {name} has a standard deviation of {spread:.3g}.")
+    return lines
+
+
+def margin_question(ctx: RunContext, ws: Workspace, hid: str, sesoi: float | None = None) -> str:
     """The question about the margin in the frame of a decision: the sentence that states the
-    margin, the scale lines as the data, the suggestion, the other choice and why it matters."""
+    margin, the scale lines as the data, the suggestion, the other choice and why it matters. With
+    no ``sesoi`` it is the sealed form: it asks for a number and states no proposed value."""
+    if sesoi is None:
+        decision, *data = _sealed_margin_lines(ctx, ws, hid)
+        return frame(
+            decision,
+            " ".join(data),
+            SEALED_MARGIN_SUGGESTED,
+            SEALED_MARGIN_OTHERWISE,
+            MARGIN_MATTERS,
+        )
     decision, *data = _margin_lines(ctx, ws, hid, sesoi)
     return frame(decision, " ".join(data), MARGIN_SUGGESTED, MARGIN_OTHERWISE, MARGIN_MATTERS)
 
@@ -692,19 +755,54 @@ def _margin_lines(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> lis
 
 
 def _ask_margin(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> Answer:
-    """Ask the researcher whether ``sesoi`` is the smallest effect worth acting on. The question
-    is not counted against the limit of the step: a wider set asks once per hypothesis."""
+    """Ask the researcher for the smallest effect worth acting on, without saying that the agent
+    proposes ``sesoi``: the question is sealed and asks for one typed number. The question is not
+    counted against the limit of the step: a wider set asks once per hypothesis. The first value
+    proposed is kept to compare with the value the researcher finally states."""
+    answer_findings.note_first_margin(ws, hid, sesoi)
     options = [
-        AskOption(id=ACCEPT, label=f"Yes, {sesoi} is the smallest effect worth acting on"),
-        AskOption(id=DECLINE, label="No, I will give another value"),
+        AskOption(id=ACCEPT, label="I have no value in mind: use the one the agent proposes"),
+        AskOption(id=DECLINE, label="I have a value, but I cannot give it as one number"),
     ]
     return ctx.ask(
-        margin_question(ctx, ws, hid, sesoi),
+        margin_question(ctx, ws, hid),
         options,
-        ACCEPT,
+        DECLINE,
         "The SESOI decides every verdict of the hypothesis and only you can judge it.",
         counted=False,
+        sealed=True,
     )
+
+
+def _typed_margin(answer: Answer) -> float | None:
+    """The number the researcher typed when the whole answer is exactly one number; anything else
+    is None and is never compared."""
+    if answer.by != "researcher" or answer.option_id != OTHER_OPTION.id:
+        return None
+    text = answer.text.strip()
+    if not NUMBER.fullmatch(text):
+        return None
+    value = float(text)
+    return value if math.isfinite(value) else None
+
+
+def _judge_margin(ws: Workspace, hid: str, sesoi: float, answer: Answer) -> str | None:
+    """Record what the researcher's answer to the margin question says about the proposal
+    ``sesoi``. Returns the reason the proposal is not kept, or None when it is: a yes, or a typed
+    number within ``margin_tolerance`` of it. A typed number beyond the tolerance is recorded as
+    the researcher's statement, with one finding, and the proposal is not kept. Any other answer
+    is a no."""
+    if answer.option_id == ACCEPT:
+        _record_statement(ws, hid, sesoi, answer)
+        return None
+    typed = _typed_margin(answer)
+    if typed is None:
+        return f"did not accept {sesoi}"
+    if answer_findings.within(ws, sesoi, typed):
+        _record_statement(ws, hid, sesoi, answer)
+        return None
+    _record_statement(ws, hid, typed, answer)
+    return f"stated {typed}, not {sesoi}: propose {typed}"
 
 
 def _record_statement(ws: Workspace, hid: str, sesoi: float, answer: Answer) -> None:
@@ -714,6 +812,7 @@ def _record_statement(ws: Workspace, hid: str, sesoi: float, answer: Answer) -> 
         {**mapping(ws, "sesoi_statements"), hid: {"sesoi": sesoi, "label": answer.label}},
         Actor.code,
     )
+    answer_findings.judge_margin(ws, hid, sesoi)
 
 
 def _convention_first(ctx: RunContext, ws: Workspace, hid: str, kind: str) -> str | None:
@@ -744,16 +843,21 @@ def _confirm_convention(ctx: RunContext, ws: Workspace, hid: str, value: float) 
     answer = None if declined else _ask_margin(ctx, ws, hid, value)
     if answer is not None and answer.by != "researcher":
         return None
-    if answer is not None and answer.option_id == ACCEPT:
-        _record_statement(ws, hid, value, answer)
-        return None
     if answer is not None:
+        reason = _judge_margin(ws, hid, value, answer)
+        if reason is None:
+            return None
         put(
             ws,
             "sesoi_declines",
             {**mapping(ws, "sesoi_declines"), hid: {"sesoi": value, "text": answer.text}},
             Actor.code,
         )
+        if _typed_margin(answer) is not None:
+            return (
+                f"{hid}: the researcher {reason} with the kind researcher; the convention value "
+                f"{value} is declined"
+            )
     said = f" and wrote: {answer.text}" if answer is not None and answer.text else ""
     return (
         f"{hid}: the researcher did not accept the convention value {value}{said}; propose the "
@@ -775,10 +879,11 @@ def _confirm_margin(
         if kind == "instrument":
             return None
         return f"{hid}: no researcher answered; use the kind literature, instrument or convention"
-    if answer.option_id != ACCEPT:
+    if reason := _judge_margin(ws, hid, sesoi, answer):
+        if _typed_margin(answer) is not None:
+            return f"{hid}: the researcher {reason} with the kind researcher"
         said = f" and wrote: {answer.text}" if answer.text else ""
-        return f"{hid}: the researcher did not accept {sesoi}{said}; propose their value"
-    _record_statement(ws, hid, sesoi, answer)
+        return f"{hid}: the researcher {reason}{said}; propose their value"
     return None
 
 

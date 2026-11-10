@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from logos_experiment_design import programs, releases
 from logos_experiment_design.plan import current_diagnosis
 from logos_experiment_design.plan import label_reason as plan_label_reason
+from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.science import diagnosis as science
 from logos_experiment_design.science import label as science_label
 from logos_experiment_design.science import noncentrality
@@ -291,6 +292,7 @@ def _diagnose_one(
         rule["direction"],
         diagnosis_settings,
         units,
+        interpretation(hid, rule, rule.get("label", "")),
     )
     if unit_note is not None:
         entry["notes"].append(unit_note)

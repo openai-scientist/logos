@@ -10,10 +10,15 @@ from logos_experiment_design.tools.estimands import estimand_tools
 from logos_experiment_design.tools.forecast import RECORD_FORECASTS, forecast_tools
 from logos_experiment_design.tools.levels import SHOW_LEVELS, VARIABLE_ROWS, levels_tools
 from logos_experiment_design.tools.lock import lock_tools
+from logos_experiment_design.tools.premortem import RECORD_PREMORTEM, premortem_tools
 from logos_experiment_design.tools.prior import RECORD_PRIOR_KNOWLEDGE, prior_tools
 from logos_experiment_design.tools.program import SET_PROGRAM, program_tools
 from logos_experiment_design.tools.protocol import SET_PROTOCOL, protocol_tools
 from logos_experiment_design.tools.robustness import SET_ROBUSTNESS, robustness_tools
+from logos_experiment_design.tools.student_forecast import (
+    RECORD_STUDENT_FORECASTS,
+    student_forecast_tools,
+)
 from logos_experiment_design.tools.timing import CONFIRM_TIMING, timing_tools
 from logos_experiment_design.tools.validation import SET_EXTERNAL_VALIDATION, validation_tools
 
@@ -33,6 +38,8 @@ ACTIONS = {
         RUN_DIAGNOSIS,
         RECORD_FORECASTS,
         RECORD_PRIOR_KNOWLEDGE,
+        RECORD_STUDENT_FORECASTS,
+        RECORD_PREMORTEM,
         CONFIRM_TIMING,
     )
 }
@@ -53,5 +60,7 @@ def design_tools() -> list[HarnessTool]:
         *forecast_tools(),
         *timing_tools(),
         *prior_tools(),
+        *student_forecast_tools(),
+        *premortem_tools(),
         *lock_tools(),
     ]

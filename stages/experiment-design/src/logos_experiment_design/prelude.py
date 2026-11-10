@@ -15,6 +15,7 @@ from logos_engine.harness import Actor, Workspace
 from pydantic import ValidationError
 
 from logos_experiment_design import families, names
+from logos_experiment_design.collinearity import prelude_collinearity
 from logos_experiment_design.covariates import prelude_covariates
 from logos_experiment_design.workspace import CLAIM_TYPES, LIMIT_FIELDS, put
 
@@ -68,7 +69,13 @@ def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
                 INVALID_PARAMS,
                 f"{hid} names no {field} variable. Run the hypothesis stage again to fill it.",
             )
-    return {"id": hid, **{field: entry[field] for field in _HYPOTHESIS_FIELDS}}
+    return {
+        "id": hid,
+        **{field: entry[field] for field in _HYPOTHESIS_FIELDS},
+        "contribution_type": entry["contribution_type"],
+        # absent when no card covers the claim
+        **({"prior_art_summary": found} if (found := entry.get("prior_art_summary")) else {}),
+    }
 
 
 def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
@@ -237,4 +244,4 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
 
 
-PRELUDE = [prelude_inputs, prelude_covariates]
+PRELUDE = [prelude_inputs, prelude_covariates, prelude_collinearity]

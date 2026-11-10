@@ -20,12 +20,14 @@ from logos_experiment_design.report.interpretation import interpretation_problem
 from logos_experiment_design.report.rehearsal import rehearsal, rehearsal_problems
 from logos_experiment_design.report.render import render_hash, render_preregistration, render_sap
 from logos_experiment_design.report.structure import structure_problems
+from logos_experiment_design.tiered_lock import problems as tier_problems
 from logos_experiment_design.tools.aside import FAILED_PROGRAMS, record_aside
 from logos_experiment_design.tools.dag import dag_issues
 from logos_experiment_design.tools.decision import rule_problems
 from logos_experiment_design.tools.diagnosis import DiagnosisArgs
 from logos_experiment_design.tools.estimands import estimand_problems
 from logos_experiment_design.tools.forecast import forecasts_problems
+from logos_experiment_design.tools.premortem import premortem_pending
 from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.program import constant_covariate_problems, fixed_variables
 from logos_experiment_design.tools.protocol import protocol_problems
@@ -444,7 +446,8 @@ def check_forecasts(ws: Workspace) -> CheckResult:
 
 
 def build_problems(ws: Workspace) -> list[str]:
-    """What code finds wrong with what it builds from the plan: figure slots, renders, rehearsal."""
+    """What code finds wrong with what it builds from the plan: figure slots, renders, rehearsal
+    and the lock tiers."""
     plan = assemble(ws)
     min_main_figures = limits_of(ws).min_main_figures
     found = figure_problems(plan.figure_slots, plan.hypotheses, min_main_figures)
@@ -452,7 +455,7 @@ def build_problems(ws: Workspace) -> list[str]:
         found.append("the statistical analysis plan does not render the same twice")
     if render_hash(render_preregistration(plan)) != render_hash(render_preregistration(plan)):
         found.append("the preregistration does not render the same twice")
-    return found + rehearsal_problems(rehearsal(plan), min_main_figures)
+    return found + rehearsal_problems(rehearsal(plan), min_main_figures) + tier_problems(ws)
 
 
 def render_hashes(ws: Workspace) -> dict[str, str]:
@@ -470,7 +473,7 @@ def check_lock(ws: Workspace) -> CheckResult:
             return CheckResult(False, "it waits for " + "; ".join(others[:_SHOWN]))
         if found := build_problems(ws):
             return _red(found)
-        if pending := timing_pending(ws) or prior_pending(ws):
+        if pending := timing_pending(ws) or prior_pending(ws) or premortem_pending(ws):
             return CheckResult(False, pending)
         return CheckResult(
             False, "the plan is ready; lock_plan locks it with the researcher's approval"

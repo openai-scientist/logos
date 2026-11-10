@@ -151,3 +151,13 @@ def test_the_lock_question_of_three_hypotheses_leaves_room_for_a_fourth(tmp_path
     footer = len(text.split("Level 0.05")[1]) + len("Level 0.05")
     per_hypothesis = (len(text) - footer) / 3
     assert footer + 4 * (per_hypothesis + 80) < 1500
+
+
+def test_the_lock_question_shows_the_chance_of_each_verdict_from_the_diagnosis(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    world.fill(ctx, ws, until="lock")
+    text = lock_words(ws)
+    assert "Chance of each verdict, from the design diagnosis" in text
+    assert "H1: if the effect is the margin, " in text
+    assert "; if there is none, " in text
+    assert all("outcomes" in entry for entry in mapping(ws, "diagnosis").values())

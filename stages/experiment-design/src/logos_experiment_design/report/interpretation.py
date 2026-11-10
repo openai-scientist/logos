@@ -21,14 +21,6 @@ _NEXT_STEP = {
 }
 
 
-#: Closes the statement of the inconclusive row, which also holds for a result that the other
-#: adjustment sets of the plan do not bear out (the execution stage applies the limit).
-LIMIT_SENTENCE = (
-    " This verdict also holds when a supported, equivalent or trivial result is not borne out by "
-    "the other adjustment sets of the plan; the reason then names each set."
-)
-
-
 def _ref(hid: str, field: str) -> str:
     return "{{ref:" + f"{hid}.{field}" + "}}"
 
@@ -93,7 +85,7 @@ def _equivalence_rows(
                 f"{lead}The data do not settle the question: the estimate is {estimate} with "
                 f"equivalence interval {interval}, and the interval is neither inside nor outside "
                 "the margin "
-                f"of {sesoi} around zero.{LIMIT_SENTENCE}"
+                f"of {sesoi} around zero."
             ),
             "next_step": _NEXT_STEP["inconclusive"].value,
         },
@@ -220,7 +212,7 @@ def interpretation(
             "statement": (
                 f"{lead}The data do not settle the question: the estimate is {estimate} with "
                 f"interval {interval} and the p value is {p_value}, and none of the other "
-                f"verdicts holds.{LIMIT_SENTENCE}"
+                "verdicts holds."
             ),
             "next_step": _NEXT_STEP["inconclusive"].value,
         },

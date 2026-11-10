@@ -43,7 +43,12 @@ def test_the_tool_that_writes_as_the_researcher_puts_the_question_itself_and_ask
         presets={"experiment_design": Preset.milestones}, presence=Presence.present
     )
     found = {ht.action for ht in design_tools() if "Actor.user" in inspect.getsource(ht.tool.run)}
-    assert found == {PRIOR, CONFIRM_TIMING.name}
+    assert found == {
+        PRIOR,
+        CONFIRM_TIMING.name,
+        "experiment_design.record_premortem",
+        "experiment_design.record_student_forecasts",
+    }
     # the pipeline asks nothing for it, because the tool's own question is the one that records
     # the reply; a rule of the pipeline here would put the same question twice
     assert effective_level(ACTIONS[PRIOR], policy, "experiment_design") is Level.auto

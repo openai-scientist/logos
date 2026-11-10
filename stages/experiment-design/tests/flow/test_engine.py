@@ -49,7 +49,16 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
     "design_diagnosis": [[turn(("run_diagnosis", {}))]],
     "external_validation": [[turn(*(("set_external_validation", v) for v in world.VALIDATION))]],
     "forecasts": [[turn(("record_forecasts", world.FORECASTS))]],
-    "lock": [[turn(("confirm_timing", {}), ("record_prior_knowledge", {}), ("lock_plan", {}))]],
+    "lock": [
+        [
+            turn(
+                ("confirm_timing", {}),
+                ("record_prior_knowledge", {}),
+                ("record_premortem", {}),
+                ("lock_plan", {}),
+            )
+        ]
+    ],
 }
 
 
@@ -194,8 +203,9 @@ async def test_a_present_researcher_locks_a_plan_with_all_items_green(tmp_path):
     assert state["phase"] == "published", state
     # the estimands, the margin of the three hypotheses (the computed convention of two, the
     # researcher's own value of the one with a transformed outcome), the one question of what the
-    # researcher has seen, the question of which columns the exposure could have changed, the lock
-    assert asked == 7
+    # researcher has seen, the one question of what could explain an opposite result, one question
+    # for each of the five columns the exposure could have changed (the budget is five), the lock
+    assert asked == 12
     states = last_states(h)
     assert len(states) == 11, states
     _green_with_no_unit_break(states)
@@ -210,6 +220,7 @@ async def test_a_present_researcher_locks_a_plan_with_all_items_green(tmp_path):
         "rehearsal.json",
         "release_log.json",
         "design_diagnosis.json",
+        "story.json",
         # the stage's review, published for the Platform and the PI
         "review_findings.json",
         "reviewed.json",
@@ -339,7 +350,9 @@ async def test_the_plan_is_reviewed_before_the_lock_question_and_a_blocking_find
     assert finding["anchor"] == "plan.hypotheses" and finding["verification"] == "confirmed"
     assert [r["anchor"] for r in review["known_risks"]] == ["plan.hypotheses"]
     assert "known risk at plan.hypotheses: the estimand answers another question" in gaps
-    assert model.reviewed[0].startswith("OBJECT plan" + chr(10) + "[hypotheses.0.")
+    # the object sits between the marks of untrusted text
+    assert model.reviewed[0].startswith("OBJECT plan" + chr(10) + "<<outside:")
+    assert chr(10) + "[hypotheses.0." in model.reviewed[0]
 
 
 async def test_the_twin_is_outcome_blind_and_the_releases_are_logged(tmp_path):
@@ -348,11 +361,22 @@ async def test_the_twin_is_outcome_blind_and_the_releases_are_logged(tmp_path):
         await drive(h, PRESENT)
     # the first table job screens the covariates (it names the exposures and the candidates, no
     # outcome), one releases the level labels, one the spread of the outcome the margin question
-    # shows, one asks for every release of the diagnosis
+    # shows, then the diagnosis asks for its releases in one job per outcome and exposure pair, each
+    # naming that pair so the data host can refuse an outcome read with an exposure
     screen, *rest = h.platform.jobs
-    assert len(rest) == 3
+    # the collinearity check of the covariate set reads the exposure and covariates only
+    vif = [j for j in rest if {c.op for c in j.table.calls} == {"collinearity"}]
+    assert len(vif) == 1
+    vif_args = json.dumps([c.args for c in vif[0].table.calls])
+    assert "RemoteWork" in vif_args
+    assert "JobSat" not in vif_args and "ConvertedCompYearly" not in vif_args
+    rest = [j for j in rest if j not in vif]
+    diagnosis = rest[2:]
+    assert len(diagnosis) == 2
+    assert all(job.table.outcome and job.table.exposure for job in diagnosis)
     assert {c.op for c in screen.table.calls} == {"covariate_screen"}
-    asked = screen.model_dump_json()
+    # the job names the outcome as a role for the data host's gate; no call reads it
+    asked = json.dumps([c.model_dump(mode="json") for c in screen.table.calls])
     assert "JobSat" not in asked and "ConvertedCompYearly" not in asked
     for job in rest:
         for call in job.table.calls:
@@ -365,6 +389,7 @@ async def test_the_twin_is_outcome_blind_and_the_releases_are_logged(tmp_path):
     assert log[0]["job_id"] == log[1]["job_id"]
     # the marginal spread of the outcome of the margin question, then the diagnosis
     assert log[2]["columns"] == ["JobSat"] and log[2]["job_id"] != log[3]["job_id"]
+    # the log keeps one id for the diagnosis batch, whatever number of jobs carried it
     assert all(r["job_id"] == log[3]["job_id"] for r in log[3:])
 
 

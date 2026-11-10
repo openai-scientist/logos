@@ -4,6 +4,7 @@ from logos_contract import (
     EXPERIMENT_DESIGN_EXP_PLAN,
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
     HYPOTHESIS_HYPOTHESES,
+    STAGE_STORY,
 )
 from logos_contract.handoff import (
     HANDOFF_SCHEMAS,
@@ -30,6 +31,7 @@ SAP = f"{ENGINE_KEY}.sap/v1"
 PREREGISTRATION = f"{ENGINE_KEY}.preregistration/v1"
 REHEARSAL = f"{ENGINE_KEY}.rehearsal/v1"
 RELEASE_LOG = f"{ENGINE_KEY}.release_log/v1"
+STORY = STAGE_STORY
 DESIGN_DIAGNOSIS = f"{ENGINE_KEY}.design_diagnosis/v1"
 
 #: Files published for the schemas above. ``exp_plan.md`` is the primary artifact: the statistical
@@ -43,3 +45,4 @@ PREREGISTRATION_FILE = "preregistration.md"
 REHEARSAL_FILE = "rehearsal.json"
 RELEASE_LOG_FILE = "release_log.json"
 DESIGN_DIAGNOSIS_FILE = "design_diagnosis.json"
+STORY_FILE = "story.json"

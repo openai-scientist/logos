@@ -88,3 +88,23 @@ def test_the_model_reads_the_rows_of_the_hypotheses_variables_and_every_other_na
     assert {"RemoteWork", "JobSat", "WorkExp"} <= named
     every = {r["column"] for r in ws.get("variables")}
     assert named | set(shown["other_columns"]) == every and not named & set(shown["other_columns"])
+
+
+def test_the_contribution_type_and_the_prior_art_reach_the_plan_hypothesis_when_present(tmp_path):
+    from logos_experiment_design.plan import _hypothesis
+
+    summary = {
+        "studies": 2,
+        "population_differs": 1,
+        "measures": ["correlation"],
+        "designs": ["cohort"],
+    }
+    body = world.set_dict()
+    body["hypotheses"][0] = {**body["hypotheses"][0], "prior_art_summary": summary}
+    _, ws = world.world(tmp_path, hypothesis_set=body)
+    first, second = ws.get("hypotheses")[:2]
+    assert first["prior_art_summary"] == summary and "prior_art_summary" not in second
+    shown, other = _hypothesis(ws, first), _hypothesis(ws, second)
+    assert shown["prior_art_summary"] == summary
+    assert shown["contribution_type"] == first["contribution_type"]
+    assert "prior_art_summary" not in other and other["contribution_type"]

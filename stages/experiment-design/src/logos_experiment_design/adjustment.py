@@ -3,10 +3,9 @@ covariates, and one fork that trims the top of a numeric exposure.
 
 A model's choice of adjustment varies from run to run, and a result that depends on it must say
 so. ``no_adjustment`` takes every covariate out of the main program; ``wide_adjustment`` adds every
-column of the dictionary that may adjust. The planned set is the main program's. A wide set may
-hold a mediator or a collider and the data cannot tell, so the execution stage limits a verdict
-that the other sets do not bear out (``judge.limit_by_adjustment_sets``); a comparison never
-replaces the planned set. The agent writes neither, and a fork of the agent may not take their
+column of the dictionary that may adjust. They show how the estimate moves under other
+adjustment sets and are never the verdict: a wide set is only a comparison and may hold a mediator
+or a collider. The agent writes neither, and a fork of the agent may not take their
 names (``tools.robustness.entry_problems`` refuses it).
 
 ``trim_exposure`` is not a comparison: it reruns the main program on the rows below the 99th
@@ -35,12 +34,8 @@ SENTENCE = (
     "Code adds two comparison forks to every hypothesis whose family adjusts for covariates: "
     "no_adjustment takes every covariate out, and wide_adjustment adds every column of the "
     "dictionary that may adjust, except a near copy of an outcome. They show how the estimate "
-    "moves under other adjustment sets. They never replace the planned set, but they limit its "
-    "verdict: a supported verdict stays only if each other set gives the same sign with an "
-    "adjusted p value below alpha, an equivalent or trivial verdict stays only if each other set "
-    "is flat, and any other verdict becomes inconclusive. A wide set may hold a mediator or a "
-    "collider, and when the researcher, the file or a codebook confirms which columns came first "
-    "the no_adjustment comparison drops out of this limit."
+    "moves under other adjustment sets and are never the verdict; a wide set is only a comparison "
+    "and may hold a mediator or a collider."
 )
 
 

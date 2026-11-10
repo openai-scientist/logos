@@ -55,6 +55,13 @@ LIMIT_FIELDS = (
     "min_cell",
     "covariate_alpha",
     "covariate_filled_min",
+    "collinearity_vif",
+    "max_questions",
+    "margin_tolerance",
+    "branch_sparse_rows",
+    "branch_row_tolerance",
+    "branch_missing_share",
+    "rehearsal_permutations",
 )
 
 
@@ -128,6 +135,12 @@ def prior_knowledge_of(ws: Workspace) -> dict[str, Any]:
     if stored is None:
         return {"status": "not_recorded", "text": "", "reason": NOT_ASKED}
     return dict(stored)
+
+
+def premortem_of(ws: Workspace) -> list[dict[str, Any]]:
+    """The reasons the researcher gave for a result opposite to the prediction, each
+    ``{id, text}``; empty when none was given. An agent's text is never a reason."""
+    return [dict(item) for item in (ws.get("premortem") or {}).get("items") or []]
 
 
 def seen_limits(ws: Workspace, hid: str) -> list[str]:

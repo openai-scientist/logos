@@ -12,13 +12,15 @@ from __future__ import annotations
 import dataclasses
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import pandas as pd
 from logos_analysis.program import estimate_program, golden, prepare, program_sha256
 from logos_analysis.registry import Analysis
+from logos_analysis.verdict import verdict_at_alpha
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
 from logos_contract.jobs import Estimate
 from scipy import stats
@@ -323,6 +325,47 @@ def _inside(estimate: Estimate, sesoi: float) -> bool:
     return -sesoi < estimate.ci_low and estimate.ci_high < sesoi
 
 
+def _shares(
+    estimates: Sequence[Estimate], table: Sequence[Mapping[str, Any]], rule: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The share of ``estimates`` the verdict rule reads as each verdict the table can give. Empty
+    ``shares`` when there is no estimate: nothing was computed."""
+    named = [
+        row["verdict"]
+        for row in table
+        if not set(row.get("condition") or {}) & {"never", "estimate_available"}
+    ]
+    counts = dict.fromkeys(named, 0)
+    for estimate in estimates:
+        counts[verdict_at_alpha(estimate.model_dump(), table, rule)] += 1
+    total = len(estimates)
+    return {
+        "replicates": total,
+        "shares": {v: c / total for v, c in counts.items()} if total else {},
+    }
+
+
+def _outcomes(
+    table: Sequence[Mapping[str, Any]],
+    sesoi: float,
+    direction: str,
+    alpha: float,
+    at_sesoi: Sequence[Estimate],
+    at_null: Sequence[Estimate],
+) -> dict[str, Any]:
+    """How likely each verdict is under the plan, from the replicates of the diagnosis."""
+    rule = {"sesoi": sesoi, "direction": direction, "alpha": alpha}
+    return {
+        "alpha": alpha,
+        "note": (
+            f"Each replicate is read by the verdict rule of the judge at level {alpha:.4g}, "
+            "with no adjustment for the other hypotheses of the plan."
+        ),
+        "at_sesoi": _shares(at_sesoi, table, rule),
+        "at_null": _shares(at_null, table, rule),
+    }
+
+
 def diagnose(
     program: IndexedExperiment,
     card: DataCard,
@@ -332,6 +375,7 @@ def diagnose(
     direction: str,
     settings: DiagnosisSettings,
     units: RepeatedUnits | None = None,
+    table: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict:
     """The design diagnosis of ``program`` on twins of ``n`` rows (``draw(n, seed)`` gives one).
 
@@ -350,7 +394,13 @@ def diagnose(
 
     ``units`` says that the ``n`` rows repeat a unit. A twin has independent rows, so the diagnosis
     then runs on twins of ``n / design_effect`` rows, the rows that carry as much information as
-    the clustered ones; the result's ``repeated_units`` entry states both counts."""
+    the clustered ones; the result's ``repeated_units`` entry states both counts.
+
+    ``table`` is the interpretation table of the hypothesis. With it the result holds ``outcomes``:
+    the share of the replicates at the SESOI and of the replicates at no effect that the verdict
+    rule of the judge reads as each verdict, at the level of the diagnosis with no adjustment for
+    a family. The replicates at no effect of a directional plan are run only while the replicate
+    time allows; the entry states how many ran."""
     started = time.monotonic()
     sign = -1 if direction == "< 0" else 1
     equivalence = direction == EQUIVALENCE
@@ -411,6 +461,7 @@ def diagnose(
     del big
 
     estimates: list[Estimate] = []
+    nulls: list[Estimate] = []
     detected = replicates = 0
     for i in range(settings.power_reps):
         if time.monotonic() + unit > replicate_deadline:
@@ -424,6 +475,12 @@ def diagnose(
         if equivalence:  # the twin holds no effect: its interval is that of a null replicate
             null = estimate_program(analysis)
             detected += int(not isinstance(null, str) and _inside(null, sesoi))
+            if not isinstance(null, str):
+                nulls.append(null)
+        elif table is not None and time.monotonic() + 2 * unit <= replicate_deadline:
+            null = estimate_program(analysis)
+            if not isinstance(null, str):
+                nulls.append(null)
         result = estimate_program(plant(analysis, gamma, _seed(settings, _PLANT, i + 1)))
         if isinstance(result, str):
             continue
@@ -497,6 +554,11 @@ def diagnose(
             "n": n,
         },
         "null": {"permutations": permutations, "false_positive_rate": false_positive_rate},
+        **(
+            {}
+            if table is None
+            else {"outcomes": _outcomes(table, sesoi, direction, settings.alpha, estimates, nulls)}
+        ),
         "closed_form": closed,
         "sesoi_sensitivity": sensitivity,
         "notes": notes,

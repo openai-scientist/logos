@@ -85,6 +85,7 @@ def test_an_empty_harmonisation_does_not_hold_the_lock_but_a_missing_validation_
     assert call(ctx, ws, "record_forecasts", **world.FORECASTS)["ok"]
     assert call(ctx, ws, "confirm_timing")["ok"]
     assert call(ctx, ws, "record_prior_knowledge")["ok"]
+    assert call(ctx, ws, "record_premortem")["ok"]
     assert call(ctx, ws, "lock_plan").get("ok")
     assert assemble(ws).external_validation is None
     assert not items.check_external_validation(ws).ok  # still open: published as a gap

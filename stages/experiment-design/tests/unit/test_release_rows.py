@@ -16,8 +16,9 @@ from tests.support.world import call
 FRACTIONS = {"confirmation": 0.8, "reserve": 0.2}
 
 
-def population(level):
-    return [{"variable": "RemoteWork", "levels": [level], "min": None, "max": None}]
+def population(level, variable="Country"):
+    """A filter on a plain covariate; ``RemoteWork`` and ``AISelect`` are exposures of the plan."""
+    return [{"variable": variable, "levels": [level], "min": None, "max": None}]
 
 
 def mean_of(ws, release):
@@ -26,17 +27,18 @@ def mean_of(ws, release):
 
 
 def planted_frame():
-    """The synthetic table with a large effect of remote work on satisfaction on the confirmation
+    """The synthetic table with a large effect of the country on satisfaction on the confirmation
     rows only."""
     frame = world.make_frame()
     labels = split_labels(len(frame), world.FILE_SHA, FRACTIONS)
-    bump = (labels == CONFIRMATION) & (frame["RemoteWork"] == "Remote")
+    bump = (labels == CONFIRMATION) & (frame["Country"] == "US")
     frame.loc[bump, "JobSat"] += 5
     return frame, labels
 
 
 def revised(ctx, ws, level):
-    """H3 with a population on RemoteWork, diagnosed; the release it logged."""
+    """H3 with a population on a covariate, diagnosed; the release it logged."""
+    assert "error" not in call(ctx, ws, "show_levels", variables=["Country"])
     program = {**world.PROGRAMS[2], "population": population(level)}
     assert "error" not in call(ctx, ws, "set_program", **program)
     result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
@@ -52,13 +54,13 @@ def test_two_populations_of_one_outcome_do_not_difference_out_the_confirmation_e
     frame, labels = planted_frame()
     ctx, ws = world.world(tmp_path, frame=frame)
     world.fill(ctx, ws, until="design_diagnosis")
-    remote, in_person = revised(ctx, ws, "Remote"), revised(ctx, ws, "In-person")
+    remote, in_person = revised(ctx, ws, "US"), revised(ctx, ws, "IN")
     assert remote["args"]["rows"]["parts"] == ["reserve"]
     difference = mean_of(ws, remote) - mean_of(ws, in_person)
     kept = frame[labels != CONFIRMATION]
     reserve_gap = (
-        kept.loc[kept["RemoteWork"] == "Remote", "JobSat"].mean()
-        - kept.loc[kept["RemoteWork"] == "In-person", "JobSat"].mean()
+        kept.loc[kept["Country"] == "US", "JobSat"].mean()
+        - kept.loc[kept["Country"] == "IN", "JobSat"].mean()
     )
     assert difference == pytest.approx(reserve_gap, abs=0.03)
     assert abs(difference) < 2  # the planted effect on the confirmation rows is 5 points
@@ -92,7 +94,8 @@ def test_without_a_split_a_release_reads_every_row(tmp_path):
 def test_without_a_split_programs_with_two_populations_both_get_a_diagnosis(tmp_path):
     ctx, ws = world.world(tmp_path, split_kind="none")
     world.fill(ctx, ws, until="design_diagnosis")
-    for level in ("Remote", "In-person"):
+    assert "error" not in call(ctx, ws, "show_levels", variables=["Country"])
+    for level in ("US", "IN"):
         program = {**world.PROGRAMS[2], "population": population(level)}
         assert "error" not in call(ctx, ws, "set_program", **program)
         result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
@@ -104,8 +107,9 @@ def test_without_a_split_programs_with_two_populations_both_get_a_diagnosis(tmp_
 def test_without_a_split_no_release_holds_an_outcome_over_a_population(tmp_path):
     ctx, ws = world.world(tmp_path, split_kind="none")
     world.fill(ctx, ws, until="design_diagnosis")
+    assert "error" not in call(ctx, ws, "show_levels", variables=["Country"])
     assert "error" not in call(ctx, ws, "run_diagnosis")
-    program = {**world.PROGRAMS[2], "population": population("Remote")}
+    program = {**world.PROGRAMS[2], "population": population("US")}
     assert "error" not in call(ctx, ws, "set_program", **program)
     assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
     logged = ws.get("releases")
@@ -117,17 +121,18 @@ def test_without_a_split_no_release_holds_an_outcome_over_a_population(tmp_path)
 def test_with_a_split_a_release_keeps_the_population_of_the_program(tmp_path):
     ctx, ws = world.world(tmp_path)
     world.fill(ctx, ws, until="design_diagnosis")
-    assert revised(ctx, ws, "Remote")["population"] == population("Remote")
+    assert revised(ctx, ws, "US")["population"] == population("US")
 
 
 def test_the_filter_of_a_program_cuts_the_stand_in_rows_as_a_release_over_it_would(tmp_path):
     ctx, ws = world.world(tmp_path, split_kind="none")
     world.fill(ctx, ws, until="design_diagnosis")
+    assert "error" not in call(ctx, ws, "show_levels", variables=["Country"])
     open_program = {**world.PROGRAMS[2]}
     assert "error" not in call(ctx, ws, "set_program", **open_program)
     assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
     wide = ws.get("diagnosis")["H3"]["power"]["value"]
-    narrow = {**world.PROGRAMS[2], "population": population("Remote")}
+    narrow = {**world.PROGRAMS[2], "population": population("US")}
     assert "error" not in call(ctx, ws, "set_program", **narrow)
     assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
     # fewer rows reach the analysis, so the power cannot be higher than on every row
@@ -139,6 +144,21 @@ def test_the_filter_of_a_program_cuts_the_stand_in_rows_as_a_release_over_it_wou
     assert entry["split"]["n_confirmation"] == entry["power"]["n"]
     # the twin keeps about as many rows as the real filter does
     assert entry["twin"]["n"] > entry["power"]["n"]
+
+
+@pytest.mark.parametrize("split_kind", ["two_way", "none"])
+def test_a_filter_on_the_exposure_of_another_hypothesis_gets_no_release(tmp_path, split_kind):
+    """H3 filtered by RemoteWork would release JobSat within a level of the exposure of H1: the
+    outcome by exposure group, before unseal. The data host refuses it, the refusal comes back to
+    the agent with its reason, and no diagnosis of H3 and no release over the filter is stored."""
+    ctx, ws = world.world(tmp_path, split_kind=split_kind)
+    world.fill(ctx, ws, until="design_diagnosis")
+    program = {**world.PROGRAMS[2], "population": population("Remote", "RemoteWork")}
+    assert "error" not in call(ctx, ws, "set_program", **program)
+    result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
+    assert "outcome_before_unseal" in result["error"]
+    assert "H3" not in (ws.get("diagnosis") or {})
+    assert not [r for r in ws.get("releases") or [] if r["args"]["population"]]
 
 
 def test_with_a_split_the_recorded_rows_are_the_rows_drawn(tmp_path):

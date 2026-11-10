@@ -13,11 +13,13 @@ from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspac
 from pydantic import BaseModel
 
 from logos_experiment_design import covariates, items, programs
-from logos_experiment_design.plan import assemble, lock_for
+from logos_experiment_design.plan import assemble, current_diagnosis, lock_for
+from logos_experiment_design.preview import preview_words
 from logos_experiment_design.timing import UNCONFIRMED_NOTE, adjusting_ids, timing_of
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.decision import margin_source_words
+from logos_experiment_design.tools.premortem import premortem_pending
 from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.timing import timing_pending
 from logos_experiment_design.workspace import (
@@ -42,14 +44,15 @@ class LockArgs(BaseModel):
 def lock_refusal(ws: Workspace) -> str | None:
     """Why the plan cannot be locked yet: another item is not met, code found a problem with the
     figure slots, the renders or the rehearsal, or the researcher has not yet been asked which
-    columns the exposure could have changed and what they have already seen of the data."""
+    columns the exposure could have changed, what they have already seen of the data and what
+    could explain a result opposite to the prediction."""
     if ws.get("lock") is not None:
         return "the plan is locked already"
     if others := items.unmet(ws):
         return "these items are not met: " + first(others)
     if found := items.build_problems(ws):
         return first(found)
-    return timing_pending(ws) or prior_pending(ws)
+    return timing_pending(ws) or prior_pending(ws) or premortem_pending(ws)
 
 
 def claim_words(key: str) -> str:
@@ -162,6 +165,35 @@ def _break_lines(ws: Workspace, hid: str) -> list[str]:
     ]
 
 
+def _share_words(found: dict[str, Any]) -> str:
+    shares = found.get("shares") or {}
+    if not shares:
+        return "not computed"
+    return ", ".join(f"{verdict} {share:.0%}" for verdict, share in shares.items() if share > 0)
+
+
+def outcome_words(ws: Workspace) -> str:
+    """How likely each verdict is under the plan, per hypothesis, read from the replicates of the
+    design diagnosis; empty when no diagnosis holds them."""
+    lines = []
+    for h in hypotheses_of(ws):
+        outcomes = (current_diagnosis(ws, h["id"]) or {}).get("outcomes")
+        if outcomes:
+            lines.append(
+                f"{h['id']}: if the effect is the margin, {_share_words(outcomes['at_sesoi'])}; "
+                f"if there is none, {_share_words(outcomes['at_null'])}."
+            )
+    if not lines:
+        return ""
+    return "\n".join(
+        [
+            "Chance of each verdict, from the design diagnosis at each test level, with no "
+            "adjustment for the other hypotheses:",
+            *lines,
+        ]
+    )
+
+
 def plan_words(ws: Workspace) -> str:
     """The plan the researcher is asked to lock, in plain words: for each hypothesis its exposure
     and outcome, the variables adjusted for, the smallest effect that matters with where it comes
@@ -269,7 +301,17 @@ def lock_question_words(ws: Workspace) -> str:
     """The plan in words, the hypotheses it leaves out, the earlier-runs note when there is one,
     each open problem with what follows from it, and one recommendation."""
     aside = [f"Set aside: {line}" for line in set_aside_words(ws)]
-    plan = "\n".join(part for part in (plan_words(ws), *aside, not_fresh_note(ws)) if part)
+    plan = "\n".join(
+        part
+        for part in (
+            plan_words(ws),
+            outcome_words(ws),
+            preview_words(ws),
+            *aside,
+            not_fresh_note(ws),
+        )
+        if part
+    )
     problems = open_problems(ws)
     if problems:
         advice = (

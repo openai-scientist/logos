@@ -209,7 +209,8 @@ def test_the_plan_states_a_time_zero_the_data_cannot_show(fresh):
     result = call(ctx, ws, "set_dag", **world.DAG)
     (zero,) = [i for i in ws.get("dags")["H1"]["limitations"] if i["kind"] == "time_zero_not_shown"]
     assert (
-        "the exposure RemoteWork is recorded at the same time as the outcome JobSat" in zero["text"]
+        "the exposure RemoteWork may have been changed by an exposure, so it has no known time "
+        "order with the outcome JobSat" in zero["text"]
     )
     assert "Time zero cannot be shown" in zero["text"] and zero["text"] in result["limitations"]
     _time_axis(ws, "RemoteWork", "unknown")
@@ -713,8 +714,10 @@ def test_run_diagnosis_asks_for_nothing_on_the_outcome_of_another_hypothesis(pla
             related = set(item.args["related"])
             assert not related & {"JobSat", "ConvertedCompYearly"}
     # the first job released level labels, the second the spread of the outcome of the margin
-    # question; the last is the diagnosis
-    assert len(ctx.sent) == 3 and len(ctx.sent[2].table.calls) == len(ws.get("releases")) - 3
+    # question; the rest are the diagnosis, one job per outcome and exposure pair
+    diagnosis = ctx.sent[2:]
+    assert len(diagnosis) == 2
+    assert sum(len(r.table.calls) for r in diagnosis) == len(ws.get("releases")) - 3
 
 
 def test_a_failed_job_is_a_refusal_not_a_crash(tmp_path):

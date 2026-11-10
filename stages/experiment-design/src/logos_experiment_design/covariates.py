@@ -157,17 +157,21 @@ def _related_late(
     level of the default, smallest p value first. A column whose answer is missing, an error or
     skipped is not listed."""
     alpha = limits_of(ws).covariate_alpha
-    related: list[tuple[float, str]] = []
+    p_values = _late_p_values(asked, answers)
+    return [name for p, name in sorted((p, n) for n, p in p_values.items()) if p < alpha]
+
+
+def _late_p_values(asked: dict[str, str], answers: dict[str, dict[str, Any]]) -> dict[str, float]:
+    """The p value of each not-before column whose screen answered."""
+    found: dict[str, float] = {}
     for name, key in asked.items():
         answer = answers.get(key)
         if answer is None or "error" in answer:
             continue
-        related += [
-            (t["p_value"], name)
-            for t in answer["covariate_screen"]["tests"]
-            if t["column"] == name and t["p_value"] < alpha
-        ]
-    return [name for _, name in sorted(related)]
+        for t in answer["covariate_screen"]["tests"]:
+            if t["column"] == name:
+                found[name] = t["p_value"]
+    return found
 
 
 def lock_not_before_lines(ws: Workspace, hid: str) -> list[str]:
@@ -236,6 +240,7 @@ def apply_defaults(ctx: RunContext, ws: Workspace) -> None:
         records[h["id"]] = {
             **_record(ws, h, answer, why),
             "not_before": _related_late(ws, late.get(h["id"], {}), answers),
+            "not_before_tested": _late_p_values(late.get(h["id"], {}), answers),
             "job_id": job_id,
         }
     put(ws, DEFAULTS, records, Actor.code)
@@ -412,6 +417,11 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
         lines.append(
             f"The researcher said {exposure} may have changed "
             f"{', '.join(record['removed_by_researcher'])}; code took them out of the planned set."
+        )
+    if record.get("added_by_researcher"):
+        lines.append(
+            f"The researcher said {exposure} did not change "
+            f"{', '.join(record['added_by_researcher'])}; code added them to the planned set."
         )
     if record.get("ignored"):
         lines.append(

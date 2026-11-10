@@ -10,13 +10,19 @@ from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import programs, releases
-from logos_experiment_design.adjustment import NO_ADJUSTMENT, TRIM_EXPOSURE, WIDE_ADJUSTMENT
+from logos_experiment_design import adjustment, covariates, programs, releases
+from logos_experiment_design.adjustment import (
+    NO_ADJUSTMENT,
+    TRIM_EXPOSURE,
+    WIDE_ADJUSTMENT,
+)
+from logos_experiment_design.timing import TIMING_FORK
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.tools.program import Choice
 from logos_experiment_design.workspace import (
     hypotheses_of,
     hypothesis_of,
+    limits_of,
     mapping,
     put,
     variables_of,
@@ -24,6 +30,13 @@ from logos_experiment_design.workspace import (
 
 SET_ROBUSTNESS = ActionType(
     name="experiment_design.set_robustness", group=ActionGroup.object_drafting
+)
+
+
+NO_QUALIFYING_CONTROL = (
+    "No column qualifies as a negative control: each is a key, an outcome or a near copy of one, "
+    "the exposure, in the adjustment set, a known cause of the exposure, or cannot be checked "
+    "against the exposure."
 )
 
 
@@ -38,11 +51,21 @@ class RobustnessArgs(BaseModel):
     forks: list[Fork] = Field(min_length=1)
     negative_control_variable: str | None = Field(
         None,
-        description="A dictionary column that is no outcome and should not depend on the exposure.",
+        description=(
+            "A dictionary column that should not depend on the exposure. Code refuses a key, an "
+            "outcome, a near copy of an outcome, the exposure, a column of the adjustment set, a "
+            "known cause of the exposure and a column the exposure screen could not test."
+        ),
     )
-    negative_control_reason: str = ""
+    negative_control_reason: str = Field(
+        "", description="The mechanism: why the control should show no relation to the exposure."
+    )
     none_reason: str = Field(
-        "", description="Why no negative control exists; given when there is no variable."
+        "",
+        description=(
+            "Why no negative control exists; given when there is no variable. Code writes it "
+            "when no column qualifies."
+        ),
     )
     sensitivity: Literal["confounding_evalue"] | None = Field(
         None, description="Required for a causal claim."
@@ -100,6 +123,52 @@ def _widened(hid: str, name: str, main: dict[str, Any], fork: dict[str, Any]) ->
     ]
 
 
+def control_problem(ws: Workspace, hid: str, variable: str) -> str | None:
+    """Why ``variable`` may not be the negative control of ``hid``; None when it qualifies. The
+    rules read code facts only: the dictionary, the near-copy anomalies of the profile, the
+    adjustment set and the exposure screen of the default covariates (the exposure against each
+    column, never an outcome)."""
+    known = variables_of(ws)
+    hypothesis = hypothesis_of(ws, hid)
+    if variable not in known or hypothesis is None:
+        return f"{variable} is not a dictionary column"
+    row = known[variable]
+    program = mapping(ws, "programs").get(hid) or {}
+    outcomes = programs.outcome_names(ws, program)
+    record = covariates.record_of(ws, hid)
+    tested = {**(record.get("tested") or {}), **(record.get("not_before_tested") or {})}
+    adjusted = {
+        *(program.get("covariates") or []),
+        *((mapping(ws, "dags").get(hid) or {}).get("adjustment_set") or []),
+        *covariates.default_of(ws, hid),
+    }
+    if row.get("role") == "key":
+        return f"{variable} is a key"
+    if variable in outcomes:
+        return f"{variable} is an outcome of a hypothesis"
+    if variable in adjustment.near_copies_of(ws, outcomes):
+        return f"{variable} is a near copy of an outcome"
+    if variable in hypothesis["exposure"] or variable in (program.get("exposure") or []):
+        return f"{variable} is the exposure"
+    if variable in adjusted:
+        return f"{variable} is in the adjustment set"
+    related = tested.get(variable, 1.0) < limits_of(ws).covariate_alpha
+    if row.get("time_axis") == "before" and related:
+        return f"{variable} is a known cause of the exposure: it is dated before and related to it"
+    if variable not in tested:
+        why = next(
+            (i["why"] for i in record.get("left_out") or [] if i["column"] == variable),
+            "the exposure screen has no result for it",
+        )
+        return f"{variable} cannot be checked against the exposure: {why}"
+    return None
+
+
+def qualifying_controls(ws: Workspace, hid: str) -> list[str]:
+    """The dictionary columns that pass ``control_problem`` for ``hid``, in dictionary order."""
+    return [name for name in variables_of(ws) if control_problem(ws, hid, name) is None]
+
+
 def entry_problems(ws: Workspace, hid: str, entry: dict[str, Any] | None) -> list[str]:
     """What is wrong with the robustness entry of ``hid`` (structure only: whether a fork
     computes is known after the diagnosis)."""
@@ -120,6 +189,11 @@ def entry_problems(ws: Workspace, hid: str, entry: dict[str, Any] | None) -> lis
             f"{hid}: code adds the forks named {reserved}; a fork of yours may not take such a "
             "name, because it would remove a comparison from the verdict. Use another name"
         )
+    if prefixed := [n for n in names if n.startswith(TIMING_FORK)]:
+        found.append(
+            f"{hid}: a fork name may not start with {TIMING_FORK!r} ({', '.join(prefixed)}); code "
+            "adds forks with that prefix. Use another name"
+        )
     main = mapping(ws, "programs").get(hid)
     for fork in forks:
         if main is not None and _plain(fork["program"]) == _plain(main):
@@ -131,10 +205,10 @@ def entry_problems(ws: Workspace, hid: str, entry: dict[str, Any] | None) -> lis
     outcomes = {o for h in hypotheses_of(ws) for o in h["outcome"]}
     if "variable" in control:
         variable = control["variable"]
-        if variable not in variables_of(ws):
-            found.append(f"{hid}: negative control {variable} is not a dictionary column")
-        elif variable in outcomes:
+        if variable in outcomes:
             found.append(f"{hid}: negative control {variable} is an outcome of a hypothesis")
+        elif problem := control_problem(ws, hid, variable):
+            found.append(f"{hid}: negative control {problem}")
         if not str(control.get("reason") or "").strip():
             found.append(f"{hid}: the negative control needs a reason")
     elif not str(control.get("none_reason") or "").strip():
@@ -183,6 +257,9 @@ def _set(ctx: RunContext, args: RobustnessArgs) -> dict[str, Any]:
         if args.negative_control_variable
         else {"none_reason": args.none_reason}
     )
+    unexplained = "none_reason" in control and not control["none_reason"].strip()
+    if unexplained and not qualifying_controls(ws, hid):
+        control["none_reason"] = NO_QUALIFYING_CONTROL
     entry = {
         "forks": forks,
         "negative_control": control,

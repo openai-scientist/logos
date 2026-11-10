@@ -8,12 +8,14 @@ column of the planned set, confirms it. A mark of a model confirms nothing."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NamedTuple
 
+from logos_contract.artifacts import IndexedExperiment
 from logos_engine.harness import Workspace
 
+from logos_experiment_design import adjustment, covariates, programs
 from logos_experiment_design.families import ADJUSTING
-from logos_experiment_design.workspace import hypotheses_of, mapping, variables_of
+from logos_experiment_design.workspace import hypotheses_of, limits_of, mapping, variables_of
 
 #: The workspace object that holds the researcher's reply.
 KEY = "timing"
@@ -25,18 +27,14 @@ GIVEN_MARKS = ("file", "codebook")
 UNCONFIRMED_NOTE = (
     "The timing of the columns is not confirmed. The plan keeps the dictionary's reading of which "
     "columns came before the exposure, and the data cannot tell a confounder from a mediator or "
-    "a collider. A verdict that the comparison without adjustment or the wide comparison does "
-    "not bear out becomes inconclusive."
+    "a collider, so a verdict that adjusts rests on that reading."
 )
 CONFIRMED_NOTES = {
     RESEARCHER: (
-        "The researcher confirmed the timing of the columns, so the comparison without "
-        "adjustment does not limit the verdict. The wide comparison still does."
+        "The researcher confirmed which columns of the planned set came before the exposure."
     ),
     FILE_OR_CODEBOOK: (
-        "The data file or a codebook gave the timing of every column of the planned set, so the "
-        "comparison without adjustment does not limit the verdict. The wide comparison still "
-        "does."
+        "The data file or a codebook gave the timing of every column of the planned set."
     ),
 }
 
@@ -56,27 +54,211 @@ def planned_set(ws: Workspace, hid: str) -> list[str]:
     return list((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
 
 
+class DecisionKind(NamedTuple):
+    """A kind of decision the stage takes. ``domain`` is fixed here, never set by a model: a domain
+    decision belongs to the researcher and may be asked; a method decision belongs to code and is
+    only listed. ``expert_view`` is the sentence a question of this kind prints."""
+
+    domain: bool
+    expert_view: str
+
+
+DECISION_KINDS: dict[str, DecisionKind] = {
+    "timing_label": DecisionKind(
+        True,
+        "Practitioners ask when each column was measured relative to the exposure, and keep out "
+        "any column the exposure could have changed.",
+    ),
+    "family": DecisionKind(False, "The method family follows from the outcome and the estimand."),
+    "forks": DecisionKind(False, "Code adds the comparison forks; they are never the verdict."),
+    "holm": DecisionKind(False, "The correction for several tests follows from the family."),
+    "diagnosis": DecisionKind(False, "The diagnosis runs on the stand-in data by fixed rules."),
+}
+#: Prefix of the name of a fork that code adds for one column whose timing is not confirmed; a fork
+#: of the agent may not take it.
+TIMING_FORK = "timing_"
+#: The fork that adds every unconfirmed impact column at once, and the kind execution reads it by.
+UNCONFIRMED_FORK = f"{TIMING_FORK}unconfirmed_set"
+UNCONFIRMED_KIND = "unconfirmed_timing"
+#: What the researcher does to reopen a decision code kept; the answer is a typed reply to the lock
+#: question.
+REOPEN = (
+    "To reopen it, answer the lock question with no and type what you know about when the column "
+    "was measured; the agent revises the plan."
+)
+
+
+def _given(ws: Workspace, name: str) -> bool:
+    row = variables_of(ws).get(name) or {}
+    return (row.get("source_marks") or {}).get("time_axis") in GIVEN_MARKS
+
+
+def p_values(ws: Workspace, hid: str) -> dict[str, float]:
+    """The p value of the relation of each screened column with the exposure of ``hid``."""
+    record = covariates.record_of(ws, hid)
+    return {**(record.get("not_before_tested") or {}), **(record.get("tested") or {})}
+
+
+def candidates_of(ws: Workspace, hid: str) -> list[str]:
+    """The columns of the wide set of ``hid`` whose time axis neither the data file nor a codebook
+    gave: a model or nobody marked them."""
+    program = mapping(ws, "programs").get(hid)
+    if program is None:
+        return []
+    return [name for name in adjustment.wide_set(ws, program) if not _given(ws, name)]
+
+
+def impact_of(ws: Workspace, hid: str) -> dict[str, float]:
+    """The candidates of ``hid`` that the screen found related to its exposure, with the p value.
+    Only these can change what the plan adjusts for in a way that matters; the relation with the
+    outcome plays no part."""
+    seen = p_values(ws, hid)
+    alpha = limits_of(ws).covariate_alpha
+    return {n: seen[n] for n in candidates_of(ws, hid) if n in seen and seen[n] < alpha}
+
+
+def unconfirmed_columns(ws: Workspace, hid: str) -> list[str]:
+    """The columns that the wide set of ``hid`` adds over its planned set, whose timing the
+    student has not confirmed (unknown, or only a dictionary mark) and that the screen found
+    related to the exposure. They are the columns whose adjustment can flip the verdict."""
+    planned = set(planned_set(ws, hid))
+    done = set(((ws.get(KEY) or {}).get("confirmed") or {}).get(hid) or [])
+    return [name for name in impact_of(ws, hid) if name not in planned and name not in done]
+
+
+class Ranked(NamedTuple):
+    column: str
+    p_value: float  # the smallest across the hypotheses; ranks the question, never printed
+    hypotheses: list[str]
+
+
+def ranked_columns(ws: Workspace) -> list[Ranked]:
+    """One entry per column with impact on some adjusting hypothesis, lowest p value first."""
+    found: dict[str, Ranked] = {}
+    for hid in adjusting_ids(ws):
+        for name, p in impact_of(ws, hid).items():
+            old = found.get(name)
+            found[name] = Ranked(
+                name, min(p, old.p_value) if old else p, [*(old.hypotheses if old else []), hid]
+            )
+    return sorted(found.values(), key=lambda r: (r.p_value, r.column))
+
+
+def default_in(ws: Workspace, name: str) -> bool:
+    """Whether the label of ``name`` puts it in the planned set: the dictionary says ``before``."""
+    return (variables_of(ws).get(name) or {}).get("time_axis") == "before"
+
+
 def timing_of(ws: Workspace, hid: str) -> tuple[bool, str]:
-    """Whether the timing of the planned set of ``hid`` is confirmed, and by whom. The researcher's
-    reply confirms it; so does a time axis of file or codebook on every column of a planned set
-    that is not empty. A mark of a model confirms nothing."""
+    """Whether the timing of the planned set of ``hid`` is confirmed, and by whom. It is confirmed
+    when the researcher confirmed every column of the wide set that the screen found related to the
+    exposure and no file or codebook dated; or when the data file or a codebook gave the time axis
+    of every column of a planned set that is not empty. A mark of a model confirms nothing."""
     stored = ws.get(KEY) or {}
-    if stored.get("status") == RESEARCHER:
-        return True, RESEARCHER
+    impact = impact_of(ws, hid)
+    if impact:
+        done = set((stored.get("confirmed") or {}).get(hid) or [])
+        return (True, RESEARCHER) if set(impact) <= done else (False, NOT_CONFIRMED)
     planned = planned_set(ws, hid)
-    known = variables_of(ws)
-    if planned and all(
-        (known.get(name) or {}).get("source_marks", {}).get("time_axis") in GIVEN_MARKS
-        for name in planned
-    ):
+    if planned and all(_given(ws, name) for name in planned):
         return True, FILE_OR_CODEBOOK
     return False, NOT_CONFIRMED
 
 
+def timing_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
+    """The comparison forks of ``hid`` for the columns it keeps at the code default without the
+    researcher's confirmation: the planned set with that one column moved. A set equal to the
+    main program's or to another comparison is left out."""
+    program = mapping(ws, "programs").get(hid)
+    if program is None:
+        return []
+    columns = ((ws.get(KEY) or {}).get("unconfirmed") or {}).get(hid) or []
+    main = list(program.get("covariates") or [])
+    seen = [main, *(f["program"].covariates for f in adjustment.comparison_forks(ws, hid))]
+    found: list[dict[str, Any]] = []
+    for name in columns:
+        moved = [c for c in main if c != name] if name in main else [*main, name]
+        if any(sorted(moved) == sorted(other) for other in seen):
+            continue
+        seen.append(moved)
+        change = (
+            f"Comparison added by code: {name} taken out of the planned set."
+            if name in main
+            else f"Comparison added by code: {name} added to the planned set."
+        )
+        row = {
+            **program,
+            "experiment_id": f"{hid}-fork-{TIMING_FORK}{name}",
+            "plan_section": f"Hypothesis {hid} robustness",
+            "role": "exploratory",
+            "covariates": moved,
+        }
+        fork = programs.with_rule(row, mapping(ws, "decision_rules").get(hid))
+        found.append(
+            {
+                "name": f"{TIMING_FORK}{name}",
+                "change": change,
+                "program": IndexedExperiment.model_validate(fork),
+                adjustment.COMPARISON: adjustment.COMPARISON_KIND,
+            }
+        )
+    return [*found, *unconfirmed_fork(ws, hid)]
+
+
+def unconfirmed_fork(ws: Workspace, hid: str) -> list[dict[str, Any]]:
+    """The one comparison fork that adds every unconfirmed impact column of ``hid`` to its planned
+    set (none when it has none). Execution judges it under the locked table and withholds a
+    ``supported`` verdict that it does not bear out. It is kept even when its set equals another
+    comparison's, because execution finds it by its kind."""
+    program = mapping(ws, "programs").get(hid)
+    columns = unconfirmed_columns(ws, hid)
+    if program is None or not columns:
+        return []
+    row = {
+        **program,
+        "experiment_id": f"{hid}-fork-{UNCONFIRMED_FORK}",
+        "plan_section": f"Hypothesis {hid} robustness",
+        "role": "exploratory",
+        "covariates": [*(program.get("covariates") or []), *columns],
+    }
+    fork = programs.with_rule(row, mapping(ws, "decision_rules").get(hid))
+    return [
+        {
+            "name": UNCONFIRMED_FORK,
+            "change": (
+                "Comparison added by code: every column whose timing is not confirmed and that "
+                f"relates to the exposure is added to the planned set ({', '.join(columns)})."
+            ),
+            "program": IndexedExperiment.model_validate(fork),
+            adjustment.COMPARISON: UNCONFIRMED_KIND,
+        }
+    ]
+
+
+def decided_by_code(ws: Workspace, hid: str) -> list[dict[str, str]]:
+    """The decisions code kept for ``hid`` without asking, each with the reason and how to reopen
+    it: the lines of the stored record that name ``hid``."""
+    return [
+        {k: v for k, v in line.items() if k != "hypotheses"}
+        for line in (ws.get(KEY) or {}).get("decided_by_code") or []
+        if hid in line["hypotheses"]
+    ]
+
+
 def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
-    """The two fields the plan keeps in the robustness entry of ``hid``."""
+    """The fields the plan keeps in the robustness entry of ``hid``: the timing status and, when
+    code kept a decision without asking, the list of them (left out otherwise, so a plan without
+    one keeps its hash). ``timing_unconfirmed`` names the columns that the verdict rule of
+    execution adds to the planned set; it is left out when there are none."""
     confirmed, source = timing_of(ws, hid)
-    return {"timing_confirmed": confirmed, "timing_source": source}
+    kept = decided_by_code(ws, hid)
+    columns = unconfirmed_columns(ws, hid)
+    return {
+        "timing_confirmed": confirmed,
+        "timing_source": source,
+        **({"timing_unconfirmed": columns} if columns else {}),
+        **({"code_decided": kept} if kept else {}),
+    }
 
 
 def timing_words(confirmed: bool, source: str) -> str:

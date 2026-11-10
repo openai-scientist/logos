@@ -111,13 +111,17 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "forecast decides nothing.",
     ),
     "experiment_design.confirm_timing": Checkpoint(
-        decides="Say whether the exposure could have changed any column the plan adjusts for.",
+        idea=(
+            "A column that the exposure changed is part of its effect, not a confounder. "
+            "Adjusting for it hides that effect (Hernan and Robins, 2020)."
+        ),
+        decides="Say, for a few columns, whether the exposure could have changed them.",
         why="The data cannot tell a column that came first from one the exposure changed. Only "
         "you, the data file or a codebook can say which came first.",
-        if_approved="The plan records that you confirmed the timing of the listed columns. A "
-        "column you name is taken out of the adjustment.",
-        risk="If you skip, the plan says the timing is not confirmed, and a verdict that another "
-        "choice of columns does not bear out becomes inconclusive.",
+        if_approved="The plan records your answer for each column. A column the exposure could "
+        "have changed leaves the adjustment; one that came first joins it.",
+        risk="If you do not know, code keeps its default, adds a comparison for that column and "
+        "the plan says the timing is not confirmed. No verdict is limited by that.",
     ),
     "experiment_design.record_prior_knowledge": Checkpoint(
         idea=(
@@ -132,6 +136,24 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "in the preregistration.",
         risk="If you leave it out, the plan says the prior knowledge is not recorded, and a reader "
         "cannot rule out that the analysis followed what you had seen.",
+    ),
+    "experiment_design.record_student_forecasts": Checkpoint(
+        decides="Say how likely you think it is that the data will support each hypothesis.",
+        why="A guess written down before any result can be compared with the result later. The "
+        "gap between your guess and the result is worth a sentence in the discussion.",
+        if_approved="You are asked once for each hypothesis. Your guesses are saved with the lock "
+        "next to the forecast of the model. They change no verdict and no step.",
+        risk="None beyond a guess that turns out wrong. You can skip, and then only the forecast "
+        "of the model is kept.",
+    ),
+    "experiment_design.record_premortem": Checkpoint(
+        decides="Say what could explain a result that is the opposite of the prediction.",
+        why="A reason named before the results are seen can be checked fairly against them "
+        "later. Only you know what you would expect to be behind a surprise.",
+        if_approved="You are asked once, in your own words, one reason on each line. Each reason "
+        "is written in the plan. After the results are open, code sets each one against them.",
+        risk="If you leave it out, the plan carries no reasons of yours. The results are then "
+        "read without them, and nothing else changes.",
     ),
     "experiment_design.lock_plan": Checkpoint(
         idea=(

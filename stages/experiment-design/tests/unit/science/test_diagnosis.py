@@ -603,3 +603,61 @@ def test_an_outcome_icc_of_0_6_over_300_units_of_8_rows_gives_the_power_of_462_i
     }
     assert any("5.20" in note for note in clustered["notes"])
     assert "repeated_units" not in independent
+
+
+def _table(direction: str = "> 0") -> list[dict]:
+    from logos_experiment_design.report.interpretation import interpretation
+
+    return interpretation("H1", {"direction": direction, "sesoi": SESOI}, "confirmatory")
+
+
+def test_the_outcome_shares_sum_to_one_and_a_larger_n_makes_supported_more_likely():
+    small = DiagnosisSettings(power_reps=60, min_permutations=5)
+    few = diagnose(program(), card(), draw, 150, SESOI, "> 0", small, table=_table())
+    many = diagnose(program(), card(), draw, N, SESOI, "> 0", small, table=_table())
+    for entry in (few, many):
+        for row in ("at_sesoi", "at_null"):
+            found = entry["outcomes"][row]
+            assert found["replicates"] > 0
+            assert sum(found["shares"].values()) == pytest.approx(1.0)
+        assert "contradicted" in entry["outcomes"]["at_sesoi"]["shares"]
+    assert (
+        many["outcomes"]["at_sesoi"]["shares"]["supported"]
+        > few["outcomes"]["at_sesoi"]["shares"]["supported"]
+    )
+    assert many["outcomes"]["at_null"]["shares"]["supported"] < 0.2
+
+
+def test_a_diagnosis_without_a_table_has_no_outcomes():
+    entry = diagnose(
+        program(),
+        card(),
+        draw,
+        300,
+        SESOI,
+        "> 0",
+        DiagnosisSettings(power_reps=5, min_permutations=5),
+    )
+    assert "outcomes" not in entry
+
+
+def test_the_null_row_is_not_computed_when_no_replicate_time_is_left():
+    capped = diagnose(
+        program(),
+        card(),
+        draw,
+        300,
+        SESOI,
+        "> 0",
+        DiagnosisSettings(power_reps=5, min_permutations=5, seconds=0.0),
+        table=_table(),
+    )
+    assert capped["outcomes"]["at_null"] == {"replicates": 0, "shares": {}}
+
+
+def test_an_equivalence_plan_reads_at_least_its_power_as_supported():
+    small = DiagnosisSettings(power_reps=40, min_permutations=5)
+    entry = diagnose(program(), card(), draw, N, SESOI, "≈ 0", small, table=_table("≈ 0"))
+    shares = entry["outcomes"]["at_null"]["shares"]
+    # the verdict reads the interval of level 1 - 2 alpha, power the 95% interval
+    assert shares["supported"] >= entry["power"]["value"]
