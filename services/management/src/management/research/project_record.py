@@ -1,0 +1,455 @@
+"""The project record: what code writes, and the note a model may add.
+
+Code appends a record at the end of each stage run (any status) and at each decision and answer.
+`backfill_project` writes the records of stored runs that have none; every writer names its fact
+with a `dedupe_key`, so writing it again adds nothing. A record holds ids, words and references:
+the writers copy named fields and never an estimate, an interval or a p value."""
+
+import logging
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+from logos_contract import EVIDENCE_RECORDS, EvidenceRecords
+from logos_contract import note_refusal as contract_note_refusal
+from logos_contract.handoff import HANDOFF_SCHEMAS, EvidenceBundle
+from pydantic import ValidationError
+from sqlalchemy import select
+
+from management.research.jobs.models import ResearchSeal
+from management.research.models import (
+    PiNote,
+    ProjectRecord,
+    ResearchRun,
+    RunArtifact,
+    StageDecision,
+    StageRun,
+)
+from management.research.pi.findings import ReviewUnreadable, latest_review
+from management.research.project_views import EXPOSURE_SCAN, EXPOSURE_SCREEN, SUBGROUP_SCAN
+
+logger = logging.getLogger(__name__)
+
+#: Stage run states in which a stage run has ended its work (an accepted or superseded run ended
+#: before; its new state is a new outcome).
+ENDED = ("COMPLETED", "ACCEPTED", "FAILED", "STOPPED", "SUPERSEDED")
+#: Stage runs whose artifacts hold tests.
+TESTING_ENGINES = ("execution",)
+_SOURCE_OF_ACTOR = {"user": "researcher", "pi": "model", "system": "code"}
+
+
+class NoteRefused(ValueError):
+    """A note that fails the validator. The message tells the writer what to change."""
+
+
+def snapshot_of(run: ResearchRun) -> str | None:
+    """The sha256 of the dataset file the run's case names; None before a dataset is accepted."""
+    block = (run.research_case or {}).get("dataset") or {}
+    value = block.get("snapshot_sha256")
+    return value if isinstance(value, str) else None
+
+
+def _utc(value: datetime | None) -> datetime:
+    if value is None:
+        return datetime.now(UTC)
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _record(run: ResearchRun, kind: str, payload: dict[str, Any], **fields: Any) -> ProjectRecord:
+    observed = _utc(fields.pop("observed_at", None))
+    return ProjectRecord(
+        id=uuid4(),
+        project_id=run.project_id,
+        run_id=run.id,
+        kind=kind,
+        observed_at=observed,
+        recorded_at=datetime.now(UTC),
+        payload={k: v for k, v in payload.items() if v is not None},
+        **fields,
+    )
+
+
+async def _exists(db, key: str) -> bool:
+    return (
+        await db.scalar(select(ProjectRecord.id).where(ProjectRecord.dedupe_key == key)) is not None
+    )
+
+
+async def _add(db, record: ProjectRecord) -> bool:
+    """Add the record unless its fact is written already."""
+    if record.dedupe_key is not None and await _exists(db, record.dedupe_key):
+        return False
+    db.add(record)
+    return True
+
+
+async def _artifact_metadata(db, stage: StageRun) -> dict[str, Any]:
+    published = (stage.config_snapshot or {}).get("published_artifact_id")
+    artifact = await db.get(RunArtifact, UUID(published)) if published else None
+    return artifact.artifact_metadata if artifact is not None else {}
+
+
+def _words(value: Any) -> list[str]:
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+async def record_stage_end(db, run: ResearchRun, stage: StageRun) -> None:
+    """The outcome of a stage run in its present state: its status and gaps, or why it failed. A
+    later state (accepted, superseded) is a new record that names the older one."""
+    if stage.status not in ENDED:
+        return
+    key = f"stage:{stage.id}:{stage.status}"
+    if await _exists(db, key):
+        return
+    meta = await _artifact_metadata(db, stage)
+    failure = (stage.failure or {}).get("message")
+    earlier = await db.scalar(
+        select(ProjectRecord.id)
+        .where(
+            ProjectRecord.stage_run_id == stage.id,
+            ProjectRecord.kind == "stage_outcome",
+        )
+        .order_by(ProjectRecord.observed_at.desc(), ProjectRecord.recorded_at.desc())
+        .limit(1)
+    )
+    db.add(
+        _record(
+            run,
+            "stage_outcome",
+            {
+                "stage_key": stage.stage_key,
+                "engine_key": stage.engine_key,
+                "status": stage.status,
+                "gaps": _words(meta.get("gaps")),
+                "text": failure if isinstance(failure, str) else None,
+            },
+            stage_run_id=stage.id,
+            snapshot_sha256=snapshot_of(run),
+            observed_at=stage.finished_at or stage.updated_at,
+            supersedes=earlier,
+            dedupe_key=key,
+        )
+    )
+
+
+def _rows_of(evidence_rows: str | None) -> tuple[str, str | None]:
+    """The kind of rows and the split digest an evidence-rows value names."""
+    parts = (evidence_rows or "").split(":")
+    return (parts[0] or "other", parts[2] if len(parts) >= 3 else None)
+
+
+async def _body(app_state, artifact: RunArtifact | None) -> bytes | None:
+    if artifact is None:
+        return None
+    return b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
+
+
+async def _latest(db, stage: StageRun, schema_id: str) -> RunArtifact | None:
+    return await db.scalar(
+        select(RunArtifact)
+        .where(RunArtifact.stage_run_id == stage.id, RunArtifact.schema_id == schema_id)
+        .order_by(RunArtifact.version.desc())
+        .limit(1)
+    )
+
+
+async def _seal_rows(db, run: ResearchRun) -> tuple[str | None, str | None]:
+    seal = await db.scalar(
+        select(ResearchSeal)
+        .where(ResearchSeal.research_run_id == run.id)
+        .order_by(ResearchSeal.created_at.desc())
+        .limit(1)
+    )
+    if seal is None:
+        return snapshot_of(run), None
+    return seal.snapshot_sha256, seal.split_mask_sha256
+
+
+async def record_stage_tests(db, app_state, run: ResearchRun, stage: StageRun) -> None:
+    """The tests, the assumptions and the review findings of a stage run that has published.
+
+    A test is one judged row of the stage's evidence records, with its verdict word and grade but
+    no number, and one subgroup scan of its tried ledger, with the names it scanned."""
+    if stage.status not in ("COMPLETED", "ACCEPTED", "SUPERSEDED"):
+        return
+    snapshot, mask = await _seal_rows(db, run)
+    for index, text in enumerate(_words(_texts(await _artifact_metadata(db, stage)))):
+        await _add(
+            db,
+            _record(
+                run,
+                "assumption",
+                {"stage_key": stage.stage_key, "text": text},
+                stage_run_id=stage.id,
+                snapshot_sha256=snapshot,
+                observed_at=stage.finished_at,
+                dedupe_key=f"assumption:{stage.id}:{index}",
+            ),
+        )
+    try:
+        review = await latest_review(db, app_state, stage)
+    except ReviewUnreadable:
+        review = None
+    for finding in review.findings if review else []:
+        await _add(
+            db,
+            _record(
+                run,
+                "finding",
+                {
+                    "stage_key": stage.stage_key,
+                    "finding_kind": finding.category.value,
+                    "status": finding.severity.value,
+                },
+                stage_run_id=stage.id,
+                snapshot_sha256=snapshot,
+                observed_at=stage.finished_at,
+                dedupe_key=f"finding:{stage.id}:{review.round}:{finding.finding_id}",
+            ),
+        )
+    if stage.engine_key not in TESTING_ENGINES:
+        return
+    try:
+        records = EvidenceRecords.model_validate_json(
+            await _body(app_state, await _latest(db, stage, EVIDENCE_RECORDS)) or b""
+        )
+    except (OSError, ValueError, ValidationError):
+        records = None
+    for r in records.records if records else []:
+        kind, digest = _rows_of(r.evidence_rows)
+        await _add(
+            db,
+            _record(
+                run,
+                "test",
+                {
+                    "stage_key": stage.stage_key,
+                    "test_kind": kind,
+                    "verdict": r.verdict,
+                    "grade": r.grade,
+                    "role": r.role,
+                    "analysis_id": r.analysis_id,
+                },
+                stage_run_id=stage.id,
+                claim_key=r.claim_key,
+                claim_scope=r.claim_scope,
+                hypothesis_ids=list(r.hypothesis_ids),
+                snapshot_sha256=snapshot,
+                rows=digest,
+                observed_at=stage.finished_at,
+                dedupe_key=f"test:{stage.id}:{r.record_id}",
+            ),
+        )
+    try:
+        bundle = EvidenceBundle.model_validate_json(
+            await _body(app_state, await _latest(db, stage, HANDOFF_SCHEMAS[EvidenceBundle])) or b""
+        )
+    except (OSError, ValueError, ValidationError):
+        bundle = None
+    scans = [
+        e for e in (bundle.tried_ledger if bundle else []) if e.get("procedure") == SUBGROUP_SCAN
+    ]
+    for index, entry in enumerate(scans):
+        arguments = entry.get("arguments") or {}
+        hypothesis = arguments.get("hypothesis_id")
+        await _add(
+            db,
+            _record(
+                run,
+                "test",
+                {
+                    "stage_key": stage.stage_key,
+                    "test_kind": SUBGROUP_SCAN,
+                    "subgroups": _words(arguments.get("modifiers")),
+                    "count": 1,
+                },
+                stage_run_id=stage.id,
+                hypothesis_ids=[hypothesis] if isinstance(hypothesis, str) else [],
+                snapshot_sha256=snapshot,
+                rows=mask,
+                observed_at=stage.finished_at,
+                dedupe_key=f"scan:{stage.id}:{index}",
+            ),
+        )
+    for entry in bundle.diagnostics if bundle else []:
+        tests = entry.get("tests")
+        if entry.get("kind") == EXPOSURE_SCREEN and isinstance(tests, int) and tests:
+            await _add(
+                db,
+                _record(
+                    run,
+                    "test",
+                    {"stage_key": stage.stage_key, "test_kind": EXPOSURE_SCAN, "count": tests},
+                    stage_run_id=stage.id,
+                    snapshot_sha256=snapshot,
+                    rows=mask,
+                    observed_at=stage.finished_at,
+                    dedupe_key=f"screen:{stage.id}",
+                ),
+            )
+
+
+def _texts(meta: dict[str, Any]) -> list[str]:
+    """One line for each assumption a stage made, in words."""
+    found = []
+    for item in meta.get("assumptions") or []:
+        if isinstance(item, dict) and isinstance(item.get("question"), str):
+            found.append(f"{item['question']} Assumed: {item.get('default')}. {item.get('reason')}")
+    return found
+
+
+def record_decision(db, run: ResearchRun, stage: StageRun, decision: StageDecision) -> None:
+    """A decision on a stage run, or the researcher's or the PI's answer at one of its gates."""
+    if decision.id is None:
+        decision.id = uuid4()
+    payload = decision.payload or {}
+    answer = decision.action == "answer_gate"
+    said = payload.get("text") or payload.get("option_id") if answer else payload.get("note")
+    words = [
+        part
+        for part in (said if isinstance(said, str) else None, decision.reason)
+        if isinstance(part, str) and part
+    ]
+    db.add(
+        _record(
+            run,
+            "answer" if answer else "decision",
+            {
+                "stage_key": stage.stage_key,
+                "status": decision.action,
+                "text": " - ".join(words) or None,
+            },
+            stage_run_id=stage.id,
+            snapshot_sha256=snapshot_of(run),
+            observed_at=decision.decided_at,
+            source=_SOURCE_OF_ACTOR.get(decision.actor, "code"),
+            dedupe_key=f"decision:{decision.id}",
+        )
+    )
+
+
+def note_refusal(
+    text: str, known_ids: Iterable[str], known_claims: Iterable[str] = ()
+) -> str | None:
+    """Why a note is refused, or None: the validator the PI uses (``logos_contract.note_refusal``)
+    over the record ids and claim keys of the project."""
+    return contract_note_refusal(text, known_ids, known_claims)
+
+
+async def _known_references(db, project_id: UUID) -> tuple[set[str], set[str]]:
+    """The record ids and the claim keys of a project: what a note's tokens may name."""
+    records = {
+        str(i)
+        for i in await db.scalars(
+            select(ProjectRecord.id).where(ProjectRecord.project_id == project_id)
+        )
+    }
+    claims = set(
+        await db.scalars(
+            select(ProjectRecord.claim_key).where(
+                ProjectRecord.project_id == project_id, ProjectRecord.claim_key.is_not(None)
+            )
+        )
+    )
+    return records, claims
+
+
+async def add_note(
+    db, run: ResearchRun, text: str, *, stage_run_id: UUID | None = None
+) -> ProjectRecord:
+    """Store a model's note after it passes the validator. Raises `NoteRefused`."""
+    records, claims = await _known_references(db, run.project_id)
+    reason = note_refusal(text, records, claims)
+    if reason is not None:
+        raise NoteRefused(reason)
+    record = _record(
+        run,
+        "note",
+        {"text": text.strip()},
+        stage_run_id=stage_run_id,
+        snapshot_sha256=snapshot_of(run),
+        source="model",
+    )
+    db.add(record)
+    return record
+
+
+async def record_pi_note(db, run: ResearchRun, note: PiNote, *, validate: bool) -> bool:
+    """Copy a lab notebook entry into the project record as a `note` record: the PI's entry has
+    source `model`, the researcher's `researcher`, and its kind goes into the payload. With
+    `validate` a PI entry that fails the note validator is not copied. Returns True when a record
+    was added; copying the same entry again adds nothing."""
+    if note.id is None:
+        await db.flush()
+    if validate and note.actor == "pi":
+        records, claims = await _known_references(db, run.project_id)
+        reason = note_refusal(note.text, records, claims)
+        if reason is not None:
+            logger.info(
+                "lab notebook entry %s is not copied to the project record: %s", note.id, reason
+            )
+            return False
+    added = await _add(
+        db,
+        _record(
+            run,
+            "note",
+            {"text": note.text, "note_kind": note.kind, "stage_key": note.stage_key},
+            observed_at=note.created_at,
+            snapshot_sha256=snapshot_of(run),
+            source=_SOURCE_OF_ACTOR.get(note.actor, "code"),
+            dedupe_key=f"pinote:{note.id}",
+        ),
+    )
+    if added:
+        await db.flush()  # the next copy of the same entry finds this record
+    return added
+
+
+async def _backfill_notes(db, runs: dict[UUID, ResearchRun]) -> None:
+    notes = await db.scalars(
+        select(PiNote)
+        .where(PiNote.research_run_id.in_(runs))
+        .order_by(PiNote.created_at, PiNote.id)
+    )
+    for note in notes.all():
+        await record_pi_note(db, runs[note.research_run_id], note, validate=False)
+
+
+async def backfill_project(db, app_state, project_id: UUID) -> None:
+    """Write the records that the stored runs and decisions of a project lack. A record that fails
+    to build is logged and skipped; the next call tries again."""
+    runs = {
+        r.id: r
+        for r in await db.scalars(select(ResearchRun).where(ResearchRun.project_id == project_id))
+    }
+    if not runs:
+        return
+    stages = await db.scalars(
+        select(StageRun)
+        .where(StageRun.research_run_id.in_(runs), StageRun.status.in_(ENDED))
+        .order_by(StageRun.created_at, StageRun.id)
+    )
+    by_id = {}
+    for stage in stages.all():
+        by_id[stage.id] = stage
+        run = runs[stage.research_run_id]
+        try:
+            async with db.begin_nested():
+                await record_stage_end(db, run, stage)
+                await record_stage_tests(db, app_state, run, stage)
+        except Exception:
+            logger.exception("project record of stage run %s failed", stage.id)
+    await _backfill_notes(db, runs)
+    if not by_id:
+        return
+    decisions = await db.scalars(
+        select(StageDecision)
+        .where(StageDecision.stage_run_id.in_(by_id), StageDecision.status == "applied")
+        .order_by(StageDecision.decided_at, StageDecision.id)
+    )
+    for decision in decisions.all():
+        stage = by_id[decision.stage_run_id]
+        if not await _exists(db, f"decision:{decision.id}"):
+            record_decision(db, runs[stage.research_run_id], stage, decision)

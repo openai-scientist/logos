@@ -147,9 +147,7 @@ async def test_the_close_consultation_lists_artifacts_of_every_stage(tmp_path):
             decided(outcome, {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}}),
         )
         second = next_outcome(env)
-        await env.pi.respond(
-            second, decided(second, {"action": "send_back", "target_stage_key": "hypothesis"})
-        )
+        assert (await env.send_back(second)).status_code == 200
         redo = next_outcome(env)
         await env.pi.respond(
             redo, decided(redo, {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}})

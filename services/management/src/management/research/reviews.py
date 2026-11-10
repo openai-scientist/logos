@@ -8,7 +8,7 @@ from management.core.errors import APIError
 from management.research.models import RunArtifact
 from management.research.schemas.reviews import ReviewArtifactItem, ReviewRoundItem
 
-REVIEW_SCHEMAS = {"review.findings/v1", "revision.response/v1", "revision.diff/v1"}
+REVIEW_SCHEMAS = {"review.findings/v1"}
 
 
 async def normalize_comment(db, stage, payload):

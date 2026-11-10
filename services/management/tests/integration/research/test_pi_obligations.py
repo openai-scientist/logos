@@ -152,6 +152,24 @@ async def test_an_accepted_blocking_finding_becomes_an_obligation_for_the_next_s
         assert [o["obligation_id"] for o in overview["obligations"]] == ["R1"]
 
 
+async def test_a_blocking_finding_on_the_whole_artifact_is_a_known_risk_not_a_send_back(tmp_path):
+    # A harness stage anchors its findings to `<object>.<field>`, never to an item.
+    async with pi_env(tmp_path, "auto", scripted=False) as env:
+        findings = blocking("greeting.text", "F1", "A reader sees no sign the greeting was chosen")
+        outcome = await blocked_outcome(env, findings)
+        assert [a.action for a in outcome.allowed] == ["accept"]
+        await env.pi.respond(
+            outcome,
+            decided(outcome, {"action": "accept", "selection": {"hypothesis_ids": ["H1", "H2"]}}),
+        )
+        assert (await env.consultation(outcome)).status == "applied"
+        (item,) = await obligations(env)
+        assert (item["item_id"], item["finding_id"], item["status"]) == (None, "F1", "open")
+        assert item["target_stage_key"] == "experiment_design"
+        quality = (await env.client.get(env.url())).json()["data"]["quality"]
+        assert quality["blocking"] == 1 and quality["obligations_open"] == 1
+
+
 async def test_a_clean_accept_creates_no_obligation(tmp_path):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         outcome = await blocked_outcome(env, blocking("item:H1"))

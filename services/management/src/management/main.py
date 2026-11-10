@@ -70,7 +70,7 @@ from management.projects.router.spending import router as project_spending_route
 from management.research.engines.registry import build_engine_registry
 from management.research.features import config_features
 from management.research.jobs.dataset_import import router as dataset_import_router
-from management.research.jobs.engine_routes import bundle_router as engine_bundle_router
+from management.research.jobs.engine_routes import callback_router as engine_callback_router
 from management.research.jobs.engine_routes import router as engine_jobs_router
 from management.research.jobs.runner_routes import router as runner_jobs_router
 from management.research.pi.client import build_pi_client
@@ -82,7 +82,6 @@ from management.research.router.internal_pi import router as internal_pi_router
 from management.research.router.run_artifacts import router as run_artifacts_router
 from management.research.router.run_case import router as run_case_router
 from management.research.router.run_pi import router as run_pi_router
-from management.research.router.run_replay import router as run_replay_router
 from management.research.router.run_stages import router as run_stages_router
 from management.research.router.runs import router as runs_router
 from management.research.router.system import router as system_router
@@ -125,13 +124,12 @@ v1_router.include_router(admin_models_router)
 v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_engines_router)
 v1_router.include_router(engine_jobs_router)
-v1_router.include_router(engine_bundle_router)
+v1_router.include_router(engine_callback_router)
 v1_router.include_router(dataset_import_router)
 v1_router.include_router(runner_jobs_router)
 v1_router.include_router(internal_pi_router)
 v1_router.include_router(run_pi_router)
 v1_router.include_router(run_case_router)
-v1_router.include_router(run_replay_router)
 v1_router.include_router(system_router)
 
 

@@ -161,13 +161,6 @@ async def unseal(db, app_state, run: ResearchRun, body: UnsealRequest) -> Unseal
     done = await _unsealed(db, run, body.lock_id)
     if done is not None:
         return _released(done, rows)
-    if body.approved_by == "user":
-        raise APIError(
-            409,
-            "UNSEAL_APPROVAL_UNSUPPORTED",
-            "The Platform records no researcher answer for an unseal yet. "
-            "Request the unseal with approved_by auto.",
-        )
     held = {row.entry_id for row in rows}
     asked = set(body.entry_ids)
     if absent := sorted(asked - held):

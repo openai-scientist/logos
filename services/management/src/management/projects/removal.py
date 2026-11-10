@@ -22,11 +22,12 @@ from management.projects.models import (
     ProjectSetting,
     SpendingAlert,
 )
-from management.research.jobs.models import ResearchBundleSeal, ResearchSeal, RunnerJob
+from management.research.jobs.models import ResearchSeal, RunnerJob
 from management.research.models import (
     CostEntry,
     PiConsultation,
     PiNote,
+    ProjectRecord,
     ResearchContext,
     ResearchRun,
     RunArtifact,
@@ -60,6 +61,7 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         .values(prior_stage_run_id=None, origin_decision_id=None)
     )
     for statement in (
+        delete(ProjectRecord).where(ProjectRecord.project_id == project_id),
         delete(Comment).where(Comment.run_id.in_(runs)),
         delete(PiNote).where(PiNote.research_run_id.in_(runs)),
         delete(PiConsultation).where(PiConsultation.research_run_id.in_(runs)),
@@ -67,11 +69,7 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(RunArtifact).where(RunArtifact.run_id.in_(runs)),
         delete(RunEvent).where(RunEvent.run_id.in_(runs)),
         delete(RunGate).where(RunGate.run_id.in_(runs)),
-        delete(RunnerJob).where(
-            RunnerJob.stage_run_id.in_(stages), RunnerJob.replay_of_job_id.is_not(None)
-        ),
         delete(RunnerJob).where(RunnerJob.stage_run_id.in_(stages)),
-        delete(ResearchBundleSeal).where(ResearchBundleSeal.stage_run_id.in_(stages)),
         delete(StageRun).where(StageRun.id.in_(stages)),
         delete(Notification).where(
             (Notification.project_id == project_id) | Notification.run_id.in_(runs)

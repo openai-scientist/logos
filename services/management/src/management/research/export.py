@@ -18,7 +18,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.infra.file_store import FileStore, safe_filename
-from management.research.jobs.models import ResearchBundleSeal, ResearchSeal
 from management.research.models import ResearchRun, RunArtifact, StageRun
 
 ENDED_RUN_STATUSES = ("completed", "failed", "stopped")
@@ -88,7 +87,6 @@ def build_metadata(
     names: dict[Any, str],
     missing: set[Any],
     dataset: DatasetVersion | None,
-    bundle_seals: list[ResearchBundleSeal] | None = None,
 ) -> dict[str, Any]:
     """The ``ro-crate-metadata.json`` document of a run."""
     files_by_stage: dict[Any, list[str]] = {}
@@ -168,17 +166,6 @@ def build_metadata(
                 "contentSize": dataset.size_bytes,
             }
         )
-    graph.extend(
-        {
-            "@id": f"#bundle-seal-{bundle.id}",
-            "@type": "CreativeWork",
-            "name": f"Sealed bundle of {bundle.experiment_id}",
-            "identifier": bundle.experiment_id,
-            "sha256": bundle.sha256,
-            "calibration": bundle.calibration,
-        }
-        for bundle in bundle_seals or []
-    )
     graph.extend(engines.values())
     graph.extend(actions)
     graph.extend(files)
@@ -220,15 +207,7 @@ async def build_export(
     missing = {
         artifact.id for artifact in artifacts if not await store.exists(artifact.storage_key)
     }
-    bundle_seals = list(
-        await db.scalars(
-            select(ResearchBundleSeal)
-            .join(ResearchSeal, ResearchSeal.id == ResearchBundleSeal.seal_id)
-            .where(ResearchSeal.research_run_id == run.id)
-            .order_by(ResearchBundleSeal.created_at, ResearchBundleSeal.id)
-        )
-    )
-    metadata = build_metadata(run, stages, artifacts, names, missing, dataset, bundle_seals)
+    metadata = build_metadata(run, stages, artifacts, names, missing, dataset)
     # End the transaction now so a slow export does not hold a database connection.
     await db.commit()
 

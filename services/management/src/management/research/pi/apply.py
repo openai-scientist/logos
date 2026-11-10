@@ -10,7 +10,6 @@ from logos_contract import (
     Clarification,
     ConsultationResult,
     Escalation,
-    FindingKind,
     PIDecision,
 )
 from sqlalchemy import select
@@ -61,6 +60,7 @@ from management.research.pi.service import (
     result_usage_parts,
     run_active,
 )
+from management.research.project_record import record_pi_note
 from management.research.stage_runs import append_run_event, recompute_run_tokens
 
 STUCK_AFTER = timedelta(minutes=10)
@@ -98,29 +98,20 @@ async def is_current(db, run, consultation, stage_run) -> bool:
 async def _blocking_scope(db, app_state, stage_run) -> tuple[str | None, dict[str, set[str]]]:
     """Return (reason the whole artifact is blocked or None, blocking ids per hypothesis id).
 
-    Unreadable review fails closed: the whole artifact is blocked.
+    A blocking finding on the whole artifact is a known risk: it blocks nothing and becomes an
+    obligation when the stage is accepted. Unreadable review fails closed: the whole artifact is
+    blocked.
     """
     try:
         review = await latest_review(db, app_state, stage_run)
     except ReviewUnreadable:
         return "The review findings cannot be read, so the PI cannot accept", {}
-    if review is None:
-        return None, {}
     blocked: dict[str, set[str]] = {}
-    known_risk = False
-    for finding in review.findings:
+    for finding in review.findings if review else []:
         if finding.severity != "blocking":
             continue
-        item_id = hypothesis_id(finding.anchor.locator)
-        if item_id is None:
-            # One that needs evidence or a tool travels as a known risk: revising cannot fix it.
-            if finding.kind != FindingKind.fix:
-                known_risk = True
-                continue
-            return "The review has a fixable blocking finding on the whole artifact", {}
-        blocked.setdefault(item_id, set()).add(finding.finding_id)
-    if not review.passed and not blocked and not known_risk:
-        return "The review still has blocking findings", {}
+        if (item_id := hypothesis_id(finding.anchor.locator)) is not None:
+            blocked.setdefault(item_id, set()).add(finding.finding_id)
     return None, blocked
 
 
@@ -167,8 +158,8 @@ async def check_decision(db, app_state, consultation, stage_run, result) -> Esca
         chosen = (
             set(decision.selection.get(rule.selection_key) or []) if rule.selection_key else set()
         )
-        # With no send-back left, the open findings travel as known risks in the handoff.
-        if whole and ("send_back" in allowed or not result.handoff):
+        # An unreadable review is a known risk too: the handoff states it.
+        if whole and not result.handoff:
             return Escalation(reason_code="integrity", message=whole)
         unaccepted = sorted(
             h for h in chosen & blocked.keys() if not _risk_stated(result.handoff, h, blocked[h])
@@ -553,7 +544,7 @@ async def _record(db, run, consultation, stage_run, result):
     """Notebook and timeline event: written once, when the result is still wanted."""
     stage_key = stage_run.stage_key if stage_run else None
     for draft in result.notebook:
-        add_note(
+        note = add_note(
             db,
             run,
             draft.kind,
@@ -562,6 +553,7 @@ async def _record(db, run, consultation, stage_run, result):
             consultation_id=consultation.id,
             stage_key=stage_key,
         )
+        await record_pi_note(db, run, note, validate=True)
     if result.brief:
         add_note(
             db,
@@ -918,7 +910,8 @@ async def endorse(
             db,
             run,
             "decision",
-            f"The researcher used the PI recommendation. {reason}",
+            f"The researcher took the PI's action {result.decision.action}. Its note is advice and "
+            f"changes no object of the run. {reason}",
             "user",
             consultation_id=consultation_id,
             stage_key=stage_run.stage_key if stage_run else None,

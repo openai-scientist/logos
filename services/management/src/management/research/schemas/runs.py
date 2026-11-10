@@ -81,6 +81,14 @@ class RunCreate(BaseModel):
         default=None,
         description="A dataset version of this project. The run then uses the dataset pipeline.",
     )
+    validation_dataset_version_id: UUID | None = Field(
+        default=None,
+        description=(
+            "A second dataset version of this project, another file than dataset_version_id. "
+            "The dataset stage gets it as a validation source, so a candidate can be replicated "
+            "on it. Needs dataset_version_id."
+        ),
+    )
     domains: list[str] = Field(
         default_factory=list,
         description="List of academic/scientific domains",

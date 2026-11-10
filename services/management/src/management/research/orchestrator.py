@@ -5,14 +5,15 @@ from uuid import UUID
 
 from logos_contract import (
     CONTRACT_VERSION,
+    EXTRA_SOURCES_PARAM,
     FAILURE_ENGINE_RUN_LOST,
     PLATFORM_DATASET,
-    REVISION_RESPONSE,
     TERMINAL_PHASES,
     Anchor,
     ArtifactRef,
     CaseDataset,
     Decisions,
+    ExtraSource,
     Finding,
     Gate,
     GateAnswer,
@@ -22,7 +23,6 @@ from logos_contract import (
     PipelineFeedback,
     ResearchCase,
     ResearchProfile,
-    RevisionResponse,
     RunCreateRequest,
     RunResumeRequest,
     RunUsage,
@@ -63,6 +63,7 @@ from management.research.healing import (
     after_stage_failed,
     aware,
 )
+from management.research.jobs.prior_unseals import LABELLED_ENGINES, prior_unseals
 from management.research.model_profiles import load_integrations, load_models
 from management.research.models import (
     ResearchRun,
@@ -89,7 +90,13 @@ from management.research.platform_settings import (
     effective_engine_settings,
     load_platform_settings,
 )
+from management.research.project_artifact import (
+    build_project_views,
+    store_project_views,
+    without_views,
+)
 from management.research.project_budget import over_budget
+from management.research.project_record import record_decision, record_stage_tests
 from management.research.reviews import validate_gate_action
 from management.research.seal import data_card, latest_seal, to_contract, write_seal
 from management.research.stage_runs import (
@@ -166,6 +173,7 @@ async def start_research_run(
     token_budget,
     pipeline_key=None,
     dataset_version=None,
+    validation_version=None,
 ):
     """Start a run from its draft research case. Without a dataset and without a PI there is
     nothing left to wait for, so the case is settled here.
@@ -200,6 +208,9 @@ async def start_research_run(
         created_by_user_id=principal.user.id,
         research_case=case.model_dump(mode="json"),
         dataset_version_id=dataset_version.id if dataset_version is not None else None,
+        validation_dataset_version_id=(
+            validation_version.id if validation_version is not None else None
+        ),
         status="running",
         pipeline_key=pipeline_key,
         interaction_mode=interaction_mode,
@@ -248,11 +259,25 @@ async def first_stage_inputs(db, app_state, run) -> Inputs:
             "disclosure": version.disclosure,
         },
     }
+    validation = (
+        await db.get(DatasetVersion, run.validation_dataset_version_id)
+        if run.validation_dataset_version_id is not None
+        else None
+    )
+    if validation is not None:
+        params[EXTRA_SOURCES_PARAM] = [
+            ExtraSource(
+                artifact_id=str(validation.id),
+                role="validation",
+                filename=validation.original_filename,
+            ).model_dump(mode="json")
+        ]
     if version.storage == "local":
         return Inputs(params=params)  # the file stays on the runner's machine
-    return Inputs(
-        params=params, artifacts=[dataset_ref(app_state, engine_key, version, primary=True)]
-    )
+    refs = [dataset_ref(app_state, engine_key, version, primary=True)]
+    if validation is not None:
+        refs.append(dataset_ref(app_state, engine_key, validation, primary=False))
+    return Inputs(params=params, artifacts=refs)
 
 
 async def _settle_from_accepted_dataset(db, app_state, run, first_key) -> None:
@@ -394,6 +419,10 @@ async def start_stage(
     caps = await engine_capabilities(app_state, stage.engine)
     inputs = with_case(inputs, run)
     inputs = await _with_run_seal(db, app_state, run, stage, inputs)
+    if stage.engine in LABELLED_ENGINES:
+        inputs = inputs.model_copy(
+            update={"prior_unseals": await prior_unseals(db, app_state, run)}
+        )
     pi = pi_active(app_state, run)
     if pi:
         inputs = with_guidance(inputs, await build_guidance(db, run, stage.stage_key))
@@ -461,6 +490,16 @@ async def start_stage(
         await sync_run_status(db, run, stage=row)
         await db.commit()
         return row
+    inputs = without_views(inputs)
+    views = await build_project_views(db, app_state, run)
+    if views is not None:
+        stored = await store_project_views(db, app_state, run, row, views)
+        ref = artifact_ref(app_state, stage.engine, stored, primary=False)
+        inputs = inputs.model_copy(update={"artifacts": [*inputs.artifacts, ref]})
+    row.config_snapshot = {
+        **row.config_snapshot,
+        "inputs": inputs.model_dump(mode="json", by_alias=True),
+    }
     callback_base = (settings.engine_callback_base_url or settings.public_base_url).rstrip("/")
     req = RunCreateRequest(
         contract_version=CONTRACT_VERSION,
@@ -645,6 +684,12 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
     if old_status != stage_run.status:
         append_run_event(db, run, stage_run, "stage.status_changed", {"status": stage_run.status})
     changed = old_status != stage_run.status
+    if changed and stage_run.status == "COMPLETED" and app_state is not None:
+        try:  # the tests of the stage run join the project record; a backfill repeats this
+            async with db.begin_nested():
+                await record_stage_tests(db, app_state, run, stage_run)
+        except Exception:
+            logger.exception("project tests of stage run %s failed", stage_run.id)
     if (
         changed
         and stage_run.status == "COMPLETED"
@@ -848,6 +893,20 @@ async def accept_stage(
                 409, "SCHEMA_MISMATCH", "Next engine does not accept the primary artifact schema"
             )
     extra_refs = await _extra_input_refs(db, app_state, run, stage_run, artifact, next_config)
+    if next_config:
+        have = {
+            parse_schema_id(artifact.schema_id),
+            *(parse_schema_id(r.schema_id) for r in extra_refs),
+        }
+        if missing := [s for s in caps.required_input_schemas if parse_schema_id(s) not in have]:
+            raise APIError(
+                409,
+                "NEXT_STAGE_INPUT_MISSING",
+                f"The {next_config.stage_key} stage cannot start: this stage did not produce "
+                f"{', '.join(missing)}. Send this stage back so it can finish what is missing; "
+                "accepting it now would only stop the next stage at once.",
+                reason="next_stage_input_missing",
+            )
     # Accepting the dataset stage settles the case. When the researcher is exploring, the brief's
     # chosen question is the problem: read it before anything changes, so a missing one leaves the
     # stage completed. Otherwise the researcher's problem stands. A dataset stage redone after the
@@ -1031,6 +1090,9 @@ async def _extra_input_refs(
         version = await db.get(DatasetVersion, run.dataset_version_id)
         if version.storage == "platform":
             refs.append(dataset_ref(app_state, next_config.engine, version, primary=False))
+        if run.validation_dataset_version_id is not None:
+            validation = await db.get(DatasetVersion, run.validation_dataset_version_id)
+            refs.append(dataset_ref(app_state, next_config.engine, validation, primary=False))
     return refs
 
 
@@ -1063,7 +1125,9 @@ def _consultation_payload(consultation_id) -> dict:
 
 
 def _audit_decision(db, run, stage_run, decision) -> None:
-    """Every decision on a stage, by a person, the AI PI or the system, for the activity feed."""
+    """Every decision on a stage, by a person, the AI PI or the system, for the activity feed and
+    the project record."""
+    record_decision(db, run, stage_run, decision)
     record_audit(
         db,
         actor_user_id=decision.decided_by_user_id,
@@ -1202,10 +1266,6 @@ async def _stage_runs(db, run):
     )
 
 
-#: How a revision response item counts in `iteration.summary`.
-_ANSWER_OF = {"fixed": "fixed", "rebutted": "declined", "not_fixed": "needs_redo"}
-
-
 def _open_counts(review) -> dict[str, int]:
     """Open findings of a review by severity; a closed (fixed or resolved) one is not counted."""
     counts = {"blocking": 0, "major": 0, "minor": 0}
@@ -1222,45 +1282,12 @@ async def _latest_review_or_none(db, app_state, stage_run):
         return None
 
 
-async def _revision_outcomes(db, app_state, stage_run) -> dict[str, str]:
-    """The last outcome per finding id over every revision response of the stage run, oldest
-    first: a later automatic round that answers only reviewer ids keeps the researcher's."""
-    artifacts = await db.scalars(
-        select(RunArtifact)
-        .where(RunArtifact.stage_run_id == stage_run.id, RunArtifact.schema_id == REVISION_RESPONSE)
-        .order_by(RunArtifact.version)
-    )
-    outcomes: dict[str, str] = {}
-    for artifact in artifacts:
-        try:
-            body = b"".join(
-                [chunk async for chunk in app_state.file_store.open(artifact.storage_key)]
-            )
-            response = RevisionResponse.model_validate_json(body)
-        except (OSError, ValueError):  # pydantic's ValidationError is a ValueError
-            continue
-        outcomes |= {item.finding_id: item.outcome for item in response.items}
-    return outcomes
-
-
 async def append_iteration_summary(db, app_state, run, stage_run) -> None:
-    """Record how a revised or redone stage stands: its open findings (from its last review), how
-    the engine answered the findings the researcher sent, and the same open counts for the stage's
-    previous completion. Display only: it decides nothing."""
+    """Record how a revised or redone stage stands: its open findings (from its last review) and
+    the same open counts for the stage's previous completion. No engine answers a finding the
+    researcher sent, so `answered` and `needs_redo_ids` stay at zero and empty; the keys stay for
+    the wire. Display only: it decides nothing."""
     review = await _latest_review_or_none(db, app_state, stage_run)
-    sent = {
-        finding.finding_id
-        for feedback in Inputs.model_validate(stage_run.config_snapshot["inputs"]).feedback
-        for finding in feedback.findings
-    }
-    answered = {"fixed": 0, "declined": 0, "needs_redo": 0}
-    needs_redo_ids: list[str] = []
-    outcomes = await _revision_outcomes(db, app_state, stage_run) if sent else {}
-    for finding_id, outcome in outcomes.items():
-        if finding_id in sent:
-            answered[_ANSWER_OF[outcome]] += 1
-            if outcome == "not_fixed":
-                needs_redo_ids.append(finding_id)
     previous_open = None
     earlier = await db.scalars(
         select(StageRun)
@@ -1285,8 +1312,8 @@ async def append_iteration_summary(db, app_state, run, stage_run) -> None:
             "iteration": stage_run.iteration,
             "stage_key": stage_run.stage_key,
             "open": _open_counts(review) if review else None,  # no review: nothing to judge
-            "answered": answered,
-            "needs_redo_ids": needs_redo_ids,
+            "answered": {"fixed": 0, "declined": 0, "needs_redo": 0},
+            "needs_redo_ids": [],
             "previous": {"open": previous_open} if previous_open else None,
         },
     )

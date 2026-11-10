@@ -1,0 +1,337 @@
+"""The project views: pure functions over the project records.
+
+The same records always give the same views, byte for byte. Nothing here reads the clock, the
+database or a file.
+
+`record_view` is the one place that decides what a stage may see of a record. It copies named
+fields only. A record's payload may hold anything the Platform keeps, but no key of an estimate, an
+interval or a p value is on either list below, so no view can show one. A verdict word and a grade
+are on the second list: they are shown only for a record made on another dataset snapshot than the
+viewing run's, because a stage that read a result for rows a later run will test would no longer
+test them."""
+
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
+from typing import Any
+
+from logos_contract.artifacts import (
+    ClaimVerdict,
+    ClaimView,
+    ProjectRecordView,
+    ProjectViews,
+    TriedCount,
+)
+
+#: Payload keys a view shows of every record.
+ALWAYS_SHOWN = ("stage_key", "status", "test_kind", "subgroups", "count", "gaps", "text")
+#: Payload keys a view shows only when the record's snapshot differs from the viewing run's.
+OTHER_SNAPSHOT_ONLY = ("verdict", "grade")
+
+#: The test kind of a scan for subgroups: the procedure whose bar later runs raise.
+SUBGROUP_SCAN = "subgroup_scan"
+#: The test kind of a screen of every exposure, counted per test, and the diagnostic that holds it.
+EXPOSURE_SCAN = "exposure_scan"
+EXPOSURE_SCREEN = "exposure_screen"
+#: Stage outcomes that end a line of work without a result.
+DEAD_END_STATUSES = ("FAILED", "STOPPED")
+
+CLAIM_ORDER = ("contested", "supported", "unresolved", "not_supported")
+_POINTER_LIMIT = 5
+_SHORT = 8
+_PROBLEM_CHARS = 200
+
+
+def _short(value: Any) -> str:
+    return str(value)[:_SHORT]
+
+
+def made_on_this_snapshot(record: Any, viewer_snapshot: str | None) -> bool:
+    """True when the record may not show a verdict word to the viewing run: it was made on the
+    same snapshot, or one of the two snapshots is not known."""
+    return (
+        viewer_snapshot is None
+        or record.snapshot_sha256 is None
+        or record.snapshot_sha256 == viewer_snapshot
+    )
+
+
+def _clean(key: str, value: Any) -> bool:
+    """Whether a payload value has the type its key allows (words, a count, lists of words)."""
+    if key in ("subgroups", "gaps"):
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+    if key == "count":
+        return isinstance(value, int) and not isinstance(value, bool)
+    return isinstance(value, str)
+
+
+def record_view(record: Any, viewer_snapshot: str | None) -> ProjectRecordView:
+    """What the viewing run may see of one record."""
+    hidden = made_on_this_snapshot(record, viewer_snapshot)
+    keys = ALWAYS_SHOWN if hidden else (*ALWAYS_SHOWN, *OTHER_SNAPSHOT_ONLY)
+    payload = record.payload or {}
+    shown = {key: payload[key] for key in keys if key in payload and _clean(key, payload[key])}
+    return ProjectRecordView(
+        record_id=str(record.id),
+        kind=record.kind,
+        run_id=str(record.run_id),
+        stage_run_id=None if record.stage_run_id is None else str(record.stage_run_id),
+        claim_key=record.claim_key,
+        claim_scope=record.claim_scope,
+        hypothesis_ids=list(record.hypothesis_ids or []),
+        snapshot_sha256=record.snapshot_sha256,
+        rows=record.rows,
+        recorded_at=record.recorded_at.isoformat(),
+        source=record.source,
+        **shown,
+    )
+
+
+def ordered(records: Iterable[Any]) -> list[Any]:
+    """Oldest first, with the id as the tie break, so a replay lists them the same way."""
+    return sorted(records, key=lambda r: (r.observed_at, r.recorded_at, str(r.id)))
+
+
+def _claim_status(verdicts: Sequence[ClaimVerdict]) -> str:
+    words = {v.verdict for v in verdicts}
+    if {"supported", "not_supported"} <= words:
+        return "contested"
+    if "supported" in words:
+        return "supported"
+    if "not_supported" in words:
+        return "not_supported"
+    return "unresolved"
+
+
+def claim_views(records: Sequence[Any], viewer_snapshot: str | None) -> list[ClaimView]:
+    """Per claim key and scope: the tests, the runs and, for records made on other snapshots, the
+    verdict words and the status they give."""
+    groups: dict[tuple[str, str | None], list[Any]] = defaultdict(list)
+    for r in records:
+        if r.kind == "test" and r.claim_key:
+            groups[(r.claim_key, r.claim_scope)].append(r)
+    views = []
+    for (key, scope), found in sorted(groups.items(), key=lambda g: (g[0][0], g[0][1] or "")):
+        verdicts = [
+            ClaimVerdict(
+                run_id=str(r.run_id),
+                verdict=r.payload["verdict"],
+                grade=r.payload.get("grade") if isinstance(r.payload.get("grade"), str) else None,
+            )
+            for r in found
+            if not made_on_this_snapshot(r, viewer_snapshot)
+            and isinstance(r.payload.get("verdict"), str)
+        ]
+        views.append(
+            ClaimView(
+                claim_key=key,
+                claim_scope=scope,
+                status=_claim_status(verdicts),
+                tests=len(found),
+                run_ids=sorted({str(r.run_id) for r in found}),
+                hypothesis_ids=sorted({h for r in found for h in r.hypothesis_ids or []}),
+                verdicts=verdicts,
+            )
+        )
+    return views
+
+
+def tried_counts(records: Sequence[Any], run_id: str) -> list[TriedCount]:
+    """The project tried ledger: how often each procedure was tried on the same snapshot and
+    rows. A test of the viewing run itself is not counted: the stage counts its own."""
+    groups: dict[tuple[str, str | None, str], list[Any]] = defaultdict(list)
+    for r in records:
+        kind = (r.payload or {}).get("test_kind")
+        if r.kind == "test" and r.snapshot_sha256 and isinstance(kind, str):
+            if str(r.run_id) != run_id:
+                groups[(r.snapshot_sha256, r.rows, kind)].append(r)
+    return [
+        TriedCount(
+            snapshot_sha256=snapshot,
+            rows=rows,
+            procedure=kind,
+            count=sum(r.payload.get("count", 1) for r in found),
+            run_ids=sorted({str(r.run_id) for r in found}),
+        )
+        for (snapshot, rows, kind), found in sorted(
+            groups.items(), key=lambda g: (g[0][0], g[0][1] or "", g[0][2])
+        )
+    ]
+
+
+def open_work(records: Sequence[Any], claims: Sequence[ClaimView]) -> list[str]:
+    """The gaps of the newest outcome of each stage that a later outcome did not close, and the
+    claims that no test settled."""
+    newest: dict[str, Any] = {}
+    for r in records:
+        if r.kind == "stage_outcome":
+            newest[(r.payload or {}).get("stage_key") or ""] = r
+    lines = [
+        f"{stage}: {gap}"
+        for stage, r in sorted(newest.items())
+        for gap in (r.payload or {}).get("gaps") or []
+    ]
+    lines += [
+        f"claim {c.claim_key}: {c.status}"
+        for c in claims
+        if c.status in ("contested", "unresolved")
+    ]
+    return lines
+
+
+def lessons(records: Sequence[Any], min_runs: int) -> list[str]:
+    """Finding kinds that recur in at least `min_runs` stage runs. Facts only; they change no
+    prompt."""
+    seen: dict[str, set[str]] = defaultdict(set)
+    for r in records:
+        kind = (r.payload or {}).get("finding_kind")
+        if r.kind == "finding" and isinstance(kind, str) and r.stage_run_id is not None:
+            seen[kind].add(str(r.stage_run_id))
+    return [
+        f"review finding '{kind}' recurred in {len(runs)} stage runs"
+        for kind, runs in sorted(seen.items())
+        if len(runs) >= min_runs
+    ]
+
+
+def _dead_ends(records: Sequence[Any]) -> list[tuple[Any, str]]:
+    found = []
+    for r in records:
+        payload = r.payload or {}
+        if r.kind == "stage_outcome" and payload.get("status") in DEAD_END_STATUSES:
+            why = f": {payload['text']}" if isinstance(payload.get("text"), str) else ""
+            found.append(
+                (
+                    r,
+                    f"{payload.get('stage_key')} {str(payload['status']).lower()} in run "
+                    f"{_short(r.run_id)}{why} (record {_short(r.id)})",
+                )
+            )
+    return found
+
+
+def _render(header: list[str], sections: list[tuple[str, list[str]]], cut: int) -> str:
+    lines = list(header)
+    for title, items in sections:
+        if items:
+            lines.append(f"{title}:")
+            lines += [f"- {item}" for item in items]
+    if cut:
+        lines.append(f"({cut} older items cut; project_records has them.)")
+    return "\n".join(lines)
+
+
+def render_brief(
+    *,
+    problem: str | None,
+    claims: Sequence[ClaimView],
+    tried: Sequence[TriedCount],
+    work: Sequence[str],
+    dead_ends: Sequence[tuple[Any, str]],
+    found_lessons: Sequence[str],
+    tokens_used: int,
+    token_budget: int,
+    snapshot_sha256: str | None,
+    cap: int,
+) -> tuple[str, int]:
+    """The brief and the number of items cut to keep it within `cap` characters.
+
+    The order is fixed: the pinned research case; claims by status; open work; dead ends; what
+    earlier runs tried on this snapshot; lessons; budget used. When the text is over the cap the
+    oldest detail goes first. Claims are ranked by the age of their newest run, work and lessons
+    by their order, dead ends by their record."""
+    header = [
+        "Research case: " + ((problem or "not settled yet")[:_PROBLEM_CHARS]),
+        f"Budget used: {tokens_used} of {token_budget} tokens in this run.",
+    ]
+    # Each item is (age, section index, line); a lower age is older and is cut first.
+    ranked: list[tuple[int, int, str]] = []
+    age = 0
+    ordered_claims = sorted(claims, key=lambda c: CLAIM_ORDER.index(c.status))
+    for c in ordered_claims:
+        scope = f" @{c.claim_scope}" if c.claim_scope else ""
+        runs = ", ".join(_short(r) for r in c.run_ids[:_POINTER_LIMIT])
+        ranked.append(
+            (age, 0, f"{c.claim_key}{scope} is {c.status}: {c.tests} tests in runs {runs}")
+        )
+        age += 1
+    for line in work:
+        ranked.append((age, 1, line))
+        age += 1
+    for _record, line in dead_ends:
+        ranked.append((age, 2, line))
+        age += 1
+    for t in tried:
+        if t.snapshot_sha256 == snapshot_sha256:
+            ranked.append((age, 3, f"{t.count} {t.procedure} tests in earlier runs on these rows"))
+            age += 1
+    for line in found_lessons:
+        ranked.append((age, 4, line))
+        age += 1
+    titles = [
+        "Claims by status",
+        "Open work",
+        f"Dead ends ({len(dead_ends)})",
+        "Tried before",
+        "Lessons",
+    ]
+
+    def text(items: list[tuple[int, int, str]], cut: int) -> str:
+        by_section = [[line for _, s, line in items if s == i] for i in range(len(titles))]
+        return _render(header, list(zip(titles, by_section, strict=True)), cut)
+
+    kept = list(ranked)
+    cut = 0
+    rendered = text(kept, cut)
+    # Cut by age, oldest first.
+    drop_order = sorted(range(len(kept)), key=lambda i: kept[i][0])
+    for index in drop_order:
+        if len(rendered) <= cap:
+            break
+        kept[index] = (-1, -1, "")
+        cut += 1
+        rendered = text([k for k in kept if k[1] >= 0], cut)
+    if len(rendered) > cap:  # the fixed lines alone do not fit: keep their start
+        rendered = rendered[: cap - 1] + "."
+    return rendered, cut
+
+
+def build_views(
+    records: Iterable[Any],
+    *,
+    run_id: str,
+    viewer_snapshot: str | None,
+    problem: str | None,
+    tokens_used: int,
+    token_budget: int,
+    brief_chars: int,
+    lesson_min_runs: int,
+) -> ProjectViews:
+    """All the views of one project for one run, from its records."""
+    rows = ordered(records)
+    claims = claim_views(rows, viewer_snapshot)
+    tried = tried_counts(rows, run_id)
+    work = open_work(rows, claims)
+    found = lessons(rows, lesson_min_runs)
+    brief, cut = render_brief(
+        problem=problem,
+        claims=claims,
+        tried=tried,
+        work=work,
+        dead_ends=_dead_ends(rows),
+        found_lessons=found,
+        tokens_used=tokens_used,
+        token_budget=token_budget,
+        snapshot_sha256=viewer_snapshot,
+        cap=brief_chars,
+    )
+    return ProjectViews(
+        run_id=run_id,
+        snapshot_sha256=viewer_snapshot,
+        brief=brief,
+        brief_cut=cut,
+        claims=claims,
+        tried=tried,
+        open_work=work,
+        lessons=found,
+        records=[record_view(r, viewer_snapshot) for r in rows],
+    )

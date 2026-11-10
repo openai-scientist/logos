@@ -1,0 +1,86 @@
+"""The project views as a frozen input artifact of a stage run.
+
+At the start of a stage run the Platform builds the views from the project record and stores them
+as a file with its sha256, so a replay of the stage reads the same copy. A failure to build them
+never fails the run: the stage gets an empty copy that says why."""
+
+import logging
+from uuid import uuid4
+
+from logos_contract import Inputs
+from logos_contract.artifacts import PROJECT_VIEWS, ProjectViews
+from sqlalchemy import select
+
+from management.infra.file_store import put_json
+from management.research.case import load
+from management.research.models import ProjectRecord, ResearchRun, RunArtifact, StageRun
+from management.research.platform_settings import load_platform_settings
+from management.research.project_record import backfill_project, snapshot_of
+from management.research.project_views import build_views
+
+logger = logging.getLogger(__name__)
+
+FILENAME = "project_views.json"
+
+
+async def build_project_views(db, app_state, run: ResearchRun) -> ProjectViews | None:
+    """The views of the run's project; None when no other run of the project left a record. A
+    failure gives empty views with a gap."""
+    try:
+        async with db.begin_nested():
+            await backfill_project(db, app_state, run.project_id)
+        records = (
+            await db.scalars(
+                select(ProjectRecord).where(ProjectRecord.project_id == run.project_id)
+            )
+        ).all()
+        if all(r.run_id == run.id for r in records):
+            return None  # a run reads its own work from the hand-off objects
+        settings = await load_platform_settings(db)
+        problem = load(run).problem
+        return build_views(
+            records,
+            run_id=str(run.id),
+            viewer_snapshot=snapshot_of(run),
+            problem=problem.text if problem is not None else None,
+            tokens_used=run.tokens_used,
+            token_budget=run.token_budget,
+            brief_chars=settings.project_brief_chars,
+            lesson_min_runs=settings.project_lesson_min_runs,
+        )
+    except Exception as exc:
+        logger.exception("project views of run %s could not be built", run.id)
+        return ProjectViews(
+            run_id=str(run.id),
+            gaps=[f"the project views could not be built ({type(exc).__name__}); none are shown"],
+        )
+
+
+async def store_project_views(
+    db, app_state, run: ResearchRun, stage_row: StageRun, views: ProjectViews
+) -> RunArtifact:
+    """Store the views as an artifact of the stage run."""
+    key = f"runs/{run.id}/stages/{stage_row.id}/{uuid4().hex}/{FILENAME}"
+    stored = await put_json(app_state.file_store, key, views.model_dump(mode="json", by_alias=True))
+    artifact = RunArtifact(
+        run_id=run.id,
+        stage_run_id=stage_row.id,
+        kind="other",
+        schema_id=PROJECT_VIEWS,
+        version=1,
+        is_primary=False,
+        filename=FILENAME,
+        content_type="application/json",
+        storage_key=key,
+        size_bytes=stored.size_bytes,
+        sha256=stored.sha256,
+    )
+    db.add(artifact)
+    await db.flush()
+    return artifact
+
+
+def without_views(inputs: Inputs) -> Inputs:
+    """The inputs minus any views a send-back or rerun carried over from an earlier stage run."""
+    kept = [a for a in inputs.artifacts if a.schema_id != PROJECT_VIEWS]
+    return inputs.model_copy(update={"artifacts": kept})

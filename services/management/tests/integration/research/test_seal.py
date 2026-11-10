@@ -1,6 +1,5 @@
 """The seal: written when the experiment design stage is accepted, tied to the dataset snapshot
-and the data card, confirmatory only until a finished job used the confirmation rows, and handed
-to later stages and to the job queue."""
+and the data card, and handed to later stages."""
 
 import hashlib
 import json
@@ -12,7 +11,7 @@ import pytest
 from logos_contract import Inputs, Seal
 from logos_contract.artifacts import DATASET_DATA_CARD
 from logos_contract.base import (
-    EXECUTION_RUN,
+    EXECUTION_RESULTS,
     EXPERIMENT_DESIGN_EXP_PLAN,
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
     REVIEW_FINDINGS,
@@ -23,7 +22,7 @@ from management.core.engine_settings import EngineSettings
 from management.datasets.models import DatasetVersion
 from management.research.engines.client import EngineClient
 from management.research.engines.registry import EngineRegistry
-from management.research.jobs.models import ResearchSeal, RunnerJob
+from management.research.jobs.models import ResearchSeal
 from management.research.models import ResearchRun, RunArtifact, StageRun
 from management.research.orchestrator import _with_run_seal
 from tests.fakes.engines import seed_models
@@ -105,7 +104,7 @@ def _fakes(harness):
         "execution": FakeEngine(
             engine_key="execution",
             stage_keys=["execution"],
-            output_schema=EXECUTION_RUN,
+            output_schema=EXECUTION_RESULTS,
             input_schemas=[EXPERIMENT_DESIGN_EXP_PLAN, REVIEW_FINDINGS],
             callback_transport=harness.transport,
         ),
@@ -196,25 +195,6 @@ async def _seals(harness):
         return list(await db.scalars(select(ResearchSeal).order_by(ResearchSeal.created_at)))
 
 
-async def _add_job(harness, seal, *, status="done", state="finished"):
-    async with harness.factory() as db:
-        stage = await db.scalar(
-            select(StageRun).where(StageRun.research_run_id == seal.research_run_id)
-        )
-        db.add(
-            RunnerJob(
-                stage_run_id=stage.id,
-                engine_key="execution",
-                dataset_version_id=seal.dataset_version_id,
-                kind="execute",
-                request={"seal_id": str(seal.id)},
-                state=state,
-                result={"status": status} if state == "finished" else None,
-            )
-        )
-        await db.commit()
-
-
 async def test_the_seal_holds_the_hashes_of_the_plan_the_index_the_card_and_the_snapshot(env):
     harness, client, _, project, version, _ = env
     run = await _sealed_run(env)
@@ -259,98 +239,6 @@ async def test_a_stage_after_experiment_design_gets_the_seal_and_earlier_ones_do
     )
     assert "seal" not in fakes["experiment_design"].requests[0].inputs.params
     assert "seal" not in fakes["dataset"].requests[0].inputs.params
-
-
-async def test_a_second_seal_after_a_finished_confirmatory_job_is_not_confirmatory(env):
-    harness = env[0]
-    await _sealed_run(env, finish=True)
-    (first,) = await _seals(harness)
-    await _add_job(harness, first)
-
-    await _sealed_run(env)
-
-    first, second = await _seals(harness)
-    assert (first.confirmatory, second.confirmatory) == (True, False)
-
-
-@pytest.mark.parametrize(
-    ("status", "state"),
-    [("failed_technical", "finished"), ("done", "running")],
-)
-async def test_a_job_without_a_done_result_keeps_the_next_seal_confirmatory(env, status, state):
-    harness = env[0]
-    await _sealed_run(env, finish=True)
-    (first,) = await _seals(harness)
-    await _add_job(harness, first, status=status, state=state)
-
-    await _sealed_run(env)
-
-    assert [seal.confirmatory for seal in await _seals(harness)] == [True, True]
-
-
-async def test_a_job_of_a_seal_that_was_not_confirmatory_does_not_count(env):
-    harness = env[0]
-    await _sealed_run(env, finish=True)
-    (first,) = await _seals(harness)
-    async with harness.factory() as db:
-        row = await db.get(ResearchSeal, first.id)
-        row.confirmatory = False
-        await db.commit()
-    await _add_job(harness, first)
-
-    await _sealed_run(env)
-
-    assert [seal.confirmatory for seal in await _seals(harness)] == [False, True]
-
-
-def _job(version, seal, **more):
-    return {
-        "kind": "execute",
-        "dataset_version_id": version["id"],
-        "snapshot_sha256": seal.snapshot_sha256,
-        "seal_id": str(seal.id),
-        "spec_sha256": seal.spec_sha256,
-        "spec": SPEC,
-        "card": CARD_JSON,
-        "seed": 7,
-    } | more
-
-
-async def test_the_job_queue_refuses_a_seal_that_is_not_the_runs_or_a_changed_spec(env):
-    harness, client, _, _, version, _ = env
-    run = await _sealed_run(env)
-    (seal,) = await _seals(harness)
-    stage = await _stage(harness, run["id"], "execution")
-    path = f"/api/v1/internal/engines/execution/runs/{stage.id}/jobs"
-
-    for more in (
-        {"seal_id": str(UUID(int=1))},
-        {"seal_id": "not-a-seal"},
-        {"spec_sha256": "0" * 64},
-    ):
-        refused = await client.post(path, json=_job(version, seal, **more), headers=ENGINE_KEY)
-        assert refused.status_code == 409, refused.text
-        assert refused.json()["code"] == "SEAL_MISMATCH"
-
-    accepted = await client.post(path, json=_job(version, seal), headers=ENGINE_KEY)
-    assert accepted.status_code == 201, accepted.text
-
-
-async def test_the_seal_of_another_run_is_refused(env):
-    harness, client, _, _, version, _ = env
-    await _sealed_run(env, finish=True)
-    run = await _sealed_run(env)
-    first, _ = await _seals(harness)
-    stage = await _stage(harness, run["id"], "execution")
-
-    refused = await client.post(
-        f"/api/v1/internal/engines/execution/runs/{stage.id}/jobs",
-        json=_job(version, first),
-        headers=ENGINE_KEY,
-    )
-
-    assert refused.status_code == 409
-    assert refused.json()["code"] == "SEAL_MISMATCH"
 
 
 async def test_a_stage_or_pipeline_the_settings_do_not_know_gets_no_seal_and_no_crash(env):
