@@ -11,14 +11,15 @@ import itertools
 import json
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pandas as pd
-from logos_contract import PLATFORM_DATASET, JobRequest, JobResult
+from logos_contract import PLATFORM_DATASET, Inputs, JobRequest, JobResult, PriorUnseal
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot, HypothesisSet
 from logos_contract.runs import ArtifactRef
-from logos_engine import InputFile
+from logos_engine import Answer, InputFile
 from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.store import encode
 from logos_tables import ops
@@ -188,7 +189,13 @@ def snapshot_dict(
 
 
 def set_dict() -> dict[str, Any]:
-    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+    """The hypothesis set of the Stack Overflow fixture. Its programs are the ones in ``PROGRAMS``,
+    which adjust only the causal claim, so the claims that are not causal name no covariate."""
+    body = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    for h in body["hypotheses"]:
+        if h["claim_type"] != "causal":
+            h["covariates"] = []
+    return body
 
 
 def host(frame: pd.DataFrame) -> Callable[[JobRequest], JobResult]:
@@ -210,14 +217,32 @@ class StubCtx:
 
     engine_key = "experiment_design"
 
-    def __init__(self, settings: ExperimentDesignSettings, params: dict[str, Any], inputs):
+    def __init__(
+        self,
+        settings: ExperimentDesignSettings,
+        params: dict[str, Any],
+        inputs,
+        prior_unseals: list[PriorUnseal] | None = None,
+    ):
         self.run_id = f"stub-run-{next(_runs)}"
+        self.request = SimpleNamespace(inputs=Inputs(prior_unseals=prior_unseals or []))
         self.settings = settings
         self.params = params
         self.inputs = inputs
         self.files: dict[str, bytes] = {}
         self.jobs: Callable[[JobRequest], JobResult] | None = None
         self.sent: list[JobRequest] = []
+        self.asked: list[str] = []
+        #: What the researcher answers a question with: ``by`` and the chosen option id.
+        self.reply: tuple[str, str, str] = ("researcher", "approve", "")
+
+    def ask(
+        self, question: str, options: list[Any], recommended: str, why: str, *, counted: bool = True
+    ) -> Answer:
+        self.asked.append(question)
+        by, option_id, text = self.reply
+        label = next((o.label for o in options if o.id == option_id), "other")
+        return Answer(option_id=option_id, label=label, text=text, by=by)  # type: ignore[arg-type]
 
     def run_job_blocking(
         self, request: JobRequest, *, timeout_seconds: float, fresh: bool = False
@@ -277,6 +302,7 @@ def world(
     hypothesis_set: dict[str, Any] | None = None,
     frame: pd.DataFrame | None = None,
     platform_frame: pd.DataFrame | None = None,
+    prior_unseals: list[PriorUnseal] | None = None,
     **snapshot_options: Any,
 ) -> tuple[StubCtx, Workspace]:
     """A workspace after the prelude. With ``platform_frame`` the run holds that table as the
@@ -298,7 +324,9 @@ def world(
     params = {
         "dataset": {"dataset_version_id": "dv-1", "sha256": sha256, "original_filename": "so.csv"}
     }
-    ctx = StubCtx(ExperimentDesignSettings(**{**FAST, **(settings or {})}), params, files)
+    ctx = StubCtx(
+        ExperimentDesignSettings(**{**FAST, **(settings or {})}), params, files, prior_unseals
+    )
     ctx.jobs = (
         no_data_host
         if platform_frame is not None
@@ -329,7 +357,7 @@ ESTIMANDS = {
             "population": "employed professional developers",
             "exposure": {"variable": "RemoteWork", "contrast": ["In-person", "Remote"]},
             "outcome": {"variable": "JobSat", "transform": None},
-            "intercurrent": {"strategy": "while on treatment", "note": "no change of setting"},
+            "intercurrent": {"strategy": "while_on_treatment", "note": "no change of setting"},
             "summary_measure": "adjusted difference in mean job satisfaction",
         },
         {
@@ -338,7 +366,7 @@ ESTIMANDS = {
             "population": "employed professional developers",
             "exposure": {"variable": "RemoteWork", "contrast": ["In-person", "Remote"]},
             "outcome": {"variable": "ConvertedCompYearly", "transform": "log"},
-            "intercurrent": {"strategy": "while on treatment", "note": "no change of setting"},
+            "intercurrent": {"strategy": "while_on_treatment", "note": "no change of setting"},
             "summary_measure": "difference in mean log yearly pay",
         },
         {
@@ -347,7 +375,7 @@ ESTIMANDS = {
             "population": "employed professional developers",
             "exposure": {"variable": "AISelect", "contrast": ["No", "Daily"]},
             "outcome": {"variable": "JobSat", "transform": None},
-            "intercurrent": {"strategy": "while on treatment", "note": "no change of use"},
+            "intercurrent": {"strategy": "while_on_treatment", "note": "no change of use"},
             "summary_measure": "difference in mean job satisfaction between groups",
         },
     ]
@@ -394,6 +422,7 @@ RULES = [
     {
         "hypothesis_id": "H1",
         "sesoi": 0.5,
+        "sesoi_source_kind": "instrument",
         "sesoi_source": "half a point on the satisfaction scale",
         "direction": "> 0",
         "label": "confirmatory",
@@ -402,6 +431,7 @@ RULES = [
     {
         "hypothesis_id": "H2",
         "sesoi": 0.1,
+        "sesoi_source_kind": "researcher",
         "sesoi_source": "a tenth of a log point of pay",
         "direction": "> 0",
         "label": "confirmatory",
@@ -410,6 +440,7 @@ RULES = [
     {
         "hypothesis_id": "H3",
         "sesoi": 0.3,
+        "sesoi_source_kind": "researcher",
         "sesoi_source": "a third of a point on the satisfaction scale",
         "direction": "!= 0",
         "label": "confirmatory",
@@ -481,6 +512,20 @@ PROTOCOLS = [
 ]
 
 
+def decline_convention(ctx: StubCtx, ws: Workspace, hid: str) -> None:
+    """The researcher declines the generic margin of ``hid``, as the kinds researcher and
+    instrument need while code can compute it; the reply goes back to a yes after."""
+    kept = ctx.reply
+    ctx.reply = ("researcher", "reject", "I have a value of my own")
+    asked = len(ctx.asked)
+    given = next(r for r in RULES if r["hypothesis_id"] == hid)
+    convention = {k: v for k, v in given.items() if k != "sesoi"}
+    result = call(ctx, ws, "set_decision_rule", **{**convention, "sesoi_source_kind": "convention"})
+    ctx.reply = kept
+    if len(ctx.asked) > asked:
+        assert "did not accept" in result["error"], result
+
+
 def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
     """Write every part of the plan, in the order of the contract, with the tools; stop before the
     item named by ``until``."""
@@ -494,6 +539,7 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         ("robustness", ROBUSTNESS),
         ("design_diagnosis", [{}]),
         ("external_validation", VALIDATION),
+        ("prior_knowledge", [{}]),
     ]
     tool = {
         "estimands": "define_estimands",
@@ -505,10 +551,15 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         "robustness": "set_robustness",
         "design_diagnosis": "run_diagnosis",
         "external_validation": "set_external_validation",
+        "prior_knowledge": "record_prior_knowledge",
     }
     for item, calls in steps:
         if item == until:
             return
         for args in calls:
+            if item == "decision_rules":
+                decline_convention(ctx, ws, args["hypothesis_id"])
+            if item == "prior_knowledge":
+                ctx.reply = ("researcher", "approve", "")  # I have seen none of the data values
             result = call(ctx, ws, tool[item], **args)
             assert "error" not in result, (item, result)

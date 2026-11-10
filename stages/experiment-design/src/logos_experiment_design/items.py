@@ -10,6 +10,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
+import numpy as np
 from logos_engine.harness import CheckResult, ContractItem, Workspace
 
 from logos_experiment_design import programs, releases
@@ -23,6 +24,8 @@ from logos_experiment_design.report.structure import structure_problems
 from logos_experiment_design.tools.dag import dag_issues
 from logos_experiment_design.tools.decision import rule_problems
 from logos_experiment_design.tools.estimands import estimand_problems
+from logos_experiment_design.tools.prior import prior_pending
+from logos_experiment_design.tools.program import constant_covariate_problems, fixed_variables
 from logos_experiment_design.tools.protocol import protocol_problems
 from logos_experiment_design.tools.robustness import entry_problems
 from logos_experiment_design.tools.validation import validation_problems
@@ -70,29 +73,59 @@ def _causal(ws: Workspace) -> list[dict[str, Any]]:
     return [h for h in hypotheses_of(ws) if h["claim_type"] == "causal"]
 
 
+def _adjusting_problem(
+    hid: str, program: dict[str, Any], chosen: set[str], not_empty: str, source: str, fix: str = ""
+) -> str | None:
+    """The problem when the program's covariates differ from what the claim adjusts for."""
+    if chosen and program["family"] not in {f.value for f in ADJUSTING}:
+        return (
+            f"{hid}: {not_empty} but family {program['family']} "
+            "ignores covariates; use a family that adjusts "
+            f"({', '.join(sorted(f.value for f in ADJUSTING))})"
+        )
+    if set(program["covariates"]) != chosen:
+        return (
+            f"{hid}: the program's covariates ({', '.join(program['covariates'])}) "
+            f"must equal {source} ({', '.join(sorted(chosen))}){fix}"
+        )
+    return None
+
+
 def check_adjustment(ws: Workspace) -> CheckResult:
     causal = _causal(ws)
-    if not causal:
-        return CheckResult(True, "no causal claim", not_applicable=True)
+    others = [h for h in hypotheses_of(ws) if h["claim_type"] != "causal"]
+    if not causal and not any(h.get("covariates") for h in others):
+        return CheckResult(True, "no causal claim and no covariate", not_applicable=True)
     found: list[str] = []
     for h in causal:
         dag = mapping(ws, "dags").get(h["id"])
         problems = dag_issues(ws, h["id"], dag)
         program = mapping(ws, "programs").get(h["id"])
         if not problems and dag is not None and program is not None:
-            chosen = set(dag["adjustment_set"])
-            if chosen and program["family"] not in {f.value for f in ADJUSTING}:
-                problems.append(
-                    f"{h['id']}: the adjustment set is not empty but family {program['family']} "
-                    "ignores covariates; use a family that adjusts "
-                    f"({', '.join(sorted(f.value for f in ADJUSTING))})"
-                )
-            elif set(program["covariates"]) != chosen:
-                problems.append(
-                    f"{h['id']}: the program's covariates ({', '.join(program['covariates'])}) "
-                    f"must equal the adjustment set ({', '.join(sorted(chosen))})"
-                )
+            # a variable the population filter holds at one value is conditioned on by the
+            # restriction, so it is not a covariate of the program
+            chosen = set(dag["adjustment_set"]) - fixed_variables(program)
+            problem = _adjusting_problem(
+                h["id"], program, chosen, "the adjustment set is not empty", "the adjustment set"
+            )
+            if problem:
+                problems.append(problem)
         found += problems
+    for h in others:
+        program = mapping(ws, "programs").get(h["id"])
+        if program is None:
+            continue
+        chosen = set(h.get("covariates") or []) - fixed_variables(program)
+        problem = _adjusting_problem(
+            h["id"],
+            program,
+            chosen,
+            "the hypothesis names covariates",
+            "the covariates the hypothesis names, less any a population filter holds fixed",
+            "; call set_program with those covariates",
+        )
+        if problem:
+            found.append(problem)
     return _red(found)
 
 
@@ -107,6 +140,7 @@ def check_programs(ws: Workspace) -> CheckResult:
             continue
         found += programs.problems(ws, hid, program) + programs.measure_problems(ws, hid, program)
         found += releases.exposure_level_problems(ws, hid, program)
+        found += constant_covariate_problems(hid, program)
         current = programs.current(ws, hid)
         seen = status.get(hid)
         stale = not (current and seen and seen["program_sha256"] == programs.sha(current))
@@ -149,6 +183,42 @@ def null_count(entry: dict[str, Any]) -> int:
     if entry["direction"] == "≈ 0":
         return int(entry["planted"]["reps"])
     return int(entry["null"]["permutations"])
+
+
+def tail_ratio(column: dict[str, Any]) -> float | None:
+    """The 1st-to-99th percentile range over the interquartile range of a released numeric
+    column; None when the release holds no spread to compare."""
+    quantiles = column.get("quantiles") or {}
+    if column.get("kind") != "numeric" or not quantiles.get("levels"):
+        return None
+    low, q1, q3, high = np.interp(
+        [0.01, 0.25, 0.75, 0.99], quantiles["levels"], quantiles["values"]
+    )
+    return float((high - low) / (q3 - q1)) if q3 > q1 else None
+
+
+def tail_problems(ws: Workspace, hid: str, entry: dict[str, Any], program: Any) -> list[str]:
+    """A heavy-tailed numeric exposure or outcome needs a recorded choice: a log transform of it
+    in the program, or a tail choice saying why it stays on its raw scale. Code does not force
+    the transform."""
+    released = (entry.get("twin") or {}).get("releases") or []
+    answer = mapping(ws, "release_answers").get(released[0]) if released else None
+    columns = (answer or {}).get("columns") or {}
+    logged = {v for t in program.transforms if t.kind == "log" for v in t.variables}
+    recorded = (mapping(ws, "tail_choices").get(hid) or {}).keys()
+    limit = limits_of(ws).tail_ratio_limit
+    found: list[str] = []
+    for name in dict.fromkeys([*program.exposure, *program.outcome]):
+        ratio = tail_ratio(columns.get(name) or {})
+        if ratio is None or ratio <= limit or name in logged or name in recorded:
+            continue
+        found.append(
+            f"{hid}: {name} has heavy tails (its 1st-to-99th percentile range is {ratio:.1f} "
+            f"interquartile ranges; a normal variable has 3.5) and the plan records no choice. "
+            f"Add a log transform of {name} to the program, or call set_program again with a "
+            f"tail_choices entry for {name} that says why it stays on its raw scale"
+        )
+    return found
 
 
 def _diagnosis_problems(ws: Workspace, hid: str) -> list[str]:
@@ -235,16 +305,20 @@ def _diagnosis_problems(ws: Workspace, hid: str) -> list[str]:
             found.append(
                 f"{hid}: interval coverage {planted['coverage']:.3f} is below {limits.coverage_min}"
             )
-        if abs(planted["bias"]) > limits.bias_tolerance * abs(planted["theta"]):
+        # the bias is an estimate from the repetitions, so its own Monte Carlo error is read with
+        # it: noise of the simulation alone does not decide whether a plan can lock
+        margin = limits.power_mcse_factor * planted.get("mcse_bias", 0.0)
+        if abs(planted["bias"]) - margin > limits.bias_tolerance * abs(planted["theta"]):
             found.append(
                 f"{hid}: the bias {planted['bias']:.4g} exceeds {limits.bias_tolerance} of the "
-                "planted effect"
+                f"planted effect by more than {limits.power_mcse_factor} Monte Carlo errors "
+                f"(each {planted.get('mcse_bias', 0.0):.4g})"
             )
     if entry["power"].get("value") is None:
         found.append(f"{hid}: power was not computed")
     if "agrees" not in (entry.get("split") or {}):
         found.append(f"{hid}: the split agreement is not recorded")
-    return found
+    return found + tail_problems(ws, hid, entry, program)
 
 
 def check_design_diagnosis(ws: Workspace) -> CheckResult:
@@ -287,6 +361,8 @@ def check_lock(ws: Workspace) -> CheckResult:
             return CheckResult(False, "it waits for " + "; ".join(others[:_SHOWN]))
         if found := build_problems(ws):
             return _red(found)
+        if pending := prior_pending(ws):
+            return CheckResult(False, pending)
         return CheckResult(
             False, "the plan is ready; lock_plan locks it with the researcher's approval"
         )

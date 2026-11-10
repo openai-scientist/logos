@@ -5,12 +5,24 @@ from typing import Any
 
 from logos_contract.handoff import AnalysisPlan
 
+from logos_experiment_design import adjustment
 from logos_experiment_design.families import EFFECT_MEASURES, measure_words
 
 NOT_DIAGNOSED = "not diagnosed"
+LABEL_SCOPE = (
+    "The label speaks of power only: the twin it was measured on holds no confounding and no "
+    "relation of the outcome to any variable, so it says nothing about whether the claim is true."
+)
 PREREGISTRATION_TEMPLATE = (
     "Van den Akker et al., Preregistration of secondary data analysis: "
     "A template and tutorial, Meta-Psychology 2021"
+)
+#: The missing-data handling beyond the complete cases. The limit is the execution stage's own
+#: setting, named in words so this stage reads no value from it.
+MISSING_DATA_SENSITIVITY = (
+    "- Missing-data sensitivity analysis: the main analysis uses the complete cases; when the "
+    "share of incomplete rows passes the limit of the execution stage's missing-data setting, a "
+    "sensitivity analysis on the missingness mechanism runs as well."
 )
 _SIGNIFICANT_DIGITS = 4
 
@@ -111,6 +123,8 @@ def _condition_words(condition: dict[str, Any]) -> str:
         parts.append("interval entirely outside the SESOI margin")
     if condition.get("equivalence_interval_within_sesoi"):
         parts.append("equivalence interval inside the SESOI margin")
+    if condition.get("equivalence_interval_outside_sesoi"):
+        parts.append("equivalence interval entirely outside the SESOI margin")
     return "; ".join(parts) if parts else fmt(condition)
 
 
@@ -148,6 +162,7 @@ def _dag_lines(dag: dict[str, Any] | None) -> list[str]:
         f"- Nodes: {', '.join(nodes) if nodes else 'none'}",
         f"- Edges: {', '.join(edges) if edges else 'none'}",
         f"- Adjustment set: {fmt(sorted(dag.get('adjustment_set') or []))}",
+        *[f"- Limitation: {limit['text']}" for limit in dag.get("limitations") or []],
     ]
 
 
@@ -201,8 +216,32 @@ def _decision_lines(item: dict[str, Any]) -> list[str]:
     return [
         f"- Alpha: {fmt(rule.get('alpha'))}",
         f"- SESOI: {fmt(rule.get('sesoi'))} ({fmt(rule.get('sesoi_source'))})",
+        f"- SESOI source kind: {fmt(rule.get('sesoi_source_kind'))}"
+        + (f" (card {rule['sesoi_card_id']})" if rule.get("sesoi_card_id") else ""),
         f"- Direction: {fmt(rule.get('direction'))}",
         f"- Metric: {fmt(rule.get('metric'))}",
+        *(
+            [
+                f"- Limitation: nobody confirmed the SESOI {fmt(rule.get('sesoi'))}; "
+                + (
+                    "it is a generic small effect, not a value a researcher chose."
+                    if rule.get("sesoi_source_kind") == "convention"
+                    else "its source, the scale of the outcome, was not checked against a reply "
+                    "of the researcher."
+                )
+            ]
+            if rule.get("sesoi_unconfirmed")
+            else []
+        ),
+        *(
+            f"- SESOI changed from {fmt(r['from'])} to {fmt(r['to'])}"
+            + (
+                f" after a design diagnosis showed power {fmt(r['power_seen'])}"
+                if r.get("power_seen") is not None
+                else " before any design diagnosis"
+            )
+            for r in rule.get("sesoi_revisions") or []
+        ),
     ]
 
 
@@ -220,6 +259,8 @@ def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
                 for fork in forks
             ],
         )
+        if any(fork.get(adjustment.COMPARISON) for fork in forks):
+            lines += ["", adjustment.SENTENCE, ""]
     else:
         lines.append("No forks.")
     control = entry.get("negative_control") or {}
@@ -234,7 +275,13 @@ def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
         f"- Missing data: {fmt(missing.get('strategy'))}. {fmt(missing.get('mechanism_note'))}"
         f" Anomalies: {fmt(missing.get('anomaly_ids'))}"
     )
+    lines.append(MISSING_DATA_SENSITIVITY)
     return lines
+
+
+def _label_limits(plan: AnalysisPlan, hid: str) -> list[str]:
+    """The limits the diagnosis recorded on the label, in words."""
+    return list((_diagnosis(plan, hid) or {}).get("label_limits") or [])
 
 
 def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
@@ -251,7 +298,8 @@ def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
         f"- Twin: built from releases {fmt(twin.get('releases'))}, {fmt(twin.get('n'))} rows, "
         f"seed {fmt(twin.get('seed'))}",
         f"- Fidelity: largest marginal total variation {fmt(fidelity.get('marginal_max_tv'))}, "
-        f"largest correlation difference {fmt(fidelity.get('correlation_max_abs_diff'))}",
+        f"largest correlation difference {fmt(fidelity.get('correlation_max_abs_diff'))}, "
+        f"largest relative gap of a spread {fmt(fidelity.get('sd_max_rel_diff'))}",
         f"- Planted effect recovery: planted {fmt(planted.get('theta'))} "
         f"(strength {fmt(planted.get('gamma'))}), "
         f"mean estimate {fmt(planted.get('mean_estimate'))}, bias {fmt(planted.get('bias'))} "
@@ -268,6 +316,17 @@ def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
         lines.append(
             f"- Closed-form cross-check: {fmt(closed.get('calculator'))} gives power "
             f"{fmt(closed.get('power'))}"
+        )
+    sensitivity = diagnosis.get("sesoi_sensitivity")
+    if sensitivity:
+        lines.append(
+            f"- Sensitivity of the power to the SESOI ({fmt(sensitivity.get('calculator'))}, "
+            f"outcome spread {fmt(sensitivity.get('sd'))}): "
+            + "; ".join(
+                f"{fmt(p.get('sesoi'))} ({fmt(p.get('standardized_sesoi'))} standard deviations) "
+                f"gives power {fmt(p.get('power'))}"
+                for p in sensitivity.get("points") or []
+            )
         )
     lines.append(f"- Golden output hash: {fmt(golden.get('sha256'))}")
     split = diagnosis.get("split") or {}
@@ -329,12 +388,12 @@ def _family_lines(plan: AnalysisPlan) -> list[str]:
         return ["No family structure."]
     return [
         f"- Alpha: {fmt(structure.get('alpha'))}",
-        f"- Alpha of the power diagnosis of a secondary hypothesis: "
+        f"- Alpha of the power diagnosis of every hypothesis: "
         f"{fmt(structure.get('secondary_power_alpha'))}",
         f"- Primary hypothesis: {fmt(structure.get('primary'))}",
         f"- Order: {fmt(structure.get('order'))}",
         f"- Gatekeeping: {fmt(structure.get('gatekeeping'))}",
-        f"- Secondary correction: {fmt(structure.get('secondary_correction'))}",
+        f"- Correction across the family: {fmt(structure.get('secondary_correction'))}",
         f"- Rule: {fmt(structure.get('rule'))}",
     ]
 
@@ -346,12 +405,31 @@ def _release_lines(plan: AnalysisPlan) -> list[str]:
     lines: list[str] = []
     for release in releases:
         population = [_filter_words(item) for item in release.get("population") or []]
+        parts = ((release.get("args") or {}).get("rows") or {}).get("parts")
         lines.append(
             f"- {release.get('id')}: operation {fmt(release.get('op'))}, "
             f"columns {fmt(release.get('columns'))}, "
             f"population {'; '.join(population) if population else 'all rows'}"
+            + (f", read from the {' and '.join(parts)} part only" if parts else "")
         )
     return lines
+
+
+def _prior_lines(plan: AnalysisPlan) -> list[str]:
+    """What the researcher said they have already seen of the data; every hypothesis item holds
+    the same reply."""
+    items = _hypotheses(plan)
+    prior = (items[0].get("prior_knowledge") if items else None) or {}
+    status = prior.get("status")
+    if status == "recorded":
+        return [f"The researcher states what they have already seen of this data: {prior['text']}"]
+    if status == "none_seen":
+        return ["The researcher states that they have seen none of the data values."]
+    why = prior.get("reason") or "no reply exists"
+    return [
+        "Prior knowledge of the researcher is not recorded: the plan has no statement of what "
+        f"they have already seen of this data ({why})."
+    ]
 
 
 def _pins(plan: AnalysisPlan) -> list[str]:
@@ -388,6 +466,7 @@ def render_sap(plan: AnalysisPlan) -> str:
             ]
         )
     out += _table(["Hypothesis", "Rows used", "Split kind", "Confirmation rows"], rows)
+    out += ["", *_prior_lines(plan)]
     out += ["", "## Hypotheses", ""]
     for item in _hypotheses(plan):
         hid = item["id"]
@@ -397,12 +476,22 @@ def render_sap(plan: AnalysisPlan) -> str:
             "",
             f"- Claim type: {fmt(item.get('claim_type'))}",
             f"- Role: {fmt(item.get('role'))}",
-            f"- Label: {fmt(item.get('label'))}. {fmt(item.get('label_reason'))}",
+            f"- Label: {fmt(item.get('label'))}. {fmt(item.get('label_reason'))} {LABEL_SCOPE}",
+            *[f"- Label limit: {limit}." for limit in _label_limits(plan, hid)],
+            *[
+                f"- Tail choice: {name} stays on its raw scale: {reason}."
+                for name, reason in sorted((item.get("tail_choices") or {}).items())
+            ],
             *[
                 f"- Limitation: the snapshot requires for the outcome {r['column']}: {r['what']}. "
                 "A filter on an outcome selects rows by the outcome, so the plan applies no "
                 "filter for it."
                 for r in item.get("outcome_requirements") or []
+            ],
+            *[
+                f"- Limitation: the question map sets the population ({r['requirement']}) through "
+                f"{r['column']}, a column with no levels, so no filter applies it."
+                for r in item.get("population_limitations") or []
             ],
             "",
             "#### Estimand",
@@ -457,7 +546,8 @@ def render_preregistration(plan: AnalysisPlan) -> str:
     out: list[str] = [
         "# Preregistration of a secondary data analysis",
         "",
-        f"Plan {plan.id}, version {plan.version}. Sections follow {PREREGISTRATION_TEMPLATE}.",
+        f"Plan {plan.id}, version {plan.version}. Sections adapt {PREREGISTRATION_TEMPLATE}; "
+        "the method cards of the experiment design stage record where they differ from it.",
         "",
         "## Pinned inputs",
         "",
@@ -484,6 +574,8 @@ def render_preregistration(plan: AnalysisPlan) -> str:
     out += [
         "",
         "## Prior knowledge of the data",
+        "",
+        *_prior_lines(plan),
         "",
         "No aggregate relating a variable to an outcome was released before the lock. "
         "These releases were made:",

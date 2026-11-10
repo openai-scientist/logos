@@ -1,28 +1,29 @@
-"""The family structure of a plan: which hypothesis is tested first, and at what level."""
+"""The family structure of a plan: the level of every hypothesis, and the primary reported first."""
 
 from typing import Any
 
-GATEKEEPING = "fixed_sequence"
+GATEKEEPING = "none"
 SECONDARY_CORRECTION = "holm"
 
 
 def family_structure(hypotheses: list[dict[str, Any]], alpha: float) -> dict[str, Any]:
-    """Fixed-sequence gatekeeping: the primary first, then the secondaries with Holm."""
+    """Holm across the whole family: no hypothesis waits for another, and the primary is the one
+    reported first. ``secondary_power_alpha`` is the level every hypothesis is diagnosed at."""
     primary = [item["id"] for item in hypotheses if item.get("role") == "primary"]
     secondary = [item["id"] for item in hypotheses if item.get("role") != "primary"]
     return {
         "alpha": alpha,
-        "secondary_power_alpha": alpha / len(secondary) if secondary else alpha,
+        "secondary_power_alpha": alpha / len(hypotheses) if hypotheses else alpha,
         "primary": primary[0] if primary else "",
         "order": [*primary, *secondary],
         "gatekeeping": GATEKEEPING,
         "secondary_correction": SECONDARY_CORRECTION,
         "rule": (
-            "The primary hypothesis is tested first at the full alpha; the secondary hypotheses "
-            "are tested with the Holm correction at the same alpha, and only when the primary "
-            "hypothesis is supported. The design diagnosis measures the power of the primary at "
-            "alpha and the power of each secondary at alpha divided by the number of secondary "
-            "hypotheses, the conservative Bonferroni bound of the Holm level."
+            "Every hypothesis of the family, the primary included, is tested with the Holm "
+            "correction at the same alpha, so no hypothesis waits for another and the order of "
+            "the family does not change a verdict. The primary hypothesis is the one reported "
+            "first. The design diagnosis measures the power of every hypothesis at alpha divided "
+            "by the number of hypotheses, the level of the worst Holm step."
         ),
     }
 
@@ -41,9 +42,9 @@ def structure_problems(structure: dict[str, Any], hypotheses: list[dict[str, Any
     if structure.get("primary") != (primaries[0] if primaries else ""):
         problems.append("the family structure names a different primary hypothesis")
     if structure.get("gatekeeping") != GATEKEEPING:
-        problems.append("the gatekeeping must be fixed_sequence")
+        problems.append("the family must have no gatekeeping")
     if structure.get("secondary_correction") != SECONDARY_CORRECTION:
-        problems.append("the secondary correction must be holm")
+        problems.append("the correction across the family must be holm")
     return problems
 
 
@@ -51,14 +52,13 @@ def adjusted_alphas(structure: dict[str, Any]) -> dict[str, str]:
     """A plain description of the level each hypothesis is tested at."""
     alpha = structure.get("alpha")
     primary = structure.get("primary")
+    order = structure.get("order", [])
     result: dict[str, str] = {}
-    for hid in structure.get("order", []):
-        if hid == primary:
-            result[hid] = f"tested first at alpha {alpha}"
-        else:
-            result[hid] = (
-                f"tested with the Holm correction at alpha {alpha}, "
-                "only after the primary hypothesis is supported; its power is diagnosed at alpha "
-                f"{structure.get('secondary_power_alpha', alpha)}"
-            )
+    for hid in order:
+        first = "reported first; " if hid == primary else ""
+        result[hid] = (
+            f"{first}tested with the Holm correction at alpha {alpha} across the family of "
+            f"{len(order)} hypotheses; its power is diagnosed at alpha "
+            f"{structure.get('secondary_power_alpha', alpha)}"
+        )
     return result

@@ -6,11 +6,13 @@ outcome and any other variable; the diagnosis plants the effect. Every number is
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
 from logos_analysis import twin
-from logos_analysis.program import compile_program
+from logos_analysis.program import compile_program, prepare
+from logos_analysis.registry.regression import constant_covariates
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
@@ -20,6 +22,7 @@ from pydantic import BaseModel, Field
 from logos_experiment_design import programs, releases
 from logos_experiment_design.plan import current_diagnosis
 from logos_experiment_design.science import diagnosis as science
+from logos_experiment_design.science import label as science_label
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.tools.decision import label_for
 from logos_experiment_design.workspace import (
@@ -28,6 +31,8 @@ from logos_experiment_design.workspace import (
     limits_of,
     mapping,
     put,
+    release_log,
+    split_kind,
     split_of,
 )
 
@@ -53,22 +58,28 @@ class DiagnosisArgs(BaseModel):
 
 
 def twin_size(ws: Workspace, complete: int) -> int:
-    """Complete rows of the release times the confirmation share of the split."""
-    split = split_of(ws)
-    share = 1.0
-    if (split.get("kind") or "none") != "none" and split.get("n_complete"):
-        share = (split.get("sizes") or {}).get("confirmation", 0) / split["n_complete"]
-    return max(1, round(complete * share))
+    """The rows of the twin: the size of the confirmation part. With a split the release holds
+    only the other parts, so the complete rows of the release are scaled by the confirmation
+    fraction over the fractions of the released parts. Without a split the release holds every
+    row."""
+    scale = 1.0
+    parts = releases.released_parts(ws)
+    fractions = split_of(ws).get("fractions") or {}
+    released = sum(fractions[p] for p in parts)
+    if parts and released > 0:
+        scale = fractions.get("confirmation", 1 - released) / released
+    return max(1, round(complete * scale))
 
 
 def split_entry(ws: Workspace, n: int, power: float) -> dict[str, Any]:
     """Whether the confirmation rows the split keeps give the power the plan needs (recorded,
-    never a reason to stop): the twin has as many rows as the confirmation part."""
+    never a reason to stop): the twin has as many rows as the confirmation part, counted from the
+    released rows of the other parts."""
     split = split_of(ws)
     kind = split.get("kind") or "none"
     min_power = limits_of(ws).min_power
     agrees = power >= min_power
-    part = "every row" if kind == "none" else "the confirmation part"
+    part = "every row" if kind == "none" else "the size of the confirmation part"
     return {
         "kind": kind,
         "n_confirmation": n,
@@ -86,8 +97,15 @@ def _release_for(ws: Workspace, args: dict[str, Any]) -> dict[str, Any]:
     return found
 
 
-def _compile_error(hid: str, name: str, reason: str) -> str:
-    return f"{hid}: {name} does not compute on the twin ({reason}). {HINT}"
+def _compile_error(hid: str, name: str, reason: str, constant: list[str] | None = None) -> str:
+    named = (
+        f" The covariates {', '.join(constant)} hold one value in the rows of the program, so "
+        "they adjust for nothing: remove them from the program (for a causal claim, from the "
+        "adjustment set with set_dag) or widen the population."
+        if constant
+        else ""
+    )
+    return f"{hid}: {name} does not compute on the twin ({reason}).{named} {HINT}"
 
 
 def _needed(
@@ -98,9 +116,8 @@ def _needed(
 
     Every release of a hypothesis covers the main program's population. A fork that needs other
     columns gets a release of its columns over that population; its own population filter is
-    applied to the twin rows by the program, never sent to the data host. Two releases of one
-    outcome over two populations would let a reader difference out the relation between the filter
-    variable and the outcome."""
+    applied to the twin rows by the program, never sent to the data host. Every release keeps the
+    ``rows`` argument of the main release."""
     found: dict[str, list[tuple[str, dict[str, Any], dict[str, Any]]]] = {}
     for hid in ids:
         main = mapping(ws, "programs")[hid]
@@ -116,6 +133,44 @@ def _needed(
             rows.append((fork["name"], fork["program"], main_args if own else fork_args))
         found[hid] = rows
     return found
+
+
+def _second_population(
+    ws: Workspace, plan: dict[str, list[tuple[str, dict[str, Any], dict[str, Any]]]]
+) -> str | None:
+    """With no split a release reads every row, so two releases of one outcome over two
+    populations would let a reader subtract the answers into the relation between the filter and
+    the outcome. The reason a call is refused for that, or None. With a split every release reads
+    only rows outside the confirmation part, so several populations are allowed."""
+    if split_kind(ws) != "none":
+        return None
+    outcomes = releases.outcomes_of_all(ws)
+    # a release of one column's levels has no population, so it subtracts into nothing a reader
+    # could not get from the snapshot's own marginal
+    seen = [
+        (set(e["columns"]) & outcomes, e["population"])
+        for e in release_log(ws)
+        if len(e["columns"]) > 1 or e["population"]
+    ]
+    for hid, rows in plan.items():
+        for _, _, args in rows:
+            named = {c["name"] for c in args["columns"]} & outcomes
+            for held, population in seen:
+                if named & held and releases.sha256_of(population) != releases.sha256_of(
+                    args["population"]
+                ):
+                    earlier = (
+                        json.dumps(population, separators=(",", ":")) if population else "none"
+                    )
+                    return (
+                        f"{hid}: {sorted(named & held)[0]} was already released over the "
+                        f"population {earlier}. This run has no split, so every release reads "
+                        "every row, and a second population of the same outcome would let you "
+                        "subtract the two answers into the result the plan must leave open. Keep "
+                        f"the population {earlier} in the program of {hid}."
+                    )
+            seen.append((named, args["population"]))
+    return None
 
 
 def _release_all(
@@ -169,7 +224,11 @@ def _diagnose_one(
         }
     put(ws, "compile_status", {**mapping(ws, "compile_status"), hid: status}, Actor.code)
     if status["main"] != "ok":
-        raise science.DiagnosisError(_compile_error(hid, "the program", status["main"]))
+        constant: list[str] = []
+        if status["main"] == "design_invalid":
+            analysis = prepare(program, card, frame, seed)
+            constant = [] if isinstance(analysis, str) else constant_covariates(analysis)
+        raise science.DiagnosisError(_compile_error(hid, "the program", status["main"], constant))
     diagnosis_settings = science.DiagnosisSettings(
         alpha=diagnosis_alpha(ws, hid),
         power_reps=settings.power_reps,
@@ -188,13 +247,29 @@ def _diagnose_one(
         rule["direction"],
         diagnosis_settings,
     )
+    big = twin.draw_twin(answer, card, entry["big_n"], seed)
+    # a log transform tames the tails, so a logged column is not held to the raw spread
+    logged = {v for t in program.transforms if t.kind == "log" for v in t.variables}
+    measured = [v for v in dict.fromkeys([*program.exposure, *program.outcome]) if v not in logged]
     entry["twin"] = {
         "releases": [release["id"]],
         "n": n,
         "seed": seed,
-        "fidelity": twin.fidelity(twin.draw_twin(answer, card, entry["big_n"], seed), answer),
+        "fidelity": {
+            **twin.fidelity(big, answer),
+            **science_label.spread_gap(big, answer, measured),
+        },
         "relations": RELATIONS_TEXT,
     }
+    entry["label_limits"] = science_label.label_limits(
+        power=entry["power"]["value"],
+        mcse=entry["power"]["mcse"],
+        reps=entry["power"]["reps"],
+        min_power=settings.min_power,
+        mcse_factor=settings.power_mcse_factor,
+        fidelity=entry["twin"]["fidelity"],
+        sd_max=settings.twin_sd_max,
+    )
     entry["split"] = split_entry(ws, n, entry["power"]["value"])
     return entry
 
@@ -207,6 +282,9 @@ def _summary(entry: dict[str, Any], label: str) -> dict[str, Any]:
         "coverage": round(entry["planted"]["coverage"], 3),
         "bias": round(entry["planted"]["bias"], 4),
         "fidelity": entry["twin"]["fidelity"],
+        "sesoi_sensitivity": entry.get("sesoi_sensitivity"),
+        "label_limits": entry.get("label_limits") or [],
+        "seconds": round(entry["seconds"], 1),
         "stopped_by_time_cap": entry["stopped_by_time_cap"],
         "notes": entry["notes"],
         "label_must_be": label,
@@ -228,9 +306,11 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
     for hid in stored:
         entry = current_diagnosis(ws, hid)
         assert entry is not None
-        done[hid] = _summary(entry, label_for(ws, entry["power"]["value"]))
+        done[hid] = _summary(entry, label_for(ws, entry))
     ids = [hid for hid in ids if hid not in stored]
     plan = _needed(ws, ids)
+    if reason := _second_population(ws, plan):
+        return refuse(reason)
     if reason := _release_all(ctx, ws, plan):
         return refuse(reason)
     failed: list[str] = []
@@ -241,7 +321,7 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
             failed.append(str(exc) if str(exc).startswith(hid) else f"{hid}: {exc}")
             continue
         put(ws, "diagnosis", {**mapping(ws, "diagnosis"), hid: entry}, Actor.code)
-        done[hid] = _summary(entry, label_for(ws, entry["power"]["value"]))
+        done[hid] = _summary(entry, label_for(ws, entry))
     result: dict[str, Any] = {"diagnosed": done}
     if stored:
         result["stored"] = (
@@ -260,7 +340,8 @@ def diagnosis_tools() -> list[HarnessTool]:
             Tool(
                 "run_diagnosis",
                 "Diagnose the program of each hypothesis (all when none is named) on a twin "
-                "built only from aggregates the data host releases: planted-effect recovery, "
+                "built only from aggregates the data host releases from the rows outside the "
+                "confirmation part (every row when the run has no split): planted-effect recovery, "
                 "the false-positive rate on permutations, power at the SESOI, bias, coverage and "
                 "the golden output. It also compiles the robustness forks. It can take minutes. "
                 "The result tells which label each hypothesis must have.",

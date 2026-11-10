@@ -2,7 +2,9 @@
 
 import copy
 
+import numpy as np
 from logos_engine.harness import Actor
+from scipy.stats import norm
 
 from logos_experiment_design import items
 from logos_experiment_design.items import CONTRACT
@@ -43,6 +45,7 @@ def test_adjustment_and_external_validation_do_not_apply_when_nothing_calls_for_
     body = world.set_dict()
     for h in body["hypotheses"]:
         h["claim_type"] = "association"
+        h["covariates"] = []
     _, ws = world.world(tmp_path, hypothesis_set=body, validation=False)
     assert items.check_adjustment(ws).not_applicable
     assert items.check_external_validation(ws).not_applicable
@@ -79,6 +82,56 @@ def test_the_program_covariates_must_equal_the_adjustment_set(fresh):
     call(ctx, ws, "set_program", **{**world.PROGRAMS[0], "covariates": ["WorkExp"]})
     reason = items.check_adjustment(ws).reason
     assert reason.startswith("H1: the program's covariates (WorkExp) must equal the adjustment set")
+
+
+def _association_world(tmp_path):
+    """A world whose H2, an association, names three covariates; H2 has no program yet."""
+    body = world.set_dict()
+    body["hypotheses"][1]["covariates"] = world.COVARIATES[:3]
+    ctx, ws = world.world(tmp_path, hypothesis_set=body)
+    call(ctx, ws, "show_levels", **world.LEVELS)
+    call(ctx, ws, "define_estimands", **world.ESTIMANDS)
+    call(ctx, ws, "set_dag", **world.DAG)
+    call(ctx, ws, "set_program", **world.PROGRAMS[0])
+    return ws
+
+
+def _h2_program(ws, **change):
+    programs = {**ws.get("programs"), "H2": {**world.PROGRAMS[1], "family": "linear_regression"}}
+    programs["H2"].update(change)
+    ws.put("programs", programs, Actor.agent)
+
+
+def test_an_association_program_without_the_named_covariates_is_red(tmp_path):
+    ws = _association_world(tmp_path)
+    _h2_program(ws, covariates=[])
+    reason = items.check_adjustment(ws).reason
+    assert reason.startswith("H2: the program's covariates () must equal the covariates")
+    assert "(Age, OrgSize, WorkExp)" in reason and "call set_program" in reason
+
+
+def test_an_association_program_with_the_named_covariates_is_green(tmp_path):
+    ws = _association_world(tmp_path)
+    _h2_program(ws, covariates=world.COVARIATES[:3])
+    assert items.check_adjustment(ws).ok
+
+
+def test_a_covariate_held_fixed_by_a_population_filter_is_not_required(tmp_path):
+    ws = _association_world(tmp_path)
+    _h2_program(
+        ws,
+        covariates=world.COVARIATES[:2],
+        population=[{"variable": "Age", "levels": ["25-34"]}],
+    )
+    assert items.check_adjustment(ws).ok
+
+
+def test_an_association_that_names_covariates_needs_a_family_that_adjusts(tmp_path):
+    ws = _association_world(tmp_path)
+    _h2_program(ws, family="mean_difference", covariates=[])
+    assert "H2: the hypothesis names covariates but family mean_difference ignores" in (
+        items.check_adjustment(ws).reason
+    )
 
 
 def test_a_program_reads_red_when_the_estimand_changes_under_it(fresh):
@@ -227,15 +280,31 @@ def test_a_new_direction_or_level_stales_the_diagnosis(planned):
         restore()
 
 
-def test_a_secondary_is_diagnosed_at_alpha_divided_by_the_secondaries(planned):
+def test_every_hypothesis_is_diagnosed_at_alpha_divided_by_the_family_size(planned):
     _, ws = planned
-    alphas = {h["id"]: ws.get("diagnosis")[h["id"]]["alpha"] for h in ws.get("hypotheses")}
-    secondaries = [h["id"] for h in ws.get("hypotheses") if not h["primary"]]
-    primary = next(h["id"] for h in ws.get("hypotheses") if h["primary"])
-    assert alphas[primary] == ws.get("limits")["alpha"]
-    assert all(alphas[hid] == alphas[primary] / len(secondaries) for hid in secondaries)
+    hypotheses = ws.get("hypotheses")
+    alphas = {h["id"]: ws.get("diagnosis")[h["id"]]["alpha"] for h in hypotheses}
+    nominal = ws.get("limits")["alpha"]
+    assert set(alphas.values()) == {nominal / len(hypotheses)}
     structure = items.assemble(ws).family_structure
-    assert structure["secondary_power_alpha"] == alphas[primary] / len(secondaries)
+    assert structure["secondary_power_alpha"] == nominal / len(hypotheses)
+
+
+def test_the_diagnosis_of_a_family_of_four_uses_alpha_divided_by_four():
+    from logos_experiment_design.workspace import diagnosis_alpha
+
+    store = {
+        "limits": {"alpha": 0.05},
+        "hypotheses": [{"id": f"H{n}", "primary": n == 1} for n in range(1, 5)],
+    }
+
+    class Stub:
+        def get(self, name):
+            return store.get(name)
+
+    assert [diagnosis_alpha(Stub(), f"H{n}") for n in range(1, 5)] == [0.05 / 4] * 4
+    store["hypotheses"] = store["hypotheses"][:1]
+    assert diagnosis_alpha(Stub(), "H1") == 0.05
 
 
 def test_equivalence_checks_the_inside_share_and_asks_for_no_permutations(planned):
@@ -287,9 +356,9 @@ def test_the_false_positive_window_of_a_secondary_allows_its_monte_carlo_error(p
     window = {"fpr_low": 0.02, "fpr_high": 0.08, "min_permutations": 200}
     put(ws, "limits", {**limits, **window})
     try:
-        for rate, red in ((0.05, False), (0.09, True)):
+        for rate, red in ((0.035, False), (0.09, True)):
             diagnosis = copy.deepcopy(saved)
-            # tested at 0.025 over 200 permutations: 0.05 is within three standard errors
+            # tested at 0.05 / 3 over 200 permutations: 0.035 is within three standard errors
             diagnosis[secondary]["null"] = {"permutations": 200, "false_positive_rate": rate}
             put(ws, "diagnosis", diagnosis)
             reason = items.check_design_diagnosis(ws).reason
@@ -355,6 +424,7 @@ def test_the_label_reason_is_a_code_sentence_with_or_without_a_diagnosis(fresh):
     assert "error" not in call(ctx, ws, "show_levels", **world.LEVELS)
     assert call(ctx, ws, "define_estimands", **world.ESTIMANDS)["ok"]
     assert call(ctx, ws, "set_program", **world.PROGRAMS[0])["ok"]
+    world.decline_convention(ctx, ws, "H1")
     rule = {**world.RULES[0], "label_reason": "the agent says whatever it likes"}
     assert call(ctx, ws, "set_decision_rule", **rule)["ok"]
     h1 = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")
@@ -379,3 +449,75 @@ def test_a_power_that_rounds_to_min_power_prints_more_digits_and_keeps_its_side(
             assert reason == f"The diagnosed power at the SESOI is {power}, {side} min_power 0.9."
     finally:
         put(ws, "limits", limits)
+
+
+def _released_numeric(ws, column, sigma):
+    """A release of ``column`` whose quantiles are those of a lognormal with this sigma (a normal
+    variable when sigma is None)."""
+    levels = [round(i / 100, 2) for i in range(1, 100)]
+    z = norm.ppf(levels)
+    values = z if sigma is None else np.exp(sigma * z)
+    answers = {"TAIL": {"columns": {column: {"kind": "numeric", "integer": False, "quantiles": {
+        "levels": levels, "values": [float(v) for v in values]}}}}}  # fmt: skip
+    ws.put("release_answers", {**ws.get("release_answers"), **answers}, Actor.code)
+    return {"twin": {"releases": ["TAIL"]}}
+
+
+def _tail_world(fresh, **program):
+    ctx, ws = fresh
+    call(ctx, ws, "show_levels", **world.LEVELS)
+    call(ctx, ws, "define_estimands", **world.ESTIMANDS)
+    return ctx, ws, {**world.PROGRAMS[0], **program}
+
+
+def test_a_heavy_tailed_outcome_needs_a_recorded_choice_and_no_forced_transform(fresh):
+    ctx, ws, program = _tail_world(fresh)
+    assert call(ctx, ws, "set_program", **program)["ok"]
+    current = items.programs.current(ws, "H1")
+    entry = _released_numeric(ws, "JobSat", sigma=1.5)
+    (problem,) = items.tail_problems(ws, "H1", entry, current)
+    assert problem.startswith("H1: JobSat has heavy tails") and "tail_choices" in problem
+    # a normal variable needs nothing: the matcher is silent when the tail is light
+    quiet = _released_numeric(ws, "JobSat", sigma=None)
+    assert items.tail_problems(ws, "H1", quiet, current) == []
+    assert items.tail_ratio({"kind": "categorical"}) is None
+    # the choice to keep the raw scale is recorded with a reason, and nothing transforms it
+    kept = {"variable": "JobSat", "reason": "the mean is the quantity the claim is about"}
+    result = call(ctx, ws, "set_program", **program, tail_choices=[kept])
+    assert result.get("ok"), result
+    assert ws.get("tail_choices") == {"H1": {"JobSat": kept["reason"]}}
+    entry = _released_numeric(ws, "JobSat", sigma=1.5)
+    assert items.tail_problems(ws, "H1", entry, items.programs.current(ws, "H1")) == []
+    assert items.programs.current(ws, "H1").transforms == []
+
+
+def test_a_log_transform_of_a_heavy_tailed_variable_is_a_recorded_choice(fresh):
+    ctx, ws, _ = _tail_world(fresh)
+    assert call(ctx, ws, "set_program", **world.PROGRAMS[1])["ok"]
+    current = items.programs.current(ws, "H2")
+    entry = _released_numeric(ws, "ConvertedCompYearly", sigma=2.0)
+    assert items.tail_problems(ws, "H2", entry, current) == []
+    bare = current.model_copy(update={"transforms": []})
+    (problem,) = items.tail_problems(ws, "H2", entry, bare)
+    assert "ConvertedCompYearly has heavy tails" in problem and "log transform" in problem
+
+
+def test_a_bias_counts_against_the_plan_only_beyond_its_monte_carlo_error(planned):
+    _, ws = planned
+    from logos_experiment_design.workspace import put
+
+    saved_diagnosis, saved_limits = ws.get("diagnosis"), ws.get("limits")
+    diagnosis = copy.deepcopy(saved_diagnosis)
+    planted = diagnosis["H3"]["planted"]
+    planted.update(theta=0.2, bias=-0.0227, mcse_bias=0.0107, interval=True, coverage=0.95)
+    try:
+        put(ws, "limits", {**saved_limits, "bias_tolerance": 0.1, "power_mcse_factor": 1.0})
+        put(ws, "diagnosis", diagnosis)
+        assert "the bias" not in items.check_design_diagnosis(ws).reason
+        planted["bias"] = -0.05
+        put(ws, "diagnosis", copy.deepcopy(diagnosis))
+        reason = items.check_design_diagnosis(ws).reason
+        assert "H3: the bias -0.05 exceeds 0.1" in reason and "Monte Carlo errors" in reason
+    finally:
+        put(ws, "diagnosis", saved_diagnosis)
+        put(ws, "limits", saved_limits)

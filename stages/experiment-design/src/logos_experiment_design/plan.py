@@ -12,7 +12,7 @@ from typing import Any
 from logos_contract.handoff import AnalysisPlan, Lock, content_hash
 from logos_engine.harness import Workspace
 
-from logos_experiment_design import programs
+from logos_experiment_design import adjustment, programs
 from logos_experiment_design.pairing import unpaired
 from logos_experiment_design.report.figures import figure_slots
 from logos_experiment_design.report.interpretation import interpretation
@@ -22,6 +22,7 @@ from logos_experiment_design.workspace import (
     hypotheses_of,
     limits_of,
     mapping,
+    prior_knowledge_of,
     validation_sources_of,
 )
 
@@ -61,18 +62,27 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
     if rule is None:
         return None
     diagnosis = current_diagnosis(ws, hid)
-    return {
+    shown = {
         "alpha": limits_of(ws).alpha,
         "sesoi": rule["sesoi"],
         "sesoi_source": rule["sesoi_source"],
+        "sesoi_source_kind": rule["sesoi_source_kind"],
         "direction": rule["direction"],
         "metric": (diagnosis or {}).get("metric", ""),
     }
+    if rule.get("sesoi_card_id") is not None:
+        shown["sesoi_card_id"] = rule["sesoi_card_id"]
+    if rule.get("sesoi_revisions"):
+        shown["sesoi_revisions"] = rule["sesoi_revisions"]
+    stated = (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi")
+    if rule["sesoi_source_kind"] in ("instrument", "convention") and stated != rule["sesoi"]:
+        shown["sesoi_unconfirmed"] = True
+    return shown
 
 
 def _label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
-    """Why the label holds: the diagnosed power against min_power, written by code; without a
-    current diagnosis, the sentence that says it has not run."""
+    """Why the label holds: the diagnosed power against min_power and any limit of the diagnosis,
+    written by code; without a current diagnosis, the sentence that says it has not run."""
     if rule is None:
         return ""
     diagnosis = current_diagnosis(ws, hid)
@@ -84,7 +94,11 @@ def _label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
     digits = 3
     while digits < 8 and power != needed and float(f"{power:.{digits}f}") == needed:
         digits += 1
-    return f"The diagnosed power at the SESOI is {power:.{digits}f}, {side} min_power {needed}."
+    reason = f"The diagnosed power at the SESOI is {power:.{digits}f}, {side} min_power {needed}"
+    limits = diagnosis.get("label_limits") or []
+    if limits:
+        return f"{reason}, but a limit keeps the label exploratory: {'; '.join(limits)}."
+    return f"{reason}."
 
 
 def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
@@ -106,9 +120,12 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
             for r in ws.get("plan_requirements") or []
             if r["column"] in h["outcome"]
         ],
+        "population_limitations": ws.get("population_limitations") or [],
+        "prior_knowledge": prior_knowledge_of(ws),
         "estimand": mapping(ws, "estimands").get(hid) or {},
         "protocol": mapping(ws, "protocols").get(hid) or {},
         "dag": mapping(ws, "dags").get(hid),
+        "tail_choices": mapping(ws, "tail_choices").get(hid) or {},
         "program": program.model_dump(mode="json") if program else {},
         "decision_rule": shown or {},
         "interpretation": interpretation(hid, shown, rule["label"]) if shown and rule else [],
@@ -128,6 +145,10 @@ def _robustness(ws: Workspace) -> dict[str, Any]:
                     "program": forks[f["name"]].model_dump(mode="json"),
                 }
                 for f in entry.get("forks") or []
+            ]
+            + [
+                {**f, "program": f["program"].model_dump(mode="json")}
+                for f in adjustment.comparison_forks(ws, hid)
             ],
         }
     return result
@@ -174,6 +195,7 @@ def program_hashes(ws: Workspace) -> list[str]:
         if main is not None:
             found.append(programs.sha(main))
         found += [programs.sha(p) for _, p in programs.fork_programs(ws, h["id"])]
+        found += [programs.sha(f["program"]) for f in adjustment.comparison_forks(ws, h["id"])]
     return sorted(found)
 
 

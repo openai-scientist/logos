@@ -1,7 +1,8 @@
 """Typed reads of the workspace objects of a run, and the one way to write them.
 
 Code writes (the prelude): ``inputs``, ``snapshot``, ``hypotheses``, ``variables``, ``families``,
-``limits``, ``split``, ``validation_sources`` and ``plan_requirements``. The tools write
+``limits``, ``prior_unseals``, ``split``, ``validation_sources`` and
+``plan_requirements``. The tools write
 ``estimands`` (with ``estimand_approval``), ``protocols``, ``dags``, ``programs``,
 ``decision_rules``, ``robustness``, ``external_validation`` and, after a diagnosis,
 ``releases``, ``release_answers``, ``diagnosis`` and ``compile_status``; ``lock_plan`` writes
@@ -44,8 +45,10 @@ LIMIT_FIELDS = (
     "fpr_high",
     "coverage_min",
     "bias_tolerance",
+    "power_mcse_factor",
     "twin_tv_max",
     "twin_corr_max",
+    "tail_ratio_limit",
     "min_main_figures",
     "max_levels",
     "min_cell",
@@ -79,14 +82,13 @@ def hypothesis_of(ws: Workspace, hid: str) -> dict[str, Any] | None:
 
 
 def diagnosis_alpha(ws: Workspace, hid: str) -> float:
-    """The level the design diagnosis tests ``hid`` at: the primary at alpha, a secondary at alpha
-    divided by the number of secondary hypotheses (the conservative Bonferroni bound of the Holm
-    correction the secondaries are tested with)."""
+    """The level the design diagnosis tests ``hid`` at: alpha divided by the number of hypotheses
+    of the family, the level of the worst step of the Holm correction every hypothesis is tested
+    with. A rule stores the nominal alpha."""
     alpha = limits_of(ws).alpha
-    hypothesis = hypothesis_of(ws, hid)
-    if hypothesis is None or hypothesis["primary"]:
+    if hypothesis_of(ws, hid) is None:
         return alpha
-    return alpha / sum(1 for h in hypotheses_of(ws) if not h["primary"])
+    return alpha / len(hypotheses_of(ws))
 
 
 def variables_of(ws: Workspace) -> dict[str, dict[str, Any]]:
@@ -102,6 +104,21 @@ def split_kind(ws: Workspace) -> str:
     return str(split_of(ws).get("kind") or "none")
 
 
+#: What the researcher said of the data they have seen. ``recorded`` holds their words,
+#: ``none_seen`` their statement that they saw nothing, ``not_recorded`` that no reply exists.
+PRIOR_STATUSES = ("recorded", "none_seen", "not_recorded")
+NOT_ASKED = "the researcher was not asked, or did not reply"
+
+
+def prior_knowledge_of(ws: Workspace) -> dict[str, Any]:
+    """The researcher's reply about the data they have already seen. Without a reply the plan
+    says the knowledge is not recorded; an agent's text is never a reply."""
+    stored = ws.get("prior_knowledge")
+    if stored is None:
+        return {"status": "not_recorded", "text": "", "reason": NOT_ASKED}
+    return dict(stored)
+
+
 def validation_sources_of(ws: Workspace) -> list[dict[str, Any]]:
     return list(ws.get("validation_sources") or [])
 
@@ -112,7 +129,8 @@ def release_log(ws: Workspace) -> list[dict[str, Any]]:
 
 def shown_levels(ws: Workspace, name: str) -> dict[str, Any] | None:
     """The released column of ``name`` (``levels`` with counts, ``merged``) from a release of that
-    column alone over all rows; None when no such release exists."""
+    column alone (over the rows the releases read: every row outside the confirmation part, or
+    every row when the run has no split); None when no such release exists."""
     for entry in release_log(ws):
         if entry["columns"] == [name] and not entry["population"]:
             column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {})

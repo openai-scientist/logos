@@ -102,7 +102,7 @@ def _hypothesis(
             "population": "Professional developers who answered the survey",
             "exposure": {"variable": exposure, "contrast": contrast},
             "outcome": {"variable": outcome, "transform": transform},
-            "intercurrent": {"strategy": "while on treatment", "note": "No change of arrangement"},
+            "intercurrent": {"strategy": "while_on_treatment", "note": "No change of arrangement"},
             "effect_measure": "mean_difference",
             "summary_measure": "difference in means",
         },

@@ -8,6 +8,7 @@ from logos_experiment_design.tools.diagnosis import RUN_DIAGNOSIS, diagnosis_too
 from logos_experiment_design.tools.estimands import estimand_tools
 from logos_experiment_design.tools.levels import SHOW_LEVELS, VARIABLE_ROWS, levels_tools
 from logos_experiment_design.tools.lock import lock_tools
+from logos_experiment_design.tools.prior import RECORD_PRIOR_KNOWLEDGE, prior_tools
 from logos_experiment_design.tools.program import SET_PROGRAM, program_tools
 from logos_experiment_design.tools.protocol import SET_PROTOCOL, protocol_tools
 from logos_experiment_design.tools.robustness import SET_ROBUSTNESS, robustness_tools
@@ -26,6 +27,7 @@ ACTIONS = {
         SET_ROBUSTNESS,
         SET_EXTERNAL_VALIDATION,
         RUN_DIAGNOSIS,
+        RECORD_PRIOR_KNOWLEDGE,
     )
 }
 
@@ -41,5 +43,6 @@ def design_tools() -> list[HarnessTool]:
         *robustness_tools(),
         *validation_tools(),
         *diagnosis_tools(),
+        *prior_tools(),
         *lock_tools(),
     ]

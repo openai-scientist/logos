@@ -29,17 +29,26 @@ def turn(*calls: tuple[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]
     return list(calls)
 
 
+# the margin code can compute (H1, H3) is the convention the researcher keeps; the log of pay (H2)
+# has none, so the model proposes it
+CONVENTION_RULES = [
+    {k: v for k, v in r.items() if k != "sesoi"} | {"sesoi_source_kind": "convention"}
+    if r["hypothesis_id"] != "H2"
+    else r
+    for r in world.RULES
+]
+
 # contract item -> for each repair task of that item, the tool calls of each turn
 SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
     "estimands": [[turn(("show_levels", world.LEVELS), ("define_estimands", world.ESTIMANDS))]],
     "protocols": [[turn(*(("set_protocol", p) for p in world.PROTOCOLS))]],
     "adjustment": [[turn(("set_dag", world.DAG))]],
     "programs": [[turn(*(("set_program", p) for p in world.PROGRAMS))]],
-    "decision_rules": [[turn(*(("set_decision_rule", r) for r in world.RULES))]],
+    "decision_rules": [[turn(*(("set_decision_rule", r) for r in CONVENTION_RULES))]],
     "robustness": [[turn(*(("set_robustness", r) for r in world.ROBUSTNESS))]],
     "design_diagnosis": [[turn(("run_diagnosis", {}))]],
     "external_validation": [[turn(*(("set_external_validation", v) for v in world.VALIDATION))]],
-    "lock": [[turn(("lock_plan", {}))]],
+    "lock": [[turn(("record_prior_knowledge", {}), ("lock_plan", {}))]],
 }
 
 
@@ -110,8 +119,11 @@ def create_inputs(h: EngineHarness, snapshot: dict[str, Any] | None = None) -> d
     return {"params": params, "artifacts": refs}
 
 
-async def drive(h: EngineHarness, policy: dict[str, Any]) -> tuple[dict[str, Any], int]:
-    """Approve every question the run asks until it ends; its last state and the question count."""
+async def drive(
+    h: EngineHarness, policy: dict[str, Any], questions: list[tuple[str, int]] | None = None
+) -> tuple[dict[str, Any], int]:
+    """Approve every question the run asks until it ends; its last state and the question count.
+    ``questions`` collects each question's text and the number of review events before it."""
     run = await h.create("light", inputs=create_inputs(h), permission_policy=policy)
     asked = 0
     for _ in range(900):
@@ -119,6 +131,9 @@ async def drive(h: EngineHarness, policy: dict[str, Any]) -> tuple[dict[str, Any
         if state["phase"] in ("published", "failed", "cancelled"):
             break
         if state["phase"] == "awaiting_researcher":
+            if questions is not None:
+                reviews = len(h.platform.of_type("experiment_design.review"))
+                questions.append((state["open_gate"]["prompt"], reviews))
             answered = await h.answer(
                 run, state["open_gate"]["gate_id"], action="answer", option_id="approve"
             )
@@ -147,7 +162,11 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     async with h:
         state, asked = await drive(h, PRESENT)
     assert state["phase"] == "published", state
-    assert asked == 2  # the estimands and the lock
+    # the estimands, the margin of the three hypotheses (the computed convention of two, the
+    # researcher's own value of the one with a transformed outcome), the permission to ask and the
+    # question of what the researcher has seen,
+    # the lock
+    assert asked == 7
     states = last_states(h)
     assert len(states) == 9 and set(states.values()) == {"green"}, states
     files = uploaded(h)
@@ -166,6 +185,9 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     assert meta.primary and meta.schema_id == names.EXP_PLAN and meta.metadata["gaps"] == []
     plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
     assert plan_bytes.decode() == render_sap(plan) == files["sap.md"][1].decode()
+    # the reply of the researcher is in every plan item and in the preregistration
+    assert {h["prior_knowledge"]["status"] for h in plan.hypotheses} == {"none_seen"}
+    assert "none of the data values" in files["preregistration.md"][1].decode()
     index = json.loads(files["experiment_index.json"][1])
     assert index["plan_sha256"] == hashlib.sha256(plan_bytes).hexdigest()
     assert [e["experiment_id"] for e in index["experiments"]] == ["H1-main", "H2-main", "H3-main"]
@@ -175,7 +197,7 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     assert render_sap(plan) == render_sap(AnalysisPlan.model_validate(plan.model_dump()))
 
 
-async def test_the_methodologist_reviews_the_plan_and_a_blocking_finding_is_a_known_risk(
+async def test_the_plan_is_reviewed_before_the_lock_question_and_a_blocking_finding_is_kept(
     tmp_path,
 ):
     h, model = await start(tmp_path)
@@ -192,10 +214,18 @@ async def test_the_methodologist_reviews_the_plan_and_a_blocking_finding_is_a_kn
             }
         ]
     }
+    questions: list[tuple[str, int]] = []
     async with h:
-        state, _ = await drive(h, PRESENT)
+        state, _ = await drive(h, PRESENT, questions)
         assert state["phase"] == "published", state
         gaps = uploaded(h)["exp_plan.md"][0].metadata["gaps"]
+    # the lock question is the last one; the review event and the finding came before it
+    lock_prompt, reviews_before = questions[-1]
+    assert reviews_before == 1
+    assert "the estimand answers another question" in lock_prompt
+    assert all("the estimand answers another question" not in p for p, _ in questions[:-1])
+    # one review only: the final step skips the version the question covered
+    assert len(model.reviewed) == 1
     [path] = list(h.runs_root.rglob("review.json"))
     review = json.loads(path.read_text(encoding="utf-8"))
     [finding] = review["findings"]
@@ -209,8 +239,9 @@ async def test_the_twin_is_outcome_blind_and_the_releases_are_logged(tmp_path):
     h, _ = await start(tmp_path)
     async with h:
         await drive(h, PRESENT)
-    # one table job releases the level labels, one asks for every release of the diagnosis
-    assert len(h.platform.jobs) == 2
+    # one table job releases the level labels, one the spread of the outcome the margin question
+    # shows, one asks for every release of the diagnosis
+    assert len(h.platform.jobs) == 3
     for job in h.platform.jobs:
         for call in job.table.calls:
             assert call.op == "relations"
@@ -220,7 +251,9 @@ async def test_the_twin_is_outcome_blind_and_the_releases_are_logged(tmp_path):
     assert log[0]["columns"] == ["RemoteWork"] and log[0]["population"] == []
     assert [r["columns"] for r in log[:2]] == [["RemoteWork"], ["AISelect"]]
     assert log[0]["job_id"] == log[1]["job_id"]
-    assert all(r["job_id"] == log[2]["job_id"] for r in log[2:])
+    # the marginal spread of the outcome of the margin question, then the diagnosis
+    assert log[2]["columns"] == ["JobSat"] and log[2]["job_id"] != log[3]["job_id"]
+    assert all(r["job_id"] == log[3]["job_id"] for r in log[3:])
 
 
 async def test_two_renders_of_the_locked_plan_are_identical_across_runs(tmp_path):

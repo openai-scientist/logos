@@ -33,12 +33,14 @@ from logos_engine import EngineSpec
 from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
 
 from logos_experiment_design import handoff, names
+from logos_experiment_design.checkpoints import CHECKPOINTS
 from logos_experiment_design.guards import GUARDS
 from logos_experiment_design.items import CONTRACT
 from logos_experiment_design.prelude import PRELUDE
-from logos_experiment_design.review import METHODOLOGIST, OBJECT
+from logos_experiment_design.review import METHODOLOGIST, OBJECT, snapshot_guard
 from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import ACTIONS, design_tools
+from logos_experiment_design.tools.lock import LOCK_PLAN
 
 ENGINE_KEY = names.ENGINE_KEY
 
@@ -62,8 +64,11 @@ with read_object only the objects the item at hand needs; contract_status tells 
   labels it returned. define_estimands defines the estimand of every hypothesis in one call (the
   researcher approves it): population, exposure variable with its contrast (a numeric scale
   exposure takes "per unit"; a categorical exposure takes [reference, comparison], two different
-  levels), outcome variable with its transform (log or none), the handling of intercurrent
-  events (strategy and note), the effect_measure and the summary measure. The
+  levels), outcome variable with its transform (log or none), the strategy for events after the
+  exposure (intercurrent.strategy is one of treatment_policy, hypothetical, composite_variable,
+  while_on_treatment, principal_stratum, or no_event_recorded when the table records no event after
+  the exposure; the note says which events, or why none), the effect_measure and the summary
+  measure. The
   effect_measure is the metric of the effect and the scale of the SESOI. Each family produces
   one metric: mean_difference (mean difference), a12_minus_half (rank difference), eta_squared
   (anova), epsilon_squared (kruskal), linear_coefficient (linear regression), log_odds_ratio
@@ -80,11 +85,26 @@ with read_object only the objects the item at hand needs; contract_status tells 
   target trial it emulates (eligibility, treatment_strategies, assignment, time_zero, follow_up,
   outcome, causal_contrast, assumptions); an association claim states population, variables,
   summary; a prediction claim states population, predictors, outcome, performance. A causal claim
-  has no exposure or covariate measured after the outcome (time axis after).
+  has no exposure or covariate measured after the outcome (time axis after). Write time_zero as the
+  point where eligibility is met and assignment is made, before the outcome is counted: code only
+  checks that it is present, and the Methodologist reads it against the time order of the exposure
+  in the dictionary.
 - Causal diagrams: every causal claim has a diagram (set_dag). The adjustment set is measured,
   holds no descendant of the exposure and blocks every backdoor path from the exposure to the
   outcome; code checks it by d-separation. The covariates of the program are exactly the
-  adjustment set.
+  adjustment set. The diagram draws every confounder the hypothesis names, with an edge into the
+  exposure and a path to the outcome that does not go through the exposure, and the outcome
+  descends from the exposure. A confounder the dataset lacks stays a node with measured false:
+  name it in residual_confounders and code states the residual confounding in the plan. Code
+  warns of an instrument in the adjustment set and states when the data cannot show time zero.
+  When a residual confounder is declared or the table does not show time zero, code states in the
+  plan that the target trial emulation does not hold and that the estimate is an adjusted
+  association. A
+  variable that a population filter holds at one value is not a covariate: the adjustment set
+  keeps it and the program leaves it out. For a claim that is not causal, the covariates of the
+  program are exactly the covariates the hypothesis names (less a variable a population filter
+  holds at one value), and a family that adjusts is chosen when it names any; never call
+  set_program with fewer.
 - Programs: set_program picks a registry family from "families" for each hypothesis; only registry
   families exist, and Analyst code is not available. When no family fits, call cannot_repair. The
   dictionary lists no levels: call show_levels for a categorical variable before you name a
@@ -102,12 +122,15 @@ with read_object only the objects the item at hand needs; contract_status tells 
   reference level and the estimand's contrast levels. Never binarize the exposure, or collapse its
   contrast levels, when the estimand's contrast names two levels: the transform renames them and the
   program no longer computes. Ordinal regression with many covariate levels is slow and may not
-  finish inside the diagnosis time cap: keep the covariates few. Code takes the exposure and outcome
-  from the estimand. Every plan requirement of the snapshot on a program variable that is no outcome
-  becomes a population filter; a requirement on an outcome is never a filter (code records it in the
-  plan as a limitation). Every population requirement of the snapshot's question map
+  finish inside the diagnosis time cap: prefer few covariates. A heavy-tailed numeric exposure or
+  outcome needs a log transform or a tail_choices entry of set_program that says why it stays on
+  its raw scale. Code takes the exposure and outcome from the estimand. Every plan requirement of
+  the snapshot on a program variable that is no outcome becomes a population filter; a requirement
+  on an outcome is never a filter (code records it in the plan as a limitation). Every population
+  requirement of the snapshot's question map
   ("population_requirements") becomes a population filter on its column in every program, with
-  the levels the population names. Logistic, ordinal and multinomial regression, which may not
+  the levels the population names; one on a column with no levels is a limitation code states in
+  the plan. Logistic, ordinal and multinomial regression, which may not
   converge, declare a not_converged fallback. A family that needs a number as the outcome refuses a
   column whose measure is ordinal: add the transform {"kind": "scale_mean", "variables": ["X"],
   "into":
@@ -121,30 +144,63 @@ with read_object only the objects the item at hand needs; contract_status tells 
   coefficient in outcome units; logistic and ordinal regression in log odds ratio; rank
   difference as a probability minus one half; anova and kruskal as shares of variance;
   correlations as r), so state it on that scale. set_decision_rule names the metric. sesoi_source
-  must describe the value on that metric (half a point is 0.5 only for a difference in outcome
+  should describe the value on that metric (half a point is 0.5 only for a difference in outcome
   units, not for a log odds ratio). A bounded metric has bounds no data reaches, and the SESOI lies
   strictly inside them: a12_minus_half in (-0.5, 0.5), pearson_r, spearman_rho and
   difference_of_proportions in (-1, 1), cramers_v, eta_squared and epsilon_squared in (0, 1). The
-  SESOI is above zero and states its source; the direction equals the
+  SESOI is above zero and states its source. sesoi_source_kind is one of literature, instrument,
+  researcher or convention; sesoi_source says why in words. The kind literature needs a
+  sesoi_card_id of a card the hypothesis cites (the hypothesis stage's card ids). The kind
+  instrument needs an outcome that is an ordered or bounded numeric scale in outcome units
+  (mean_difference or linear_coefficient, no transform of the outcome), where the scale itself
+  gives the meaning, as one point of a 0 to 10 scale. The kinds instrument and researcher both
+  need a recorded reply: code asks the researcher, in plain words with the scale of the outcome
+  (the share of its released standard deviation), to confirm your value, and asks once for one
+  value of one hypothesis whatever the kind. A reply that code applied by itself does not count:
+  the kind researcher is then refused, and the kind instrument is kept with a limitation that
+  nobody confirmed the value. The kind convention takes no sesoi: code releases the spread of the
+  outcome (and of a numeric exposure for a slope), computes a generic small effect (0.2 times the
+  released spread of the outcome in outcome units, over the released spread of a numeric exposure
+  for a slope, or the conventional small effect of the metric), refuses a number you pass, and
+  refuses a metric without a defensible convention; it says nothing about the field. Code asks the
+  researcher once per value and hypothesis to keep it. A yes keeps it. A no is refused; then
+  propose the researcher's own value with the kind researcher. With no researcher present the
+  value is kept and the plan states that nobody confirmed it. While code can compute the
+  convention value, the kinds researcher and instrument are refused until the researcher has
+  declined that value: call the kind convention first. Where it cannot be computed (a
+  transformed or non-numeric outcome, a metric without a convention) they work as before. The SESOI
+  is above zero; the direction equals the
   hypothesis's prediction ("> 0", "< 0", "!= 0", or "≈ 0" for no effect beyond the SESOI). The
-  label is exploratory exactly when the diagnosed power at the SESOI is below min_power;
-  run_diagnosis tells which label each hypothesis must have. A new SESOI, a new direction or a new
+  label is exploratory exactly when run_diagnosis names a label limit: the diagnosed power at the
+  SESOI is below min_power, it clears min_power by less than power_mcse_factor Monte Carlo errors,
+  or a numeric column of the twin has a spread that differs from the release by more than
+  twin_sd_max. The label speaks of power only: the twin holds no confounding. run_diagnosis
+  tells which label each hypothesis must have, and shows the power at half and double the SESOI
+  for a two-group comparison. A new SESOI, a new direction or a new
   program needs a new diagnosis.
 - Robustness: at least one fork per hypothesis that computes on the twin, a negative control that
   is a dictionary column and no outcome of any hypothesis (or the reason there is none), the
   confounding E-value sensitivity analysis for a causal claim, and a complete-case note. Every
   fork is compiled on the main program's population (the twin holds only those rows), so a fork
   cannot widen the population: its filter on the exposure keeps no level the main program drops.
+  Code adds two comparison forks, no_adjustment and wide_adjustment, to every hypothesis whose
+  family adjusts for covariates: do not write them, and give your own forks other changes. They
+  show how the estimate moves under other adjustment sets and never decide the verdict.
 - Design diagnosis: run_diagnosis builds a twin from aggregates the data host releases, then
-  measures planted-effect recovery, the permutation false-positive rate, power at the SESOI, bias,
-  coverage and the golden output. The primary hypothesis is diagnosed at alpha, each secondary at
-  alpha divided by the number of secondary hypotheses (the Bonferroni bound of the Holm level). For
+  measures planted-effect recovery, the permutation false-positive rate, power at the SESOI, bias
+  (which counts against the plan only past its tolerance by more than power_mcse_factor Monte Carlo
+  errors),
+  coverage and the golden output. Every hypothesis is diagnosed at alpha divided by the number
+  of hypotheses of the family (the level of the worst Holm step). For
   "≈ 0" the power is the share of null twins whose 95 % interval lies inside minus to plus the
   SESOI, and the false-positive rate (inside the band with the effect at the SESOI) may not
   exceed fpr_high. A program whose estimate has no interval (multinomial regression) is diagnosed
   on power and false-positive rate only. The twin is outcome-blind: you never ask for a relation
   with an outcome, and the tool never does. run_diagnosis returns the stored diagnosis, computing
-  nothing, when the program and the decision rule have not changed. A diagnosis stopped at its
+  nothing, when the program and the decision rule have not changed. Releases read only the rows
+  outside the confirmation part; when the run has no split they read every row, and then
+  run_diagnosis refuses a second population of an outcome that was already released over another
+  one: keep the population of the earlier release. A diagnosis stopped at its
   time cap or below the counts the limits name is not met; make the program cheaper (fewer
   covariates or levels, or a cheaper family).
 - External validation: with a validation source, each hypothesis maps the variables of its
@@ -153,8 +209,11 @@ with read_object only the objects the item at hand needs; contract_status tells 
   validation (code records it). When the exposure, the outcome or a filter variable of a
   hypothesis has no counterpart in the source, the hypothesis needs no external validation, and an
   entry for it is ignored and left out of the plan.
-- Lock: lock_plan is the researcher's action. Code builds the figure slots, the renders and the
-  rehearsal and checks them first. After the lock no tool changes the plan.
+- Lock: call record_prior_knowledge once before lock_plan: code asks the researcher what they have
+  already seen of this data, you pass no text, and lock_plan is refused until it has run. The plan
+  states the reply, or that none was recorded. lock_plan is the researcher's action. Code builds the
+  figure slots, the renders and the rehearsal and checks them first. After the lock no tool changes
+  the plan.
 
 When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item, say
 so with cannot_repair. Finish when the item you were given is met."""
@@ -167,24 +226,29 @@ def _version() -> str:
         return "0+unknown"
 
 
-def build_spec() -> EngineSpec:
-    harness = HarnessSpec(
+def harness_spec() -> HarnessSpec:
+    return HarnessSpec(
         engine_key=ENGINE_KEY,
         repair_turns=20,
+        # the answers of the releases: read by code only, so no agent reads an aggregate directly
+        hidden=frozenset({"release_answers"}),
         version=_version(),
         contract=CONTRACT,
         prelude=PRELUDE,
         tools=design_tools(),
         actions=ACTIONS,
-        guards=GUARDS,
+        checkpoints=CHECKPOINTS,
+        # the snapshot guard runs last: it saves the plan only for a lock the other guards allow
+        guards=[*GUARDS, snapshot_guard],
         reviewers=[METHODOLOGIST],
         system_prompt=SYSTEM_PROMPT,
         # The Platform seals the exact bytes of the plan; the experiment index names them by hash.
         handoff=(names.EXP_PLAN_FILE, names.EXP_PLAN),
         build_handoff=handoff.build_exp_plan,
-        input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET, PLATFORM_DATASET],
+        input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET, names.HYPOTHESES, PLATFORM_DATASET],
         settings_model=ExperimentDesignSettings,
         review_object=OBJECT,
+        reviewed_actions={LOCK_PLAN: OBJECT},
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
         outputs=[
             (names.EXPERIMENT_INDEX_FILE, names.EXPERIMENT_INDEX, handoff.build_experiment_index),
@@ -197,4 +261,7 @@ def build_spec() -> EngineSpec:
             (names.DESIGN_DIAGNOSIS_FILE, names.DESIGN_DIAGNOSIS, handoff.build_design_diagnosis),
         ],
     )
-    return to_engine_spec(harness)
+
+
+def build_spec() -> EngineSpec:
+    return to_engine_spec(harness_spec())

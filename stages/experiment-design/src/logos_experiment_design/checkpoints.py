@@ -1,0 +1,102 @@
+"""The words of each question the researcher meets in the experiment design stage."""
+
+from logos_engine.harness import Checkpoint
+
+CHECKPOINTS: dict[str, Checkpoint] = {
+    "experiment_design.define_estimand": Checkpoint(
+        decides="Say exactly what effect each hypothesis will measure.",
+        why="The estimand is the precise question the analysis answers: who, what is compared, "
+        "what outcome, and on which scale the effect is reported.",
+        if_approved="The definitions are saved. Programs, the rules for a decision and the lock "
+        "are built on them.",
+        risk="If an estimand does not match the question you care about, the plan can be sound "
+        "and still answer a different question.",
+    ),
+    "experiment_design.set_protocol": Checkpoint(
+        decides="Write the study protocol of one hypothesis.",
+        why="The protocol states the design of the study before any result is seen. A causal "
+        "claim also states the trial it imitates.",
+        if_approved="The protocol is saved with the plan.",
+        risk="A protocol that leaves out a bias, such as a variable measured after the outcome, "
+        "can make a result look more causal than it is.",
+    ),
+    "experiment_design.set_dag": Checkpoint(
+        decides="Draw the causal diagram of a causal hypothesis and name what to adjust for.",
+        why="The diagram says which variables must be held fixed to separate the effect from "
+        "other causes.",
+        if_approved="The diagram and the adjustment set are saved. The analysis must then adjust "
+        "for exactly that set.",
+        risk="A missing arrow or a wrong adjustment set leaves a bias in the result, and the "
+        "analysis cannot see it.",
+    ),
+    "experiment_design.show_levels": Checkpoint(
+        decides="Show the category labels of some columns, with counts.",
+        why="A program must name a category, such as a reference group, and the data dictionary "
+        "does not list them.",
+        if_approved="The data host releases the labels and counts of the rows outside the "
+        "confirmation part. Categories held by few rows are merged and not shown.",
+        risk="Labels and counts leave the data host. They can hint at who is in a small group.",
+    ),
+    "experiment_design.variable_rows": Checkpoint(
+        decides="Look up the dictionary rows of some columns.",
+        why="The meaning, type and unit of a column guide how a program uses it.",
+        if_approved="The rows are read from the data dictionary. Nothing is changed.",
+        risk="None beyond the cost of reading; no data row is shown.",
+    ),
+    "experiment_design.set_program": Checkpoint(
+        decides="Choose the statistical method that analyses one hypothesis.",
+        why="The method, its covariates and its filters decide what number the analysis reports "
+        "and what it means.",
+        if_approved="The method is saved. Code takes the exposure and outcome from the estimand "
+        "and fills in the rest.",
+        risk="A method that does not fit the data gives a number that looks sound but is not.",
+    ),
+    "experiment_design.set_decision_rule": Checkpoint(
+        decides="Set the rule that turns a result into a verdict for one hypothesis.",
+        why="The rule rests on the smallest effect that would matter. Fixing it now, before any "
+        "result, stops the verdict from being bent to fit the data.",
+        if_approved="The rule is saved. The verdict later comes from this rule alone.",
+        risk="A size that is too small calls trivial effects important, and one that is too "
+        "large calls real effects unimportant.",
+    ),
+    "experiment_design.set_robustness": Checkpoint(
+        decides="Choose how a result will be stress-tested.",
+        why="A result that holds only under one setting is fragile. Variants and a control "
+        "column show how far it holds.",
+        if_approved="The variants, the control and the missing-data note are saved with the plan.",
+        risk="A weak set of tests can make a fragile result look robust.",
+    ),
+    "experiment_design.set_external_validation": Checkpoint(
+        decides="Pair the variables of a hypothesis with the columns of the validation source.",
+        why="A second source can check whether the result also holds elsewhere, but only if the "
+        "columns measure the same things.",
+        if_approved="The pairing is saved. The validation runs after the main result.",
+        risk="A pair that measures different things makes the validation mean little.",
+    ),
+    "experiment_design.run_diagnosis": Checkpoint(
+        decides="Test whether each program can find an effect of the planted size.",
+        why="A program that cannot recover a known effect, or that flags effects that are not "
+        "there, should be fixed before the plan is locked.",
+        if_approved="Code runs the programs on a stand-in built only from released summaries, "
+        "not from your rows. It can take minutes.",
+        risk="A stand-in is only an approximation of your data, so a good diagnosis does not "
+        "guarantee a good result.",
+    ),
+    "experiment_design.record_prior_knowledge": Checkpoint(
+        decides="Say what you have already seen of this data.",
+        why="What you saw before the plan can bear on the analysis. Reviewers of the study need to "
+        "know it, and only you can say it.",
+        if_approved="You are asked once, in your own words. Your reply is written in the plan and "
+        "in the preregistration.",
+        risk="If you leave it out, the plan says the prior knowledge is not recorded, and a reader "
+        "cannot rule out that the analysis followed what you had seen.",
+    ),
+    "experiment_design.lock_plan": Checkpoint(
+        decides="Lock the whole analysis plan.",
+        why="Once locked, the plan is fixed before any result is seen. This is what makes the "
+        "later verdicts honest.",
+        if_approved="The plan, the programs and the expected outputs are pinned. A later change "
+        "is a recorded departure from the plan.",
+        risk="A flaw in the plan stays in every result. Read the plan before you lock it.",
+    ),
+}

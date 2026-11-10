@@ -30,6 +30,7 @@ _HYPOTHESIS_FIELDS = (
     "draft_estimand",
     "confounders",
     "sesoi_suggestion",
+    "evidence_trail",
     "prior_effect_range",
     "falsification",
 )
@@ -42,7 +43,8 @@ def _read[M: (DatasetSnapshot, HypothesisSet)](
     if file is None:
         raise StepError(
             INVALID_PARAMS,
-            f"The run needs {what} as an input ({schema}). Run the {stage} stage first.",
+            f"The run needs {what} as an input ({schema}). Run the {stage} stage first, or "
+            "finish it if it ended without this object.",
         )
     try:
         return model.model_validate(json.loads(file.path.read_bytes()))
@@ -145,12 +147,21 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         Actor.code,
     )
     put(ws, "limits", {name: getattr(ctx.settings, name) for name in LIMIT_FIELDS}, Actor.code)
+    put(
+        ws,
+        "prior_unseals",
+        [p.model_dump(mode="json") for p in ctx.request.inputs.prior_unseals],
+        Actor.code,
+    )
     split = dict(body["split"] or {})
     put(
         ws,
         "split",
-        {k: split.get(k) for k in ("kind", "fractions", "sizes", "n_complete", "mask_digest")}
-        | {"required_n": split.get("required_n")},
+        {
+            k: split.get(k)
+            for k in ("kind", "fractions", "sizes", "n_complete", "mask_digest", "method")
+        }
+        | {"required_n": split.get("required_n"), "unit_column": split.get("unit_column")},
         Actor.code,
     )
     put(
@@ -165,14 +176,24 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         (body["cleaning_recipe"] or {}).get("plan_requirements") or [],
         Actor.code,
     )
+    # A column with no levels (an identifier, a measured number) cannot name a population by a
+    # filter: the requirement becomes a limitation that the plan states.
+    measures = {row["column"]: row.get("measure") for row in body["dictionary"] or []}
+    population = [
+        {"column": row["column"], "requirement": row["requirement"]}
+        for row in body["question_map"] or []
+        if row.get("kind") == "population" and row.get("column")
+    ]
     put(
         ws,
         "population_requirements",
-        [
-            {"column": row["column"], "requirement": row["requirement"]}
-            for row in body["question_map"] or []
-            if row.get("kind") == "population"
-        ],
+        [r for r in population if measures.get(r["column"]) != "scale"],
+        Actor.code,
+    )
+    put(
+        ws,
+        "population_limitations",
+        [r for r in population if measures.get(r["column"]) == "scale"],
         Actor.code,
     )
 

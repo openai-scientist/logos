@@ -9,6 +9,7 @@ from logos_engine.harness import Actor
 from pydantic import ValidationError
 
 from logos_experiment_design import items
+from logos_experiment_design.plan import _hypothesis
 from logos_experiment_design.tools.validation import validation_problems
 from logos_experiment_design.workspace import put
 from tests.support import world
@@ -113,6 +114,100 @@ def test_set_dag_stores_a_sound_diagram(fresh):
     ctx, ws = fresh
     assert call(ctx, ws, "set_dag", **world.DAG)["ok"]
     assert ws.get("dags")["H1"]["adjustment_set"] == world.COVARIATES
+
+
+def test_set_dag_refuses_a_diagram_that_drops_the_confounders_the_hypothesis_names(fresh):
+    ctx, ws = fresh
+    bare = {**world.DAG, "edges": [["RemoteWork", "JobSat"]], "adjustment_set": []}
+    refused = call(ctx, ws, "set_dag", **bare)["error"]
+    assert refused.startswith("H1: the hypothesis names") and "does not draw it as one" in refused
+    assert ws.get("dags") is None
+    unknown = {**bare, "nodes": bare["nodes"][:2]}
+    assert "does not draw it" in call(ctx, ws, "set_dag", **unknown)["error"]
+
+
+def test_set_dag_refuses_a_diagram_with_no_effect_to_estimate(fresh):
+    ctx, ws = fresh
+    no_effect = {**world.DAG, "edges": [], "adjustment_set": []}
+    assert "does not descend from the exposure" in call(ctx, ws, "set_dag", **no_effect)["error"]
+
+
+def _with_unmeasured_confounder(ws):
+    """H1 names SocialStatus as a confounder; the dataset does not have it."""
+    hypotheses = copy.deepcopy(ws.get("hypotheses"))
+    hypotheses[0]["confounders"].append({"name": "SocialStatus", "card_ids": ["C1"]})
+    ws.put("hypotheses", hypotheses, Actor.code)
+    return {
+        **world.DAG,
+        "nodes": [*world.DAG["nodes"], {"name": "SocialStatus", "measured": False}],
+        "edges": [*world.DAG["edges"], ["SocialStatus", "RemoteWork"], ["SocialStatus", "JobSat"]],
+    }
+
+
+def test_an_unmeasured_confounder_locks_as_a_stated_partial_adjustment(fresh):
+    ctx, ws = fresh
+    dag = _with_unmeasured_confounder(ws)
+    refused = call(ctx, ws, "set_dag", **dag)["error"]
+    assert "backdoor path" in refused and "residual_confounders" in refused
+    result = call(ctx, ws, "set_dag", **dag, residual_confounders=["SocialStatus"])
+    assert result["ok"] and result["residual_confounders"] == ["SocialStatus"]
+    stored = ws.get("dags")["H1"]
+    (residual,) = [i for i in stored["limitations"] if i["kind"] == "residual_confounding"]
+    assert "SocialStatus" in residual["text"] and "not measured" in residual["text"]
+    call(ctx, ws, "set_program", **world.PROGRAMS[0])
+    assert items.check_adjustment(ws).ok
+
+
+def test_a_declared_residual_that_does_not_cause_the_outcome_is_not_a_named_confounder(fresh):
+    ctx, ws = fresh
+    dag = _with_unmeasured_confounder(ws)
+    dag["edges"] = [e for e in dag["edges"] if e != ["SocialStatus", "JobSat"]]
+    dag["edges"].append(["SocialStatus", "RemoteWork"])
+    refused = call(ctx, ws, "set_dag", **dag, residual_confounders=["SocialStatus"])["error"]
+    assert "does not draw it as one" in refused
+
+
+def test_set_dag_warns_of_an_instrument_in_the_adjustment_set(fresh):
+    ctx, ws = fresh
+    dag = {
+        **world.DAG,
+        "nodes": [*world.DAG["nodes"], {"name": "AISelect", "measured": True}],
+        "edges": [*world.DAG["edges"], ["AISelect", "RemoteWork"]],
+        "adjustment_set": [*world.COVARIATES, "AISelect"],
+    }
+    result = call(ctx, ws, "set_dag", **dag)
+    assert result["ok"]
+    (warning,) = [t for t in result["limitations"] if "instrument" in t]
+    assert "'AISelect'" in warning and "VanderWeele 2019" in warning
+    assert call(ctx, ws, "set_dag", **world.DAG)["ok"]
+    kinds = [i["kind"] for i in ws.get("dags")["H1"]["limitations"]]
+    assert "instrument_adjusted" not in kinds
+
+
+def _time_axis(ws, column, axis):
+    variables = copy.deepcopy(ws.get("variables"))
+    for row in variables:
+        if row["column"] == column:
+            row["time_axis"] = axis
+    ws.put("variables", variables, Actor.code)
+
+
+def test_the_plan_states_a_time_zero_the_data_cannot_show(fresh):
+    ctx, ws = fresh
+    assert call(ctx, ws, "set_dag", **world.DAG)["ok"]
+    # the exposure is recorded before the outcome: time zero can be shown
+    assert ws.get("dags")["H1"]["limitations"] == []
+    _time_axis(ws, "RemoteWork", "concurrent")
+    assert items.check_adjustment(ws).reason.endswith("call set_dag again")
+    result = call(ctx, ws, "set_dag", **world.DAG)
+    (zero,) = [i for i in ws.get("dags")["H1"]["limitations"] if i["kind"] == "time_zero_not_shown"]
+    assert (
+        "the exposure RemoteWork is recorded at the same time as the outcome JobSat" in zero["text"]
+    )
+    assert "Time zero cannot be shown" in zero["text"] and zero["text"] in result["limitations"]
+    _time_axis(ws, "RemoteWork", "unknown")
+    call(ctx, ws, "set_dag", **world.DAG)
+    assert "has no known time order with" in ws.get("dags")["H1"]["limitations"][0]["text"]
 
 
 def test_set_dag_checks_the_estimands_exposure_not_the_first_variable_of_the_hypothesis(fresh):
@@ -226,7 +321,37 @@ def test_set_program_makes_a_population_requirement_of_the_question_map_a_filter
             {"variable": "Country", "levels": ["US"]},
         ],
     }
-    assert call(ctx, ws, "set_program", **filtered)["ok"]
+    # Country is now held at one value, so it adjusts for nothing and leaves the covariates
+    refused = call(ctx, ws, "set_program", **filtered)["error"]
+    assert "H1: covariate Country has one value after the population filter" in refused
+    assert "Remove it from the covariates" in refused and ws.get("programs") is None
+    covariates = [c for c in world.COVARIATES if c != "Country"]
+    assert call(ctx, ws, "set_program", **{**filtered, "covariates": covariates})["ok"]
+    # the adjustment set keeps Country: the restriction conditions on it
+    assert call(ctx, ws, "set_dag", **world.DAG)["ok"]
+    assert items.check_adjustment(ws).ok
+
+
+def test_a_population_requirement_on_a_column_with_no_levels_is_a_limitation(tmp_path):
+    snapshot = world.snapshot_dict()
+    identifier = {**snapshot["dictionary"][0], "column": "student_id", "measure": "scale"}
+    snapshot["dictionary"] = [*snapshot["dictionary"], identifier]
+    snapshot["question_map"] = [
+        {"column": "student_id", "kind": "population", "requirement": "Population"},
+        {"column": "Country", "kind": "population", "requirement": "Developers in US"},
+    ]
+    ctx, ws = world.world(tmp_path, snapshot=snapshot)
+    wanted = {"column": "student_id", "requirement": "Population"}
+    assert ws.get("population_limitations") == [wanted]
+    # positive control: a column with levels stays a filter the program must carry
+    assert ws.get("population_requirements") == [
+        {"column": "Country", "requirement": "Developers in US"}
+    ]
+    estimated(ctx, ws)
+    refused = call(ctx, ws, "set_program", **world.PROGRAMS[0])["error"]
+    assert "add a population filter on Country" in refused and "student_id" not in refused
+    stated = _hypothesis(ws, ws.get("hypotheses")[0])
+    assert stated["population_limitations"] == [wanted]
 
 
 def test_a_plan_requirement_on_an_outcome_is_not_a_filter_and_a_filter_on_it_is_refused(fresh):
@@ -350,6 +475,16 @@ def test_set_robustness_stores_the_fork_as_a_registry_row(fresh):
     assert fork["role"] == "exploratory" and fork["exposure"] == ["RemoteWork"]
 
 
+def test_a_fork_may_not_take_a_name_code_keeps_for_its_own_forks(fresh):
+    ctx, ws = fresh
+    estimated(ctx, ws)
+    call(ctx, ws, "set_program", **world.PROGRAMS[0])
+    args = copy.deepcopy(world.ROBUSTNESS[0])
+    args["forks"][0]["name"] = "wide_adjustment"
+    result = call(ctx, ws, "set_robustness", **args)
+    assert "code adds the forks named ['wide_adjustment']" in result["error"]
+
+
 def test_a_fork_without_the_score_transform_analyses_the_estimand_outcome(fresh):
     ctx, ws = fresh
     estimated(ctx, ws)
@@ -437,6 +572,7 @@ def small_world(tmp_path):
     ctx, ws = world.world(tmp_path)
     estimated(ctx, ws)
     call(ctx, ws, "set_program", **world.PROGRAMS[2])
+    world.decline_convention(ctx, ws, "H3")
     call(ctx, ws, "set_decision_rule", **world.RULES[2])
     return ctx, ws
 
@@ -453,7 +589,9 @@ def test_run_diagnosis_asks_the_data_host_once_and_never_for_an_outcome_relation
     assert [r["id"] for r in log] == ["release-1", "release-2", "release-3"]
     assert log[2]["op"] == "relations"
     entry = ws.get("diagnosis")["H3"]
-    assert entry["twin"]["releases"] == ["release-3"] and entry["twin"]["n"] == 2400
+    complete = ws.get("release_answers")["release-3"]["complete"]
+    assert complete < 700  # the release read the reserve rows only
+    assert entry["twin"]["releases"] == ["release-3"] and entry["twin"]["n"] == round(4 * complete)
     assert entry["split"]["agrees"] and entry["program_sha256"]
 
 
@@ -470,8 +608,9 @@ def test_run_diagnosis_asks_for_nothing_on_the_outcome_of_another_hypothesis(pla
         for item in request.table.calls:
             related = set(item.args["related"])
             assert not related & {"JobSat", "ConvertedCompYearly"}
-    # the first job released level labels; the second is the diagnosis
-    assert len(ctx.sent) == 2 and len(ctx.sent[1].table.calls) == len(ws.get("releases")) - 2
+    # the first job released level labels, the second the spread of the outcome of the margin
+    # question; the last is the diagnosis
+    assert len(ctx.sent) == 3 and len(ctx.sent[2].table.calls) == len(ws.get("releases")) - 3
 
 
 def test_a_failed_job_is_a_refusal_not_a_crash(tmp_path):
@@ -508,6 +647,7 @@ def test_a_program_that_does_not_compute_on_the_twin_is_named(tmp_path):
     ws.put("programs", {**ws.get("programs"), "H3": row}, Actor.agent)
     same_measure = {**ws.get("estimands")["H3"], "effect_measure": "mean_difference"}
     ws.put("estimands", {**ws.get("estimands"), "H3": same_measure}, Actor.agent)
+    world.decline_convention(ctx, ws, "H3")
     call(ctx, ws, "set_decision_rule", **world.RULES[2])
     result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
     assert result["error"].startswith("H3: the program does not compute on the twin")
@@ -516,6 +656,42 @@ def test_a_program_that_does_not_compute_on_the_twin_is_named(tmp_path):
     assert not red.ok and "H3: family mean_difference compares two exposure levels" in red.reason
     red = items.check_design_diagnosis(ws)
     assert not red.ok and "H3: the program does not compute on the twin" in red.reason
+
+
+def _constant_country_program(ctx, ws):
+    """H1 with a Country filter at one level and Country back among the covariates, as if a
+    stored program slipped past set_program."""
+    estimated(ctx, ws)
+    call(ctx, ws, "show_levels", variables=["Country"])
+    covariates = [c for c in world.COVARIATES if c != "Country"]
+    program = {
+        **world.PROGRAMS[0],
+        "covariates": covariates,
+        "population": [{"variable": "Country", "levels": ["US"]}],
+    }
+    assert call(ctx, ws, "set_program", **program)["ok"]
+    row = ws.get("programs")["H1"]
+    ws.put(
+        "programs",
+        {**ws.get("programs"), "H1": {**row, "covariates": world.COVARIATES}},
+        Actor.agent,
+    )
+    world.decline_convention(ctx, ws, "H1")
+    call(ctx, ws, "set_decision_rule", **world.RULES[0])
+
+
+def test_a_constant_covariate_reads_red_and_the_twin_names_it(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    _constant_country_program(ctx, ws)
+    red = items.check_programs(ws)
+    assert not red.ok and "H1: covariate Country has one value after the population filter" in (
+        red.reason
+    )
+    result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H1"])
+    assert result["error"].startswith("H1: the program does not compute on the twin")
+    assert "(design_invalid)" in result["error"]
+    assert "The covariates Country hold one value" in result["error"]
+    assert "diagnosis" not in ws.names()
 
 
 def test_lock_plan_is_refused_while_an_item_is_open(fresh):
@@ -705,6 +881,7 @@ def test_set_decision_rule_names_the_scale_of_the_sesoi(fresh):
     ctx, ws = fresh
     estimated(ctx, ws)
     call(ctx, ws, "set_program", **world.PROGRAMS[0])
+    world.decline_convention(ctx, ws, "H1")
     result = call(ctx, ws, "set_decision_rule", **world.RULES[0])
     assert result["sesoi_scale"].startswith("the SESOI is read on linear_coefficient of linear")
 
@@ -729,10 +906,12 @@ def test_set_program_refuses_a_family_whose_metric_is_not_the_effect_measure(fre
 def test_set_decision_rule_refuses_a_sesoi_beyond_the_bounds_of_the_metric(fresh):
     ctx, ws = fresh
     estimated(ctx, ws)
+    world.decline_convention(ctx, ws, "H3")
     reached = {**world.RULES[2], "sesoi": 1.0}  # eta_squared lies in (0, 1)
     refused = call(ctx, ws, "set_decision_rule", **reached)["error"]
     assert "cannot be reached on eta_squared" in refused and "strictly between" in refused
     assert call(ctx, ws, "set_decision_rule", **world.RULES[2])["ok"]
+    world.decline_convention(ctx, ws, "H1")
     unbounded = {**world.RULES[0], "sesoi": 5.0}  # linear_coefficient has no bounds
     assert call(ctx, ws, "set_decision_rule", **unbounded)["ok"]
 

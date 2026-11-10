@@ -1,0 +1,176 @@
+"""A release never reads a confirmation row, so no number an agent can learn before the lock
+holds the confirmatory result. Without a split the guard is one population per outcome."""
+
+import pytest
+from logos_engine.harness import Actor
+from logos_engine.harness.loop import _builtins, _ReadArgs
+from logos_tables.relations import relations
+from logos_tables.split import CONFIRMATION, RESERVE, split_labels
+
+from logos_experiment_design import releases
+from logos_experiment_design.engine import harness_spec
+from logos_experiment_design.tools.diagnosis import twin_size
+from tests.support import world
+from tests.support.world import call
+
+FRACTIONS = {"confirmation": 0.8, "reserve": 0.2}
+
+
+def population(level):
+    return [{"variable": "RemoteWork", "levels": [level], "min": None, "max": None}]
+
+
+def mean_of(ws, release):
+    answer = ws.get("release_answers")[release["id"]]
+    return answer["columns"]["JobSat"]["mean"]
+
+
+def planted_frame():
+    """The synthetic table with a large effect of remote work on satisfaction on the confirmation
+    rows only."""
+    frame = world.make_frame()
+    labels = split_labels(len(frame), world.FILE_SHA, FRACTIONS)
+    bump = (labels == CONFIRMATION) & (frame["RemoteWork"] == "Remote")
+    frame.loc[bump, "JobSat"] += 5
+    return frame, labels
+
+
+def revised(ctx, ws, level):
+    """H3 with a population on RemoteWork, diagnosed; the release it logged."""
+    program = {**world.PROGRAMS[2], "population": population(level)}
+    assert "error" not in call(ctx, ws, "set_program", **program)
+    result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
+    assert "error" not in result, result
+    return next(
+        r
+        for r in reversed(ws.get("releases"))
+        if r["population"] == population(level) and "JobSat" in r["columns"]
+    )
+
+
+def test_two_populations_of_one_outcome_do_not_difference_out_the_confirmation_effect(tmp_path):
+    frame, labels = planted_frame()
+    ctx, ws = world.world(tmp_path, frame=frame)
+    world.fill(ctx, ws, until="design_diagnosis")
+    remote, in_person = revised(ctx, ws, "Remote"), revised(ctx, ws, "In-person")
+    assert remote["args"]["rows"]["parts"] == ["reserve"]
+    difference = mean_of(ws, remote) - mean_of(ws, in_person)
+    kept = frame[labels != CONFIRMATION]
+    reserve_gap = (
+        kept.loc[kept["RemoteWork"] == "Remote", "JobSat"].mean()
+        - kept.loc[kept["RemoteWork"] == "In-person", "JobSat"].mean()
+    )
+    assert difference == pytest.approx(reserve_gap, abs=0.03)
+    assert abs(difference) < 2  # the planted effect on the confirmation rows is 5 points
+    # positive control: the same release over every row shows the planted effect
+    wide = [
+        relations(frame, {k: v for k, v in r["args"].items() if k != "rows"})
+        for r in (remote, in_person)
+    ]
+    leaked = wide[0]["columns"]["JobSat"]["mean"] - wide[1]["columns"]["JobSat"]["mean"]
+    assert leaked > 3
+
+
+def test_show_levels_counts_the_rows_outside_the_confirmation_part(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    result = call(ctx, ws, "show_levels", variables=["RemoteWork"])
+    shown = result["variables"]["RemoteWork"]["levels"]
+    assert 0 < sum(level["count"] for level in shown) < 700  # the reserve rows, not all 3000
+    (entry,) = ws.get("releases")
+    assert entry["args"]["rows"]["parts"] == ["reserve"]
+
+
+def test_without_a_split_a_release_reads_every_row(tmp_path):
+    ctx, ws = world.world(tmp_path, split_kind="none")
+    assert releases.rows_arg(ws) is None
+    result = call(ctx, ws, "show_levels", variables=["RemoteWork"])
+    assert sum(level["count"] for level in result["variables"]["RemoteWork"]["levels"]) == 3000
+    (entry,) = ws.get("releases")
+    assert "rows" not in entry["args"]
+
+
+def test_without_a_split_a_second_population_of_an_outcome_is_refused(tmp_path):
+    ctx, ws = world.world(tmp_path, split_kind="none")
+    world.fill(ctx, ws, until="design_diagnosis")
+    revised(ctx, ws, "Remote")
+    program = {**world.PROGRAMS[2], "population": population("In-person")}
+    assert "error" not in call(ctx, ws, "set_program", **program)
+    refused = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])["error"]
+    assert "JobSat" in refused and "Remote" in refused and "Keep the population" in refused
+    assert not [r for r in ws.get("releases") if r["population"] == population("In-person")]
+    # the earlier population stays allowed
+    again = {**world.PROGRAMS[2], "population": population("Remote")}
+    assert "error" not in call(ctx, ws, "set_program", **again)
+    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
+
+
+def test_without_a_split_the_levels_of_an_outcome_do_not_fix_its_population(tmp_path):
+    ctx, ws = world.world(tmp_path, split_kind="none")
+    world.fill(ctx, ws, until="design_diagnosis")
+    assert "error" not in call(ctx, ws, "show_levels", variables=["JobSat"])
+    revised(ctx, ws, "Remote")
+    assert [r for r in ws.get("releases") if r["population"] == population("Remote")]
+
+
+def test_without_a_split_a_population_after_a_release_without_one_is_refused(tmp_path):
+    ctx, ws = world.world(tmp_path, split_kind="none")
+    world.fill(ctx, ws, until="design_diagnosis")
+    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H1"])
+    program = {**world.PROGRAMS[2], "population": population("Remote")}
+    assert "error" not in call(ctx, ws, "set_program", **program)
+    refused = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])["error"]
+    assert "JobSat" in refused and "none" in refused
+
+
+@pytest.mark.parametrize(
+    ("fractions", "kind", "complete", "expected"),
+    [
+        ({"confirmation": 0.8, "reserve": 0.2}, "two_way", 600, 2400),
+        ({"exploration": 0.2, "confirmation": 0.6, "reserve": 0.2}, "three_way", 100, 150),
+        ({"exploration": 0.3, "confirmation": 0.7}, "two_way", 300, 700),
+        ({}, "none", 123, 123),
+    ],
+)
+def test_the_twin_has_the_size_of_the_confirmation_part(
+    tmp_path, fractions, kind, complete, expected
+):
+    _, ws = world.world(tmp_path)
+    ws.put("split", {**ws.get("split"), "kind": kind, "fractions": fractions}, Actor.code)
+    assert twin_size(ws, complete) == expected
+
+
+def test_the_answers_of_the_releases_are_hidden_from_the_agent(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    call(ctx, ws, "show_levels", variables=["RemoteWork"])
+    assert ws.get("release_answers")  # code reads them
+    spec = harness_spec()
+    read = next(t for t in _builtins(spec, ws, []) if t.name == "read_object")
+    hidden = read.run(ctx, _ReadArgs(name="release_answers"))
+    assert "value" not in hidden and "release_answers" not in hidden["objects"]
+    assert "limits" in hidden["objects"]
+    assert read.run(ctx, _ReadArgs(name="limits"))["value"]  # a normal object still reads
+    log = read.run(ctx, _ReadArgs(name="releases"))
+    assert "args_sha256" in log["value"] and "answer_sha256" in log["value"]
+    shown = call(ctx, ws, "show_levels", variables=["RemoteWork"])
+    assert shown["variables"]["RemoteWork"]["levels"]
+
+
+def test_a_split_by_unit_reaches_the_release_and_the_release_reads_the_units_whole(tmp_path):
+    snapshot = world.snapshot_dict()
+    snapshot["split"] = {**snapshot["split"], "method": "by_unit", "unit_column": "Country"}
+    ctx, ws = world.world(tmp_path, snapshot=snapshot)
+    assert (ws.get("split")["method"], ws.get("split")["unit_column"]) == ("by_unit", "Country")
+    assert releases.rows_arg(ws)["unit_column"] == "Country"
+    frame = world.make_frame()
+    labels = split_labels(len(frame), world.FILE_SHA, FRACTIONS, frame["Country"])
+    result = call(ctx, ws, "show_levels", variables=["RemoteWork"])
+    shown = result["variables"]["RemoteWork"]["levels"]
+    assert sum(level["count"] for level in shown) == int((labels == RESERVE).sum())
+    # positive control: the draw by row keeps a different set of rows
+    by_row = split_labels(len(frame), world.FILE_SHA, FRACTIONS)
+    assert int((by_row == RESERVE).sum()) != int((labels == RESERVE).sum())
+
+
+def test_a_split_by_row_names_no_unit_in_the_release(tmp_path):
+    _, ws = world.world(tmp_path)
+    assert "unit_column" not in releases.rows_arg(ws)

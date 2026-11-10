@@ -346,3 +346,13 @@ def fork_programs(ws: Workspace, hid: str) -> list[tuple[str, IndexedExperiment]
 
 def sha(program: IndexedExperiment) -> str:
     return program_sha256(program)
+
+
+def fixed_variables(program: dict[str, Any]) -> set[str]:
+    """The variables a population filter holds at one value: one level, or a range of one point."""
+    return {
+        item["variable"]
+        for item in program.get("population") or []
+        if len(item.get("levels") or []) == 1
+        or (item.get("min") is not None and item.get("min") == item.get("max"))
+    }

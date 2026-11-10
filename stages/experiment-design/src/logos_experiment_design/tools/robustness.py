@@ -11,6 +11,7 @@ from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import programs, releases
+from logos_experiment_design.adjustment import NO_ADJUSTMENT, WIDE_ADJUSTMENT
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.tools.program import Choice
 from logos_experiment_design.workspace import (
@@ -114,6 +115,8 @@ def entry_problems(ws: Workspace, hid: str, entry: dict[str, Any] | None) -> lis
     names = [f["name"] for f in forks]
     if len(set(names)) != len(names):
         found.append(f"{hid}: robustness fork names must be distinct")
+    if reserved := sorted(set(names) & {NO_ADJUSTMENT, WIDE_ADJUSTMENT}):
+        found.append(f"{hid}: code adds the forks named {reserved}; use another name")
     main = mapping(ws, "programs").get(hid)
     for fork in forks:
         if main is not None and _plain(fork["program"]) == _plain(main):

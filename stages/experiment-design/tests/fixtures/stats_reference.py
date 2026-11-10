@@ -178,7 +178,10 @@ def generate():
             "scipy": scipy.__version__,
             "statsmodels": statsmodels.__version__,
             "numpy": np.__version__,
-            "generator_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            # the line ends of a checkout differ by machine; the identity is that of the text
+            "generator_sha256": hashlib.sha256(
+                Path(__file__).read_bytes().replace(b"\r\n", b"\n")
+            ).hexdigest(),
             "sources": [
                 "https://www.statsmodels.org/stable/generated/statsmodels.stats.power.TTestPower.html",
                 "https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.bootstrap.html",

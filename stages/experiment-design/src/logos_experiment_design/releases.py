@@ -4,7 +4,11 @@ one table job, and the release log that lists every answer.
 A release holds the distribution of each program variable within the program's population, the
 count of complete rows and the rank correlations among the variables that are not an outcome of
 any hypothesis. Nothing that relates a variable to an outcome is ever asked, because that relation
-is the result the plan has to leave open."""
+is the result the plan has to leave open.
+
+Which rows. With a split, a release reads only the rows outside the confirmation part, so no
+answer, however many populations are asked, holds a confirmation row. Without a split every row is
+read, and ``run_diagnosis`` allows one population per outcome."""
 
 from __future__ import annotations
 
@@ -32,6 +36,8 @@ from logos_experiment_design.workspace import (
     release_log,
     short_list,
     shown_levels,
+    split_kind,
+    split_of,
     variables_of,
 )
 
@@ -68,6 +74,44 @@ def analysis_columns(program: dict[str, Any], known: Any) -> list[str]:
     return list(dict.fromkeys(n for n in names if n not in produced))
 
 
+def released_parts(ws: Workspace) -> list[str]:
+    """The parts of the split a release reads: every part but the confirmation part; none when the
+    run has no split."""
+    if split_kind(ws) == "none":
+        return []
+    return sorted(p for p in split_of(ws).get("fractions") or {} if p != "confirmation")
+
+
+def _primary_source(ws: Workspace) -> dict[str, Any]:
+    return next(
+        (s for s in (ws.get("snapshot") or {}).get("sources", []) if s.get("role") == "primary"),
+        {},
+    )
+
+
+def rows_arg(ws: Workspace) -> dict[str, Any] | None:
+    """The ``rows`` argument that keeps a release off the confirmation rows: the split of the
+    primary file (its sha256 is the seed the dataset stage split with) and the parts to read.
+    A split by unit adds the ``unit_column`` it kept whole. ``None`` when the run has no split:
+    such a release reads every row."""
+    if split_kind(ws) == "none":
+        return None
+    split = split_of(ws)
+    unit = split.get("unit_column") if split.get("method") == "by_unit" else None
+    return {
+        "seed_sha256": _primary_source(ws).get("sha256"),
+        "fractions": dict(split["fractions"]),
+        "parts": released_parts(ws),
+        **({"unit_column": unit} if unit else {}),
+    }
+
+
+def with_rows(ws: Workspace, args: dict[str, Any]) -> dict[str, Any]:
+    """``args`` with the ``rows`` argument when the run has a split."""
+    rows = rows_arg(ws)
+    return args if rows is None else {**args, "rows": rows}
+
+
 def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
     """The arguments of the ``relations`` call that releases what a twin of ``program`` needs."""
     known = variables_of(ws)
@@ -75,7 +119,7 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
     columns = programs.read_columns(program, known)
     analysed = set(analysis_columns(program, known))
     outcomes = outcomes_of_all(ws)
-    return {
+    args = {
         "columns": [
             {
                 "name": name,
@@ -93,13 +137,15 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
         "min_cell": limits.min_cell,
         "max_levels": limits.max_levels,
     }
+    return with_rows(ws, args)
 
 
 def levels_args(ws: Workspace, name: str) -> dict[str, Any]:
     """The arguments of the ``relations`` call that releases the level labels of one column: its
-    own marginal, no population, no related column."""
+    own marginal, no population, no related column. It reads the same rows as the diagnosis
+    releases, so a level it shows is a level of the twin."""
     known = variables_of(ws)
-    return {
+    args = {
         "columns": [
             {
                 "name": name,
@@ -113,12 +159,39 @@ def levels_args(ws: Workspace, name: str) -> dict[str, Any]:
         "min_cell": limits_of(ws).min_cell,
         "max_levels": limits_of(ws).max_levels,
     }
+    return with_rows(ws, args)
 
 
 def sha256_of(value: Any) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def spread_args(ws: Workspace, name: str) -> dict[str, Any]:
+    """The arguments of the ``relations`` call that releases the spread of one numeric column: its
+    own marginal over the rows every release reads, no population, no related column."""
+    return {**levels_args(ws, name), "columns": [_numeric_column(ws, name)]}
+
+
+def _numeric_column(ws: Workspace, name: str) -> dict[str, Any]:
+    return {
+        "name": name,
+        "kind": "numeric",
+        "levels": [],
+        "missing": list(variables_of(ws)[name].get("missing_values") or []),
+    }
+
+
+def released_sd(ws: Workspace, name: str) -> float | None:
+    """The standard deviation of ``name`` that the marginal release of its spread holds; None when
+    that release was not made or the column had too few rows to show one."""
+    entry = find_release(ws, spread_args(ws, name))
+    if entry is None:
+        return None
+    column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {}).get(name)
+    spread = (column or {}).get("sd")
+    return float(spread) if spread is not None and spread > 0 else None
 
 
 def find_release(ws: Workspace, args: dict[str, Any]) -> dict[str, Any] | None:
@@ -137,10 +210,7 @@ def answer_of(ws: Workspace, release_id: str) -> dict[str, Any]:
 def dataset_info(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
     """The dataset the job reads: the Platform's facts, else the snapshot's primary source."""
     info = dict(ctx.params.get("dataset") or {})
-    primary = next(
-        (s for s in (ws.get("snapshot") or {}).get("sources", []) if s.get("role") == "primary"),
-        {},
-    )
+    primary = _primary_source(ws)
     return {
         "dataset_version_id": info.get("dataset_version_id") or primary.get("dataset_version_id"),
         "sha256": info.get("sha256") or primary.get("sha256"),
@@ -184,11 +254,7 @@ def _run(ctx: RunContext, request: JobRequest, timeout: int) -> JobResult:
 def _platform_frame(ctx: RunContext, ws: Workspace, ask: TableAsk) -> pd.DataFrame | None:
     """The table of the snapshot's primary source when the Platform sent its file to this run (an
     input whose hash is the source's), read once per run; None when the file stays elsewhere."""
-    primary = next(
-        (s for s in (ws.get("snapshot") or {}).get("sources", []) if s.get("role") == "primary"),
-        {},
-    )
-    sha256 = primary.get("sha256")
+    sha256 = _primary_source(ws).get("sha256")
     held = next(
         (
             i

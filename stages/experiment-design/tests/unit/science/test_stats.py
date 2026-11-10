@@ -51,10 +51,9 @@ def test_missing_inputs_are_not_computed(method):
 
 
 def test_reference_generator_identity():
-    assert (
-        REFERENCE["provenance"]["generator_sha256"]
-        == hashlib.sha256(Path("tests/fixtures/stats_reference.py").read_bytes()).hexdigest()
-    )
+    # the line ends of a checkout differ by machine; the identity is that of the text
+    text = Path("tests/fixtures/stats_reference.py").read_bytes().replace(b"\r\n", b"\n")
+    assert REFERENCE["provenance"]["generator_sha256"] == hashlib.sha256(text).hexdigest()
 
 
 @pytest.mark.parametrize(

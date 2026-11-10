@@ -114,6 +114,7 @@ def test_result_has_the_keys_of_the_plan_entry():
         "power",
         "null",
         "closed_form",
+        "sesoi_sensitivity",
         "notes",
         "fit_seconds",
         "big_n",
@@ -172,6 +173,36 @@ def test_closed_form_is_the_power_of_the_registry_calculator_for_the_twin():
     closed = result()["closed_form"]
     assert closed["calculator"] == "power_two_groups"
     assert closed["power"] == pytest.approx(reference_power(), abs=0.02)
+
+
+def test_sensitivity_gives_the_power_at_half_and_double_the_sesoi():
+    sensitivity = result()["sesoi_sensitivity"]
+    assert sensitivity["calculator"] == "power_two_groups"
+    points = sensitivity["points"]
+    assert [p["factor"] for p in points] == [0.5, 1.0, 2.0]
+    assert [p["sesoi"] for p in points] == [0.5 * SESOI, SESOI, 2 * SESOI]
+    powers = [p["power"] for p in points]
+    assert powers == sorted(powers) and powers[0] < powers[1] < powers[2]
+    assert points[1]["power"] == pytest.approx(result()["closed_form"]["power"])
+    for point in points:
+        assert point["standardized_sesoi"] == pytest.approx(point["sesoi"] / sensitivity["sd"])
+
+
+@pytest.mark.parametrize("factor", [0.5, 2.0])
+def test_sensitivity_power_matches_the_noncentral_t_reference(factor):
+    answer = release()
+    treated = next(
+        lv["count"] for lv in answer["columns"]["group"]["levels"] if lv["label"] == "treated"
+    )
+    share = treated / answer["complete"]
+    n1, n2 = N * share, N * (1 - share)
+    sd = answer["columns"]["hours"]["sd"]
+    ncp = factor * SESOI / (sd * math.sqrt(1 / n1 + 1 / n2))
+    critical = stats.t.ppf(0.975, N - 2)
+    expected = stats.nct.sf(critical, N - 2, ncp) + stats.nct.cdf(-critical, N - 2, ncp)
+    (point,) = [p for p in result()["sesoi_sensitivity"]["points"] if p["factor"] == factor]
+    assert point["power"] == pytest.approx(float(expected), abs=0.02)
+    assert point["standardized_sesoi"] == pytest.approx(factor * SESOI / sd, rel=0.05)
 
 
 def test_permuted_exposure_is_rarely_significant():
@@ -402,6 +433,8 @@ def test_an_estimate_without_an_interval_is_diagnosed_on_power_and_false_positiv
     assert "no interval: coverage and bias not diagnosed" in entry["notes"]
     assert entry["planted"]["coverage"] == 0.0 and entry["planted"]["bias"] == 0.0
     assert entry["null"]["permutations"] == 10 and entry["power"]["reps"] == 10
+    assert entry["sesoi_sensitivity"] is None
+    assert any("half and double" in note for note in entry["notes"])
 
 
 def test_an_estimate_with_an_interval_carries_no_such_note():
