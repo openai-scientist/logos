@@ -15,6 +15,7 @@ from .contract import (
     Actor,
     CheckResult,
     ContractItem,
+    ContractOutcome,
     ItemState,
     ItemStatus,
     Workspace,
@@ -43,7 +44,7 @@ from .review import (
     review_loop,
     short_text,
 )
-from .signals import add_signal, open_signals, signals_of
+from .signals import add_signal, open_signals, signals_of, withdraw_signals
 from .spec import HarnessSettings, HarnessSpec, to_engine_spec
 from .story import StoryBuilder, story_decisions
 
@@ -55,6 +56,7 @@ __all__ = [
     "CheckResult",
     "Checkpoint",
     "ContractItem",
+    "ContractOutcome",
     "DecisionEntry",
     "Guard",
     "HarnessFinding",
@@ -97,5 +99,6 @@ __all__ = [
     "signals_of",
     "story_decisions",
     "to_engine_spec",
+    "withdraw_signals",
     "work",
 ]

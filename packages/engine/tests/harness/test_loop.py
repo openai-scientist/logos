@@ -21,7 +21,8 @@ from logos_engine.harness import (
     work,
 )
 from logos_engine.harness.journal import HarnessState, Journal
-from logos_engine.harness.spec import to_engine_spec
+from logos_engine.harness.loop import LIMIT_GAP, _wrapped
+from logos_engine.harness.spec import _gaps, to_engine_spec
 from logos_engine.spec import SpecError
 from logos_engine.testing import tool_reply
 
@@ -157,6 +158,15 @@ async def test_a_last_resort_that_changes_nothing_leaves_the_question_to_the_res
     assert tried == [True] and status["greeting"].state is ItemState.needs_you
 
 
+async def test_the_question_about_a_stuck_item_says_what_its_stage_says_is_missing():
+    ctx = ToyCtx(GIVE_UP_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    item = replace(TOY.contract[0], plain_gap=lambda _ws: "The greeting has no words yet.")
+    await work(ctx, replace(TOY, contract=[item, *TOY.contract[1:]]), ws, pipeline)
+    assert "What is missing: The greeting has no words yet." in pipeline.inbox()[-1].question
+
+
 async def test_a_last_resort_that_settles_the_item_asks_the_researcher_nothing():
     ctx = ToyCtx(GIVE_UP_REPLIES)
     ws = Workspace(ctx)
@@ -174,6 +184,52 @@ async def test_a_last_resort_that_settles_the_item_asks_the_researcher_nothing()
     status = await work(ctx, replace(TOY, contract=[item, *TOY.contract[1:]]), ws, pipeline)
     assert status["greeting"].state is ItemState.green
     assert not [i for i in pipeline.inbox() if i.object_ref == "greeting"]
+
+
+LIMIT = "the search ran its limit of 3 rounds"
+
+
+async def test_an_item_a_stage_limit_keeps_unmet_is_left_as_a_gap_by_code_without_a_question():
+    ctx = ToyCtx(GIVE_UP_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    item = replace(TOY.contract[0], limit_reached=lambda _ws: LIMIT)
+    status = await work(
+        ctx, replace(TOY, contract=[item, *TOY.contract[1:]]), ws, pipeline, journal
+    )
+    left = status["greeting"]
+    assert left.state is ItemState.red
+    assert left.reason == f"greeting is missing; {LIMIT}; {LIMIT_GAP}"
+    assert not [i for i in pipeline.inbox() if i.kind is InboxKind.needs_you]
+    assert ctx.llm_calls == 2  # one repair task: the item gets no further task
+    assert journal.state.limited == {"greeting": LIMIT}
+    entry = pipeline.entries()[-1]
+    assert (entry.action, entry.actor, entry.outcome, entry.chosen) == (
+        "toy.repair",
+        Actor.code,
+        Outcome.done,
+        "leave",
+    )
+    assert LIMIT in entry.reason
+    item_events = [e for e in ctx.events if e["type"] == "toy.item"]
+    assert (item_events[-1]["state"], item_events[-1]["reason"]) == ("red", left.reason)
+    assert _gaps(journal.state) == [f"greeting: {left.reason}"]
+
+
+async def test_an_unmet_item_with_no_limit_reached_still_goes_to_the_researcher():
+    ctx = ToyCtx(GIVE_UP_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    item = replace(TOY.contract[0], limit_reached=lambda _ws: "")
+    status = await work(
+        ctx, replace(TOY, contract=[item, *TOY.contract[1:]]), ws, pipeline, journal
+    )
+    assert status["greeting"].state is ItemState.needs_you
+    assert pipeline.inbox()[-1].kind is InboxKind.needs_you
+    assert journal.state.limited == {}
+    assert not [e for e in pipeline.entries() if e.actor is Actor.code]
 
 
 async def test_an_item_that_waits_for_an_unmet_item_gets_no_repair_task():
@@ -426,6 +482,52 @@ def test_a_long_object_is_read_whole_in_parts_and_nothing_is_lost(toy_ctx):
     assert reads > 1 and "truncated" not in part
 
 
+def test_an_agent_view_is_what_read_object_shows_and_code_keeps_the_stored_value(toy_ctx):
+    from logos_engine.harness.loop import _builtins, _ReadArgs
+
+    spec = replace(TOY, agent_views={"secret": lambda ws, value: {"answer": None}})
+    ws = Workspace(toy_ctx)
+    ws.put("secret", {"answer": 42}, Actor.code)
+    ws.put("greeting", {"text": "Hello"}, Actor.code)
+    read = next(t for t in _builtins(spec, ws, []) if t.name == "read_object")
+    assert read.run(toy_ctx, _ReadArgs(name="secret"))["value"] == '{"answer": null}'
+    assert "Hello" in read.run(toy_ctx, _ReadArgs(name="greeting"))["value"]  # no view declared
+    assert ws.get("secret") == {"answer": 42}
+
+
+def test_with_views_only_an_object_with_no_view_cannot_be_read_and_is_not_listed(toy_ctx):
+    from logos_engine.harness.loop import _builtins, _ReadArgs
+
+    views = {"greeting": lambda ws, value: {"text": "shown"}}
+    spec = replace(TOY, agent_views=views, views_only=True)
+    ws = Workspace(toy_ctx)
+    ws.put("secret", {"answer": 42}, Actor.code)
+    ws.put("greeting", {"text": "Hello"}, Actor.code)
+    read = next(t for t in _builtins(spec, ws, []) if t.name == "read_object")
+    refused = read.run(toy_ctx, _ReadArgs(name="secret"))
+    assert "value" not in refused and refused["objects"] == ["greeting"]
+    assert read.run(toy_ctx, _ReadArgs(name="greeting"))["value"] == '{"text": "shown"}'
+    # positive control: the same object with no such declaration reads as stored
+    open_read = next(
+        t for t in _builtins(replace(TOY, agent_views=views), ws, []) if t.name == "read_object"
+    )
+    assert "42" in open_read.run(toy_ctx, _ReadArgs(name="secret"))["value"]
+
+
+def test_a_repair_task_shows_the_view_of_its_object_and_not_the_stored_value(toy_ctx):
+    from logos_engine.harness.contract import ItemStatus
+    from logos_engine.harness.loop import _task
+
+    item = TOY.contract[0]
+    obj = item.covers.partition(".")[0]
+    ws = Workspace(toy_ctx)
+    ws.put(obj, {"answer": 987654}, Actor.code)
+    status = ItemStatus(key=item.key, state=ItemState.red, reason="x")
+    assert "987654" in _task(TOY, item, status, ws)  # positive control: no view, the stored value
+    spec = replace(TOY, agent_views={obj: lambda ws, value: {"answer": None}})
+    assert "987654" not in _task(spec, item, status, ws)
+
+
 def test_a_hidden_object_cannot_be_read_and_is_not_listed(toy_ctx):
     from logos_engine.harness.contract import ItemStatus
     from logos_engine.harness.loop import _builtins, _ReadArgs, _task
@@ -491,6 +593,20 @@ async def test_three_red_items_turn_green_with_one_repair_task_each():
         ("b", "green"),
         ("c", "green"),
     ]
+
+
+async def test_a_tool_that_answers_an_error_is_refused_and_the_agent_reads_its_answer(toy_ctx):
+    ws = Workspace(toy_ctx)
+    pipeline = _pipeline(toy_ctx, ws, Preset.autopilot, Presence.present)
+
+    def refuses(_ctx, _args):
+        return {"error": "the step stands"}
+
+    held = HarnessTool(replace(set_greeting_tool, run=refuses), SET_GREETING.name)
+    answer = await _wrapped(held, SET_GREETING, pipeline).run(toy_ctx, GreetingArgs(text="hi"))
+    assert answer == {"error": "the step stands"}
+    (entry,) = pipeline.entries()
+    assert entry.outcome is Outcome.refused and entry.reason == "the step stands"
 
 
 async def test_a_tool_hint_raises_the_level_of_its_call():

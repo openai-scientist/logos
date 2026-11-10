@@ -149,10 +149,32 @@ class ContractItem:
     #: refuses the call and tells the agent what to do instead; the call is not recorded. Empty:
     #: the item may be given up.
     give_up_refusal: Callable[[Workspace], str] | None = None
+    #: The stage limit (a round cap, a share of the tokens) that keeps this item unmet, in plain
+    #: words; empty when no limit is reached. Asked when the repair of the red item has ended and
+    #: the item would go to the researcher: with a limit, code leaves the item as a gap of the
+    #: stage and puts no question, since no answer of the researcher lifts a limit.
+    limit_reached: Callable[[Workspace], str] | None = None
+    #: The key of the outcome this item belongs to: one repair task then owns every item of that
+    #: outcome. Empty: the item is repaired alone.
+    outcome: str = ""
+    #: What this red item still lacks and what the researcher should answer, written by code in
+    #: plain words. It joins the question about the item, whose notes may be hidden for using terms
+    #: of the code. ``None`` or an empty answer: the question says only what those notes allow.
+    plain_gap: Callable[[Workspace], str] | None = None
 
     @property
     def plain_label(self) -> str:
         return self.label or self.key.replace("_", " ")
+
+
+@dataclass(frozen=True)
+class ContractOutcome:
+    """A group of contract items with one goal. One repair task owns the group: it may change any
+    object of it, in any order, and it is done when every item of the group is met."""
+
+    key: str
+    #: The goal in plain words, one sentence with no final full stop.
+    goal: str
 
 
 class ItemStatus(BaseModel):

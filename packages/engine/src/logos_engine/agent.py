@@ -34,6 +34,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from . import loop_rules as rules
@@ -42,7 +43,7 @@ from .context import AskLimitReached, AskOption, RunInterrupted
 from .framing import RULE as OUTSIDE_RULE
 from .framing import frame, nonce_for
 from .host import AgentLogStore, MemoryLogStore
-from .provider import ProviderUnavailable
+from .provider import ProviderError, ProviderUnavailable, ServiceUnavailable
 from .redact import scrub
 from .spec import SpecError
 
@@ -346,6 +347,27 @@ def _short(value: Any) -> str:
     text = value if isinstance(value, str) else _dumps(value)
     text = scrub(text)
     return text if len(text) <= _SUMMARY_CHARS else text[:_SUMMARY_CHARS] + "..."
+
+
+#: Why a tool call failed, as code reads it; the model never states it. ``refused`` is a tool or a
+#: check that answered with an error, ``undetermined`` a call whose outcome is not known.
+_EXTERNAL = (ServiceUnavailable, ProviderError, httpx.HTTPError)
+
+
+def _error_text(result: Any, record: dict[str, Any]) -> Any:
+    """What a failed call answered: its error, or the problems of a rejected answer."""
+    if isinstance(result, dict) and "error" in result:
+        return result["error"]
+    return record.get("problems") or result
+
+
+def _exception_failure(exc: Exception) -> tuple[str, str]:
+    """The cause and the event text of an exception a tool raised. A library's message can quote a
+    cell of the table, so an unexpected exception shows its class name alone; the agent log keeps
+    the message."""
+    if isinstance(exc, _EXTERNAL):
+        return "external_source", _short(f"{type(exc).__name__}: {exc}")
+    return "tool_exception", type(exc).__name__
 
 
 def _errors(exc: ValidationError) -> list[str]:
@@ -1104,13 +1126,16 @@ class _Agent[T: BaseModel]:
         observed = _Observed()
         started = time.monotonic()
         tool = self.by_name.get(call.name)
+        cause, error = "", ""
         if index >= self.limits.max_calls_per_turn:
             result, ok = (
                 {"error": f"at most {self.limits.max_calls_per_turn} calls per turn"},
                 False,
             )
+            cause = "refused"
         elif tool is not None and tool.mutates and (turn.number, index) in s.begun:
             result, ok = {"error": _UNKNOWN_OUTCOME}, False  # a crash cut it: never run it twice
+            cause = "undetermined"
         else:
             try:
                 try:
@@ -1121,6 +1146,7 @@ class _Agent[T: BaseModel]:
                 except ValueError as exc:
                     if turn.reply.finish_reason == "length":
                         raise _CutReply(_CUT) from exc
+                    cause = "invalid_arguments"
                     raise
                 if call.name == self.finish_name:
                     token = _current.set(observed)  # a check's observe goes into this record
@@ -1162,20 +1188,27 @@ class _Agent[T: BaseModel]:
                             record["memo_key"] = memo_key
                 else:
                     result, ok = {"error": f"unknown tool {call.name!r}"}, False
+                    cause = "unknown_tool"
             except RunInterrupted:
                 raise
             except ValidationError as exc:
                 result, ok = {"error": "; ".join(_errors(exc))}, False
+                cause = "invalid_arguments"
             except _CutReply as exc:
                 result, ok = {"error": str(exc)}, False
+                cause = "reply_cut"
             except Exception as exc:  # noqa: BLE001 - a tool failure goes to the model
                 result, ok = {"error": scrub(f"{type(exc).__name__}: {exc}")}, False
+                if not cause:
+                    cause, error = _exception_failure(exc)
             if isinstance(result, dict) and "error" in result:
                 ok = False
+                cause = cause or "refused"
         if call.name == self.finish_name and not record.get("accepted"):
             # An answer that does not parse is a rejection with that problem.
             record["accepted"] = False
             record.setdefault("problems", [str(result.get("error", "no answer"))])
+            cause = cause or "refused"
         if self.text_answer and call.name == self.finish_name and not record.get("accepted"):
             text = _rejected_text(record["problems"])
         else:
@@ -1200,6 +1233,14 @@ class _Agent[T: BaseModel]:
                 "tool": call.name,
                 "args": _short(args),
                 "ok": ok,
+                **(
+                    {
+                        "cause": cause or "undetermined",
+                        "error": error or _short(_error_text(result, record)),
+                    }
+                    if not ok
+                    else {}
+                ),
             },
             f"{self.name}: {call.name}" + ("" if ok else " (failed)"),
         )

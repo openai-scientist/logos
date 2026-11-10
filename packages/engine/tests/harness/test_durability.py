@@ -45,7 +45,8 @@ async def test_a_restart_while_asking_reopens_the_same_question_without_new_mode
         run_id = await h.create(mode="light")
         gate = await _gate(h, run_id)
         assert 'toy.select_set {"ids": ["a"]}' in gate["prompt"]  # what is approved is shown
-        assert "Why you are asked: your permission settings ask before every" in gate["prompt"]
+        assert "Why you are asked: this decision is yours" in gate["prompt"]
+        assert "permission settings" not in gate["prompt"]  # the researcher never set any
         calls = model.calls
 
         await h.restart()  # the question stays open; the new process holds no model keys
@@ -62,6 +63,14 @@ async def test_a_restart_while_asking_reopens_the_same_question_without_new_mode
         assert len(done) == 1 and done[0]["level"] == "must_ask"
         assert len(_actions(h, "toy.set_greeting")) == 1  # the finished call was not redone
         assert model.calls == calls + 1  # only the turn after the answer
+
+
+async def test_a_question_names_the_permissions_only_of_a_researcher_who_set_them(tmp_path):
+    policy = {"presets": {"toy": "milestones"}, "presence": "present"}
+    model = Shared(PINNED_REPLIES)
+    async with EngineHarness(to_engine_spec(TOY_WITH_PINNED), tmp_path, client_factory=model) as h:
+        gate = await _gate(h, await h.create(mode="light", permission_policy=policy))
+        assert "Why you are asked: your permission settings ask before every" in gate["prompt"]
 
 
 async def test_a_restart_during_review_keeps_the_work_and_its_cost(tmp_path):

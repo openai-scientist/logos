@@ -983,7 +983,8 @@ class RunContext:
             option_id=option_id,
             label=labels.get(option_id, OTHER_OPTION.label),
             text=given.text or "",
-            by="researcher",
+            # an answer sent by the system (a reviewing agent) is not the researcher's
+            by="researcher" if given.actor == "user" else "agent",
             params=dict(given.params),
         )
 

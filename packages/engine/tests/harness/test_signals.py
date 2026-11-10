@@ -12,7 +12,7 @@ from logos_contract.artifacts import (
 )
 from pydantic import ValidationError
 
-from logos_engine.harness import add_signal, open_signals, signals_of
+from logos_engine.harness import add_signal, open_signals, signals_of, withdraw_signals
 
 
 def _signal(**changes) -> Signal:
@@ -42,6 +42,15 @@ def test_the_same_kind_stage_and_refs_is_kept_once(ws):
     other = _signal(refs=SignalRefs(object="fitness", columns=["Pay"]))
     assert add_signal(ws, other) is True
     assert len(signals_of(ws)) == 2
+
+
+def test_a_signal_withdrawn_is_gone_from_the_ledger_and_its_file_and_others_stay(ws, ctx):
+    add_signal(ws, _signal())
+    add_signal(ws, _signal(stage="other"))
+    withdraw_signals(ws, SignalKind.dataset_fitness, "toy")
+    assert [s.stage for s in signals_of(ws)] == ["other"]
+    assert [s["stage"] for s in ctx.writes[SIGNALS_FILE]] == ["other"]
+    assert add_signal(ws, _signal()) is True  # a withdrawn signal can be raised again
 
 
 def test_only_open_signals_are_listed_as_open(ws):

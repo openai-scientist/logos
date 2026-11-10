@@ -25,6 +25,8 @@ Guard = Callable[[ActionType, dict[str, Any]], str | None]  # a refusal reason, 
 
 APPROVE = "approve"
 REJECT = "reject"
+#: The option that leaves an unmet contract item as a gap of the stage.
+LEAVE = "leave"
 #: How many times the researcher may refuse the same action before it is not asked again: the
 #: first call and this many revised ones.
 MAX_REFUSALS = 2
@@ -50,6 +52,14 @@ class Outcome(StrEnum):
     done = "done"
     queued = "queued"
     refused = "refused"
+
+
+class ToolRefused(Exception):
+    """A tool ran and changed nothing: the decision log records a refusal, not a done action."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
 
 
 class DecisionEntry(BaseModel):
@@ -176,14 +186,20 @@ class ActionPipeline:
         journal: "Journal | None" = None,
         checkpoints: Mapping[str, Checkpoint] | None = None,
         before_ask: Callable[[ActionType], Awaitable[str]] | None = None,
+        send_back: Callable[[ActionType], str] | None = None,
         note_limit: int = NOTE_LIMIT,
         content_limit: int = CONTENT_LIMIT,
+        policy_chosen: bool = False,
     ):
         """With a journal, the decision log and the inbox live in it and survive a rerun.
+        ``policy_chosen`` says the researcher set the permissions of this run: only then does a
+        question give them as its reason.
         ``checkpoints`` (action name to words) turns a question about that action into plain
         sentences; an action without one is shown as its name and arguments. ``before_ask`` runs
         before a question about an action is put or queued and returns words (the findings of a
-        review) that join the question. It reports its own failures in its words. ``note_limit``
+        review) that join the question. It reports its own failures in its words. ``send_back``
+        runs after it: words it returns refuse the action without asking, and this refusal does
+        not count as the researcher's. ``note_limit``
         cuts the notes of the agent and ``content_limit`` the call in words that a question
         shows."""
         self._ctx = ctx
@@ -194,7 +210,9 @@ class ActionPipeline:
         self._recheck = recheck
         self._journal = journal
         self._checkpoints = checkpoints or {}
+        self._policy_chosen = policy_chosen
         self._before_ask = before_ask
+        self._send_back = send_back
         self._note_limit = note_limit
         self._content_limit = content_limit
         self._entries: list[DecisionEntry] = journal.state.entries if journal else []
@@ -249,6 +267,10 @@ class ActionPipeline:
                     proposal=proposal,
                 )
             notes = await self._before_ask(action) if self._before_ask is not None else ""
+            if self._send_back is not None and (returned := self._send_back(action)):
+                return self._finish(
+                    action, level, args, actor, Outcome.refused, returned, proposal=proposal
+                )
             if self._policy.presence is Presence.away:
                 self._add_item(InboxKind.question, action, args, blocks, text, notes)
                 return self._finish(
@@ -267,12 +289,7 @@ class ActionPipeline:
                     self._question(action, args, text, asking=True, notes=notes),
                     _OPTIONS,
                     APPROVE,
-                    (
-                        "your permission settings ask before every action of this kind."
-                        if action.name in self._checkpoints
-                        else f"your permission settings ask before every {action.name} "
-                        f"({action.group.value} action)."
-                    ),
+                    self._why_asked(action),
                     counted=False,
                 )
             finally:
@@ -304,6 +321,19 @@ class ActionPipeline:
         token = _answered_by.set(by)
         try:
             await run()
+        except ToolRefused as refused:
+            return self._finish(
+                action,
+                level,
+                args,
+                actor,
+                Outcome.refused,
+                refused.reason,
+                proposal=proposal,
+                options=_OPTIONS if chosen else (),
+                chosen=chosen,
+                answered_by=by if chosen else "",
+            )
         finally:
             _answered_by.reset(token)
         if level is Level.do_then_review:
@@ -364,15 +394,36 @@ class ActionPipeline:
             affected=list(affected),
             answered_by=answered_by,
         )
+        self._record(entry)
+        return outcome
+
+    def leave_gap(self, item_key: str, limit: str) -> None:
+        """Record that code left a contract item as a gap of the stage because ``limit``, a limit
+        of the stage that no answer lifts, ended its repair. It is the choice the researcher's
+        "Leave it as a gap" makes, taken by code with no question put."""
+        self._record(
+            DecisionEntry(
+                action=f"{self._stage_key}.repair",
+                level=Level.auto,
+                policy_version=self._policy.version(),
+                actor=Actor.code,
+                presence=self._policy.presence,
+                args_digest=_digest({"item": item_key}),
+                outcome=Outcome.done,
+                reason=f"{item_key} is left as a gap: {limit}",
+                chosen=LEAVE,
+            )
+        )
+
+    def _record(self, entry: DecisionEntry) -> None:
         self._entries.append(entry)
         self._save()
         self._recheck()
         self._ctx.emit(
             f"{self._ctx.engine_key}.action",
             entry.model_dump(mode="json"),
-            summary=f"{action.name}: {outcome.value}",
+            summary=f"{entry.action}: {entry.outcome.value}",
         )
-        return outcome
 
     def _add_item(
         self,
@@ -400,6 +451,16 @@ class ActionPipeline:
             blocks=list(blocks),
         )
         self._publish(item)
+
+    def _why_asked(self, action: ActionType) -> str:
+        if not self._policy_chosen:
+            return "this decision is yours, so the run does not take it for you."
+        if action.name in self._checkpoints:
+            return "your permission settings ask before every action of this kind."
+        return (
+            f"your permission settings ask before every {action.name} "
+            f"({action.group.value} action)."
+        )
 
     def _question(
         self,
@@ -442,16 +503,22 @@ class ActionPipeline:
         missing: str,
         cause: str,
         if_stuck: str = "",
+        plain_gap: str = "",
     ) -> None:
         """Ask the researcher about a contract item the run could not repair. The question is
-        written here: ``label`` names the item in plain words, ``note`` (what the agent said) and
-        ``missing`` (what the check found) are shown only when they hold no word of the code, each
-        behind a prefix that names the speaker. ``cause`` says why the run stopped trying, and
-        ``if_stuck`` what that means for the researcher. The tools tried stay in the journal. Such
-        an item is ``must_ask`` at every preset: the run never settles it alone."""
+        written here: ``label`` names the item in plain words, ``plain_gap`` is what the stage's
+        code says is missing, and ``note`` (what the agent said) and ``missing`` (what the check
+        found) are shown only when they hold no word of the code, each behind a prefix that names
+        the speaker. ``cause`` says why the run stopped trying, and ``if_stuck`` what that means
+        for the researcher. The tools tried stay in the journal. Such an item is ``must_ask`` at
+        every preset: the run never settles it alone."""
         question = f"{label[:1].upper()}{label[1:]} is not finished."
+        if plain_gap:
+            question += f" What is missing: {plain_gap}"
         if shown := plain_note(note, self._note_limit):
             question += f" What the agent reported: {shown}"
+        elif plain_gap:
+            pass
         elif shown := plain_note(missing, self._note_limit):
             question += f" What is missing: {shown}"
         else:
@@ -470,7 +537,7 @@ class ActionPipeline:
                 question=question,
                 options=[
                     AskOption(id="fix", label="I will fix it"),
-                    AskOption(id="leave", label="Leave it as a gap"),
+                    AskOption(id=LEAVE, label="Leave it as a gap"),
                 ],
                 recommended="fix",
                 why=cause,

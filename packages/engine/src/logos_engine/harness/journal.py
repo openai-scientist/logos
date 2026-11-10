@@ -52,17 +52,23 @@ class HarnessState(BaseModel):
     prelude_done: bool = False
     #: Tokens one contract item may spend, fixed when the step first starts.
     allowance: int | None = None
-    #: Tools each item's repair tasks called, by item key.
+    #: Tools each item's (or outcome's) repair tasks called, by item or outcome key.
     tried: dict[str, list[str]] = Field(default_factory=dict)
-    #: Repair tasks finished, by item key.
+    #: Repair tasks finished, by item key, or by outcome key for a task of an outcome.
     attempts: dict[str, int] = Field(default_factory=dict)
-    #: One note per finished repair task, by item key, oldest first.
+    #: One note per finished repair task, by item or outcome key, oldest first.
     notes: dict[str, list[AttemptNote]] = Field(default_factory=dict)
+    #: Tokens the repair tasks of each outcome spent, by outcome key. An item repaired alone
+    #: keeps its own in its status.
+    spent: dict[str, int] = Field(default_factory=dict)
     #: The repair task that started and has not ended: a rerun resumes it with the same inputs.
     pending: dict[str, Any] | None = None
     #: Red items whose last repair task queued an action for the away researcher, with the
     #: actions: they get no new task in this run, since only the researcher's answer can help.
     waiting: dict[str, list[str]] = Field(default_factory=dict)
+    #: Red items a stage limit ended, with the limit in plain words: code left each as a gap of
+    #: the stage, so it gets no further repair task and no question while it stays red.
+    limited: dict[str, str] = Field(default_factory=dict)
     #: The reason of the agent's latest ``cannot_repair`` call in this stage; empty when its latest
     #: repair task did not give up. The next question to the researcher shows it.
     cannot_repair: str = ""

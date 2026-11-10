@@ -96,6 +96,66 @@ async def _run(tmp_path, spec, answers, policy=MILESTONES, settings=None):
     return prompts, gaps, body
 
 
+async def test_the_end_of_the_stage_names_the_permissions_only_of_who_set_them(tmp_path):
+    [chosen], _, _ = await _run(tmp_path / "chosen", _spec([]), [("approve", None)])
+    assert "Your permission settings let the agent act" in chosen
+    [unset], _, _ = await _run(tmp_path / "unset", _spec([]), [("approve", None)], policy=None)
+    assert "permission settings" not in unset
+    assert "Why you are asked: The agent did this work on its own" in unset
+
+
+def _with_summary(tmp, summary=lambda ws: ["The code says fit."], accepted=None):
+    spec = replace(
+        TOY_WITH_REVIEW,
+        tools=[HarnessTool(set_greeting_tool, DRAFT.name)],
+        actions={**TOY.actions, DRAFT.name: DRAFT},
+        reviewers=[],
+        stage_review=True,
+        review_object="greeting",
+        fix=_seen_notes([]),
+        checkpoints={DRAFT.name: Checkpoint(f"{WORDS}.", "w", "a", "r")},
+        stage_review_summary=summary,
+        on_stage_accepted=accepted,
+    )
+    return tmp, to_engine_spec(spec)
+
+
+async def test_the_summary_of_the_stage_shows_in_the_question_and_only_a_researcher_accepts(
+    tmp_path,
+):
+    accepted: list[str] = []
+
+    def record(ws):
+        accepted.append("yes")
+
+    tmp, spec = _with_summary(tmp_path, accepted=record)
+    [prompt], _, _ = await _run(tmp, spec, [("approve", None)])
+    assert "The code says fit." in prompt and accepted == ["yes"]
+    silent: list[str] = []
+    tmp, spec = _with_summary(tmp_path / "away", accepted=lambda ws: silent.append("yes"))
+    await _run(tmp, spec, [], policy={"presets": {"toy": "milestones"}, "presence": "away"})
+    assert silent == []  # no researcher, nothing accepted
+
+
+async def test_a_note_keeps_the_summary_unaccepted(tmp_path):
+    accepted: list[str] = []
+    tmp, spec = _with_summary(tmp_path, accepted=lambda ws: accepted.append("yes"))
+    await _run(tmp, spec, [(SEND_BACK, NOTE), ("approve", None)])
+    assert accepted == ["yes"]  # the last answer accepted; the note alone did not
+    accepted.clear()
+    tmp, spec = _with_summary(tmp_path / "two", accepted=lambda ws: accepted.append("yes"))
+    await _run(tmp, spec, [(SEND_BACK, NOTE), (SEND_BACK, NOTE), (SEND_BACK, NOTE)])
+    assert accepted == []
+
+
+def test_the_summary_is_trimmed_with_the_question_and_keeps_its_first_line():
+    from logos_engine.harness.stage_review import question_words
+
+    lines = ["The verdict: fit_with_limits", *[f"- limit {i} " + "x" * 400 for i in range(6)]]
+    text = question_words([], [], 0, False, summary=lines)
+    assert text.startswith("The verdict: fit_with_limits") and "more" in text and len(text) < 1100
+
+
 async def test_the_question_opens_once_in_plain_words_and_accept_ends_it(tmp_path):
     prompts, gaps, body = await _run(tmp_path, _spec([]), [("approve", None)])
     assert len(prompts) == 1 and gaps == [] and body == {"greeting": "Hello world"}
@@ -299,6 +359,32 @@ def test_the_note_limit_cuts_a_note_at_a_word_and_the_content_limit_the_call():
         "k", "the search", "The abstracts were not read for most of the papers.", "", "c"
     )
     assert "most of the papers." in roomy.inbox()[0].question
+
+
+def _asked_with_gap(gap: str) -> str:
+    from logos_contract.actions import PermissionPolicy
+
+    from logos_engine.harness import ActionPipeline, Workspace
+
+    from .toy_engine import ToyCtx
+
+    ctx = ToyCtx([])
+    pipeline = ActionPipeline(ctx, Workspace(ctx), PermissionPolicy(), "toy", [], lambda: None)
+    hidden = "set_missing_codes is refused"
+    pipeline.add_needs_you("k", "the recipe", hidden, hidden, "The agent gave up.", plain_gap=gap)
+    return pipeline.inbox()[0].question
+
+
+def test_a_stage_that_says_what_is_missing_replaces_the_notes_it_cannot_show():
+    question = _asked_with_gap("Two columns have values that break a rule: say if they are wrong.")
+    assert "What is missing: Two columns have values" in question
+    assert "terms of the code" not in question
+    assert _leaks(question) == []
+
+
+def test_a_stage_with_nothing_to_say_keeps_the_sentence_every_stage_has_today():
+    """Positive control of the test above: the same notes without a sentence from the stage."""
+    assert "terms of the code" in _asked_with_gap("")
 
 
 def test_the_matcher_finds_an_internal_key_when_one_is_present():

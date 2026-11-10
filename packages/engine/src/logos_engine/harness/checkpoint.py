@@ -114,8 +114,3 @@ def plain_note(text: str, limit: int = NOTE_LIMIT) -> str | None:
     if len(line) <= limit:
         return line
     return line[: limit - 3].rsplit(" ", 1)[0].rstrip(",;:") + "..."
-
-
-def has_internal_words(text: str) -> bool:
-    """True when ``text`` holds a name or symbol of the code that a researcher should not read."""
-    return _INTERNAL.search(text) is not None

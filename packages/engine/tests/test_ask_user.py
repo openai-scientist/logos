@@ -130,6 +130,20 @@ async def test_light_ask_opens_a_question_gate_and_returns_the_answer(tmp_path):
     assert len(script.sent) == 2
 
 
+async def test_an_answer_sent_by_the_system_is_not_the_researchers(tmp_path):
+    script = Script(tool_reply(ASK), DONE)
+    async with EngineHarness(spec(agent_step), tmp_path / "runs", client_factory=script) as h:
+        run_id = await h.create("light")
+        gate = await next_gate(h, run_id)
+        sent = await h.answer(
+            run_id, gate["gate_id"], action="answer", option_id="b", actor="system"
+        )
+        assert sent.status_code == 200
+        await finished(h, run_id)
+        assert json.loads(output(h)["asks"][0])["by"] == "agent"
+        assert h.platform.of_type("ask.ask_user_answered")[0].payload["by"] == "agent"
+
+
 async def test_other_returns_the_typed_text(tmp_path):
     script = Script(tool_reply(ASK), DONE)
     async with EngineHarness(spec(agent_step), tmp_path / "runs", client_factory=script) as h:

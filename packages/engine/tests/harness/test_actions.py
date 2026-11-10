@@ -1,7 +1,7 @@
 from logos_contract.actions import CATALOGUE, ActionType, PermissionPolicy, Presence
 
 from logos_engine.harness import ActionPipeline, Actor, Checkpoint, InboxKind, Outcome
-from logos_engine.harness.actions import MAX_REFUSALS
+from logos_engine.harness.actions import MAX_REFUSALS, ToolRefused
 from logos_engine.harness.checkpoint import NOT_APPROVED_DEFAULT
 
 
@@ -33,6 +33,31 @@ async def test_guard_refusal_is_logged_without_running(pipeline):
     out = await pipeline.submit(_action("read_compute"), {"rows": True}, Actor.agent, _mark(ran))
     assert out is Outcome.refused and ran == []
     assert pipeline.entries()[-1].reason == "rows never leave"
+
+
+async def _refused_by_the_tool():
+    raise ToolRefused("the step stands")
+
+
+async def test_a_tool_that_refuses_after_approval_is_logged_as_refused(pipeline, ctx):
+    ctx.replies = ["approve"]
+    action = CATALOGUE["hypothesis.select_set"]
+    out = await pipeline.submit(action, {}, Actor.agent, _refused_by_the_tool)
+    entry = pipeline.entries()[-1]
+    assert out is Outcome.refused and entry.outcome is Outcome.refused
+    assert entry.reason == "the step stands" and entry.chosen == "approve"
+    assert entry.answered_by == "researcher"
+    assert entry.affected == []
+
+
+async def test_a_tool_refusal_adds_no_review_item(pipeline_milestones):
+    action = _action("content_judgment")
+    out = await pipeline_milestones.submit(action, {}, Actor.agent, _refused_by_the_tool)
+    assert out is Outcome.refused
+    assert pipeline_milestones.inbox() == []
+    # positive control: the same call that runs does add the item
+    await pipeline_milestones.submit(action, {}, Actor.agent, _noop)
+    assert pipeline_milestones.inbox()[-1].kind is InboxKind.review_batch
 
 
 async def test_do_then_review_runs_and_adds_a_review_item(pipeline_milestones):

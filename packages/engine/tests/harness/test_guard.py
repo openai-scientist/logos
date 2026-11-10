@@ -229,6 +229,23 @@ async def test_a_fix_reports_the_top_level_fields_that_changed():
     assert "set.hypotheses.0.statement" in task and "causal wording" in task
 
 
+async def test_the_fix_agent_can_read_the_objects_but_cannot_give_an_item_up():
+    """The system prompt tells every agent of the stage to read objects: the fix agent has the
+    two read-only looks of a repair task, and no cannot_repair (it has no item to hand over)."""
+    toy = ToyCtx(GOOD_REPLIES)
+    ws = _ws(toy)
+    ws.put("greeting", {"text": "Hi"}, Actor.code)
+    pipeline = ActionPipeline(
+        toy, ws, PermissionPolicy(presets={"toy": Preset.co_work}), "toy", [], lambda: None
+    )
+    fix = agent_fix("fix it", lambda w: {"greeting": w.get("greeting")}, turns=4)
+    with bound_workspace(ws), bound_tools(TOY, pipeline):
+        await fix(toy, ws, [])
+    offered = set(toy.llm.sent[0][1])
+    assert {"read_object", "contract_status", set_greeting_tool.name} <= offered
+    assert "cannot_repair" not in offered
+
+
 async def test_the_fix_agent_cannot_run_a_pinned_action_without_the_researcher():
     toy = _ctx(*PINNED_REPLIES)
     ws = _ws(toy)

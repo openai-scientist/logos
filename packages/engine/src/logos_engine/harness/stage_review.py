@@ -79,10 +79,13 @@ def question_words(
     rounds: int,
     last: bool,
     unmet: Sequence[str] = (),
+    summary: Sequence[str] = (),
 ) -> str:
     """The question, trimmed to about ``_QUESTION_BUDGET`` characters. What is cut shows as a
-    count; the full findings stay in the review record."""
+    count; the full findings stay in the review record. ``summary`` is what the stage's own code
+    decided: its first line stays, and the lines after it shrink with the problems."""
     for shown_lines, shown_risks, width in _SHRINKS:
+        shown_summary = shown_risks + 1
         text = _question(
             lines[:shown_lines],
             len(lines) - shown_lines,
@@ -91,6 +94,8 @@ def question_words(
             [_open_item(u, width) for u in unmet],
             rounds,
             last,
+            [short_text(s, width) for s in summary[:shown_summary]],
+            len(summary) - shown_summary,
         )
         if len(text) <= _QUESTION_BUDGET:
             return text
@@ -105,8 +110,14 @@ def _question(
     unmet: Sequence[str],
     rounds: int,
     last: bool,
+    summary: Sequence[str] = (),
+    more_summary: int = 0,
 ) -> str:
     parts = []
+    if summary:
+        parts += [*summary]
+        if more_summary > 0:
+            parts.append(f"- and {more_summary} more, in the result of this stage")
     if lines:
         parts += ["The agent did this for you without asking first:", *(f"- {x}" for x in lines)]
         if more_lines > 0:
@@ -194,32 +205,41 @@ async def ask_stage_review(
     *,
     review_object: str,
     revise: Callable[[list[HarnessFinding]], Awaitable[set[str]]] | None,
-    after_revise: Callable[[], None],
+    after_revise: Callable[[], Awaitable[None]],
     max_rounds: int,
+    policy_chosen: bool = False,
+    summary: Callable[[Workspace], list[str]] | None = None,
+    on_accepted: Callable[[Workspace], None] | None = None,
 ) -> None:
-    """Ask the researcher once, near the end of the stage, about what the agent did for them.
-    Accept ends the question. A note goes to ``revise`` as the researcher's instruction and the
-    question comes again, at most ``max_rounds`` times; a note after that, a note that changed
-    nothing, or one the stage cannot act on stays as a gap and the run goes on. A stage with
-    nothing left for review asks nothing. A note is written to the workspace as the researcher's
-    only when the researcher gave the answer."""
+    """Ask the researcher once, near the end of the stage, about what the agent did for them and
+    what the stage's code decided (``summary``). Accept ends the question and runs ``on_accepted``
+    only when the researcher gave the answer. A note goes to ``revise`` as the researcher's
+    instruction and the question comes again, at most ``max_rounds`` times; a note after that, a
+    note that changed nothing, or one the stage cannot act on stays as a gap and the run goes on. A
+    stage with nothing left for review and no summary asks nothing. A note is written to the
+    workspace as the researcher's only when the researcher gave the answer."""
     state = journal.state
     review = state.stage_review or StageReview()
     state.stage_review = review
     while not review.closed:
         lines = done_lines(state.inbox, checkpoints)
         unmet = _unmet(journal, review)
-        if not lines and not unmet:
+        decided = summary(ws) if summary is not None else []
+        if not lines and not unmet and not decided:
             review.closed = True
             break
         last = review.rounds >= max_rounds
         risks = [r["failure_scenario"] for r in (state.review or {}).get("known_risks", [])]
         answer = await ctx.ask_async(
-            question_words(lines, risks, review.rounds, last, list(unmet.values())),
+            question_words(lines, risks, review.rounds, last, list(unmet.values()), decided),
             _options(last),
             APPROVE,
-            "Your permission settings let the agent act on its own on this kind of work. This is "
-            "where you can answer it.",
+            (
+                "Your permission settings let the agent act on its own on this kind of work. This "
+                "is where you can answer it."
+                if policy_chosen
+                else "The agent did this work on its own, and this is where you can answer it."
+            ),
             counted=False,
         )
         if answer.by != "researcher":
@@ -230,6 +250,8 @@ async def ask_stage_review(
             review.item_answers[key] = "left as a gap" if note is None else f"note: {note}"
         if note is None:
             review.closed = review.accepted = True
+            if on_accepted is not None:
+                on_accepted(ws)
             break
         review.rounds += 1
         review.notes.append(note)
@@ -245,7 +267,7 @@ async def ask_stage_review(
             review.gaps.append(f"researcher's note not acted on, the stage cap was reached: {note}")
             review.closed = True
             break
-        after_revise()
+        await after_revise()
         if not changed:
             review.gaps.append(f"researcher's note changed nothing: {note}")
             review.closed = True

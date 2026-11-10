@@ -343,6 +343,38 @@ def review_words(record: dict[str, Any], failed: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
+#: How the answer of a reviewed action that went back to the agent begins.
+SENT_BACK = "The independent review found blocking problems in this version"
+
+
+def return_blocking(ws: Workspace, obj_name: str, max_rounds: int) -> str:
+    """The words that send the confirmed blocking findings of the current version back to the
+    agent, once per version and only while a review round is left; "" otherwise. The record is
+    marked, so a version that did not change is not sent back a second time."""
+    store = dict(ws.get(PRE_REVIEWS) or {})
+    record = store.get(obj_name)
+    if record is None or record.get("returned") or not _same_version(ws, obj_name, record):
+        return ""
+    if record["rounds"] >= max_rounds:
+        return ""
+    blocking = [
+        finding
+        for finding in (HarnessFinding.model_validate(f) for f in record.get("found") or [])
+        if _is_blocking(finding)
+    ]
+    if not blocking:
+        return ""
+    store[obj_name] = {**record, "returned": True}
+    ws.put(PRE_REVIEWS, store, Actor.code)
+    lines = [
+        f"{f.anchor}: {short_text(f.evidence, 300)} Fix: {short_text(f.fix, 200)}" for f in blocking
+    ]
+    return (
+        f"{SENT_BACK} and a review round is left, so the researcher was not asked and did not "
+        "refuse. Repair them and call again. " + " ".join(lines)
+    )
+
+
 async def review_before(
     ctx: RunContext,
     obj_name: str,
