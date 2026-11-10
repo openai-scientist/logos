@@ -159,14 +159,28 @@
           "title": "N Distinct"
         },
         "n_missing": {
-          "minimum": 0,
-          "title": "N Missing",
-          "type": "integer"
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "N Missing"
         },
         "n_valid": {
-          "minimum": 0,
-          "title": "N Valid",
-          "type": "integer"
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "N Valid"
         },
         "p25": {
           "anyOf": [
@@ -325,7 +339,8 @@
             "collinearity",
             "unit_icc",
             "dominance",
-            "screening"
+            "screening",
+            "cross_rules"
           ],
           "title": "Op",
           "type": "string"

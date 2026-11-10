@@ -26,7 +26,8 @@
             "collinearity",
             "unit_icc",
             "dominance",
-            "screening"
+            "screening",
+            "cross_rules"
           ],
           "title": "Op",
           "type": "string"

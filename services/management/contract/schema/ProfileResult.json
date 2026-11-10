@@ -26,6 +26,18 @@
           "default": null,
           "title": "Codebook"
         },
+        "connection_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Connection Kind"
+        },
         "dataset_version_id": {
           "anyOf": [
             {
@@ -61,6 +73,18 @@
           ],
           "default": null,
           "title": "Encoding"
+        },
+        "fetched_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetched At"
         },
         "filename": {
           "minLength": 1,
@@ -103,6 +127,23 @@
           ],
           "default": null,
           "title": "Member"
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "enum": [
+                "table",
+                "query",
+                "timeseries"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selection"
         },
         "sha256": {
           "pattern": "^[a-fA-F0-9]{64}$",
@@ -242,7 +283,7 @@
       "properties": {
         "exploration_fraction": {
           "exclusiveMaximum": 1,
-          "exclusiveMinimum": 0,
+          "minimum": 0,
           "title": "Exploration Fraction",
           "type": "number"
         },
@@ -368,14 +409,28 @@
           "title": "N Distinct"
         },
         "n_missing": {
-          "minimum": 0,
-          "title": "N Missing",
-          "type": "integer"
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "N Missing"
         },
         "n_valid": {
-          "minimum": 0,
-          "title": "N Valid",
-          "type": "integer"
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "N Valid"
         },
         "p25": {
           "anyOf": [

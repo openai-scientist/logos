@@ -4,46 +4,84 @@ A ``Claim`` says where a value comes from, how far it is settled and what backs 
 holds one claim per column on an ordered list of tiers, and ``precedes`` is the only way a later
 stage reads time order: a guess of a model never orders two columns.
 
-A ``Finding`` is a fact code measured about the table, and a ``Disposition`` is what is known about
-its cause. ``PairFitness`` says how far one exposure and outcome pair can carry a claim.
-``Provenance`` holds what an independent recomputation needs to read the file and draw the split
-the same way.
+A ``Finding`` is a fact code measured about the table. ``PairFitness`` says how far one exposure
+and outcome pair can carry a claim.
 
 The categories of a finding are those of Kahn et al. 2016, "A harmonized data quality assessment
 terminology and framework" (eGEMs 4(1):1244, doi:10.13063/2327-9214.1244)."""
 
-from typing import Literal, Self
+from collections.abc import Iterable, Mapping
+from typing import Any, Literal, Self
 
 from pydantic import ConfigDict, Field, model_validator
 
 from logos_contract.base import ContractModel, Severity
 
 __all__ = [
+    "ASSOCIATION",
+    "CAUSAL",
+    "CEILING_RANK",
     "Claim",
     "ClaimCeiling",
     "ClaimEvidence",
     "ClaimSource",
     "ClaimStatus",
-    "Disposition",
-    "DispositionLabel",
+    "DESCRIPTIVE",
+    "FLOOR_CEILING",
     "Finding",
     "FindingCategory",
     "FindingStatistic",
+    "INTERNAL_DIMENSIONS",
+    "MEASURE_ASSUMED",
+    "MIXED_UNIT",
+    "NEAR_COPY",
+    "NO_TIMELINE",
+    "OUTSIDE_SCOPE",
     "PairDimension",
     "PairFitness",
-    "Provenance",
+    "SCALE_OUTSIDE",
+    "SCALE_SHIFT",
     "SensitivityKind",
     "SensitivityRequest",
-    "SkippedCheck",
+    "TIME_TIERS",
     "Timeline",
+    "UNIT_BREAK",
 ]
 
 ClaimSource = Literal["file", "codebook", "document", "researcher", "code", "model"]
 ClaimStatus = Literal["confirmed", "proposed", "unknown"]
 FindingCategory = Literal["conformance", "completeness", "plausibility"]
-DispositionLabel = Literal["error", "real", "structural", "unknown"]
 ClaimCeiling = Literal["causal", "association", "descriptive"]
-SensitivityKind = Literal["missing_not_at_random", "suspect_code", "extreme_values"]
+SensitivityKind = Literal[
+    "missing_not_at_random", "suspect_code", "extreme_values", "unconfirmed_rule"
+]
+
+CAUSAL: ClaimCeiling = "causal"
+ASSOCIATION: ClaimCeiling = "association"
+DESCRIPTIVE: ClaimCeiling = "descriptive"
+#: The kinds of finding a later stage reads by name, each the ``check_id`` of its ``Finding``.
+FLOOR_CEILING = "floor_ceiling"
+NEAR_COPY = "near_copy"
+SCALE_SHIFT = "scale_shift"
+UNIT_BREAK = "unit_break"
+MIXED_UNIT = "mixed_unit"
+OUTSIDE_SCOPE = "outside_scope"
+MEASURE_ASSUMED = "measure_assumed"
+SCALE_OUTSIDE = "scale_outside"
+#: The tiers of the timeline the dataset stage publishes, earliest first.
+TIME_TIERS = ("before", "concurrent", "after")
+#: How far each ceiling lets a claim go; a higher rank goes further.
+CEILING_RANK: dict[str, int] = {DESCRIPTIVE: 0, ASSOCIATION: 1, CAUSAL: 2}
+#: The sides of a ``PairFitness`` that must all be ``ok`` for a causal ceiling. ``generalisation``
+#: is not one of them: it says who a result reaches, not whether it holds.
+INTERNAL_DIMENSIONS = (
+    "timing",
+    "measurement",
+    "sample_strength",
+    "missing",
+    "positivity",
+    "cluster",
+)
 
 
 class _Fact(ContractModel):
@@ -102,6 +140,20 @@ class Timeline(_Fact):
             return False
         return self.tiers.index(str(a.value)) < self.tiers.index(str(b.value))
 
+    def after_any(self, column: str, others: Iterable[str]) -> bool:
+        """Whether a confirmed order puts ``column`` after one of ``others``."""
+        return any(self.precedes(other, column) for other in others)
+
+    @classmethod
+    def of_snapshot(cls, snapshot: Mapping[str, Any]) -> "Timeline":
+        """The timeline a saved snapshot carries; a snapshot without one orders nothing."""
+        raw = snapshot.get("timeline")
+        return cls.model_validate(raw) if raw else NO_TIMELINE
+
+
+#: What a snapshot without a timeline says of time: no column is ordered before another.
+NO_TIMELINE = Timeline(tiers=["unordered"])
+
 
 class FindingStatistic(_Fact):
     """The number a check rests on: a share, an index or a test statistic."""
@@ -122,23 +174,15 @@ class Finding(_Fact):
     severity: Severity = Severity.minor
     counts: dict[str, int | None] = Field(default_factory=dict)
     statistic: FindingStatistic | None = None
-
-
-class SkippedCheck(_Fact):
-    """A screening check that could not judge ``columns``, and why: no finding from it does not
-    mean that it looked and found nothing."""
-
-    check_id: str = Field(min_length=1)
-    columns: list[str] = Field(default_factory=list)
-    reason: str = Field(min_length=1)
-
-
-class Disposition(_Fact):
-    """What is known about the cause of a finding, with what backs it."""
-
-    finding_id: str = Field(min_length=1)
-    label: DispositionLabel
-    evidence: list[ClaimEvidence] = Field(default_factory=list)
+    # The three below are left out when empty, so a finding saved before they existed keeps the
+    # hash its lock pinned.
+    #: The sentence code wrote about the finding, for a report to print.
+    text: str = Field(default="", exclude_if=lambda value: not value)
+    #: A ``scale_shift``: the levels of the second column that mark the rows in another unit. A
+    #: ``gated_missing``: the levels of the second column at which the first never has a value.
+    levels: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: A ``unit_break``: the value of the second column where the first one changes.
+    cut: float | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PairDimension(_Fact):
@@ -178,12 +222,13 @@ class SensitivityRequest(_Fact):
     kind: SensitivityKind
     reason: str = Field(min_length=1)
     anomaly_id: str | None = None
-
-
-class Provenance(_Fact):
-    """How the file was read and the rows were split, so a recomputation does the same."""
-
-    missing_tokens: list[str] = Field(default_factory=list)  # words read as an empty cell
-    encoding: str | None = None
-    split_algorithm: str = Field(min_length=1)
-    digest_method: str = Field(min_length=1)
+    # a suspect_code doubt: the code, in the digits the dataset stage found it (a negative code
+    # with its sign), so a later stage finds its rows without the anomaly list
+    value: str | None = None
+    # an extreme_values doubt: robust spreads from the median beyond which a value counts as far,
+    # the distance the dataset stage's check used, so a later stage leaves out the same rows
+    distance: float | None = Field(default=None, gt=0)
+    # an unconfirmed_rule doubt: the kind and the params of the range or levels rule, so a later
+    # stage leaves out the rows that break it; left out when empty, so a request saved before this
+    # field existed keeps the hash its lock pinned
+    rule: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)

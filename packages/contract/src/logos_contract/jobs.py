@@ -113,6 +113,7 @@ TableOp = Literal[
     "unit_icc",
     "dominance",
     "screening",
+    "cross_rules",
 ]
 
 

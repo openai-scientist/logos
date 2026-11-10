@@ -63,15 +63,18 @@ class ValueLabel(ContractModel):
 
     value: str  # as stored: "1", "Remote", "Less than 1 year"
     label: str | None = None
-    count: int | None = Field(default=None, ge=0)  # None when below the card's min_cell
+    # None when withheld: below the card's min_cell, or the count that would give a small one back
+    count: int | None = Field(default=None, ge=0)
     missing: bool = False  # a user-missing code (SPSS "Missing" column), e.g. "NA", "-99"
 
 
 class Summary(ContractModel):
     """Univariate statistics over all rows. Code computes them; a model never writes a number."""
 
-    n_valid: int = Field(ge=0)
-    n_missing: int = Field(ge=0)  # system-missing (empty) plus user-missing codes
+    # None on a published card when the count, or the count it is the complement of, is between
+    # 1 and the card's min_cell minus 1
+    n_valid: int | None = Field(ge=0)
+    n_missing: int | None = Field(ge=0)  # system-missing (empty) plus user-missing codes
     n_distinct: int | None = Field(default=None, ge=0)
     mean: float | None = None
     sd: float | None = None
@@ -131,6 +134,11 @@ class DataSource(ContractModel):
     codebook: str | None = None  # file name of the codebook that labelled variables
     license: str | None = None
     citation: str | None = None
+    # A dataset read through a connection: its kind, when it was read (UTC, ISO 8601) and what
+    # was read. The text of a query is never here.
+    connection_kind: str | None = None
+    fetched_at: str | None = None
+    selection: Literal["table", "query", "timeseries"] | None = None
 
 
 class AccessRecord(ContractModel):
@@ -149,10 +157,12 @@ class Split(ContractModel):
     method: Literal["random_rows", "by_unit"] = "random_rows"
     unit_column: str | None = None  # the column of the units; set when the method is by_unit
     seed: int
-    exploration_fraction: float = Field(gt=0, lt=1)
+    exploration_fraction: float = Field(ge=0, lt=1)  # 0 when the run keeps no exploration rows
     n_exploration: int = Field(ge=0)
     n_confirmation: int = Field(ge=0)
-    mask_sha256: str | None = None  # sha256 of numpy.packbits(exploration_mask).tobytes()
+    # sha256 of the labels of the split the run uses; before the run decides one, of
+    # numpy.packbits(exploration_mask).tobytes()
+    mask_sha256: str | None = None
 
 
 class Decision(ContractModel):
@@ -240,8 +250,12 @@ class DataCard(_Open):
         if "constant" in v.flags:
             found.append(f"{name} is constant")
         if "high_missing" in v.flags:
-            total = v.summary.n_valid + v.summary.n_missing
-            found.append(f"{name} is missing in {v.summary.n_missing} of {total} rows")
+            valid, missing = v.summary.n_valid, v.summary.n_missing
+            found.append(
+                f"{name} is missing in {missing} of {valid + missing} rows"
+                if valid is not None and missing is not None
+                else f"{name} is missing in most of its rows"
+            )
         return found
 
 

@@ -151,6 +151,21 @@ def test_case_dataset_block_is_optional_and_platform_only():
         CaseDataset.model_validate(block | dict(storage="s3"))
 
 
+def test_case_dataset_may_say_which_connection_it_was_read_through():
+    block = dict(dataset_version_id="d1", snapshot_sha256=SHA, card_sha256=SHA, storage="platform")
+    assert CaseDataset.model_validate(block).connection_kind is None  # additive: absent is fine
+    read = block | dict(connection_kind="postgres", fetched_at="2026-11-09T10:00:00Z")
+    read |= dict(selection="query")
+    dataset = CaseDataset.model_validate(read)
+    assert (dataset.connection_kind, dataset.fetched_at, dataset.selection) == (
+        "postgres",
+        "2026-11-09T10:00:00Z",
+        "query",
+    )
+    with pytest.raises(ValidationError):
+        CaseDataset.model_validate(block | dict(selection="free text"))
+
+
 def test_case_dataset_may_be_local():
     block = dict(dataset_version_id="d1", snapshot_sha256=SHA, card_sha256=SHA, storage="local")
     assert CaseDataset.model_validate(block).storage == "local"

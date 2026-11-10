@@ -7,12 +7,9 @@ from pydantic import ConfigDict, Field, model_validator
 
 from .base import ContractModel
 from .handoff_dataset import (
-    Disposition,
     Finding,
     PairFitness,
-    Provenance,
     SensitivityRequest,
-    SkippedCheck,
     Timeline,
 )
 
@@ -117,40 +114,51 @@ class HandoffObject(ContractModel):
     pinned: dict[str, str] = Field(default_factory=dict)
 
 
+#: Fields a saved snapshot may still hold from before they were retired.
+_RETIRED_SNAPSHOT_FIELDS = frozenset(
+    {
+        "table_model",
+        "profile",
+        "fitness",
+        "fitness_reasons",
+        "fitness_rules",
+        "provenance",
+        "skipped_checks",
+    }
+)
+
+
 class DatasetSnapshot(HandoffObject):
+    # A snapshot saved before its retired fields went keeps them in its dump, so the hash its lock
+    # pinned still holds; any other unknown field is refused.
+    model_config = ConfigDict(extra="allow", populate_by_name=True, frozen=True)
     sources: list[dict[str, Any]] = Field(default_factory=list)
-    table_model: dict[str, Any] = Field(default_factory=dict)
-    profile: dict[str, Any] = Field(default_factory=dict)
     dictionary: list[dict[str, Any]] = Field(default_factory=list)
     cleaning_recipe: dict[str, Any] = Field(default_factory=dict)
     question_map: list[dict[str, Any]] = Field(default_factory=list)
     split: dict[str, Any] = Field(default_factory=dict)
     source_roles: dict[str, str] = Field(default_factory=dict)
-    fitness: Fitness
-    #: Why the verdict is not plain ``fit``, one line per limit, and the ids of the rules that
-    #: fired.
-    fitness_reasons: list[str] = Field(default_factory=list)
-    fitness_rules: list[str] = Field(default_factory=list)
     data_checks: list[dict[str, Any]] = Field(default_factory=list)
     #: Columns the researcher or code marked as sensitive attributes, by column name to kind.
     sensitive_columns: dict[str, str] = Field(default_factory=dict)
-    # The six below are left out when empty, so a snapshot saved before they existed keeps the
+    # The five below are left out when empty, so a snapshot saved before they existed keeps the
     # hash its lock pinned.
+    #: What limits every claim on this table (self-report, one cross-section), one line each.
+    table_limits: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     timeline: Timeline | None = Field(default=None, exclude_if=lambda value: value is None)
     findings: list[Finding] = Field(default_factory=list, exclude_if=lambda value: not value)
-    dispositions: list[Disposition] = Field(
-        default_factory=list, exclude_if=lambda value: not value
-    )
     pair_fitness: list[PairFitness] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
-    provenance: Provenance | None = Field(default=None, exclude_if=lambda value: value is None)
     sensitivity_requests: list[SensitivityRequest] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
-    skipped_checks: list[SkippedCheck] = Field(
-        default_factory=list, exclude_if=lambda value: not value
-    )
+
+    @model_validator(mode="after")
+    def _known_fields(self) -> Self:
+        if unknown := set(self.model_extra or ()) - _RETIRED_SNAPSHOT_FIELDS:
+            raise ValueError(f"unknown snapshot fields: {sorted(unknown)}")
+        return self
 
 
 class LiteratureBase(HandoffObject):
