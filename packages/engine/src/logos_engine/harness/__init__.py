@@ -10,6 +10,7 @@ from .actions import (
     Outcome,
     answered_by,
 )
+from .calls import Budgets, CallSpec, call, call_blocking, system_of
 from .checkpoint import Checkpoint, frame
 from .contract import (
     Actor,
@@ -53,6 +54,8 @@ __all__ = [
     "REVIEWERS_FAILED",
     "ActionPipeline",
     "Actor",
+    "Budgets",
+    "CallSpec",
     "CheckResult",
     "Checkpoint",
     "ContractItem",
@@ -79,6 +82,8 @@ __all__ = [
     "answered_by",
     "bound_workspace",
     "bound_tools",
+    "call",
+    "call_blocking",
     "current_tools",
     "current_workspace",
     "effective_level",
@@ -96,6 +101,7 @@ __all__ = [
     "references_resolve",
     "review_loop",
     "short_text",
+    "system_of",
     "signals_of",
     "story_decisions",
     "to_engine_spec",

@@ -15,6 +15,7 @@ from ..budget import StageCapReached
 from ..context import AskOption, RunContext
 from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
 from .actions import NOT_APPROVED, ActionPipeline, DecisionEntry, Guard, Outcome, answer_logger
+from .calls import Budgets, CallSpec
 from .checkpoint import Checkpoint
 from .contract import Actor, ContractItem, ContractOutcome, ItemState, Workspace
 from .guard import no_fix
@@ -160,6 +161,11 @@ class HarnessSpec:
     #: The outcomes the contract items name (``ContractItem.outcome``): one repair task owns the
     #: items of one outcome.
     outcomes: Sequence[ContractOutcome] = ()
+    #: The calls of the stage that are one model call, not an agent, each declared once: its name,
+    #: the rules of its answer, its fallback and its time limit (see ``calls.CallSpec``).
+    calls: Sequence[CallSpec] = ()
+    #: The time limits of the stage (see ``calls.Budgets``); none declared leaves every wait open.
+    budgets: Budgets | None = None
 
 
 _SENTENCE_END = re.compile(r"[.!?](\s|$)")
