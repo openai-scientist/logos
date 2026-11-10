@@ -50,7 +50,18 @@ def test_a_screening_that_could_not_run_leaves_the_pair_unknown_and_one_that_ran
     screen.record(ws, {"error": WITHHELD})
     pair = handoff.build_snapshot(ws).pair_fitness[0]
     assert pair.positivity.status == "unknown" and pair.cluster.status == "unknown"
-    assert "has not run" in pair.positivity.reason and pair.claim_ceiling != "causal"
+    assert WITHHELD in pair.positivity.reason and pair.claim_ceiling != "causal"
+    assert "could not run" in pair.positivity.reason and "has not run" not in pair.positivity.reason
+
+
+def test_a_workspace_with_no_screening_recorded_still_reads_as_not_run(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    put(ws, "skipped_checks", None)
+    assert screen.skipped_for_pairs(ws) is None
+    screen.record(ws, {"error": WITHHELD})
+    # positive control: the whole-screening entry reaches the pair with its reason
+    assert screen.skipped_for_pairs(ws)[0]["reason"] == WITHHELD
 
 
 def test_a_confirmed_order_in_the_workspace_reaches_the_timing_of_the_pair(tmp_path):

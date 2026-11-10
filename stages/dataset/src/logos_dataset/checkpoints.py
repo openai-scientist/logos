@@ -181,23 +181,6 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A scanned or partly unreadable document gives less to quote, so more rules stay "
         "findings.",
     ),
-    "dataset.investigate": Checkpoint(
-        decides="Look into a finding with counts and averages by group, or with the passages of "
-        "the documentation that name a column.",
-        why="Knowing how a column differs between groups can show whether a finding is a mistake "
-        "or a feature of what was measured.",
-        if_approved="Code computes aggregates. No row leaves and no outcome is read. Nothing in "
-        "your data changes.",
-        risk="A pattern between groups can be chance, so it is a reason to look, not a proof.",
-    ),
-    "dataset.record_disposition": Checkpoint(
-        decides="Record what is known about the cause of one finding.",
-        why="A finding explained by a result or a passage of the documentation tells you what to "
-        "do about it.",
-        if_approved="The label and what backs it are saved with the finding. No claim, no finding "
-        "and no cleaning step changes.",
-        risk="A label can be wrong. It is shown with its evidence so that you can judge it.",
-    ),
     "dataset.search_public_data": Checkpoint(
         decides="Search public data repositories for datasets.",
         why="Another dataset can replace missing data, fill a gap in your question or show whether "

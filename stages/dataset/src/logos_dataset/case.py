@@ -6,7 +6,7 @@ questions this stage proposes become the problem.
 
 from __future__ import annotations
 
-from logos_contract.case import IntentKind, ResearchCase
+from logos_contract.case import ResearchCase
 from logos_engine import RunContext, StepError
 
 
@@ -26,9 +26,3 @@ def objective_of(case: ResearchCase) -> str | None:
     if case.problem is None or case.problem.source != "researcher":
         return None
     return case.problem.text.strip() or None
-
-
-def is_exploring(ctx: RunContext) -> bool:
-    """True when the run asks which questions the dataset can answer; only then are there
-    questions to choose from and a brief to write."""
-    return read_case(ctx).intent.kind == IntentKind.explore_dataset

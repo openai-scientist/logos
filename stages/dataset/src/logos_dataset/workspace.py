@@ -2,10 +2,10 @@
 
 The objects: ``intent``, ``limits``, ``sources``, ``columns``, ``identifiers``, ``profile``,
 ``table_model``, ``anomalies``, ``data_card``, ``dictionary``, ``source_attributes``,
-``repeated_units``, ``data_checks``, ``cleaning_recipe``, ``plan_requirements``, ``questions``,
-``question_map``, ``sensitive``, ``outcome``, ``leakage``, ``split``, ``pair_complete``,
-``harmonisation``, ``fitness``, ``findings``, ``dispositions``, ``investigations``,
-``skipped_checks`` and ``public_data``. Every value
+``repeated_units``, ``data_checks``, ``check_waivers``, ``cleaning_recipe``, ``plan_requirements``,
+``questions``, ``question_map``, ``sensitive``, ``survey_design``, ``outcome``, ``leakage``,
+``split``, ``pair_complete``, ``harmonisation``, ``fitness``, ``findings``, ``skipped_checks``,
+``documents`` and ``public_data``. Every value
 is JSON-able aggregates; no row of a table is ever in one."""
 
 from __future__ import annotations
@@ -111,6 +111,9 @@ def _anomaly_finding(anomaly: dict[str, Any]) -> Finding:
         category=_ANOMALY_CATEGORY.get(kind, "plausibility"),
         columns=anomaly.get("columns") or [],
         counts=anomaly.get("counts") or {},
+        text=anomaly.get("text") or "",
+        levels=[str(level) for level in anomaly.get("levels") or []],
+        cut=anomaly.get("cut"),
     )
 
 
@@ -168,12 +171,6 @@ def declared_outcomes(ws: Workspace, source_id: str = PRIMARY) -> list[str]:
     found = [r["column"] for r in question_rows(ws) if r["kind"] == "outcome" and r["column"]]
     chosen = outcome_column(ws)
     return [c for c in dict.fromkeys([*found, chosen]) if c in present]
-
-
-def dispositions_of(ws: Workspace) -> list[dict[str, Any]]:
-    """The dispositions recorded for a finding that still exists."""
-    ids = {f["id"] for f in findings_of(ws)}
-    return [d for d in (ws.get("dispositions") or []) if d["finding_id"] in ids]
 
 
 def short_list(names: list[str], shown: int = 6) -> str:

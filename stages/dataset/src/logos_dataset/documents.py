@@ -3,9 +3,11 @@ passage the agent cites really stands there.
 
 A document arrives as an extra source with the role ``documentation``, or next to the data file in
 a zip. The text stays in the workspace object ``documents``, which an agent reads only through
-``read_document``. A rule marked codebook changes values, so it stands only on a quote that code
-finds in this text; the locator comes from code as well. A table in a zip is read only when it
-was matched as the codebook: any other table may hold data rows, and a model never sees one."""
+``read_document``. A rule marked codebook says what the documentation states, so it stands only on
+a quote that code finds in this text; the locator comes from code as well. It cuts no value until
+the researcher confirms it. A table is read only when it was matched as the codebook: any other
+table may hold data rows, and a model never sees one. Of a codebook with several rows per variable
+only the names and labels are read."""
 
 from __future__ import annotations
 
@@ -22,16 +24,30 @@ import pandas as pd
 from logos_contract.handoff_dataset import ClaimEvidence
 from logos_engine.harness import Workspace
 from logos_tables.checks import level_text
+from logos_tables.codebook import LABEL_COLUMNS, _find, _key_column, _longest_text
 from pypdf import PdfReader
 
 DOCUMENTS = "documents"
 #: Between two pages of a document's stored text; a quote stands on one page.
 PAGE_BREAK = "\f"
 _PROSE = (".txt", ".md", ".pdf")
-_TABLES = (".csv", ".tsv", ".xlsx")
-READABLE = (*_PROSE, *_TABLES)
 _SAME = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-", "−": "-"})
-_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+#: A number as a bound is written: a sign only where a dash cannot be a range ("18-99"), commas only
+#: as thousands ("1,000", not the list "1,2,3"), and not the end of a name ("Q18").
+_NUMBER = re.compile(r"(?<![\w.])(?:(?<!\d\s)-)?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?!\d)")
+_NOT_AN_ANSWER = (
+    r"(?:refused|missing|unknown|don'?t know|dk|n/?a|not applicable|no answer|not asked|skipped)"
+)
+#: A code that stands for no answer ("999 = refused", "missing: -9") bounds no valid value.
+_CODE_NUMBER = re.compile(
+    rf"\S*\d\s*[=:-]?\s*{_NOT_AN_ANSWER}\b"
+    rf"|\b{_NOT_AN_ANSWER}\s*(?:=|:|coded as|is)\s*-?\d[\d,.]*"
+)
+_TABLE_EXTENSIONS = (".csv", ".tsv", ".tab", ".xlsx", ".xls", ".ods", ".dta", ".sav", ".parquet")
+_DELIMITERS = ("\t", ",", ";")
+_TABLE_MIN_LINES = 5
+_TABLE_LINE_SHARE = 0.9
+_MAY_HOLD_ROWS = "was not read as documentation: it may hold data rows."
 _SHORTEST_NAME = 3
 
 
@@ -60,10 +76,29 @@ def text_of(filename: str, data: bytes) -> str:
     return data.decode("utf-8-sig", errors="replace")
 
 
+def _table_of(filename: str, data: bytes) -> pd.DataFrame:
+    if filename.lower().endswith((".xlsx", ".xls")):
+        return pd.read_excel(BytesIO(data), dtype=str)
+    return pd.read_csv(BytesIO(data), dtype=str, sep=None, engine="python")
+
+
+def _codebook_text(filename: str, data: bytes, columns: list[str]) -> bytes:
+    """A matched codebook as it may be read: whole when it has one row per variable, otherwise
+    only its names and labels, because a column with many rows per name may hold answers."""
+    table = _table_of(filename, data)
+    names = {c.strip() for c in columns}
+    key, share = _key_column(table, names) if names else (None, 0.0)
+    if key is None or not share or not table[key].dropna().duplicated().any():
+        return data
+    label = _find(table, LABEL_COLUMNS, {key}) or _longest_text(table, {key})
+    kept = table[[key, *([label] if label else [])]].drop_duplicates(subset=[key])
+    return kept.to_csv(index=False).encode("utf-8")
+
+
 def members_of_zip(
-    path: Path, codebook: str | None, max_bytes: int
+    path: Path, codebook: str | None, max_bytes: int, columns: list[str]
 ) -> tuple[list[Member], list[str]]:
-    """The documentation inside a zip, with a gap for each member too large to read."""
+    """The documentation inside a zip, with a gap for each member too large or unreadable."""
     found: list[Member] = []
     gaps: list[str] = []
     with zipfile.ZipFile(path) as archive:
@@ -73,24 +108,53 @@ def members_of_zip(
             matched = info.filename == codebook
             if info.is_dir() or hidden or not (matched or name.suffix.lower() in _PROSE):
                 continue
-            with archive.open(info) as handle:  # the size a zip declares may be false
-                data = handle.read(max_bytes + 1)
-            if len(data) > max_bytes:
-                gaps.append(f"{info.filename} was not read as documentation: it is too large.")
+            try:  # a member that is encrypted or damaged is a gap, like any unreadable document
+                with archive.open(info) as handle:  # the size a zip declares may be false
+                    data = handle.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    gaps.append(f"{info.filename} was not read as documentation: it is too large.")
+                    continue
+                if matched:
+                    data = _codebook_text(info.filename, data, columns)
+            except Exception as exc:
+                gaps.append(f"{info.filename} could not be read as documentation: {exc}"[:240])
                 continue
             found.append(Member(info.filename, "codebook" if matched else "document", data))
     return found, gaps
 
 
+def _is_table(text: str) -> bool:
+    """Whether the lines of a text have one shape: the same number of one delimiter in nearly all
+    of them. Prose does not; a table of data rows saved as text does. A pipe is left out, because
+    a Markdown document writes its codebook as a table of pipes."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) < _TABLE_MIN_LINES:
+        return False
+    for delimiter in _DELIMITERS:
+        counts = [line.count(delimiter) for line in lines]
+        common = max(set(counts), key=counts.count)
+        if common and counts.count(common) >= _TABLE_LINE_SHARE * len(lines):
+            return True
+    return False
+
+
 def stored(members: list[Member], max_chars: int) -> tuple[list[dict[str, Any]], list[str]]:
-    """The records of the ``documents`` object and the gap of each file that gave no usable text."""
+    """The records of the ``documents`` object and the gap of each file that gave no usable text
+    or that may hold data rows: a table that was not matched as the codebook."""
     records: list[dict[str, Any]] = []
     gaps: list[str] = []
     for member in members:
+        table_file = member.filename.lower().endswith(_TABLE_EXTENSIONS)
+        if member.kind != "codebook" and table_file:
+            gaps.append(f"{member.filename} {_MAY_HOLD_ROWS}")
+            continue
         try:  # documentation is help: a file that cannot be read is a gap, not a failed run
             text = text_of(member.filename, member.data)
         except Exception as exc:
             gaps.append(f"{member.filename} could not be read as documentation: {exc}"[:240])
+            continue
+        if member.kind != "codebook" and _is_table(text.replace(PAGE_BREAK, "\n")):
+            gaps.append(f"{member.filename} {_MAY_HOLD_ROWS}")
             continue
         if not text.replace(PAGE_BREAK, "").strip():
             gaps.append(f"{member.filename} holds no text that code can read (a scan, perhaps).")
@@ -132,7 +196,7 @@ def _found_in(ws: Workspace, quote: str) -> tuple[dict[str, Any], int] | None:
 
 
 def _numbers_in(text: str) -> set[float]:
-    return {float(n.replace(",", "")) for n in _NUMBER.findall(text)}
+    return {float(n.replace(",", "")) for n in _NUMBER.findall(_CODE_NUMBER.sub(" ", text))}
 
 
 def quote_refusal(
@@ -165,7 +229,7 @@ def _unstated(
 ) -> str | None:
     """What of a rule the compared text does not state; None when it states every part."""
     held = _numbers_in(flat)
-    if absent := [b for b in (low, high) if b is not None and abs(float(b)) not in held]:
+    if absent := [b for b in (low, high) if b is not None and float(b) not in held]:
         return f"this quote does not state {', '.join(f'{b:g}' for b in absent)}: quote the bounds"
     unstated = [text for text in (level_text(v) for v in levels or []) if not _states(flat, text)]
     if unstated:
@@ -217,6 +281,10 @@ def _sentence_of(flat_quote: str, position: int) -> tuple[int, int]:
     return start, min((e for e in ends if e > position), default=len(flat_quote))
 
 
+def _inside(span: tuple[int, int], outer: tuple[int, int]) -> bool:
+    return outer[0] <= span[0] and span[1] <= outer[1]
+
+
 def _part_about(ws: Workspace, flat_quote: str, column: str) -> str:
     """The parts of a quote that speak of ``column``: from each mention of its name or own label
     up to the next mention of another column. A mention inside its own name or label is its own.
@@ -224,13 +292,12 @@ def _part_about(ws: Workspace, flat_quote: str, column: str) -> str:
     say which column its numbers belong to ("Bonus, unlike Pay, ranges from 5 to 50")."""
     own = _column_mentions(ws, flat_quote, column)
     names = [v["name"] for v in (ws.get("data_card") or {}).get("variables", [])]
-    others = [
-        span
-        for name in names
-        if name != column
-        for span in _column_mentions(ws, flat_quote, name)
-        if not any(span[0] < own_end and own_start < span[1] for own_start, own_end in own)
+    mentioned = [
+        span for name in names if name != column for span in _column_mentions(ws, flat_quote, name)
     ]
+    # a mention inside the longer name of another column belongs to that column ("Age Group")
+    own = [s for s in own if not any(_inside(s, longer) and s != longer for longer in mentioned)]
+    others = [span for span in mentioned if not any(_inside(span, mine) for mine in own)]
     starts = sorted(start for start, _ in others)
     parts = []
     for own_start, end in own:

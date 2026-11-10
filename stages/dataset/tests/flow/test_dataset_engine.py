@@ -21,7 +21,7 @@ from logos_contract.artifacts.discovery import (
     DataSuggestions,
     SearchBrief,
 )
-from logos_contract.handoff import DatasetSnapshot, Fitness
+from logos_contract.handoff import DatasetSnapshot
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness, RepairScript
 
@@ -351,8 +351,11 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert card.split is not None and card.n_rows == pair.PRIMARY_ROWS
     snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
     assert files["dataset_snapshot.json"][0].schema_id == "dataset.snapshot/v1"
-    assert snapshot.fitness is Fitness.fit_with_limits
-    assert snapshot.fitness_reasons == [
+    card_lines = files["data_card.md"][1].decode("utf-8").splitlines()
+    assert any(line.startswith("- Verdict: fit_with_limits") for line in card_lines)
+    reasons = [x.removeprefix("- Reason: ") for x in card_lines if x.startswith("- Reason: ")]
+    assert snapshot.table_limits == reasons
+    assert reasons == [
         "self-reported answers",
         "one cross-section",
         "self-selected sample",
@@ -395,7 +398,8 @@ async def test_a_validation_file_sent_without_a_licence_does_not_stop_the_work_o
         "source validation: the licence of this validation source is not recorded"
     ]
     snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
-    assert snapshot.split["kind"] == "two_way" and snapshot.fitness is Fitness.fit_with_limits
+    assert snapshot.split["kind"] == "two_way"
+    assert "- Verdict: fit_with_limits" in files["data_card.md"][1].decode("utf-8")
     validation = next(s for s in snapshot.sources if s["role"] == "validation")
     assert validation["licence"] is None and validation["harmonisation"]["pairs"]
 
@@ -449,7 +453,7 @@ async def test_a_confirmed_blocking_finding_is_repaired_and_round_two_sees_only_
         {
             "findings": [
                 finding("major", "[dictionary]", meaning),
-                finding("major", "[fitness_reasons.0]", "self-reported answers"),
+                finding("major", "[source_roles.primary]", "primary"),
             ]
         },
     ]
@@ -466,7 +470,7 @@ async def test_a_confirmed_blocking_finding_is_repaired_and_round_two_sees_only_
     assert review["rounds"] == 2 and review["known_risks"] == []
     assert [(f["anchor"], f["severity"]) for f in review["findings"]] == [
         ("snapshot.dictionary", "blocking"),
-        ("snapshot.dictionary", "major"),  # the finding on the unchanged fitness_reasons is dropped
+        ("snapshot.dictionary", "major"),  # the finding on the unchanged source_roles is dropped
     ]
     files = uploaded(h)
     snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
@@ -485,20 +489,22 @@ async def test_a_reviewer_with_no_answer_is_a_gap_of_the_published_hand_off(tmp_
     assert len(gaps) == 1
 
 
-async def test_anomalies_plan_requirements_and_the_recipe_are_in_the_snapshot(tmp_path):
+async def test_findings_plan_requirements_and_the_recipe_are_in_the_snapshot(tmp_path):
     h, _, _ = await flow(tmp_path)
     snapshot = DatasetSnapshot.model_validate(json.loads(uploaded(h)["dataset_snapshot.json"][1]))
-    ids = {a["id"] for a in snapshot.profile["anomalies"]}
+    ids = {f.id for f in snapshot.findings}
     assert {
-        "missing:RemoteWork:by:Employment",
         "text:Education",
         "check:range:Pay",
         "check:not_greater:WorkExp+YearsCode",
         "extreme:Bonus",
     } <= ids
-    (extreme,) = [a for a in snapshot.profile["anomalies"] if a["id"] == "extreme:Bonus"]
-    assert extreme["kind"] == "extreme_values"
-    assert "Bonus" in extreme["text"] and "Bonus" in extreme["columns"]
+    assert any(
+        f.check_id == "missing_model" and f.columns[0] == "RemoteWork" for f in snapshot.findings
+    )
+    (extreme,) = [f for f in snapshot.findings if f.id == "extreme:Bonus"]
+    assert extreme.check_id == "extreme_values"
+    assert "Bonus" in extreme.text and "Bonus" in extreme.columns
     recipe = snapshot.cleaning_recipe
     # a suspect code keeps its value and a range only a model states stays a finding
     assert recipe["steps"] == []
@@ -507,7 +513,12 @@ async def test_anomalies_plan_requirements_and_the_recipe_are_in_the_snapshot(tm
     assert "check:range:Pay" in {f.id for f in snapshot.findings}
     by_column = {r["column"]: r for r in snapshot.dictionary}
     assert by_column["ResponseId"]["key_confirmed"] is True
-    assert by_column["ResponseId"]["source_marks"]["meaning"] == "researcher"
+    assert "source_marks" not in by_column["ResponseId"]
+    stored = max(
+        h.runs_root.rglob("dictionary.v*.json"), key=lambda p: int(p.stem.rsplit(".v", 1)[1])
+    )
+    marks = {r["column"]: r["source_marks"] for r in json.loads(stored.read_text(encoding="utf-8"))}
+    assert marks["ResponseId"]["meaning"] == "researcher"
     assert snapshot.question_map[0]["question"] == MAP["question"]
     assert [r["column"] for r in snapshot.question_map if r.get("defined_outcome")] == ["JobSat"]
 
@@ -518,8 +529,6 @@ async def test_the_refused_join_is_logged_and_the_validation_source_is_harmonise
     join = next(a for a in actions if a["action"] == "dataset.join_public_data")
     assert join["outcome"] == "refused" and "validation source" in join["reason"]
     assert h.platform.types().count("run.gate_opened") == 2
-    snapshot = DatasetSnapshot.model_validate(json.loads(uploaded(h)["dataset_snapshot.json"][1]))
-    assert snapshot.table_model["joins"] == []
 
 
 async def test_two_runs_give_the_same_mask_digest_and_replay_hash(tmp_path):

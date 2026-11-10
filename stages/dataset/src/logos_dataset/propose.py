@@ -7,7 +7,6 @@ never writes a number.
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
@@ -21,9 +20,11 @@ from pydantic import BaseModel, Field
 from logos_dataset.ask import (
     REPAIRS,
     SUBMIT,
+    drop_empty,
     keep,
     kept,
     obj,
+    prompt_json,
     repair_errors,
     repair_problems,
     strings,
@@ -33,10 +34,6 @@ from logos_dataset.prompts import load, render
 
 MIN_TEXT = 12
 _LEVELS_SHOWN = 12
-
-
-def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
 def variable_view(v: Any) -> dict[str, Any]:
@@ -56,7 +53,7 @@ def variable_view(v: Any) -> dict[str, Any]:
         "n_levels": len(levels) if v.kind != "free_text" else None,
         "levels": [f"{x.value}={x.label}" if x.label else x.value for x in levels[:_LEVELS_SHOWN]],
     }
-    return {k: x for k, x in view.items() if x not in (None, [], {})}
+    return drop_empty(view)
 
 
 # -- checks: traceability and shape ------------------------------------------------------
@@ -230,12 +227,12 @@ def ask_questions(
     user = render(
         template["user"],
         objective=objective or "No objective was given",
-        domains=_json(case.domains),
+        domains=prompt_json(case.domains),
         intent_kind=case.intent.kind.value,
         intent_text=case.intent.text,
         context=_context_text(case),
         notes=notes or "none",
-        variables=frame(_json([variable_view(v) for v in card.variables]), nonce),
+        variables=frame(prompt_json([variable_view(v) for v in card.variables]), nonce),
     )
     result = run_call_blocking(
         ctx,

@@ -2,7 +2,9 @@
 
 The builders read the workspace loosely: the hand-off is built even when contract items are still
 open, and the run's gaps say what is missing. The data card stays the primary artifact; the runner
-and the later stages read it. The brief names the exact bytes of the card by their hash."""
+and the later stages read it. It takes from the snapshot every field the snapshot states; the
+verdict and its rules, the researcher's answers and the access records are not in the snapshot, so
+those come from the workspace. The brief names the exact bytes of the card by their hash."""
 
 from __future__ import annotations
 
@@ -25,15 +27,12 @@ from logos_dataset.brief import render_brief
 from logos_dataset.card import render_markdown
 from logos_dataset.derived import pair_fitness_of, sensitivity_requests, timeline_of, verdict
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.screen import published_skipped
 from logos_dataset.sensitive import marks_of
 from logos_dataset.tools.fitness import signal_not_fit
 from logos_dataset.workspace import (
     DESIGN_FLAGS,
     PRIMARY,
-    anomalies_of,
     dictionary_of,
-    dispositions_of,
     findings_of,
     is_exploring,
     limits_of,
@@ -48,6 +47,8 @@ SNAPSHOT_ID = "dataset-snapshot"
 _CARD_ROLE = {"outcome": "target", "exposure": "input", "covariate": "input", "filter": "input"}
 #: Counts that can be small. The snapshot shows none of them between 1 and ``min_cell - 1``.
 _SMALL = ("failing", "below", "above", "n_missing", "n_changed", "rows_checked")
+#: What of a dictionary row stays in the workspace: the timeline publishes the time order.
+_WORKING_FIELDS = ("time_axis", "time_claim", "source_marks")
 
 
 # -- data_card.json and data_card.md ----------------------------------------------------------
@@ -66,6 +67,11 @@ def validation_licence_gaps(ws: Workspace) -> list[str]:
     ]
 
 
+def _attributes_of(snapshot: DatasetSnapshot) -> dict[str, Any]:
+    """The attributes the snapshot states of the primary source; empty before they are set."""
+    return next((s.get("attributes") or {} for s in snapshot.sources if s["id"] == PRIMARY), {})
+
+
 def _card(ws: Workspace) -> DataCard:
     if ws.get("data_card") is None:
         # The run came without data and imported none: there is nothing to hand off.
@@ -81,26 +87,31 @@ def _card(ws: Workspace) -> DataCard:
             ),
         )
     card = DataCard.model_validate(ws.get("data_card"))
-    rows = {r["column"]: r for r in dictionary_of(ws)}
+    snapshot = build_snapshot(ws)
+    rows = {r["column"]: r for r in snapshot.dictionary}
     for v in card.variables:
         row = rows.get(v.name)
         if row is None:
             continue
         v.role = _CARD_ROLE.get(row.get("role"), "none" if row.get("role") == "key" else v.role)
-        if (
-            row.get("source_marks", {}).get("meaning") in ("model", "researcher")
-            and not v.description
-        ):
-            v.description = row.get("meaning")
+        if row.get("meaning"):  # the dictionary owns the meaning: a correction is made there
+            v.description = row["meaning"]
+    placed = snapshot.timeline.columns if snapshot.timeline else {}
     gaps = [
-        f"dictionary: {r['column']}: time axis unknown"
-        for r in rows.values()
-        if r.get("role") != "key" and r.get("time_axis") == "unknown"
+        f"dictionary: {column}: no place on the timeline"
+        for column, claim in placed.items()
+        if claim.source == "model" and claim.status == "unknown"
+        if rows[column].get("role") != "key"
     ]
     gaps += validation_licence_gaps(ws)
-    gaps += [f"plan: {p['what']}: {p['reason']}" for p in ws.get("plan_requirements") or []]
-    gaps += [f"{f['column']}: {f['flag']}" for f in (ws.get("leakage") or {}).get("flags", [])]
-    if (attributes := ws.get("source_attributes")) and not attributes.get("confirmed"):
+    requirements = snapshot.cleaning_recipe.get("plan_requirements") or []
+    gaps += [f"plan: {p['what']}: {p['reason']}" for p in requirements]
+    gaps += [
+        f"{c['columns'][0]}: {c['flag']}"
+        for c in snapshot.data_checks
+        if c.get("kind") == "leakage_flag"
+    ]
+    if (attributes := _attributes_of(snapshot)) and not attributes.get("confirmed"):
         gaps.append(
             "source attributes: measurement, design, sampling, the larger set and whether the "
             "sample represents it are the agent's reading; the researcher has not confirmed them"
@@ -135,18 +146,22 @@ def build_final_card(ws: Workspace) -> dict[str, Any]:
     return build_data_card(ws)
 
 
+def _verdict_of(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
+    """The verdict the researcher accepted, or else the one code computes now."""
+    stored = ws.get("fitness")
+    if stored is None:
+        return verdict(ws)
+    return Fitness(stored["verdict"]), stored["reasons"], stored["rules"]
+
+
 def build_data_card_markdown(ws: Workspace) -> str:
     stored = ws.get("fitness")
-    shown = (
-        (Fitness(stored["verdict"]), stored["reasons"], stored["rules"])
-        if stored is not None
-        else verdict(ws)
-    )
+    shown = _verdict_of(ws)
     return render_markdown(
         _card(ws),
         fitness=shown,
         accepted=bool(stored and stored.get("accepted")),
-        attributes=ws.get("source_attributes") or {},
+        attributes=_attributes_of(build_snapshot(ws)),
     )
 
 
@@ -165,19 +180,6 @@ def _scrub(node: Any, min_cell: int) -> Any:
     if isinstance(node, list):
         return [_scrub(v, min_cell) for v in node]
     return node
-
-
-def _fitness(ws: Workspace) -> tuple[Fitness, list[str], list[str]]:
-    stored = ws.get("fitness")
-    if stored is not None:
-        return Fitness(stored["verdict"]), stored["reasons"], stored["rules"]
-    computed = verdict(ws)
-    if computed is not None:
-        return computed
-    missing = (
-        "the verdict was not computed: the question map, split or source attributes are missing"
-    )
-    return Fitness.not_fit, [missing], []
 
 
 def _data_checks(ws: Workspace) -> list[dict]:
@@ -208,7 +210,6 @@ def _data_checks(ws: Workspace) -> list[dict]:
 
 def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     min_cell = limits_of(ws).min_cell
-    kind, reasons, rules = _fitness(ws)
     outcome = outcome_column(ws)
     attributes = ws.get("source_attributes")
     # The later stages map the validation source's columns through its harmonisation pairs.
@@ -241,9 +242,9 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "id": SNAPSHOT_ID,
         "version": 1,
         "sources": sources,
-        "table_model": ws.get("table_model") or {},
-        "profile": {"quality": ws.get("profile") or {}, "anomalies": anomalies_of(ws)},
-        "dictionary": dictionary_of(ws),
+        "dictionary": [
+            {k: v for k, v in r.items() if k not in _WORKING_FIELDS} for r in dictionary_of(ws)
+        ],
         "cleaning_recipe": {
             **(ws.get("cleaning_recipe") or {}),
             "plan_requirements": ws.get("plan_requirements") or [],
@@ -251,16 +252,12 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "question_map": rows,
         "split": ws.get("split") or {},
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
-        "fitness": kind,
-        "fitness_reasons": reasons,
-        "fitness_rules": rules,
+        "table_limits": computed[1] if (computed := _verdict_of(ws)) else [],
         "data_checks": _data_checks(ws),
         "sensitive_columns": {m.column: m.kind for m in marks_of(ws)},
         "findings": findings_of(ws),
-        "dispositions": dispositions_of(ws),
         "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
         "pair_fitness": [p.model_dump(mode="json") for p in pair_fitness_of(ws)],
-        "skipped_checks": published_skipped(ws),
         "timeline": timeline.model_dump(mode="json") if (timeline := timeline_of(ws)) else None,
     }
     return DatasetSnapshot.model_validate(_scrub(to_jsonable(snapshot), min_cell))

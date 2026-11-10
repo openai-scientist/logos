@@ -99,6 +99,8 @@ def test_a_rule_only_a_model_states_is_a_finding_and_changes_no_value(state):
     assert [(f["id"], f["category"]) for f in published if f["id"].startswith("check:")] == [
         ("check:guess", "plausibility")
     ]
+    (rule,) = [f for f in published if f["id"] == "check:guess"]
+    assert anomaly["text"] and rule["text"] == anomaly["text"]
     before = _hash(ws)
     assert "the values stay" in _cut(ctx, ws, "check:guess", "guess")["error"]
     assert "the values stay" in _require(ctx, ws, "check:guess")["error"]

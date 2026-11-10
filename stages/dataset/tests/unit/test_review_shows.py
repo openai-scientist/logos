@@ -15,7 +15,7 @@ def shown_with(columns: int) -> str:
 
 def test_a_wide_dictionary_does_not_push_out_the_split_or_the_fitness():
     shown = shown_with(5000)  # far more than the limit holds
-    for part in ("split", "fitness", "fitness_reasons", "fitness_rules", "sources"):
+    for part in ("split", "pair_fitness", "source_roles", "sources", "findings"):
         assert f"part-{part}" in shown
     # positive control: the cut is real, and it falls after those parts
     assert "more lines were cut" in shown and "col-4999" not in shown
@@ -26,9 +26,9 @@ def test_a_survey_of_172_columns_is_shown_whole():
     assert "col-171" in shown and "more lines were cut" not in shown.split("part-table_model")[0]
 
 
-def test_the_anomalies_come_before_the_dictionary_so_a_wide_table_does_not_cut_them():
+def test_the_findings_come_before_the_dictionary_so_a_wide_table_does_not_cut_them():
     shown = shown_with(5000)
-    assert "part-anomalies" in shown and "col-4999" not in shown
+    assert "part-findings" in shown and "col-4999" not in shown
 
 
 def test_the_duty_says_what_the_split_inputs_are_so_the_outcome_there_is_not_leakage():
@@ -37,10 +37,5 @@ def test_the_duty_says_what_the_split_inputs_are_so_the_outcome_there_is_not_lea
     assert "not a model input and is not leakage" in duty
 
 
-def test_the_auditor_can_read_the_profile_the_output_cuts(monkeypatch):
-    class Built:
-        def model_dump(self, mode):
-            return {"profile": {"quality": {"rows": 10}, "anomalies": []}}
-
-    monkeypatch.setattr(review, "build_snapshot", lambda ws: Built())
-    assert review.readable(object()) == {"profile": {"quality": {"rows": 10}, "anomalies": []}}
+def test_the_auditor_can_read_the_profile_the_output_cuts():
+    assert review.readable({"profile": {"rows": 10}}) == {"profile": {"rows": 10}}

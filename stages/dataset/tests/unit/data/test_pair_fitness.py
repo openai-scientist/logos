@@ -123,6 +123,15 @@ def test_a_skipped_check_leaves_every_dimension_that_reads_it_unknown(
     assert pair.claim_ceiling == "association"
 
 
+@pytest.mark.parametrize("anomaly", ["near_copy", "scale_shift", "unit_break"])
+def test_a_measurement_anomaly_nobody_could_check_leaves_measurement_unknown(anomaly):
+    assert _one(_facts()).measurement.status == "ok"  # positive control: without the entry
+    skipped = [{"check_id": anomaly, "columns": [], "reason": "withheld by the firewall"}]
+    measurement = _one(_facts(skipped_checks=skipped)).measurement
+    assert measurement.status == "unknown"
+    assert anomaly in measurement.reason and "withheld by the firewall" in measurement.reason
+
+
 @pytest.mark.parametrize("dimension", ["measurement", "missing"])
 def test_a_screening_that_has_not_run_leaves_measurement_and_missing_unknown(dimension):
     pair = _one(_facts(skipped_checks=None))
@@ -435,3 +444,10 @@ def test_every_exposure_is_paired_with_every_outcome_and_a_gap_gives_no_pair():
         {"kind": "covariate", "column": "z", "coverage": "exact"},
     ]
     assert pairs_of(rows) == [("a", "y"), ("a", "w"), ("b", "y"), ("b", "w")]
+
+
+def test_the_positivity_reason_reads_as_the_measure_it_comes_from():
+    found = [_finding("positivity", "x", "z")]
+    reason = _one(_facts(findings=found)).positivity.reason
+    assert "could hardly" not in reason
+    assert "x" in reason and "share" in reason

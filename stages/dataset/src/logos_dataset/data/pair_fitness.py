@@ -41,16 +41,24 @@ _RELATION_CHECKS = frozenset({"leakage", "near_copy"})
 #: The screening checks each dimension reads, in the registry of ``logos_tables.screening``: a
 #: check that was skipped, or that has not run, on a column of the pair leaves the dimension
 #: unknown, because no finding of it then means nothing was found. ``shapes`` is the reading of the
-#: shape of every numeric column that ``floor_ceiling`` builds on; ``near_copy``, ``scale_shift``,
-#: ``unit_break`` and ``measure_assumed`` are anomalies of the table, not screening checks.
+#: shape of every numeric column that ``floor_ceiling`` builds on; ``near_copy``, ``scale_shift``
+#: and ``unit_break`` are anomalies of the table that the prelude marks when the answer that finds
+#: them was withheld, and ``measure_assumed`` is no check that can be skipped.
 #:
-#:     measurement  floor_ceiling, shapes, leakage
+#:     measurement  floor_ceiling, shapes, leakage, near_copy, scale_shift, unit_break
 #:     missing      value_completeness, missing_model, little_mcar
 #:     positivity   positivity
 #:     cluster      cluster_icc
 #:
 #: timing, sample_strength and generalisation read no screening check.
-_MEASUREMENT_SCREENS = ("floor_ceiling", "shapes", "leakage")
+_MEASUREMENT_SCREENS = (
+    "floor_ceiling",
+    "shapes",
+    "leakage",
+    "near_copy",
+    "scale_shift",
+    "unit_break",
+)
 _MISSING_SCREENS = ("value_completeness", "missing_model", "little_mcar")
 #: The name under which a skipped entry with no columns says that the whole screening did not run.
 _WHOLE_SCREENING = "screening"
@@ -308,7 +316,7 @@ def _positivity(exposure: str, outcome: str, facts: PairFacts, min_cell: int) ->
     if _no_contrast(facts.variables.get(exposure), min_cell):
         return PairDimension(status="limited", reason=f"{exposure} has no contrast to compare")
     if any(f.check_id == "positivity" and f.columns[:1] == [exposure] for f in facts.findings):
-        reason = f"some rows could hardly have received another value of {exposure}"
+        reason = f"for some rows the chance of a level of {exposure} is far from its overall share"
         return PairDimension(status="limited", reason=reason)
     if reason := _not_judged(("positivity",), exposure, outcome, facts):
         return PairDimension(status="unknown", reason=reason)

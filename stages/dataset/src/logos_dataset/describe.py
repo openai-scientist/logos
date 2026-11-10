@@ -7,7 +7,6 @@ field the researcher set is kept in ``researcher_fields`` of the variable; a mod
 
 from __future__ import annotations
 
-import json
 from typing import Any, get_args
 
 from logos_contract.artifacts import AccessRecord
@@ -23,9 +22,11 @@ from pydantic import BaseModel, Field
 from logos_dataset.ask import (
     REPAIRS,
     SUBMIT,
+    drop_empty,
     keep,
     kept,
     obj,
+    prompt_json,
     repair_errors,
     repair_problems,
     strings,
@@ -49,12 +50,8 @@ ACCESS = AccessRecord(
 # -- what the model sees -----------------------------------------------------------------
 
 
-def _drop_empty(item: dict[str, Any]) -> dict[str, Any]:
-    return {k: x for k, x in item.items() if x not in (None, [], {})}
-
-
 def variable_view(v: dict[str, Any]) -> dict[str, Any]:
-    return _drop_empty(
+    return drop_empty(
         {
             "name": v["name"],
             "label": v.get("label"),
@@ -64,7 +61,7 @@ def variable_view(v: dict[str, Any]) -> dict[str, Any]:
             "role": v["role"],
             "flags": v["flags"],
             "values": [
-                _drop_empty(
+                drop_empty(
                     {
                         "value": x["value"],
                         "label": x.get("label"),
@@ -75,16 +72,12 @@ def variable_view(v: dict[str, Any]) -> dict[str, Any]:
                 for x in v["values"]
             ],
             "missing_values": v["missing_values"],
-            "summary": _drop_empty({k: v["summary"].get(k) for k in _SUMMARY_KEYS}),
+            "summary": drop_empty({k: v["summary"].get(k) for k in _SUMMARY_KEYS}),
             "description": v.get("description"),
             "concept": v.get("concept"),
             "locked": v.get("researcher_fields"),
         }
     )
-
-
-def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
 # -- checks: traceability and shape only --------------------------------------------------
@@ -335,10 +328,10 @@ def describe_batch(
     user = render(
         template["user"],
         dataset=frame(
-            _json({"title": data["title"], "description": data.get("description")}), nonce
+            prompt_json({"title": data["title"], "description": data.get("description")}), nonce
         ),
         notes=notes or "none",
-        variables=frame(_json(views), nonce),
+        variables=frame(prompt_json(views), nonce),
     )
     result = run_call_blocking(
         ctx,
@@ -402,16 +395,16 @@ def dataset_fields(ctx: Any, client: Any, data: dict[str, Any], log: Log) -> Non
     template = load("describe")
     nonce = nonce_for(ctx, "describe-dataset")
     views = [
-        _drop_empty({"name": v["name"], "label": v.get("label"), "concept": v.get("concept")})
+        drop_empty({"name": v["name"], "label": v.get("label"), "concept": v.get("concept")})
         for v in data["variables"]
     ]
     user = render(
         template["dataset_user"],
         dataset=frame(
-            _json({"title": data["title"], "description": data.get("description")}), nonce
+            prompt_json({"title": data["title"], "description": data.get("description")}), nonce
         ),
         n_rows=data["n_rows"],
-        variables=frame(_json(views), nonce),
+        variables=frame(prompt_json(views), nonce),
     )
     result = run_call_blocking(
         ctx,

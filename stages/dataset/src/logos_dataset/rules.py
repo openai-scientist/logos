@@ -92,23 +92,6 @@ ENGINE = (
         "tools.sensitive:_confirm_sensitive",
     ),
     Rule(
-        "investigate reads counts and averages by group, never an outcome of the run",
-        "tools.investigate:_investigate",
-    ),
-    Rule(
-        "A label other than unknown cites a result of investigate about a column of the finding "
-        "or a quote of the documentation that names one",
-        "tools.investigate:_disposition_refusal",
-    ),
-    Rule(
-        "Every finding that is not a note needs a disposition; unknown is allowed",
-        "items:check_dispositions",
-    ),
-    Rule(
-        "A disposition explains a finding; it changes no claim, no finding and no cleaning step",
-        "tools.investigate:_record_disposition",
-    ),
-    Rule(
         "A column that only numbers the rows (1..N) is not a key across sources.",
         "tools.dictionary:_refusal",
     ),
@@ -413,7 +396,7 @@ METHOD_CARDS = (
                 "in the settings.",
                 "should",
                 "check",
-                "prelude:duplicate_anomalies",
+                "anomalies:duplicate_anomalies",
             ),
             Requirement(
                 "Describe each column on the dimensions integrity, completeness, consistency "
@@ -615,7 +598,7 @@ METHOD_CARDS = (
                 "median and a lopsided middle, by robust measures.",
                 "should",
                 "check",
-                "prelude:numeric_anomalies",
+                "anomalies:numeric_anomalies",
             ),
             Requirement(
                 "Check unexpected associations, including associations with process variables "
@@ -658,7 +641,7 @@ METHOD_CARDS = (
         ),
         roadmap="observed_data",
         consumers=(
-            "wire:dataset.snapshot/v1.fitness",
+            "wire:dataset.snapshot/v1.pair_fitness",
             "logos_hypothesis.engine:_prelude_snapshot",
             "logos_execution.report.claims:data_limits",
         ),
@@ -741,10 +724,6 @@ BOUNDARIES = (
     # The agent writes the value map of a pair. Code computes the overlap of levels and the
     # item fails below the minimum; it does not test that the two columns mean the same thing.
     Boundary("sources.harmonisation", "check", "items:check_harmonisation"),
-    Boundary("table_model", "derive", "prelude:read_sources"),
-    # The agent proposes a join; code computes its cardinality and match rate and refuses it.
-    Boundary("table_model.joins", "check", "tools.sources:join_refusal"),
-    Boundary("profile", "derive", "prelude:read_sources"),
     Boundary("dictionary", "derive", "prelude:_row"),
     # The role is a model's choice from a closed set. Code refuses a question role on a column
     # the recipe cuts; no code tests the role against the data. The Data Auditor reads it.
@@ -753,8 +732,6 @@ BOUNDARIES = (
     # The measure of a column changes only from nominal to ordinal, for a text variable that
     # passes the order check. A measure a model chose still limits the fitness verdict.
     Boundary("dictionary.measure", "check", "describe:field_errors"),
-    # A model's guess at when the column is measured; only its presence is required.
-    Boundary("dictionary.time_axis", "bound", "items:check_dictionary"),
     Boundary("dictionary.meaning", "bound", "tools.dictionary:_refusal"),
     Boundary("dictionary.meaning", "judge", "the Data Auditor: provenance"),
     # A unit needs a source mark (or a recorded no_unit); the unit itself is not tested.
@@ -774,20 +751,16 @@ BOUNDARIES = (
     Boundary("split", "check", "items:check_split"),
     Boundary("source_roles", "derive", "handoff:build_snapshot"),
     Boundary("sensitive_columns", "derive", "sensitive:marks_of"),
-    Boundary("fitness", "derive", "derived:verdict"),
-    Boundary("fitness", "check", "items:check_fitness"),
-    Boundary("fitness_reasons", "derive", "derived:verdict"),
-    Boundary("fitness_rules", "derive", "derived:verdict"),
+    Boundary("table_limits", "derive", "derived:verdict"),
     Boundary("data_checks", "derive", "derived:run_checks"),
     # The agent proposes a check; code validates its shape and its columns and runs it.
     Boundary("data_checks.checks", "check", "tools.cleaning:_check_refusal"),
-    # A tier is confirmed only on a passage code found and that names the column.
+    # A tier is confirmed only on a passage code found and that names the column; a model's guess
+    # at when the column is measured stays proposed and only its presence is required.
     Boundary("timeline", "derive", "derived:timeline_of"),
+    Boundary("timeline", "bound", "items:check_dictionary"),
     # A finding is measured by code; a rule only a model states adds one, never a value.
     Boundary("findings", "derive", "workspace:put_findings"),
-    Boundary("dispositions", "check", "tools.investigate:_disposition_refusal"),
     Boundary("pair_fitness", "derive", "derived:pair_fitness_of"),
-    Boundary("provenance", "derive", "handoff:build_snapshot"),
     Boundary("sensitivity_requests", "derive", "derived:sensitivity_requests"),
-    Boundary("skipped_checks", "derive", "screen:record"),
 )

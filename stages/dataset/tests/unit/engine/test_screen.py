@@ -170,14 +170,12 @@ def test_a_check_that_could_not_judge_is_published_with_its_reason(tmp_path):
     skipped = ws.get(screen.SKIPPED_CHECKS)
     assert {s["check_id"] for s in skipped} >= {"little_mcar"}
     assert set(skipped[0]) == {"check_id", "columns", "reason"}
-    assert _snapshot(ws)["skipped_checks"] == skipped
 
 
 def test_a_screening_that_found_every_check_applicable_is_an_empty_list_not_none(tmp_path):
     _, ws = prepared(tmp_path)
     screen.record(ws, {"screening": {"findings": [], "not_applicable": []}})
     assert ws.get(screen.SKIPPED_CHECKS) == []
-    assert "skipped_checks" not in _snapshot(ws)
 
 
 def test_a_withheld_answer_leaves_no_finding_of_it(tmp_path, monkeypatch):
@@ -253,7 +251,6 @@ def test_a_screening_that_could_not_run_is_published_as_one_skipped_screening(tm
     assert [f for f in findings_of(ws) if f["id"].startswith(screen.PREFIX)]
     screen.record(ws, {"error": error})
     assert ws.get(screen.SKIPPED_CHECKS) == [_screening_skipped(error)]
-    assert _snapshot(ws)["skipped_checks"] == [_screening_skipped(error)]
     assert not [f for f in findings_of(ws) if f["id"].startswith(screen.PREFIX)]
 
 
@@ -262,15 +259,6 @@ def test_a_screening_that_ran_is_no_skipped_screening_even_when_a_check_broke(tm
     broke = {"check_id": "drift", "columns": [], "reason": "check_failed"}
     screen.record(ws, {"screening": {"findings": [], "not_applicable": [broke]}})
     assert ws.get(screen.SKIPPED_CHECKS) == [broke]
-    assert [s["check_id"] for s in _snapshot(ws)["skipped_checks"]] == ["drift"]
-
-
-def test_a_workspace_where_no_screening_was_recorded_publishes_a_screening_not_run(tmp_path):
-    _, ws = prepared(tmp_path)
-    put(ws, screen.SKIPPED_CHECKS, None)
-    (skipped,) = _snapshot(ws)["skipped_checks"]
-    assert skipped["check_id"] == "screening" and skipped["columns"] == []
-    assert "not run" in skipped["reason"]
 
 
 def _withholding(monkeypatch, times: int | None = None) -> None:
@@ -294,7 +282,6 @@ def test_a_screening_the_prelude_could_not_run_is_skipped_and_gapped_once(tmp_pa
     _withholding(monkeypatch)
     _, ws = _prepared(tmp_path, _table())
     assert ws.get(screen.SKIPPED_CHECKS) == [_screening_skipped(WITHHELD)]
-    assert _snapshot(ws)["skipped_checks"] == [_screening_skipped(WITHHELD)]
     (gap,) = [g for g in _card_gaps(ws) if "creening" in g]
     assert gap.startswith("The screening could not run") and WITHHELD in gap
 
@@ -355,7 +342,7 @@ def test_a_runner_the_firewall_stopped_leaves_no_finding_that_read_the_outcome(t
     screen.refresh(ctx, ws)  # no StepError: the stage goes on
     assert not [f for f in findings_of(ws) if f["id"].startswith(screen.PREFIX)]
     assert not any(a["id"].startswith("missing:") for a in ws.get("anomalies"))
-    (skipped,) = screen.published_skipped(ws)
+    (skipped,) = ws.get(screen.SKIPPED_CHECKS)
     assert skipped["check_id"] == "screening" and skipped["columns"] == []
     assert "could not compute" in skipped["reason"]
     assert any(g.startswith("The screening could not run") for g in _card_gaps(ws))

@@ -1,10 +1,7 @@
 """The agent tools of the dataset engine and the action types it declares."""
 
-from collections.abc import Mapping
-
 from logos_engine.harness import HarnessTool
 
-from logos_dataset.modes import AGENT_PROOF, TASK_MODE, TaskMode, explains_findings
 from logos_dataset.tools.cleaning import (
     CONFIRM_RULE,
     PROPOSE_CHECK,
@@ -24,7 +21,6 @@ from logos_dataset.tools.dictionary import (
     dictionary_tools,
 )
 from logos_dataset.tools.fitness import fitness_tools
-from logos_dataset.tools.investigate import INVESTIGATE, RECORD_DISPOSITION, investigate_tools
 from logos_dataset.tools.public import IMPORT_PUBLIC_DATA, SEARCH_PUBLIC_DATA, public_tools
 from logos_dataset.tools.question import MAP_QUESTION, PROPOSE_QUESTIONS, question_tools
 from logos_dataset.tools.reading import READ_DOCUMENT, reading_tools
@@ -53,19 +49,12 @@ ACTIONS = {
         SEARCH_PUBLIC_DATA,
         IMPORT_PUBLIC_DATA,
         READ_DOCUMENT,
-        INVESTIGATE,
-        RECORD_DISPOSITION,
     )
 }
 
 
-def dataset_tools(
-    modes: Mapping[str, TaskMode] = TASK_MODE, proof: Mapping[str, str] = AGENT_PROOF
-) -> list[HarnessTool]:
-    """The tools of the stage. The two that look into a finding join only when both tasks that
-    use them run as an agent (``modes.mode_of``); at mode ``code`` the agent has neither."""
+def dataset_tools() -> list[HarnessTool]:
     return [
-        *(investigate_tools() if explains_findings(modes, proof) else []),
         *dictionary_tools(),
         *design_tools(),
         *sensitive_tools(),

@@ -76,6 +76,50 @@ def test_the_card_gaps_carry_plan_requirements_and_leakage(tmp_path):
     assert "plan: select_rows on Pay: a plan choice" in gaps and "Twin: predicts" in gaps
 
 
+def test_the_card_says_what_the_snapshot_says(tmp_path, monkeypatch):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    snapshot = handoff.build_snapshot(ws)
+    (primary, *others) = snapshot.sources
+    changed = snapshot.model_copy(
+        update={
+            "dictionary": [
+                {**r, "role": "outcome" if r["column"] == "Pay" else r["role"]}
+                for r in snapshot.dictionary
+            ],
+            "sources": [{**primary, "attributes": {"sampling": "census"}}, *others],
+            "cleaning_recipe": {
+                **snapshot.cleaning_recipe,
+                "plan_requirements": [{"what": "keep adults", "reason": "a plan choice"}],
+            },
+            "data_checks": [
+                {"id": "leakage:Twin", "kind": "leakage_flag", "columns": ["Twin"], "flag": "copy"}
+            ],
+        }
+    )
+    monkeypatch.setattr(handoff, "build_snapshot", lambda _ws: changed)
+    card = handoff.build_data_card(ws)
+    assert next(v for v in card["variables"] if v["name"] == "Pay")["role"] == "target"
+    assert "plan: keep adults: a plan choice" in card["gaps"] and "Twin: copy" in card["gaps"]
+    assert any(g.startswith("source attributes:") for g in card["gaps"])
+    assert "the agent read it as census" in handoff.build_data_card_markdown(ws)
+
+
+def test_a_column_the_model_could_not_place_is_a_gap_of_the_card(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    timeline = handoff.build_snapshot(ws).timeline
+    unplaced = [
+        column
+        for column, claim in timeline.columns.items()
+        if claim.source == "model" and claim.status == "unknown"
+    ]
+    gaps = handoff.build_data_card(ws)["gaps"]
+    assert unplaced and [g for g in gaps if "timeline" in g] == [
+        f"dictionary: {c}: no place on the timeline" for c in unplaced
+    ]
+
+
 def test_the_snapshot_validates_and_hides_small_counts(tmp_path):
     ctx, ws = prepared(tmp_path, settings={"min_cell": 10})
     mapped(ctx, ws)
@@ -91,7 +135,14 @@ def test_the_snapshot_validates_and_hides_small_counts(tmp_path):
     assert DatasetSnapshot.model_validate(snapshot.model_dump(mode="json"))
     run = next(c for c in snapshot.model_dump(mode="json")["data_checks"] if c["id"] == "range:Pay")
     assert run["run"]["failing"] is None and run["run"]["above"] is None
-    assert snapshot.fitness in set(Fitness)
+
+
+def test_the_snapshot_states_the_limits_of_the_whole_table_from_the_verdict(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    assert handoff.build_snapshot(ws).table_limits == []  # no verdict yet, so nothing to state
+    reasons = ["self-reported answers", "one cross-section"]
+    put(ws, "fitness", {"verdict": "fit_with_limits", "reasons": reasons, "rules": ["x", "y"]})
+    assert handoff.build_snapshot(ws).table_limits == reasons
 
 
 def test_a_run_with_its_own_question_has_no_brief(tmp_path):

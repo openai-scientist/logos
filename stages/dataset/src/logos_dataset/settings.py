@@ -15,7 +15,7 @@ class DatasetSettings(BaseModel):
     exploration_fraction: float = Field(0.3, gt=0, lt=1)  # rows kept for exploration
     # rows kept as a reserve when the confirmation part stays large enough (split decision);
     # calibrated 2026-11-05 on 200 planted and 200 null simulated tables: main effect power 200/200,
-    # planted candidate confirmed 191/200, G1 10/200
+    # planted candidate confirmed 191/200, a false supported claim on 10 of the 200 null tables
     reserve_fraction: float = Field(0.15, ge=0, lt=1)
     # complete rows below this leave no split: the confirmation part would be a limitation
     split_min_rows: int = Field(200, ge=1)

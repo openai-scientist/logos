@@ -7,8 +7,8 @@ from logos_engine import StepError
 from logos_tables import ops
 from logos_tables.firewall import WITHHELD
 
-from logos_dataset import derived, prelude, tables
-from logos_dataset.workspace import PRIMARY, sources_of
+from logos_dataset import derived, handoff, prelude, screen, tables
+from logos_dataset.workspace import PRIMARY, put, sources_of
 from tests.support import call, mapped, prepared
 
 TOKEN = "Zq7-cell-token-4417"
@@ -74,6 +74,30 @@ def test_the_prelude_goes_on_without_a_withheld_anomaly_answer_and_records_a_gap
     card = ws.get("data_card")
     assert any(op in gap and "withheld" in gap for gap in card["gaps"])
     assert TOKEN not in json.dumps(card) and TOKEN not in json.dumps(ws.get("anomalies"))
+
+
+def _unchecked(ws) -> list[str]:
+    return [s["check_id"] for s in ws.get("skipped_checks")]
+
+
+def test_a_withheld_missingness_answer_marks_the_measurement_anomalies_unchecked(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setitem(ops.OPS, "missingness", lambda _frame, _args: {"first": TOKEN})
+    ctx, ws = prepared(tmp_path, validation=False)
+    assert {"near_copy", "scale_shift", "unit_break"} <= set(_unchecked(ws))
+    mapped(ctx, ws)
+    screen.record(ws, {"screening": {"findings": [], "not_applicable": []}})
+    assert {"near_copy", "scale_shift", "unit_break"} <= set(_unchecked(ws))  # a new screening too
+    put(ws, "findings", [])  # a finding of the fixture limits the pair before the unknown is read
+    measurement = handoff.build_snapshot(ws).pair_fitness[0].measurement
+    assert measurement.status == "unknown" and "near_copy" in measurement.reason
+
+
+def test_a_withheld_answer_of_another_op_marks_no_measurement_anomaly(tmp_path, monkeypatch):
+    monkeypatch.setitem(ops.OPS, "text_variants", lambda _frame, _args: {"first": TOKEN})
+    _ctx, ws = prepared(tmp_path, validation=False)
+    assert not {"near_copy", "scale_shift", "unit_break"} & set(_unchecked(ws))
 
 
 @pytest.mark.parametrize("op", ["quality", "keys", "hash"])

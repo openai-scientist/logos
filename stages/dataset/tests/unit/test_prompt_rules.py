@@ -173,18 +173,18 @@ def test_a_field_without_a_boundary_is_found():
 def test_a_function_that_does_not_resolve_is_found():
     from logos_dataset.review import AUDITOR
 
-    bad = rules.Boundary("fitness", "check", "items:no_such_function")
+    bad = rules.Boundary("pair_fitness", "check", "items:no_such_function")
     assert boundary_problems((*rules.BOUNDARIES, bad), snapshot_fields(), [AUDITOR]) == [
-        "fitness: check items:no_such_function does not resolve"
+        "pair_fitness: check items:no_such_function does not resolve"
     ]
 
 
 def test_a_judge_without_a_known_reviewer_category_is_found():
     from logos_dataset.review import AUDITOR
 
-    bad = rules.Boundary("fitness", "judge", "the Data Auditor: taste")
+    bad = rules.Boundary("pair_fitness", "judge", "the Data Auditor: taste")
     assert boundary_problems((*rules.BOUNDARIES, bad), snapshot_fields(), [AUDITOR]) == [
-        "fitness: judge the Data Auditor: taste names no reviewer category"
+        "pair_fitness: judge the Data Auditor: taste names no reviewer category"
     ]
 
 

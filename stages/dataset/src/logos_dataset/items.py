@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from logos_engine.harness import Actor, CheckResult, Workspace
+from logos_engine.harness import CheckResult, Workspace
 from logos_tables.checks import compile_dictionary
 from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.quality import disclosure_violations
@@ -33,11 +33,9 @@ from logos_dataset.workspace import (
     TIME_AXES,
     anomalies_of,
     dictionary_of,
-    findings_of,
     is_exploring,
     limits_of,
     outcome_column,
-    put,
     question_columns,
     question_rows,
     roles_of,
@@ -527,51 +525,6 @@ def check_gap_search(ws: Workspace) -> CheckResult:
             or "",
         )
     return CheckResult(True)
-
-
-#: The checks that state a fact about a column and claim no defect: such a finding has no cause to
-#: look into.
-NOTE_CHECKS = frozenset({"measure_assumed", "outside_scope", "possible_pii"})
-
-
-def unexplained(ws: Workspace) -> list[str]:
-    """The ids of the findings that claim a defect and have no disposition yet."""
-    done = {d["finding_id"] for d in ws.get("dispositions") or []}
-    return [
-        f["id"] for f in findings_of(ws) if f["check_id"] not in NOTE_CHECKS and f["id"] not in done
-    ]
-
-
-def check_dispositions(ws: Workspace) -> CheckResult:
-    """Every finding that claims a defect has a disposition. ``unknown`` is one: the item asks the
-    agent to look, never to find a cause."""
-    missing = unexplained(ws)
-    if not missing:
-        return CheckResult(True)
-    return CheckResult(
-        False,
-        _named(
-            "no disposition (investigate, then record_disposition; unknown is allowed) for",
-            missing,
-        )
-        or "",
-    )
-
-
-def leave_unknown(ws: Workspace) -> bool:
-    """What code does when the repair has ended: a finding the agent did not explain gets the
-    disposition ``unknown``, with no evidence, so the item never goes to the researcher."""
-    missing = unexplained(ws)
-    if not missing:
-        return False
-    given = list(ws.get("dispositions") or [])
-    put(
-        ws,
-        "dispositions",
-        [*given, *({"finding_id": i, "label": "unknown", "evidence": []} for i in missing)],
-        Actor.code,
-    )
-    return True
 
 
 def waits_for_a_source(check: Callable[[Workspace], CheckResult]) -> Callable[..., CheckResult]:

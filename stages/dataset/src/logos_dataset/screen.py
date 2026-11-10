@@ -35,9 +35,11 @@ PREFIX = "screen:"
 SKIPPED_CHECKS = "skipped_checks"
 #: The ``check_id`` of the skipped check that stands for a screening that could not run at all.
 WHOLE = "screening"
+#: The anomalies of measurement that the ``missingness`` answer finds: no screening looks for them.
+MEASUREMENT_ANOMALIES = ("near_copy", "scale_shift", "unit_break")
+_ANOMALIES_WITHHELD = "the output firewall withheld the missingness answer"
 _NOT_RUN_GAP = "The screening could not run"
 _NO_SCREENING = "the answer holds no screening"
-_NOT_RECORDED = "the screening has not run"
 _RUNNER_FAILED = "RUNNER_FAILED"  # the code of ``local.run_job`` for a job that failed
 _RUNNER_STOPPED = "the runner could not compute the screening"
 _MISSING_ANOMALY = "missing:"
@@ -167,8 +169,20 @@ def record(ws: Workspace, answer: dict[str, Any]) -> None:
         drop_prefix=_MISSING_ANOMALY,
     )
     skipped = [_not_run(reason)] if reason is not None else screened["not_applicable"]
-    put(ws, SKIPPED_CHECKS, skipped, Actor.code)
+    kept = [s for s in ws.get(SKIPPED_CHECKS) or [] if s["check_id"] in MEASUREMENT_ANOMALIES]
+    put(ws, SKIPPED_CHECKS, [*skipped, *kept], Actor.code)
     _put_card_gap(ws, [] if reason is None else [_not_run_gap(reason)])
+
+
+def note_unchecked_anomalies(ws: Workspace) -> None:
+    """Say that the anomalies of measurement were not looked for: the output firewall withheld the
+    answer that finds them, and no finding of them then means nothing. A later screening keeps
+    these entries, because it does not look for these anomalies either."""
+    unchecked = [
+        {"check_id": name, "columns": [], "reason": _ANOMALIES_WITHHELD}
+        for name in MEASUREMENT_ANOMALIES
+    ]
+    put(ws, SKIPPED_CHECKS, [*(ws.get(SKIPPED_CHECKS) or []), *unchecked], Actor.code)
 
 
 def _put_card_gap(ws: Workspace, gap: list[str]) -> None:
@@ -183,19 +197,11 @@ def _put_card_gap(ws: Workspace, gap: list[str]) -> None:
         put(ws, "data_card", {**card, "gaps": gaps}, Actor.code)
 
 
-def published_skipped(ws: Workspace) -> list[dict[str, Any]]:
-    """The skipped checks of the snapshot. A workspace in which no screening was recorded publishes
-    a screening that has not run, never an empty list, which would read as a clean screening."""
-    skipped = ws.get(SKIPPED_CHECKS)
-    return [_not_run(_NOT_RECORDED)] if skipped is None else skipped
-
-
 def skipped_for_pairs(ws: Workspace) -> list[dict[str, Any]] | None:
     """The skipped checks as the fitness of a pair reads them: None, a screening that has not run,
-    when none was recorded or when it could not run."""
-    skipped = ws.get(SKIPPED_CHECKS)
-    if skipped is None or any(s["check_id"] == WHOLE for s in skipped):
-        return None
+    when none was recorded. A screening that could not run is the one entry that says why, so the
+    pair states the reason."""
+    skipped: list[dict[str, Any]] | None = ws.get(SKIPPED_CHECKS)
     return skipped
 
 

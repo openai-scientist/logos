@@ -137,6 +137,7 @@ def _rule_finding(anomaly: dict[str, Any], runs: dict[str, Any]) -> Finding:
         category="plausibility",
         columns=anomaly["columns"],
         counts={k: run[k] for k in ("failing", "rows_checked") if run.get(k) is not None},
+        text=anomaly["text"],
     )
 
 

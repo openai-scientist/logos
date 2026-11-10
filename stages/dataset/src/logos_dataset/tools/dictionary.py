@@ -38,7 +38,9 @@ from logos_dataset.workspace import (
     PRIMARY,
     TIME_TIERS,
     dictionary_of,
+    outcome_column,
     put,
+    question_rows,
     row_of,
 )
 
@@ -293,6 +295,12 @@ def _time_refusal(ctx: RunContext, ws: Workspace, args: SetRowArgs) -> str | Non
     )
 
 
+def _question_variables(ws: Workspace) -> set[str]:
+    """The exposure and outcome columns of the question map, and the chosen outcome."""
+    mapped = {r["column"] for r in question_rows(ws) if r["kind"] in ("exposure", "outcome")}
+    return (mapped | {outcome_column(ws)}) - {None}
+
+
 def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | None:
     ws = current_workspace()
     given = args.model_fields_set - {"column"}
@@ -314,6 +322,11 @@ def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | No
         return refused
     if args.role in ("exposure", "outcome") and args.column in cut_columns(ws):
         return f"the recipe already cuts values of {args.column}; a question column is never cut"
+    if args.role not in (None, "exposure", "outcome") and args.column in _question_variables(ws):
+        return (
+            f"the question map names {args.column} as an exposure or an outcome; change the map "
+            "to give it another role"
+        )
     scope = args.key_scope or row.get("key_scope")
     report = next(
         (

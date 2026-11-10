@@ -191,11 +191,13 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
         plan = snapshot.cleaning_recipe.get("plan_requirements", [])
         joins_tried = [d for d in decisions if d["action"] == "dataset.join_public_data"]
         frame_2025, frame_2026 = _frame(primary_path), _frame(validation_path)
+        anomalies = [f.model_dump(mode="json") for f in snapshot.findings]
+        fitness_stored = _last_version(h, run_id, "fitness") or {}
         order = next(
             (
                 a
-                for a in snapshot.profile["anomalies"]
-                if a["kind"] == "order_candidate" and a["columns"] == ["WorkExp", "YearsCode"]
+                for a in anomalies
+                if a["check_id"] == "order_candidate" and a["columns"] == ["WorkExp", "YearsCode"]
             ),
             None,
         )
@@ -232,7 +234,7 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
             "join_attempts": [
                 {"outcome": d["outcome"], "reason": d["reason"]} for d in joins_tried
             ],
-            "joins_in_table_model": snapshot.table_model.get("joins"),
+            "joins_in_table_model": (_last_version(h, run_id, "table_model") or {}).get("joins"),
             "pairs": {
                 p["primary_column"]: [p["validation_column"], p["overlap"]]
                 for p in harmonisation.get("pairs", [])
@@ -241,9 +243,7 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
             "order_candidate": order,
             "agent_not_greater_check": asked_order
             and {"columns": asked_order["columns"], "run": asked_order["run"]},
-            "order_candidates_total": sum(
-                a["kind"] == "order_candidate" for a in snapshot.profile["anomalies"]
-            ),
+            "order_candidates_total": sum(a["check_id"] == "order_candidate" for a in anomalies),
             "pay_range_check": bound and {"params": bound["params"], "run": bound["run"]},
             "pay_bounds_give_724_and_46": bool(bound)
             and (bound["run"]["below"], bound["run"]["above"]) == (724, 46),
@@ -251,8 +251,8 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
                 c for c in snapshot.data_checks if c["kind"] in ("no_bound", "no_unit")
             ],
             "recipe_steps": snapshot.cleaning_recipe.get("steps"),
-            "fitness": snapshot.fitness,
-            "fitness_reasons": snapshot.fitness_reasons,
+            "fitness": fitness_stored.get("verdict"),
+            "fitness_reasons": fitness_stored.get("reasons"),
             "split": {k: snapshot.split.get(k) for k in ("kind", "parts", "n_rows", "n_complete")},
             "decisions": sorted({(d["action"], d["outcome"]) for d in decisions}),
         }
@@ -265,14 +265,20 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
         ]
 
         # The checks the agent wrote ran on the real rows and found what code recounts.
-        anomalies = snapshot.profile["anomalies"]
         assert order, "no order candidate on WorkExp and YearsCode"
         assert order["counts"]["failing"] == 3564, order
         assert bound, f"no two-sided range check on {PAY}"
         run = recount[bound["id"]]
         assert (bound["run"]["below"], bound["run"]["above"]) == (run.below, run.above), bound
-        missing = next((a for a in anomalies if a["id"].startswith("missing:RemoteWork:by:")), None)
-        assert missing and missing["kind"] == "structured_missingness", missing
+        missing = next(
+            (
+                a
+                for a in anomalies
+                if a["check_id"] == "missing_model" and a["columns"][0] == "RemoteWork"
+            ),
+            None,
+        )
+        assert missing, "no finding that other columns tell the missing rows of RemoteWork"
 
         # Outcome-blind: a cut of pay is refused with the roles of the published dictionary and
         # becomes a plan requirement; no published step cuts a question variable.
@@ -302,7 +308,7 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
             "ResponseId",
         )
         assert not verdict.allowed, verdict
-        assert snapshot.table_model["joins"] == []
+        assert _last_version(h, run_id, "table_model")["joins"] == []
 
         # Harmonisation: every question column has a pair or an absence, each pair overlaps
         # enough, and the typographic quotes are normalised and recorded.
@@ -341,9 +347,9 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
         assert card["split"] is not None
 
         # Fitness: the verdict follows from the published map, attributes and requirements.
-        assert snapshot.fitness is Fitness.fit_with_limits
+        assert Fitness(fitness_stored["verdict"]) is Fitness.fit_with_limits
         assert {"self-reported answers", "one cross-section", "self-selected sample"} <= set(
-            snapshot.fitness_reasons
+            fitness_stored["reasons"]
         )
         again = fitness(
             snapshot.question_map,
@@ -355,7 +361,11 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
                 _last_version(h, run_id, "dictionary") or [],
             ),
         )
-        assert again == (snapshot.fitness, snapshot.fitness_reasons, snapshot.fitness_rules)
+        assert again == (
+            Fitness(fitness_stored["verdict"]),
+            fitness_stored["reasons"],
+            fitness_stored["rules"],
+        )
 
         # Replay: the recipe on the real frame gives the recorded hash both times.
         steps = [RecipeStep.model_validate(s) for s in snapshot.cleaning_recipe["steps"]]

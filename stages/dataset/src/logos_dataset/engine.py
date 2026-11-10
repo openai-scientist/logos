@@ -1,27 +1,30 @@
-"""The dataset engine: turn the researcher's sources into a dataset snapshot whose fitness for the
-question is computed, on the common stage harness. Read this file to know the whole flow.
+"""The dataset engine: turn the researcher's sources into a dataset snapshot that says what the data
+can and cannot answer, on the common stage harness. Read this file to know the whole flow.
 
-    sources -> table model -> profile and quality -> dictionary -> data checks -> cleaning recipe
-                                                          |
-                  question map -> outcome -> split -> fitness -> snapshot and data card
+    sources -> table model -> profile, quality and screening -> documentation -> dictionary
+         -> data checks -> cleaning recipe -> question map -> outcome -> split
+         -> fitness and the fitness of each exposure and outcome pair -> snapshot and data card
 
-Code runs the prelude (``prelude.py``): it reads each source once, profiles every column and
-finds the anomalies it can find without a model. A table stays where it is: every computation over
-it runs in the engine for a file on the Platform, or as a job on the researcher's runner for a
-file on their machine (``tables.ask``). A run with no dataset starts with only the case: the agent
-searches public repositories and imports an open dataset, which is then read like any source.
+Code runs the prelude (``prelude.py``): it reads each source once, profiles every column, screens
+the primary table, finds the anomalies it can find without a model and reads the documentation
+that came with the data. Each anomaly and screening result is a finding of the snapshot. A table
+stays where it is: every computation over it runs in the engine for a file on the Platform, or as
+a job on the researcher's runner for a file on their machine (``tables.ask``). A run with no
+dataset starts with only the case: the agent searches public repositories and imports an open
+dataset, which is then read like any source.
 
 An agent repairs one contract item at a time with the tools of ``tools/``; every item is a check
 on the workspace (``items.py``), and the run ends when none is red or the budget is spent. What
 is still open is published as a gap. ``handoff.py`` builds the published files: the data card
-(primary: the runner and the later stages read it), its Markdown, the dataset snapshot, and, when
-the run explores the dataset and a question is chosen, the brief with its Markdown; and, when the
-run searched public data, the candidates or the data suggestions.
+(primary: the runner and the later stages read it), its Markdown and the dataset snapshot with
+its findings, timeline, pair fitness and sensitivity requests; ``story.py`` builds the story of
+the run; and, when the run explores the dataset and a question is chosen, ``handoff.py`` builds
+the brief with its Markdown; and, when the run searched public data, ``tools/public.py`` builds
+the candidates or the data suggestions.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from importlib import metadata
 
 from logos_contract import PLATFORM_DATASET
@@ -38,7 +41,6 @@ from logos_engine.harness import (
 from logos_dataset import documents, handoff, items, names, story
 from logos_dataset.checkpoints import CHECKPOINTS
 from logos_dataset.guards import GUARDS
-from logos_dataset.modes import AGENT_PROOF, TASK_MODE, TaskMode, explains_findings
 from logos_dataset.prelude import PRELUDE
 from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
@@ -188,13 +190,6 @@ min_cell minus 1 is never shown.
   health or religion; the object sensitive lists them. For every marked column ask the researcher
   with confirm_sensitive; a column they deny loses its mark, and without a reply the mark stays and
   the card shows it as not confirmed.
-- Findings: code measures each finding. When the tools investigate and record_disposition are
-  yours, look into a finding with investigate. investigate reads counts and averages by group,
-  never an outcome of the run, and returns an id. Then record_disposition with the label error,
-  real, structural or unknown. Every finding that is not a note needs a disposition; unknown is
-  allowed. A label other than unknown cites a result of investigate about a
-  column of the finding or a quote of the documentation that names one. A disposition explains a
-  finding; it changes no claim, no finding and no cleaning step.
 - Question map: map the question to requirements (population, exposure, outcome, covariate), each
   with the dictionary columns that cover it and a coverage of exact, proxy, derived or gap. A gap
   has no column. The map has at least one exposure and one outcome requirement.
@@ -310,26 +305,6 @@ CONTRACT = [
 ]
 
 
-#: The item that asks the agent to look into each finding. It is in the contract only when the agent
-#: has the tools that look into findings (``contract_of``).
-EXPLAIN = ContractItem(
-    "explain",
-    "dispositions",
-    items.waits_for_a_source(items.check_dispositions),
-    ("sources", "question_map", "data_checks"),
-    label="the cause of each finding",
-    last_resort=items.leave_unknown,
-)
-
-
-def contract_of(
-    modes: Mapping[str, TaskMode] = TASK_MODE, proof: Mapping[str, str] = AGENT_PROOF
-) -> list[ContractItem]:
-    """The contract of the run: the items of ``CONTRACT``, and ``EXPLAIN`` when the agent explains
-    findings."""
-    return [*CONTRACT, *([EXPLAIN] if explains_findings(modes, proof) else [])]
-
-
 def _version() -> str:
     try:
         return metadata.version("logos-dataset")
@@ -337,18 +312,14 @@ def _version() -> str:
         return "0+unknown"
 
 
-def build_spec(
-    modes: Mapping[str, TaskMode] = TASK_MODE, proof: Mapping[str, str] = AGENT_PROOF
-) -> EngineSpec:
-    """The engine spec. ``modes`` and ``proof`` are those of ``logos_dataset.modes``; a bench passes
-    its own to run an agent arm, and the product runs with the defaults."""
+def build_spec() -> EngineSpec:
     harness = HarnessSpec(
         engine_key=ENGINE_KEY,
         version=_version(),
-        contract=contract_of(modes, proof),
+        contract=CONTRACT,
         outcomes=OUTCOMES,
         prelude=PRELUDE,
-        tools=dataset_tools(modes, proof),
+        tools=dataset_tools(),
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,

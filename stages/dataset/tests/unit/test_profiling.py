@@ -470,7 +470,7 @@ def test_a_wide_category_of_short_labels_stays_a_category(settings):
 
 
 def test_flagged_columns_become_anomalies_with_a_plain_reason(settings):
-    from logos_dataset.prelude import column_anomalies
+    from logos_dataset.anomalies import column_anomalies
 
     rng = np.random.default_rng(0)
     codes = _profile_one(pd.DataFrame({"region": rng.integers(1, 8, 300)}), settings)
@@ -483,7 +483,7 @@ def test_flagged_columns_become_anomalies_with_a_plain_reason(settings):
 
 
 def test_a_column_of_personal_data_becomes_an_anomaly(settings):
-    from logos_dataset.prelude import column_anomalies
+    from logos_dataset.anomalies import column_anomalies
 
     emails = [f"person{i}@example.com" for i in range(300)]
     found = column_anomalies([_profile_one(pd.DataFrame({"contact": emails}), settings)])

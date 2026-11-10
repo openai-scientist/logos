@@ -542,8 +542,8 @@ def test_no_unit_entries_and_order_candidates_appear_in_the_snapshot(state):
             }
         ],
     )
-    shown = handoff.build_snapshot(ws).profile["anomalies"]
-    assert [(a["id"], a["counts"]["failing"]) for a in shown if a["kind"] == "order_candidate"] == [
+    shown = handoff.build_snapshot(ws).findings
+    assert [(f.id, f.counts["failing"]) for f in shown if f.check_id == "order_candidate"] == [
         ("order:WorkExp+Pay", None)
     ]
     snapshot = handoff.build_snapshot(ws).data_checks
@@ -819,7 +819,7 @@ def test_a_refused_step_stays_red_until_it_is_withdrawn(state):
 
 
 def test_the_prelude_states_each_numeric_oddity_without_an_estimate():
-    from logos_dataset.prelude import numeric_anomalies
+    from logos_dataset.anomalies import numeric_anomalies
 
     found, gaps = numeric_anomalies(
         {
@@ -849,13 +849,13 @@ def test_the_prelude_states_each_numeric_oddity_without_an_estimate():
 
 
 def test_an_older_runner_answer_without_the_oddities_states_none():
-    from logos_dataset.prelude import numeric_anomalies
+    from logos_dataset.anomalies import numeric_anomalies
 
     assert numeric_anomalies({"patterns": [], "n_missing": {}}) == ([], [])
 
 
 def test_extreme_values_become_an_anomaly_with_a_plain_reason_and_no_row_value():
-    from logos_dataset.prelude import numeric_anomalies
+    from logos_dataset.anomalies import numeric_anomalies
 
     answer = {
         "extremes": [
@@ -875,7 +875,7 @@ def test_extreme_values_become_an_anomaly_with_a_plain_reason_and_no_row_value()
 
 
 def test_duplicate_rows_above_the_share_are_an_anomaly_without_the_share_or_a_small_count():
-    from logos_dataset.prelude import duplicate_anomalies
+    from logos_dataset.anomalies import duplicate_anomalies
 
     (found,) = duplicate_anomalies({"rows": 1000, "duplicate_rows": 121}, 0.01, 5)
     assert found["kind"] == "duplicate_rows" and found["counts"] == {"n_rows": 121}
