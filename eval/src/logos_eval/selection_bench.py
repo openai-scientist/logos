@@ -1,6 +1,7 @@
-"""Bench B: does choosing hypotheses from outcome relations on the exploration rows (arm B) find
-more real effects than the present code (arm A), without more false or confounded ``supported``
-verdicts on the confirmation rows? No model is called; product code makes every choice it can.
+"""Hypothesis selection bench: does choosing hypotheses from outcome relations on the exploration
+rows (arm B) find more real effects than the present code (arm A), without more false or
+confounded ``supported`` verdicts on the confirmation rows? No model is called; product code makes
+every choice it can.
 
 Both arms read the same table with the same dictionary and the same default covariates
 (``covariates.apply_defaults``), and both judge on the confirmation rows with the product's judge
@@ -23,13 +24,13 @@ and the ``strong`` table with the clean dictionary (``strong``: 15 pairs that co
 0.64 through a measured case mix and have no effect). Every table holds an unmeasured confounder, a
 collider and a full mediator. The masked-effect and reverse-causation pairs count in no bar.
 
-``python -m logos_eval.bench_b run --out FILE.jsonl --tables N --first-seed S`` saves one JSON
-line per table, world and arm, flushed at once; a stopped run goes on from the saved lines. Two
+``python -m logos_eval.selection_bench run --out FILE.jsonl --tables N --first-seed S`` saves one
+JSON line per table, world and arm, flushed at once; a stopped run goes on from the saved lines. Two
 processes on separate seed ranges write two files. ``stability`` saves the half-sample overlap of
 the top sets. ``score A.jsonl B.jsonl --json out.json`` merges the files and prints every bar of
 every world, the derived ``discovery_min_rows`` and one overall line (PASS, FAIL, INCOMPLETE).
 
-The bars are fixed in ``t247-bench-b-bars.md`` and never change after a result. A bar is final only
+The bars are the constants of this module and never change after a result. A bar is final only
 over at least ``TABLES`` null and ``TABLES`` planted tables of a world.
 """
 
@@ -92,7 +93,10 @@ ROWS = 8000
 #: The most hypotheses the product hands on from the discovery map.
 HYPOTHESES_MAX = 10
 BOOTSTRAP_DRAWS, BOOTSTRAP_SEED, BOOTSTRAP_LEVEL = 2000, 12000, 0.95
-G1_MAX = 0.05
+FALSE_CLAIM_MAX = 0.05
+#: The text every table name starts with. The name seeds the split, so this text stays as it is:
+#: another text would give every table other rows and a run other numbers.
+SEED_PREFIX = "bench_b"
 #: The overlap of the top sets of two halves at which the ranking counts as stable, the exploration
 #: row counts tried, the split pairs of a table and the share of the exploration part in a table.
 STABLE_JACCARD, STABILITY_ROWS, SPLIT_PAIRS = 0.7, (400, 800, 1600, 3200, 6400), 50
@@ -365,7 +369,7 @@ def run_tables(
                     frames[spec.variant] = generate(seed, rows, null=null, variant=spec.variant)
                 frame, truth = frames[spec.variant]
                 clean = timing_dictionary(frame, spec.exposures, spec.outcomes, spec.before)
-                name = f"bench_b:{seed}:{null}"
+                name = f"{SEED_PREFIX}:{seed}:{null}"
                 table = prepare_table(frame, spec.read(clean, seed), name)
                 for line in run_arms(table, name, truth, cap, arms):
                     yield {"seed": seed, "null": null, "world": world, **line}
@@ -391,7 +395,7 @@ def stability_line(seed: int, exploration_rows: int, splits: int = SPLIT_PAIRS) 
     total = math.ceil(exploration_rows / FRACTIONS["exploration"])
     frame, _ = generate(seed, total, variant=spec.variant)
     clean = timing_dictionary(frame, spec.exposures, spec.outcomes, spec.before)
-    table = prepare_table(frame, clean, f"bench_b:stability:{seed}")
+    table = prepare_table(frame, clean, f"{SEED_PREFIX}:stability:{seed}")
     inside = np.flatnonzero(table.exploration)
     k = len(choose_set(table, rank_pairs(table, table.exploration), HYPOTHESES_MAX))
     overlaps = [0.0] * splits
@@ -472,15 +476,21 @@ def _right(records: list[dict[str, Any]]) -> int:
     return sum(r["verdict"] == SUPPORTED and bool(r["right_sign"]) for r in records)
 
 
-def _g1(nulls: list[dict[str, Any]], final: bool) -> dict[str, Any]:
+def _false_claims(nulls: list[dict[str, Any]], final: bool) -> dict[str, Any]:
     """Null tables with a ``supported`` among the claims, the masked and reverse pairs left out."""
     count = sum(
         any(r["verdict"] == SUPPORTED and r["kind"] not in (MASKED, REVERSE) for r in t["records"])
         for t in nulls
     )
     share = count / len(nulls) if nulls else None
-    passed = share <= G1_MAX if share is not None and final else None
-    return {"count": count, "total": len(nulls), "share": share, "limit": G1_MAX, "passed": passed}
+    passed = share <= FALSE_CLAIM_MAX if share is not None and final else None
+    return {
+        "count": count,
+        "total": len(nulls),
+        "share": share,
+        "limit": FALSE_CLAIM_MAX,
+        "passed": passed,
+    }
 
 
 def world_bars(by_arm: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
@@ -493,7 +503,7 @@ def world_bars(by_arm: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
     n_null, n_planted = len(nulls[A]), len(planted[A])
     final = n_null >= TABLES and n_planted >= TABLES
     out: dict[str, Any] = {"null_tables": n_null, "planted_tables": n_planted, "full_size": final}
-    out["G1"] = {arm: _g1(nulls[arm], final) for arm in ARMS}
+    out["false_claims"] = {arm: _false_claims(nulls[arm], final) for arm in ARMS}
     confounded = {arm: _supported(_of(planted[arm], CONFOUNDED), CONFOUNDED) for arm in ARMS}
     out["confounded"] = {
         "A": confounded[A],
@@ -551,7 +561,7 @@ def score(lines: list[dict[str, Any]]) -> dict[str, Any]:
     cells = [
         c
         for bars in found.values()
-        for c in (*bars["G1"].values(), bars["confounded"], bars["recall"])
+        for c in (*bars["false_claims"].values(), bars["confounded"], bars["recall"])
     ]
     missing = [w for w in WORLDS if w not in found]
     if any(c["passed"] is False for c in cells):
@@ -576,7 +586,7 @@ def format_score(result: dict[str, Any]) -> str:
             f"{state}]"
         )
         for arm in ARMS:
-            lines.append(f"  G1 arm {arm}   {_pct(bars['G1'][arm], True)}")
+            lines.append(f"  false claims arm {arm}   {_pct(bars['false_claims'][arm], True)}")
         c = bars["confounded"]
         lines.append(
             f"  confounded supported: A {c['A']}, B {c['B']} (B <= A) {_mark(c['passed'])}"
@@ -685,7 +695,7 @@ def _score(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="logos_eval.bench_b", description=__doc__)
+    parser = argparse.ArgumentParser(prog="logos_eval.selection_bench", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="analyse tables and save one line per world and arm")
     run.add_argument("--out", type=Path, required=True, help="the partial JSONL file")

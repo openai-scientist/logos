@@ -93,10 +93,10 @@ def test_a_gate_fails_when_the_bar_is_missed_and_has_no_result_below_the_full_si
     tables += [table(False, False, [SUPPORTED, "inconclusive"])]
     tables += [table(True, True, ["equivalent"]), table(False, True, ["inconclusive"] * 2)]
     result = judge_gates(tables, required=1)
-    g1, g2, g3 = result["gates"]
-    assert (g1["counts"]["count"], g1["counts"]["total"], g1["passed"]) == (1, 2, False)
-    assert (g2["counts"]["count"], g2["counts"]["total"], g2["passed"]) == (1, 2, False)
-    assert g3["passed"] is False  # G2 falls from 50% to 0%
+    false, real, wrong_time = result["gates"]
+    assert (false["counts"]["count"], false["counts"]["total"], false["passed"]) == (1, 2, False)
+    assert (real["counts"]["count"], real["counts"]["total"], real["passed"]) == (1, 2, False)
+    assert wrong_time["passed"] is False  # the real effects fall from 50% to 0%
     assert all(g["passed"] is None for g in judge_gates(tables, required=200)["gates"])
 
 
@@ -136,7 +136,7 @@ def test_a_scenario_reports_its_gates_and_the_mediator_counts_on_small_tables() 
     tables = list(run_tables(1, 2000, (MOSTLY_UNLABELLED,)))
     assert [t["null"] for t in tables] == [False, True]
     result = scenario_result(tables, MOSTLY_UNLABELLED, 1)
-    assert result["g1"]["total"] == 1 and result["g2"]["total"] == 4
+    assert result["false_claims"]["total"] == 1 and result["real_effects"]["total"] == 4
     assert set(result["apart"]["by_kind"]) == {
         "real",
         "absent",

@@ -38,11 +38,19 @@ DEFECTS = (
     "rounding",
     "rare_event",
     "sparse_level",
+    "infinite_values",
+    "mixed_types",
+    "unusual_text",
     "unrepeated_cluster",
     "drift",
     "linear_combination",
     "positivity",
+    "skip_logic",
+    "selective_break_off",
 )
+#: Tables with no defect and with blank cells: the stage must say nothing of a gate or a stop.
+#: They are built on request and are not in the catalogue.
+NEGATIVES = ("random_blanks",)
 #: Defect kinds that the stage already reports: they show that the bench can see a report at all.
 CONTROLS = (
     "structured_missingness",
@@ -368,6 +376,28 @@ def _sparse_level(f: Frame, d: Domain, level: str, rng: Rng) -> tuple[str, ...]:
     return (d.category,)
 
 
+def _infinite_values(f: Frame, d: Domain, level: str, rng: Rng) -> tuple[str, ...]:
+    share = {"clear": 0.02, "moderate": 0.005, "subtle": 0.0025}[level]
+    f.loc[_own_rows(rng, len(f), share), d.noise] = np.inf
+    return (d.noise,)
+
+
+def _mixed_types(f: Frame, d: Domain, level: str, rng: Rng) -> tuple[str, ...]:
+    share = {"clear": 0.2, "moderate": 0.05, "subtle": 0.015}[level]
+    f[d.noise] = f[d.noise].astype(object)
+    f.loc[_own_rows(rng, len(f), share), d.noise] = "see notes"
+    return (d.noise,)
+
+
+def _unusual_text(f: Frame, d: Domain, level: str, rng: Rng) -> tuple[str, ...]:
+    share = {"clear": 0.05, "moderate": 0.01, "subtle": 0.003}[level]
+    rows = f.index[_own_rows(rng, len(f), share)]
+    half = len(rows) // 2
+    f.loc[rows[:half], d.category] = f.loc[rows[:half], d.category] + "\x1f"
+    f.loc[rows[half:], d.category] = ["x" * (300 + i) for i in range(len(rows) - half)]
+    return (d.category,)
+
+
 def _unrepeated_cluster(f: Frame, d: Domain, level: str, rng: Rng) -> tuple[str, ...]:
     icc = {"clear": 0.4, "moderate": 0.15, "subtle": 0.05}[level]
     groups = sorted(f[d.cluster].unique())
@@ -399,6 +429,40 @@ def _positivity(f: Frame, d: Domain, level: str, rng: Rng) -> tuple[str, ...]:
     inside = (f[d.group] == d.group_levels[0]).to_numpy()
     f.loc[inside, d.exposure] = _yes_no(rng.random(int(inside.sum())) < share)
     return (d.exposure, d.group)
+
+
+def _skip_logic(f: Frame, d: Domain, level: str, rng: Rng) -> tuple[str, ...]:
+    """A form that asks the trait only of some groups: no row of the closed levels has a value.
+    Where the form does ask, the trait is also left blank by some, more so at the subtler levels."""
+    closed_levels, blank = {
+        "clear": (d.group_levels[:2], 0.0),
+        "moderate": (d.group_levels[:1], 0.25),
+        "subtle": (d.group_levels[:1], 0.4),
+    }[level]
+    closed = f[d.group].isin(closed_levels).to_numpy()
+    _blank(f, d.trait, closed | (rng.random(len(f)) < blank))
+    return (d.trait, d.group)
+
+
+def _selective_break_off(f: Frame, d: Domain, level: str, rng: Rng) -> tuple[str, ...]:
+    """Respondents of some groups leave the form from the outcome on and answer nothing after."""
+    # the share of the two groups that stop and the share of the others: never every row of a
+    # group, or the cells would be a gate and not a stop
+    inside, outside = {"clear": (0.8, 0.05), "moderate": (0.5, 0.05), "subtle": (0.3, 0.03)}[level]
+    shares = np.where(f[d.group].isin(d.group_levels[:2]), inside, outside)
+    stopped = rng.random(len(f)) < shares
+    late = [d.mediator, d.outcome, d.collider, d.after_outcome, d.index, d.rating, d.count]
+    late += [d.noise, d.flag, d.cluster, d.week]
+    for column in late:
+        f[column] = f[column].astype(object).mask(stopped)
+    return (d.group, d.mediator, d.outcome)
+
+
+def _random_blanks(f: Frame, d: Domain, level: str, rng: Rng) -> tuple[str, ...]:
+    """The negative control of the two above: the same share of blank cells of the same column,
+    with no group and no row order behind them. Nothing is planted."""
+    _blank(f, d.trait, _own_rows(rng, len(f), 0.35))
+    return ()
 
 
 def _structured_missingness(f: Frame, d: Domain, level: str, rng: Rng) -> tuple[str, ...]:
@@ -477,10 +541,16 @@ _PLANTERS: dict[str, _Planter] = {
     "rounding": _rounding,
     "rare_event": _rare_event,
     "sparse_level": _sparse_level,
+    "infinite_values": _infinite_values,
+    "mixed_types": _mixed_types,
+    "unusual_text": _unusual_text,
     "unrepeated_cluster": _unrepeated_cluster,
     "drift": _drift,
     "linear_combination": _linear_combination,
     "positivity": _positivity,
+    "skip_logic": _skip_logic,
+    "selective_break_off": _selective_break_off,
+    "random_blanks": _random_blanks,
     "structured_missingness": _structured_missingness,
     "suspect_code": _suspect_code,
     "near_copy": _near_copy,

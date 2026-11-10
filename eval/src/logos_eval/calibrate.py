@@ -21,8 +21,8 @@ per table or twin, flushed at once; a stopped run goes on from the saved lines. 
 logos_eval.calibrate score KNOB --dev FILE [--confirm FILE]`` prints the bars of the dev grid, the
 value they pick, and, with ``--confirm``, the bars of that value on the confirm seeds.
 
-The bars are fixed in ``t1.6-bars.md`` of the bench store and never change after a result. The dev
-seeds may be used as often as needed; the confirm seeds run once on the final commit.
+The bars are the constants of this module and never change after a result. The dev seeds may be
+used as often as needed; the confirm seeds run once on the final commit.
 """
 
 from __future__ import annotations
@@ -113,7 +113,7 @@ DETECTION_MIN, FALSE_MISFIT_MAX = 0.80, 0.10
 POWER_MIN, CANDIDATE_MIN = 0.80, 0.50
 
 
-def g1_limit(tables: int) -> float:
+def false_claim_limit(tables: int) -> float:
     """The most false ``supported`` claims on null tables a setting may allow: the level plus two
     Monte Carlo standard errors."""
     return ALPHA + 2 * math.sqrt(ALPHA * (1 - ALPHA) / tables)
@@ -245,7 +245,7 @@ def run_vif(seed: int, null: bool) -> dict[str, Any]:
 
 def vif_stats(lines: list[dict[str, Any]]) -> dict[str, Any]:
     """The bars of every limit of the grid over the saved tables. The verdicts do not depend on the
-    limit, so G1 and recall are the same for every limit; the signals are not."""
+    limit, so the false claims and recall are the same for every limit; the signals are not."""
     nulls = [t for t in lines if t["null"]]
     planted = [t for t in lines if not t["null"]]
     false_tables = sum(any(c["verdict"] == SUPPORTED for c in t["claims"]) for t in nulls)
@@ -257,7 +257,9 @@ def vif_stats(lines: list[dict[str, Any]]) -> dict[str, Any]:
         key = f"{limit:g}"
         signals = sum(len(t["flagged"][key]) for t in lines)
         per_limit[key] = {
-            "g1": _cell(false_tables, len(nulls), g1_limit(len(nulls)), True) if nulls else None,
+            "false_claims": _cell(false_tables, len(nulls), false_claim_limit(len(nulls)), True)
+            if nulls
+            else None,
             "recall": {"count": found, "total": len(real), "share": recall},
             "signals": signals,
             "signals_per_table": signals / len(lines) if lines else None,
@@ -266,8 +268,8 @@ def vif_stats(lines: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def vif_bars(stats: Mapping[str, Any], limit: float) -> dict[str, Any]:
-    """The two bars at ``limit``: G1 within its hard limit, and recall at most ``RECALL_GAP`` below
-    the best value of the grid."""
+    """The two bars at ``limit``: the false claims within their hard limit, and recall at most
+    ``RECALL_GAP`` below the best value of the grid."""
     own = stats["limits"][f"{limit:g}"]
     best = max(
         (
@@ -280,7 +282,7 @@ def vif_bars(stats: Mapping[str, Any], limit: float) -> dict[str, Any]:
     recall = own["recall"]
     gap = None if best is None or recall["share"] is None else best - recall["share"]
     return {
-        "A_g1": own["g1"],
+        "A_false_claims": own["false_claims"],
         "B_recall": {
             **recall,
             "best": best,
@@ -678,7 +680,7 @@ def reserve_stats(lines: list[dict[str, Any]]) -> dict[str, Any]:
         out[key] = {
             "A_power": _cell(power, len(planted), POWER_MIN, False),
             "B_candidate": _cell(confirmed, len(planted), CANDIDATE_MIN, False),
-            "C_g1": _cell(false_tables, len(nulls), g1_limit(len(nulls)), True)
+            "C_false_claims": _cell(false_tables, len(nulls), false_claim_limit(len(nulls)), True)
             if nulls
             else _cell(0, 0, 0.0, True),
             "report_only": {
@@ -694,7 +696,7 @@ def reserve_stats(lines: list[dict[str, Any]]) -> dict[str, Any]:
 
 def reserve_passes(stats: Mapping[str, Any], fraction: float) -> bool:
     own = stats[f"{fraction:g}"]
-    return _ok(own["A_power"]) and _ok(own["B_candidate"]) and _ok(own["C_g1"])
+    return _ok(own["A_power"]) and _ok(own["B_candidate"]) and _ok(own["C_false_claims"])
 
 
 def reserve_choice(stats: Mapping[str, Any]) -> float | None:
@@ -771,7 +773,8 @@ def _vif_text(stats: Mapping[str, Any], chosen: float | None, title: str) -> lis
         mark = {True: "pass", False: "FAIL", None: "n/a"}[recall["passed"]]
         lines += [
             f"  vif {limit:g}:",
-            f"    A G1 {_pct(bars['A_g1'], True) if bars['A_g1'] else 'n/a'}",
+            "    A false claims "
+            + (_pct(bars["A_false_claims"], True) if bars["A_false_claims"] else "n/a"),
             f"    B recall {recall['count']}/{recall['total']} {share}, {gap} below the best "
             f"(<={100 * RECALL_GAP:.0f} points) {mark}",
             f"    signals {bars['signals']} ({per_table:.2f} per table)",
@@ -809,7 +812,7 @@ def _reserve_text(stats: Mapping[str, Any], chosen: float | None, title: str) ->
             f"  reserve_fraction {fraction:g}:",
             f"    A main effect power {_pct(own['A_power'], False)}",
             f"    B planted candidate confirmed {_pct(own['B_candidate'], False)}",
-            f"    C G1 {_pct(own['C_g1'], True)}",
+            f"    C false claims {_pct(own['C_false_claims'], True)}",
             f"    report only: null tables with a reserve-tier card {cards['count']}/"
             f"{cards['total']}; splits {only['splits']}",
         ]

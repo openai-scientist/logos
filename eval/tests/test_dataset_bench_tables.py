@@ -131,6 +131,12 @@ def _strength(kind: str, level: str) -> float:
     if kind == "positivity":
         inside = frame[frame[d.group] == d.group_levels[0]]
         return 1 - float((inside[d.exposure] == "Yes").mean())
+    if kind == "skip_logic":
+        # the share of the filled cells of the open groups: the lower, the subtler the gate
+        open_rows = frame[~frame[d.group].isin(d.group_levels[:2])]
+        return float(open_rows[d.trait].notna().mean())
+    if kind == "selective_break_off":
+        return float(frame[d.outcome].isna().mean())
     raise AssertionError(kind)
 
 
@@ -148,11 +154,49 @@ def _strength(kind: str, level: str) -> float:
         "drift",
         "linear_combination",
         "positivity",
+        "selective_break_off",
     ],
 )
 def test_the_levels_of_a_defect_go_from_clear_to_subtle(kind):
     clear, moderate, subtle = (_strength(kind, level) for level in LEVELS)
     assert clear > moderate > subtle
+
+
+def test_a_skip_logic_table_has_no_value_at_its_closed_levels_and_a_gap_elsewhere_when_subtle():
+    d = SE
+    for level, closed_levels, blank in (
+        ("clear", 2, 0.0),
+        ("moderate", 1, 0.25),
+        ("subtle", 1, 0.4),
+    ):
+        frame = _table("skip_logic", level).frame
+        closed = frame[d.group].isin(d.group_levels[:closed_levels])
+        assert frame.loc[closed, d.trait].isna().all()
+        assert frame.loc[~closed, d.trait].isna().mean() == pytest.approx(blank, abs=0.04)
+
+
+def test_a_selective_break_off_leaves_every_late_column_empty_on_the_same_rows():
+    d = SE
+    frame = _table("selective_break_off", "clear").frame
+    late = [d.outcome, d.collider, d.index, d.week]
+    stopped = frame[d.outcome].isna()
+    assert all(frame[c].isna().equals(stopped) for c in late)
+    # selective: 80% of the rows of the two groups stop and 5% of the others, so about nine in ten
+    # of the rows that stop sit in those two groups
+    assert frame.loc[stopped, d.group].isin(d.group_levels[:2]).mean() == pytest.approx(
+        0.92, abs=0.03
+    )
+    assert frame.loc[:, [d.key, d.group, d.trait]].notna().all().all()  # the early part is whole
+
+
+def test_the_negative_control_blanks_the_trait_at_random_and_plants_nothing():
+    d = SE
+    table = _table("random_blanks", "clear")
+    assert table.truth.plants[0].columns == ()
+    gone = table.frame[d.trait].isna()
+    assert gone.mean() == pytest.approx(0.35, abs=0.01)
+    assert abs(gone.groupby(table.frame[d.group]).mean() - 0.35).max() < 0.06  # no group behind it
+    assert "random_blanks" not in {s.kind for s in catalogue(seeds=1)}
 
 
 def test_the_own_value_missingness_leaves_the_high_values_out():

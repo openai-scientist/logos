@@ -167,27 +167,31 @@ def _tables(wrong: int, count: int = 40) -> list[dict]:
 
 def test_a_planted_wrong_supported_counts_against_the_bars():
     held = bars(_tables(wrong=2), CLEAN, binding=True)  # 2/40 = 5%
-    assert (held["G1"]["count"], held["collider"]["count"]) == (2, 2)
-    assert held["G1"]["passed"] is None and held["collider"]["passed"] is None  # short of 100
-    assert held["G1"]["share"] == 0.05 and held["collider"]["share"] == 0.05
+    assert (held["false_claims"]["count"], held["collider"]["count"]) == (2, 2)
+    assert (
+        held["false_claims"]["passed"] is None and held["collider"]["passed"] is None
+    )  # short of 100
+    assert held["false_claims"]["share"] == 0.05 and held["collider"]["share"] == 0.05
     failed = bars(_tables(wrong=3), CLEAN, binding=True)  # 3/40 = 7.5%
-    assert (failed["G1"]["count"], failed["collider"]["count"]) == (3, 3)
+    assert (failed["false_claims"]["count"], failed["collider"]["count"]) == (3, 3)
     # positive control: the matcher finds nothing when nothing is wrong
     none = bars(_tables(wrong=0), CLEAN, binding=True)
-    assert (none["G1"]["count"], none["collider"]["count"]) == (0, 0)
-    assert none["mediator"]["count"] == 0 and none["G2"]["share"] == 1.0
+    assert (none["false_claims"]["count"], none["collider"]["count"]) == (0, 0)
+    assert none["mediator"]["count"] == 0 and none["real_effects"]["share"] == 1.0
 
 
 def test_a_full_size_run_passes_or_fails_each_bar_and_a_state_off_the_bars_has_no_pass():
     full = bars(_tables(wrong=6, count=100), CLEAN, binding=True)
-    assert full["full_size"] and full["G1"]["passed"] is False  # 6% over 5%
+    assert full["full_size"] and full["false_claims"]["passed"] is False  # 6% over 5%
     assert full["collider"]["passed"] is False and full["wrong_sign"]["passed"] is True
     ok = bars(_tables(wrong=5, count=100), CLEAN, binding=True)
-    assert ok["G1"]["passed"] is True and ok["G2"]["passed"] is True
+    assert ok["false_claims"]["passed"] is True and ok["real_effects"]["passed"] is True
     apart = bars(_tables(wrong=6, count=100), CLEAN, binding=False)
-    assert all(apart[b]["passed"] is None for b in ("G1", "G2", "collider", "mediator"))
+    assert all(
+        apart[b]["passed"] is None for b in ("false_claims", "real_effects", "collider", "mediator")
+    )
     wrong_10 = bars(_tables(wrong=8, count=100), WRONG_10, binding=True)
-    assert wrong_10["G1"]["passed"] is None  # report only
+    assert wrong_10["false_claims"]["passed"] is None  # report only
     assert wrong_10["report_only"]["wrong_10_cancel"]["passed"] is True  # 8% is under 10%
     over = bars(_tables(wrong=12, count=100), WRONG_10, binding=True)
     assert over["report_only"]["wrong_10_cancel"]["passed"] is False
@@ -201,7 +205,7 @@ def test_the_masked_and_reverse_pairs_and_contradicted_count_in_no_bar():
     extra = [_line(900 + i, False, masked) for i in range(50)]
     extra += [_line(950 + i, False, other) for i in range(50)]
     more = bars([*tables, *extra], CLEAN, binding=True)
-    for bar in ("wrong_sign", "confounded", "collider", "mediator", "G1", "G2"):
+    for bar in ("wrong_sign", "confounded", "collider", "mediator", "false_claims", "real_effects"):
         assert {k: more[bar][k] for k in ("count", "total")} == {
             k: base[bar][k] for k in ("count", "total")
         }
@@ -271,12 +275,12 @@ def test_a_small_run_saves_lines_that_score_and_goes_on_after_a_stop(tmp_path):
     assert score(again)["groups"][f"{CLEAN}/{CONFIRMED}"]["planted_tables"] == 2
 
 
-def test_a_supported_reverse_or_masked_pair_on_a_null_table_is_no_false_table_of_g1():
+def test_a_supported_reverse_or_masked_pair_on_a_null_table_is_no_false_table():
     reverse = _record("r", "reverse", "supported")
     masked = _record("m", "masked", "supported")
     nulls = [_line(i, True, [reverse, masked, _record("a", "absent", "x")]) for i in range(100)]
     planted = [_line(100 + i, False, _planted_records(False)) for i in range(100)]
-    assert bars([*nulls, *planted], CLEAN, binding=True)["G1"]["count"] == 0
+    assert bars([*nulls, *planted], CLEAN, binding=True)["false_claims"]["count"] == 0
     # positive control: one supported absent pair on the same tables makes each a false table
     found = [_line(i, True, [reverse, _record("a", "absent", "supported")]) for i in range(100)]
-    assert bars([*found, *planted], CLEAN, binding=True)["G1"]["count"] == 100
+    assert bars([*found, *planted], CLEAN, binding=True)["false_claims"]["count"] == 100

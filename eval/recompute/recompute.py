@@ -25,7 +25,7 @@ import json
 import math
 import sys
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -119,6 +119,7 @@ def clean(
     not reproduce."""
     out = frame.copy()
     by_id = {c.get("id"): c for c in checks}
+    tidied: set[str] = set()  # a rule lists levels as the file spells them, the cells changed
     for step in recipe.get("steps") or []:
         kind, column = step.get("kind"), step.get("column")
         if column not in out.columns:
@@ -132,10 +133,12 @@ def clean(
             out = out.drop_duplicates().reset_index(drop=True)
         elif kind == "normalise_text":
             out[column] = out[column].map(lambda v: _plain(v) if isinstance(v, str) else v)
+            tidied.add(column)
         elif kind == "set_invalid_missing":
             check = by_id.get(step.get("check_id"))
             if check is not None and check.get("kind") == "levels":
-                allowed = {_alias(str(v)) for v in (check.get("params") or {}).get("allowed") or []}
+                listed = [str(v) for v in (check.get("params") or {}).get("allowed") or []]
+                allowed = {_alias(_plain(v) if column in tidied else v) for v in listed}
                 text = _cells(out[column])
                 out[column] = out[column].mask(text.notna() & ~text.map(_alias).isin(allowed))
                 continue
@@ -243,11 +246,16 @@ def _copy_classes(frame: pd.DataFrame, skip: set[str]) -> np.ndarray | None:
 
 
 def _shared_draws(
-    ids: np.ndarray, count: int, frame: pd.DataFrame, units: pd.Series | None
+    ids: np.ndarray,
+    count: int,
+    frame: pd.DataFrame,
+    units: pd.Series | None,
+    outcomes: Sequence[str],
 ) -> np.ndarray:
     """The draw of each row when rows that are copies of each other share one: the units (or rows)
-    holding copies of one row are joined, and each joined set draws as its lowest number."""
-    skip = {str(c) for c in frame.columns if _is_id_name(str(c))}
+    holding copies of one row are joined, and each joined set draws as its lowest number. The
+    values of ``outcomes`` take no part in telling a copy."""
+    skip = {str(c) for c in frame.columns if _is_id_name(str(c))} | set(outcomes)
     if units is not None and units.name is not None:
         skip.add(str(units.name))
     classes = _copy_classes(frame, skip)
@@ -275,13 +283,14 @@ def part_labels(
     fractions: dict[str, float],
     units: pd.Series | None = None,
     frame: pd.DataFrame | None = None,
+    outcomes: Sequence[str] = (),
 ) -> np.ndarray:
     """A part per row (0 exploration, 1 confirmation, 2 reserve), drawn from the file's digest:
     the first eight hex digits seed a generator; the exploration rows are the first draw; the
     reserve rows are a second draw, seeded with the pair (seed, 1), among the rest. With ``units``
     (the unit column of every row) each unit is drawn once, in the sorted order of its text, and
     every row of the unit gets its part. With ``frame`` (the table) rows that are copies of each
-    other are drawn once too."""
+    other in every column but ``outcomes`` are drawn once too."""
     seed = int(sha256[:8], 16)
     explore = float(fractions.get("exploration", 0.0))
     reserve = float(fractions.get("reserve", 0.0))
@@ -289,7 +298,7 @@ def part_labels(
         ids, draws = np.arange(n_rows), n_rows
     else:
         ids, draws = _unit_ids(units)
-    shared = ids if frame is None else _shared_draws(ids, draws, frame, units)
+    shared = ids if frame is None else _shared_draws(ids, draws, frame, units, outcomes)
     labels = np.full(draws, CONFIRMATION, dtype=np.int8)
     is_exploration = np.zeros(draws, dtype=bool)
     if explore:
@@ -420,6 +429,7 @@ class Release:
                 asked["fractions"],
                 _units_of(frame, asked.get("unit_column")),
                 frame,
+                asked.get("outcomes") or (),
             )
             read = frame[np.isin(labels, [codes[p] for p in asked["parts"]])]
         rows = read[_in_population(read, args.get("population") or [])]
@@ -1087,6 +1097,7 @@ def run(csv: Path, snapshot: dict, plan: dict, lock: dict, bundle: dict) -> dict
         fractions,
         _units_of(table, _snapshot_unit(snapshot.get("split") or {})),
         table,
+        (snapshot.get("split") or {}).get("outcomes") or (),
     )
     checks.append(_check("split_digest", lock.get("split_digest"), labels_digest(labels)))
     parts = (snapshot.get("split") or {}).get("parts") or {}

@@ -12,7 +12,7 @@ estimates; the table is downloaded on demand and never enters git.
 
 ``run`` drives one Platform run per line through ``logos_eval.e2e`` with the scripted researcher
 stating the kit's claim, and saves the main estimate and the robustness forks of the run. ``score``
-prints the bars of ``t283-many-analysts-bars.md``. Every team estimate is put on the odds-ratio
+prints the two bars of this module. Every team estimate is put on the odds-ratio
 scale by ``odds_ratio``; a Logos estimate is compared only when its metric converts without a
 guess (``log_odds_ratio``), and any other run is listed as not comparable.
 """

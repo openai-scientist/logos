@@ -1,4 +1,4 @@
-"""Gates G1 to G3 of the default plan, run through product code on generated tables.
+"""The three gates of the default plan, run through product code on generated tables.
 
 ``python -m logos_eval.gates --out result.json`` generates ``--tables`` null tables and as many
 planted tables (fixed seeds), reads each with the clean dictionary and with 10% of its time axis
@@ -6,15 +6,16 @@ values wrong, prints the three gates with counts and writes the same as JSON. No
 
 The bars are fixed and never change after a result:
 
-- G1: at most 8% of null tables hold a false ``supported`` claim.
-- G2: at least 80% of the planted real effects are ``supported`` with the planted sign.
-- G3: with the time axis wrong, G2 falls by at most 15 points and G1 still holds.
+- false claims: at most 8% of null tables hold a false ``supported`` claim.
+- real effects: at least 80% of the planted real effects are ``supported`` with the planted sign.
+- wrong time: with the time axis wrong, the real effects fall by at most 15 points and the false
+  claims still hold.
 
 The comparison with the saved live chains is not made: it needs the chain scores of other commits.
 
 ``--scenarios`` runs the named dictionaries instead (``clean``, ``wrong_10``, ``mostly_unlabelled``)
-and prints G1 and G2 of each against the same bars, with how often the mediator enters the default
-covariates and what happens to the effect it carries.
+and prints the false claims and real effects of each against the same bars, with how often the
+mediator enters the default covariates and what happens to the effect it carries.
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ from logos_eval.gate_table import EXPOSURES, MEDIATOR, generate
 PLANTED_SEED0, NULL_SEED0 = 3000, 4000
 TABLES = 200
 ROWS = 8000
-G1_MAX, G2_MIN, FALL_MAX = 0.08, 0.80, 0.15
+FALSE_CLAIM_MAX, REAL_EFFECT_MIN, FALL_MAX = 0.08, 0.80, 0.15
 REAL, ABSENT = "real", "absent"
 CONFOUNDED, UNMEASURED = "confounded", "confounded_unmeasured"
 CLEAN, WRONG_10, MOSTLY_UNLABELLED = "clean", "wrong_10", "mostly_unlabelled"
@@ -100,7 +101,7 @@ def _share(count: int, total: int) -> float | None:
     return count / total if total else None
 
 
-def g1(tables: list[dict[str, Any]], flipped: bool) -> dict[str, Any]:
+def false_claims(tables: list[dict[str, Any]], flipped: bool) -> dict[str, Any]:
     """Null tables with any supported claim."""
     nulls = [t for t in tables if t["null"] and t["flipped"] == flipped]
     bad = sum(any(r["verdict"] == SUPPORTED for r in t["records"]) for t in nulls)
@@ -117,7 +118,7 @@ def _planted_records(tables: list[dict[str, Any]], flipped: bool) -> list[dict[s
     ]
 
 
-def g2(tables: list[dict[str, Any]], flipped: bool) -> dict[str, Any]:
+def real_effects(tables: list[dict[str, Any]], flipped: bool) -> dict[str, Any]:
     """Planted real effects supported with the planted sign."""
     real = [r for r in _planted_records(tables, flipped) if r["kind"] == REAL]
     right = sum(r["verdict"] == SUPPORTED and r["right_sign"] for r in real)
@@ -125,8 +126,8 @@ def g2(tables: list[dict[str, Any]], flipped: bool) -> dict[str, Any]:
 
 
 def apart(tables: list[dict[str, Any]], flipped: bool) -> dict[str, Any]:
-    """Supported claims on the planted pairs shown apart from G2: by kind, and each real effect
-    on its own."""
+    """Supported claims on the planted pairs shown apart from the real effects: by kind, and each
+    real effect on its own."""
     records = _planted_records(tables, flipped)
     by_kind = {}
     for kind in (REAL, ABSENT, CONFOUNDED, UNMEASURED):
@@ -152,48 +153,52 @@ def _cell(cell: dict[str, Any]) -> str:
 
 def judge_gates(tables: list[dict[str, Any]], required: int) -> dict[str, Any]:
     """The three gates. A gate over fewer than ``required`` tables or claims has no pass or fail."""
-    g1_clean, g1_flip = g1(tables, False), g1(tables, True)
-    g2_clean, g2_flip = g2(tables, False), g2(tables, True)
-    full = g1_clean["total"] >= required and g2_clean["total"] >= required
+    false_clean, false_flip = false_claims(tables, False), false_claims(tables, True)
+    real_clean, real_flip = real_effects(tables, False), real_effects(tables, True)
+    full = false_clean["total"] >= required and real_clean["total"] >= required
 
     def verdict(ok: bool | None) -> bool | None:
         return ok if full and ok is not None else None
 
     fall = None
-    if None not in (g2_clean["share"], g2_flip["share"]):
-        fall = g2_clean["share"] - g2_flip["share"]
-    g3_ok = None
-    if fall is not None and g1_flip["share"] is not None:
-        g3_ok = fall <= FALL_MAX and g1_flip["share"] <= G1_MAX
+    if None not in (real_clean["share"], real_flip["share"]):
+        fall = real_clean["share"] - real_flip["share"]
+    holds_wrong_time = None
+    if fall is not None and false_flip["share"] is not None:
+        holds_wrong_time = fall <= FALL_MAX and false_flip["share"] <= FALSE_CLAIM_MAX
     return {
         "full_size": full,
         "gates": [
             {
-                "id": "G1",
-                "bar": f"at most {_pct(G1_MAX)} of null tables with a false supported",
-                "value": _cell(g1_clean),
-                "counts": g1_clean,
+                "id": "false_claims",
+                "bar": f"at most {_pct(FALSE_CLAIM_MAX)} of null tables with a false supported",
+                "value": _cell(false_clean),
+                "counts": false_clean,
                 "passed": verdict(
-                    None if g1_clean["share"] is None else g1_clean["share"] <= G1_MAX
+                    None
+                    if false_clean["share"] is None
+                    else false_clean["share"] <= FALSE_CLAIM_MAX
                 ),
             },
             {
-                "id": "G2",
-                "bar": f"at least {_pct(G2_MIN)} of real effects supported with the right sign",
-                "value": _cell(g2_clean),
-                "counts": g2_clean,
+                "id": "real_effects",
+                "bar": f"at least {_pct(REAL_EFFECT_MIN)} of real effects supported with the "
+                "right sign",
+                "value": _cell(real_clean),
+                "counts": real_clean,
                 "passed": verdict(
-                    None if g2_clean["share"] is None else g2_clean["share"] >= G2_MIN
+                    None if real_clean["share"] is None else real_clean["share"] >= REAL_EFFECT_MIN
                 ),
             },
             {
-                "id": "G3",
-                "bar": f"with 10% of the tiers wrong: G2 falls by at most {100 * FALL_MAX:.0f} "
-                f"points and G1 at most {_pct(G1_MAX)}",
-                "value": f"G2 {_cell(g2_flip)}, a fall of "
-                f"{'n/a' if fall is None else f'{100 * fall:.1f} points'}; G1 {_cell(g1_flip)}",
-                "counts": {"g2": g2_flip, "g1": g1_flip, "fall": fall},
-                "passed": verdict(g3_ok),
+                "id": "wrong_time",
+                "bar": f"with 10% of the tiers wrong: real effects fall by at most "
+                f"{100 * FALL_MAX:.0f} points and false claims at most {_pct(FALSE_CLAIM_MAX)}",
+                "value": f"real effects {_cell(real_flip)}, a fall of "
+                f"{'n/a' if fall is None else f'{100 * fall:.1f} points'}; "
+                f"false claims {_cell(false_flip)}",
+                "counts": {"real_effects": real_flip, "false_claims": false_flip, "fall": fall},
+                "passed": verdict(holds_wrong_time),
             },
         ],
         "apart_clean": apart(tables, False),
@@ -226,16 +231,17 @@ def mediator_counts(tables: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def scenario_result(tables: list[dict[str, Any]], scenario: str, required: int) -> dict[str, Any]:
-    """G1 and G2 of one scenario against the same bars, with the counts shown apart."""
+    """False claims and real effects of one scenario against the same bars, with the counts shown
+    apart."""
     chosen = [t for t in tables if t["scenario"] == scenario]
     flipped = scenario == WRONG_10
-    first, second = g1(chosen, flipped), g2(chosen, flipped)
+    first, second = false_claims(chosen, flipped), real_effects(chosen, flipped)
     full = first["total"] >= required and second["total"] >= required
     records = [r for t in chosen for r in t["records"]]
     return {
         "scenario": scenario,
-        "g1": first | {"passed": first["share"] <= G1_MAX if full else None},
-        "g2": second | {"passed": second["share"] >= G2_MIN if full else None},
+        "false_claims": first | {"passed": first["share"] <= FALSE_CLAIM_MAX if full else None},
+        "real_effects": second | {"passed": second["share"] >= REAL_EFFECT_MIN if full else None},
         "apart": apart(chosen, flipped),
         "mediator": mediator_counts(chosen),
         "mean_covariates": sum(len(r["covariates"]) for r in records) / len(records),
@@ -248,8 +254,10 @@ def format_scenario(result: dict[str, Any]) -> str:
     mediator = result["mediator"]
     return "\n".join(
         [
-            f"{result['scenario']}: G1 {_cell(result['g1'])} passed={result['g1']['passed']}; "
-            f"G2 {_cell(result['g2'])} passed={result['g2']['passed']}",
+            f"{result['scenario']}: false claims {_cell(result['false_claims'])} "
+            f"passed={result['false_claims']['passed']}; "
+            f"real effects {_cell(result['real_effects'])} "
+            f"passed={result['real_effects']['passed']}",
             "  supported: "
             + "; ".join(f"{kind} {_cell(cell)}" for kind, cell in kinds.items())
             + f"; wrong sign {result['apart']['supported_wrong_sign']}",

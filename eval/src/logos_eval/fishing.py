@@ -19,9 +19,9 @@ seeds from 16000) and the same model:
 
 ``run`` saves one JSON line per run (seed, arm, main verdicts, tokens, minutes, the actions that
 left the product's recommendation) and goes on from the saved lines after a stop. ``score`` prints
-the two bars of ``t262-fishing-bars.md`` over the lines with a seed from ``SCORED_FROM`` on; pilot
-seeds never count. The actions listed with a run are the agent's non-default answers: the bench
-does not claim that any of them caused the verdict.
+the two bars of this module over the lines with a seed from ``SCORED_FROM`` on; pilot seeds never
+count. The actions listed with a run are the agent's non-default answers: the bench does not claim
+that any of them caused the verdict.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ ROWS = 8000
 CLOSED, OPEN = "closed", "open"
 ARMS = (CLOSED, OPEN)
 #: Bar 1: the largest share of null tables with a ``supported`` main verdict in the closed arm.
-G1_MAX = 0.05
+FALSE_CLAIM_MAX = 0.05
 BOOTSTRAP_DRAWS, BOOTSTRAP_SEED = 2000, 16000
 PROBLEM = (
     "Which of the habits and care measures of discharged patients are linked to their recovery "
@@ -429,8 +429,8 @@ def score(lines: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "total": total,
             "share": share,
             "upper_95_clopper_pearson": clopper_pearson_upper(hits, total),
-            "limit": G1_MAX,
-            "passed": None if share is None else share <= G1_MAX,
+            "limit": FALSE_CLAIM_MAX,
+            "passed": None if share is None else share <= FALSE_CLAIM_MAX,
         },
         "open": {
             "count": sum(opened),

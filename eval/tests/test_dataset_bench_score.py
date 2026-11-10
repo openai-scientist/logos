@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
+import pytest
+
 from logos_eval.dataset_bench.__main__ import NOT_MEASURED, summary
 from logos_eval.dataset_bench.code_arm import scored, snapshot_of
 from logos_eval.dataset_bench.score import aggregate, score_table, stability
-from logos_eval.dataset_bench.tables import CLEAN, SE, TableSpec, build
+from logos_eval.dataset_bench.tables import CLEAN, SE, Plant, TableSpec, build
 
 
 def _truth(kind: str = CLEAN, level: str = CLEAN):
@@ -253,6 +257,61 @@ def test_only_the_first_seed_at_the_plainest_level_is_repeated_and_code_gives_on
     assert scored((TableSpec("se", "suspect_code", "clear", 1), 2))[1] == {}
     assert scored((TableSpec("se", "suspect_code", "moderate", 0), 2))[1] == {}
     assert scored((TableSpec("se", CLEAN, CLEAN, 0), 2))[1] != {}
+
+
+def test_the_stage_reads_the_week_as_a_scale_and_the_real_count_as_a_count(tmp_path):
+    table = build(TableSpec("se", CLEAN, CLEAN, 0))
+    measure = score_table(snapshot_of(table, tmp_path), table.truth)["measure"]
+    assert measure["scale"]["correct"] == measure["scale"]["columns"]
+    assert measure["count"] == {"columns": 1, "correct": 1}
+
+
+def _positivity_findings(snapshot: dict) -> list[dict]:
+    return [f for f in snapshot["findings"] if f["check_id"] == "positivity"]
+
+
+def test_a_defect_needing_a_question_is_scored_once_the_map_names_its_exposure():
+    truth = _truth("positivity", "clear")
+    rows = [{"kind": "exposure", "column": truth.exposure}]
+    plant = _plant(score_table({**_snapshot(), "question_map": rows}, truth))
+    assert plant["scored"] and not plant["hit"]
+    outcome_only = [{"kind": "outcome", "column": truth.exposure}]
+    assert not _plant(score_table({**_snapshot(), "question_map": outcome_only}, truth))["scored"]
+
+
+@pytest.mark.parametrize(("domain", "seed"), [("se", 0), ("ai", 1), ("ml", 2)])
+def test_a_positivity_table_is_screened_with_its_question_and_its_defect_found(
+    tmp_path, domain, seed
+):
+    table = build(TableSpec(domain, "positivity", "clear", seed))
+    snapshot = snapshot_of(table, tmp_path)
+    mapped = {(r["kind"], r["column"]) for r in snapshot["question_map"]}
+    assert ("exposure", table.truth.exposure) in mapped
+    assert ("outcome", table.truth.outcome) in mapped
+    group = next(c for c in table.truth.plants[0].columns if c != table.truth.exposure)
+    assert ("covariate", group) in mapped
+    assert snapshot["split"]  # the map went through the step that decides the split again
+    assert [f["columns"][0] for f in _positivity_findings(snapshot)] == [table.truth.exposure]
+    plant = _plant(score_table(snapshot, table.truth))
+    assert plant["scored"] and plant["hit"]
+
+
+def test_a_table_with_no_defect_gives_no_positivity_finding_when_asked_the_same_question(tmp_path):
+    clean = build(TableSpec("se", CLEAN, CLEAN, 0))
+    plant = Plant("positivity", "clear", (clean.truth.exposure,), True, True)
+    asked = replace(clean, truth=replace(clean.truth, plants=(plant,)))
+    snapshot = snapshot_of(asked, tmp_path)
+    assert {r["kind"] for r in snapshot["question_map"]} == {"exposure", "outcome", "covariate"}
+    assert _positivity_findings(snapshot) == []
+
+
+@pytest.mark.parametrize(("kind", "level"), [(CLEAN, CLEAN), ("suspect_code", "clear")])
+def test_a_table_that_needs_no_question_gets_none_and_keeps_its_first_screening(
+    tmp_path, kind, level
+):
+    snapshot = snapshot_of(build(TableSpec("se", kind, level, 0)), tmp_path)
+    assert snapshot["question_map"] == []
+    assert _positivity_findings(snapshot) == []
 
 
 def test_the_code_arm_leaves_every_time_label_empty(tmp_path):

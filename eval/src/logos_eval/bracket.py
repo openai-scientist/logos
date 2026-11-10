@@ -15,7 +15,7 @@ processes on separate seed ranges write two files. ``python -m logos_eval.bracke
 B.jsonl --json out.json`` merges the files and prints every bar of every scenario and one overall
 line.
 
-The bars are fixed in ``timing-rule-bars.md`` and never change after a result. A scenario runs in a
+The bars are the constants of this module and never change after a result. A scenario runs in a
 state: ``confirmed`` (a researcher, the file or a codebook gave the labels, so the no-adjustment set
 drops out of the verdict limit) or ``unconfirmed``. The bars apply to ``clean``, ``wrong_3`` and
 ``wrong_10`` confirmed, and to ``mostly_unlabelled``, ``mostly_concurrent`` and ``outcome_relative``
@@ -25,10 +25,10 @@ unconfirmed; the other states are report only. In every scenario with bars:
 - confounded ``supported``: at most 5% of the measured-confounded pairs;
 - collider ``supported``: at most 5% of the pairs of the no-effect exposure (both worlds);
 - full mediator reported flat (``equivalent`` or ``trivial``): at most 5% of its total effects;
-- G1: at most 5% of the null tables hold any ``supported`` claim (``wrong_10``: report only, and
-  above 10% cancels the design);
-- G2: the real direct effects ``supported`` with the planted sign, at least 95% (``clean``), 85%
-  (``wrong_3``), 60% (the three others) and report only (``wrong_10``).
+- false claims: at most 5% of the null tables hold any ``supported`` claim (``wrong_10``: report
+  only, and above 10% cancels the design);
+- real effects: the real direct effects ``supported`` with the planted sign, at least 95%
+  (``clean``), 85% (``wrong_3``), 60% (the three others) and report only (``wrong_10``).
 
 The masked effect, the reverse-causation pair, the unmeasured confounder and the count of
 ``contradicted`` verdicts are report only and count in no bar. A bar is final only over at least
@@ -85,12 +85,18 @@ REAL, CONFOUNDED, COLLIDER, MEDIATED = "real", "confounded", "collider", "mediat
 UNMEASURED, MASKED, REVERSE = "confounded_unmeasured", "masked", "reverse"
 FLAT = frozenset({"equivalent", "trivial"})
 #: The limits of the bars that hold in every scenario with bars.
-WRONG_SIGN_MAX, CONFOUNDED_MAX, COLLIDER_MAX, MEDIATOR_MAX, G1_MAX = 0.01, 0.05, 0.05, 0.05, 0.05
+WRONG_SIGN_MAX, CONFOUNDED_MAX, COLLIDER_MAX, MEDIATOR_MAX, FALSE_CLAIM_MAX = (
+    0.01,
+    0.05,
+    0.05,
+    0.05,
+    0.05,
+)
 #: Above this share of null tables with a ``supported`` claim in ``wrong_10``, the design is off.
-G1_WRONG_10_CANCEL = 0.10
+FALSE_CLAIM_CANCEL_WRONG_10 = 0.10
 #: The least share of real direct effects that is ``supported`` with the planted sign; None is
 #: report only.
-G2_MIN: dict[str, float | None] = {
+REAL_EFFECT_MIN: dict[str, float | None] = {
     CLEAN: 0.95,
     WRONG_3: 0.85,
     WRONG_10: None,
@@ -98,7 +104,7 @@ G2_MIN: dict[str, float | None] = {
     MOSTLY_CONCURRENT: 0.60,
     OUTCOME_RELATIVE: 0.60,
 }
-BAR_IDS = ("wrong_sign", "confounded", "collider", "mediator", "G1", "G2")
+BAR_IDS = ("wrong_sign", "confounded", "collider", "mediator", "false_claims", "real_effects")
 
 #: Each scenario's dictionary, from the clean one and the seed.
 _READ_AS: dict[str, Callable[[list[dict[str, Any]], int], list[dict[str, Any]]]] = {
@@ -212,12 +218,12 @@ def bars(tables: list[dict[str, Any]], scenario: str, binding: bool) -> dict[str
     confounded = _records(planted, False, CONFOUNDED)
     collider = _records(tables, None, COLLIDER)
     mediated = _records(planted, False, MEDIATED)
-    # The bars file leaves the masked-effect and reverse-causation pairs out of every bar, G1 too.
+    # The masked-effect and reverse-causation pairs count in no bar, the false claims included.
     false_tables = sum(
         any(r["verdict"] == SUPPORTED and r["kind"] not in (MASKED, REVERSE) for r in t["records"])
         for t in nulls
     )
-    g2_min = G2_MIN[scenario]
+    real_min = REAL_EFFECT_MIN[scenario]
     scored = [r for t in tables for r in t["records"] if r["kind"] is not None]
     masked, reverse = _records(planted, False, MASKED), _records(planted, False, REVERSE)
     return {
@@ -231,11 +237,17 @@ def bars(tables: list[dict[str, Any]], scenario: str, binding: bool) -> dict[str
         "mediator": _cell(
             sum(r["verdict"] in FLAT for r in mediated), len(mediated), MEDIATOR_MAX, True, final
         ),
-        "G1": _cell(false_tables, len(nulls), G1_MAX, True, final and scenario != WRONG_10),
-        "G2": _cell(right, len(real), g2_min, False, final and g2_min is not None),
+        "false_claims": _cell(
+            false_tables, len(nulls), FALSE_CLAIM_MAX, True, final and scenario != WRONG_10
+        ),
+        "real_effects": _cell(right, len(real), real_min, False, final and real_min is not None),
         "report_only": {
             "wrong_10_cancel": _cell(
-                false_tables, len(nulls), G1_WRONG_10_CANCEL, True, full and scenario == WRONG_10
+                false_tables,
+                len(nulls),
+                FALSE_CLAIM_CANCEL_WRONG_10,
+                True,
+                full and scenario == WRONG_10,
             )
             if scenario == WRONG_10
             else None,
@@ -260,8 +272,8 @@ def _count(records: list[dict[str, Any]]) -> dict[str, int]:
 
 def score(lines: list[dict[str, Any]]) -> dict[str, Any]:
     """The bars of every scenario in every state, and the overall verdict: ``FAIL`` when any bar
-    failed or ``wrong_10`` G1 is above its cancel limit, ``INCOMPLETE`` when no bar failed but a
-    bar has nothing to count or a scenario is short of tables, else ``PASS``."""
+    failed or the false claims of ``wrong_10`` are above their cancel limit, ``INCOMPLETE`` when no
+    bar failed but a bar has nothing to count or a scenario is short of tables, else ``PASS``."""
     found: dict[str, dict[str, Any]] = {}
     for scenario in SCENARIOS:
         for state in STATES[scenario]:
@@ -273,8 +285,8 @@ def score(lines: list[dict[str, Any]]) -> dict[str, Any]:
         for st in STATES[s]
         if barred(s, st)
         for b in BAR_IDS
-        if b != "G1" or s != WRONG_10
-        if b != "G2" or G2_MIN[s] is not None
+        if b != "false_claims" or s != WRONG_10
+        if b != "real_effects" or REAL_EFFECT_MIN[s] is not None
     ]
     cancel = found[f"{WRONG_10}/{STATES[WRONG_10][0]}"]["report_only"]["wrong_10_cancel"]
     cancelled = cancel is not None and cancel["passed"] is False
@@ -298,7 +310,13 @@ def _pct(cell: dict[str, Any], at_most: bool) -> str:
     return f"{cell['count']}/{cell['total']} {share}{limit} {mark}"
 
 
-_AT_MOST = {"wrong_sign": True, "confounded": True, "collider": True, "mediator": True, "G1": True}
+_AT_MOST = {
+    "wrong_sign": True,
+    "confounded": True,
+    "collider": True,
+    "mediator": True,
+    "false_claims": True,
+}
 
 
 def format_score(result: dict[str, Any]) -> str:
@@ -312,11 +330,11 @@ def format_score(result: dict[str, Any]) -> str:
                 f"{r['planted_tables']} planted tables]"
             )
             for bar in BAR_IDS:
-                note = "" if bar != "G1" or scenario != WRONG_10 else " (report only)"
+                note = "" if bar != "false_claims" or scenario != WRONG_10 else " (report only)"
                 lines.append(f"  {bar:10} {_pct(r[bar], _AT_MOST.get(bar, False))}{note}")
             only = r["report_only"]
             if only["wrong_10_cancel"] is not None:
-                lines.append(f"  G1 cancel  {_pct(only['wrong_10_cancel'], True)}")
+                lines.append(f"  false claims cancel  {_pct(only['wrong_10_cancel'], True)}")
             lines.append(
                 "  report only: "
                 f"unmeasured confounder supported {only[UNMEASURED]['supported']}/"

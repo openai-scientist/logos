@@ -45,9 +45,9 @@ def test_the_scan_leaves_out_a_column_the_tiers_place_after_the_outcome(monkeypa
     assert fitted == ["early"]  # a column before the outcome is screened, the later one is not
 
 
-def test_the_g1_limit_is_the_level_plus_two_standard_errors():
-    assert math.isclose(c.g1_limit(100), 0.05 + 2 * math.sqrt(0.05 * 0.95 / 100))
-    assert c.g1_limit(200) < c.g1_limit(100)
+def test_the_false_claim_limit_is_the_level_plus_two_standard_errors():
+    assert math.isclose(c.false_claim_limit(100), 0.05 + 2 * math.sqrt(0.05 * 0.95 / 100))
+    assert c.false_claim_limit(200) < c.false_claim_limit(100)
 
 
 def test_the_vif_choice_is_the_value_with_the_fewest_signals_among_those_that_pass():
@@ -59,11 +59,12 @@ def test_the_vif_choice_is_the_value_with_the_fewest_signals_among_those_that_pa
 
 
 def test_a_value_that_breaks_the_hard_constraint_is_never_picked():
-    # 20 of 100 null tables hold a supported claim: G1 is 20%, above its limit at every value
+    # 20 of 100 null tables hold a supported claim: the false claims are 20%, above their limit at
+    # every value
     lines = [_vif_line(True, i < 20, ([], [], [])) for i in range(100)]
     lines += [_vif_line(False, True, ([], [], []))] * 100
     stats = c.vif_stats(lines)
-    assert stats["limits"]["10"]["g1"]["passed"] is False
+    assert stats["limits"]["10"]["false_claims"]["passed"] is False
     assert c.vif_choice(stats) is None
 
 

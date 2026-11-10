@@ -34,10 +34,15 @@ DETECTS: dict[str, frozenset[str]] = {
     "rounding": frozenset({"rounding"}),
     "rare_event": frozenset({"rare_event"}),
     "sparse_level": frozenset({"sparse_levels"}),
+    "infinite_values": frozenset({"infinite_values"}),
+    "mixed_types": frozenset({"mixed_types"}),
+    "unusual_text": frozenset({"unusual_text"}),
     "unrepeated_cluster": frozenset({"cluster_icc"}),
     "drift": frozenset({"drift"}),
     "linear_combination": frozenset({"linear_combination"}),
     "positivity": frozenset({"positivity"}),
+    "skip_logic": frozenset({"gated_missing"}),
+    "selective_break_off": frozenset({"break_off"}),
     "suspect_code": frozenset({"suspect_code"}),
     "near_copy": frozenset({"near_copy"}),
     "scale_shift": frozenset({"scale_shift"}),
@@ -77,6 +82,14 @@ def _names_defect(report: Report, plant: Plant) -> bool:
     if report.kind not in DETECTS.get(plant.kind, ()):
         return False
     return not report.columns or bool(report.columns & set(plant.columns))
+
+
+def _asked(snapshot: Mapping[str, Any], plant: Plant) -> bool:
+    """Whether the question map of ``snapshot`` names a column of the defect as the exposure."""
+    return any(
+        row.get("kind") == "exposure" and row.get("column") in plant.columns
+        for row in snapshot.get("question_map") or []
+    )
 
 
 def _rows_by_column(snapshot: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
@@ -142,7 +155,7 @@ def score_table(snapshot: Mapping[str, Any], truth: Truth) -> dict[str, Any]:
             {
                 "kind": p.kind,
                 "level": p.level,
-                "scored": p.visible and not p.needs_question,
+                "scored": p.visible and (not p.needs_question or _asked(snapshot, p)),
                 "hit": any(_names_defect(r, p) for r in claims),
                 "touched": any(r.columns & set(p.columns) for r in claims),
             }

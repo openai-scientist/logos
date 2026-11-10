@@ -617,6 +617,28 @@ def test_the_duplicate_step_drops_full_row_repeats_and_keeps_a_repeated_id_with_
     assert out["v"].tolist() == ["a", "b", "c"]
 
 
+def _levels_rule_after_tidying(allowed: str) -> tuple[pd.DataFrame, dict, list]:
+    frame = pd.DataFrame({"job": ["Full  time", "Part time", "Other"]})
+    steps = [
+        {"kind": "normalise_text", "column": "job"},
+        {"kind": "set_invalid_missing", "column": "job", "check_id": "jobs"},
+    ]
+    check = {"id": "jobs", "kind": "levels", "params": {"allowed": [allowed, "Part time"]}}
+    return frame, {"steps": steps}, [check]
+
+
+def test_a_levels_rule_after_a_tidying_step_reads_its_levels_as_the_tidied_cells():
+    out = recompute.clean(*_levels_rule_after_tidying("Full  time"))
+    assert out["job"].iloc[:2].tolist() == ["Full time", "Part time"]
+    assert pd.isna(out["job"].iloc[2])  # positive control: a level outside the rule still goes
+
+
+def test_a_levels_rule_with_no_tidying_step_reads_its_levels_as_written():
+    frame, recipe, checks = _levels_rule_after_tidying("Full  time")
+    out = recompute.clean(frame, {"steps": recipe["steps"][1:]}, checks)
+    assert out["job"].iloc[0] == "Full  time" and pd.isna(out["job"].iloc[2])  # the rule's spelling
+
+
 def test_a_changed_split_digest_fails_the_check(tmp_path, world):
     changed = copy.deepcopy(world)
     changed["lock"]["split_digest"] = "0" * 64
@@ -797,6 +819,26 @@ def test_a_result_clustered_by_a_unit_is_recomputed_with_the_same_standard_error
     record["permutation_units"] = {"column": "Absent", "n_units": 3}
     _, lost = execute(tmp_path / "lost", world)
     assert status_of(lost, "H1-main") == "unproven"
+
+
+def test_the_script_and_the_pipeline_leave_an_outcome_out_of_the_copies_alike():
+    from logos_tables.split import split_labels
+
+    rng = np.random.default_rng(5)
+    base = pd.DataFrame(
+        {
+            "a": rng.normal(size=600).round(3),
+            "b": rng.normal(size=600).round(3),
+            "y": rng.integers(0, 9, 600),
+        }
+    )
+    frame = pd.concat([base, base.iloc[:20].assign(y=lambda d: d["y"] + 1)], ignore_index=True)
+    fractions = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
+    sha = "cd" * 32
+    mine = recompute.part_labels(len(frame), sha, fractions, None, frame, ["y"])
+    assert np.array_equal(mine, split_labels(len(frame), sha, fractions, None, frame, ["y"]))
+    # Positive control: read as a column, the outcome breaks the copies and the labels differ.
+    assert not np.array_equal(mine, recompute.part_labels(len(frame), sha, fractions, None, frame))
 
 
 def test_the_script_and_the_pipeline_draw_the_copies_of_a_row_alike():

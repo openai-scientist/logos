@@ -1,6 +1,7 @@
-"""Bench B: the new generator variant leaves the older tables alone, the bars fail when they
-should, the bootstrap interval is right on a known difference, arm B reads only the exploration
-rows, and a small run of the product code saves lines that score and go on after a stop."""
+"""Hypothesis selection bench: the new generator variant leaves the older tables alone, the bars
+fail when they should, the bootstrap interval is right on a known difference, arm B reads only the
+exploration rows, and a small run of the product code saves lines that score and go on after a
+stop."""
 
 from __future__ import annotations
 
@@ -14,9 +15,20 @@ from typing import Any
 import numpy as np
 import pytest
 
-from logos_eval import bench_b
-from logos_eval.bench_b import (
+from logos_eval import selection_bench
+from logos_eval.gate_run import timing_dictionary
+from logos_eval.gate_table import (
+    BRACKET,
+    CASE_MIX,
+    STRONG,
+    STRONG_EXPOSURES,
+    STRONG_OUTCOMES,
+    TIMING,
+    generate,
+)
+from logos_eval.selection_bench import (
     ARMS,
+    SEED_PREFIX,
     TABLES,
     WORLDS,
     A,
@@ -33,16 +45,6 @@ from logos_eval.bench_b import (
     rank_pairs,
     score,
     stability_line,
-)
-from logos_eval.gate_run import timing_dictionary
-from logos_eval.gate_table import (
-    BRACKET,
-    CASE_MIX,
-    STRONG,
-    STRONG_EXPOSURES,
-    STRONG_OUTCOMES,
-    TIMING,
-    generate,
 )
 
 # The sha256 of the CSV at 500 rows, taken before the ``strong`` variant existed.
@@ -151,30 +153,30 @@ def _all_worlds(**kwargs: dict[str, int]) -> list[dict[str, Any]]:
 def test_every_bar_passes_on_lines_that_meet_them():
     result = score(_all_worlds())
     bars = result["worlds"]["bracket"]
-    assert bars["G1"][A]["passed"] and bars["G1"][B]["passed"]
+    assert bars["false_claims"][A]["passed"] and bars["false_claims"][B]["passed"]
     assert bars["confounded"]["passed"] and bars["recall"]["passed"]
     assert result["overall"] == "PASS"  # the derived row count is not a bar
     assert all(w["full_size"] for w in result["worlds"].values())
 
 
-def test_g1_fails_for_each_arm_over_five_percent_of_null_tables():
+def test_false_claims_fail_for_each_arm_over_five_percent_of_null_tables():
     for arm in ARMS:
-        edge = score(_all_worlds(false_null={arm: 5}))["worlds"]["bracket"]["G1"][arm]
+        edge = score(_all_worlds(false_null={arm: 5}))["worlds"]["bracket"]["false_claims"][arm]
         assert edge["count"] == 5 and edge["passed"] is True
         over = score(_all_worlds(false_null={arm: 6}))
-        assert over["worlds"]["bracket"]["G1"][arm]["passed"] is False
+        assert over["worlds"]["bracket"]["false_claims"][arm]["passed"] is False
         assert over["overall"] == "FAIL"
-    other = score(_all_worlds(false_null={A: 6}))["worlds"]["bracket"]["G1"][B]
+    other = score(_all_worlds(false_null={A: 6}))["worlds"]["bracket"]["false_claims"][B]
     assert other["count"] == 0 and other["passed"] is True
 
 
-def test_g1_leaves_the_masked_and_reverse_pairs_out_and_counts_every_other_kind():
+def test_false_claims_leave_the_masked_and_reverse_pairs_out_and_counts_every_other_kind():
     lines = _world("bracket", right={A: 20, B: 60})
     for kind in ("masked", "reverse"):
         left = [dict(t, records=[_record(kind, "supported")]) if t["null"] else t for t in lines]
-        assert score(left)["worlds"]["bracket"]["G1"][B]["count"] == 0
+        assert score(left)["worlds"]["bracket"]["false_claims"][B]["count"] == 0
     counted = [dict(t, records=[_record(None, "supported")]) if t["null"] else t for t in lines]
-    assert score(counted)["worlds"]["bracket"]["G1"][B]["count"] == TABLES
+    assert score(counted)["worlds"]["bracket"]["false_claims"][B]["count"] == TABLES
 
 
 def test_the_confounded_bar_fails_when_b_has_more_supported_than_a():
@@ -213,11 +215,11 @@ def test_a_right_effect_with_the_wrong_sign_is_not_recalled():
 
 def test_a_world_short_of_tables_or_missing_makes_the_verdict_incomplete():
     short = score(_world("bracket", right={A: 5, B: 9}, tables=TABLES - 1))
-    assert short["worlds"]["bracket"]["G1"][A]["passed"] is None
+    assert short["worlds"]["bracket"]["false_claims"][A]["passed"] is None
     assert short["overall"] == "INCOMPLETE"
     # a failed bar is still a failure when another world has not run
     failed = score(_world("bracket", false_null={B: 9}))
-    assert failed["worlds"]["bracket"]["G1"][B]["passed"] is False
+    assert failed["worlds"]["bracket"]["false_claims"][B]["passed"] is False
     assert failed["overall"] == "FAIL"
 
 
@@ -236,7 +238,13 @@ def test_the_overall_line_and_every_bar_are_printed():
     text = format_score(score(_all_worlds()))
     for world in WORLDS:
         assert world in text
-    for part in ("G1 arm A", "G1 arm B", "confounded supported", "recall:", "discovery_min_rows"):
+    for part in (
+        "false claims arm A",
+        "false claims arm B",
+        "confounded supported",
+        "recall:",
+        "discovery_min_rows",
+    ):
         assert part in text
     assert text.splitlines()[-1] == "overall: PASS"
 
@@ -332,7 +340,7 @@ def planted_table():
     spec = WORLDS["strong"]
     frame, _ = generate(12001, 3000, variant=spec.variant)
     clean = timing_dictionary(frame, spec.exposures, spec.outcomes, spec.before)
-    return prepare_table(frame, clean, "bench_b:test")
+    return prepare_table(frame, clean, f"{SEED_PREFIX}:test")
 
 
 def _scramble(table, where: np.ndarray, seed: int = 0):
@@ -384,10 +392,10 @@ def test_the_chosen_set_is_the_longest_prefix_whose_every_member_keeps_its_power
             return 0.5  # never reaches the bar
         return 0.9 if level >= 0.05 / 4 else 0.7
 
-    monkeypatch.setattr(bench_b, "power_after_holm", power)
+    monkeypatch.setattr(selection_bench, "power_after_holm", power)
     assert [h["id"] for h in choose_set(table, ranked, 10)] == ["H1", "H2", "H3", "H4"]
     assert [h["id"] for h in choose_set(table, ranked, 2)] == ["H1", "H2"]
-    monkeypatch.setattr(bench_b, "power_after_holm", lambda *_: None)
+    monkeypatch.setattr(selection_bench, "power_after_holm", lambda *_: None)
     assert choose_set(table, ranked, 10) == []
 
 
