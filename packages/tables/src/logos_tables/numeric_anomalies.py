@@ -305,10 +305,16 @@ def scale_shifts(
         and 2 <= frame[c].nunique() <= SCALE_MAX_LEVELS
     ][:max_columns]
     found: list[dict[str, Any]] = []
+    # each grouper is read once, as the sorted position of each row's level as text
+    levels = {by: pd.factorize(frame[by].astype(str), sort=True) for by in groupers}
     for column in numerics:
         numbers = _numbers(frame[column])
+        rows = frame.index.get_indexer(numbers.index)
+        values = numbers.to_numpy(dtype=float)
         for by in groupers:
-            stats = _group_stats(numbers, frame[by])
+            codes, names = levels[by]
+            held = codes[rows]  # a row with no level (-1) is in no group
+            stats = _group_stats(values[held >= 0], held[held >= 0], [str(n) for n in names])
             if len(stats) < 2 or any(m <= 0 or d == 0 for m, d in stats.values()):
                 continue
             low = min(stats, key=lambda g: stats[g][0])
@@ -399,12 +405,13 @@ def unit_breaks(
         and bool((values == values.round()).all())
         and float(values.min()) >= 0
     ][:BREAK_MAX_ORDERS]
+    ordered = {by: numbers[by].reindex(frame.index) for by in orders}  # once, not per column
     found: list[dict[str, Any]] = []
     for column, values in numbers.items():
         hits = [
             (*hit, by)
             for by in orders
-            if by != column and (hit := _unit_break(values, numbers[by].reindex(frame.index)))
+            if by != column and (hit := _unit_break(values, ordered[by]))
         ]
         if hits:
             _, cut, by = max(hits)
@@ -412,11 +419,28 @@ def unit_breaks(
     return found
 
 
-def _group_stats(numbers: pd.Series, by: pd.Series) -> dict[str, tuple[float, float]]:
-    """Median and median absolute deviation of each group with enough filled rows."""
-    stats: dict[str, tuple[float, float]] = {}
-    for level, group in numbers.groupby(by.loc[numbers.index].astype(str)):
-        if len(group) >= SCALE_GROUP_ROWS:
-            centre = float(group.median())
-            stats[str(level)] = (centre, float((group - centre).abs().median()))
-    return stats
+def _medians(values: np.ndarray, codes: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
+    """The median and the row count of ``values`` in each of the ``size`` groups of ``codes``, in
+    one sort: the middle value of a group, or the mean of its two middle values."""
+    order = np.lexsort((values, codes))
+    counts = np.bincount(codes, minlength=size)
+    starts = np.cumsum(counts) - counts
+    ranked = values[order]
+    last = np.maximum(counts, 1) - 1
+    low = ranked[np.minimum(starts + last // 2, len(ranked) - 1)] if len(ranked) else np.zeros(size)
+    high = ranked[np.minimum(starts + (last + 1) // 2, len(ranked) - 1)] if len(ranked) else low
+    return (low + high) / 2, counts
+
+
+def _group_stats(
+    values: np.ndarray, codes: np.ndarray, names: list[str]
+) -> dict[str, tuple[float, float]]:
+    """Median and median absolute deviation of each group with enough filled rows. ``codes`` is the
+    position in ``names`` (sorted) of the level of each of the ``values``."""
+    centre, counts = _medians(values, codes, len(names))
+    spread, _ = _medians(np.abs(values - centre[codes]), codes, len(names))
+    return {
+        names[k]: (float(centre[k]), float(spread[k]))
+        for k in range(len(names))
+        if counts[k] >= SCALE_GROUP_ROWS
+    }

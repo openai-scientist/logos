@@ -96,6 +96,34 @@ def test_a_cluster_check_names_the_outcomes_and_categories_it_could_not_read():
     assert skipped["reason"] == "not_read"
 
 
+TRACK = [{"exposure": "track", "covariates": ["free"]}]
+
+
+def test_a_cluster_check_reads_a_categorical_exposure_by_its_levels():
+    blind = dict(numeric=["score", "free"], outcomes=["score"], positivity=TRACK)
+    (hit,) = findings(_schools(), "cluster_icc", **blind)
+    assert hit["columns"] == ["school", "track"]
+    assert 0.1 <= hit["statistic"]["value"] < 1
+    (skipped,) = not_applicable(_schools(), "cluster_icc", **blind)
+    assert skipped["columns"] == ["school", "score"]  # only the outcome stays unread
+
+
+def test_a_categorical_exposure_of_too_many_levels_is_named_as_not_read():
+    frame = _schools().assign(track=[f"t{i % 40}" for i in range(600)])
+    too_many = dict(numeric=["score", "free"], outcomes=["score"], positivity=TRACK, max_levels=30)
+    assert findings(frame, "cluster_icc", **too_many) == []
+    skips = not_applicable(frame, "cluster_icc", **too_many)
+    assert "track" in next(s for s in skips if s["columns"][0] == "school")["columns"]
+
+
+def test_a_cluster_check_groups_by_no_column_it_is_told_is_not_a_group():
+    numeric = ["score", "free"]
+    assert findings(_schools(), "cluster_icc", numeric=numeric)  # positive control
+    outside = dict(numeric=numeric, not_groups=["school"])
+    assert findings(_schools(), "cluster_icc", **outside) == []
+    assert not_applicable(_schools(), "cluster_icc", **outside) == []
+
+
 def test_a_table_with_no_grouping_column_skips_no_cluster_check():
     frame = _schools().drop(columns=["school"])
     assert not_applicable(frame, "cluster_icc", numeric=["score", "free"], outcomes=["score"]) == []

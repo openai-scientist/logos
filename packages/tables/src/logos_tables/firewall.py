@@ -39,9 +39,8 @@ from logos_tables.tiers import (
 )
 
 DEFAULT_MIN_CELL = 5
-# ``screening`` names the levels of a gate, each at least ``min_cell`` rows; the other operations
-# not listed need no label
-_LEVEL_OPS = ("missingness", "relations", "table_one", "screening")
+# only ``missingness`` and ``relations`` name levels; the other operations need no label
+_LEVEL_OPS = ("missingness", "relations", "table_one")
 #: What a cloud answer says in place of an answer the firewall stopped. It names no cell.
 WITHHELD = "the answer was withheld because it broke a rule of the output firewall"
 
@@ -94,7 +93,6 @@ TABLE_WORDS = frozenset(
         "jaccard", "little_d2", "missing_auc", "n_pattern", "n_patterns", "n_both", "n_either",
         "not_estimable", "no_missing_pattern", "too_few_columns", "too_many_columns",
         "no_predictors",
-        "gated_missing", "gated_share", "n_closed",
         "shapes", "continuous", "bounded", "zero_inflated", "zero_inflation", "floor_ceiling",
         "rounding", "rare_event", "sparse_levels", "zero_share", "floor_share", "ceiling_share",
         "whipple", "minor_share", "sparse_share", "n_zero", "n_at_end", "n_on_five", "n_minor",

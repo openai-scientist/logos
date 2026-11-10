@@ -13,7 +13,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
@@ -45,19 +44,16 @@ class ScreeningArgs(BaseModel):
     missing_codes: dict[str, list[str]] = {}  # declared missing codes per column: no value
     outcomes: list[str] = []  # their values are read only by a check that declares it
     identifiers: list[str] = []  # columns that name a row or a unit and are no measurement
+    # columns whose values hold several answers or free text: their values name no group of rows
+    not_groups: list[str] = []
     min_cell: int = Field(ge=1)
+    threads: int = Field(1, ge=1)  # checks that run side by side; the findings do not depend on it
     max_levels: int = Field(ge=2)  # most levels of a column read as categories
     max_columns: int = Field(ge=2)  # most columns of a check whose cost grows with their square
     missing_share_max: float = Field(ge=0, le=1)  # share of a column missing that is reported
     leakage_association: float = Field(gt=0, le=1)  # association with an outcome that is reported
     missing_pattern_share: float = Field(gt=0, le=1)  # share of the rows in one pattern reported
     co_missing_jaccard: float = Field(gt=0, le=1)  # overlap of two missing masks that is reported
-    no_value_names: list[str] = []  # columns whose values may not leave, so they never gate
-    gated_open_min: float = Field(gt=0, le=1)  # filled share of the open levels of a gate
-    gated_share_min: float = Field(gt=0, le=1)  # share of the rows the closed levels must hold
-    # chance that a level is empty only because the column is often empty; a level above it stays
-    # outside the gate
-    gated_chance_max: float = Field(gt=0, lt=1)
     mcar_alpha: float = Field(gt=0, lt=1)  # p-value of Little's test below which it is reported
     little_max_columns: int = Field(ge=2)  # most numeric columns of Little's test
     missing_model_alpha: float = Field(gt=0, lt=1)  # false discovery rate of the predictor screen
@@ -97,17 +93,6 @@ class ScreeningArgs(BaseModel):
 
 
 @dataclass(frozen=True)
-class Gate:
-    """The levels of the column ``by`` at which no row has a value of one other column, and which
-    rows hold them. Code sees only this absence; whether those rows were not asked is for the
-    researcher to say."""
-
-    by: str
-    levels: list[str]
-    closed: np.ndarray
-
-
-@dataclass(frozen=True)
 class Table:
     """One table prepared for the checks. ``numeric`` and ``categorical`` are the measured columns:
     no identifier and no outcome is in them."""
@@ -119,18 +104,15 @@ class Table:
     shapes: dict[str, str] = field(default_factory=dict)  # measured numeric column -> its shape
     # the cells as the file gave them, for a check that reads each column alone
     raw: pd.DataFrame = field(default_factory=pd.DataFrame)
-    gates: dict[str, Gate] = field(default_factory=dict)  # column with empty cells -> its gate
 
 
 @dataclass(frozen=True)
 class Hit:
-    """What a check found about ``columns``: raw counts, the number it rests on, and the levels of
-    a column it names."""
+    """What a check found about ``columns``: raw counts, and the number it rests on."""
 
     columns: list[str]
     counts: dict[str, int]
     statistic: dict[str, Any] | None = None
-    levels: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

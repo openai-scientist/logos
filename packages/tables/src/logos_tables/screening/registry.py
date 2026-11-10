@@ -9,6 +9,7 @@ is missing on a row, and it cannot see what the outcome is."""
 from __future__ import annotations
 
 import math
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import numpy as np
@@ -42,7 +43,6 @@ from logos_tables.screening.model import (
 
 _SHAPES = "shapes"  # the name under ``not_applicable`` of a failed reading of the shapes
 MANY_LEVELS = "many_levels"  # a column of more levels than a check can read
-GATED_MISSING = "gated_missing"  # the check of the levels of a column at which another is empty
 
 
 def _value_completeness(table: Table) -> list[Found]:
@@ -87,7 +87,6 @@ CHECKS: tuple[Check, ...] = (
     Check("co_missing", COMPLETENESS, MINOR, completeness.co_missing),
     Check("little_mcar", COMPLETENESS, MAJOR, completeness.little_mcar),
     Check("missing_model", COMPLETENESS, MAJOR, completeness.missing_model),
-    Check(GATED_MISSING, COMPLETENESS, MINOR, completeness.gated_missing),
     Check(
         "zero_inflation",
         PLAUSIBILITY,
@@ -162,14 +161,6 @@ def _shapes_of(single: Table) -> tuple[Table, list[Answer]]:
         return single, [{"check_id": _SHAPES, "columns": [], "reason": CHECK_FAILED}]
 
 
-def _gated(table: Table) -> tuple[Table, list[Answer]]:
-    """``table`` with its gates; none, and a skipped check, when reading them failed."""
-    try:
-        return replace(table, gates=completeness.gates(table)), []
-    except Exception:
-        return table, [{"check_id": GATED_MISSING, "columns": [], "reason": CHECK_FAILED}]
-
-
 def _results(check: Check, view: Table) -> list[Found]:
     """What ``check`` found over ``view``. A check that raises, or a number that is not finite and
     that the output firewall would refuse with the whole answer, leaves a reason in place of that
@@ -193,7 +184,7 @@ def _all_finite(statistic: Answer | None) -> bool:
 
 def _entry(check: Check, hit: Hit, min_cell: int) -> Answer:
     rows = {k: v for k, v in hit.counts.items() if k not in NOT_ROWS}
-    entry = {
+    return {
         "check_id": check.id,
         "category": check.category,
         "severity": check.severity,
@@ -201,7 +192,6 @@ def _entry(check: Check, hit: Hit, min_cell: int) -> Answer:
         "counts": {**hit.counts, **suppress_together(rows, min_cell)},
         "statistic": hit.statistic,
     }
-    return {**entry, "levels": hit.levels} if hit.levels else entry
 
 
 def screening(frame: pd.DataFrame, args: Answer) -> Answer:
@@ -214,19 +204,31 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
     if not named <= {str(c) for c in frame.columns}:
         return {"error": UNKNOWN_COLUMN}
     typed = _typed(frame, a.numeric, a.missing_codes)
-    table, gate_skips = _gated(_prepared(typed, a))
+    table = _prepared(typed, a)
     single, skipped = _shapes_of(_single_columns(typed, frame, table))
-    skipped += gate_skips
     shapes_failed = bool(skipped)
     findings: list[Answer] = []
+    running = [c for c in CHECKS if not (shapes_failed and c.needs_shapes)]
+
+    def views(check: Check) -> Table:
+        view = single if check.own_column else table
+        return replace(view, frame=typed) if check.reads_outcome else view
+
+    # the checks only read their table: with threads they run side by side, and their results are
+    # listed in the order of ``CHECKS`` as they are with one
+    if a.threads > 1 and len(running) > 1:
+        with ThreadPoolExecutor(max_workers=min(a.threads, len(running))) as pool:
+            ran = list(pool.map(lambda c: _results(c, views(c)), running))
+    else:
+        ran = [_results(c, views(c)) for c in running]
+    results = {id(c): r for c, r in zip(running, ran, strict=True)}  # by object: ids may repeat
     for check in CHECKS:
-        if shapes_failed and check.needs_shapes:
+        if id(check) not in results:
             # with no shape the check would answer with nothing, which reads as "looked and found
             # none": say that it did not run
             skipped.append({"check_id": check.id, "columns": [], "reason": CHECK_FAILED})
             continue
-        view = single if check.own_column else table
-        for item in _results(check, replace(view, frame=typed) if check.reads_outcome else view):
+        for item in results[id(check)]:
             if isinstance(item, Skip):
                 skipped.append(
                     {"check_id": check.id, "columns": item.columns, "reason": item.reason}

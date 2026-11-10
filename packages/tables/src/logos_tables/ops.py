@@ -10,6 +10,7 @@ leaves an operation."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from typing import Any
 
@@ -42,7 +43,7 @@ from logos_tables.numeric_anomalies import (
     unit_breaks,
 )
 from logos_tables.profiling import number_statistics, number_tails, summary_floor
-from logos_tables.quality import DEFAULT_MIN_FILLED_SHARE, profile_quality, text_variants
+from logos_tables.quality import profile_quality, text_variants
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash, kept_words
 from logos_tables.relations import UNKNOWN_COLUMN, relations
 from logos_tables.screening import screening
@@ -79,7 +80,6 @@ def cleaned(frame: pd.DataFrame, recipe: TableRecipe) -> pd.DataFrame:
 class _Quality(BaseModel):
     min_cell: int = Field(ge=1)
     identifiers: list[str] = []  # columns that take no part in the count of repeated rows
-    min_filled_share: float = Field(DEFAULT_MIN_FILLED_SHARE, gt=0, le=1)  # of a row, to be a copy
 
 
 class _Keys(BaseModel):
@@ -94,6 +94,7 @@ class _Missingness(BaseModel):
     max_columns: int = Field(200, ge=2)  # numeric columns compared for near-copies and scales
     outlier_distance: float = Field(10.0, gt=0)  # robust spreads from the median
     skew_max: float = Field(0.5, gt=0, le=1)  # quartile skewness that counts as lopsided
+    threads: int = Field(1, ge=1)  # oddities read side by side; the answer does not depend on it
 
 
 class _Checks(BaseModel):
@@ -193,8 +194,7 @@ def _quality(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
         for word, n in found.items()
         if n >= a.min_cell
     ]
-    quality = profile_quality(frame, a.min_cell, a.identifiers, a.min_filled_share)
-    return {"quality": quality, "token_words": words}
+    return {"quality": profile_quality(frame, a.min_cell, a.identifiers), "token_words": words}
 
 
 def _keys(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
@@ -214,12 +214,14 @@ def _missingness(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     for column in a.numeric:
         if column in typed.columns:
             typed[column] = pd.to_numeric(typed[column], errors="coerce")
-    return {
-        "suspect_codes": suspect_codes(typed, a.numeric, a.missing_codes, a.min_cell),
-        "near_copies": near_copies(typed, a.numeric, a.identifiers, a.max_columns),
-        "scale_shifts": scale_shifts(typed, a.numeric, a.max_columns),
-        "unit_breaks": unit_breaks(typed, a.numeric, a.identifiers, a.missing_codes, a.max_columns),
-        "extremes": extreme_values(
+    reads: dict[str, Callable[[], Any]] = {
+        "suspect_codes": lambda: suspect_codes(typed, a.numeric, a.missing_codes, a.min_cell),
+        "near_copies": lambda: near_copies(typed, a.numeric, a.identifiers, a.max_columns),
+        "scale_shifts": lambda: scale_shifts(typed, a.numeric, a.max_columns),
+        "unit_breaks": lambda: unit_breaks(
+            typed, a.numeric, a.identifiers, a.missing_codes, a.max_columns
+        ),
+        "extremes": lambda: extreme_values(
             typed,
             a.numeric,
             a.missing_codes,
@@ -229,6 +231,10 @@ def _missingness(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             a.max_columns,
         ),
     }
+    # the five only read the table: with threads they run side by side, and the answer is the same
+    with ThreadPoolExecutor(max_workers=max(1, min(a.threads, len(reads)))) as pool:
+        running = {name: pool.submit(read) for name, read in reads.items()}
+        return {name: future.result() for name, future in running.items()}
 
 
 def _text_variants(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:

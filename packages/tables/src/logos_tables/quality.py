@@ -17,7 +17,6 @@ _SIDES = ("below", "above")  # the two sides of a range: together they are ``fai
 _CHANCE_SHUFFLES = 20  # column shuffles that give the count of repeated rows by chance
 _CHANCE_SPREADS = 3.0  # standard deviations of that count that a real excess must pass
 _CHANCE_SEED = 20240501  # fixed, so that a table gives the same count wherever it is read
-DEFAULT_MIN_FILLED_SHARE = 0.5  # filled share of a row that can count as a copy of another
 
 
 def _pending(reason: str) -> dict[str, Any]:
@@ -28,11 +27,7 @@ def _repeat_count(codes: np.ndarray) -> int:
     return int(pd.DataFrame(codes).duplicated().sum())
 
 
-def repeated_rows_above_chance(
-    frame: pd.DataFrame,
-    identifiers: Sequence[str] = (),
-    min_filled_share: float = DEFAULT_MIN_FILLED_SHARE,
-) -> int:
+def repeated_rows_above_chance(frame: pd.DataFrame, identifiers: Sequence[str] = ()) -> int:
     """Rows that repeat an earlier row, beyond what chance explains.
 
     Identifier columns, and every column whose value differs on every row, take no part: a copy
@@ -41,18 +36,9 @@ def repeated_rows_above_chance(
     after each column is shuffled on its own, which keeps every column's levels and breaks the
     rows. The gap counts only above ``_CHANCE_SPREADS`` standard deviations of that baseline;
     otherwise it is 0. A strong association between columns repeats rows a little more than the
-    baseline; the gap then shows a few rows, never the repeats of every respondent.
-
-    Only rows with at least ``min_filled_share`` of the compared columns filled count: people who
-    stopped after two answers match each other without any record being entered twice."""
+    baseline; the gap then shows a few rows, never the repeats of every respondent."""
     codes = _pattern_codes(frame, identifiers)
-    return 0 if codes is None else _repeats_above_chance(_mostly_filled(codes, min_filled_share))
-
-
-def _mostly_filled(codes: np.ndarray, min_filled_share: float) -> np.ndarray:
-    """The rows of ``codes`` with at least ``min_filled_share`` of the columns filled (a missing
-    cell has the code -1)."""
-    return codes[(codes >= 0).mean(axis=1) >= min_filled_share]
+    return 0 if codes is None else _repeats_above_chance(codes)
 
 
 def _pattern_codes(frame: pd.DataFrame, identifiers: Sequence[str]) -> np.ndarray | None:
@@ -70,8 +56,6 @@ def _pattern_codes(frame: pd.DataFrame, identifiers: Sequence[str]) -> np.ndarra
 
 
 def _repeats_above_chance(codes: np.ndarray) -> int:
-    if len(codes) < 2:
-        return 0
     observed = _repeat_count(codes)
     if observed == 0:
         return 0
@@ -86,30 +70,22 @@ def _repeats_above_chance(codes: np.ndarray) -> int:
     return int(round(excess)) if excess > _CHANCE_SPREADS * float(np.std(chance)) else 0
 
 
-def copy_classes(
-    frame: pd.DataFrame,
-    identifiers: Sequence[str] = (),
-    min_filled_share: float = DEFAULT_MIN_FILLED_SHARE,
-) -> np.ndarray | None:
+def copy_classes(frame: pd.DataFrame, identifiers: Sequence[str] = ()) -> np.ndarray | None:
     """The class of every row among the rows identical in every compared column (as in
     ``repeated_rows_above_chance``), numbered in order of first appearance; None when the table
     repeats no rows above chance. A table whose rows repeat only by chance (a survey of short
     items) has no copies to keep together."""
     codes = _pattern_codes(frame, identifiers)
-    if codes is None or _repeats_above_chance(_mostly_filled(codes, min_filled_share)) == 0:
+    if codes is None or _repeats_above_chance(codes) == 0:
         return None
     return pd.DataFrame(codes).groupby(list(range(codes.shape[1])), sort=False).ngroup().to_numpy()
 
 
 def profile_quality(
-    frame: pd.DataFrame,
-    min_cell: int,
-    identifiers: Sequence[str] = (),
-    min_filled_share: float = DEFAULT_MIN_FILLED_SHARE,
+    frame: pd.DataFrame, min_cell: int, identifiers: Sequence[str] = ()
 ) -> dict[str, Any]:
     """The five quality dimensions per column; validity and consistency wait for data checks.
-    ``duplicate_rows`` is the count of rows repeated above chance, among the rows with at least
-    ``min_filled_share`` of their columns filled."""
+    ``duplicate_rows`` is the count of rows repeated above chance."""
     rows = len(frame)
     columns: dict[str, Any] = {}
     for name in frame.columns:
@@ -132,7 +108,7 @@ def profile_quality(
             timeliness = {"min_year": int(years.min()), "max_year": int(years.max())}
     return {
         "rows": rows,
-        "duplicate_rows": repeated_rows_above_chance(frame, identifiers, min_filled_share),
+        "duplicate_rows": repeated_rows_above_chance(frame, identifiers),
         "unit_candidates": unit_candidates(frame, identifiers),
         "timeliness": timeliness,
         "columns": columns,

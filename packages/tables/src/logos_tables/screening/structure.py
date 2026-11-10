@@ -42,36 +42,76 @@ def _numbered(codes: np.ndarray) -> tuple[np.ndarray, int]:
     return (np.cumsum(held) - 1)[codes], int(held.sum())
 
 
+def _level_indicators(table: Table) -> dict[str, list[np.ndarray]]:
+    """For each categorical exposure of at most ``max_levels`` levels, the indicator of each level
+    with at least ``min_cell`` rows, empty where the exposure is. An outcome is not among the
+    categorical columns, so its values are never read. A level's indicator is read by the analysis
+    of variance estimator, as the method ``aov`` of ``iccbin`` in the R package ICCbin reads a
+    binary outcome."""
+    a = table.args
+    wanted = dict.fromkeys(p.exposure for p in a.positivity)
+    read: dict[str, list[np.ndarray]] = {}
+    for column in (c for c in wanted if c in table.categorical and c not in a.not_groups):
+        cells = table.frame[column]
+        counts = cells.dropna().astype(str).value_counts()
+        if len(counts) > a.max_levels:
+            continue
+        filled = cells.notna().to_numpy()
+        text = cells.astype(str).to_numpy()
+        read[column] = [
+            np.where(filled, (text == level).astype(float), np.nan)
+            for level, n in counts.items()
+            if n >= a.min_cell
+        ]
+    return read
+
+
+def _icc_of(values: np.ndarray, codes: np.ndarray) -> float | None:
+    """The intraclass correlation of ``values`` over the rows with a value and a group."""
+    keep = (codes >= 0) & ~np.isnan(values)
+    kept, present = _numbered(codes[keep])
+    if present < 2 or len(kept) <= present:
+        return None
+    return intraclass([values[keep]], kept, present)
+
+
 def cluster_icc(table: Table) -> list[Found]:
     """Each column of categories or names with at least ``cluster_min_units`` units and two rows per
-    unit on average, in which a numeric column has an intraclass correlation of at least
+    unit on average, in which a measured column has an intraclass correlation of at least
     ``cluster_icc_min``. A column with one value per unit describes the unit and repeats nothing,
-    so it is not counted. The check reads numeric measured columns only: for each such group it
-    names the outcomes and the categorical columns it did not read, so that no finding on them
-    does not read as no clustering."""
+    so it is not counted, and a column of ``not_groups`` names no group. The check reads the
+    numeric measured columns and, level by level, the categorical exposures, each with its largest
+    correlation: for each such group it names the outcomes and the categorical columns it did not
+    read, so that no finding on them does not read as no clustering."""
     a = table.args
     frame = table.frame
     found: list[Found] = []
-    numbers = {column: frame[column].to_numpy(dtype=float) for column in table.numeric}
+    measures: dict[str, list[np.ndarray]] = {
+        column: [frame[column].to_numpy(dtype=float)] for column in table.numeric
+    }
+    measures.update(_level_indicators(table))
     for group in [*table.categorical, *a.identifiers]:
+        if group in a.not_groups:
+            continue
         cells = frame[group].astype(str).where(frame[group].notna())
         rows = int(cells.notna().sum())
         units = int(cells.nunique())
         if units < a.cluster_min_units or rows < 2 * units:
             continue
-        unread = [c for c in [*a.outcomes, *table.categorical] if c != group]
+        unread = [c for c in [*a.outcomes, *table.categorical] if c != group and c not in measures]
         if unread:
             found.append(Skip([group, *unread], NOT_READ))
         shares: list[tuple[float, str]] = []
         codes, _ = pd.factorize(cells)
-        for column, values in numbers.items():
-            keep = (codes >= 0) & ~np.isnan(values)
-            kept, present = _numbered(codes[keep])
-            if present < 2 or len(kept) <= present:
+        for column, indicators in measures.items():
+            if column == group:
                 continue
-            share = intraclass([values[keep]], kept, present)
-            if share is not None and a.cluster_icc_min <= share < _ATTRIBUTE_OF_UNIT:
-                shares.append((share, column))
+            within = [
+                share for values in indicators if (share := _icc_of(values, codes)) is not None
+            ]
+            kept_shares = [share for share in within if share < _ATTRIBUTE_OF_UNIT]
+            if kept_shares and (largest := max(kept_shares)) >= a.cluster_icc_min:
+                shares.append((largest, column))
         if shares:
             ranked = sorted(shares, reverse=True)
             statistic = {"name": "icc", "value": _rounded(ranked[0][0])}

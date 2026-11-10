@@ -429,6 +429,25 @@ def test_a_column_ten_times_smaller_in_one_group_is_a_scale_shift():
     assert found == {"column": "mid", "by": "batch", "levels": ["new"], "power": 10}
 
 
+def test_a_scale_shift_is_the_same_in_any_row_order_and_ignores_rows_with_no_group():
+    frame = _scales(10)
+    shuffled = frame.sample(frac=1, random_state=3).reset_index(drop=True)
+    assert _oddities(shuffled, numeric=["mid"])["scale_shifts"] == _oddities(
+        frame, numeric=["mid"]
+    )["scale_shifts"]
+    frame.loc[:4, "batch"] = np.nan  # five rows of the "old" group have no group at all
+    (found,) = _oddities(frame, numeric=["mid"])["scale_shifts"]
+    assert found["levels"] == ["new"]
+
+
+def test_the_oddities_read_side_by_side_are_those_read_one_after_the_other():
+    frame = _scales(10)
+    frame["copy"] = frame["mid"] * 1.0001  # a near copy
+    one = _oddities(frame, numeric=["mid", "copy"], threads=1)
+    assert one["scale_shifts"] and one["near_copies"]["pairs"]  # positive control: there is something
+    assert _oddities(frame, numeric=["mid", "copy"], threads=4) == one
+
+
 def test_an_honest_group_difference_in_location_is_not_a_scale_shift():
     rng = np.random.default_rng(6)
     frame = pd.DataFrame(

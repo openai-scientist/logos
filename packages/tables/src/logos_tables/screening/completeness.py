@@ -15,27 +15,15 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from scipy.cluster.hierarchy import fcluster, linkage
-from scipy.spatial.distance import squareform
+from scipy.sparse.csgraph import connected_components
 from scipy.stats import chi2
 
 from logos_tables.screening.logit import auc, coded, fit, log_likelihood
-from logos_tables.screening.model import (
-    DECIMALS,
-    NOT_READ,
-    TOO_FEW_ROWS,
-    Found,
-    Gate,
-    Hit,
-    ScreeningArgs,
-    Skip,
-    Table,
-)
+from logos_tables.screening.model import DECIMALS, NOT_READ, TOO_FEW_ROWS, Found, Hit, Skip, Table
 
 _EM_ITERATIONS = 1000
 _EM_TOLERANCE = 1e-8
 _MAX_CONDITION = 1e10  # a covariance matrix of standardised columns beyond this is singular
-_SAME_DISTANCE = 1e-12  # an overlap exactly at the limit stays linked after the subtraction
 _NOT_ESTIMABLE = "not_estimable"  # a covariance matrix is singular or the iterations ran out
 _NO_PATTERNS = "no_missing_pattern"
 _TOO_FEW_COLUMNS = "too_few_columns"  # fewer than two numeric columns that vary, cells missing
@@ -75,15 +63,12 @@ def missing_patterns(table: Table) -> list[Found]:
 
 
 def co_missing(table: Table) -> list[Found]:
-    """Each block of columns that go missing together, as one finding. Two columns are linked when
+    """Each group of columns that go missing together, as one finding. Two columns are linked when
     their missing rows overlap by at least ``co_missing_jaccard`` (rows missing in both over rows
-    missing in either) on at least ``min_cell`` rows. A block is a cluster of complete linkage on
-    one minus that overlap (the Python package missingno clusters missing masks with average
-    linkage and only draws them): every two columns of a block are linked, so a block of questions
-    a respondent skipped is one fact, and a column that overlaps two blocks does not merge them.
-    ``n_both`` is the rows missing in every column of the block, ``n_either`` the rows missing in
-    at least one, and the statistic the weakest link, which is the overlap of the two columns of a
-    pair.
+    missing in either) on at least ``min_cell`` rows, and a group is the columns those links join:
+    a block of questions a respondent skipped is one fact, not one fact per pair. ``n_both`` is
+    the rows missing in every column of the group, ``n_either`` the rows missing in at least one,
+    and the statistic the weakest link, which is the overlap of the two columns of a pair.
 
     Both counts of a pair leave as they are: ``n_either`` is the missing count of one column plus
     that of the other less ``n_both``, and the data card already publishes the missing count of
@@ -98,102 +83,16 @@ def co_missing(table: Table) -> list[Found]:
     overlap = both / (alone[:, None] + alone[None, :] - both)
     linked = (both >= a.min_cell) & (overlap >= a.co_missing_jaccard)
     np.fill_diagonal(linked, False)
-    distance = np.where(linked, 1 - overlap, 1.0)
-    np.fill_diagonal(distance, 0.0)
-    tree = linkage(squareform(distance, checks=False), "complete")
-    group_of = fcluster(tree, 1 - a.co_missing_jaccard + _SAME_DISTANCE, "distance")
+    _, group_of = connected_components(linked, directed=False)
     names = [str(c) for c in masks.columns]
     found: list[Found] = []
     for group in pd.unique(group_of[linked.any(axis=1)]):
         members = np.flatnonzero(group_of == group)
-        if len(members) < 2:
-            continue
         cells = held[:, members] > 0
         links = np.ix_(members, members)
         counts = {"n_both": int(cells.all(axis=1).sum()), "n_either": int(cells.any(axis=1).sum())}
         statistic = {"name": "jaccard", "value": _rounded(overlap[links][linked[links]].min())}
         found.append(Hit([names[i] for i in members], counts, statistic))
-    return found
-
-
-def _coded_levels(cells: pd.Series) -> tuple[np.ndarray, list[str]]:
-    """Each filled cell as the number of its label, -1 for an empty cell."""
-    codes, labels = pd.factorize(cells.astype(str).where(cells.notna()))
-    return codes, [str(label) for label in labels]
-
-
-def _closed_levels(
-    filled_at: np.ndarray, sizes: np.ndarray, rows: int, a: ScreeningArgs
-) -> list[int] | None:
-    """The indices of the levels of a gate over one column, or None when there is no gate.
-
-    The open levels are those with a filled cell, among levels of at least ``min_cell`` rows; a
-    level closes when none of its rows is filled and that absence is not chance: the chance of a
-    level of its size being empty at the filled share of the open levels stays under
-    ``gated_chance_max``."""
-    usable = sizes >= a.min_cell
-    opened = usable & (filled_at > 0)
-    if not opened.any():
-        return None
-    open_share = filled_at[opened].sum() / sizes[opened].sum()
-    if open_share < a.gated_open_min:
-        return None
-    closed = usable & (filled_at == 0) & ((1 - open_share) ** sizes <= a.gated_chance_max)
-    if not closed.any() or sizes[closed].sum() / rows < a.gated_share_min:
-        return None
-    levels = np.flatnonzero(closed)
-    return levels[np.argsort(-sizes[levels], kind="stable")].tolist()
-
-
-def gates(table: Table) -> dict[str, Gate]:
-    """For each column with missing cells, the gate that closes the most rows: the levels of a
-    categorical column of ``max_levels`` at most at which it never has a value, by
-    ``_closed_levels``. Exactly no filled cell, so that the sentence "no row at these levels has a
-    value" is true of the table.
-
-    An outcome is read only through its mask, and never gates: a check is given a blanked outcome,
-    which has no levels. A column whose values may not leave never gates: the gate names levels."""
-    a = table.args
-    frame = table.frame
-    targets = _masks(table)
-    rows = len(frame)
-    if targets.empty or rows == 0:
-        return {}
-    filled = ~targets.to_numpy()
-    names = [str(c) for c in targets.columns]
-    held = set(a.no_value_names)
-    best: dict[str, Gate] = {}
-    for by in table.categorical:
-        if by in held:
-            continue
-        codes, labels = _coded_levels(frame[by])
-        if not 2 <= len(labels) <= a.max_levels:
-            continue
-        sizes = np.bincount(codes[codes >= 0], minlength=len(labels))
-        filled_at = np.stack([filled[codes == level].sum(axis=0) for level in range(len(labels))])
-        for j, target in enumerate(names):
-            if target == by:
-                continue
-            closed = _closed_levels(filled_at[:, j], sizes, rows, a)
-            if closed is None:
-                continue
-            at_closed = np.isin(codes, closed)
-            if target not in best or at_closed.sum() > best[target].closed.sum():
-                best[target] = Gate(by, [labels[i] for i in closed], at_closed)
-    return best
-
-
-def gated_missing(table: Table) -> list[Found]:
-    """Each column with a gate (``gates``): the levels, how many rows hold them, and how much of
-    the column's empty cells they account for. Only the mask of the column is read."""
-    rows = len(table.frame)
-    found: list[Found] = []
-    for target, gate in table.gates.items():
-        missing = int(table.frame[target].isna().sum())
-        closed = int(gate.closed.sum())
-        counts = {"n_missing": missing, "n_closed": closed, "n_rows": rows}
-        statistic = {"name": "gated_share", "value": _rounded(closed / missing)}
-        found.append(Hit([target, gate.by], counts, statistic, levels=gate.levels))
     return found
 
 
@@ -317,19 +216,47 @@ def _read(cells: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _scored(missing: np.ndarray, keep: np.ndarray, held: np.ndarray) -> tuple[float, int] | None:
-    y = missing[keep].astype(float)
-    if y.sum() == 0 or y.sum() == len(y):
-        return None
+    """The score test of one mask against one predictor read by ``_read``."""
+    return _scored_all(missing.reshape(-1, 1), keep, held)[0]
+
+
+def _scored_all(
+    masks: np.ndarray, keep: np.ndarray, held: np.ndarray
+) -> list[tuple[float, int] | None]:
+    """``_score`` of every column of ``masks`` (rows x masks, True where missing) against one
+    predictor, in one pass over the rows filled in it. A mask that is constant there, or a predictor
+    with an empty level, has no test."""
+    y = masks[keep].astype(float)
+    n = len(y)
+    ones = y.sum(axis=0)
+    none: list[tuple[float, int] | None] = [None] * masks.shape[1]
+    if n == 0:
+        return none
     if held.shape[1] == 1:
-        if held[:, 0].std() == 0:
-            return None
-        return len(y) * float(np.corrcoef(y, held[:, 0])[0, 1]) ** 2, 1
-    groups = np.column_stack([1 - held.sum(axis=1), held])
-    observed = np.column_stack([groups.T @ y, groups.T @ (1 - y)])
-    if (observed.sum(axis=1) == 0).any():
-        return None
-    expected = observed.sum(axis=1, keepdims=True) * observed.sum(axis=0, keepdims=True) / len(y)
-    return float(((observed - expected) ** 2 / expected).sum()), groups.shape[1] - 1
+        x = held[:, 0]
+        if x.std() == 0:
+            return none
+        xc = x - x.mean()
+        yc = y - ones / n
+        scale = np.sqrt((xc**2).sum()) * np.sqrt((yc**2).sum(axis=0))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            statistic = n * ((xc @ yc) / scale) ** 2
+        df = 1
+    else:
+        groups = np.column_stack([1 - held.sum(axis=1), held])
+        size = groups.sum(axis=0)
+        if (size == 0).any():
+            return none
+        filled = groups.T @ y
+        observed = np.stack([filled, size[:, None] - filled], axis=2)  # groups x masks x 2
+        totals = np.stack([ones, n - ones], axis=1)  # masks x 2
+        with np.errstate(divide="ignore", invalid="ignore"):
+            expected = size[:, None, None] * totals[None] / n
+            statistic = ((observed - expected) ** 2 / expected).sum(axis=(0, 2))
+        df = groups.shape[1] - 1
+    return [
+        (float(statistic[k]), df) if 0 < ones[k] < n else None for k in range(masks.shape[1])
+    ]
 
 
 def _benjamini_hochberg(p_values: list[float], alpha: float) -> list[bool]:
@@ -365,14 +292,14 @@ def missing_model(table: Table) -> list[Found]:
     }
     read = {name: _read(part) for name, part in predictors.items()}
     tests: list[tuple[str, str, float, float]] = []
-    thin: list[str] = []
-    for target in targets.columns:
-        missing = targets[target].to_numpy()
-        if (~missing).sum() < a.min_cell:
-            thin.append(str(target))
-            continue
-        for name, (keep, held) in read.items():
-            if name != target and (result := _scored(missing, keep, held)) is not None:
+    thin = [str(t) for t in targets.columns if (~targets[t].to_numpy()).sum() < a.min_cell]
+    tested = [t for t in targets.columns if str(t) not in thin]
+    masks = targets[tested].to_numpy() if tested else np.zeros((len(frame), 0), dtype=bool)
+    # every mask against one predictor at a time, then listed target by target as they always were
+    scored = {name: _scored_all(masks, keep, held) for name, (keep, held) in read.items()}
+    for position, target in enumerate(tested):
+        for name in read:
+            if name != target and (result := scored[name][position]) is not None:
                 tests.append((str(target), name, result[0], float(chi2.sf(result[0], result[1]))))
     if not tests:
         # a column with missing cells and nothing to test it against was not modelled

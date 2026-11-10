@@ -7,7 +7,7 @@ import pytest
 
 from logos_tables.firewall import screened_call
 from logos_tables.screening import screening
-from logos_tables.screening.completeness import _score, little_statistic
+from logos_tables.screening.completeness import _read, _score, _scored_all, little_statistic
 from tests.screening_args import build
 
 REFERENCE = json.loads(
@@ -197,39 +197,16 @@ def test_two_blocks_of_columns_are_two_findings(screening_args):
     assert [f["columns"] for f in found] == [["a", "b"], ["c", "d"]]
 
 
-def test_a_block_states_all_its_rows_and_its_weakest_link(screening_args):
-    # every two columns overlap by at least 0.6, and the first and last by the least of them
-    frame = _blocks(("a", range(80)), ("b", range(10, 90)), ("c", range(20, 100)))
-    [group] = hits(frame, _co_missing_call(screening_args, frame, jaccard=0.6), "co_missing")
-    assert group["columns"] == ["a", "b", "c"]
-    assert group["counts"] == {"n_both": 60, "n_either": 100}
-    assert group["statistic"]["value"] == pytest.approx(60 / 100, abs=1e-6)
-    above = _co_missing_call(screening_args, frame, jaccard=0.75)
-    assert len(hits(frame, above, "co_missing")) == 1  # positive control: the weakest pair leaves
-    assert hits(frame, above, "co_missing")[0]["columns"] != ["a", "b", "c"]
-
-
-def test_a_chain_whose_ends_share_few_rows_is_not_one_block(screening_args):
-    # a shares 40 rows with b and b shares 40 with c, but a and c share only 20
+def test_a_group_states_all_its_rows_and_its_weakest_link(screening_args):
+    # a shares 40 rows with b and b shares 40 with c, but a and c share only 20: the chain is one
+    # group whose weakest link is what its statistic says
     frame = _blocks(("a", range(60)), ("b", range(20, 80)), ("c", range(40, 100)))
     [group] = hits(frame, _co_missing_call(screening_args, frame), "co_missing")
-    assert len(group["columns"]) == 2
+    assert group["columns"] == ["a", "b", "c"]
+    assert group["counts"] == {"n_both": 20, "n_either": 100}
     assert group["statistic"]["value"] == pytest.approx(40 / 80, abs=1e-6)
-
-
-def test_a_column_that_bridges_two_blocks_does_not_merge_them(screening_args):
-    # e overlaps each block by exactly the limit, and the two blocks share no row: a chain of links
-    # would make one group of five columns
-    frame = _blocks(
-        ("a", range(60)), ("b", range(60)), ("c", range(60, 120)), ("d", range(60, 120)),
-        ("e", range(120)),
-    )  # fmt: skip
-    found = hits(frame, _co_missing_call(screening_args, frame), "co_missing")
-    assert len(found) == 2
-    together = [set(f["columns"]) for f in found]
-    assert not any({"a", "c"} <= group for group in together)
-    assert any({"a", "b"} <= group for group in together)  # positive control: a block stays whole
-    assert any({"c", "d"} <= group for group in together)
+    above = _co_missing_call(screening_args, frame, jaccard=0.51)
+    assert hits(frame, above, "co_missing") == []  # positive control: the links are what joins
 
 
 def _model_call(screening_args, **more):
@@ -243,6 +220,20 @@ def test_the_score_tests_match_rao_of_r():
     dummies = pd.get_dummies(MODEL_TABLE["g"], dtype=float).iloc[:, 1:]
     categorical = _score(missing, dummies)
     assert categorical[0] == pytest.approx(MODEL["rao_g"], rel=1e-6) and categorical[1] == 2
+
+
+def test_scoring_many_masks_at_once_gives_what_scoring_each_gives():
+    rng = np.random.default_rng(2)
+    masks = rng.random((60, 3)) < [0.2, 0.5, 0.9]
+    masks[:, 2] = False  # a mask with no missing cell has no test
+    for cells in (MODEL_TABLE[["x"]].head(60), pd.get_dummies(MODEL_TABLE["g"].head(60), dtype=float).iloc[:, 1:]):
+        keep, held = _read(cells)
+        together = _scored_all(masks, keep, held)
+        assert together[2] is None
+        alone = [_scored_all(masks[:, [k]], keep, held)[0] for k in (0, 1)]
+        assert [t[1] for t in together[:2]] == [t[1] for t in alone]
+        assert [t[0] for t in together[:2]] == pytest.approx([t[0] for t in alone], rel=1e-12)
+        assert all(t is not None for t in together[:2])  # positive control: the masks do score
 
 
 def test_the_model_of_the_missing_indicator_matches_glm_of_r(screening_args):
