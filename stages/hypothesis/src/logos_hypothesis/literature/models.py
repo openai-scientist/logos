@@ -18,19 +18,6 @@ _STOPWORDS = frozenset(
     }
 )  # fmt: skip
 
-_ARXIV_CATEGORY_RE = re.compile(
-    r"^(?:cs|math|stat|eess|physics|q-bio|q-fin|astro-ph|cond-mat|gr-qc|hep-ex|hep-lat|"
-    r"hep-ph|hep-th|nlin|nucl-ex|nucl-th|quant-ph)(?:\.[A-Za-z-]+)?$"
-)
-_CONFERENCE_KEYWORDS = (
-    "conference", "proc", "workshop", "neurips", "icml", "iclr", "aaai", "cvpr", "acl",
-    "emnlp", "naacl", "eccv", "iccv", "sigir", "kdd", "www", "ijcai",
-)  # fmt: skip
-
-
-#: The ``SourceRecord.provider`` of a paper the researcher named in the case (a reference).
-RESEARCHER_PROVIDER = "researcher"
-
 
 def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
@@ -138,6 +125,8 @@ class Paper:
     bib_key: str = ""
     #: ISO publication date when the source gives one (``year`` alone otherwise).
     published: str = ""
+    #: True when the source says the work is retracted; False when it says nothing.
+    is_retracted: bool = False
 
     def is_published_by(self, cutoff: date) -> bool:
         """False when the paper is known to be dated after ``cutoff`` (the day itself counts as
@@ -171,34 +160,6 @@ class Paper:
                 break
         return f"{last}{year}{keyword}"
 
-    def to_bibtex(self) -> str:
-        venue = self.venue or ""
-        is_category = bool(_ARXIV_CATEGORY_RE.match(venue))
-        authors = " and ".join(a.name for a in self.authors) or "Unknown"
-        if venue and not is_category and any(k in venue.lower() for k in _CONFERENCE_KEYWORDS):
-            entry_type, venue_line = "inproceedings", f"  booktitle = {{{venue}}},"
-        elif self.arxiv_id and (not venue or is_category):
-            entry_type, venue_line = (
-                "article",
-                f"  journal = {{arXiv preprint arXiv:{self.arxiv_id}}},",
-            )
-        else:
-            entry_type = "article"
-            venue_line = f"  journal = {{{venue}}}," if venue else ""
-        lines = [f"@{entry_type}{{{self.cite_key},", f"  title = {{{self.title}}},"]
-        lines.append(f"  author = {{{authors}}},")
-        lines.append(f"  year = {{{self.year or 'Unknown'}}},")
-        if venue_line:
-            lines.append(venue_line)
-        if self.doi:
-            lines.append(f"  doi = {{{self.doi}}},")
-        if self.arxiv_id:
-            lines += [f"  eprint = {{{self.arxiv_id}}},", "  archiveprefix = {arXiv},"]
-        if self.url:
-            lines.append(f"  url = {{{self.url}}},")
-        lines.append("}")
-        return "\n".join(lines)
-
     def to_dict(self) -> dict[str, Any]:
         return {
             "paper_id": self.paper_id,
@@ -213,6 +174,7 @@ class Paper:
             "url": self.url,
             "cite_key": self.cite_key,
             "published": self.published,
+            "is_retracted": self.is_retracted,
             "source_records": [r.to_dict() for r in self.source_records],
         }
 
@@ -249,6 +211,7 @@ class Paper:
             source_records=records,
             bib_key=str(data.get("cite_key", "")),
             published=str(data.get("published", "")),
+            is_retracted=bool(data.get("is_retracted", False)),
         )
 
 
@@ -278,6 +241,9 @@ class SearchReport:
     raw_count: int = 0
     per_source: dict[str, SourceStats] = field(default_factory=dict)
     per_query: dict[str, dict[str, int]] = field(default_factory=dict)
+    #: The papers each source returned for each query, in the source's own rank order, before
+    #: deduplication: query -> source -> papers.
+    ranked: dict[str, dict[str, list[Paper]]] = field(default_factory=dict)
     dropped_without_title: int = 0
     #: Snowball seeds that no configured provider could look up (no id it understands).
     skipped: list[str] = field(default_factory=list)
