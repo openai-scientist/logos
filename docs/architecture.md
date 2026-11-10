@@ -973,7 +973,8 @@ schema; startup never creates tables.
 ### Runs and engines
 
 `ENGINES` maps an engine key to `{base_url, service_key, timeout_seconds}`. `PIPELINES` maps a
-pipeline name to its ordered stages (`{stage_key, engine, loop_back_to}`). The Platform keeps no
+pipeline name to its ordered stages (`{stage_key, engine, loop_back_to, settings}`; `settings`
+overrides the admin's engine settings for that stage). The Platform keeps no
 code per engine: a new stage is configuration. The research flow lives in
 `management/research/`: `orchestrator.py` (stage transitions), `stage_runs.py`, `healing.py`
 (infra failures are healed so a run reaches its last stage), `pi/` (consultations and applying
@@ -1086,8 +1087,10 @@ and posts a `ConsultationResult` to the callback.
 
 `eval/` (`logos_eval`) holds scored benches that call real models: hypothesis cases built from
 recent papers and the Stack Overflow survey cases (`so_survey.py`). Never run one while a live run
-shares the same model gateway: the extra load causes 503s that fail the run. The recovery bench
-is not here: it uses simulated data and no model (see [Discovery loop](#discovery-loop)).
+shares the same model gateway: the extra load causes 503s that fail the run. `task bench:dataset`,
+`task bench:agent`, `task bench:latency` and `task bench:utility` also live here but call no
+model; `task --list` says what each one measures. The recovery bench is
+not here: it uses simulated data and no model (see [Discovery loop](#discovery-loop)).
 
 ## Extending Logos
 
@@ -1103,8 +1106,10 @@ stop and report it.
    `MY_STAGE_SERVICE_KEY` (required), `MY_STAGE_RUNS_ROOT`, `MY_STAGE_PORT`.
 3. Add the service to `deploy/docker-compose.*.yml`, the engine to `ENGINES` and a stage to
    `PIPELINES`. Its `input_schemas` must be outputs of an earlier stage.
-4. Add the project to `Taskfile.yml`, `.github/workflows/ci.yml`, `scripts/lanes.toml` and
-   `.importlinter` (root packages, stage independence, the leaf rules of contract and engine).
+4. Add the project to `Taskfile.yml` (`DIR_<project>`), `scripts/lanes.toml` and `.importlinter`
+   (root packages, stage independence, the leaf rules of contract and engine), and its Dockerfile
+   to the `images` job of `.github/workflows/ci.yml` and the image list of
+   `.github/workflows/deploy.yml`.
 5. Run `uv lock`, `task lanes:doctor` and `task verify:fast P=logos-my-stage`.
 
 **Add a step**: write `steps/<key>.py`, add a `Step` to the spec (list order is run order),
@@ -1135,10 +1140,16 @@ change to a published schema is a new version.
 - **Behaviour** is not environment: run budgets, revision limits, engine
   settings and model keys are admin settings stored by the Platform (`/admin/settings`,
   `/admin/engines/{key}/settings`, `/admin/models`).
-- **Local stack**: copy `services/management/.env.example` to `.env.local` there, then
-  `task platform:up` and `task platform:migrate` start PostgreSQL and the API on
-  `127.0.0.1:8080`; `deploy/docker-compose.dev.yml` runs the engines and oversight beside it. `DEFAULT_ADMIN_EMAIL` creates a first admin locally; without `RESEND_API_KEY`, emails
-  (and sign-in codes) go to the API log.
+- **Local stack**: for the Platform alone, copy `services/management/.env.example` to `.env.local`
+  there, then `task platform:up` and `task platform:migrate` start PostgreSQL and the API on
+  `127.0.0.1:8080`; it has no engines. For the whole stack, `docker compose -f
+  deploy/docker-compose.dev.yml up -d --build` runs the Platform (migrated at start, API on
+  `127.0.0.1:8080`), PostgreSQL (`127.0.0.1:55432`), the five engines and oversight, and reads
+  optional settings from `.env.local` at the repository root. Add `-f
+  deploy/docker-compose.e2e.yml` for an end-to-end run: the PI is off and a dataset upload may be
+  256 MiB. Run one of the two at a time: both publish the API on port 8080.
+  `DEFAULT_ADMIN_EMAIL` creates a first admin locally; without `RESEND_API_KEY`, emails (and
+  sign-in codes) go to the API log.
 - **Production** is one stack, `deploy/docker-compose.prod.yml`, deployed from the images that
   `.github/workflows/deploy.yml` pushes after CI passes on `main`. A `migrate` service runs
   `alembic upgrade head` before the API starts. The API sits behind a TLS proxy that must not
