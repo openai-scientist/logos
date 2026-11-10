@@ -17,6 +17,9 @@ class DatasetSettings(BaseModel):
     # a model drafts the link between the question and the columns before the agent starts, so
     # the researcher is asked the first questions early; code refuses a draft that breaks the rules
     draft_map: bool = True
+    # a model phrases, for the question, the consequence the table gives each finding the card puts
+    # first; code keeps a sentence only when it names a given finding and holds no number
+    phrase_consequences: bool = True
     top_findings: int = Field(5, ge=1)  # findings the data card puts first, ranked by their impact
     max_levels: int = Field(30, ge=2)  # values listed per variable
     text_codes_max: int = Field(5, ge=0)  # text codes allowed in an otherwise numeric column

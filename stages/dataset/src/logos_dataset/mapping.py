@@ -16,7 +16,7 @@ from logos_engine.harness import Actor, Workspace
 from logos_engine.provider import ProviderError, ServiceUnavailable
 from pydantic import BaseModel, Field, ValidationError
 
-from logos_dataset import derived, screen
+from logos_dataset import consequences, derived, screen
 from logos_dataset.ask import REPAIRS, SUBMIT, drop_empty, prompt_json, repair_problems
 from logos_dataset.card import listed_levels
 from logos_dataset.items import MAP_DRAFT, dictionary_call
@@ -128,6 +128,7 @@ def draft(ctx: RunContext, ws: Workspace) -> None:
 
 def settle(ctx: RunContext, ws: Workspace) -> None:
     """The work that needs a context between two tools: the screening that is due, the draft of
-    the map."""
+    the map, then the sentences on what the findings mean for the question."""
     screen.settle(ctx, ws)
     draft(ctx, ws)
+    consequences.phrase(ctx, ws)

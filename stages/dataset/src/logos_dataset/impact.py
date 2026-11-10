@@ -93,10 +93,15 @@ def score(finding: Finding, asked: Iterable[str]) -> dict[str, Any]:
 
 
 def key_points(
-    findings: Sequence[Finding | Mapping[str, Any]], asked: Iterable[str], limit: int
+    findings: Sequence[Finding | Mapping[str, Any]],
+    asked: Iterable[str],
+    limit: int,
+    phrased: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """The ``limit`` findings with the highest score, best first, each with its id, its sentence
-    and its consequence. A tie goes to the finding that comes first in the list."""
+    and its consequence: the sentence a model phrased for the question (``phrased``, by finding id)
+    when there is one, else the line of the table. A tie goes to the finding that comes first in
+    the list."""
     named = list(asked)
     models = [f if isinstance(f, Finding) else Finding.model_validate(f) for f in findings]
     ranked = sorted(
@@ -107,7 +112,7 @@ def key_points(
         {
             "finding": f.id,
             "text": f.text,
-            "consequence": CONSEQUENCES.get(f.check_id, ""),
+            "consequence": (phrased or {}).get(f.id) or CONSEQUENCES.get(f.check_id, ""),
             **facts,
         }
         for facts, _, f in ranked[:limit]

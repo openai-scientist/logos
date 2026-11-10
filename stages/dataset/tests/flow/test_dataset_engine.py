@@ -212,6 +212,16 @@ class ScriptedModel:
         if "dataset-level fields" in system:
             self.structured["dataset"] += 1
             return {"unit_of_observation": "one survey respondent"}
+        if "what a data finding means for their research question" in system:
+            self.structured["consequences"] += 1
+            framed = user.split("Findings: ", 1)[1].strip()
+            shown = json.loads(framed.split("\n", 1)[1].rsplit("\n", 1)[0])
+            return {
+                "consequences": [
+                    {"finding": f["finding"], "text": "This matters for your question."}
+                    for f in shown
+                ]
+            }
         if "link a researcher's question to the columns" in system:
             self.structured["map"] += 1
             return {"requirements": self.script.get("map_draft", MAP["requirements"])}
