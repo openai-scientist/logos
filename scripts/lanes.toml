@@ -32,6 +32,7 @@ ignore = [
     "**/.gitignore",
     "**/Taskfile.yml",     # the root one is shared (above); project ones only name commands
     "eval/cases/**",       # scored-bench inputs, read only by `python -m logos_eval` against real models
+    "plans/**",            # local, gitignored working notes
 ]
 
 # Files that tests read at run time: the graph cannot see them. path glob -> lanes ("project:dir").
@@ -73,6 +74,18 @@ dir = "packages/engine"
 
 [projects.logos-eval]
 dir = "eval"
+
+[projects.logos-tables]
+dir = "packages/tables"
+
+[projects.logos-runner]
+dir = "services/runner"
+
+[projects.logos-execution]
+dir = "stages/execution"
+
+[projects.logos-discovery]
+dir = "packages/discovery"
 
 # The lane tool's own tests; they run in the workspace root environment (no package).
 [projects.tooling]

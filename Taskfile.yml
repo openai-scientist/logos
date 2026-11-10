@@ -2,9 +2,9 @@ version: '3'
 
 # Projects of the workspace: name -> directory. `task test P=<name>` runs one project's tests.
 vars:
-  # Test workers, the same default as scripts/lanes.py; each management worker holds up to 1GB.
-  N: '{{.N | default 2}}'
-  PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-dataset logos-contract logos-engine logos-eval
+  # Test workers, the same default as scripts/lanes.py; four management workers peak at about 2.5GB.
+  N: '{{.N | default 4}}'
+  PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-dataset logos-contract logos-engine logos-eval logos-tables logos-runner logos-execution logos-discovery
   DIR_management: services/management
   DIR_logos-oversight: services/oversight
   DIR_logos-hypothesis: stages/hypothesis
@@ -13,6 +13,10 @@ vars:
   DIR_logos-contract: packages/contract
   DIR_logos-engine: packages/engine
   DIR_logos-eval: eval
+  DIR_logos-tables: packages/tables
+  DIR_logos-runner: services/runner
+  DIR_logos-execution: stages/execution
+  DIR_logos-discovery: packages/discovery
 
 includes:
   platform:
@@ -42,7 +46,7 @@ tasks:
       vars: [P]
     dir: '{{index . (print "DIR_" .P)}}'
     cmds:
-      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not slow and not second_loop and not db and not live" {{.CLI_ARGS}}
+      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not slow and not second_loop and not db and not live and not bench" {{.CLI_ARGS}}
 
   test:all:
     desc: "Every test of one project, slow and db ones too, never live (db tests skip without their server): task test:all P=<project>"
@@ -50,10 +54,10 @@ tasks:
       vars: [P]
     dir: '{{index . (print "DIR_" .P)}}'
     cmds:
-      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not live" {{.CLI_ARGS}}
+      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not live and not bench" {{.CLI_ARGS}}
 
   # Test tiers of the whole workspace, picked from what changed by the import graph
-  # (scripts/lanes.py, map in scripts/lanes.toml; docs/testing.md). Workers: $N, default 2.
+  # (scripts/lanes.py, map in scripts/lanes.toml; docs/testing.md). Workers: $N, default 4.
   test:light:
     desc: "Tests that import what you changed, uncommitted work (seconds; every edit)"
     cmds:
@@ -120,3 +124,8 @@ tasks:
       - task: lint-imports
       - task: ruff
       - task: test:critical
+
+  bench:recovery:
+    desc: "Full recovery bench of the registry and the judge rules (20-60 minutes); report in .cache/bench/recovery.json"
+    cmds:
+      - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s

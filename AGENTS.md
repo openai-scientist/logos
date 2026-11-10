@@ -10,7 +10,7 @@ rewrite history. Logos v1 (observational statistics) is parked on tag `logos-v1-
 rebuild it here.
 
 ```text
-packages/   contract (logos_contract), engine (logos_engine): shared libraries, no service
+packages/   contract (logos_contract), engine (logos_engine), discovery (logos_discovery): shared libraries, no service
 stages/     dataset, hypothesis, experiment-design: one HTTP engine per stage
 services/   management (the Platform), oversight (the AI PI)
 eval/       scored benches with real models (logos_eval)
@@ -33,11 +33,13 @@ Run from the repository root.
 | `task test P=<project> -- -k name` | quick tests of one project while iterating |
 | `task verify:fast P=<project>` | import rules, ruff and one project's quick tests |
 | `task verify:contract` | after a contract change |
+| `task bench:recovery` | after a registry or judge change (20-60 minutes) |
 | `task lint-imports`, `task ruff` | import rules; lint of every project |
 
 Projects: `management`, `logos-oversight`, `logos-dataset`, `logos-hypothesis`,
-`logos-experiment-design`, `logos-contract`, `logos-engine`, `logos-eval`. The machine has little
-memory: keep xdist at `N=2` (the default) and never run two suites at once.
+`logos-experiment-design`, `logos-contract`, `logos-engine`, `logos-discovery`, `logos-eval`. The machine has little
+memory: keep xdist at `N=4` (the default; four management workers peak at about 2.5GB) and never
+run two suites at once.
 
 ## Hard rules
 
@@ -87,9 +89,11 @@ memory: keep xdist at `N=2` (the default) and never run two suites at once.
 - An agent (`run_agent`) must beat the cheaper option: plain code, then one call, then an agent.
   `decide` is never a gate.
 - No CLI and no config file in an engine; the HTTP app is the entry point.
+- **discovery**: a model sees repository metadata only, never a data row. Coverage, ranks and ids
+  come from code. A `manual` candidate is never imported; the Platform downloads only from
+  `IMPORT_HOSTS`.
 - **dataset**: a model never sees a data row and no row reaches a published artifact. Every JSON
-  goes through `jsonsafe.to_jsonable`. `explore` stays off until Data Formulator runs in its
-  docker sandbox.
+  goes through `jsonsafe.to_jsonable`.
 - **hypothesis**: every card, gap and hypothesis references stored records (checked in
   `pipeline/contracts.py`). Cards are abstract-level. Literature support is a label, never a
   gate. `Findings.error` is for traceability only; content rules use `soft_error`/`expect`. A new

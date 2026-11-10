@@ -15,12 +15,14 @@ every name, field, default and enum; this file points to it instead of copying i
 4. [A run, end to end](#a-run-end-to-end)
 5. [The engine contract](#the-engine-contract)
 6. [The engine skeleton](#the-engine-skeleton-logos_engine)
+   and [public dataset discovery](#public-dataset-discovery-logos_discovery)
 7. [The stages](#the-stages)
-8. [The Platform](#the-platform-management)
-9. [Oversight: the AI PI](#oversight-the-ai-pi)
-10. [Eval](#eval)
-11. [Extending Logos](#extending-logos)
-12. [Configuration and deployment](#configuration-and-deployment)
+8. [The runner](#the-runner-servicesrunner) and [the seal](#the-seal)
+9. [The Platform](#the-platform-management)
+10. [Oversight: the AI PI](#oversight-the-ai-pi)
+11. [Eval](#eval)
+12. [Extending Logos](#extending-logos)
+13. [Configuration and deployment](#configuration-and-deployment)
 
 ## The system
 
@@ -36,7 +38,7 @@ browser ──HTTP/SSE──> Platform (services/management) ──HTTP──> e
 - Each **engine** does the science of one stage. It has no user surface and no CLI. The
   Platform drives it over the engine contract; it answers with events and artifact uploads.
 - **Oversight** is the AI PI: the Platform consults it at pipeline decisions (charter, stage
-  outcome, failure, close) and a separate Critic reviews each finished stage.
+  outcome, failure, close).
 - `packages/contract` holds the wire models every service shares; `packages/engine` holds the
   run loop every engine shares. Services talk only over HTTP; no service imports another.
 
@@ -48,13 +50,21 @@ One uv workspace, one lockfile. Python 3.12 or newer.
 |---|---|---|---|---|
 | `packages/contract` | `logos-contract` | `logos_contract` | none | library |
 | `packages/engine` | `logos-engine` | `logos_engine` | none | library |
+| `packages/tables` | `logos-tables` | `logos_tables` | none | library |
+| `packages/discovery` | `logos-discovery` | `logos_discovery` | none | library |
 | `stages/dataset` | `logos-dataset` | `logos_dataset` | `DATASET_` | `dataset-api` |
 | `stages/hypothesis` | `logos-hypothesis` | `logos_hypothesis` | `HYPOTHESIS_` | `python -m logos_hypothesis.main` |
 | `stages/experiment-design` | `logos-experiment-design` | `logos_experiment_design` | `EXPERIMENT_DESIGN_` | `experiment-design-api` |
+| `stages/execution` | `logos-execution` | `logos_execution` | `EXECUTION_` | `python -m logos_execution.main` |
+| `services/runner` | `logos-runner` | `logos_runner` | `RUNNER_` | `runner` |
 | `services/oversight` | `logos-oversight` | `logos_oversight` | `OVERSIGHT_` | `oversight-api` |
 | `services/management` | `management` | `management` | Platform settings | `uvicorn management.main:app` |
 | `eval` | `logos-eval` | `logos_eval` | none | `python -m logos_eval.run`, `python -m logos_eval.flaws` |
 
+`packages/tables` reads the table formats (csv, xlsx, sav, dta, parquet, zip) and holds the
+split and row-mask rules; the dataset stage and the runner both use it, so they see the same rows.
+`packages/discovery` finds public datasets for a research problem (see
+[Public dataset discovery](#public-dataset-discovery-logos_discovery)).
 `scripts/` holds workspace tooling (`lanes.py`, the test selector; see `docs/testing.md`).
 `deploy/` holds the Compose files of the whole stack (build context: the repository root).
 
@@ -77,7 +87,7 @@ internal layers are in `services/management/pyproject.toml` (see [layers](#layer
 | Wire models, routes, schema ids, contract version | contract | `logos_contract` (`base.CONTRACT_VERSION`) |
 | Run loop, run store, outbox, gates, pause, recovery, LLM client, agent loop, `decide` | engine skeleton | `logos_engine` |
 | The science of a stage: steps, prompts, packs, its review loop | each stage | `stages/<name>/src/logos_<name>/` |
-| Pipeline decisions of the PI; the Critic's stage review | oversight | `logos_oversight` |
+| Pipeline decisions of the PI | oversight | `logos_oversight` |
 
 Share code only when two live copies exist: align their behaviour first, then move the code to
 `packages/*`.
@@ -92,16 +102,18 @@ Share code only when two live copies exist: align their behaviour first, then mo
 2. **The pipeline.** A case with a dataset runs `dataset_first`: `dataset` → `hypothesis` →
    `experiment_design` (the plan is a statistical analysis plan). A case without one runs
    `default`: `hypothesis` → `experiment_design`. Pipelines are routing, not different inputs;
-   they are the `PIPELINES` setting (`management.core.config`).
+   they are the `PIPELINES` setting (`management.core.config`). In `dataset_first`,
+   `experiment_design` may loop back to `hypothesis`, and `execution` to `hypothesis` or
+   `experiment_design`.
 3. **A stage run.** The Platform starts the engine with the case, the input artifacts of the
    earlier stages (the schemas in the engine's `input_schemas`), the models (`stage` and
    `review`, with keys), integration keys, settings and the tokens the run has left.
 4. **Inside the engine.** Steps run in order: draft, independent review, revise. A step may send
    the run back along a declared edge, a bounded number of times. Events and artifacts flow back
    to the Platform through callbacks.
-5. **Gates.** In `light` mode the engine opens at most two gates for the researcher. In `auto`
+5. **Gates.** In `light` mode a stage declares at most three gates and opens at most two in one run. In `auto`
    mode it opens none; the Platform answers review gates by rule and the PI decides the rest.
-6. **Stage end.** The Critic reviews the finished stage; the PI then accepts it, sends it back,
+6. **Stage end.** The PI accepts the finished stage, sends it back,
    or escalates to the researcher. On accept the Platform records open blocking findings as
    obligations (known risks) and passes them to the next stage as `guidance` lines.
 7. **Close.** After the last stage the PI writes the closing report; it must name every open
@@ -143,7 +155,9 @@ which reject them.
 
 **Generated JSON.** `services/management/scripts/export_contract.py` writes a JSON Schema and an
 example for every wire model to `services/management/contract/` (`schema/`, `examples/`, `pi/`,
-`activity/`). `tests/unit/research/contracts/test_export_is_current.py` fails when the files are
+`activity/`). Schema ids (`urn:research-contract:<name>`) carry no version; `manifest.json` holds
+the contract version, so a version bump changes that one file.
+`tests/unit/research/contracts/test_export_is_current.py` fails when the files are
 stale. Run the export after every contract change, then `task verify:contract`.
 
 **Routes an engine serves** (all but public health need `X-Service-Key`; requests carry
@@ -244,8 +258,65 @@ harness for one structured call with validation and repair.
   option marked `safe`. It never raises for a provider failure and never blocks a run.
 
 **Testing an engine.** `logos_engine.testing` has `EngineHarness` (the real HTTP app with a
-`FakePlatform`), `FakeLLMFactory`, `TranscriptLLM` (replays a logged agent strictly) and the
+`FakePlatform`), `FakeLLMFactory`, `ReplayLLM` (replays recorded model replies) and the
 sample engine.
+
+## Public dataset discovery (`logos_discovery`)
+
+`packages/discovery` finds public datasets for a research problem. It is shared code with no
+engine-specific name: a stage calls `discover(ctx, problem, ...)` from a step. It returns `Candidates` (`logos_contract.artifacts.discovery`): the search brief, the
+ranked candidates and the gaps.
+
+**Sources.** Each source client in `sources/` searches one kind of repository and normalizes the
+answer to a `Hit`: DataCite (an index of dataset DOIs), OpenML, the Dataverse installations in
+`IMPORT_HOSTS` and the CKAN portals. DataCite hits carry no files. A resolver (`sources.resolve`)
+reads the files of the record from the repository that holds it: Zenodo, Dryad, Figshare or a
+Dataverse installation. A record in any other repository becomes a `manual` hit that names the
+repository. A source that fails adds a gap and is skipped for the rest of the pass; it never
+stops the search.
+
+**Access.** `open`: the Platform can download the file; the researcher chooses it and it is
+imported. `manual`: the candidate is shown with what access needs (a registration, a data use
+agreement, a request) and is never imported. `token` is reserved and no source produces it. An
+`open` candidate has one file in a format the Platform takes on upload (csv, tsv, xlsx, sav,
+zsav, dta) and within the size limit.
+
+**Steps of `discover`.** One model call writes the search brief (concepts with synonyms, and the
+queries). Then code: search every source, resolve the DataCite hits, drop the files that are not
+in an open format or are too large, dedupe by DOI, source URL or title (an open hit wins over a
+manual one), and enrich the hits with the columns and counts the source publishes. One screen
+call reads at most 40 hits and says, for each, which column measures each concept, how well the
+dataset fits and why. Code computes the coverage (the share of concepts with a column), drops
+`weak` hits, orders the rest (`rank.py`) and numbers them `C1`, `C2`, .... When no candidate is a
+`strong` fit, one widening pass searches the concepts' synonyms and ranks the two passes
+together.
+
+**What a model sees.** Repository metadata only: title, a cut description, repository, access,
+license, counts and column names and types. Never a data row. Coverage, order and ids come from
+code, not from model text.
+
+**The Platform import route.** An engine calls `ctx.import_dataset(DatasetImport)`, which posts to
+`/internal/engines/{engine_key}/runs/{stage_run_id}/dataset-import`
+(`management/research/jobs/dataset_import.py`). The Platform checks, in this order: the stage run
+exists (`NOT_FOUND`) and is open (`STAGE_CLOSED`); the file URL uses https on the standard port
+and its host is listed for the source in `IMPORT_HOSTS` (`IMPORT_HOST_NOT_ALLOWED`); the run has
+no dataset yet (`RUN_HAS_DATASET`); the file extension is one the upload takes. The download then
+fails with `IMPORT_DOWNLOAD_FAILED` (a transport or HTTP error) or `DATASET_TOO_LARGE`.
+
+*Redirect rule.* The first host is a listed host. A listed host may redirect, at most three times,
+to its storage host (Dataverse and Figshare serve files from cloud storage). A redirect to an
+unlisted host is followed only over https and only when every address the host resolves to is
+public. The check runs before every request, redirects included.
+
+The file is stored as a dataset version of the run's project, owned by the run's creator, with
+`source_type = "public"` and `source_details` (source, record id, DOI, source URL, license,
+citation, file URL, import time). The run then has its dataset, and the Platform records the run
+event `dataset.imported` (dataset id, version id, source, record id, filename, size). The answer
+is the run's dataset input, as the stage would have received it.
+
+**In the pipeline.** A run without a dataset starts its dataset stage (`dataset_first` is the
+default pipeline). The stage's own flow (discover, the `dataset_choice` gate, fetch) is described
+in `stages/dataset/src/logos_dataset/engine.py`.
 
 ## The stages
 
@@ -254,8 +325,9 @@ every knob with its default. The tables below give the shape; the code gives the
 
 ### dataset
 
-Reads the researcher's uploaded table and publishes an SPSS-style data card and a research
-brief that ties the case to one question. Code computes every number; a model sees the data card
+Reads the researcher's uploaded table and publishes an SPSS-style data card. Only a run with the
+intent `explore_dataset` also proposes questions and publishes a research brief that records the
+chosen one; every other intent publishes the card alone. Code computes every number; a model sees the data card
 only, never a data row, and no row is copied into a published artifact.
 
 | Step | Does |
@@ -263,15 +335,13 @@ only, never a data row, and no row is copied into a published artifact.
 | `ingest` | reads CSV, TSV, XLSX, SAV, ZSAV, DTA, Parquet or a zip (with a codebook); writes `table.parquet` |
 | `profile` | profiles every column; builds the card and the exploration split |
 | `describe` | the model fills labels, concepts, ordinal order and roles; researcher edits win |
-| `explore` | experimental and off by default (see below) |
-| `propose` | candidate questions, concerns and complete-case counts, ordered by code |
-| `brief` | the objective and the brief (`dataset.brief/v1`, primary), which names the SHA-256 of the card |
+| `propose` | `explore_dataset` only: candidate questions (id, text, variables, rationale), concerns and complete-case counts, ordered by code |
+| `brief` | republishes the card (primary); when exploring, also the brief (`dataset.brief/v2`) with the chosen question, which names the SHA-256 of the card |
+| `suggest` | last step, after `brief`, so an optional search never stops `propose` or `brief`. A run with a data card: one `discover()` search (`purpose="new_direction"`) for public datasets that measure determinants or outcomes of the problem that the card does not; the run's own dataset is left out (`logos_discovery.own`); writes `data_suggestions.json` (`dataset.data_suggestions/v1`) and `.md`; a failed search or a stage token cap reached during it leaves a gap, a transient provider outage or an exhausted budget pauses the run; setting `suggest`. **Egress:** a model writes the repository queries from the case problem and the card's title, unit of observation and variable names and labels (metadata, never a value); the queries leave the machine |
 
-Gates (`light`): `data_card_review`, `question_choice`. Disclosure rules live in `card.py` and
+Gates (`light`): `data_card_review`, and `question_choice` only when exploring. Disclosure rules live in `card.py` and
 `DatasetSettings`: values are listed only up to `max_levels`, levels under `min_cell` are merged,
 near-unique text is `free_text`, and every attribute records its source.
-`explore` runs a Data Formulator analyst on the exploration rows. It is off because Data
-Formulator shows sample rows to its model and its local sandbox is not a security boundary.
 
 ### hypothesis
 
@@ -284,14 +354,25 @@ Turns the research case into evidence-linked, falsifiable hypotheses from real l
 | `screen` | scores and shortlists papers; unscored papers are excluded with a reason |
 | `extract` | evidence cards from abstracts (`evidence_scope: "abstract"`) |
 | `synthesize` | research gaps |
-| `hypothesize` | generation and debate |
+| `hypothesize` | three perspectives propose candidates; one merge builds the set from them |
 | `critique` | independent review; revises while blocking findings remain (bounded) |
 | `verify` | novelty (a heuristic, labelled as such) and the argument map |
 | `lock` | applies the researcher's decision and publishes |
 
 Gates (`light`): `shortlist` after `screen`, `hypotheses` after `verify`. Outputs:
-`hypothesis.hypotheses/v1` (primary), `hypothesis.evidence/v1`, `hypothesis.argument_map/v1`.
+`hypothesis.hypotheses/v2` (primary), `hypothesis.evidence/v1`, `hypothesis.argument_map/v1`.
 A missing model, credential or literature result ends in a clear error, never in template output.
+When the dataset stage suggested public datasets (`dataset.data_suggestions/v1`, an optional
+input), the final set may hold `next_run_directions`: at most 3 `{statement, candidate_id}` entries
+for a later run. Code rejects an unknown id; the lock adds `origin = "data_suggestion"`, the title,
+the DOI and the URL from the candidate. A hypothesis of the set uses only variables of the data
+card; a suggested dataset's column is never one.
+Each hypothesis has a `claim_type` (`association`, `causal` or `prediction`). In a dataset run it
+also names `confounders` (variables of the data card, never the outcome or exposure) and
+`constructs` (a concept, the variable that measures it, and a fit of `direct`, `proxy` or
+`unmeasured`). A causal claim with no confounder, or an association worded with a causal verb, is
+retried; if it is still accepted, a causal claim with no confounder is published as an association
+with a limitation line.
 The science modules are numbered by stage (`workspace.py` maps step outputs to `stage-NN/`
 folders). Contract checks over the science are in `pipeline/contracts.py`: `Findings.error` is
 only for traceability; content rules are soft, retried, and surface as review findings.
@@ -309,6 +390,14 @@ does not run experiments.
 | `critique` | Methodologist and Skeptic, then a bounded revision or a reframe |
 | `verify` | a fresh final check with code checks |
 | `lock` | publishes the exact reviewed plan bytes (`experiment_design.exp_plan/v1`, primary) |
+| `suggest` | a run with a data card: reference public datasets for replication, a missing construct and a larger sample (`data_suggestions.json` and `.md`) |
+
+`suggest` runs after `lock`, outside the plan and its hash. One `discover()` search uses the
+constructs of the selected hypotheses as fixed concepts (no widening); code derives a view per
+purpose: `replication` (not the run's own dataset), `missing_construct` (a column for an
+unmeasured construct) and `power` (more rows than the run, only when the final code checks found
+a `sesoi-power` finding). Suggestions never gate, import or block the run (settings `suggest`,
+`suggest_per_source`, `suggest_max_shown`).
 
 Gates (`light`): `resources_review` after `ground`, `plan_review` after `verify`. The science
 workspace is a filesystem store with checksummed manifests and an event journal
@@ -317,6 +406,125 @@ workspace is a filesystem store with checksummed manifests and an event journal
 legal. Statistics come only from calculators in `science/registry.py`, each tested against
 independent reference values. The run's case enters the plan inputs as a `## Research case`
 section; its constraints bind the plan and the critics turn breaches into findings.
+With a data card the plan carries a code-rendered `## Analysis specification` table: the indexer types each analysis row (hypothesis, role, one of 14 families, variables, rows, alpha, a smallest effect of interest (SESOI) with its source, transforms, fallbacks; the index is `experiment_design.experiment_index/v2`), code writes the table into the plan before review and the index hash names those stored bytes. A family that does not fit the outcome's measurement level, a hypothesis without exactly one primary row, or a primary row outside the confirmation rows is a MAJOR finding. A primary row without a SESOI is a MINOR finding; a SESOI without a source, absent from the plan text, or larger than the minimum detectable effect of the confirmation rows is MAJOR. The run store keeps the input hypotheses (`hypotheses.json`); a primary row of a causal hypothesis that leaves a measured confounder out of its covariates is a MAJOR finding.
+
+### execution
+
+Computes the sealed analysis plan on the real data and judges each row. It calls no model.
+
+| Step | Does |
+|---|---|
+| `prepare` | needs `params.seal`; checks that the experiment index has the exact bytes the seal names, and builds the job request. Without a seal the run ends empty with a gap and queues no job |
+| `execute` | submits the job to the Platform and polls it; a technical failure is tried again as a new job (`job_attempts`), then the stage goes on with a gap |
+| `judge` | applies the verdict rules to the runner's rows (`judge_rules.py`) |
+| `publish` | writes `run.json` (`execution.run/v1`, primary), `records.json` (`evidence.records/v1`) and `results.md` |
+
+Judge rules are pure code over the runner's numbers. A row is `not_tested` when the runner
+returned nothing (`no_result`), did not compute it (`not_computed`), its negative control failed
+(`negative_control_failed`: more than `negative_control_max_share` of the permuted runs were
+significant) or its hypothesis is missing (`no_hypothesis`). Holm adjusts the p-values of the
+computed primary rows; other roles keep their plain p-value. A `≈ 0` prediction is `supported`
+when the 90% interval lies inside the margin. A `> 0` or `< 0` prediction is `supported` when the
+adjusted p-value is below alpha, the interval excludes zero on the predicted side and the effect
+reaches the SESOI; `trivial` when the interval lies inside the SESOI; `not_supported` in the
+falsify zone or on a significant opposite effect. Any other prediction is judged as non-zero.
+Otherwise the verdict is `insufficient`. Flags: `not_robust`, `bad_diagnostic`, `no_sesoi`,
+`fallback_used`. Every verdict carries a fixed reason code.
+
+`records.json` holds one record per judged row, a `not_tested` row too: the runner's numbers, the
+verdict, the seal and hashes it rests on, and an evidence grade by the rule `grade/1`
+(`grade_rules.py`). A row starts at four points and loses one for an exploratory test, two for a
+causal claim without adjustment for its confounders, one when not robust, one for a bad
+diagnostic and one for a proxy outcome; each loss adds a reason, and a missing SESOI adds a reason
+without a loss. Four points are A, three B, two C, fewer D; a `not_tested` row has no result to
+rest on and is D. The file also lists every job attempt with its status and error, and the next
+step code suggests (`next_step.py`), first match wins: every attempt failed for a technical reason
+→ `rerun`; a primary row is `not_tested` → `refine` (send back to `experiment_design`); a primary
+row is `not_supported` → `pivot` (send back to `hypothesis`); a primary `insufficient` row whose CI
+is wider than twice its SESOI → `underpowered` (accept); otherwise `proceed` (accept). The PI may
+depart from it only with a reason, and a loop-back must cite a `record_id`.
+
+## The runner (`services/runner`)
+
+The runner computes estimates next to the data. It is a worker with no port: it only calls the
+Platform, with its own service key (`RUNNER_SERVICE_KEY`; the Platform setting is
+`runner_service_key`; without one the runner routes refuse all calls). It reads
+`RUNNER_PLATFORM_URL`, `RUNNER_SERVICE_KEY` and `RUNNER_WORKDIR`; every limit of a job comes in
+the job itself.
+
+**Job protocol** (models in `logos_contract.jobs`, routes in `logos_contract/paths.py`):
+
+1. The execution engine posts a `JobRequest` to
+   `/internal/engines/{engine_key}/runs/{stage_run_id}/jobs` (`CALLBACK_JOBS`) and polls
+   `CALLBACK_JOB`, which answers a `JobState`. The Platform refuses a closed stage
+   (`STAGE_CLOSED`), a dataset version that is not the run's (`JOB_DATASET_MISMATCH`) and a seal
+   or `spec_sha256` that is not the run's (`SEAL_MISMATCH`). The stored request carries the sealed
+   index, the sealed data card and the sealed snapshot, never the engine's copies.
+2. The runner long-polls `RUNNER_CLAIM`; `204` means no job. A claimed job that is not finished in
+   its `max_seconds` plus `job_claim_margin_seconds` goes back to the queue; after `job_max_claims`
+   claims it finishes as `failed_technical`. A result is taken only for a claimed job.
+3. The runner downloads the dataset version from `RUNNER_DATASET` (only while the job is
+   `running`), computes, and posts a `JobResult` to `RUNNER_RESULT`. The file is deleted when the
+   job ends. A failure in a phase posts `failed_technical` with the error
+   `<ExceptionType> in <phase>`.
+
+**Registry** (`logos_runner/registry`): 14 analysis families in three modules: means (mean
+difference, rank difference, ANOVA, Kruskal, Pearson, Spearman), regression (linear, logistic,
+ordinal, multinomial) and tables (chi-square, Fisher exact, two proportions, McNemar). Each
+family returns an estimate with a 95% interval and its diagnostics. Every family is tested
+against R reference values (`services/runner/tests/fixtures/*_reference.json`).
+
+**Firewall** (`firewall.py`) is the last check before a result leaves. An estimate that rests on
+fewer rows or cells than the card's `min_cell`, or on too few residual degrees of freedom,
+becomes `not_computed`. Every string must be an id from the request, a registry metric or the
+fixed error form, so free text cannot carry a cell out. A result that breaks a rule is not sent;
+the job fails technically.
+
+**Survey design.** The data card may record a survey design (`SurveyDesign`: a weight column, a
+cluster column, strata columns). The profiler only flags possible weight, cluster and strata
+variables (`possible_weight`, `possible_cluster`, `possible_strata`); only a researcher edit at the
+card gate (the `design` field) sets the design. The card Markdown states the design, or the simple
+random sample it assumes. With a design, four families (`SURVEY_FAMILIES` in
+`logos_contract.artifacts`: mean difference, two proportions, linear and logistic regression) are
+estimated by `registry/survey.py`: a weighted model with linearization variance over strata and
+clusters, matched to R `survey` (`svyglm`). Any other family under a design is `not_computed` with
+reason `design_unsupported` (`design_invalid` when the design columns do not fit the data).
+Experiment design keeps a design run on those families: a validator and one prompt sentence are
+both built from `SURVEY_FAMILIES`. The execution run records `sampling` (`survey` or
+`simple_random`) and `results.md` opens with a line that says which one was assumed.
+
+**Dry run.** A `JobRequest` of kind `dry_run` tries the analysis spec before the seal. The Platform
+needs no seal for it, takes the card and snapshot of the case, and never serves the dataset file
+(`JOB_NO_DATASET`, `JOB_HAS_NO_DATASET`). The runner builds a synthetic table from the card
+(`synthetic.py`, `synthesize(card, seed)`), runs the spec on it and returns only whether each row
+runs, with a reason. Experiment design submits a dry run from `critique` (draft plan) and `verify`
+(final plan) when the run has a data card (`steps/dry_run.py`; settings `dry_run`,
+`dry_run_timeout_seconds`). A row that cannot run becomes a code finding with id
+`dry-run-<experiment_id>`: MAJOR for a spec the runner cannot compute (missing variable or levels,
+unsupported family or design, error), MINOR for a size or numeric failure that the synthetic copy
+may not share with the data. A failed, timed-out or refused dry run leaves one MINOR
+`dry-run-unavailable` finding; the step still finishes.
+
+**Recovery bench** (`stages/execution/tests/bench`). A test, not a service: it runs the registry
+and `judge_all` on simulated analyses of three primary rows (one target and two true nulls), per
+family and scenario (`null`, `positive`, `reverse`; `confounded` and `confounded_unadjusted` for
+linear regression; `equivalence` and `survey` for mean difference), and gates the error rates with
+one-sided binomial tests. Seeds are `zlib.crc32("<family>:<scenario>:<i>")`. It is marked `bench`,
+left out of every test tier, and run with `task bench:recovery` (see `docs/testing.md`).
+
+## The seal
+
+When an experiment design stage is accepted, the Platform writes a seal
+(`management/research/seal.py`, table `research_seals`, wire model `Seal`) from the published
+plan, the experiment index, the case and the case's dataset block. The seal records the plan and
+spec hashes, the case version, the dataset snapshot and card hashes and the split mask digest.
+
+The case's `dataset` block (`CaseDataset`) binds a case to one dataset version: version id,
+snapshot hash, data card hash, `storage: platform`. A run without it gets no seal.
+
+A seal is `confirmatory` until a confirmatory seal on the same logical dataset has a finished
+`execute` job that is `done`: the confirmation rows are used up by the first analysis that was
+allowed to look at them.
 
 ## The Platform (`management`)
 
@@ -370,6 +578,45 @@ code per engine: a new stage is configuration. The research flow lives in
 (infra failures are healed so a run reaches its last stage), `pi/` (consultations and applying
 decisions), `engines/` (the engine client and callbacks).
 
+**Evidence rounds.** A send-back out of a stage that published `evidence.records/v1` to another
+stage starts a new round (`ResearchRun.round`, sent to engines as `RunCreateRequest.round`). The
+Platform keys on the schema, never on an engine name. At `max_rounds` (a platform setting,
+default 3) the PI is offered no loop-back target from such a stage, and a researcher send-back
+answers `409 MAX_ROUNDS_REACHED`. A send-back to the same stage, and a rerun, keep the round;
+`iteration` counts every send-back as before.
+
+**Feature report.** Nothing is switched off silently. At startup the Platform logs one warning
+for each feature that configuration leaves off (`feature <key> is <state>: <reason> Fix: <fix>`):
+research engines, the AI PI, the analysis runner and data connections. `GET /system/features`
+(any signed-in user) returns the same list with live checks added: an unreachable engine makes
+`research_engines` degraded, and `evidence_loop` is on only when a stage that outputs
+`evidence.records/v1` has a `loop_back_to`. It also lists each pipeline with its stages and
+whether their engines answer. It never returns an address or a key. `GET /admin/settings/schema`
+returns the JSON Schema and the defaults of the platform settings. Production defaults
+`ENGINES`, `PIPELINES` and `PI_SERVICE` to the full stack.
+
+**Replay.** `POST /projects/{id}/runs/{id}/replay` queues again the stored, sealed request of the
+latest finished `execute` job of each stage run whose result is `done` (superseded stage runs are
+skipped; `RunnerJob.replay_of_job_id` names the source; a source with a replay waiting is not
+queued twice; none answers `409 NOTHING_TO_REPLAY`; an active run answers `409 RUN_NOT_ENDED`). A
+replay never counts as use of the confirmation data: the seal ignores replay jobs. `GET` on the
+same path compares each replay with its source when read: per record, `reproduced` when the job
+status, the split mask and every value of the row agree (floats within a relative 1e-9), else
+`not_reproduced` with one `<path>: <old> -> <new>` line per difference, or `pending`; the item
+carries the replay's result `status`. No stored result or record is rewritten.
+
+**Export.** `GET /projects/{id}/runs/{id}/artifacts/export` streams a zip of an ended run
+(`completed`, `failed`, `stopped`, or `budget_exceeded` without a pipeline, which cannot resume;
+else `409 RUN_NOT_CLOSED`; more than 1 GiB of artifacts answers `409 EXPORT_TOO_LARGE`): every run
+artifact under `stages/<NN>-<stage_key>/` and an `ro-crate-metadata.json` (RO-Crate 1.1, Workflow
+Run Crate terms) with one `File` per artifact (percent-encoded `@id`, sha256, size, schema) and
+one `CreateAction` per stage run. The input dataset appears by version id and sha256 only; its
+bytes are never copied.
+
+**Closing report.** The close consultation lists every artifact of the run. A result with a
+`report` (`pi.report/v1`) is stored on the closing stage run as `report.json` and as `report.md`,
+rendered by code (claims, unsourced claims, the evidence table, attempt counts).
+
 ## Oversight: the AI PI
 
 The Platform asks the PI (`services/oversight`) for the charter, the stage outcome, the failure
@@ -379,12 +626,13 @@ and posts a `ConsultationResult` to the callback.
 - The **PI agent** starts from a briefing and investigates with tools: read artifacts and the lab
   notebook, search literature (OpenAlex), check datasets (Hugging Face Hub), write notes. It ends
   with `decide`.
-- The **Critic agent** answers `stage_review` on another model, with read tools only. It checks
-  charter fit, accepted risks, researcher directives and integrity; it does not re-review the
-  science.
 - **Guards in code** (`guards.py`) check every decision: an allowed action, known ids, an allowed
-  send-back target, a blocked item accepted only as a named known risk, an answer to every
-  serious Critic point, every researcher directive cited, every open obligation named at close.
+  send-back target, a blocked item accepted only as a named known risk,
+  every researcher directive cited, every open obligation named at close.
+  At close every claim is checked against its source: a `result` must be a stored record id, a
+  `ref` quote must be at least four words of the card's abstract (`logos_engine.quotes`), an
+  empirical claim needs a result, and every primary record of the closing stage's latest records
+  needs a claim. Code fills the grades, the evidence table and the counts.
   A violation returns to the agent as an observation. Capability is added as a tool or a guard,
   not as prompt text.
 - The PI never ends a run. With blocking findings and no send-back allowed it accepts with one
@@ -431,17 +679,19 @@ too; their keys arrive with the request.
 
 **Add an output**: name it `<engine_key>.<artifact>/vN`, list it in `output_schemas`, and let a
 later stage read it through `input_schemas` and `ctx.input(schema_id)`. Only the contract's
-`review.findings/v1`, `revision.diff/v1` and `revision.response/v1` may use another prefix. A
+`review.findings/v1`, `revision.diff/v1`, `revision.response/v1` and `evidence.records/v1` may use another
+prefix. A
 change to a published schema is a new version.
 
 ## Configuration and deployment
 
 - **Infrastructure** comes from the environment: each engine reads only `<PREFIX>SERVICE_KEY`,
   `<PREFIX>RUNS_ROOT` and `<PREFIX>PORT`; oversight reads `OVERSIGHT_SERVICE_KEY`,
-  `OVERSIGHT_STORE_DIR`, `OVERSIGHT_HOST`, `OVERSIGHT_PORT`. The Platform's settings are
+  `OVERSIGHT_STORE_DIR`, `OVERSIGHT_HOST`, `OVERSIGHT_PORT`; the runner reads
+  `RUNNER_PLATFORM_URL`, `RUNNER_SERVICE_KEY`, `RUNNER_WORKDIR`. The Platform's settings are
   `management.core.config.Settings`, documented line by line in
   `services/management/.env.example` (production: `deploy/.env.example`).
-- **Behaviour** is not environment: run budgets, revision limits, the PI Critic switch, engine
+- **Behaviour** is not environment: run budgets, revision limits, engine
   settings and model keys are admin settings stored by the Platform (`/admin/settings`,
   `/admin/engines/{key}/settings`, `/admin/models`).
 - **Local stack**: copy `services/management/.env.example` to `.env.local` there, then

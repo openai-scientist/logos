@@ -37,6 +37,10 @@ jobs:
             dockerfile: stages/experiment-design/Dockerfile
           - image: capstone-oversight
             dockerfile: services/oversight/Dockerfile
+          - image: capstone-execution
+            dockerfile: stages/execution/Dockerfile
+          - image: capstone-runner
+            dockerfile: services/runner/Dockerfile
     steps:
       - uses: actions/checkout@v4
         with:
