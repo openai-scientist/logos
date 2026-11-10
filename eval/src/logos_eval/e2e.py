@@ -158,13 +158,14 @@ class Platform:
         problem: str,
         domains: list[str],
         validation_version_id: str | None = None,
+        mode: str = "light",
     ) -> dict[str, Any]:
         body = {
             "problem": problem,
             "intent": INTENT,
             "dataset_version_id": version_id,
             "domains": domains,
-            "interaction_mode": "light",
+            "interaction_mode": mode,
         }
         if validation_version_id is not None:
             body["validation_dataset_version_id"] = validation_version_id
@@ -241,6 +242,20 @@ class Platform:
 # -- the scripted researcher ----------------------------------------------------------------
 
 
+#: The three parts of the student's question that a stated claim carries with it.
+QUESTION_PARTS = ("topic", "question", "why")
+
+
+def claim_params(claim: dict[str, str]) -> dict[str, str]:
+    """The answer of the claim question: the columns and direction of ``claim``, and the three
+    parts of the student's question, each filled from the claim's columns when not given."""
+    params = dict(claim)
+    params.setdefault("topic", f"how {claim['exposure']} relates to {claim['outcome']}")
+    params.setdefault("question", f"is {claim['outcome']} different with {claim['exposure']}?")
+    params.setdefault("why", "the student expects this relation and wants to test it on data")
+    return params
+
+
 def decide(
     gate: dict[str, Any],
     dissent: set[str] | None = None,
@@ -269,7 +284,7 @@ def decide(
             )
     if claim and STATE_CLAIM_WORDS in prompt and STATE_CLAIM_OPTION in options:
         return (
-            {"action": "answer", "option_id": STATE_CLAIM_OPTION, "params": dict(claim)},
+            {"action": "answer", "option_id": STATE_CLAIM_OPTION, "params": claim_params(claim)},
             "state the claim of the student",
         )
     for pinned in (SELECT_SET, LOCK_PLAN):
@@ -304,6 +319,8 @@ class Config:
     dissent: bool = False
     #: The claim of the student (outcome, exposure, direction) that answers the claim question.
     claim: dict[str, str] | None = None
+    #: The interaction mode of the run: ``auto`` lets the Platform route signals into loops.
+    mode: str = "light"
 
 
 @dataclass
@@ -587,7 +604,7 @@ def start(
             record.project_id, f"e2e-{validation_path.stem}-{tag}-validation", validation_path
         )
     run = platform.start_run(
-        record.project_id, version_id, config.problem, config.domains, validation_id
+        record.project_id, version_id, config.problem, config.domains, validation_id, config.mode
     )
     if run.get("pipeline_key") != "dataset_first":
         raise PlatformError(0, "WRONG_PIPELINE", f"the run uses {run.get('pipeline_key')!r}")
@@ -636,6 +653,12 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--poll", type=float, default=10.0, help="seconds between polls")
     parser.add_argument(
+        "--mode",
+        choices=("light", "auto"),
+        default="light",
+        help="interaction mode of the run; auto lets the Platform route signals into loops",
+    )
+    parser.add_argument(
         "--dissent",
         action="store_true",
         help="say no once to the lock and once to the hypothesis selection, each with a typed "
@@ -677,6 +700,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.email,
         dissent=args.dissent,
         claim=claim,
+        mode=args.mode,
     )
     record = Record()
     platform = Platform(args.url, args.origin)

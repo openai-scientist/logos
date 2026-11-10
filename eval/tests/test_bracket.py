@@ -245,11 +245,14 @@ def test_a_small_run_saves_lines_that_score_and_goes_on_after_a_stop(tmp_path):
     ]
     assert len(lines) == 8 and {t["scenario"] for t in lines} == {CLEAN}
     first = lines[0]["records"]
-    assert {"verdict", "planned_verdict", "limited", "legs", "kind", "right_sign"} <= set(first[0])
-    # a confirmed state drops the no-adjustment leg, so it can only limit less than the other
+    fields = {"verdict", "planned_verdict", "base_verdict", "limited", "legs", "kind", "right_sign"}
+    assert fields <= set(first[0])
+    # a confirmed state drops the no-adjustment leg, so it can only limit less than the other; it
+    # has no unconfirmed column, so its product verdict is the verdict of the planned set
     for confirmed, unconfirmed in zip(lines[0::2], lines[1::2], strict=True):
         for a, b in zip(confirmed["records"], unconfirmed["records"], strict=True):
-            assert a["planned_verdict"] == b["planned_verdict"]
+            assert a["base_verdict"] == b["base_verdict"]
+            assert a["planned_verdict"] == a["base_verdict"] and a["unconfirmed_columns"] == []
             assert not a["limited"] or b["limited"]
     out = tmp_path / "bench.jsonl"
     args = ["run", "--out", str(out), "--tables", "2", "--rows", "1500", "--scenarios", CLEAN]
@@ -266,3 +269,14 @@ def test_a_small_run_saves_lines_that_score_and_goes_on_after_a_stop(tmp_path):
 
     assert sorted(same(t) for t in again) == sorted(same(json.loads(s)) for s in saved)
     assert score(again)["groups"][f"{CLEAN}/{CONFIRMED}"]["planted_tables"] == 2
+
+
+def test_a_supported_reverse_or_masked_pair_on_a_null_table_is_no_false_table_of_g1():
+    reverse = _record("r", "reverse", "supported")
+    masked = _record("m", "masked", "supported")
+    nulls = [_line(i, True, [reverse, masked, _record("a", "absent", "x")]) for i in range(100)]
+    planted = [_line(100 + i, False, _planted_records(False)) for i in range(100)]
+    assert bars([*nulls, *planted], CLEAN, binding=True)["G1"]["count"] == 0
+    # positive control: one supported absent pair on the same tables makes each a false table
+    found = [_line(i, True, [reverse, _record("a", "absent", "supported")]) for i in range(100)]
+    assert bars([*found, *planted], CLEAN, binding=True)["G1"]["count"] == 100

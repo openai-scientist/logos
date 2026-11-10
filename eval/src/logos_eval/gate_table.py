@@ -48,8 +48,9 @@ LOG_OR_SUPPORT, LOG_OR_ADHERENCE = -0.6, -0.5
 _SITES = ["Central", "North", "Coast", "Valley"]
 
 #: The generator variants. ``bracket`` adds a full mediator, a collider and a proxy to the table;
-#: ``timing`` adds a masked effect and a reverse-causation pair to the ``bracket`` table.
-BASE, BRACKET, TIMING = "base", "bracket", "timing"
+#: ``timing`` adds a masked effect and a reverse-causation pair to the ``bracket`` table; ``strong``
+#: adds a block of strongly correlated pairs without an effect to the ``timing`` table.
+BASE, BRACKET, TIMING, STRONG = "base", "bracket", "timing", "strong"
 #: The exposure whose whole effect on the numeric outcome runs through ``THERAPY_GAIN``.
 THERAPY, THERAPY_GAIN = "therapy_hours", "therapy_gain"
 #: An exposure with no effect on any outcome; ``LATE_VISITS`` is caused by it and by both outcomes.
@@ -80,6 +81,14 @@ D_THERAPY_GAIN = 0.25
 #: so that its variance is one (the mediator and the proxy) or about 1.2 (the collider).
 LOAD_GAIN, LOAD_COLLIDER_CONTACTS, LOAD_COLLIDER_RECOVERY = 0.8, 0.7, 0.6
 LOAD_COLLIDER_READMITTED, NOISE_COLLIDER, LOAD_PROXY = 0.5, 0.5, 0.8
+#: The ``strong`` variant adds a measured case-mix score that drives five exposures and three
+#: outcome proxies, each with this loading. No exposure of the block affects an outcome of the
+#: block, so the 15 pairs correlate at about 0.64 (loading squared) and are null once the case
+#: mix is adjusted for.
+CASE_MIX = "case_mix"
+STRONG_EXPOSURES = tuple(f"strong_x{i}" for i in range(1, 6))
+STRONG_OUTCOMES = tuple(f"strong_y{i}" for i in range(1, 4))
+LOAD_CASE_MIX = 0.8
 
 
 def _z(values: np.ndarray) -> np.ndarray:
@@ -212,6 +221,36 @@ def _timing_plants(null: bool) -> list[dict[str, Any]]:
     ]
 
 
+def _strong_plants(null: bool) -> list[dict[str, Any]]:
+    """The planted pairs of the ``strong`` variant: those of ``timing`` and, in both worlds, the
+    15 pairs of the block, which have no effect."""
+    note = f"no effect; {CASE_MIX} drives both and the table holds it"
+    return [
+        *_timing_plants(null),
+        *(
+            _plant(f"strong_{x}_{y}", "strong", x, y, 0, note)
+            for x in STRONG_EXPOSURES
+            for y in STRONG_OUTCOMES
+        ),
+    ]
+
+
+def _strong_columns(seed: int, n: int) -> dict[str, np.ndarray]:
+    """The case-mix score and the block that it drives. The generator is not the one of the other
+    columns, so they keep their values."""
+    extra = np.random.default_rng([seed, 41])
+    case = extra.normal(0, 1, n)
+    rest = np.sqrt(1 - LOAD_CASE_MIX**2)
+
+    def driven() -> np.ndarray:
+        return np.round(50 + 10 * (LOAD_CASE_MIX * case + rest * extra.normal(0, 1, n)), 1)
+
+    return {
+        CASE_MIX: np.round(50 + 10 * case, 1),
+        **{name: driven() for name in (*STRONG_EXPOSURES, *STRONG_OUTCOMES)},
+    }
+
+
 def _timing_dose(
     seed: int, sev: np.ndarray, effect: float
 ) -> tuple[np.random.Generator, dict[str, np.ndarray], np.ndarray]:
@@ -268,11 +307,12 @@ def generate(
     outcome) from a second generator, so the base columns keep their values, except the numeric
     outcome and its follow-up, which the mediator moves. ``timing`` adds two more columns (a
     masked dose and a reverse marker) from a third generator, and the dose moves the numeric
-    outcome and its follow-up too."""
-    if variant not in (BASE, BRACKET, TIMING):
+    outcome and its follow-up too. ``strong`` adds the case mix and the block of strongly
+    correlated pairs to the ``timing`` table from a fourth generator, and moves nothing."""
+    if variant not in (BASE, BRACKET, TIMING, STRONG):
         raise ValueError(f"unknown variant {variant!r}")
-    bracket = variant in (BRACKET, TIMING)
-    timing = variant == TIMING
+    bracket = variant in (BRACKET, TIMING, STRONG)
+    timing = variant in (TIMING, STRONG)
     rng = np.random.default_rng(seed)
     n = rows
     effect = 0.0 if null else 1.0
@@ -364,7 +404,11 @@ def generate(
     }
     if bracket:
         table |= bracket_columns
-        truth["plants"] = _timing_plants(null) if timing else _bracket_plants(null)
+        if variant == STRONG:
+            table |= _strong_columns(seed, n)
+            truth["plants"] = _strong_plants(null)
+        else:
+            truth["plants"] = _timing_plants(null) if timing else _bracket_plants(null)
         truth["variant"] = variant
         truth["roles"] = {"mediator": THERAPY_GAIN, "collider": LATE_VISITS, "proxy": PROXY}
     return pd.DataFrame(table), truth

@@ -33,17 +33,17 @@ from logos_contract.artifacts import (
     Summary,
     ValueLabel,
     Variable,
+    claim_key,
 )
 from logos_contract.handoff import AnalysisPlan
 from logos_engine.harness import Actor, Workspace
 from logos_execution.report.judge import (
-    adjustment_legs,
-    apply_adjustment_limit,
     fork_verdict,
     judge,
     main_adjustment,
+    timing_withheld,
 )
-from logos_experiment_design import adjustment, covariates, releases
+from logos_experiment_design import adjustment, covariates, releases, timing
 from logos_experiment_design.families import metric_of
 from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.tools.decision import convention_value
@@ -61,6 +61,7 @@ from logos_eval.gate_table import (
     NUMERIC_OUTCOME,
     THERAPY_GAIN,
 )
+from logos_eval.verdict_limit import adjustment_legs, apply_adjustment_limit
 
 #: The parts of the three-way split the dataset stage draws.
 FRACTIONS = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
@@ -84,18 +85,24 @@ class _Host:
         return None
 
 
-def dictionary_of(frame: pd.DataFrame, exposures: tuple[str, ...]) -> list[dict[str, Any]]:
+def dictionary_of(
+    frame: pd.DataFrame,
+    exposures: tuple[str, ...],
+    outcomes: tuple[str, ...] = (NUMERIC_OUTCOME, BINARY_OUTCOME),
+    before: tuple[str, ...] = _BEFORE,
+) -> list[dict[str, Any]]:
     """The dictionary rows of the generated table, written from what each column means: the
-    background is measured before the exposures, the outcomes and the mediator after them."""
+    background (``before``) is measured before the exposures, the outcomes and the mediator
+    after them."""
     rows = []
     for column in frame.columns:
         if column == KEY_COLUMN:
             role, axis = "key", "unknown"
         elif column in exposures:
             role, axis = "exposure", "concurrent"
-        elif column in (NUMERIC_OUTCOME, BINARY_OUTCOME):
+        elif column in outcomes:
             role, axis = "outcome", "after"
-        elif column in _BEFORE:
+        elif column in before:
             role, axis = "covariate", "before"
         else:
             role, axis = "other", "after"
@@ -113,14 +120,19 @@ def dictionary_of(frame: pd.DataFrame, exposures: tuple[str, ...]) -> list[dict[
     return rows
 
 
-def timing_dictionary(frame: pd.DataFrame, exposures: tuple[str, ...]) -> list[dict[str, Any]]:
+def timing_dictionary(
+    frame: pd.DataFrame,
+    exposures: tuple[str, ...],
+    outcomes: tuple[str, ...] = (NUMERIC_OUTCOME, BINARY_OUTCOME),
+    before: tuple[str, ...] = _BEFORE,
+) -> list[dict[str, Any]]:
     """The dictionary of the table with the time axis as the dataset stage asks it: could any
     exposure have changed this column? An exposure and a mediator (which an exposure changes) are
     ``concurrent``, the background is ``before`` and what the outcome causes or what is measured
     after it is ``after``."""
     return [
         {**row, "time_axis": "concurrent"} if row["column"] in _MEDIATORS else row
-        for row in dictionary_of(frame, exposures)
+        for row in dictionary_of(frame, exposures, outcomes, before)
     ]
 
 
@@ -228,10 +240,18 @@ def _host_answers(frame: pd.DataFrame) -> Iterator[None]:
     original = releases.ask
 
     def ask(ctx: Any, ws: Workspace, calls: list[dict[str, Any]], op: str = "relations"):
-        table = TableAsk(
-            filename="gate_table", recipe=None, calls=[TableCall(op=op, args=a) for a in calls]
-        )
-        return "job-in-memory", answer_screened(held, table)
+        answers: list[dict[str, Any]] = [{}] * len(calls)
+        for (outcome, exposure), positions in releases.grouped_by_roles(ws, op, calls).items():
+            table = TableAsk(
+                filename="gate_table",
+                recipe=None,
+                calls=[TableCall(op=op, args=calls[i]) for i in positions],
+                outcome=outcome,
+                exposure=exposure,
+            )
+            for position, found in zip(positions, answer_screened(held, table), strict=True):
+                answers[position] = found
+        return "job-in-memory", answers
 
     releases.ask = ask  # type: ignore[assignment]
     try:
@@ -346,11 +366,21 @@ def _rule(alpha: float, program: dict[str, Any], margin: float | None) -> dict[s
     }
 
 
-def analyse(frame: pd.DataFrame, rows: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
+def analyse(
+    frame: pd.DataFrame,
+    rows: list[dict[str, Any]],
+    name: str,
+    setup: tuple[Workspace, list[dict[str, Any]], dict[str, dict[str, Any]], str] | None = None,
+    only: frozenset[str] | None = None,
+) -> list[dict[str, Any]]:
     """The verdicts of every claim of ``frame`` under the dictionary ``rows``: one record per
     claim with the exposure, the outcome, the verdict, the estimate, the default covariates and the
-    margin. ``name`` seeds the split. The verdict is the one of the planned set alone."""
-    ws, hypotheses, programs, digest = _setup(frame, rows, name)
+    margin. ``name`` seeds the split. The verdict is the one of the planned set alone. ``setup``
+    is the result of ``_setup`` for the same table, when the caller holds it; ``only`` names the
+    hypothesis ids to judge, so that the multiplicity is that of those claims."""
+    ws, hypotheses, programs, digest = setup or _setup(frame, rows, name)
+    if only is not None:
+        hypotheses = [h for h in hypotheses if h["id"] in only]
     labels = split_labels(len(frame), digest, FRACTIONS, None, frame)
     keep = labels == CONFIRMATION
     card = _card(frame, rows, digest)
@@ -366,6 +396,7 @@ def analyse(frame: pd.DataFrame, rows: list[dict[str, Any]], name: str) -> list[
         plan_hypotheses.append(
             {
                 "id": hid,
+                "claim_key": claim_key(h["exposure"], h["outcome"], DIRECTION),
                 "decision_rule": rule,
                 "interpretation": interpretation(hid, rule, "confirmatory"),
                 "program": {"experiment_id": experiment.experiment_id},
@@ -456,9 +487,15 @@ def analyse_timing(
     )
     put(ws, "robustness", {k: {"forks": []} for k in experiments}, Actor.code)
     plan_hypotheses, robustness, results, records = [], {}, {}, []
+    unconfirmed: dict[str, list[str]] = {}
+    asked_in_order = timing.ranked_columns(ws)
     for h in hypotheses:
         hid = h["id"]
         experiment, forks = experiments[hid], adjustment.comparison_forks(ws, hid)
+        # the fork of the columns whose timing nobody confirmed; a confirmed state has none
+        unconfirmed[hid] = [] if confirmed else timing.unconfirmed_columns(ws, hid)
+        if unconfirmed[hid]:
+            forks = [*forks, *timing.unconfirmed_fork(ws, hid)]
         results[experiment.experiment_id] = {
             **_estimate(experiment, card, frame, keep, cache),
             "hypothesis_id": hid,
@@ -476,6 +513,7 @@ def analyse_timing(
         plan_hypotheses.append(
             {
                 "id": hid,
+                "claim_key": claim_key(h["exposure"], h["outcome"], DIRECTION),
                 "decision_rule": rules[hid],
                 "interpretation": interpretation(hid, rules[hid], "confirmatory"),
                 "program": experiment.model_dump(mode="json"),
@@ -492,6 +530,7 @@ def analyse_timing(
                 for f in forks
             ],
             "timing_confirmed": confirmed,
+            **({"timing_unconfirmed": unconfirmed[hid]} if unconfirmed[hid] else {}),
         }
         result = results[experiment.experiment_id]
         margin, why_none = margins[hid]
@@ -519,13 +558,20 @@ def analyse_timing(
     by_id = {h["id"]: h for h in plan_hypotheses}
     for record, verdict in zip(records, judge(plan, results), strict=True):
         hid = record["hypothesis"]
-        record["planned_verdict"] = verdict["verdict"]
+        record["base_verdict"] = verdict["verdict"]
         record["p_adjusted"] = verdict["p_adjusted"]
         forks = [
             fork_verdict(plan, r, gate=verdict["gate"], adjustment=main_adjustment(verdict))
             for r in results.values()
             if r["kind"] == "fork" and r["hypothesis_id"] == hid
         ]
+        # the product verdict: the planned set, withheld when the unconfirmed columns change it
+        withheld = timing_withheld(plan, verdict, forks)
+        record["planned_verdict"] = withheld or verdict["verdict"]
+        record["unconfirmed_columns"] = unconfirmed[hid]
+        record["withheld"] = withheld
+        # the confirm_timing question reaches every ranked column; the bench reads that list
+        record["asked"] = set(unconfirmed[hid]) <= {r.column for r in asked_in_order}
         apply_adjustment_limit(
             verdict,
             by_id[hid],
@@ -534,7 +580,7 @@ def analyse_timing(
             confirmed,
         )
         record["verdict"] = verdict["verdict"]
-        record["limited"] = verdict["verdict"] != record["planned_verdict"]
+        record["limited"] = verdict["verdict"] != record["base_verdict"]
         record["gaps"] = len(verdict.get("verdict_limit_gaps") or [])
     return records
 

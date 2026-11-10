@@ -546,7 +546,9 @@ def _claim_question() -> dict[str, Any]:
 def test_e2e_the_claim_question_is_answered_with_the_given_claim_and_skipped_without_one() -> None:
     claim = {"outcome": "JobSat", "exposure": "RemoteWork", "direction": "> 0"}
     body, rule = e2e.decide(_claim_question(), None, claim)
-    assert body == {"action": "answer", "option_id": "state", "params": claim}
+    params = body["params"]
+    assert body["option_id"] == "state" and {k: params[k] for k in claim} == claim
+    assert all(params[part].strip() for part in e2e.QUESTION_PARTS)
     assert rule == "state the claim of the student"
     assert e2e.decide(_claim_question())[0] == {"action": "answer", "option_id": "skip"}
     # a claim does not change the answer to any other question

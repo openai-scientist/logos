@@ -1,11 +1,12 @@
-"""The timing bench: how the three-set timing rule of the product performs when the time axis of the
+"""The timing bench: how the three-set timing rule performs when the time axis of the
 dictionary is clean, partly wrong, mostly missing or read the other way. Product code makes every
 choice and every verdict (see ``gate_run.analyse_timing``); no model is called.
 
 For each table and scenario the product picks the planned set (``covariates.apply_defaults``), adds
 its comparison forks (``adjustment.comparison_forks``: no adjustment and the wide set), estimates
 all three sets, judges them (``judge.judge``, ``judge.fork_verdict``) and limits the verdict by the
-sets (``judge.apply_adjustment_limit``). The table is the ``timing`` variant of the gate table: the
+sets (``verdict_limit.apply_adjustment_limit``; the owner cancelled that limit on 2026-11-05, so
+only this bench applies it). The table is the ``timing`` variant of the gate table: the
 ``bracket`` variant plus a masked effect and a reverse-causation pair, which are report only.
 
 ``python -m logos_eval.bracket run --out FILE.jsonl --tables N --first-seed S`` saves one JSON line
@@ -125,16 +126,22 @@ def run_tables(
     first_seed: int = FIRST_SEED,
     scenarios: tuple[str, ...] = SCENARIOS,
     done: frozenset[tuple[int, bool, str, str]] = frozenset(),
+    null_offset: int = NULL_OFFSET,
+    states: tuple[str, ...] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """The scored claims of each analysis, one table at a time: for each index a planted table (seed
     ``first_seed + i``) and a null table (``NULL_OFFSET`` above), each read with every scenario's
     dictionary in every state of the scenario. An analysis in ``done`` (seed, null, scenario,
-    state) is not run again."""
+    state) is not run again. ``null_offset`` is the gap between the two seed ranges, and ``states``
+    keeps only the analyses in those states."""
     for i in range(count):
-        for first, null in ((first_seed, False), (first_seed + NULL_OFFSET, True)):
+        for first, null in ((first_seed, False), (first_seed + null_offset, True)):
             seed = first + i
             left = [
-                (s, st) for s in scenarios for st in STATES[s] if (seed, null, s, st) not in done
+                (s, st)
+                for s in scenarios
+                for st in STATES[s]
+                if (seed, null, s, st) not in done and (states is None or st in states)
             ]
             if not left:
                 continue
@@ -205,7 +212,11 @@ def bars(tables: list[dict[str, Any]], scenario: str, binding: bool) -> dict[str
     confounded = _records(planted, False, CONFOUNDED)
     collider = _records(tables, None, COLLIDER)
     mediated = _records(planted, False, MEDIATED)
-    false_tables = sum(any(r["verdict"] == SUPPORTED for r in t["records"]) for t in nulls)
+    # The bars file leaves the masked-effect and reverse-causation pairs out of every bar, G1 too.
+    false_tables = sum(
+        any(r["verdict"] == SUPPORTED and r["kind"] not in (MASKED, REVERSE) for r in t["records"])
+        for t in nulls
+    )
     g2_min = G2_MIN[scenario]
     scored = [r for t in tables for r in t["records"] if r["kind"] is not None]
     masked, reverse = _records(planted, False, MASKED), _records(planted, False, REVERSE)
@@ -348,7 +359,15 @@ def _run(args: argparse.Namespace) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     count = len(saved)
     with args.out.open("a", encoding="utf-8") as out:
-        for line in run_tables(args.tables, args.rows, args.first_seed, scenarios, done):
+        for line in run_tables(
+            args.tables,
+            args.rows,
+            args.first_seed,
+            scenarios,
+            done,
+            args.null_offset,
+            tuple(args.states) if args.states else None,
+        ):
             out.write(json.dumps(line, default=str) + "\n")
             out.flush()
             count += 1
@@ -376,6 +395,13 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--first-seed", type=int, default=FIRST_SEED, help="seed of the first table")
     run.add_argument("--rows", type=int, default=ROWS, help="rows of a generated table")
     run.add_argument("--scenarios", nargs="+", choices=SCENARIOS, help="only these scenarios")
+    run.add_argument("--states", nargs="+", choices=(CONFIRMED, UNCONFIRMED), help="only these")
+    run.add_argument(
+        "--null-offset",
+        type=int,
+        default=NULL_OFFSET,
+        help="seed gap between the planted and the null tables",
+    )
     run.set_defaults(handler=_run)
     score_parser = commands.add_parser("score", help="print the bars of the saved analyses")
     score_parser.add_argument("files", type=Path, nargs="+", help="partial JSONL files to merge")
