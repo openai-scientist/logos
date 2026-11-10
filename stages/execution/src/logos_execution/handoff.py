@@ -90,6 +90,22 @@ def all_results(ws: Workspace) -> dict[str, dict[str, Any]]:
     return found
 
 
+def failed_doubts(ws: Workspace, results: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """A result for each data-doubt fork of the plan that has none in ``results``: a gap with the
+    reason the workspace holds (the error of its entry, why it was not derived, or that it was not
+    posted), so a fork that failed does not vanish from the bundle and the results. It blocks
+    nothing."""
+    envelope, skipped = mapping(ws, "envelope"), mapping(ws, "skipped").get("envelope")
+    found: dict[str, dict[str, Any]] = {}
+    for slot in programs.slots(plan_of(ws), sensitivity=True):
+        if slot.kind != programs.DATA_DOUBT or slot.entry_id in results:
+            continue
+        entry = envelope.get(slot.entry_id) or {}
+        reason = entry.get("error") or entry.get("not_derived") or skipped or "it was not posted"
+        found[slot.entry_id] = programs.failed_twice(slot, str(reason))
+    return found
+
+
 def candidate_result(card: dict[str, Any]) -> dict[str, Any]:
     """The program-result shape of a candidate's confirming test, for its record."""
     test = (card.get("confirmation") or {}).get("test") or {}
@@ -203,7 +219,8 @@ def unconfirmed_of(ws: Workspace) -> tuple[list[Unconfirmed], dict[str, dict[str
 
 def build_bundle(ws: Workspace) -> EvidenceBundle:
     plan, snapshot, lock = plan_of(ws), snapshot_of(ws), lock_of(ws)
-    results, dry_runs = all_results(ws), mapping(ws, "dry_runs")
+    posted, dry_runs = all_results(ws), mapping(ws, "dry_runs")
+    results = {**posted, **failed_doubts(ws, posted)}
     found, _ = candidates_of(ws)
     package = package_of(ws)
     bundle = assemble_bundle(

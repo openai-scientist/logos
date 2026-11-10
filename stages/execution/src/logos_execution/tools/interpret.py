@@ -28,6 +28,7 @@ from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, cur
 from pydantic import BaseModel, Field
 
 from logos_execution import programs
+from logos_execution.report.claims import held_claim_of
 from logos_execution.report.dominance import CAUSAL_WORDS
 from logos_execution.story import build_story
 from logos_execution.workspace import listing, mapping, plan_of, put
@@ -50,9 +51,11 @@ MAX_RECORDS = 60
 SYSTEM_PROMPT = f"""\
 You read the main results of a locked study after they were opened. For each hypothesis of the
 task you name the competing explanations of its result and the test that tells each from the
-others. The task gives, for each hypothesis, its statement, its claim type, the verdict and the
-grade that code decided, the facts you may quote, and the records you may cite. The researcher may
-also have named reasons for a result opposite to the prediction: the task lists them as items.
+others. The task gives, for each hypothesis, its statement, its claim type (the claim the locked
+plan lets the text state: the researcher's claim, or a lower one when the plan's ceiling holds it
+down), the verdict and the grade that code decided, the facts you may quote, and the records you
+may cite. The researcher may also have named reasons for a result opposite to the prediction: the
+task lists them as items.
 
 Rules, all checked by code:
 - Answer by calling finish with readings (one for each hypothesis of the task) and premortem (one
@@ -155,11 +158,18 @@ def facts_of(ws: Workspace) -> dict[str, dict[str, Any]]:
     return found
 
 
+def held_mains(ws: Workspace) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """``mains`` with each hypothesis carrying the claim the locked plan lets its text state (its
+    claim type, or the plan's ceiling when that is lower), so the task and the check agree."""
+    plan = plan_of(ws)
+    return [({**h, "claim_type": held_claim_of(plan, h)}, v) for h, v in mains(ws)]
+
+
 def task_of(ws: Workspace, nonce: str) -> dict[str, Any]:
     """What the model reads. Text that came from a model or from the data is framed."""
     records, facts = records_of(ws), facts_of(ws)
     hypotheses = []
-    for hypothesis, verdict in mains(ws):
+    for hypothesis, verdict in held_mains(ws):
         hid = hypothesis["id"]
         own = [
             {"id": rid, "kind": r["kind"], "text": frame(r["text"], nonce)}
@@ -258,7 +268,7 @@ def answer_problems(
 
 
 def _problems(ws: Workspace, answer: _Answer) -> list[str]:
-    hypotheses = [h for h, _ in mains(ws)]
+    hypotheses = [h for h, _ in held_mains(ws)]
     return answer_problems(
         answer, hypotheses, records_of(ws), facts_of(ws), list(plan_of(ws).premortem)
     )

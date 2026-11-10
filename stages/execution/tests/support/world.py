@@ -63,7 +63,6 @@ PILOT = {
     "measure": "nominal",
     "missing_values": [],
     "role": "other",
-    "time_axis": "before",
 }
 
 

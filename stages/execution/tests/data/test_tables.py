@@ -120,6 +120,28 @@ def test_the_labels_of_a_split_by_unit_keep_every_unit_in_one_part(clustered_csv
     assert crossing_gap(frame, by_row) is not None
 
 
+def test_the_labels_leave_out_the_outcomes_the_dataset_stage_left_out(tmp_path):
+    rng = np.random.default_rng(2)
+    base = pd.DataFrame(
+        {
+            "a": rng.normal(size=600).round(3),
+            "b": rng.normal(size=600).round(3),
+            "y": rng.integers(0, 9, 600),
+        }
+    )
+    copies = base.iloc[:20].assign(y=lambda d: d["y"] + 1)
+    path = tmp_path / "copies.csv"
+    pd.concat([base, copies], ignore_index=True).to_csv(path, index=False)
+    plain = _snapshot([])
+    fractions = plain.split["fractions"]
+    named = plain.model_copy(update={"split": {**plain.split, "outcomes": ["y"]}})
+    frame = load_primary(path, "copies.csv", named)
+    labels = part_labels(frame, named)
+    expected = split_labels(len(frame), SHA, fractions, None, frame, ["y"])
+    assert mask_digest(labels) == mask_digest(expected)
+    assert mask_digest(labels) != mask_digest(part_labels(frame, plain))  # positive control
+
+
 def test_the_scan_reads_the_unit_column_the_split_named(clustered_csv):
     frame = load_primary(clustered_csv, "clustered.csv", _snapshot([]))
     assert unit_column(frame) is None  # found as before: no column is named like an id and repeats

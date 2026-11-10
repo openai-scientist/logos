@@ -19,6 +19,7 @@ from logos_contract.handoff import AnalysisPlan
 from scipy.stats import beta
 
 from logos_execution.report.claims import FailedMust
+from logos_execution.report.flags import NEXT_STEP_FLAGS
 
 #: The names other report modules import; the rule itself lives in ``logos_analysis.verdict``.
 _direction = direction_of
@@ -35,37 +36,8 @@ def p_text(p: float) -> str:
 
 HOLM = "Holm across the family of {n} hypotheses adjusts this p value"
 NO_ADJUSTMENT = "judged by its own p value, with no Holm adjustment"
-#: A flag that changes a ``write_paper`` next step, strongest first, with the step and the reason.
-#: A negative control outcome that the exposure should not touch is associated with it, so the
-#: design carries a bias that a new test of the same design would repeat: the plan changes. A fork
-#: that reaches another verdict shows that the answer depends on an analysis choice; choosing the
-#: choice by its result would add a path, so the locked plan is tested again on new rows.
-_FLAG_NEXT_STEP = (
-    (
-        "negative_control_associated",
-        "revise_plan",
-        "the negative control outcome is associated with the exposure, so the design carries a "
-        "bias that a new test of the same design would repeat",
-    ),
-    (
-        "bad_diagnostic",
-        "revise_plan",
-        "a model diagnostic is bad, so the model of the plan does not fit these data and a new "
-        "test of the same model would repeat the misfit",
-    ),
-    (
-        "not_robust",
-        "replicate",
-        "a robustness fork reaches another verdict, so the answer depends on an analysis choice "
-        "that only a new test of the locked plan on new rows can settle",
-    ),
-    (
-        "permutation_disagrees",
-        "replicate",
-        "the permutation p value and the model p value reach different sides of alpha, so the "
-        "model's p value is not trusted until new rows confirm it",
-    ),
-)
+#: A flag that changes a ``write_paper`` next step, strongest first (see ``report.flags``).
+_FLAG_NEXT_STEP = NEXT_STEP_FLAGS
 
 
 #: The flag for a result that moves with the adjustment set. It is a comparison, never the
@@ -505,8 +477,16 @@ def _plan_fork(plan: AnalysisPlan, hid: str, experiment_id: str) -> Mapping[str,
 
 
 def _is_comparison(plan: AnalysisPlan, result: Mapping[str, Any]) -> bool:
+    """Whether a fork compares adjustment sets: a comparison fork code added, or any fork that
+    adjusts for another set of covariates than its main program. An answer that changes with the
+    adjustment set shows that the result depends on the adjustment, which ``adjustment_dependent``
+    reports; it is not a fragile analysis choice, so such a fork never raises ``not_robust``."""
     fork = _plan_fork(plan, result["hypothesis_id"], result["experiment_id"])
-    return bool(fork and fork.get(COMPARISON))
+    if not fork:
+        return False
+    main = _hypotheses(plan)[result["hypothesis_id"]]["program"]
+    covariates = set((fork.get("program") or {}).get("covariates") or [])
+    return bool(fork.get(COMPARISON)) or covariates != set(main.get("covariates") or [])
 
 
 def adjustment_comparisons(
@@ -521,19 +501,39 @@ def adjustment_comparisons(
     ]
 
 
+#: The comparison fork that takes every covariate out (named by the experiment design stage). Its
+#: estimate differs from the planned one whenever the covariates confound, which is why they are in
+#: the plan, so it shows the confounding the planned set removes and never costs a grade point.
+NO_ADJUSTMENT_FORK = "no_adjustment"
+
+
+def _flip_comparisons(
+    plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
+) -> list[tuple[str, Mapping[str, Any]]]:
+    """The comparison forks of ``hid`` that can cost a point for another answer: every comparison
+    fork with a result except ``no_adjustment``."""
+    return [
+        (n, r) for n, r in adjustment_comparisons(plan, hid, results) if n != NO_ADJUSTMENT_FORK
+    ]
+
+
 def depends_on_adjustment(
     main_result: Mapping[str, Any] | None,
     comparisons: Sequence[tuple[str, Mapping[str, Any]]],
+    sesoi: float | None = None,
 ) -> bool:
     """Whether a computed comparison fork has an estimate outside the interval of the planned set.
     A change of sign inside that interval is noise around zero, and a change of sign against an
     interval that excludes zero lies outside it. A fork or a main program without an estimate is
-    no evidence either way."""
+    no evidence either way. A fork whose interval lies wholly inside the margin (``-sesoi`` to
+    ``sesoi``) while the planned interval does too does not count: both sets say the difference
+    is smaller than the margin, so the answer does not change with the adjustment."""
     main = (main_result or {}).get("estimate")
     if main is None:
         return False
     return any(
         not main["ci_low"] <= other["value"] <= main["ci_high"]
+        and not both_inside_margin(main, other, sesoi)
         for other in (result.get("estimate") for _, result in comparisons)
         if other is not None
     )
@@ -543,9 +543,9 @@ def other_sign_forks(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> list[str]:
     """The names of the comparison forks of ``hid`` whose estimate has the other sign than the
-    planned one, except a fork whose interval lies inside the margin with the planned interval. A
-    fork outside the planned interval is already the ``adjustment_flips`` flag, so the caller
-    counts these only when that flag is absent."""
+    planned one, except a fork whose interval lies inside the margin with the planned interval and
+    the ``no_adjustment`` fork. A fork outside the planned interval is already the
+    ``adjustment_flips`` flag, so the caller counts these only when that flag is absent."""
     hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
     main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
     planned = main.get("estimate")
@@ -554,7 +554,7 @@ def other_sign_forks(
     sesoi = hypothesis["program"].get("sesoi")
     return [
         name
-        for name, result in adjustment_comparisons(plan, hid, results)
+        for name, result in _flip_comparisons(plan, hid, results)
         if (other := result.get("estimate")) is not None
         and other["value"] * planned["value"] < 0
         and not both_inside_margin(planned, other, sesoi)
@@ -578,7 +578,8 @@ def adjustment_flip_note(
     the planned set (the other sign, or the same sign and further out): the planned set and each
     such fork with their covariates, estimates and intervals, and the advice that the planned
     result may not hold. None when no fork lies outside, or when every fork that does keeps its
-    interval inside the margin with the planned interval. Every number comes from the results."""
+    interval inside the margin with the planned interval. The ``no_adjustment`` fork is left out:
+    it shows the confounding the planned set removes. Every number comes from the results."""
     hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
     main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
     planned = main.get("estimate")
@@ -591,9 +592,8 @@ def adjustment_flip_note(
     }
     outside = [
         (name, result["estimate"])
-        for name, result in adjustment_comparisons(plan, hid, results)
-        if depends_on_adjustment(main, [(name, result)])
-        and not both_inside_margin(planned, result["estimate"], hypothesis["program"].get("sesoi"))
+        for name, result in _flip_comparisons(plan, hid, results)
+        if depends_on_adjustment(main, [(name, result)], hypothesis["program"].get("sesoi"))
     ]
     if not outside:
         return None
@@ -617,13 +617,11 @@ def adjustment_flip_note(
 
 
 def verdict_moves(main_verdict: str, comparisons: Sequence[Mapping[str, Any]]) -> bool:
-    """Whether a comparison fork that computed says an effect beyond the margin exists when the
-    planned set says it does not, or the reverse."""
-    beyond = {"supported", "contradicted"}
-    return any(
-        c["verdict"] != "not_computed" and (c["verdict"] in beyond) != (main_verdict in beyond)
-        for c in comparisons
-    )
+    """Whether a comparison fork that computed places the effect elsewhere against the margin than
+    the planned set: beyond it on the predicted side, beyond it on the other side, inside it, or
+    across it. ``trivial`` and ``equivalent`` both place the effect inside the margin, so they
+    agree. A comparison on another scale is read by its sign alone, as ``_disagrees`` does."""
+    return any(c["verdict"] != "not_computed" and _disagrees(c, main_verdict) for c in comparisons)
 
 
 #: The kind of the comparison fork that adds every unconfirmed impact column to the planned set, and
@@ -768,11 +766,13 @@ def _scale_transforms(program: Mapping[str, Any], main: Mapping[str, Any]) -> li
 
 
 def _disagrees(fork: Mapping[str, Any], main_verdict: str) -> bool:
-    """Whether a computed fork reaches another conclusion. A fork on another scale has no margin,
-    so it can only say that an effect has the predicted sign, the opposite sign or is not shown;
-    it is compared with its main program on that alone."""
+    """Whether a computed fork reaches another conclusion. On the scale of the main program, a fork
+    disagrees only when its verdict places the effect elsewhere against the margin: ``trivial``
+    and ``equivalent`` both say the effect is smaller than the margin, so they agree. A fork on
+    another scale has no margin, so it can only say that an effect has the predicted sign, the
+    opposite sign or is not shown; it is compared with its main program on that alone."""
     if not fork.get("own_scale"):
-        return fork["verdict"] != main_verdict
+        return not same_margin_claim(fork["verdict"], main_verdict)
     main_says = _WITHOUT_MARGIN.get(main_verdict, main_verdict)
     says = _WITHOUT_MARGIN.get(fork["verdict"], fork["verdict"])
     if main_says == _AN_EFFECT:  # a real effect inside the margin: its sign is not in the verdict
@@ -847,8 +847,12 @@ def flags(
 ) -> list[str]:
     """The flags of one hypothesis. ``forks`` are verdicts from ``fork_verdict`` and
     ``negative_control`` is the control program's result; entries of another hypothesis are
-    ignored. A flag never changes the verdict. A comparison fork (a set of covariates that code
-    adds) raises no ``not_robust``; ``depends_on_adjustment`` reads it. A fork that was not
+    ignored. A flag never changes the verdict. ``not_robust`` is raised by a fork whose verdict
+    places the effect elsewhere against the margin than the main verdict, not by a fork that only
+    names the same place with another word (``trivial`` against ``equivalent``). A comparison
+    fork (a set of covariates that code adds, or any fork with another set of covariates than its
+    main program) raises no ``not_robust``;
+    ``depends_on_adjustment`` reads it. A fork that was not
     computed is no evidence either way, so it does not raise ``not_robust``. The permutation p
     cannot be below the result's ``permutation_floor``; when that is not below alpha, the two p
     values cannot be compared and ``permutation_disagrees`` is not raised."""

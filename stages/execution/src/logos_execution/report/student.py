@@ -15,6 +15,7 @@ from logos_contract.artifacts.evidence import CERTAINTY, CERTAINTY_OF_GRADE
 from logos_contract.handoff import AnalysisPlan, EvidenceBundle
 
 from logos_execution.report.bundle import METHOD_VERSION
+from logos_execution.report.claims import held_claim_of
 from logos_execution.report.contribution import contribution
 from logos_execution.report.grade import _GRADES
 from logos_execution.report.render import _PLAIN_VERDICT, ASSOCIATION_NOTE, _table, fmt
@@ -136,7 +137,7 @@ def summary_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
     lines = ["## Summary of findings", ""]
     lines += _table(_HEADER, summary_rows(bundle, plan))
     lines += ["", _how_certainty_is_computed(), ""]
-    if any(h.get("claim_type") != "causal" for h in plan.hypotheses):
+    if any(held_claim_of(plan, h) != "causal" for h in plan.hypotheses):
         lines += [ASSOCIATION_NOTE, ""]
     for entry in bundle.deviation_log:
         if entry.get("kind") == METHOD_VERSION:

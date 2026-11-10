@@ -11,7 +11,8 @@ UNCONFIRMED = {"timing_unconfirmed": ["tenure", "income"]}
 
 @pytest.fixture(autouse=True)
 def _fit_snapshot(monkeypatch):
-    fit = s.snapshot().model_copy(update={"fitness": "fit", "fitness_reasons": []})
+    fit = s.snapshot()
+    assert not fit.findings and not fit.pair_fitness
     monkeypatch.setattr(judging, "snapshot_of", lambda _ws: fit)
 
 

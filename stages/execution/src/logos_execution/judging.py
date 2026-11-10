@@ -25,7 +25,13 @@ from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
 from logos_execution.report.certainty_words import cell_key
-from logos_execution.report.claims import assumption_notes, data_limits, failed_musts
+from logos_execution.report.claims import (
+    assumption_notes,
+    ceiling_notes,
+    ceiling_of,
+    data_limits,
+    failed_musts,
+)
 from logos_execution.report.evalue import COMMON_OUTCOME, Contrast, confounding_evalue
 from logos_execution.report.grade import (
     UNCONFIRMED_LABEL_NOTE,
@@ -360,7 +366,9 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
             verdict["alpha"],
         )
         if depends_on_adjustment(
-            results.get(verdict["experiment_id"]), adjustment_comparisons(plan, hid, results)
+            results.get(verdict["experiment_id"]),
+            adjustment_comparisons(plan, hid, results),
+            (hypothesis_of(plan, hid) or {}).get("program", {}).get("sesoi"),
         ) or verdict_moves(
             verdict["verdict"],
             [f for f in forks if f["hypothesis_id"] == hid and f.get(COMPARISON)],
@@ -401,6 +409,8 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
             rare=rare,
         )
         verdict["identification"] = identification(verdict["confounding_sensitivity"])
+        if ceiling := ceiling_of(plan, verdict["hypothesis_id"]):
+            verdict["claim_ceiling"] = ceiling
     mains = {v["experiment_id"] for v in verdicts}
     grades: dict[str, Any] = {}
     for verdict in [*verdicts, *forks, *validations]:
@@ -434,6 +444,7 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
                 *limits,
                 *assumption_notes(snapshot, hypothesis),
                 *_assumed(plan, verdict, forks),
+                *ceiling_notes(hypothesis.get("claim_type", ""), verdict.get("claim_ceiling")),
             ]
             if verdict["experiment_id"] in mains
             else (),
@@ -526,6 +537,7 @@ def derive(ctx: RunContext, ws: Workspace) -> None:
         validate_externally(ctx, ws)
     if ws.get("evalues") is None:  # the last object ``judge_results`` saves
         branches.record_fallbacks(ws, handoff.all_results(ws))
+        branches.record_separation_merges(ws, handoff.all_results(ws))
         judge_results(ws, exposure_contrasts(ctx, ws))
     label_not_fresh(ctx, ws)
     if ws.get("replicator") is None:

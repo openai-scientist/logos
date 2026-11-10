@@ -44,6 +44,13 @@ def sparse_threshold(plan: AnalysisPlan) -> int | None:
     return None if entry is None else int(entry["threshold"])
 
 
+def separation_rows(plan: AnalysisPlan) -> int | None:
+    """The rows under which a level of a categorical covariate is merged when a fit separates,
+    when the plan registers that branch."""
+    entry = _registered(plan, BranchSignal.separation)
+    return None if entry is None else int(entry["threshold"])
+
+
 def freedman_lane_registered(plan: AnalysisPlan) -> bool:
     """Whether the plan registers the Freedman-Lane test as a robustness analysis."""
     return _registered(plan, BranchSignal.linear_with_covariates) is not None
@@ -275,6 +282,28 @@ def merged(ws: Workspace, entry_id: str, program: IndexedExperiment) -> IndexedE
         return program
     extra = [Transform.model_validate(t) for t in chosen]
     return program.model_copy(update={"transforms": [*program.transforms, *extra]})
+
+
+def record_separation_merges(ws: Workspace, results: Mapping[str, Mapping[str, Any]]) -> None:
+    """Record the separation branch for each result fitted again after its rare covariate levels
+    were merged. A plan with no tree entry for it merges nothing, so it records nothing."""
+    entry = _registered(plan_of(ws), BranchSignal.separation)
+    if entry is None:
+        return
+    seen = {(b["signal"], b["experiment_id"]) for b in listing(ws, LOG)}
+    for experiment_id, result in results.items():
+        columns = result.get("separation_merged")
+        if columns and (BranchSignal.separation.value, experiment_id) not in seen:
+            _record(
+                ws,
+                BranchSignal.separation,
+                experiment_id,
+                result["hypothesis_id"],
+                entry["branch"],
+                APPLIED,
+                f"the fit separated, so the rare levels of {', '.join(columns)} were merged and "
+                "the program's family was fitted again",
+            )
 
 
 def record_fallbacks(ws: Workspace, results: Mapping[str, Mapping[str, Any]]) -> None:

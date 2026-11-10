@@ -4,11 +4,13 @@ code confirm the candidates on rows the scan never saw. All of them wait for the
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any
 
 from logos_contract.actions import CATALOGUE
 from logos_contract.artifacts import DataCard, IndexedExperiment
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_contract.handoff_dataset import NO_TIMELINE, Timeline
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import (
@@ -36,7 +38,6 @@ from logos_execution.data.subgroups import (
     modifier_timing,
     prior_tests,
     subgroup_scan,
-    time_axes,
 )
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
@@ -89,14 +90,17 @@ def _explore(ctx: RunContext, args: ExploreArgs) -> dict[str, Any]:
     if len(modifiers) > limits.explore_max_modifiers:
         return refuse(f"a procedure takes at most {limits.explore_max_modifiers} modifiers")
     main = programs.main_program(plan, args.hypothesis_id)
-    axes = time_axes(snapshot_of(ws).dictionary)
+    timeline = snapshot_of(ws).timeline or NO_TIMELINE
     ledger = listing(ws, "ledger")
     index = len(ledger)
     try:
         found = held(ctx, ws)
         if not modifiers:
             modifiers = _categorical_covariates(
-                main, card_for(ctx, ws, args.hypothesis_id, []), limits.explore_max_modifiers, axes
+                main,
+                card_for(ctx, ws, args.hypothesis_id, []),
+                limits.explore_max_modifiers,
+                timeline,
             )
             if not modifiers:
                 return refuse(
@@ -122,7 +126,7 @@ def _explore(ctx: RunContext, args: ExploreArgs) -> dict[str, Any]:
         limits.explore_permutations,
         base_seed(lock_of(ws)) + LEDGER_OFFSET + index,
         max_failed_share=limits.explore_max_failed_share,
-        axes=axes,
+        timeline=timeline,
         prior_scans=prior_tests(load_views(ctx), PROCEDURE, lock_of(ws).split_digest),
     )
     if "refused" in entry:
@@ -149,7 +153,7 @@ def _categorical_covariates(
     main: IndexedExperiment,
     card: DataCard,
     most: int,
-    axes: Mapping[str, str | None] | None = None,
+    timeline: Timeline = NO_TIMELINE,
 ) -> list[str]:
     """The covariates of the main program that the card describes with levels and that are not its
     exposure, outcome, a population filter or a column measured after the exposure, the first
@@ -160,8 +164,8 @@ def _categorical_covariates(
         for name in main.covariates
         if name not in used
         and (described := card.variable(name)) is not None
-        and described.measure != "scale"
-        and modifier_timing(main, axes or {}, name)[0] != "after"
+        and described.measure not in NUMERIC_MEASURES
+        and modifier_timing(main, timeline, name)[0] != "after"
     ]
     return found[:most]
 

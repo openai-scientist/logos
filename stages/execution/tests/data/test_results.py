@@ -29,14 +29,7 @@ def test_a_failed_permutation_fit_is_counted_apart_and_not_as_not_extreme(monkey
 
 
 def test_every_permutation_fit_failing_gives_no_permutation_p(monkeypatch):
-    real = results.estimate_program
-    calls = {"n": 0}
-
-    def fails_after_the_observed_fit(analysis):
-        calls["n"] += 1
-        return real(analysis) if calls["n"] == 1 else "no fit"
-
-    monkeypatch.setattr(results, "estimate_program", fails_after_the_observed_fit)
+    monkeypatch.setattr(results, "estimate_program", lambda analysis: "no fit")
     result = program_result(
         program(), survey_card(), survey(effect=0.8), ALL, seed=3, permutation_k=10
     )

@@ -18,6 +18,7 @@ from logos_contract.handoff import (
     LaneCandidate,
     Lock,
 )
+from logos_contract.handoff_dataset import Finding, PairDimension, PairFitness
 from pydantic import ValidationError
 
 from logos_execution import handoff, names
@@ -316,6 +317,22 @@ def test_each_gate_is_set_from_the_record_it_names(done):
     assert gate(silent, "QG09").status == "failed"
 
 
+def _repeated_rows_pair() -> PairFitness:
+    ok = PairDimension(status="ok")
+    return PairFitness(
+        exposure="group",
+        outcome="y",
+        timing=ok,
+        measurement=ok,
+        sample_strength=ok,
+        missing=ok,
+        positivity=ok,
+        cluster=PairDimension(status="limited", reason="rows of one unit repeat"),
+        generalisation=ok,
+        claim_ceiling="association",
+    )
+
+
 def test_the_conditions_hold_the_limits_of_the_plan_and_of_the_data(done):
     _, ws = done
     plan, lock, snapshot, bundle, record = parts(ws)
@@ -328,7 +345,7 @@ def test_the_conditions_hold_the_limits_of_the_plan_and_of_the_data(done):
     package = built(
         ws,
         plan=plan.model_copy(update={"hypotheses": hypotheses}),
-        snapshot=snapshot.model_copy(update={"fitness_reasons": ["rows of one unit repeat"]}),
+        snapshot=snapshot.model_copy(update={"pair_fitness": [_repeated_rows_pair()]}),
     )
     conditions = package.quality.assurance.conditions
     assert "rows of one unit repeat" in conditions
@@ -381,7 +398,7 @@ def saved(folder: Path, name: str, cls):
 @pytest.mark.live
 @pytest.mark.skipif(not SAVED, reason="LOGOS_SAVED_RUNS names the folder of the saved runs")
 def test_every_saved_run_builds_a_package_that_passes_the_check():
-    """The saved runs of ``plans/evidence``: each one with all four objects in the current shape."""
+    """The runs under ``LOGOS_SAVED_RUNS``: each with all four objects in the current shape."""
     found = 0
     for folder in sorted(Path(SAVED or ".").glob("**/objects")):
         plan = saved(folder, "experiment_design.plan", AnalysisPlan)
@@ -402,10 +419,10 @@ def test_every_saved_run_builds_a_package_that_passes_the_check():
 @pytest.mark.live
 @pytest.mark.skipif(not SAVED, reason="LOGOS_SAVED_RUNS names the folder of the saved runs")
 def test_the_clinic_run_states_its_exploratory_hypotheses_as_tested_and_exploratory():
-    """On ``t48/full-clinic_followup`` the plan labels H1 and H2 exploratory and the execution
+    """On the saved clinic follow-up run the plan labels H1 and H2 exploratory and the execution
     stage judged both: the package gives each an exploratory analysis and run phase, a secondary
     priority and a stated verdict, so a reader reads them neither as confirmatory nor untested."""
-    folder = Path(SAVED or ".") / "t48" / "full-clinic_followup" / "objects"
+    folder = next(Path(SAVED or ".").glob("**/full-clinic_followup/objects"))
     plan = saved(folder, "experiment_design.plan", AnalysisPlan)
     bundle = saved(folder, "execution.bundle", EvidenceBundle)
     lock = saved(folder, "experiment_design.lock", Lock)
@@ -526,17 +543,13 @@ def test_the_recorded_split_seed_is_the_seed_of_the_draw(done):
 def test_a_column_of_personal_data_marks_the_data_as_personal(done):
     _, ws = done
     snapshot = snapshot_of(ws)
-    flagged = snapshot.model_copy(
-        update={
-            "profile": {
-                **snapshot.profile,
-                "anomalies": [
-                    *snapshot.profile.get("anomalies", []),
-                    {"id": "possible_pii:contact", "kind": "possible_pii", "columns": ["contact"]},
-                ],
-            }
-        }
+    pii = Finding(
+        id="possible_pii:contact",
+        check_id="possible_pii",
+        category="conformance",
+        columns=["contact"],
     )
+    flagged = snapshot.model_copy(update={"findings": [*snapshot.findings, pii]})
     assert not any(d.personal_data for d in built(ws).provenance.data)
     assert any(d.personal_data for d in built(ws, snapshot=flagged).provenance.data)
 
@@ -642,6 +655,20 @@ def test_table_one_is_in_the_descriptives_and_matches_the_analysed_rows(done):
     # no outcome and no row value: only the covariates of the plan are described
     assert not any(" y " in d.label for d in table)
     assert check_result_package(package) == []
+
+
+def test_table_one_says_when_the_unit_of_a_column_was_read_by_the_model(done):
+    _, ws = done
+    snapshot = snapshot_of(ws)
+    label = "Table 1, age mean: group = a"
+    assert any(d.label == label for d in built(ws).results.descriptives)  # control: no origin
+    rows = [
+        {**d, "unit": "years", "origin": {"unit": "model"}} if d.get("column") == "age" else d
+        for d in snapshot.dictionary
+    ]
+    marked = snapshot.model_copy(update={"dictionary": rows})
+    table = [d.label for d in built(ws, snapshot=marked).results.descriptives]
+    assert f"{label} (unit read by the model)" in table and label not in table
 
 
 def candidate(key: str, **details: Any) -> LaneCandidate:

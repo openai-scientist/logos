@@ -575,20 +575,23 @@ def test_the_report_states_once_how_the_standard_errors_were_computed():
 
 
 REPEAT_NOTE = (
-    "rows repeat one unit: student_id (7879 units in 8000 rows), so the table is in long or panel "
+    "rows repeat one unit: student_id (7879 units), so the table is in long or panel "
     "format; the linear and logistic regressions cluster their standard errors by the unit"
 )
+#: The same note of a snapshot written while the note still counted the rows.
+OLD_REPEAT_NOTE = REPEAT_NOTE.replace("(7879 units)", "(7879 units in 8000 rows)")
 
 
-def _with_repeat_note(bundle, results):
-    grade = {key: {**g, "notes": [REPEAT_NOTE]} for key, g in bundle.grade.items()}
+def _with_repeat_note(bundle, results, note=REPEAT_NOTE):
+    grade = {key: {**g, "notes": [note]} for key, g in bundle.grade.items()}
     return bundle.model_copy(update={"grade": grade, "confirmatory_results": results})
 
 
-def test_the_repeat_note_gives_way_when_the_analysed_rows_hold_each_unit_once():
+@pytest.mark.parametrize("note", [REPEAT_NOTE, OLD_REPEAT_NOTE])
+def test_the_repeat_note_gives_way_when_the_analysed_rows_hold_each_unit_once(note):
     bundle, _ = scenario.bundle()
     robust = [{**r, "se_method": "hc3"} for r in bundle.confirmatory_results]
-    text = results_md(_with_repeat_note(bundle, robust), s.plan())
+    text = results_md(_with_repeat_note(bundle, robust, note), s.plan())
     assert "after the cleaning recipe each student_id has one row" in text
     assert "so standard errors do not need clustering" in text
     assert "rows repeat one unit" not in text and "cluster their standard errors" not in text
@@ -603,7 +606,7 @@ def test_the_repeat_note_stays_when_the_analysis_clustered_or_did_not_say():
     unsaid = [{**r, "se_method": "model"} for r in bundle.confirmatory_results]
     for results in (clustered, unsaid):
         text = results_md(_with_repeat_note(bundle, results), s.plan())
-        assert "rows repeat one unit: student_id (7879 units in 8000 rows)" in text
+        assert "rows repeat one unit: student_id (7879 units)" in text
         assert "do not need clustering" not in text
 
 

@@ -4,6 +4,7 @@ when the call is sound."""
 import pytest
 from logos_contract.artifacts import RowFilter
 from logos_contract.artifacts.project import ProjectViews, TriedCount
+from logos_contract.handoff_dataset import NO_TIMELINE, Claim, Timeline
 from logos_engine.harness import no_unreferenced_digits
 
 from logos_execution import programs
@@ -297,17 +298,21 @@ def test_confirm_needs_a_candidate_and_sets_the_tier_from_the_reserve_and_the_va
     assert ws.get("ledger")[0]["candidate_outcome"] == "tier replicated"
 
 
+def _placed(**axes):
+    """A timeline with each column on its confirmed tier."""
+    claims = {
+        c: Claim(value=tier, source="codebook", status="confirmed") for c, tier in axes.items()
+    }
+    return Timeline(tiers=["before", "concurrent", "after"], columns=claims)
+
+
 def _axes(ws, **axes):
-    """Set the time axis of columns in the dictionary of the snapshot."""
-    snapshot = dict(ws.get("snapshot"))
-    snapshot["dictionary"] = [
-        {**row, "time_axis": axes.get(row["column"], row.get("time_axis"))}
-        for row in snapshot["dictionary"]
-    ]
-    put(ws, "snapshot", snapshot)
+    """Place columns in time, each on a confirmed tier of the timeline of the snapshot."""
+    timeline = _placed(**axes)
+    put(ws, "snapshot", {**ws.get("snapshot"), "timeline": timeline.model_dump(mode="json")})
 
 
-def test_a_modifier_the_dictionary_places_after_the_exposure_is_refused_with_the_reason(unsealed):
+def test_a_modifier_the_timeline_places_after_the_exposure_is_refused_with_the_reason(unsealed):
     ctx, ws = unsealed
     _axes(ws, group="before", site="after")
     refused = world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])["error"]
@@ -325,10 +330,10 @@ def test_the_default_scan_leaves_out_a_covariate_measured_after_the_exposure(w):
     main = programs.main_program(plan_of(ws), "H1")
     widened = main.model_copy(update={"covariates": ["age", "site"]})
     card = card_for(ctx, ws, "H1", ["site"])
-    axes = {"group": "before", "site": "after"}
-    assert _categorical_covariates(widened, card, 8, axes) == []
-    assert _categorical_covariates(widened, card, 8, {**axes, "site": "before"}) == ["site"]
-    assert _categorical_covariates(widened, card, 8, {}) == ["site"]
+    assert _categorical_covariates(widened, card, 8, _placed(group="before", site="after")) == []
+    earlier = _placed(group="before", site="before")
+    assert _categorical_covariates(widened, card, 8, earlier) == ["site"]
+    assert _categorical_covariates(widened, card, 8, NO_TIMELINE) == ["site"]
 
 
 def test_an_unknown_timing_is_kept_on_the_candidate_and_read_by_its_rating(unsealed):

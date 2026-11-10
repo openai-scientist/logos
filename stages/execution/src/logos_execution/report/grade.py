@@ -6,16 +6,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_execution.report.claims import FailedMust
+from logos_execution.report.flags import FLAGS
 
 _GRADES = {4: "A", 3: "B", 2: "C"}
-_FLAG_REASONS = {
-    "not_robust": "not robust: a robustness fork reaches a different verdict",
-    "bad_diagnostic": "a model diagnostic is bad",
-    "negative_control_associated": "the negative control outcome is associated with the exposure",
-    "permutation_disagrees": "the permutation p value and the model p value disagree",
-}
-#: Flags that lose no point: a declared, planned step, and a comparison that is not the verdict.
-_NO_POINT_FLAGS = frozenset({"fallback_used", "adjustment_dependent"})
 
 
 NOT_FRESH_REASON = (
@@ -159,10 +152,9 @@ def grade(
     flag_reasons: Mapping[str, str] | None = None,
     weaknesses: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """The grade, its points and one reason for every point lost. A flag costs a point except
-    ``fallback_used``, which is a declared, planned step, and ``adjustment_dependent``, a
-    comparison with other adjustment sets that is never the verdict. ``adjustment_flips`` costs a
-    point: a comparison set lies outside the planned interval. ``flag_reasons`` gives the reason of
+    """The grade, its points and one reason for every point lost. A flag costs the points of its
+    row in ``FLAGS`` (``fallback_used`` and ``adjustment_dependent`` cost none); a flag the table
+    does not hold costs a point. ``flag_reasons`` gives the reason of
     a flag in place of the standard one. Each recorded limitation (a
     tipping point of the missing-data sensitivity analysis, or an imputation that failed) costs a
     point and its reason is the limitation's own text. Each failed requirement of an earlier stage
@@ -188,12 +180,12 @@ def grade(
         points -= 1
         reasons.append("exploratory: not a confirmatory test")
     for flag in flags:
-        if flag in _NO_POINT_FLAGS:
+        entry = FLAGS.get(flag)
+        if entry is not None and entry.points == 0:
             continue
-        points -= 1
-        reasons.append(
-            (flag_reasons or {}).get(flag) or _FLAG_REASONS.get(flag, f"flag raised: {flag}")
-        )
+        points -= entry.points if entry is not None else 1
+        standard = entry.reason if entry is not None and entry.reason else f"flag raised: {flag}"
+        reasons.append((flag_reasons or {}).get(flag) or standard)
     for limitation in limitations:
         points -= 1
         reasons.append(f"missing-data sensitivity: {limitation}")

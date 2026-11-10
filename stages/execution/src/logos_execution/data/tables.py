@@ -31,6 +31,14 @@ def primary_source(snapshot: DatasetSnapshot) -> dict[str, Any]:
     raise ValueError("the snapshot names no primary source")
 
 
+def column_facts(snapshot: DatasetSnapshot) -> list[dict[str, Any]]:
+    """What the dataset stage found about columns, each with ``kind``, ``columns`` and ``text``."""
+    return [
+        {"id": f.id, "kind": f.check_id, "columns": list(f.columns), "text": f.text}
+        for f in snapshot.findings
+    ]
+
+
 def cleaning_recipe(snapshot: DatasetSnapshot) -> TableRecipe | None:
     """The snapshot's cleaning recipe with the checks its steps cite; None when it has no step."""
     steps = list(snapshot.cleaning_recipe.get("steps") or [])
@@ -74,13 +82,14 @@ def part_labels(frame: pd.DataFrame, snapshot: DatasetSnapshot) -> np.ndarray:
     sha256 = str(primary_source(snapshot)["sha256"])
     unit = split_unit(snapshot)
     fractions = snapshot.split["fractions"]
+    outcomes = snapshot.split.get("outcomes") or []
     if unit is None:
-        labels = split_labels(len(frame), sha256, fractions, None, frame)
+        labels = split_labels(len(frame), sha256, fractions, None, frame, outcomes)
     elif unit not in frame.columns:
         raise ValueError(f"the split is by unit {unit}, a column the primary table lacks")
     else:
         declare_unit_column(frame, unit)
-        labels = split_labels(len(frame), sha256, fractions, frame[unit], frame)
+        labels = split_labels(len(frame), sha256, fractions, frame[unit], frame, outcomes)
     if "analysis_unit" in snapshot.split:
         analysed = snapshot.split["analysis_unit"] or None
         if analysed is not None and analysed not in frame.columns:

@@ -163,8 +163,8 @@ _ITEMS: tuple[_Item, ...] = (
         "STROBE",
         "19",
         "limitations",
-        ("results.flags", "snapshot.fitness_reasons"),
-        "no flag or fitness limit is recorded",
+        ("results.flags", "quality.assurance.conditions"),
+        "no flag or limit of the data is recorded",
     ),
     _Item(
         "STROBE",
@@ -238,7 +238,7 @@ _ITEMS: tuple[_Item, ...] = (
         "RECORD",
         "R19.1",
         "limits from data quality",
-        ("snapshot.fitness_reasons", "snapshot.data_checks"),
+        ("snapshot.findings", "snapshot.data_checks"),
         "the dataset snapshot records no data-quality limit",
     ),
     _Item(
@@ -297,8 +297,8 @@ def strobe_coverage(
 ) -> dict[str, list[dict[str, str]]]:
     """The items of STROBE and RECORD that a stored record covers, and those it does not.
 
-    ``package`` is the result package as a mapping (without its ``quality`` block, which this
-    coverage joins), ``plan`` the analysis plan and ``snapshot`` the dataset snapshot, both as
+    ``package`` is the result package as a mapping (its ``quality`` block has no coverage yet, which
+    this function adds), ``plan`` the analysis plan and ``snapshot`` the dataset snapshot, both as
     mappings. Their records are reached as ``plan.`` and ``snapshot.`` paths."""
     records = {**package, "plan": plan, "snapshot": snapshot}
     covered: list[dict[str, str]] = []

@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from logos_contract import AnalysisPlan
 from logos_contract.artifacts import IndexedExperiment
+from logos_contract.handoff_dataset import Finding
 
 from logos_execution.data.controls import negative_control_program
 from tests.data.builders import card, variable
@@ -66,7 +67,7 @@ def test_a_variable_the_card_does_not_describe_is_refused():
         negative_control_program(_program("H1"), "AIAcc", card(variable("other", 0, "scale")))
 
 
-def _snapshot(*, anomalies=(), dictionary=()):
+def _snapshot(*, findings=(), dictionary=()):
     from logos_contract.handoff import DatasetSnapshot
 
     return DatasetSnapshot(
@@ -74,16 +75,19 @@ def _snapshot(*, anomalies=(), dictionary=()):
         version=1,
         fitness="fit",
         dictionary=list(dictionary),
-        profile={"anomalies": list(anomalies)},
+        findings=list(findings),
     )
+
+
+def _near_copy(*columns: str) -> Finding:
+    return Finding(id="copy", check_id="near_copy", category="plausibility", columns=list(columns))
 
 
 def test_a_near_copy_of_the_outcome_is_refused_as_a_control():
     from logos_execution.data.controls import control_problem
 
     main = _program("H1")
-    copy = {"kind": "near_copy", "columns": ["asking", main.outcome[0]]}
-    snapshot = _snapshot(anomalies=[copy])
+    snapshot = _snapshot(findings=[_near_copy("asking", main.outcome[0])])
     assert "near copy" in control_problem(snapshot, main, "asking")
     # a column that is not a copy of anything the program uses stays allowed
     assert control_problem(snapshot, main, "AIAcc") is None
@@ -93,8 +97,8 @@ def test_a_near_copy_of_the_exposure_is_refused_as_a_control():
     from logos_execution.data.controls import control_problem
 
     main = _program("H1")
-    copy = {"kind": "near_copy", "columns": [main.exposure[0], "twin"]}
-    assert "near copy" in control_problem(_snapshot(anomalies=[copy]), main, "twin")
+    snapshot = _snapshot(findings=[_near_copy(main.exposure[0], "twin")])
+    assert "near copy" in control_problem(snapshot, main, "twin")
 
 
 def test_a_key_column_is_refused_as_a_control():

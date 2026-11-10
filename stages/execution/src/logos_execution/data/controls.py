@@ -6,11 +6,10 @@ from __future__ import annotations
 from typing import Any
 
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import DatasetSnapshot
 
 from logos_execution.data.screen import near_copy_pairs
-
-NUMERIC = "scale"
 
 
 def control_problem(
@@ -46,7 +45,7 @@ def negative_control_program(
     for transform in program.transforms:
         written = {transform.into} if transform.into else set(transform.variables)
         (dropped if written & old else kept).append(transform)
-    numeric = described.measure == NUMERIC
+    numeric = described.measure in NUMERIC_MEASURES
     changes: dict[str, Any] = {
         "experiment_id": f"{hid}-negative-control",
         "outcome": [variable],

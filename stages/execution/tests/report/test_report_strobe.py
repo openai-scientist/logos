@@ -42,6 +42,13 @@ def test_an_item_is_covered_by_the_path_of_the_record_that_answers_it():
     assert "15" in missing and "no observation" in missing["15"]
 
 
+def test_the_limitations_item_is_covered_by_the_conditions_of_the_package():
+    with_limits = {**PACKAGE, "quality": {"assurance": {"conditions": ["self-reported answers"]}}}
+    assert coverage(with_limits)[0]["19"] == "quality.assurance.conditions"
+    without = {**PACKAGE, "quality": {"assurance": {"conditions": []}}}
+    assert "19" in coverage(without)[1]
+
+
 def test_positive_control_removing_the_record_makes_the_item_missing():
     assert "10" in coverage()[0]
     without = copy.deepcopy(PACKAGE)

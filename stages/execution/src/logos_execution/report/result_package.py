@@ -28,10 +28,11 @@ from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
 
 from logos_execution import handoff
-from logos_execution.data.tables import primary_source
+from logos_execution.data.tables import column_facts, primary_source
 from logos_execution.programs import MAIN, slots
+from logos_execution.report.claims import data_limits, held_claim_of
 from logos_execution.report.contribution import contribution, contribution_findings, differences
-from logos_execution.report.render import _FLAG_WORDS
+from logos_execution.report.flags import ROBUSTNESS_FLAGS, words_of
 from logos_execution.report.sensitivity import confounding_sensitivity
 from logos_execution.report.strobe import strobe_coverage
 from logos_execution.report.student_loops import forecast_scores, next_study
@@ -60,8 +61,6 @@ _GATES = (
     ("QG09", "Evidence completeness"),
     ("QG10", "Package and handoff"),
 )
-#: Flags that say a robustness check or a diagnostic of the result failed.
-_ROBUSTNESS_FLAGS = ("not_robust", "bad_diagnostic", "negative_control_associated")
 #: The diagnostics that bear on independence of the rows; a negative control bears on leakage.
 #: The other diagnostics (variance, collinearity, convergence) are not about either.
 _INDEPENDENCE_CHECKS = ("few_clusters",)
@@ -169,7 +168,7 @@ def _specification(
         missing.add("title and question", "protocol.specification", "send the research case")
         question = _NOT_PROVIDED
     claim = {"causal": "causal", "prediction": "predictive"}.get(
-        lead.get("claim_type"), "descriptive"
+        held_claim_of(plan, lead), "descriptive"
     )
     metrics: list[dict[str, Any]] = []
     treatments: list[dict[str, Any]] = []
@@ -366,6 +365,16 @@ def _table_one_descriptives(
     """Table 1 of each program that has a run in the package, one descriptive per group count and
     per statistic of a covariate in a group, from the answer of ``table_one``."""
     units = {str(d.get("column")): str(d.get("unit") or "") for d in snapshot.dictionary}
+    read_by_model = {
+        str(d.get("column"))
+        for d in snapshot.dictionary
+        if (d.get("origin") or {}).get("unit") == "model"
+    }
+
+    def _model_unit(column: str, stat_unit: str) -> bool:
+        """Whether the unit printed with a statistic is a model's reading of the column."""
+        return column in read_by_model and stat_unit not in ("", "share", "rows")
+
     found: list[dict[str, Any]] = []
     for figure in figures:
         if figure.get("chart_key") != "table_one":
@@ -410,7 +419,8 @@ def _table_one_descriptives(
                             "descriptive_id": f"{base}-{name}-{what}",
                             "analysis_id": analysis_id,
                             "metric_id": None,
-                            "label": f"Table 1, {name} {what}: {where}",
+                            "label": f"Table 1, {name} {what}: {where}"
+                            + (" (unit read by the model)" if _model_unit(name, stat_unit) else ""),
                             "value": value,
                             "n": column["n"],
                             "unit": stat_unit,
@@ -935,7 +945,7 @@ def result_package(
                         *([v["experiment_id"]] if v["experiment_id"] in compared else []),
                     ],
                     "severity": "warning",
-                    "rationale": _FLAG_WORDS.get(flag, flag),
+                    "rationale": words_of(flag),
                 }
             )
 
@@ -968,7 +978,7 @@ def result_package(
 
     # provenance
     data: list[dict[str, Any]] = []
-    pii = any("pii" in str(a.get("kind", "")) for a in snapshot.profile.get("anomalies") or [])
+    pii = any("pii" in str(a.get("kind", "")) for a in column_facts(snapshot))
     for source in snapshot.sources:
         sha = str(source.get("sha256"))
         if not _SHA.match(sha):
@@ -1107,10 +1117,10 @@ def result_package(
             "checksum_failures": [],
             "warnings": warnings,
         },
-        "strobe": strobe_coverage(
-            package, plan.model_dump(mode="json"), snapshot.model_dump(mode="json")
-        ),
     }
+    package["quality"]["strobe"] = strobe_coverage(
+        package, plan.model_dump(mode="json"), snapshot.model_dump(mode="json")
+    )
     return _finish(ExperimentResultPackage.model_validate(package))
 
 
@@ -1130,7 +1140,7 @@ def _failure(
 
 
 def _conditions(plan: AnalysisPlan, snapshot: DatasetSnapshot) -> list[str]:
-    found = list(snapshot.fitness_reasons)
+    found = data_limits(snapshot)
     for h in plan.hypotheses:
         hid = h["id"]
         found += [
@@ -1171,7 +1181,7 @@ def _gates(
     leakage_checked = any(c["status"] in ("met", "violated") for c in independence)
     violated = [c for c in independence if c["status"] == "violated"]
     forks = [c["comparison_id"] for c in results["comparisons"] if c["role"] == "robustness"]
-    weak = [f for f in flags if any(f["flag_id"].endswith(x) for x in _ROBUSTNESS_FLAGS)]
+    weak = [f for f in flags if any(f["flag_id"].endswith(x) for x in ROBUSTNESS_FLAGS)]
     deviations = package["protocol"]["deviations"]
     replicator = bundle.replicator_report
     diagnosed = plan.design_diagnosis.get("hypotheses") or {}

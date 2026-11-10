@@ -18,11 +18,13 @@ import pandas as pd
 from logos_analysis.program import significant
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot
+from logos_contract.handoff_dataset import NEAR_COPY
 from logos_tables.firewall import WITHHELD, screened_call
-from logos_tables.harmonise import is_numeric
+from logos_tables.harmonise import is_numeric, normalise_text
 from scipy import stats
 
-from logos_execution.data.subgroups import unit_column
+from logos_execution.data.subgroups import snapshot_axes, unit_column
+from logos_execution.data.tables import column_facts
 
 SCREEN = "exposure_scan"
 KIND = "screen"
@@ -90,13 +92,24 @@ def adjustment(plan: AnalysisPlan, frame: pd.DataFrame) -> dict[str, list[str]]:
     return found
 
 
+def event_levels(plan: AnalysisPlan) -> dict[str, str]:
+    """For each outcome column of the plan's main programs, the level that the first main program
+    with that one outcome and an ``event_level`` counts as the event."""
+    found: dict[str, str] = {}
+    for hypothesis in plan.hypotheses:
+        program = IndexedExperiment.model_validate(hypothesis["program"])
+        if len(program.outcome) == 1 and program.event_level is not None:
+            found.setdefault(program.outcome[0], program.event_level)
+    return found
+
+
 def near_copy_pairs(snapshot: DatasetSnapshot) -> set[frozenset[str]]:
-    """The pairs of columns that the anomalies of the snapshot's profile (kind ``near_copy``) call
-    a near copy of each other: one is derived from the other or recorded after it."""
+    """The pairs of columns that the snapshot's facts of kind ``near_copy`` call a near copy of
+    each other: one is derived from the other or recorded after it."""
     return {
-        frozenset(anomaly["columns"])
-        for anomaly in snapshot.profile.get("anomalies") or []
-        if anomaly.get("kind") == "near_copy" and len(anomaly.get("columns") or []) == 2
+        frozenset(fact["columns"])
+        for fact in column_facts(snapshot)
+        if fact.get("kind") == NEAR_COPY and len(fact.get("columns") or []) == 2
     }
 
 
@@ -128,15 +141,16 @@ def candidate_exposures(
 ) -> dict[str, Any]:
     """The columns that may be an exposure, each with the value it counts as 1 when it has two
     values (None for a column of numbers): not an outcome, not the identifier or cluster column,
-    and not a column the dictionary places after the outcome."""
+    and not a column the timeline confirms after the outcome."""
     rows = {str(r["column"]): r for r in snapshot.dictionary if r.get("column")}
+    axes = snapshot_axes(snapshot)
     nominal = categorical_columns(snapshot)
     found: dict[str, Any] = {}
     for name in frame.columns:
         row = rows.get(str(name), {})
         if name in outcomes or name == cluster:
             continue
-        if row.get("role") == "key" or row.get("time_axis") == "after":
+        if row.get("role") == "key" or axes.get(str(name)) == "after":
             continue
         series = typed(frame[name], str(name) in nominal)
         distinct = series.dropna().nunique()
@@ -156,6 +170,16 @@ def coded(series: pd.Series, one: Any) -> pd.Series:
     return out.where(series.notna())
 
 
+def event_coded(series: pd.Series, event: str | None) -> pd.Series:
+    """The outcome as the screen fits it. An outcome that is not numbers and has an event level is
+    1 at that level, 0 at its other levels and missing where it is missing, so least squares on it
+    is the linear probability model; any other outcome stays as it is."""
+    if event is None or pd.api.types.is_numeric_dtype(series):
+        return series
+    text = series.map(lambda v: v if pd.isna(v) else normalise_text(str(v)))
+    return coded(text, normalise_text(event))
+
+
 def _frame(
     frame: pd.DataFrame,
     keep: np.ndarray,
@@ -163,6 +187,7 @@ def _frame(
     exposures: Mapping[str, Any],
     categorical: set[str],
     cluster: str | None,
+    events: Mapping[str, str | None] | None = None,
 ) -> pd.DataFrame:
     part = frame.loc[keep, list(dict.fromkeys(columns))].copy()
     for name in part.columns:
@@ -170,6 +195,9 @@ def _frame(
             part[name] = typed(part[name], name in categorical)
     for name, one in exposures.items():
         part[name] = coded(part[name], one)
+    for name, event in (events or {}).items():
+        if name in part.columns:
+            part[name] = event_coded(part[name], event)
     return part
 
 
@@ -197,13 +225,21 @@ def fit_pair(
     cluster: str | None,
     min_rows: int,
     min_cell: int,
+    event: str | None = None,
 ) -> dict[str, Any] | None:
     """The one test of ``outcome`` on ``exposure`` on the rows of ``frame``, or None when the
-    pair cannot be fitted on them. ``categorical`` names the columns whose digits are codes."""
+    pair cannot be fitted on them. ``categorical`` names the columns whose digits are codes;
+    ``event`` is the outcome's event level (``event_coded``)."""
     names = list(dict.fromkeys([exposure, outcome, *adjust, *([cluster] if cluster else [])]))
     answer = _scan(
         _frame(
-            frame, np.ones(len(frame), dtype=bool), names, {exposure: one}, categorical, cluster
+            frame,
+            np.ones(len(frame), dtype=bool),
+            names,
+            {exposure: one},
+            categorical,
+            cluster,
+            {outcome: event},
         ),
         {
             "outcomes": [outcome],
@@ -279,11 +315,12 @@ def attenuation(
     cluster: str | None,
     min_rows: int,
     min_cell: int,
+    event: str | None = None,
 ) -> dict[str, Any] | None:
     """What adjusting also for the columns tied to both sides does to ``candidate``, when the sign
     turns or the estimate falls to at most ``WIDER_KEPT`` of itself. Both fits use the same rows,
     so a loss of rows cannot look like a loss of the effect. None when no column is tied, a fit
-    cannot run, or the estimate holds."""
+    cannot run, or the estimate holds. ``event`` is the outcome's event level (``event_coded``)."""
     exposure, outcome = candidate["exposure"], candidate["outcome"]
     usable = [c for c in others if c != exposure]
     part = _frame(
@@ -293,6 +330,7 @@ def attenuation(
         {c: exposures[c] for c in [exposure, *usable]},
         categorical,
         None,
+        {outcome: event},
     )
     tied = tied_columns(part, exposure, outcome, usable)
     if not tied:
@@ -309,6 +347,7 @@ def attenuation(
             cluster=cluster,
             min_rows=min_rows,
             min_cell=min_cell,
+            event=event,
         )
         for names in (adjust, [*adjust, *tied])
     )
@@ -351,17 +390,31 @@ def screen(
     most the level and whose interval reaches ``margin`` standard deviations (``reaches_margin``).
     A candidate that the columns tied to both sides weaken says so under ``attenuated``
     (``attenuation``), and stays a candidate. A candidate's ``one`` is the value of a two-valued
-    exposure that it counts as 1 (None for a column of numbers). The record names columns, signs
-    and sizes; it holds no row."""
+    exposure that it counts as 1 (None for a column of numbers). An outcome of text with an event
+    level in the plan is fitted as 1 at that level (``event_coded``); one of text without it is
+    skipped, and ``gaps`` says so. The record names columns, signs and sizes; it holds no row."""
     cluster = unit_column(frame)
     categorical = categorical_columns(snapshot)
     adjust = adjustment(plan, frame)
     outcomes = [o for o in adjust if o in frame.columns]
     exposures = candidate_exposures(snapshot, frame, outcomes, cluster)
+    events = {o: e for o, e in event_levels(plan).items() if o in outcomes}
+    gaps = [
+        f"{o} is text with no event level, so its {len(exposures)} pairs were skipped"
+        for o in outcomes
+        if o not in events
+        and not pd.api.types.is_numeric_dtype(typed(frame.loc[keep, o], o in categorical))
+    ]
     needed = [*outcomes, *exposures, *(c for a in adjust.values() for c in a)]
     answer = _scan(
         _frame(
-            frame, keep, [*needed, *([cluster] if cluster else [])], exposures, categorical, cluster
+            frame,
+            keep,
+            [*needed, *([cluster] if cluster else [])],
+            exposures,
+            categorical,
+            cluster,
+            events,
         ),
         {
             "outcomes": outcomes,
@@ -430,6 +483,7 @@ def screen(
             cluster=cluster,
             min_rows=min_rows,
             min_cell=min_cell,
+            event=events.get(candidate["outcome"]),
         )
         if weakened is not None:
             candidate["attenuated"] = weakened
@@ -449,4 +503,5 @@ def screen(
         "in_plan": in_plan,
         "near_copy_pairs": near_copies,
         "candidates": found,
+        **({"gaps": gaps} if gaps else {}),
     }

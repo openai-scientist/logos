@@ -22,6 +22,7 @@ from logos_execution.data.screen import (
     RESERVE_TIER,
     SCREEN,
     categorical_columns,
+    event_levels,
     fit_pair,
     one_sided,
     screen,
@@ -176,13 +177,19 @@ def _replicate(
     adjust = [column(c) for c in card["adjusted_for"] if c not in dropped]
     nominal = categorical_columns(snapshot_of(ws))
     categorical = {column(c) for c in [card["exposure"], *card["adjusted_for"]] if c in nominal}
-    one = card["one"]
-    if isinstance(one, str):
+
+    def spelled(name: str, value: Any) -> Any:
+        """``value`` of the primary column ``name`` as the validation source spells it."""
+        if not isinstance(value, str):
+            return value
         value_map = {
             normalise_text(k): normalise_text(v)
-            for k, v in (by_pair.get(card["exposure"], {}).get("value_map") or {}).items()
+            for k, v in (by_pair.get(name, {}).get("value_map") or {}).items()
         }
-        one = value_map.get(normalise_text(one), normalise_text(one))
+        return value_map.get(normalise_text(value), normalise_text(value))
+
+    one = spelled(card["exposure"], card["one"])
+    event = spelled(card["outcome"], event_levels(plan).get(card["outcome"]))
     try:
         frame = prepared(validation_frame(ctx, ws, source_id))
         test = fit_pair(
@@ -195,6 +202,7 @@ def _replicate(
             cluster=validation_cluster(frame, {exposure, outcome, *adjust}),
             min_rows=limits_of(ws).scan_min_rows,
             min_cell=limits_of(ws).min_cell,
+            event=event,
         )
     except DataUnavailable as error:
         return {"tier": None, "reason": str(error)}
@@ -245,6 +253,7 @@ def confirm_cards(
                 cluster=cluster,
                 min_rows=limits.scan_min_rows,
                 min_cell=limits.min_cell,
+                event=event_levels(plan).get(card["outcome"]),
             )
             blocked = None
         except ValueError as error:  # the output firewall withheld the answer of the test

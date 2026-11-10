@@ -19,8 +19,9 @@ from tests.report import support as s
 
 @pytest.fixture(autouse=True)
 def _fit_snapshot(monkeypatch):
-    """The judging of these tests rests on a snapshot whose data are fit."""
-    fit = s.snapshot().model_copy(update={"fitness": "fit", "fitness_reasons": []})
+    """The judging of these tests rests on a snapshot with no finding and no limit of a pair."""
+    fit = s.snapshot()
+    assert not fit.findings and not fit.pair_fitness
     monkeypatch.setattr(judging, "snapshot_of", lambda _ws: fit)
 
 

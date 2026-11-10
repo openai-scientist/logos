@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 from logos_contract.artifacts import ProjectViews, SurveyDesign, TriedCount
+from logos_contract.handoff_dataset import NO_TIMELINE, TIME_TIERS, Claim, Timeline
 
 from logos_execution.data.candidates import confirm
 from logos_execution.data.subgroups import (
@@ -12,7 +13,6 @@ from logos_execution.data.subgroups import (
     movable_share,
     prior_tests,
     subgroup_scan,
-    time_axes,
     unit_codes,
     unit_column,
     unit_order,
@@ -28,7 +28,7 @@ def _scan(
     permutations=100,
     seed=1,
     max_failed_share=0.2,
-    axes=None,
+    timeline=NO_TIMELINE,
     prior_scans=0,
     **changes,
 ):
@@ -44,7 +44,7 @@ def _scan(
         permutations,
         seed,
         max_failed_share=max_failed_share,
-        axes=axes,
+        timeline=timeline,
         prior_scans=prior_scans,
     )
 
@@ -243,8 +243,21 @@ def test_a_scan_without_failed_fits_reports_none():
     assert "gaps" not in entry
 
 
+def _placed(axes):
+    """A timeline with each named tier confirmed; ``unknown`` leaves the column without a tier."""
+    return Timeline(
+        tiers=list(TIME_TIERS),
+        columns={
+            column: Claim(value=tier, source="codebook", status="confirmed")
+            if tier != "unknown"
+            else Claim(source="code", status="unknown")
+            for column, tier in (axes or {}).items()
+        },
+    )
+
+
 def _timed(axes, **changes):
-    return _scan(survey(n=300), axes=axes, **changes)
+    return _scan(survey(n=300), timeline=_placed(axes), **changes)
 
 
 @pytest.mark.parametrize(
@@ -291,12 +304,8 @@ def test_the_time_of_a_derived_exposure_is_that_of_the_columns_it_was_made_from(
     assert "site is measured after the exposure" in refused["refused"]
     # the derived column has no dictionary row: the rows of its sources decide
     this = program(**changes)
-    assert modifier_timing(this, {"group": "after", "site": "before"}, "site")[0] == "before"
-
-
-def test_the_axes_are_read_from_the_dictionary_rows():
-    rows = [{"column": "site", "time_axis": "after"}, {"column": "group"}, {"type": "x"}]
-    assert time_axes(rows) == {"site": "after", "group": None}
+    placed = _placed({"group": "after", "site": "before"})
+    assert modifier_timing(this, placed, "site")[0] == "before"
 
 
 CLUSTERS, STRATA = 60, 3

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -24,6 +23,9 @@ from logos_contract.artifacts import (
     Summary,
     Variable,
 )
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_contract.handoff import DatasetSnapshot
+from logos_contract.handoff_dataset import NO_TIMELINE, TIME_TIERS, Timeline
 from logos_tables.profiling import repeated_units
 
 PROCEDURE = "subgroup_scan"
@@ -256,7 +258,6 @@ def _covariates(analysis: Analysis, skip: str) -> np.ndarray:
     return np.hstack(parts) if parts else np.empty((len(analysis.frame), 0))
 
 
-_AXIS_RANK = {"before": 0, "concurrent": 1, "after": 2}
 _AXIS_WORDS = {
     "before": "is fixed or earlier than any exposure",
     "concurrent": "may have been changed by an exposure",
@@ -264,37 +265,42 @@ _AXIS_WORDS = {
 }
 
 
-def time_axes(dictionary: list[dict[str, Any]]) -> dict[str, str | None]:
-    """The ``time_axis`` of each dictionary column: whether an exposure could have changed it
-    (``before``, ``concurrent``) or it comes later than, or from, an outcome (``after``)."""
-    return {str(row["column"]): row.get("time_axis") for row in dictionary if row.get("column")}
+def snapshot_axes(snapshot: DatasetSnapshot) -> dict[str, str | None]:
+    """The time axes the run may act on: the tier of a confirmed claim only, so that a proposed
+    tier places no column and a snapshot without a timeline places none."""
+    timeline = snapshot.timeline or NO_TIMELINE
+    return {
+        column: None if claim.status != "confirmed" else str(claim.value)
+        for column, claim in timeline.columns.items()
+    }
 
 
-def _axis(
-    program: IndexedExperiment, axes: Mapping[str, str | None], names: list[str]
-) -> str | None:
-    """Where ``names`` stand on the time axis: the latest axis of the columns the
-    dictionary describes among them and the columns that the program's transforms made them from.
-    None when one of those columns has no known axis, or when the dictionary has none of them."""
+def _axis(program: IndexedExperiment, timeline: Timeline, names: list[str]) -> str | None:
+    """Where ``names`` stand on the time axis: the latest tier of the columns the timeline holds
+    among them and the columns that the program's transforms made them from. None when one of
+    those columns has no confirmed tier, or when the timeline has none of them."""
     found = set(names)
     for transform in program.transforms:
         if transform.into in found:
             found |= set(transform.variables)
-    ranks = [_AXIS_RANK.get(str(axes[n])) for n in found if n in axes]
-    if not ranks or None in ranks:
+    claims = {n: timeline.columns[n] for n in found if n in timeline.columns}
+    if not claims or any(
+        c.status != "confirmed" or c.value not in TIME_TIERS for c in claims.values()
+    ):
         return None
-    return tuple(_AXIS_RANK)[max(r for r in ranks if r is not None)]
+    latest = next(n for n in claims if not any(timeline.precedes(n, other) for other in claims))
+    return str(claims[latest].value)
 
 
 def modifier_timing(
-    program: IndexedExperiment, axes: Mapping[str, str | None], modifier: str
+    program: IndexedExperiment, timeline: Timeline, modifier: str
 ) -> tuple[str, str]:
     """When the modifier stands against the exposure, and the words that say why.
 
     The dictionary says of each column whether an exposure could have changed it. The timing is
     ``before`` when no exposure could have changed the modifier, ``after`` when an exposure may have
     changed it or it comes from an outcome, and ``unknown`` when the modifier has no axis."""
-    on = _axis(program, axes, [modifier])
+    on = _axis(program, timeline, [modifier])
     if on is None:
         return "unknown", "the dictionary gives no time axis for the modifier"
     said = f"the dictionary says {modifier} {_AXIS_WORDS[on]}"
@@ -305,7 +311,7 @@ def _refusal(
     program: IndexedExperiment,
     card: DataCard,
     modifiers: list[str],
-    axes: Mapping[str, str | None],
+    timeline: Timeline,
 ) -> str | None:
     if program.family not in LINEAR_FAMILIES:
         family = program.family.value if program.family else "none"
@@ -324,9 +330,9 @@ def _refusal(
         described = card.variable(name)
         if described is None:
             return f"the modifier {name} is not a variable of the card"
-        if described.measure == "scale":
+        if described.measure in NUMERIC_MEASURES:
             return f"the modifier {name} is a number; it has no levels to compare"
-        timing, said = modifier_timing(program, axes, name)
+        timing, said = modifier_timing(program, timeline, name)
         if timing == "after":
             return (
                 f"the modifier {name} is measured after the exposure ({said}): the exposure may "
@@ -413,7 +419,7 @@ def subgroup_scan(
     seed: int,
     *,
     max_failed_share: float,
-    axes: Mapping[str, str | None] | None = None,
+    timeline: Timeline = NO_TIMELINE,
     prior_scans: int = 0,
 ) -> dict[str, Any]:
     """The tried-ledger entry of a subgroup scan over ``modifiers`` on the rows ``keep`` selects.
@@ -426,8 +432,8 @@ def subgroup_scan(
     standard errors clustered by unit and a permutation moves whole units of the same size;
     ``units`` then names the column, the units and the share of rows that can move. A program
     of another family, or a modifier that is the exposure, the outcome, a population filter
-    column, a number, not in the card or measured after the exposure (``axes``, the time axis of
-    each dictionary column) gives ``{"refused": reason}``. The entry's ``timing`` gives each
+    column, a number, not in the card or measured after the exposure (``timeline``, the confirmed
+    tier of each column) gives ``{"refused": reason}``. The entry's ``timing`` gives each
     modifier's time against the exposure: ``before``, ``at`` or ``unknown``.
 
     A permuted fit that gives no z is counted apart in ``permutation_fits`` and adds nothing to
@@ -438,8 +444,7 @@ def subgroup_scan(
     (``prior_tests`` of the project views). The bar is read at ``bar_quantile(prior_scans)``, and
     the entry then names the count and the quantile. A scan with no earlier scan has the bar and
     the entry it always had."""
-    axes = axes or {}
-    reason = _refusal(program, card, modifiers, axes)
+    reason = _refusal(program, card, modifiers, timeline)
     if reason is not None:
         return {"refused": reason}
     entry: dict[str, Any] = {
@@ -451,7 +456,7 @@ def subgroup_scan(
             "permutations": permutations,
             "seed": seed,
         },
-        "timing": {m: modifier_timing(program, axes, m)[0] for m in modifiers},
+        "timing": {m: modifier_timing(program, timeline, m)[0] for m in modifiers},
         "rows_used": 0,
         "levels_tried": 0,
         "signal": None,

@@ -9,9 +9,16 @@ from typing import Any
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract.handoff import AnalysisPlan, ConfirmationTier, EvidenceBundle, Lock
 
+from logos_execution.report.claims import held_claim, held_claim_of
 from logos_execution.report.dominance import dominance_text
+from logos_execution.report.flags import plain_of, words_of
 from logos_execution.report.forecast import COIN_FLIP_SCORE, NOT_RUN, mean_score, score_forecasts
-from logos_execution.report.judge import P_FLOOR, REPORTED_ONLY, bad_diagnostics
+from logos_execution.report.judge import (
+    P_FLOOR,
+    REPORTED_ONLY,
+    bad_diagnostics,
+    same_margin_claim,
+)
 
 _SIGNIFICANT_DIGITS = 4
 _TIER_WORDS = {
@@ -51,15 +58,6 @@ _TIER_GROUPS = (
 _HASH_DIGITS = 12
 #: The level of every confidence interval of the registry, as the headers print it.
 _LEVEL = f"{CI_LEVEL:.0%}"
-_FLAG_WORDS = {
-    "not_robust": "a robustness fork reaches a different verdict",
-    "bad_diagnostic": "a model diagnostic is bad",
-    "negative_control_associated": "the negative control outcome is associated with the exposure",
-    "permutation_disagrees": "the permutation p value and the model p value disagree",
-    "fallback_used": "a declared fallback was used",
-    "adjustment_dependent": "this result depends on the adjustment set",
-    "adjustment_flips": "a comparison set lies outside the interval of the planned set",
-}
 #: What a verdict says about the hypothesis, for a reader who has not met the verdict names.
 _PLAIN_VERDICT = {
     "supported": "The data support this.",
@@ -70,10 +68,6 @@ _PLAIN_VERDICT = {
     "adjusted for unmeasured causes, not proof of no effect.",
     "inconclusive": "The data cannot say either way.",
     "not_computed": "The analysis gave no number, so this stays open.",
-}
-_PLAIN_CAUTION = {
-    "not_robust": "another reasonable analysis reaches a different answer",
-    "adjustment_dependent": "the answer changes with the variables adjusted for",
 }
 CONVENTION_NOTE = (
     " The margin is a generic convention for a small effect, not a value from the field."
@@ -292,11 +286,13 @@ def _hypothesis_lines(
 ) -> list[str]:
     hid = verdict["hypothesis_id"]
     flags = verdict.get("flags") or []
+    stated = item.get("claim_type") or ""
+    claim = held_claim(stated, verdict.get("claim_ceiling"))
     lines = [
         f"## {hid}",
         "",
         f"- Role: {fmt(item.get('role'))}; label: {fmt(item.get('label'))}; "
-        f"claim type: {fmt(item.get('claim_type'))}",
+        f"claim type: {fmt(claim or None)}" + (f" (stated as {stated})" if claim != stated else ""),
         f"- Verdict: {verdict['verdict']}",
         f"- Statement: {verdict['statement']}",
         f"- Gate: {verdict['gate']}. {verdict['reason']}",
@@ -310,7 +306,9 @@ def _hypothesis_lines(
     lines += comparisons or []
     lines += _sensitivity_lines(verdict, item)
     lines += _realised_power_lines(verdict)
-    lines += _confounding_sensitivity_lines(verdict, item.get("claim_type"))
+    lines += _confounding_sensitivity_lines(verdict, claim)
+    if verdict.get("claim_ceiling"):
+        lines.append(f"- Claim ceiling: {verdict['claim_ceiling']}.")
     lines += _not_fresh_lines(verdict)
     if result.get("not_computed"):
         lines += ["", f"Not computed: {result['not_computed']}"]
@@ -318,7 +316,7 @@ def _hypothesis_lines(
         lines += ["", f"Fallback used: {result['fallback']}"]
     lines += ["", "Flags:"]
     for flag in flags:
-        words = _FLAG_WORDS.get(flag, flag)
+        words = words_of(flag)
         if flag == "bad_diagnostic":
             words += f" ({fmt(bad_diagnostics(result))})"
         lines.append(f"- {flag}: {words}")
@@ -406,6 +404,41 @@ def _range_tried(e: dict[str, Any]) -> str:
         "Only the imputed outcome is shifted, so this check moves a slope little unless "
         "missingness is linked to the exposure; it does not rule out other mechanisms"
     )
+
+
+def _data_doubt_lines(e: dict[str, Any]) -> list[str]:
+    """The fork that answers doubts of the dataset stage: what it left out and what it found, or
+    why it has no result. It changes no verdict and no grade."""
+    hid = e["hypothesis_id"]
+    named = ", ".join(sorted({r["column"] for r in e["requests"]}))
+    head = f"- Data doubt fork for {hid} on {named} ({e['experiment_id']})"
+    if "shifted_column" in e:
+        lines = [f"{head}:", *_sensitivity_entry_lines(e)]
+        if e["not_shifted"]:
+            lines.append(
+                f"- The shift moves only the imputed {e['shifted_column']}, so a value missing "
+                f"because of itself in {', '.join(e['not_shifted'])} is read here under missing "
+                "at random only."
+            )
+        return lines
+    if e.get("status") == "not_needed":
+        return [f"{head}: no row the main program uses has {e['rule']}, so it was not run."]
+    if e.get("status") != "done":
+        return [f"{head}: not available, gap: {fmt(e.get('gap'))}."]
+    estimate = e["estimate"]
+    rows = "" if e.get("n_used") is None else f", on {fmt(e['n_used'])} rows"
+    ran = []
+    if e.get("fallback"):
+        ran.append(f"the fallback family {e['fallback']} answered")
+    if e.get("separation_merged"):
+        ran.append(f"rare levels of {fmt(e['separation_merged'])} merged")
+    how = f" ({'; '.join(ran)})" if ran else ""
+    return [
+        f"{head}: without the rows with {e['rule']} ({fmt(e['rows_left_out'])} left out), the "
+        f"estimate is {fmt(estimate['value'])}, {_LEVEL} CI [{fmt(estimate['ci_low'])}, "
+        f"{fmt(estimate['ci_high'])}], p {fmt_p(estimate['p_value'])}{rows}{how}. The verdict "
+        "stays that of the main program."
+    ]
 
 
 def _sensitivity_entry_lines(e: dict[str, Any]) -> list[str]:
@@ -519,6 +552,8 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
             lines.append(f"- Complete rows against incomplete rows: {d['covariate_sentence']}")
     for e in (e for e in entries if e.get("kind") == "missing_data_sensitivity"):
         lines += _sensitivity_entry_lines(e)
+    for e in (e for e in entries if e.get("kind") == "data_doubt_fork"):
+        lines += _data_doubt_lines(e)
     for e in (e for e in entries if e.get("kind") == "freedman_lane"):
         if e.get("status") == "computed":
             lines.append(
@@ -616,8 +651,9 @@ def _screen_lines(bundle: EvidenceBundle) -> list[str]:
         "Exposure screen. After the unseal, code fitted each outcome of the plan on "
         f"{fmt(found.get('exposures'))} other columns of the {fmt(found.get('rows'))} "
         f"exploration rows with one fixed adjustment ({adjusted}). "
-        f"{fmt(found.get('tests'))} tests ran and {fmt(found.get('skipped'))} were skipped. "
-        "The false discovery rate was held at "
+        f"{fmt(found.get('tests'))} tests ran and {fmt(found.get('skipped'))} were skipped"
+        + "".join(f"; {gap}" for gap in found.get("gaps") or [])
+        + ". The false discovery rate was held at "
         f"{fmt(found.get('level'))} (Benjamini-Hochberg), and a pair counted only with an effect "
         f"above {fmt(found.get('margin'))} standard deviations of the outcome. It is post hoc: "
         "no pair of the screen is a verdict.",
@@ -776,7 +812,7 @@ def _margin_note(word: str, item: dict[str, Any]) -> str:
     return CONVENTION_NOTE if kind == "convention" and word in ("equivalent", "trivial") else ""
 
 
-_REPEATED_UNIT = re.compile(r"(\S+) \(\d+ units in \d+ rows\)")
+_REPEATED_UNIT = re.compile(r"(\S+) \(\d+ units(?: in \d+ rows)?\)")
 
 
 def _limit_words(note: str, bundle: EvidenceBundle) -> str:
@@ -817,14 +853,11 @@ def _found_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
         if word in _MAY_WRITE:
             may, may_not = _MAY_WRITE[word]
             lines.append(f"  You may write: {may}. You may not write: {may_not}.")
-        cautions = [
-            _PLAIN_CAUTION.get(flag) or _FLAG_WORDS.get(flag, flag)
-            for flag in verdict.get("flags") or []
-        ]
+        cautions = [plain_of(flag) for flag in verdict.get("flags") or []]
         if cautions:
             lines.append(f"  Read with care: {'; '.join(cautions)}.")
     lines.append("")
-    if any(item.get("claim_type") == "association" for item in items.values()):
+    if any(held_claim_of(plan, item) == "association" for item in items.values()):
         lines += [ASSOCIATION_NOTE, ""]
     if groups := _tier_groups(bundle):
         lines.append(
@@ -882,7 +915,8 @@ def _summary_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
                 verdict.get("flags") or [],
                 "none"
                 if again is None
-                else f"{again} ({'agrees' if again == verdict['verdict'] else 'differs'})",
+                else f"{again} "
+                f"({'agrees' if same_margin_claim(again, verdict['verdict']) else 'differs'})",
             ]
         )
     lines = ["## Summary", ""]
@@ -1081,8 +1115,11 @@ def _road_lines(
         verdicts = {
             v["hypothesis_id"]: v["verdict"] for v in bundle.verdicts if v["experiment_id"] in mains
         }
+        # trivial and equivalent agree: both place the effect inside the margin
         differ = [
-            e["hypothesis_id"] for e in checked if e["verdict"] != verdicts.get(e["hypothesis_id"])
+            e["hypothesis_id"]
+            for e in checked
+            if not same_margin_claim(e["verdict"], verdicts.get(e["hypothesis_id"], ""))
         ]
         outcome = (
             f"the verdict differed for {', '.join(differ)}" if differ else "each verdict agreed"

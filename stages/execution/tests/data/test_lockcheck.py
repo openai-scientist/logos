@@ -44,7 +44,7 @@ def test_a_changed_plan_text_gives_one_problem_naming_the_spec_hash(held):
 
 def test_a_changed_snapshot_gives_one_problem_naming_the_pinned_hash(held):
     plan, lock, snapshot, sha, labels = held
-    changed = snapshot.model_copy(update={"fitness_reasons": ["changed"]})
+    changed = snapshot.model_copy(update={"data_checks": [{"check": "changed"}]})
     found = problems(plan, lock, changed, sha, labels)
     assert len(found) == 1
     assert plan.pinned[snapshot.id] in found[0]

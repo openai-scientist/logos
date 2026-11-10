@@ -30,6 +30,7 @@ def tree(**changes: Any) -> list[dict[str, Any]]:
         },
         "missing_data": {"threshold": 0.2, "branch": "multiple_imputation", "status": "deferred"},
         "linear_with_covariates": {"threshold": None, "branch": "freedman_lane"},
+        "separation": {"threshold": 10, "branch": "merge_covariate_levels_refit"},
     }
     found = []
     for signal, entry in entries.items():
@@ -195,6 +196,27 @@ def test_a_fallback_that_ran_is_recorded_once_and_a_result_without_one_is_not():
     branches.record_fallbacks(ws, results)
     branches.record_fallbacks(ws, results)
     assert fired(ws) == [("non_convergence", "fallback_ran")]
+
+
+def test_a_merge_after_a_separated_fit_is_recorded_once_and_a_result_without_one_is_not():
+    ws = workspace(tree())
+    results = {
+        "X": {"hypothesis_id": "H1", "separation_merged": ["site"]},
+        "Y": {"hypothesis_id": "H1"},
+    }
+    branches.record_separation_merges(ws, results)
+    branches.record_separation_merges(ws, results)
+    assert fired(ws) == [("separation", "applied")]
+
+
+def test_a_plan_without_the_separation_entry_has_no_threshold_and_records_nothing():
+    assert branches.separation_rows(AnalysisPlan(id="plan", version=1, if_then=tree())) == 10
+    assert branches.separation_rows(AnalysisPlan(id="plan", version=1)) is None
+    ws = workspace(tree(separation=None))
+    branches.record_separation_merges(
+        ws, {"X": {"hypothesis_id": "H1", "separation_merged": ["site"]}}
+    )
+    assert fired(ws) == []
 
 
 def test_the_signals_are_the_ones_the_contract_names():

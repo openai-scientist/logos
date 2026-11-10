@@ -116,6 +116,7 @@ def _dominance(ctx: RunContext, args: DominanceArgs) -> dict[str, Any]:
                 "seed_sha256": str(primary_source(snapshot)["sha256"]),
                 "fractions": snapshot.split["fractions"],
                 "unit_column": split_unit(snapshot),
+                "outcomes": snapshot.split.get("outcomes") or [],
                 "parts": [names.EXPLORATION],
             },
             **({"unit": unit} if unit is not None else {}),

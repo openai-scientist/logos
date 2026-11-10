@@ -201,6 +201,15 @@ def _robustness(
                     **result["freedman_lane"],
                 }
             )
+        if result.get("kind") == "data_doubt":
+            entries.append(
+                {
+                    "kind": "data_doubt_fork",
+                    "hypothesis_id": result["hypothesis_id"],
+                    "experiment_id": result["experiment_id"],
+                    **result["data_doubt"],
+                }
+            )
     for hid, evalue in evalues.items():
         if evalue is None:
             continue

@@ -65,7 +65,9 @@ Order of work:
   plan's rule states. When the power of the design at the analysed rows is below the floor of the
   plan, the run ends in code as a blind end. The object "branches" lists each branch that fired;
   a signal with no registered branch is a deviation that code records. You neither start nor
-  change a branch.
+  change a branch. Code also runs one fork for each doubt about the data that the plan carries
+  (rows holding a suspect code or far values left out, missing cells imputed with shifted
+  outcomes) and posts it. A fork changes no verdict or grade.
 - request_unseal opens the results once the lock, the rehearsal and every posted program are in
   order. Code then judges, validates and reruns. A flag never changes a verdict; it lowers the
   grade. A causal claim whose identification is fragile (its robustness value is not larger than

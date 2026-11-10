@@ -28,9 +28,9 @@ def plan_with(timing_confirmed=None, fork=False) -> AnalysisPlan:
     if fork:
         raw["robustness"]["H1"]["forks"].append(
             {
-                "name": "no_adjustment",
+                "name": "wide_adjustment",
                 "change": "comparison",
-                "program": {**main, "experiment_id": "H1-fork-no_adjustment", "covariates": []},
+                "program": {**main, "experiment_id": "H1-fork-wide_adjustment", "covariates": []},
                 "comparison": "adjustment_set",
             }
         )
@@ -44,8 +44,8 @@ def judged(monkeypatch, main, plan, fork=None):
         "H3-main": s.result("H3-main", "H3", None),
     }
     if fork is not None:
-        results["H1-fork-no_adjustment"] = s.result(
-            "H1-fork-no_adjustment", "H1", fork, kind="fork"
+        results["H1-fork-wide_adjustment"] = s.result(
+            "H1-fork-wide_adjustment", "H1", fork, kind="fork"
         )
     stored = {}
     monkeypatch.setattr(judging, "plan_of", lambda _ws: plan)
@@ -80,7 +80,7 @@ def timing_plan(timing_confirmed=False) -> AnalysisPlan:
         {
             "name": "timing_unconfirmed_set",
             "change": "adds the unconfirmed columns",
-            "program": {**main, "experiment_id": "H1-fork-no_adjustment"},
+            "program": {**main, "experiment_id": "H1-fork-wide_adjustment"},
             "comparison": "unconfirmed_timing",
         }
     )
@@ -120,7 +120,7 @@ def test_a_fork_with_the_other_sign_inside_the_interval_costs_one_point(monkeypa
     verdict, got = judged(monkeypatch, NARROW, plan_with(fork=True), fork=other)
     assert "adjustment_flips" not in verdict["flags"]
     assert got["points"] == base["points"] - 1
-    assert any(r.startswith("inconsistent") and "no_adjustment" in r for r in got["reasons"])
+    assert any(r.startswith("inconsistent") and "wide_adjustment" in r for r in got["reasons"])
 
 
 def test_a_fork_with_the_other_sign_inside_the_margin_costs_no_point(monkeypatch):

@@ -18,6 +18,7 @@ from logos_engine.harness import Workspace
 from logos_engine.publish import PlatformClosed, PlatformError
 
 from logos_execution import branches, names, run_record
+from logos_execution.data import doubts
 from logos_execution.data.controls import control_problem, negative_control_program
 from logos_execution.data.missingness import sensitivity_result
 from logos_execution.data.results import freedman_lane_body, program_result
@@ -40,6 +41,7 @@ from logos_execution.workspace import (
 
 MAIN, FORK, NEGATIVE_CONTROL, SENSITIVITY = "main", "fork", "negative_control", "sensitivity"
 FREEDMAN_LANE = "freedman_lane"
+DATA_DOUBT = doubts.DATA_DOUBT
 CONFIRMATORY, ROBUSTNESS = "confirmatory", "robustness"
 
 
@@ -49,7 +51,9 @@ class NotDerived(Exception):
 
 @dataclass(frozen=True)
 class Slot:
-    """One program of the plan. ``index`` is its place in plan order and sets its seed."""
+    """One program of the plan. ``index`` is its place in plan order and sets its seed; a fork
+    for doubts about missing cells shares the index of its hypothesis's missing-data sensitivity
+    analysis, so that the two report the same imputations."""
 
     index: int
     entry_id: str
@@ -58,19 +62,33 @@ class Slot:
     envelope_kind: str  # "confirmatory" or "robustness"
     program: dict[str, Any] | None  # the plan's program; None for a negative control
     variable: str | None = None  # the outcome of a negative control
+    requests: tuple[dict[str, Any], ...] = ()  # the doubts of the dataset stage a fork answers
 
 
 def slots(plan: AnalysisPlan, *, sensitivity: bool = False) -> list[Slot]:
     """Per hypothesis in plan order: the main program (confirmatory), its forks, its negative
     control (robustness). With ``sensitivity``, after them and in the same order, the missing-data
     sensitivity analysis of each main program (robustness), then the Freedman-Lane test of each
-    linear main program with a covariate when the plan registers it (robustness); they come last
-    so that they move no seed of the programs before them. They are not programs of the plan, so
-    the callers that run or list the plan's programs leave them out."""
+    linear main program with a covariate when the plan registers it (robustness), then the forks
+    for the doubts the plan carries (robustness); they come last so that they move no seed of the
+    programs before them. They are not programs of the plan, so the callers that run or list the
+    plan's programs leave them out."""
     found: list[Slot] = []
 
-    def add(entry_id: str, hid: str, kind: str, envelope_kind: str, program, variable=None) -> None:
-        found.append(Slot(len(found), entry_id, hid, kind, envelope_kind, program, variable))
+    def add(
+        entry_id: str,
+        hid: str,
+        kind: str,
+        envelope_kind: str,
+        program,
+        variable=None,
+        requests=(),
+        index=None,
+    ) -> None:
+        place = len(found) if index is None else index
+        found.append(
+            Slot(place, entry_id, hid, kind, envelope_kind, program, variable, tuple(requests))
+        )
 
     for hypothesis in plan.hypotheses:
         hid = hypothesis["id"]
@@ -97,11 +115,26 @@ def slots(plan: AnalysisPlan, *, sensitivity: bool = False) -> list[Slot]:
                 ROBUSTNESS,
                 main,
             )
+    places = {s.hypothesis_id: s.index for s in found if s.kind == SENSITIVITY}
+    for hypothesis in plan.hypotheses if sensitivity else []:
+        hid = hypothesis["id"]
+        for number, requests in enumerate(doubts.fork_groups(hypothesis), 1):
+            add(
+                f"{hid}-doubt-{number}",
+                hid,
+                DATA_DOUBT,
+                ROBUSTNESS,
+                hypothesis["program"],
+                requests=requests,
+                index=places[hid] if requests[0]["kind"] == doubts.MISSING_NOT_AT_RANDOM else None,
+            )
     return found
 
 
 def slot_of(plan: AnalysisPlan, entry_id: str) -> Slot | None:
-    return next((s for s in slots(plan) if s.entry_id == entry_id), None)
+    """The slot with this id, among the programs of the plan and the extra programs that follow
+    them (``slots`` with ``sensitivity``), so that a failed extra program can be repaired by id."""
+    return next((s for s in slots(plan, sensitivity=True) if s.entry_id == entry_id), None)
 
 
 def seed_of(ws: Workspace, slot: Slot) -> int:
@@ -218,11 +251,53 @@ def freedman_lane(
     }
 
 
+def data_doubt(
+    ctx: RunContext, ws: Workspace, slot: Slot, program: IndexedExperiment, card: DataCard
+) -> dict[str, Any]:
+    """The result of a fork for doubts of the dataset stage. It has no estimate of its own
+    (``estimate`` is None, so it is no program result and no verdict reads it); what the fork found
+    sits under ``data_doubt``. A computation that raises is a gap there, never a failed run."""
+    found = held(ctx, ws)
+    try:
+        body = doubts.fork_body(
+            list(slot.requests),
+            program,
+            card,
+            found.primary,
+            part_rows(found.labels, names.CONFIRMATION),
+            seed_of(ws, slot),
+            limits_of(ws),
+            branches.separation_rows(plan_of(ws)),
+        )
+    except Exception as error:  # noqa: BLE001 - a failed fork is a recorded gap
+        body = {"status": "gap", "gap": f"the fork raised {type(error).__name__}"}
+    return no_estimate(slot, data_doubt={"requests": list(slot.requests), **body})
+
+
+def no_estimate(slot: Slot, **body: Any) -> dict[str, Any]:
+    """The result of an extra program: no estimate of its own, so it is no program result and no
+    verdict reads it; what it found sits under the one key of ``body``."""
+    return {
+        "experiment_id": slot.entry_id,
+        "hypothesis_id": slot.hypothesis_id,
+        "kind": slot.kind,
+        "estimate": None,
+        "not_computed": None,
+        "fallback": None,
+        "diagnostics": [],
+        "permutation_p": None,
+        "permutation_floor": None,
+        "outcome_sd": None,
+        "n_used": 0,
+        **body,
+    }
+
+
 def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
     """The result of the slot's program on the confirmation part, without its run time."""
     program, card = resolve(ctx, ws, slot)
     # the merge the sparse branch chose for this program (an extra analysis runs the main program)
-    extra = slot.kind in (SENSITIVITY, FREEDMAN_LANE)
+    extra = slot.kind in (SENSITIVITY, FREEDMAN_LANE, DATA_DOUBT)
     program = branches.merged(
         ws, slot.program["experiment_id"] if extra else slot.entry_id, program
     )
@@ -231,6 +306,8 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
         return sensitivity(ctx, ws, slot, program, card)
     if slot.kind == FREEDMAN_LANE:
         return freedman_lane(ctx, ws, slot, program, card)
+    if slot.kind == DATA_DOUBT:
+        return data_doubt(ctx, ws, slot, program, card)
     result = program_result(
         program,
         card,
@@ -239,6 +316,7 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
         seed_of(ws, slot),
         limits_of(ws).permutation_k,
         kind=slot.kind,
+        merge_rare_below=branches.separation_rows(plan_of(ws)),
     )
     result.pop("seconds")
     return result
@@ -281,7 +359,15 @@ def post(ctx: RunContext, ws: Workspace, slot: Slot, result: dict[str, Any]) -> 
 
 def failed_twice(slot: Slot, reason: str) -> dict[str, Any]:
     """The result posted for a program whose computation failed again on a rerun: no estimate, so
-    the judge gives its hypothesis the ``not_computed`` row."""
+    the judge gives its hypothesis the ``not_computed`` row. An extra program carries the gap under
+    its own key, where the bundle reads it."""
+    gap = {"status": "gap", "gap": reason}
+    if slot.kind == DATA_DOUBT:
+        return no_estimate(slot, data_doubt={"requests": list(slot.requests), **gap})
+    if slot.kind == SENSITIVITY:
+        return no_estimate(slot, sensitivity={**gap, "limitation": reason})
+    if slot.kind == FREEDMAN_LANE:
+        return no_estimate(slot, freedman_lane=gap)
     return {
         "experiment_id": slot.entry_id,
         "hypothesis_id": slot.hypothesis_id,

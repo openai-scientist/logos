@@ -5,13 +5,7 @@ resolves. ``check`` is ``module:function`` under ``logos_execution``. A rule mar
 a judgment of the model that code cannot verify; the prompt gives it as guidance.
 """
 
-from typing import NamedTuple
-
-
-class Rule(NamedTuple):
-    phrase: str
-    check: str
-
+from logos_engine.harness.rules import Boundary, MethodCard, Requirement, Rule
 
 ENGINE = (
     Rule(
@@ -144,33 +138,6 @@ ENGINE = (
     ),
     Rule("Record every departure from the plan with deviate", "content"),
 )
-
-
-class Requirement(NamedTuple):
-    text: str  # what the standard asks, in our words
-    level: str  # "must" | "should"
-    status: str  # "check" | "guidance" | "different" | "missing"
-    detail: str  # "module:function" for check; the reason for different or missing; "" for guidance
-    proof: str = ""  # "path::test" from the repo root: a test with reference value and violation
-
-
-class MethodCard(NamedTuple):
-    step: str  # the contract item
-    standard: str
-    source: str  # DOI or URL
-    requirements: tuple[Requirement, ...]
-    roadmap: str = ""  # the step of ROADMAP the contract item serves
-    #: Who reads the step's output: "module:function", "wire:<schema id>.<field>" that a later stage
-    #: reads, or "report:<section>" of a student report.
-    consumers: tuple[str, ...] = ()
-
-
-class Boundary(NamedTuple):
-    """The control on one field of the hand-off object that a model can set or that code sets."""
-
-    field: str  # a field of EvidenceBundle; "candidates.<field>" for a candidate; "a.b" nested
-    control: str  # "derive" | "bound" | "check" | "judge"
-    detail: str  # "module:function"; for judge, "<reviewer name>: <category it reports>"
 
 
 LEVELS = ("must", "should")
@@ -1022,6 +989,8 @@ BOUNDARIES = (
     Boundary("replication_package", "derive", "report.package:replication_package"),
     Boundary("replicator_report", "derive", "report.package:replicator_report"),
     Boundary("replicator_report", "check", "items:check_replicator"),
+    Boundary("verdicts.claim_ceiling", "derive", "report.claims:ceiling_of"),
+    Boundary("robustness.data_doubt_fork", "derive", "data.doubts:fork_body"),
     Boundary("envelope_log", "derive", "workspace:log_event"),
     Boundary("next_step", "derive", "report.bundle:_next_step"),
     Boundary("ended_blind", "derive", "prelude:prelude_blind_end"),

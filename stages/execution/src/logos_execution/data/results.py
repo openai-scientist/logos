@@ -12,8 +12,14 @@ import numpy as np
 import pandas as pd
 from logos_analysis.freedman_lane import freedman_lane
 from logos_analysis.marginal import average_marginal_effect
-from logos_analysis.program import estimate_program, prepare, significant
-from logos_analysis.registry import CI_LEVEL, Analysis, NotComputedError, diagnose, estimate
+from logos_analysis.program import (
+    ProgramRun,
+    estimate_program,
+    prepare,
+    run_program,
+    significant,
+)
+from logos_analysis.registry import CI_LEVEL, Analysis, NotComputedError, diagnose
 from logos_analysis.registry.regression import se_method
 from logos_analysis.sensitivity import unmeasured_confounding
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
@@ -40,24 +46,10 @@ def diagnostics_of(analysis: Analysis, family: Any = None) -> list[dict[str, Any
     return [rounded({"check": d.check, "value": d.value, "bad": d.bad}) for d in found]
 
 
-def fallback_used(analysis: Analysis) -> str | None:
-    """The family of the declared fallback that ``estimate_program`` uses on this analysis, or
-    None when the program's own family answers."""
-    row = analysis.row
-    if not row.fallbacks:
-        return None
-    try:
-        estimate(analysis, row.family)
-        failed = None
-    except NotComputedError as error:
-        failed = error.reason
-    except Exception:  # a library failure is a row that cannot be computed
-        failed = "error"
-    bad = {d["check"] for d in diagnostics_of(analysis, row.family) if d["bad"]}
-    for fallback in row.fallbacks:
-        if failed == fallback.when or fallback.when in bad:
-            return fallback.use.value
-    return None
+def fallback_used(run: ProgramRun) -> str | None:
+    """The family of the declared fallback ``run_program`` used, or None when the program's own
+    family answers."""
+    return None if run.fallback is None else run.fallback.value
 
 
 def _permuted(
@@ -186,6 +178,7 @@ def program_result(
     permutation_k: int,
     *,
     kind: str = "main",
+    merge_rare_below: int | None = None,
 ) -> dict[str, Any]:
     """The result of ``program`` on the rows ``keep`` selects. ``not_computed`` holds the plain
     reason when there is no estimate; the permutation p-value is then None too.
@@ -194,7 +187,9 @@ def program_result(
     ``permutation_units`` names the unit column and the units. The regression families then
     cluster their standard errors by that unit; ``se_method`` names how the standard errors of the
     estimate were computed. A main program also carries ``unmeasured_confounding``, the numbers of
-    its sensitivity to an unmeasured confounder that need the rows."""
+    its sensitivity to an unmeasured confounder that need the rows. ``merge_rare_below`` is the
+    threshold of the plan's separation branch; ``separation_merged`` names the covariates it
+    merged and is absent when none."""
     started = time.monotonic()
     result: dict[str, Any] = {
         "experiment_id": program.experiment_id,
@@ -211,17 +206,28 @@ def program_result(
         "n_used": 0,
         "seconds": 0.0,
     }
-    analysis = prepare(program, card, frame, seed, keep, unit_column=unit_column(frame))
+    analysis = prepare(
+        program,
+        card,
+        frame,
+        seed,
+        keep,
+        unit_column=unit_column(frame),
+        merge_rare_below=merge_rare_below,
+    )
     if isinstance(analysis, str):
         result["not_computed"] = analysis
     else:
         result["n_used"] = len(analysis.frame)
-        found = estimate_program(analysis)
+        run = run_program(analysis)
+        analysis, found = run.analysis, run.result
         if isinstance(found, str):
             result["not_computed"] = found
         else:
             result["estimate"] = rounded(found.model_dump(mode="json"))
-            result["fallback"] = fallback_used(analysis)
+            result["fallback"] = fallback_used(run)
+            if run.merged:
+                result["separation_merged"] = list(run.merged)
             result["se_method"] = se_method(
                 analysis, AnalysisFamily(result["fallback"]) if result["fallback"] else None
             )

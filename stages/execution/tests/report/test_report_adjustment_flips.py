@@ -113,7 +113,7 @@ def test_a_flip_that_keeps_both_intervals_inside_the_margin_costs_no_point(monke
     no_fork, grade0 = judged(monkeypatch, results_of(s.EQUIVALENT), plan_with())
     verdict, got = judged(monkeypatch, results_of(s.EQUIVALENT, wide_adjustment=inside), plan)
     assert ADJUSTMENT_FLIPS not in verdict["flags"] and "adjustment_note" not in verdict
-    assert "adjustment_dependent" in verdict["flags"]
+    assert "adjustment_dependent" not in verdict["flags"]
     assert got["points"] == grade0["points"]
     assert not any("inconsistent" in r for r in got["reasons"])
     # positive control: the same planned set against a fork whose interval crosses the margin

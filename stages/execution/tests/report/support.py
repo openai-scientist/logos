@@ -14,12 +14,24 @@ def load(name: str) -> dict[str, Any]:
     return json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
 
 
-def plan_json() -> dict[str, Any]:
+def fixture_plan_json() -> dict[str, Any]:
+    """The plan of the fixture as it is: the first fork of H1 drops every covariate."""
     return copy.deepcopy(load("analysis_plan"))
 
 
+def plan_json() -> dict[str, Any]:
+    """The plan of the fixture with the first fork of H1 on the main program's covariates, so it
+    tests an analysis choice: a fork with another adjustment set only compares adjustment sets."""
+    raw = fixture_plan_json()
+    main = raw["hypotheses"][0]["program"]
+    fork = raw["robustness"]["H1"]["forks"][0]
+    fork["program"]["covariates"] = list(main["covariates"])
+    fork["change"] = "Another analysis choice on the planned adjustment set"
+    return raw
+
+
 def plan() -> AnalysisPlan:
-    return AnalysisPlan.model_validate(load("analysis_plan"))
+    return AnalysisPlan.model_validate(plan_json())
 
 
 def snapshot() -> DatasetSnapshot:

@@ -280,11 +280,14 @@ def _with_near_copy(w, frame):
     snapshot = DatasetSnapshot.model_validate(
         {
             **w.snapshot,
-            "profile": {
-                "anomalies": [
-                    {"id": "near_copy:y+y_copy", "kind": "near_copy", "columns": ["y_copy", "y"]}
-                ]
-            },
+            "findings": [
+                {
+                    "id": "near_copy:y+y_copy",
+                    "check_id": "near_copy",
+                    "category": "plausibility",
+                    "columns": ["y_copy", "y"],
+                }
+            ],
         }
     )
     plan = AnalysisPlan.model_validate(copy.deepcopy(w.plan))
