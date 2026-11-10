@@ -430,6 +430,7 @@ def render_markdown(
     variant_lines: Sequence[str] = (),
     fix_lines: Sequence[str] = (),
     order_lines: Sequence[str] = (),
+    confirm_lines: Sequence[str] = (),
 ) -> str:
     """The card as text a researcher reads. Aggregates only; never a data row.
 
@@ -457,6 +458,8 @@ def render_markdown(
         lines += ["", "## Proposed groups of labels", "", *group_lines]
     if order_lines:
         lines += ["", "## Ordered labels coded as numbers", "", *order_lines]
+    if confirm_lines:
+        lines += ["", "## Readings you confirmed", "", *confirm_lines]
     if method_lines:
         lines += ["", "## What the documentation says of the method", "", *method_lines]
     if attributes is not None:

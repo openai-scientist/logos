@@ -7,6 +7,7 @@ from pydantic import ConfigDict, Field, model_validator
 
 from .base import ContractModel
 from .handoff_dataset import (
+    Confirmation,
     Finding,
     PairFitness,
     SensitivityRequest,
@@ -151,6 +152,11 @@ class DatasetSnapshot(HandoffObject):
         default_factory=list, exclude_if=lambda value: not value
     )
     sensitivity_requests: list[SensitivityRequest] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: The answers that only confirmed a suggestion, with the file they were given on; left out
+    #: when empty for the same reason.
+    confirmations: list[Confirmation] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
 

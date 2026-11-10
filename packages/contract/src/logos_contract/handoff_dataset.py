@@ -26,6 +26,8 @@ __all__ = [
     "ClaimEvidence",
     "ClaimSource",
     "ClaimStatus",
+    "Confirmation",
+    "ConfirmationKind",
     "DESCRIPTIVE",
     "FLOOR_CEILING",
     "Finding",
@@ -215,6 +217,25 @@ class PairFitness(_Fact):
         if self.claim_ceiling == "causal" and self.timing.status != "ok":
             raise ValueError("a pair whose time order is not settled has no causal ceiling")
         return self
+
+
+ConfirmationKind = Literal["na_word", "key_meaning", "order_coding"]
+
+
+class Confirmation(_Fact):
+    """An answer the researcher gave that only confirms a suggestion: what a word read as missing
+    means in a column, what a key column means, the numbers of ordered labels. It names the file
+    it was given on (``sha256`` of the primary source), so a later run on the same file reuses it
+    and a run on another file asks again."""
+
+    kind: ConfirmationKind
+    column: str = Field(min_length=1)
+    #: What was confirmed: ``{"word", "answer"}``, ``{"meaning"}`` or ``{"labels"}``.
+    answer: dict[str, Any] = Field(default_factory=dict)
+    sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    at: str = Field(min_length=1)  # the day it was given, ISO 8601
+    #: True when this run reused the answer an earlier run on the same file recorded.
+    earlier: bool = False
 
 
 class SensitivityRequest(_Fact):

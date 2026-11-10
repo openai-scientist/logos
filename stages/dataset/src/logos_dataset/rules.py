@@ -939,4 +939,7 @@ BOUNDARIES = (
     Boundary("findings", "derive", "workspace:put_findings"),
     Boundary("pair_fitness", "derive", "derived:pair_fitness_of"),
     Boundary("sensitivity_requests", "derive", "derived:sensitivity_requests"),
+    # Only the researcher's own yes on the card, or the same yes an earlier run recorded on the
+    # same file, enters the list; an answer the agent picks in an auto run confirms nothing.
+    Boundary("confirmations", "derive", "confirmations:snapshot"),
 )

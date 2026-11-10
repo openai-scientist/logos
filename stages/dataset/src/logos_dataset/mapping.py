@@ -18,7 +18,7 @@ from logos_engine.harness.calls import CallSpec, call_blocking
 from logos_engine.harness.tool_rules import ToolRule, violations
 from pydantic import BaseModel, Field, ValidationError
 
-from logos_dataset import consequences, derived, kinds, screen
+from logos_dataset import confirmations, consequences, derived, kinds, screen
 from logos_dataset.ask import REPAIRS, SUBMIT, drop_empty, prompt_json, repair_problems
 from logos_dataset.card import listed_levels
 from logos_dataset.items import MAP_DRAFT, dictionary_call
@@ -200,6 +200,7 @@ def settle(ctx: RunContext, ws: Workspace) -> None:
     (a column that became an exposure or an outcome keeps its values), the screening that is due,
     the draft of the map, then the sentences on what the findings mean for the question."""
     kinds.settle(ctx, ws)
+    confirmations.settle(ctx, ws)
     screen.settle(ctx, ws)
     draft(ctx, ws)
     consequences.phrase(ctx, ws)
