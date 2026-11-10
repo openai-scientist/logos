@@ -17,7 +17,7 @@ from logos_contract.handoff_dataset import MIXED_UNIT, NEAR_COPY, SCALE_SHIFT, U
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 
-from logos_dataset import tables
+from logos_dataset import gates, tables
 from logos_dataset.card import after_recipe
 from logos_dataset.finding_text import sentence
 from logos_dataset.settings import DatasetSettings
@@ -425,6 +425,8 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
             raise
         return
     record(ws, answer)
+    if not_run_reason(answer) is None:
+        gates.explain(ctx, ws)
     put(ws, SCREENED_INPUTS, inputs if not_run_reason(answer) is None else None, Actor.code)
 
 

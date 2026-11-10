@@ -11,6 +11,9 @@ class DatasetSettings(BaseModel):
     # a model rewrites each question of a gate in plain words for a beginner; code keeps the rewrite
     # only when it says the same thing (numbers, column names, option ids), else the words of code
     plain_questions: bool = True
+    # a model reads why a column is empty at some levels of another; code keeps the sentence only
+    # when it names both columns and every level and holds no number the finding lacks
+    explain_gates: bool = True
     top_findings: int = Field(5, ge=1)  # findings the data card puts first, ranked by their impact
     max_levels: int = Field(30, ge=2)  # values listed per variable
     text_codes_max: int = Field(5, ge=0)  # text codes allowed in an otherwise numeric column

@@ -183,6 +183,10 @@ class Finding(_Fact):
     levels: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: A ``unit_break``: the value of the second column where the first one changes.
     cut: float | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: A ``gated_missing``: a model's plain reading of why the first column is empty at those
+    #: levels. It is a reading, never a fact; code checked that it names both columns and the
+    #: levels and holds no number the finding lacks.
+    explanation: str = Field(default="", exclude_if=lambda value: not value)
 
 
 class PairDimension(_Fact):
