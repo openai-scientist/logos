@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import re
 import unicodedata
-from collections.abc import Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
@@ -331,76 +331,79 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
     exposures, outcomes = _concepts(protocol)
     columns = _exposure_columns(protocol)
 
-    async def fill(record: Record) -> tuple[Card | None, str, QuoteSupport | None]:
-        """The card of ``record`` and its support check, or no card and the reason."""
-        card_id = f"card-{record.record_id}"
+    async def fill(record_id: str) -> Card | str:
+        """The card of the record, or the reason it has none."""
+        record = records.get(record_id)
+        if record is None:
+            return "the record is not stored"
+        card_id = f"card-{record_id}"
 
         def check(draft: CardDraft, trace: Any) -> list[str]:
-            card = _build(card_id, record.record_id, draft)
+            card = _build(card_id, record_id, draft)
             return card_problems(card, record.abstract, exposures, outcomes, columns)
 
         result = await run_call(
             ctx,
-            f"extract-{record.record_id}",
+            f"extract-{record_id}",
             role="stage",
             system=SYSTEM,
-            task=_card_task(record, protocol, nonce_for(ctx, f"extract-{record.record_id}")),
+            task=_card_task(record, protocol, nonce_for(ctx, f"extract-{record_id}")),
             finish=Finish(CardDraft, check),
         )
-        if result.output is None:
-            return None, result.reason, None
-        card = _build(card_id, record.record_id, result.output)
-        return card, "", await check_card(ctx, card, protocol)
+        return result.reason if result.output is None else _build(card_id, record_id, result.output)
 
-    # Cards are filled at the same time up to the concurrency of the settings; the results are
-    # read in the order of ``wanted``, so the stored cards do not depend on which call ends first.
-    gate = asyncio.Semaphore(ctx.settings.card_concurrency)
-    ended = 0
-
-    async def job(record_id: str) -> tuple[Card | None, str, QuoteSupport | None]:
-        nonlocal ended
-        record = records.get(record_id)
-        if record is None:
-            outcome: tuple[Card | None, str, QuoteSupport | None] = (
-                None,
-                "the record is not stored",
-                None,
-            )
-        else:
-            async with gate:
-                outcome = await fill(record)
-        ended += 1
-        ctx.emit(
-            CARD_PROGRESS,
-            {"done": ended, "total": len(wanted), "record_id": record_id, "ok": bool(outcome[0])},
-            summary=f"cards: {ended} of {len(wanted)}",
-        )
-        return outcome
-
-    jobs = [asyncio.ensure_future(job(record_id)) for record_id in wanted]
-    try:
-        outcomes = await asyncio.gather(*jobs)
-    except BaseException:
-        for pending in jobs:
-            pending.cancel()
-        await asyncio.gather(*jobs, return_exceptions=True)
-        raise
-    new: dict[str, Card] = {}
-    failed: list[dict[str, str]] = []
-    supports: list[QuoteSupport] = []
-    for record_id, (card, reason, support) in zip(wanted, outcomes, strict=True):
-        if card is None:
-            failed.append({"record_id": record_id, "reason": reason})
-            continue
-        new[record_id] = card
-        if support is not None:
-            supports.append(support)
+    filled, stop = await _each(ctx, "extract", wanted, fill)
+    # read in the order of ``wanted``, so the stored cards do not depend on which call ends first
+    new = {r: card for r in wanted if isinstance(card := filled.get(r), Card)}
+    failed = [
+        {"record_id": r, "reason": why} for r in wanted if isinstance(why := filled.get(r), str)
+    ]
     # A card of a record that is no longer included (a retraction) is dropped with the rest.
     kept = [c for c in cards if c.record_id not in new and c.record_id in included_set]
     if new or len(kept) != len([c for c in cards if c.record_id not in new]):
         ws.put("cards", [c.model_dump(mode="json") for c in (*kept, *new.values())], Actor.agent)
-    store_support(ws, supports)
+    if stop is not None:  # the cards filled before a stop are kept
+        raise stop
+
+    async def support(record_id: str) -> QuoteSupport | None:
+        return await check_card(ctx, new[record_id], protocol)
+
+    checked, stop = await _each(ctx, "support", list(new), support)
+    store_support(ws, [result for r in new if (result := checked.get(r)) is not None])
+    if stop is not None:
+        raise stop
     return {"extracted": [c.card_id for c in new.values()], "failed": failed}
+
+
+async def _each(
+    ctx: Any, step: str, record_ids: list[str], call: Callable[[str], Awaitable[Any]]
+) -> tuple[dict[str, Any], BaseException | None]:
+    """Run ``call`` for each record at the same time, up to ``card_concurrency`` calls, and emit
+    the progress of ``step`` each time one ends. Returns the results of the calls that ended, by
+    record id, and what stopped the others (a spent budget, a cancelled run), if anything: the
+    caller keeps what ended before it raises the stop."""
+    gate = asyncio.Semaphore(ctx.settings.card_concurrency)
+    ended: dict[str, Any] = {}
+
+    async def job(record_id: str) -> None:
+        async with gate:
+            result = await call(record_id)
+        ended[record_id] = result
+        ctx.emit(
+            CARD_PROGRESS,
+            {"step": step, "done": len(ended), "total": len(record_ids), "record_id": record_id},
+            summary=f"cards {step}: {len(ended)} of {len(record_ids)}",
+        )
+
+    jobs = [asyncio.ensure_future(job(record_id)) for record_id in record_ids]
+    try:
+        await asyncio.gather(*jobs)
+    except BaseException as exc:  # noqa: BLE001 - returned to the caller, who raises it
+        for pending in jobs:
+            pending.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        return ended, exc
+    return ended, None
 
 
 def card_tools() -> list[HarnessTool]:

@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from logos_engine import UsageMeter
 from logos_engine.agent import Reply
-from logos_engine.budget import TokenBudget
+from logos_engine.budget import BudgetExhausted, TokenBudget
 from logos_engine.harness import Actor, Workspace, bound_workspace
 from logos_engine.host import claim
 from logos_engine.testing import tool_reply
@@ -625,7 +625,7 @@ async def test_cards_are_filled_at_once_in_a_fixed_order_with_progress_after_eac
     # the second card ended first, yet the cards keep the order of the included records
     assert result["extracted"] == ["card-r1", "card-r2"]
     assert [c["card_id"] for c in ws.get("cards")] == ["card-r1", "card-r2"]
-    progress = [payload for kind, payload in ctx.events if kind == CARD_PROGRESS]
+    progress = [p for kind, p in ctx.events if kind == CARD_PROGRESS and p["step"] == "extract"]
     assert [(p["record_id"], p["done"], p["total"]) for p in progress] == [
         ("r2", 1, 2),
         ("r1", 2, 2),
@@ -638,3 +638,45 @@ async def test_positive_control_one_card_at_a_time_does_not_overlap():
     result = await _run_tool(ctx, _workspace(ctx))
     assert ctx.llm.started == ["r1", "r2"] and not ctx.llm.overlapped
     assert result["extracted"] == ["card-r1", "card-r2"]
+
+
+class _StoppingLLM(_LLM):
+    """Fills every card; raises a spent budget at the ``stop_at``-th call whose system prompt
+    starts with ``prefix``."""
+
+    def __init__(self, prefix: str, stop_at: int) -> None:
+        super().__init__([tool_reply(("finish", _draft()))])
+        self.prefix, self.stop_at, self.seen = prefix, stop_at, 0
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kw: Any):
+        if str(messages[0]["content"]).startswith(self.prefix):
+            self.seen += 1
+            if self.seen == self.stop_at:
+                raise BudgetExhausted("the stage budget is spent")
+            if self.prefix.startswith("You check"):
+                items = json.loads(messages[-1]["content"])["items"]
+                judged = [
+                    {"id": i["id"], "verdict": "supports", "reason": "it says so"} for i in items
+                ]
+                return tool_reply(("finish", {"judgments": judged}))
+        return super().complete(messages, tools, **kw)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "cards_kept", "supports_kept"),
+    [
+        # the second card's call stops the run: the first card is kept
+        ("You fill one evidence card", ["card-r1"], []),
+        # the second support check stops the run: both cards and the first check are kept
+        ("You check whether quotes support claims", ["card-r1", "card-r2"], ["card-r1"]),
+    ],
+)
+async def test_a_spent_budget_keeps_what_was_filled_before_it(prefix, cards_kept, supports_kept):
+    ctx = _Ctx([])
+    ctx.llm = _StoppingLLM(prefix, stop_at=2)
+    ctx.settings = HypothesisSettings(card_concurrency=1, check_quote_support=True)
+    ws = _workspace(ctx)
+    with pytest.raises(BudgetExhausted):
+        await _run_tool(ctx, ws)
+    assert [c["card_id"] for c in ws.get("cards") or []] == cards_kept
+    assert [s["card_id"] for s in ws.get("quote_support") or []] == supports_kept
