@@ -29,7 +29,9 @@ def _timeline(**tiers: str) -> dict[str, Any]:
 
 
 def _listing(findings: list[dict[str, Any]], timeline: dict[str, Any] | None = None):
-    snapshot = {"dictionary": ROWS, "findings": findings, "timeline": timeline}
+    # a split with an exploration part: the dataset stage judged leakage, so no column is unjudged
+    split = {"fractions": {"exploration": 0.3, "confirmation": 0.7}}
+    snapshot = {"dictionary": ROWS, "findings": findings, "timeline": timeline, "split": split}
     return exposure_listing.build(snapshot, [], ["exam_score"])
 
 

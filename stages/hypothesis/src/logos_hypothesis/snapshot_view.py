@@ -33,6 +33,14 @@ def leaking(snapshot: dict[str, Any]) -> set[str]:
     }
 
 
+def leakage_judged(snapshot: dict[str, Any]) -> bool:
+    """Whether the dataset stage could look for leakage. It reads the exploration rows only, so a
+    snapshot with no split, or a split that leaves no exploration part, has no leakage flag because
+    nothing was read, not because every column is clean."""
+    fractions = (snapshot.get("split") or {}).get("fractions") or {}
+    return float(fractions.get("exploration") or 0) > 0
+
+
 def near_copies(snapshot: dict[str, Any], outcomes: Collection[str]) -> dict[str, str]:
     """The columns that a ``near_copy`` finding pairs with an outcome, each with the outcome it
     copies."""
@@ -95,10 +103,15 @@ def feasibility(snapshot: dict[str, Any], exposure: str, outcome: str) -> tuple[
         held.append("sample strength")
     doubted = {r.get("column") for r in snapshot.get("sensitivity_requests") or []}
     held += [f"a doubt about the values of {c}" for c in (exposure, outcome) if c in doubted]
+    unjudged = [] if leakage_judged(snapshot) else [f"leakage of {exposure} is not judged"]
     if held:
-        return PARTIAL, ", ".join(held)
-    if row is None:
-        return UNKNOWN, f"the dataset stage did not assess {exposure} and {outcome}"
+        return PARTIAL, ", ".join(held + unjudged)
+    if row is None:  # a pair the dataset stage did not assess stays unknown, whatever else is said
+        return UNKNOWN, ", ".join(
+            [f"the dataset stage did not assess {exposure} and {outcome}", *unjudged]
+        )
+    if unjudged:
+        return PARTIAL, unjudged[0]
     return ANSWERABLE, ""
 
 
