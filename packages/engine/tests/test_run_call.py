@@ -3,6 +3,7 @@ replayed like an agent."""
 
 import asyncio
 import threading
+from contextlib import suppress
 
 import pytest
 from agent_support import USAGE, Host, Out, ScriptLLM, accept
@@ -25,6 +26,7 @@ from logos_engine import (
 )
 from logos_engine.budget import TokenBudget
 from logos_engine.structured import obj, strings
+from logos_engine.testing.backoff import Backoff
 
 
 def answer_is_ok(out: Out, trace) -> list[str]:
@@ -116,10 +118,11 @@ async def test_a_cancelled_call_is_still_charged_when_the_provider_replies():
         await task
     assert host.budget.used == 0
     release.set()
-    for _ in range(100):  # the worker thread charges once the reply arrives
-        if host.budget.used:
-            break
-        await asyncio.sleep(0.01)
+    pause = Backoff()
+    with suppress(TimeoutError):  # the worker thread charges once the reply arrives
+        async with asyncio.timeout(1):
+            while not host.budget.used:
+                await pause()
     assert host.budget.used == 30
 
 

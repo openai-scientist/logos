@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from logos_engine import EngineSpec, Finish, Reply, Step, StepResult, ToolCall, Usage, run_call
 from logos_engine.testing import EngineHarness
+from logos_engine.testing.backoff import Backoff
 from logos_engine.testing.harness import keys
 
 
@@ -42,9 +43,10 @@ async def _call(ctx, key):
 
 
 async def _until(check):
+    pause = Backoff()
     async with asyncio.timeout(5):
         while not check():
-            await asyncio.sleep(0.01)
+            await pause()
 
 
 async def test_a_call_cancelled_by_a_pause_is_charged_to_the_resumed_run(tmp_path):

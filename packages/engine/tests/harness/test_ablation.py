@@ -15,6 +15,7 @@ from logos_engine.harness import (
     work,
 )
 from logos_engine.testing import EngineHarness, FakeLLMFactory
+from logos_engine.testing.backoff import Backoff
 
 from .test_loop import _pipeline
 from .toy_engine import (
@@ -94,9 +95,10 @@ async def test_review_off_tells_the_researcher_before_a_pinned_question(tmp_path
         settings={"review_enabled": False},
     ) as h:
         run = await h.create(mode="light")
+        pause = Backoff()
         async with asyncio.timeout(5):
             while not (gate := (await h.state(run))["open_gate"]):
-                await asyncio.sleep(0.01)
+                await pause()
         assert "switched off" in gate["prompt"] and "no confirmed problem" not in gate["prompt"]
         assert h.platform.of_type("toy.review") == []
 
