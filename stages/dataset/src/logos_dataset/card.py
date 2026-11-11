@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -143,6 +144,16 @@ def listed_levels(variable: Mapping[str, Any]) -> list[str]:
     """The levels a card entry lists by name; the merged entry of rare levels is not a level."""
     values = variable["values"]
     return [x["value"] for x in values if not x.get("missing") and not is_merged(x["value"])]
+
+
+def rare_levels(variable: Mapping[str, Any] | None) -> int:
+    """How many levels of a card entry are too rare to list by name (each below ``min_cell``); a
+    model never sees their names, so code alone decides what happens to them."""
+    if variable is None:
+        return 0
+    merged = next((x["value"] for x in variable["values"] if is_merged(x["value"])), None)
+    found = None if merged is None else re.search(r"\d+", merged)
+    return int(found.group()) if found else 0
 
 
 def _signed_number(number: Mapping[str, Any] | None) -> float | None:

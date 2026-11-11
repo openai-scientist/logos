@@ -5,8 +5,10 @@ coding only when every label of the file is coded once and no label is new, the 
 order given, and each number agrees with the numbers its label holds: a label that says "less
 than" is coded at most its number, one that says "more than" at least its number, any other label
 within its numbers. Code marks the labels that say "less than" or "more than" as cut off below or
-above. The coding is a proposal on the data card until the researcher confirms it; the values of
-the column do not change."""
+above. Labels too rare to list (each below ``min_cell``) are never shown to a model, so code keeps
+their number with the coding: they are not coded, a later stage reads them as missing, and the
+range covers the coded labels only. The coding is a proposal on the data card until the researcher
+confirms it; the values of the column do not change."""
 
 from __future__ import annotations
 
@@ -18,7 +20,7 @@ from logos_engine.harness import CheckResult, Workspace
 from logos_engine.harness.tool_rules import ToolRule
 
 from logos_dataset import kinds
-from logos_dataset.card import listed_levels
+from logos_dataset.card import listed_levels, rare_levels
 from logos_dataset.workspace import limits_of, put, question_columns
 
 ENCODINGS = "order_encodings"
@@ -37,10 +39,14 @@ class Call:
     labels: list[dict[str, Any]]
 
 
-def _levels(ws: Workspace, column: str) -> list[str]:
-    found = next(
+def _variable(ws: Workspace, column: str) -> dict[str, Any] | None:
+    return next(
         (v for v in (ws.get("data_card") or {}).get("variables", []) if v["name"] == column), None
     )
+
+
+def _levels(ws: Workspace, column: str) -> list[str]:
+    found = _variable(ws, column)
     return [] if found is None else listed_levels(found)
 
 
@@ -143,8 +149,9 @@ RULES = (
         "choose the column from the ids the argument offers",
     ),
     ToolRule(
-        "Every label of the column is coded exactly once, spelled as the column spells it, and no "
-        "label is new.",
+        "Every label the column lists is coded exactly once, spelled as the column spells it, and "
+        "no label is new. Labels too rare to list are not coded: code reads them as missing and "
+        "says how many there are.",
         _each_once,
         "list each label of the column once, as the column spells it",
     ),
@@ -164,12 +171,18 @@ RULES = (
 
 
 def record(ws: Workspace, column: str, labels: list[dict[str, Any]]) -> None:
-    """Keep the coding as a proposal, with the cut-off code read from each label."""
+    """Keep the coding as a proposal, with the cut-off code read from each label and the number of
+    labels too rare to list, which the coding leaves out."""
     kept = [
         {"label": str(x["label"]), "value": float(x["value"]), "bound": bound(str(x["label"]))}
         for x in labels
     ]
-    put(ws, ENCODINGS, {**encodings(ws), column: {"labels": kept, "status": "proposed"}})
+    entry = {
+        "labels": kept,
+        "status": "proposed",
+        "rare_levels": rare_levels(_variable(ws, column)),
+    }
+    put(ws, ENCODINGS, {**encodings(ws), column: entry})
 
 
 def confirm(ws: Workspace, column: str) -> None:
@@ -197,7 +210,14 @@ def lines(ws: Workspace) -> list[str]:
             if entry["status"] == "confirmed"
             else "a proposal until the researcher confirms it"
         )
-        out.append(f"- {column}: {shown}. Range {low:g} to {high:g}; {state}.")
+        rare = entry.get("rare_levels") or 0
+        left = (
+            f" {rare} labels too rare to list are not coded and read as missing, so the range "
+            "covers the coded labels only."
+            if rare
+            else ""
+        )
+        out.append(f"- {column}: {shown}. Range {low:g} to {high:g}; {state}.{left}")
     return out
 
 

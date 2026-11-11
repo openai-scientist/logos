@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from logos_dataset import handoff, kinds, orders
+from logos_dataset.card import listed_levels, rare_levels
 from logos_dataset.tools import dataset_tools
 from logos_dataset.tools.orders import _schema
 from logos_dataset.workspace import put
@@ -90,3 +91,41 @@ def test_a_column_named_another_kind_needs_no_coding(tmp_path):
     put(ws, "question_map", [{"column": "Employment", "kind": "exposure"}])
     check = orders.check_order_encodings(ws)
     assert check.ok and check.not_applicable
+
+
+@pytest.mark.parametrize("rare", ["48", "More than 50 years"])
+def test_a_label_too_rare_to_list_is_left_out_of_the_coding_and_said_so(tmp_path, rare):
+    frame = pd.read_csv(io.BytesIO(pair.primary_csv()))
+    common = [x for x in [*LABELS, "48"] if x != rare]
+    frame["YearsCodePro"] = [common[i % len(common)] for i in range(len(frame))]
+    frame.loc[0, "YearsCodePro"] = rare  # one row: below min_cell, so the card never names it
+    ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
+    meanings(ws)
+    row = {"requirement": "experience", "kind": "exposure", "coverage": "exact"}
+    put(ws, "question_map", [{**row, "column": "YearsCodePro"}])
+    kinds.store(ctx, ws, {"YearsCodePro": "ordered_labels"})
+    entry = next(v for v in ws.get("data_card")["variables"] if v["name"] == "YearsCodePro")
+    hidden = rare_levels(entry)
+    assert rare not in listed_levels(entry) and hidden >= 1
+    numbers = {x["label"]: x["value"] for x in GOOD} | {"48": 48}
+    listed = sorted(
+        ({"label": x, "value": numbers[x]} for x in listed_levels(entry)), key=lambda x: x["value"]
+    )
+    # a model cannot code the rare label: it never sees it, and naming it is a new label
+    named = [*listed, {"label": rare, "value": 49}]
+    assert call(ctx, ws, "encode_order", column="YearsCodePro", labels=named)["check"] != "accepted"
+    assert (
+        call(ctx, ws, "encode_order", column="YearsCodePro", labels=listed)["check"] == "accepted"
+    )
+    assert orders.encodings(ws)["YearsCodePro"]["rare_levels"] == hidden
+    (line,) = orders.lines(ws)
+    assert f"{hidden} labels too rare to list are not coded" in line and "coded labels only" in line
+    snap = next(r for r in handoff.build_snapshot(ws).dictionary if r["column"] == "YearsCodePro")
+    assert snap["order_coding"]["rare_levels"] == hidden
+
+
+def test_a_column_with_no_rare_label_says_nothing_of_rare_labels(state):
+    encode(state)
+    assert orders.encodings(state[1])["YearsCodePro"]["rare_levels"] == 0
+    (line,) = orders.lines(state[1])
+    assert "too rare" not in line
