@@ -15,7 +15,7 @@ from typing import Any
 from logos_contract.handoff_dataset import Timeline
 
 from logos_hypothesis.coverage import EXPOSURE_ROLES
-from logos_hypothesis.snapshot_view import leaking, near_copies
+from logos_hypothesis.snapshot_view import leakage_judged, leaking, near_copies
 
 #: The check id the dataset stage gives a column tied to an outcome whose order nobody confirmed.
 ORDER = "order_unconfirmed"
@@ -26,6 +26,7 @@ NAMED, CANDIDATE, LEFT_OUT = "named", "candidate", "left_out"
 LISTED_ROLES = (*EXPOSURE_ROLES, "key", "outcome", None)
 FULL_LIST_NOTE = "The full list is in the published record."
 ORDER_NOTE = "order unconfirmed against"
+LEAKAGE_NOTE = "leakage not judged"
 
 
 def unconfirmed_order(
@@ -58,6 +59,7 @@ def build(
     )
     copies = near_copies(snapshot, outcome_columns)
     flagged = leaking(snapshot)
+    judged = leakage_judged(snapshot)
     timeline = Timeline.of_snapshot(snapshot)
     unconfirmed = unconfirmed_order(snapshot, outcome_columns, timeline)
     found = []
@@ -81,10 +83,16 @@ def build(
                 why = "flagged as possible leakage"
             state = LEFT_OUT if why else CANDIDATE
         entry = {"column": column, "state": state, "why": why}
+        notes = []
         if state != LEFT_OUT and column in unconfirmed:
-            entry["note"] = f"{ORDER_NOTE} {unconfirmed[column]}"
+            notes.append(f"{ORDER_NOTE} {unconfirmed[column]}")
+        if state != LEFT_OUT and outcome_columns and not judged:
+            notes.append(LEAKAGE_NOTE)
+        if notes:
+            entry["note"] = "; ".join(notes)
         found.append(entry)
-    # a column whose order with an outcome nobody confirmed stays listed, after the others
+    # a column whose order with an outcome nobody confirmed, or whose leakage nobody judged, stays
+    # listed, after the others
     return [e for e in found if "note" not in e] + [e for e in found if "note" in e]
 
 

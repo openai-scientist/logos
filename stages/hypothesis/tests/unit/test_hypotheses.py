@@ -84,6 +84,8 @@ SNAPSHOT = {
     "version": 1,
     "dictionary": [{"column": c} for c in ("RemoteWork", "OrgSize", "JobSat", "Age")],
     "question_map": [],
+    # a split with an exploration part: the dataset stage judged leakage
+    "split": {"fractions": {"exploration": 0.3, "confirmation": 0.7}},
 }
 
 

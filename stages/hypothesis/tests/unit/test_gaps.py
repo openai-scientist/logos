@@ -62,6 +62,8 @@ SNAPSHOT = {
     "version": 1,
     "dictionary": [{"column": c} for c in ("RemoteWork", "OrgSize", "JobSat")],
     "question_map": [],
+    # a split with an exploration part: the dataset stage judged leakage
+    "split": {"fractions": {"exploration": 0.3, "confirmation": 0.7}},
 }
 SECOND = "card-p-aaaaaaaaaaaa"
 
@@ -612,3 +614,19 @@ def test_a_cell_the_researcher_left_out_needs_no_not_studied_entry_and_gets_one_
     assert {e["target"] for e in entries} >= {"Remote work x Job satisfaction"}
     assert all(e["reason"] == coverage.NOT_CHOSEN for e in entries if " x " in e["target"])
     assert not any("Remote work x Job satisfaction" in p for p in coverage.problems(ws, [], []))
+
+
+def test_a_pair_whose_leakage_was_not_judged_is_partial_and_says_so_not_answerable():
+    unjudged = {"fractions": {"confirmation": 0.85, "reserve": 0.15}}
+    ws = on_table(pair_fitness=[fit("OrgSize"), fit("RemoteWork")], split=unjudged)
+    assert ranked_columns(ws) == [("size", "partial"), ("remote", "partial")]
+    assert "leakage of OrgSize is not judged" in gaps.candidates(ws)["ranked"][0]["feasibility_why"]
+
+
+def test_a_pair_with_no_row_stays_unknown_when_leakage_is_not_judged_too():
+    unjudged = {"fractions": {"confirmation": 0.85, "reserve": 0.15}}
+    ws = on_table(pair_fitness=[fit("OrgSize")], split=unjudged)
+    remote = next(g for g in gaps.candidates(ws)["ranked"] if g["exposure"] == "remote")
+    assert remote["feasibility"] == "unknown"
+    assert "did not assess" in remote["feasibility_why"]
+    assert "leakage of RemoteWork is not judged" in remote["feasibility_why"]
