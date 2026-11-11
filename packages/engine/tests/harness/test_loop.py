@@ -729,3 +729,16 @@ def test_read_object_reads_several_objects_in_one_call_and_lists_the_objects_for
         "greeting",
         "other",
     ]  # an unknown name is refused with the objects that exist
+
+
+async def test_a_call_by_code_is_entered_with_code_as_its_actor_and_the_agents_call_with_agent():
+    def wrong(ws):
+        return "set_greeting", GreetingArgs(text="Goodbye")
+
+    ctx = ToyCtx(GOOD_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    await work(ctx, _by_code_spec(wrong), ws, pipeline)
+    actors = [e.actor for e in pipeline.entries() if e.action == "toy.set_greeting"]
+    # two calls by code (missing, then wrong), then the agent's own call
+    assert actors == [Actor.code, Actor.code, Actor.agent]

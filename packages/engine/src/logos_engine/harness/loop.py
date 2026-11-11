@@ -109,6 +109,8 @@ _EARLIER_RULE = (
 )
 
 _workspace: ContextVar[Workspace | None] = ContextVar("harness_workspace", default=None)
+#: Who makes the tool call now: the agent, except in a call the loop makes by code.
+_caller: ContextVar[Actor] = ContextVar("harness_caller", default=Actor.agent)
 
 
 def current_workspace() -> Workspace:
@@ -282,7 +284,7 @@ def _wrapped(
         plain = args.model_dump(mode="json") if isinstance(args, BaseModel) else dict(args)
         hint = ht.hint(args) if ht.hint is not None else None
         text = ht.describe(args) if ht.describe is not None else None
-        outcome = await pipeline.submit(action, plain, Actor.agent, do, hint, text=text)
+        outcome = await pipeline.submit(action, plain, _caller.get(), do, hint, text=text)
         if box:  # the tool ran: its own answer reaches the agent, a refusal included
             return box[0]
         reason = pipeline.entries()[-1].reason
@@ -1031,6 +1033,7 @@ async def _call_by_code(
     earlier.append(red.reason)
     before = len(pipeline.entries())
     with span(ctx, "by_code", name, item=item.key) as timer:
+        token = _caller.set(Actor.code)  # the entry names code as the one who made the call
         try:
             await tool.run(ctx, args)
         except RunInterrupted:
@@ -1039,6 +1042,8 @@ async def _call_by_code(
             logger.warning("%s: the call %s failed: %s", item.key, name, scrub(f"{exc!r}"))
             timer.result = "rejected"
             return []
+        finally:
+            _caller.reset(token)
     return sorted({e.action for e in pipeline.entries()[before:] if e.outcome is Outcome.queued})
 
 
