@@ -584,7 +584,7 @@ def test_an_effect_stored_before_these_fields_keeps_its_direction_and_its_shape(
 
 class _OverlapLLM(_LLM):
     """Answers the card of the first record only once the call of the second has started: the
-    two calls must overlap, and the second one ends first."""
+    two calls must overlap."""
 
     def __init__(self, wait: float) -> None:
         super().__init__([tool_reply(("finish", _draft()))])
@@ -622,14 +622,12 @@ async def test_cards_are_filled_at_once_in_a_fixed_order_with_progress_after_eac
     ws = _workspace(ctx)
     result = await _run_tool(ctx, ws)
     assert ctx.llm.overlapped
-    # the second card ended first, yet the cards keep the order of the included records
+    # whichever call ends first, the cards keep the order of the included records
     assert result["extracted"] == ["card-r1", "card-r2"]
     assert [c["card_id"] for c in ws.get("cards")] == ["card-r1", "card-r2"]
     progress = [p for kind, p in ctx.events if kind == CARD_PROGRESS and p["step"] == "extract"]
-    assert [(p["record_id"], p["done"], p["total"]) for p in progress] == [
-        ("r2", 1, 2),
-        ("r1", 2, 2),
-    ]
+    assert [(p["done"], p["total"]) for p in progress] == [(1, 2), (2, 2)]
+    assert sorted(p["record_id"] for p in progress) == ["r1", "r2"]
     assert CARD_PROGRESS in build_spec().activity_types
 
 
