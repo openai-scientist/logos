@@ -368,8 +368,8 @@ def _last_read(ws: Workspace) -> str | None:
 
 
 #: The screening of the prelude while it runs next to the first description of the columns, by
-#: workspace. It is a future of the answer; ``settle`` joins it and records it.
-_BACKGROUND: dict[int, Future[dict[str, Any]]] = {}
+#: run. It is a future of the answer; ``settle`` joins it and records it.
+_BACKGROUND: dict[str, Future[dict[str, Any]]] = {}
 #: The workspace object that holds True from the prelude until its screening is recorded, so a run
 #: that restarted before that screens again.
 BACKGROUND_PENDING = "screening_pending"
@@ -387,27 +387,39 @@ def start_background(ws: Workspace, compute: Any) -> None:
         except BaseException as exc:  # noqa: BLE001 - the joining thread raises it
             future.set_exception(exc)
 
-    _BACKGROUND[id(ws)] = future
+    _BACKGROUND[_slot(ws)] = future
     put(ws, BACKGROUND_PENDING, True, Actor.code)
     threading.Thread(target=run, name="prelude-screening", daemon=True).start()
 
 
+def _slot(ws: Workspace) -> str:
+    """The key of a run's screening: its run id, so a run never joins another run's thread."""
+    return str(ws.ctx.run_id)
+
+
 def _join_background(ctx: RunContext, ws: Workspace, may_wait: bool) -> bool:
     """Record the screening that ran next to the description of the columns. It is left alone
-    while it still runs and ``may_wait`` is true; a restart lost it, so it is screened again.
+    while it still runs and ``may_wait`` is true. When a restart lost the thread, or the thread
+    ended in an error (a pause of the run, a runner that failed), it is screened again here; the
+    mark that it waits is cleared only once a screening is recorded, so no error forgets it.
     True when nothing is left to join."""
     if not ws.get(BACKGROUND_PENDING):
         return True
-    future = _BACKGROUND.get(id(ws))
-    if future is None:
-        put(ws, BACKGROUND_PENDING, False, Actor.code)
-        refresh(ctx, ws)
-        return True
-    if may_wait and not future.done():
+    future = _BACKGROUND.get(_slot(ws))
+    if future is not None and may_wait and not future.done():
         return False
-    del _BACKGROUND[id(ws)]
+    _BACKGROUND.pop(_slot(ws), None)
+    answer = None
+    if future is not None:
+        try:
+            answer = future.result()
+        except BaseException:  # noqa: BLE001 - screened again below, where the error can surface
+            answer = None
+    if answer is None:
+        refresh(ctx, ws)
+    else:
+        record(ws, answer)
     put(ws, BACKGROUND_PENDING, False, Actor.code)
-    record(ws, future.result())
     return True
 
 

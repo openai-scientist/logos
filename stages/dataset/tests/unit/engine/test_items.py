@@ -1051,6 +1051,22 @@ def test_a_step_refused_after_a_role_change_leaves_the_recipe_when_withdrawn(sta
     assert items.check_cleaning_recipe(ws).ok
 
 
+def test_a_step_whose_anomaly_is_gone_can_still_be_withdrawn_past_the_enum(state):
+    from logos_engine.harness.loop import outside_enum
+
+    from logos_dataset.tools import dataset_tools
+
+    ctx, ws = state
+    step = _step_then_pay_becomes_the_outcome(ctx, ws, RULED["id"])
+    put_anomalies(ws, [], drop_prefix=RULED["id"])  # a screening run again replaced the anomaly
+    assert RULED["id"] not in {a["id"] for a in ws.get("anomalies")}
+    held = next(t for t in dataset_tools() if t.tool.name == "write_recipe_step")
+    schema = held.schema(ws)
+    assert outside_enum(schema, {**step, "withdraw": True}) == ""
+    # control: a cites that neither an anomaly nor a step of the recipe holds is still refused
+    assert "cites" in outside_enum(schema, {**step, "cites": "check:none", "withdraw": True})
+
+
 def test_withdrawing_a_refused_step_does_not_hide_a_cleaning_still_open(state):
     ctx, ws = state
     other = {**RULED, "id": "check:other"}

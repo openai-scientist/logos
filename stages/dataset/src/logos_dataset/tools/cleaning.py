@@ -1129,7 +1129,9 @@ def _step_schema(ws: Workspace) -> dict[str, Any]:
     schema = copy.deepcopy(StepArgs.model_json_schema())
     props = schema["properties"]
     enum_of(props["column"], columns_of(ws))
-    enum_of(props["cites"], [a["id"] for a in anomalies_of(ws)])
+    # a step of the recipe may cite an anomaly that is gone: it must still be withdrawn
+    held = [s.cites for s in derived.recipe_steps(ws) if s.cites]
+    enum_of(props["cites"], sorted({*(a["id"] for a in anomalies_of(ws)), *held}))
     enum_of(props["kind"], STEP_KINDS)
     return schema
 

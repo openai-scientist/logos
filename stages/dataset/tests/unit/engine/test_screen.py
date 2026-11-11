@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 from logos_contract import JobResult
 from logos_engine import StepError
+from logos_engine.context import RunInterrupted
 from logos_engine.harness import Actor, bound_workspace
 from logos_tables import ops
 from logos_tables.firewall import WITHHELD
@@ -995,7 +996,7 @@ def test_the_prelude_screening_runs_beside_the_description_and_is_recorded_after
         screen.settle(ctx, ws, may_wait=True)
         assert recorded == [] and ws.get(screen.BACKGROUND_PENDING) is True
         release.set()
-        screen._BACKGROUND[id(ws)].result(5)
+        screen._BACKGROUND[screen._slot(ws)].result(5)
         screen.settle(ctx, ws, may_wait=True)  # it is done: recorded without waiting
         assert recorded == ["recorded"] and ws.get(screen.BACKGROUND_PENDING) is False
     finally:
@@ -1009,9 +1010,52 @@ def test_a_settle_that_may_not_wait_joins_the_screening_and_a_restart_screens_ag
     assert ws.get(screen.BACKGROUND_PENDING) is False and not findings_of(ws)
     # a process that restarted lost the thread but kept the object: screened again, not forgotten
     put(ws, screen.BACKGROUND_PENDING, True)
-    screen._BACKGROUND.pop(id(ws), None)
+    screen._BACKGROUND.pop(screen._slot(ws), None)
     screen.settle(ctx, ws)
     assert ws.get(screen.BACKGROUND_PENDING) is False
+
+
+def test_a_screening_thread_that_ended_in_an_error_is_screened_again_and_not_forgotten(
+    tmp_path, monkeypatch
+):
+    ctx, ws = _prepared(tmp_path, _table())
+
+    def paused() -> dict:
+        raise RunInterrupted("the run was paused while the screening ran")
+
+    screen.start_background(ws, paused)
+    screen._BACKGROUND[screen._slot(ws)].exception(5)
+    again: list[str] = []
+    monkeypatch.setattr(screen, "refresh", lambda c, w: again.append("screened"))
+    screen.settle(ctx, ws)
+    assert again == ["screened"] and ws.get(screen.BACKGROUND_PENDING) is False
+
+    # a screening that fails again keeps the mark, so the next settle tries once more
+    def broken(c, w):
+        raise RuntimeError("the runner failed")
+
+    put(ws, screen.BACKGROUND_PENDING, True)
+    monkeypatch.setattr(screen, "refresh", broken)
+    with pytest.raises(RuntimeError):
+        screen.settle(ctx, ws)
+    assert ws.get(screen.BACKGROUND_PENDING) is True
+
+
+def test_a_run_never_joins_the_screening_thread_of_another_run(tmp_path, monkeypatch):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    ctx, ws = _prepared(tmp_path / "a", _table())
+    other_ctx, other = _prepared(tmp_path / "b", _table())
+    assert screen._slot(ws) != screen._slot(other)
+    screen.start_background(ws, lambda: {"screening": {"findings": [], "not_applicable": []}})
+    screen._BACKGROUND[screen._slot(ws)].result(5)
+    recorded: list[str] = []
+    monkeypatch.setattr(screen, "record", lambda w, a: recorded.append("other run's answer"))
+    monkeypatch.setattr(screen, "refresh", lambda c, w: recorded.append("own screening"))
+    put(other, screen.BACKGROUND_PENDING, True)  # the other run restarted with the mark set
+    screen.settle(other_ctx, other)
+    assert recorded == ["own screening"]
+    screen._BACKGROUND.pop(screen._slot(ws), None)
 
 
 def test_the_settle_of_the_stage_leaves_the_screening_running_only_while_columns_are_undescribed(
