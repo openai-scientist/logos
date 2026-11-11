@@ -167,6 +167,7 @@ class RunStore:
         self.request = RunCreateRequest.model_validate_json((path / "request.json").read_bytes())
         self.record = RunRecord.model_validate_json((path / "run.json").read_bytes())
         self._last_seq: int | None = None  # read from the event log on first use
+        self._read_mark = (0, 0)  # (highest source_seq read, byte offset after it)
 
     # -- creation -----------------------------------------------------------------------
 
@@ -345,20 +346,42 @@ class RunStore:
         return event
 
     def events(self, after: int, limit: int) -> list[EventEnvelope]:
+        """The events with source_seq above ``after``, in file order, at most ``limit``.
+
+        The store remembers how far it has read: the byte offset of a line end and the highest
+        sequence before it. A read whose ``after`` is at least that sequence starts at the offset,
+        so delivering a run reads each line once instead of the whole log per batch."""
+        with self._lock:
+            top, start = self._read_mark
+        if top > after:
+            top, start = 0, 0
         try:
-            raw = (self.path / "events.jsonl").read_bytes()
+            with open(self.path / "events.jsonl", "rb") as handle:
+                handle.seek(start)
+                raw = handle.read()
         except OSError:
             return []
         found: list[EventEnvelope] = []
-        for line in raw.splitlines():
-            try:
-                event = EventEnvelope.model_validate_json(line)
-            except ValueError:
-                continue  # a torn last line from a crash
-            if event.source_seq > after:
-                found.append(event)
-                if len(found) >= limit:
-                    break
+        pos = 0
+        while pos < len(raw) and len(found) < limit:
+            end = raw.find(b"\n", pos)
+            line = raw[pos:] if end < 0 else raw[pos:end]
+            seq = _line_seq(line)
+            if seq is None or seq > after:
+                try:
+                    event = EventEnvelope.model_validate_json(line)
+                except ValueError:
+                    event = None  # a torn last line from a crash
+                if event is not None:
+                    seq = event.source_seq
+                    if seq > after:
+                        found.append(event)
+            if end < 0:
+                break  # a line still being written: read it again next time
+            top, pos = max(top, seq or 0), end + 1
+        with self._lock:
+            if start + pos > self._read_mark[1]:
+                self._read_mark = (top, start + pos)
         return found
 
     # -- assumptions --------------------------------------------------------------------
@@ -408,6 +431,18 @@ class RunStore:
             if closed is not None:
                 state["closed"] = closed
             write_atomic(self.path / "delivery.json", json.dumps(state).encode())
+
+
+_SEQ_PREFIX = b'{"source_seq": '
+
+
+def _line_seq(line: bytes) -> int | None:
+    """The sequence number at the start of an event line as append_event writes it, read without
+    parsing the line; None when the line does not start that way."""
+    if not line.startswith(_SEQ_PREFIX):
+        return None
+    digits = line[len(_SEQ_PREFIX) : line.find(b",", len(_SEQ_PREFIX))]
+    return int(digits) if digits.isdigit() else None
 
 
 _RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")

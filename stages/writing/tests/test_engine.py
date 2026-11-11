@@ -9,6 +9,7 @@ import zipfile
 import pytest
 from logos_contract import PLATFORM_EXPERIMENT_RESULT
 from logos_engine.testing import EngineHarness
+from logos_engine.testing.backoff import Backoff
 
 from logos_writing.engine import build_spec
 from logos_writing.steps.common import STAGE_OF
@@ -90,12 +91,13 @@ async def _published(h, run_id: str) -> dict:
 
 async def _settle(h, run_id: str, timeout: float = 120) -> dict:
     """Until the run is published, fails or waits for the researcher."""
+    pause = Backoff()
     async with asyncio.timeout(timeout):
         while True:
             state = await h.state(run_id)
             if state["phase"] in ("published", "failed", "cancelled", "awaiting_researcher"):
                 return state
-            await asyncio.sleep(0.01)
+            await pause()
 
 
 async def _drive(h, run_id: str, decide) -> list[dict]:
@@ -109,11 +111,12 @@ async def _drive(h, run_id: str, decide) -> list[dict]:
         gate = state["open_gate"]
         seen.append(gate)
         assert (await h.answer(run_id, gate["gate_id"], **decide(gate))).status_code == 200
+        pause = Backoff()
         async with asyncio.timeout(30):
             while ((await h.state(run_id)).get("open_gate") or {}).get("gate_id") == gate[
                 "gate_id"
             ]:
-                await asyncio.sleep(0.01)
+                await pause()
 
 
 def _recommended(gate: dict) -> dict:

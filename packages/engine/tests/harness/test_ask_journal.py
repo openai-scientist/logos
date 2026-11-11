@@ -14,6 +14,7 @@ from logos_engine.harness.actions import answer_logger
 from logos_engine.harness.journal import HarnessState, Journal
 from logos_engine.harness.permissions import policy_for
 from logos_engine.testing import EngineHarness
+from logos_engine.testing.backoff import Backoff
 
 OPTS = [AskOption(id="a", label="Zero"), AskOption(id="b", label="Missing")]
 
@@ -62,9 +63,10 @@ async def test_a_researcher_answer_leaves_one_line_with_options_choice_and_words
 
     async with EngineHarness(_spec(run), tmp_path / "runs") as h:
         run_id = await h.create("light")
+        pause = Backoff()
         async with asyncio.timeout(5):
             while not (gate := (await h.state(run_id))["open_gate"]):
-                await asyncio.sleep(0.01)
+                await pause()
         await h.answer(run_id, gate["gate_id"], action="answer", option_id="other", text="zero")
         await _finished(h, run_id)
         (line,) = _output(h)
@@ -137,9 +139,10 @@ async def test_a_sealed_ask_writes_its_recommendation_to_the_journal_after_the_a
 
     async with EngineHarness(_spec(run), tmp_path / "runs") as h:
         run_id = await h.create("light")
+        pause = Backoff()
         async with asyncio.timeout(5):
             while not (gate := (await h.state(run_id))["open_gate"]):
-                await asyncio.sleep(0.01)
+                await pause()
         assert "Recommended" not in gate["prompt"]
         await h.answer(run_id, gate["gate_id"], action="answer", option_id="b")
         await _finished(h, run_id)

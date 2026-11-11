@@ -7,6 +7,7 @@ from dataclasses import replace
 
 from logos_engine.harness import to_engine_spec
 from logos_engine.testing import EngineHarness
+from logos_engine.testing.backoff import Backoff
 from logos_engine.testing.harness import keys
 
 from .toy_engine import (
@@ -27,12 +28,13 @@ class Shared(ScriptedLLM):
 
 
 async def _gate(h, run_id, previous=None):
+    pause = Backoff()
     async with asyncio.timeout(5):
         while True:
             gate = (await h.state(run_id))["open_gate"]
             if gate and gate["gate_id"] != previous:
                 return gate
-            await asyncio.sleep(0.01)
+            await pause()
 
 
 def _actions(h, name):
@@ -85,9 +87,10 @@ async def test_a_restart_during_review_keeps_the_work_and_its_cost(tmp_path):
     model = Shared(GOOD_REPLIES)
     async with EngineHarness(to_engine_spec(spec), tmp_path, client_factory=model) as h:
         run_id = await h.create(mode="auto")
+        pause = Backoff()
         async with asyncio.timeout(5):
             while (await h.state(run_id))["phase"] != "reviewing":
-                await asyncio.sleep(0.01)
+                await pause()
         calls = model.calls
 
         await h.restart()

@@ -20,6 +20,7 @@ from logos_engine import (
 from logos_engine.provider import ProviderUnavailable
 from logos_engine.runner import PROVIDER_WAITS
 from logos_engine.testing import EngineHarness, tool_reply
+from logos_engine.testing.backoff import Backoff
 from logos_engine.testing.harness import keys
 
 OPTS = [AskOption(id="a", label="Zero"), AskOption(id="b", label="Missing")]
@@ -83,12 +84,13 @@ def output(h) -> dict | list:
 
 
 async def next_gate(h, run_id, previous=None):
+    pause = Backoff()
     async with asyncio.timeout(5):
         while True:
             gate = (await h.state(run_id))["open_gate"]
             if gate and gate["gate_id"] != previous:
                 return gate
-            await asyncio.sleep(0.01)
+            await pause()
 
 
 async def finished(h, run_id):
@@ -266,9 +268,10 @@ async def test_pause_while_asking_resumes_without_a_new_model_call(tmp_path):
         await h.wait_phase(run_id, "paused")
         assert len(script.sent) == 1
         assert (await h.resume(run_id, keys())).status_code == 200
+        pause = Backoff()
         async with asyncio.timeout(5):  # the step ran again and waits at the same gate
             while len(_phases(await h.events(run_id), "awaiting_researcher")) < 3:
-                await asyncio.sleep(0.01)
+                await pause()
         again = await next_gate(h, run_id)
         assert again["gate_id"] == gate["gate_id"] and len(script.sent) == 1
         await h.answer(run_id, gate["gate_id"], action="answer", option_id="b")
