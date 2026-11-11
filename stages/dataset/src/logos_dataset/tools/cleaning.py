@@ -9,6 +9,8 @@ out is recorded for the analysis plan with ``record_requirement``."""
 
 from __future__ import annotations
 
+import copy
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from logos_contract import TableRecipe
@@ -16,6 +18,13 @@ from logos_contract.actions import ActionGroup, ActionType, Level
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, answered_by, current_workspace
+from logos_engine.harness.tool_rules import (
+    ToolRule,
+    accepted,
+    describe,
+    observation,
+    violations,
+)
 from logos_tables.checks import DataCheck, level_text
 from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.quality import names_small, suppress_together
@@ -27,6 +36,7 @@ from logos_dataset.data.recipe import (
     CUT_BY,
     QUESTION_REASON,
     RULE_REASON,
+    STEP_KINDS,
     SUSPECT_CODE,
     WORD_REASON,
     PlanRequirement,
@@ -39,11 +49,12 @@ from logos_dataset.tools.common import (
     UNBACKED_MARKS,
     batch_outcome,
     check_name_refusal,
+    enum_of,
     has_codebook,
     numeric_columns,
     owned_by_researcher,
-    refusal_of,
     refuse,
+    refused_entry,
     rule_refusal,
     unknown_columns,
     wide_rule_refusal,
@@ -145,34 +156,6 @@ def _about_its_columns(ctx: RunContext, args: CheckArgs) -> tuple[CheckArgs, str
     return args.model_copy(update={"source_mark": "model", "quote": None}), note
 
 
-def _check_refusal(ctx: RunContext, args: CheckArgs) -> str | None:
-    ws = current_workspace()
-    if absent := [c for c in args.columns if c not in columns_of(ws)]:
-        return f"these columns are not in the primary table: {', '.join(absent)}"
-    if args.source_mark == "codebook" and not has_codebook(ws):
-        return "no codebook was read for this dataset; use file or model as the source_mark"
-    if args.source_mark == "codebook" and (reason := _quote_refusal(ctx, ws, args)):
-        return reason
-    need = 2 if args.kind == "not_greater" else None
-    if (need and len(args.columns) != need) or (
-        args.kind in ("range", "levels", "not_missing") and len(args.columns) != 1
-    ):
-        return f"a {args.kind} check names {need or 'exactly one'} column(s)"
-    if args.kind == "range":
-        low, high = (args.params.get(k) for k in ("min", "max"))
-        if low is None and high is None:
-            return "a range check needs min and/or max in params"
-        if not all(b is None or _is_number(b) for b in (low, high)):
-            return "the min and max of a range check are numbers"
-        return rule_refusal(ws, args.columns[0], args.source_mark, low=low, high=high)
-    if args.kind == "levels":
-        allowed = args.params.get("allowed")
-        if not allowed or not isinstance(allowed, list):
-            return "a levels check needs a list allowed in params"
-        return rule_refusal(ws, args.columns[0], args.source_mark, levels=allowed)
-    return None
-
-
 def _is_number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
@@ -196,7 +179,235 @@ def _check_label(args: CheckArgs) -> str:
     return args.id or f"{args.kind}:{'+'.join(args.columns)}"
 
 
-def _propose_check(ctx: RunContext, args: ChecksArgs) -> dict[str, Any]:
+_CHECK_SUMMARY = (
+    "Add executable data checks on the primary table (validity, consistency, uniqueness or "
+    "completeness), one entry per check. Send every check of the item in one call; the contract "
+    "status names the columns left. Each entry is checked on its own: the accepted ones are added, "
+    "each refused one comes back with its reason. Code runs the checks at once and returns the "
+    "counts of failing rows; a failing check becomes an anomaly."
+)
+_CHECK_EXAMPLE = (
+    'propose_check(checks=[{"kind": "range", "columns": ["Age"], "params": {"min": 18, '
+    '"max": 100}, "source_mark": "model"}])'
+)
+
+
+@dataclass
+class _Check:
+    ctx: RunContext
+    ws: Workspace
+    args: CheckArgs
+    taken: set[str]
+
+    @property
+    def new_id(self) -> str:
+        return self.args.id or _check_label(self.args)
+
+
+def _in_table(call: _Check) -> str | None:
+    if absent := [c for c in call.args.columns if c not in columns_of(call.ws)]:
+        return f"these columns are not in the primary table: {', '.join(absent)}"
+    return None
+
+
+def _codebook_read(call: _Check) -> str | None:
+    if call.args.source_mark == "codebook" and not has_codebook(call.ws):
+        return "no codebook was read for this dataset; use file or model as the source_mark"
+    return None
+
+
+def _codebook_quote(call: _Check) -> str | None:
+    if call.args.source_mark != "codebook" or not has_codebook(call.ws):
+        return None
+    return _quote_refusal(call.ctx, call.ws, call.args)
+
+
+def _arity(call: _Check) -> str | None:
+    args = call.args
+    need = 2 if args.kind == "not_greater" else None
+    wrong = (need and len(args.columns) != need) or (
+        args.kind in ("range", "levels", "not_missing") and len(args.columns) != 1
+    )
+    return f"a {args.kind} check names {need or 'exactly one'} column(s)" if wrong else None
+
+
+def _range_bounds(call: _Check) -> str | None:
+    if call.args.kind != "range":
+        return None
+    low, high = (call.args.params.get(k) for k in ("min", "max"))
+    if low is None and high is None:
+        return "a range check needs min and/or max in params"
+    if not all(b is None or _is_number(b) for b in (low, high)):
+        return "the min and max of a range check are numbers"
+    return None
+
+
+def _levels_list(call: _Check) -> str | None:
+    if call.args.kind != "levels":
+        return None
+    allowed = call.args.params.get("allowed")
+    if not allowed or not isinstance(allowed, list):
+        return "a levels check needs a list allowed in params"
+    return None
+
+
+def _file_agrees(call: _Check) -> str | None:
+    args = call.args
+    if _range_bounds(call) or _levels_list(call):
+        return None
+    if args.kind == "range":
+        low, high = (args.params.get(k) for k in ("min", "max"))
+        return rule_refusal(call.ws, args.columns[0], args.source_mark, low=low, high=high)
+    if args.kind == "levels":
+        allowed = args.params["allowed"]
+        return rule_refusal(call.ws, args.columns[0], args.source_mark, levels=allowed)
+    return None
+
+
+def _name_free_of_code(call: _Check) -> str | None:
+    return check_name_refusal(call.args.id)
+
+
+def _id_free(call: _Check) -> str | None:
+    if call.new_id in call.taken:
+        return f"a check named {call.new_id} exists; use another id"
+    return None
+
+
+def _built(entry: CheckArgs, check_id: str) -> DataCheck:
+    return DataCheck(
+        id=check_id,
+        kind=entry.kind,
+        columns=entry.columns,
+        params=entry.params,
+        source_mark=entry.source_mark,
+    )
+
+
+def _valid(call: _Check) -> str | None:
+    try:
+        _built(call.args, call.new_id)
+    except ValidationError as exc:
+        return f"the check is not valid: {exc.errors()[0]['msg']}"
+    return None
+
+
+#: What a check must hold, for a proposed check and for its replacement alike.
+CHECK_RULES = (
+    ToolRule(
+        "Every column of the check is a column of the primary table.",
+        _in_table,
+        "name columns of the primary table",
+    ),
+    ToolRule(
+        "A source_mark of codebook needs documentation that was read.",
+        _codebook_read,
+        "use file or model as the source_mark",
+    ),
+    ToolRule(
+        "With source_mark codebook the quote is a passage of the documentation, copied exactly, "
+        "that states the rule: a range its bounds, levels every level.",
+        _codebook_quote,
+        "copy the passage exactly from read_document, or use file or model as the source_mark",
+    ),
+    ToolRule(
+        "A not_greater check names two columns, the first not above the second; a range, levels "
+        "or not_missing check names exactly one.",
+        _arity,
+        "name the number of columns the kind takes",
+    ),
+    ToolRule(
+        "A range check has min and/or max in params, and they are numbers.",
+        _range_bounds,
+        "put min and/or max in params as numbers",
+    ),
+    ToolRule(
+        "A levels check has a list allowed in params.",
+        _levels_list,
+        "put the list of valid values in allowed",
+    ),
+    ToolRule(
+        "A range or levels rule agrees with the file: a range lies on numbers the file holds "
+        "and leaves out less than half of the column; levels are values of the column as the "
+        "file spells them, not their labels, and leave out less than half of its rows; a rule "
+        "marked file lists every value the file holds.",
+        _file_agrees,
+        "give a range or levels that fit the values of the column, as the file spells them",
+    ),
+    ToolRule(
+        "The id is not a name that code uses for its own checks (positivity, floor_ceiling, "
+        "near_copy...).",
+        _name_free_of_code,
+        "use another id, or leave the id out",
+    ),
+    ToolRule(
+        "The id is not the id of a check that exists.",
+        _id_free,
+        "use another id, or leave the id out",
+    ),
+    ToolRule(
+        "The check is a valid check of its kind.",
+        _valid,
+        "state the params the kind needs",
+    ),
+)
+
+
+@dataclass
+class _Ran:
+    ws: Workspace
+    check: DataCheck
+    run: dict[str, Any]
+
+
+def _reads_a_row(call: _Ran) -> str | None:
+    return NO_ROW_READ if call.run.get("rows_checked") == 0 else None
+
+
+def _not_wide(call: _Ran) -> str | None:
+    if call.check.source_mark in UNBACKED_MARKS and (held := derived.wide_count(call.ws, call.run)):
+        return wide_rule_refusal(held, call.check.source_mark)
+    return None
+
+
+#: Held after the run: a check that fails them is not kept.
+AFTER_RUN_RULES = (
+    ToolRule(
+        "A check reads at least one row of its column (a range on a text or date column reads "
+        "none) or it is not kept.",
+        _reads_a_row,
+        "put a levels check on a categorical column, a range on a column of numbers",
+    ),
+    ToolRule(
+        "A rule marked file or model that fails on more than check_fail_share_max of the rows it "
+        "reads is not kept.",
+        _not_wide,
+        "give a rule the values hold, or quote the documentation and mark it codebook",
+    ),
+)
+
+
+def _unkept(ws: Workspace, check: DataCheck, run: dict[str, Any]) -> list[tuple[ToolRule, str]]:
+    """The rules ``check`` breaks after its ``run``: it reads no row, or it is a rule no passage
+    backs and fails on more than ``check_fail_share_max`` of the rows it reads."""
+    return violations(AFTER_RUN_RULES, _Ran(ws, check, run))
+
+
+def _check_schema(ws: Workspace, schema: dict[str, Any]) -> dict[str, Any]:
+    columns = columns_of(ws)
+    enum_of(schema["$defs"]["CheckArgs"]["properties"]["columns"]["items"], columns)
+    return schema
+
+
+def _propose_schema(ws: Workspace) -> dict[str, Any]:
+    return _check_schema(ws, copy.deepcopy(ChecksArgs.model_json_schema()))
+
+
+PROPOSE_RULES = CHECK_RULES
+
+
+def _propose_check(ctx: RunContext, raw: Any) -> dict[str, Any]:
+    args = raw if isinstance(raw, ChecksArgs) else ChecksArgs.model_validate(raw)
     ws = current_workspace()
     taken = {c["id"] for c in (ws.get("data_checks") or {}).get("checks", [])}
     added: list[DataCheck] = []
@@ -208,70 +419,39 @@ def _propose_check(ctx: RunContext, args: ChecksArgs) -> dict[str, Any]:
         entry, note = _about_its_columns(ctx, entry)  # noqa: PLW2901
         if note:
             notes[check_id] = note
-        if reason := _check_refusal(ctx, entry):
-            refused.append(refusal_of(check_id, reason))
+        call = _Check(ctx, ws, entry, taken)
+        if found := violations(PROPOSE_RULES, call):
+            refused.append(refused_entry(check_id, found))
             continue
-        if reason := check_name_refusal(entry.id):
-            refused.append(refusal_of(check_id, reason))
-            continue
-        if check_id in taken:
-            refused.append(refusal_of(check_id, f"a check named {check_id} exists; use another id"))
-            continue
-        try:
-            check = DataCheck(
-                id=check_id,
-                kind=entry.kind,
-                columns=entry.columns,
-                params=entry.params,
-                source_mark=entry.source_mark,
-            )
-        except ValidationError as exc:
-            refused.append(
-                refusal_of(check_id, f"the check is not valid: {exc.errors()[0]['msg']}")
-            )
-            continue
-        taken.add(check_id)
-        added.append(check)
-        quotes[check_id] = entry.quote
-    accepted: list[dict[str, Any]] = []
+        taken.add(call.new_id)
+        added.append(_built(entry, call.new_id))
+        quotes[call.new_id] = entry.quote
+    stored: list[dict[str, Any]] = []
     if added:
         kept = derived.proposed_checks(ws)
         derived.run_checks(ctx, ws, [*kept, *(_proposed_entry(ws, c, quotes[c.id]) for c in added)])
         runs = ws.get("data_checks")["runs"]
         # A check that reads no row covers nothing, and an unbacked rule that most rows fail is
         # far likelier wrong than the values: neither is kept.
-        dropped = {c.id: reason for c in added if (reason := _unkept(ws, c, runs[c.id]))}
+        dropped = {c.id: found for c in added if (found := _unkept(ws, c, runs[c.id]))}
         if dropped:
             added = [c for c in added if c.id not in dropped]
             derived.run_checks(
                 ctx, ws, [*kept, *(_proposed_entry(ws, c, quotes[c.id]) for c in added)]
             )
             runs = ws.get("data_checks")["runs"]
-            refused.extend(
-                refusal_of(i, f"{notes[i]}; {reason}" if i in notes else reason)
-                for i, reason in dropped.items()
-            )
+            refused.extend(refused_entry(i, found, notes.get(i)) for i, found in dropped.items())
         min_cell = limits_of(ws).min_cell
         for check in added:
             run = runs[check.id]
-            accepted.append(
+            stored.append(
                 {
                     "check_id": check.id,
                     **shown_run(run, min_cell),
                     **({"note": notes[check.id]} if check.id in notes else {}),
                 }
             )
-    return batch_outcome(accepted, refused)
-
-
-def _unkept(ws: Workspace, check: DataCheck, run: dict[str, Any]) -> str | None:
-    """Why ``check`` is not kept after its ``run``: it reads no row, or it is a rule no passage
-    backs and fails on more than ``check_fail_share_max`` of the rows it reads."""
-    if run.get("rows_checked") == 0:
-        return NO_ROW_READ
-    if check.source_mark in UNBACKED_MARKS and (held := derived.wide_count(ws, run)):
-        return wide_rule_refusal(held, check.source_mark)
-    return None
+    return batch_outcome(stored, refused)
 
 
 def shown_run(run: dict[str, Any], min_cell: int) -> dict[str, Any]:
@@ -333,52 +513,107 @@ def _fresh_id(label: str, taken: set[str]) -> str:
     return name
 
 
-def _replace_check(ctx: RunContext, args: ReplaceCheckArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    old = next((c for c in derived.proposed_checks(ws) if c["id"] == args.replaces), None)
+_REPLACE_SUMMARY = (
+    "Replace a check you proposed by a corrected one, for a rule that turned out wrong. A check "
+    "from the dictionary is changed through its dictionary row. Code runs the new check at once, "
+    "and a recipe step that cut by the old check leaves the recipe. It changes no value: a value "
+    "of a question variable is never cut."
+)
+_REPLACE_EXAMPLE = (
+    'replace_check(replaces="range:Age", check={"kind": "range", "columns": ["Age"], '
+    '"params": {"min": 16, "max": 100}, "source_mark": "model"})'
+)
+
+
+@dataclass
+class _Replace(_Check):
+    replaces: str
+    old: dict[str, Any] | None
+
+    @property
+    def new_id(self) -> str:
+        return self.args.id or _fresh_id(_check_label(self.args), self.taken)
+
+
+def _old_proposed(call: _Replace) -> str | None:
+    if call.old is not None:
+        return None
+    live = (call.ws.get("data_checks") or {}).get("checks", [])
+    if any(c["id"] == call.replaces for c in live):
+        return (
+            f"{call.replaces} comes from the dictionary: only a check you proposed can be "
+            "replaced; change its dictionary row instead"
+        )
+    return f"there is no check named {call.replaces}"
+
+
+def _old_not_owned(call: _Replace) -> str | None:
+    owned = call.old is not None and owned_by_researcher(call.ws, call.old)
+    if owned and answered_by() != "researcher":
+        return f"{call.replaces}: {OWNED_RULE}"
+    return None
+
+
+def _differs(call: _Replace) -> str | None:
+    old, entry = call.old, call.args
     if old is None:
-        live = (ws.get("data_checks") or {}).get("checks", [])
-        if any(c["id"] == args.replaces for c in live):
-            return refuse(
-                f"{args.replaces} comes from the dictionary: only a check you proposed can be "
-                "replaced; change its dictionary row instead"
-            )
-        return refuse(f"there is no check named {args.replaces}")
-    if answered_by() != "researcher" and owned_by_researcher(ws, old):
-        return refuse(f"{args.replaces}: {OWNED_RULE}")
-    entry, note = _about_its_columns(ctx, args.check)
-    if reason := _check_refusal(ctx, entry):
-        return refuse(reason)
+        return None
     stated = {k: v for k, v in old["params"].items() if k != "delimiter"}  # code adds a delimiter
     if (entry.kind, entry.columns, entry.params) == (old["kind"], old["columns"], stated):
-        return refuse(f"the new check states the same rule as {args.replaces}: change the rule")
-    if reason := check_name_refusal(entry.id):
-        return refuse(reason)
+        return f"the new check states the same rule as {call.replaces}: change the rule"
+    return None
+
+
+REPLACE_RULES = (
+    ToolRule(
+        "The check to replace is a check you proposed.",
+        _old_proposed,
+        "name a check you proposed; change a dictionary check through its dictionary row",
+    ),
+    ToolRule(
+        "A rule the researcher owns (they confirmed it, or a codebook states it and the data "
+        "break it) is changed only by the researcher.",
+        _old_not_owned,
+        "leave the rule, or propose a check under another id and ask the researcher with "
+        "confirm_rule",
+    ),
+    *CHECK_RULES,
+    ToolRule(
+        "The new check states another rule than the check it replaces.",
+        _differs,
+        "change the rule: its kind, columns or params",
+    ),
+)
+
+
+def _replace_schema(ws: Workspace) -> dict[str, Any]:
+    schema = _check_schema(ws, copy.deepcopy(ReplaceCheckArgs.model_json_schema()))
+    enum_of(schema["properties"]["replaces"], [c["id"] for c in derived.proposed_checks(ws)])
+    return schema
+
+
+def _replace_check(ctx: RunContext, raw: Any) -> dict[str, Any]:
+    args = raw if isinstance(raw, ReplaceCheckArgs) else ReplaceCheckArgs.model_validate(raw)
+    ws = current_workspace()
+    old = next((c for c in derived.proposed_checks(ws) if c["id"] == args.replaces), None)
+    entry, note = _about_its_columns(ctx, args.check)
     taken = {c.id for c in derived.all_checks(ws)}
-    if entry.id and entry.id in taken:
-        return refuse(f"a check named {entry.id} exists; use another id")
-    try:
-        check = DataCheck(
-            id=entry.id or _fresh_id(_check_label(entry), taken),
-            kind=entry.kind,
-            columns=entry.columns,
-            params=entry.params,
-            source_mark=entry.source_mark,
-        )
-    except ValidationError as exc:
-        return refuse(f"the check is not valid: {exc.errors()[0]['msg']}")
+    call = _Replace(ctx, ws, entry, taken, args.replaces, old)
+    if found := violations(REPLACE_RULES, call):
+        return observation(found)
+    check = _built(entry, call.new_id)
     new = _proposed_entry(ws, check, entry.quote)
-    if reason := _unkept(ws, check, derived.trial_runs(ctx, ws, [new])[check.id]):
-        return refuse(f"{note}; {reason}" if note else reason)
+    if after := _unkept(ws, check, derived.trial_runs(ctx, ws, [new])[check.id]):
+        refused = observation(after)
+        return {**refused, "error": f"{note}; {refused['error']}" if note else refused["error"]}
     kept = [c for c in derived.proposed_checks(ws) if c["id"] != args.replaces]
     steps = len(derived.recipe_steps(ws))
     derived.run_checks(ctx, ws, [*kept, new])
     run = ws.get("data_checks")["runs"][check.id]
     left = steps - len(derived.recipe_steps(ws))
-    return {
-        "ok": True,
-        "replaced": args.replaces,
-        "check_id": check.id,
+    return accepted(
+        replaced=args.replaces,
+        check_id=check.id,
         **shown_run(run, limits_of(ws).min_cell),
         **({"note": note} if note else {}),
         **(
@@ -386,7 +621,7 @@ def _replace_check(ctx: RunContext, args: ReplaceCheckArgs) -> dict[str, Any]:
             if left
             else {}
         ),
-    }
+    )
 
 
 def _describe_replace(args: ReplaceCheckArgs) -> str:
@@ -414,18 +649,67 @@ class NoRulesArgs(BaseModel):
     )
 
 
-def _no_rule_refusal(ws: Any, args: NoRuleArgs) -> str | None:
-    if unknown := unknown_columns(ws, args.columns):
+_NO_RULE_SUMMARY = (
+    "Record that a numeric covariate has no valid range (no_bound) or that a numeric column has "
+    "no unit (no_unit), with the reason, one entry per column. Send every column of the item in "
+    "one call. Each entry is checked on its own: the accepted ones are recorded, each refused one "
+    "comes back with its reason. Use an entry only when it makes sense for the data."
+)
+_NO_RULE_EXAMPLE = (
+    'record_no_rule(entries=[{"kind": "no_unit", "columns": ["Rank"], "reason": "a rank is a '
+    'position, it has no unit"}])'
+)
+
+
+@dataclass(frozen=True)
+class _NoRule:
+    ws: Workspace
+    args: NoRuleArgs
+
+
+def _no_rule_known(call: _NoRule) -> str | None:
+    if unknown := unknown_columns(call.ws, call.args.columns):
         return f"these columns are not in the dictionary: {', '.join(unknown)}"
-    if not args.reason.strip():
-        return "say in reason why no rule holds"
-    if args.kind == "no_bound":
-        roles = roles_of(ws)
-        if any(roles.get(c) in ("exposure", "outcome") for c in args.columns):
-            return (
-                "a question variable needs a plausible range; values outside it stay in the table"
-            )
     return None
+
+
+def _no_rule_reason(call: _NoRule) -> str | None:
+    return None if call.args.reason.strip() else "say in reason why no rule holds"
+
+
+def _no_bound_off_question(call: _NoRule) -> str | None:
+    if call.args.kind != "no_bound":
+        return None
+    roles = roles_of(call.ws)
+    if any(roles.get(c) in ("exposure", "outcome") for c in call.args.columns):
+        return "a question variable needs a plausible range; values outside it stay in the table"
+    return None
+
+
+NO_RULE_RULES = (
+    ToolRule(
+        "The column is a column of the dictionary.",
+        _no_rule_known,
+        "name a column of the dictionary",
+    ),
+    ToolRule(
+        "The reason says why no such rule holds for the data.",
+        _no_rule_reason,
+        "write the reason",
+    ),
+    ToolRule(
+        "A question variable (exposure or outcome) is never recorded as having no valid range.",
+        _no_bound_off_question,
+        "propose a range check for it, or record no_unit if that is what is missing",
+    ),
+)
+
+
+def _no_rule_schema(ws: Workspace) -> dict[str, Any]:
+    schema = copy.deepcopy(NoRulesArgs.model_json_schema())
+    columns = [r["column"] for r in dictionary_of(ws)]
+    enum_of(schema["$defs"]["NoRuleArgs"]["properties"]["columns"]["items"], columns)
+    return schema
 
 
 def _describe_no_rules(args: NoRulesArgs) -> str:
@@ -435,15 +719,16 @@ def _describe_no_rules(args: NoRulesArgs) -> str:
     )
 
 
-def _record_no_rule(ctx: RunContext, args: NoRulesArgs) -> dict[str, Any]:
+def _record_no_rule(ctx: RunContext, raw: Any) -> dict[str, Any]:
+    args = raw if isinstance(raw, NoRulesArgs) else NoRulesArgs.model_validate(raw)
     ws = current_workspace()
     waivers = list(ws.get("check_waivers") or [])
-    accepted: list[dict[str, Any]] = []
+    stored: list[dict[str, Any]] = []
     refused: list[dict[str, Any]] = []
     for entry in args.entries:
         label = f"{entry.kind}:{'+'.join(entry.columns)}"
-        if reason := _no_rule_refusal(ws, entry):
-            refused.append(refusal_of(label, reason))
+        if found := violations(NO_RULE_RULES, _NoRule(ws, entry)):
+            refused.append(refused_entry(label, found))
             continue
         waivers = [
             w
@@ -453,10 +738,10 @@ def _record_no_rule(ctx: RunContext, args: NoRulesArgs) -> dict[str, Any]:
         waivers.append(
             {"kind": entry.kind, "columns": entry.columns, "reason": entry.reason.strip()}
         )
-        accepted.append({"recorded": entry.kind, "columns": entry.columns})
-    if accepted:
+        stored.append({"recorded": entry.kind, "columns": entry.columns})
+    if stored:
         put(ws, "check_waivers", waivers, Actor.agent)
-    return batch_outcome(accepted, refused)
+    return batch_outcome(stored, refused)
 
 
 # -- write_recipe_step -------------------------------------------------------------------------
@@ -657,9 +942,7 @@ def withdraw_refusal(ws: Workspace, args: dict[str, Any]) -> str | None:
 def _withdraw_step(
     ctx: RunContext, ws: Workspace, step: RecipeStep, by_id: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
-    """Take ``step`` out of the recipe, when it is there and nothing else may take it out."""
-    if reason := _withdraw_refusal(ws, step, by_id):
-        return refuse(reason)
+    """Take ``step`` out of the recipe; ``STEP_RULES`` held that it is there and may leave."""
     steps = derived.recipe_steps(ws)
     kept = [s for s in steps if not _same_step(s, step)]
     stored = next(s for s in steps if _same_step(s, step))
@@ -672,36 +955,195 @@ def _withdraw_step(
     return _store_recipe(ctx, ws, kept, withdrawn=_after_withdrawal(stored.kind, cited) + answer)
 
 
-def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    if args.column not in columns_of(ws):
-        return refuse(f"{args.column} is not a column of the primary table")
-    by_id = {a["id"]: a for a in anomalies_of(ws)}
-    known = set(by_id)
-    if args.kind == DROP_DUPLICATES:
-        return refuse("a duplicate is a finding for the researcher; cleaning never drops rows")
-    step = RecipeStep(**args.model_dump(exclude={"withdraw"}))
-    if args.withdraw:
-        return _withdraw_step(ctx, ws, step, by_id)
-    in_recipe = any(_same_step(s, step) for s in derived.recipe_steps(ws))
-    if reason := recipe_refusal(step, known, roles_of(ws), by_id):
-        if args.cites not in known:
-            reason = f"anomaly {args.cites} does not exist; the anomalies are: {sorted(known)}"
-        return refuse(f"{reason}; {_WITHDRAW_REFUSED_STEP}" if in_recipe else reason)
-    if in_recipe:
-        return refuse("this step is already in the recipe")
-    if step.kind == KEEP_WORD and answered_by() != "researcher":
-        return refuse(
-            "only the researcher can keep a word as an answer, because that fills empty cells: "
-            "ask with answer_word"
-        )
+_STEP_SUMMARY = (
+    "Add one step to the cleaning recipe. It must cite an existing anomaly. Cleaning fixes wrong "
+    "values only. A step that selects rows, or sets a value of a question variable (exposure or "
+    "outcome) to missing, is refused. Only a failing rule the researcher confirmed can cut a "
+    "value. A cast, or a set_missing_codes step for a token_as_missing word, leaves the recipe "
+    "when you send it with withdraw true; sent again without it, a step in the recipe is refused. "
+    "A step the recipe cannot apply is refused with the reason."
+)
+_STEP_EXAMPLE = (
+    'write_recipe_step(kind="set_missing_codes", column="Salary", cites="token_as_missing:N/A", '
+    'codes=["N/A"])'
+)
+
+
+@dataclass
+class _Step:
+    ctx: RunContext
+    ws: Workspace
+    args: StepArgs
+
+    @property
+    def by_id(self) -> dict[str, dict[str, Any]]:
+        return {a["id"]: a for a in anomalies_of(self.ws)}
+
+    @property
+    def step(self) -> RecipeStep:
+        return RecipeStep(**self.args.model_dump(exclude={"withdraw"}))
+
+    @property
+    def in_recipe(self) -> bool:
+        return any(_same_step(s, self.step) for s in derived.recipe_steps(self.ws))
+
+    @property
+    def answered(self) -> str | None:
+        """Why the recipe does not allow the step as an answer to its anomaly."""
+        if self.args.kind == DROP_DUPLICATES:
+            return None
+        by_id = self.by_id
+        reason = recipe_refusal(self.step, set(by_id), roles_of(self.ws), by_id)
+        if reason and self.args.cites not in by_id:
+            return f"anomaly {self.args.cites} does not exist; the anomalies are: {sorted(by_id)}"
+        return reason
+
+
+def _step_in_table(call: _Step) -> str | None:
+    if call.args.column in columns_of(call.ws):
+        return None
+    return f"{call.args.column} is not a column of the primary table"
+
+
+def _no_dropped_rows(call: _Step) -> str | None:
+    if call.args.kind == DROP_DUPLICATES:
+        return "a duplicate is a finding for the researcher; cleaning never drops rows"
+    return None
+
+
+def _can_withdraw(call: _Step) -> str | None:
+    if not call.args.withdraw or call.args.kind == DROP_DUPLICATES:
+        return None
+    return _withdraw_refusal(call.ws, call.step, call.by_id)
+
+
+def _allowed(call: _Step) -> str | None:
+    if call.args.withdraw or not (reason := call.answered):
+        return None
+    return f"{reason}; {_WITHDRAW_REFUSED_STEP}" if call.in_recipe else reason
+
+
+def _not_in_recipe(call: _Step) -> str | None:
+    if call.args.withdraw or call.args.kind == DROP_DUPLICATES or call.answered:
+        return None
+    return "this step is already in the recipe" if call.in_recipe else None
+
+
+def _researcher_keeps(call: _Step) -> str | None:
+    if call.args.withdraw or call.args.kind != KEEP_WORD or answered_by() == "researcher":
+        return None
+    return (
+        "only the researcher can keep a word as an answer, because that fills empty cells: "
+        "ask with answer_word"
+    )
+
+
+STEP_RULES = (
+    ToolRule(
+        "The column is a column of the primary table.",
+        _step_in_table,
+        "name a column of the primary table",
+    ),
+    ToolRule(
+        "A step never drops duplicate rows: a duplicate is a finding for the researcher.",
+        _no_dropped_rows,
+        "leave the duplicates as a finding",
+    ),
+    ToolRule(
+        "A withdrawal names a step as it stands in the recipe, and only a cast, a "
+        "set_missing_codes step for a token_as_missing word, a step the stage now refuses or a "
+        "step whose rule changed can leave it.",
+        _can_withdraw,
+        "send the step as it stands in the recipe; a cut leaves the recipe when its rule is "
+        "corrected with replace_check",
+    ),
+    ToolRule(
+        "A step is one of set_missing_codes, normalise_text, cast, set_invalid_missing or "
+        "keep_word_as_level, cites an existing anomaly of its own column and answers it: "
+        "set_missing_codes names exactly the word of a token_as_missing anomaly or the value of "
+        "a suspect_code anomaly; keep_word_as_level names exactly that word; set_invalid_missing "
+        "cites the anomaly of the check it cuts by; normalise_text and cast answer no failing "
+        "rule, no word read as missing and no doubt about values. It never sets a value of a key "
+        "or of a question variable (exposure or outcome) to missing.",
+        _allowed,
+        "cite the anomaly of the column and use the step that answers it, or record the rule "
+        "with record_requirement",
+    ),
+    ToolRule(
+        "A step that is already in the recipe is not added again.",
+        _not_in_recipe,
+        "send it with withdraw true to take it out, or add another step",
+    ),
+    ToolRule(
+        "Only the researcher keeps a word as an answer.",
+        _researcher_keeps,
+        "ask with answer_word",
+    ),
+)
+
+
+def _named_step(call: _Step) -> RecipeStep:
+    """The step as it is stored: a missing-code step names the values of its anomaly."""
+    step = call.step
     if step.kind == "set_missing_codes":
-        step = step.model_copy(update={"codes": named_values(by_id[args.cites])})
-    if reason := _cut_refusal(ctx, ws, args, step):
-        return refuse(reason)
-    if step.kind == "cast" and (reason := _cast_loss(ctx, ws, step)):
-        return refuse(reason)
-    return _store_recipe(ctx, ws, [*derived.recipe_steps(ws), step])
+        return step.model_copy(update={"codes": named_values(call.by_id[call.args.cites])})
+    return step
+
+
+def _cuts_within_limits(call: _Step) -> str | None:
+    if call.args.withdraw:
+        return None
+    return _cut_refusal(call.ctx, call.ws, call.args, _named_step(call))
+
+
+def _cast_keeps_data(call: _Step) -> str | None:
+    step = _named_step(call)
+    if call.args.withdraw or step.kind != "cast":
+        return None
+    return _cast_loss(call.ctx, call.ws, step)
+
+
+#: Held after ``STEP_RULES``: they read the table.
+STEP_TABLE_RULES = (
+    ToolRule(
+        "A step that cuts a value has an authority and leaves the column whole: a "
+        "set_missing_codes step for a suspect code needs a failing rule the researcher "
+        "confirmed that rules the value out; it names a value some cell holds; a "
+        "set_invalid_missing step cites a check that was run and not replaced, whose source may "
+        "cut, that at most half of the rows fail; and no cut takes more of the filled values "
+        "of a column than a rule may (numeric_cut_share_max for a numeric column, "
+        "cut_share_max for another).",
+        _cuts_within_limits,
+        "correct the rule with replace_check, or leave the values as a finding",
+    ),
+    ToolRule(
+        "A cast never empties a cell it cannot parse and never reads a column of numbers as dates.",
+        _cast_keeps_data,
+        "keep the type the file gave; the concern stays a finding",
+    ),
+)
+
+
+def _step_schema(ws: Workspace) -> dict[str, Any]:
+    schema = copy.deepcopy(StepArgs.model_json_schema())
+    props = schema["properties"]
+    enum_of(props["column"], columns_of(ws))
+    enum_of(props["cites"], [a["id"] for a in anomalies_of(ws)])
+    enum_of(props["kind"], STEP_KINDS)
+    return schema
+
+
+def _write_recipe_step(ctx: RunContext, raw: Any) -> dict[str, Any]:
+    args = raw if isinstance(raw, StepArgs) else StepArgs.model_validate(raw)
+    ws = current_workspace()
+    call = _Step(ctx, ws, args)
+    if found := violations(STEP_RULES, call):
+        return observation(found)
+    if args.withdraw:
+        return _withdraw_step(ctx, ws, call.step, call.by_id)
+    if found := violations(STEP_TABLE_RULES, call):
+        return observation(found)
+    return _store_recipe(ctx, ws, [*derived.recipe_steps(ws), _named_step(call)])
 
 
 def _filled(ctx: RunContext, ws: Workspace, recipe: TableRecipe, column: str) -> int | None:
@@ -782,23 +1224,101 @@ class RequirementArgs(BaseModel):
     )
 
 
-def _record_requirement(ctx: RunContext, args: RequirementArgs) -> dict[str, Any]:
+_REQUIREMENT_SUMMARY = (
+    "Record for the analysis plan that a rule the researcher confirmed rules out values of a "
+    "column the recipe cannot cut, citing its validity or token_as_missing anomaly. It changes no "
+    "value."
+)
+_REQUIREMENT_EXAMPLE = 'record_requirement(column="Age", cites="check:range:Age")'
+
+
+@dataclass(frozen=True)
+class _Requirement:
+    ws: Workspace
+    args: RequirementArgs
+
+    @property
+    def anomaly(self) -> dict[str, Any] | None:
+        return next((a for a in anomalies_of(self.ws) if a["id"] == self.args.cites), None)
+
+
+def _anomaly_exists(call: _Requirement) -> str | None:
+    if call.anomaly is None:
+        return f"anomaly {call.args.cites} does not exist"
+    return None
+
+
+def _anomaly_concerns(call: _Requirement) -> str | None:
+    anomaly = call.anomaly
+    if anomaly is not None and call.args.column not in anomaly.get("columns", []):
+        return f"anomaly {call.args.cites} does not concern {call.args.column}"
+    return None
+
+
+def _anomaly_cuts(call: _Requirement) -> str | None:
+    anomaly = call.anomaly
+    if anomaly is not None and anomaly["kind"] not in CUT_BY:
+        return no_authority(call.args.cites, anomaly["kind"])
+    return None
+
+
+def _word_answered(call: _Requirement) -> str | None:
+    anomaly, column = call.anomaly, call.args.column
+    if anomaly is None or anomaly["kind"] != TOKEN_ANOMALY:
+        return None
+    if column in anomaly.get("answered_columns", []):
+        return None
+    return (
+        f"nobody has said what the word {anomaly['levels'][0]} means in {column}: a "
+        "requirement of the plan would pass code's or your reading on as the researcher's. "
+        "Ask with answer_word; until the researcher answers, the cells stay empty and the "
+        "word stays a finding"
+    )
+
+
+REQUIREMENT_RULES = (
+    ToolRule(
+        "The anomaly cited exists.",
+        _anomaly_exists,
+        "cite the id of an anomaly",
+    ),
+    ToolRule(
+        "The anomaly concerns the column.",
+        _anomaly_concerns,
+        "cite an anomaly of the column",
+    ),
+    ToolRule(
+        "The anomaly is a validity or token_as_missing anomaly: any other is a doubt no "
+        "researcher has confirmed, and the values stay.",
+        _anomaly_cuts,
+        "cite a validity or token_as_missing anomaly, or leave the values as a finding",
+    ),
+    ToolRule(
+        "For a token_as_missing anomaly the researcher has said what the word means in the column.",
+        _word_answered,
+        "ask with answer_word, and record the requirement after the researcher answers",
+    ),
+)
+
+
+def _requirement_schema(ws: Workspace) -> dict[str, Any]:
+    schema = copy.deepcopy(RequirementArgs.model_json_schema())
+    enum_of(schema["properties"]["column"], columns_of(ws))
+    enum_of(
+        schema["properties"]["cites"], [a["id"] for a in anomalies_of(ws) if a["kind"] in CUT_BY]
+    )
+    return schema
+
+
+def _record_requirement(ctx: RunContext, raw: Any) -> dict[str, Any]:
+    args = raw if isinstance(raw, RequirementArgs) else RequirementArgs.model_validate(raw)
     ws = current_workspace()
-    anomaly = next((a for a in anomalies_of(ws) if a["id"] == args.cites), None)
-    if anomaly is None:
-        return refuse(f"anomaly {args.cites} does not exist")
-    if args.column not in anomaly.get("columns", []):
-        return refuse(f"anomaly {args.cites} does not concern {args.column}")
-    if anomaly["kind"] not in CUT_BY:
-        return refuse(no_authority(args.cites, anomaly["kind"]))
+    call = _Requirement(ws, args)
+    if found := violations(REQUIREMENT_RULES, call):
+        return observation(found)
+    anomaly = call.anomaly
+    assert anomaly is not None
     word = anomaly["kind"] == TOKEN_ANOMALY
-    if word and args.column not in anomaly.get("answered_columns", []):
-        return refuse(
-            f"nobody has said what the word {anomaly['levels'][0]} means in {args.column}: a "
-            "requirement of the plan would pass code's or your reading on as the researcher's. "
-            "Ask with answer_word; until the researcher answers, the cells stay empty and the "
-            "word stays a finding"
-        )
     step = "set_missing_codes" if word else "set_invalid_missing"
     on_question = roles_of(ws).get(args.column) in ("exposure", "outcome")
     kind_reason = WORD_REASON if word else RULE_REASON
@@ -811,7 +1331,7 @@ def _record_requirement(ctx: RunContext, args: RequirementArgs) -> dict[str, Any
     stored = list(ws.get("plan_requirements") or [])
     if requirement not in stored:
         put(ws, "plan_requirements", [*stored, requirement], Actor.agent)
-    return {"ok": True, "recorded": requirement["what"]}
+    return accepted(recorded=requirement["what"])
 
 
 # -- answer_word -----------------------------------------------------------------------------
@@ -938,11 +1458,43 @@ def _describe_confirm_rule(args: ConfirmRuleArgs) -> str:
     return "Are these rules true of your data? " + "; ".join(lines) + counts
 
 
-def _confirm_rule(ctx: RunContext, args: ConfirmRuleArgs) -> dict[str, Any]:
+_CONFIRM_RULE_SUMMARY = (
+    "Ask the researcher whether the rule of a check is true of the data. Only their yes gives "
+    "the rule the authority to cut a value."
+)
+_CONFIRM_RULE_EXAMPLE = 'confirm_rule(check_id="range:Age")'
+
+
+def _rule_exists(call: tuple[Workspace, str]) -> str | None:
+    ws, check_id = call
+    if _stored_check(ws, check_id) is not None:
+        return None
+    return f"there is no check named {check_id}"
+
+
+CONFIRM_RULE_RULES = (
+    ToolRule(
+        "The check is a check that stands now.",
+        _rule_exists,
+        "name the id of a check of the contract status or of a failing anomaly",
+    ),
+)
+
+
+def _confirm_rule_schema(ws: Workspace) -> dict[str, Any]:
+    schema = copy.deepcopy(ConfirmRuleArgs.model_json_schema())
+    ids = [c["id"] for c in (ws.get("data_checks") or {}).get("checks", [])]
+    enum_of(schema["properties"]["check_id"], ids)
+    return schema
+
+
+def _confirm_rule(ctx: RunContext, raw: Any) -> dict[str, Any]:
+    args = raw if isinstance(raw, ConfirmRuleArgs) else ConfirmRuleArgs.model_validate(raw)
     ws = current_workspace()
+    if found := violations(CONFIRM_RULE_RULES, (ws, args.check_id)):
+        return observation(found)
     entry = _stored_check(ws, args.check_id)
-    if entry is None:
-        return refuse(f"there is no check named {args.check_id}")
+    assert entry is not None
     if answered_by() != "researcher":
         # a default or an assumed answer is not the researcher stating the rule
         return {
@@ -971,7 +1523,7 @@ def _confirm_rule(ctx: RunContext, args: ConfirmRuleArgs) -> dict[str, Any]:
             for c in derived.proposed_checks(ws)
         ]
         derived.run_checks(ctx, ws, marked)
-    return {"ok": True, "confirmed": True, "check_id": args.check_id}
+    return accepted(confirmed=True, check_id=args.check_id)
 
 
 def cleaning_tools() -> list[HarnessTool]:
@@ -979,75 +1531,61 @@ def cleaning_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "propose_check",
-                "Add executable data checks on the primary table (validity, consistency, "
-                "uniqueness or completeness), one entry per check. Send every check of the item "
-                "in one call; the contract status names the columns left. Each entry is checked "
-                "on its own: the accepted ones are added, each refused one comes back with its "
-                "reason. Code runs the checks at once and returns the counts of failing rows; a "
-                "failing check becomes an anomaly.",
+                describe(_CHECK_SUMMARY, PROPOSE_RULES, [_CHECK_EXAMPLE]),
                 ChecksArgs,
                 _propose_check,
                 mutates=True,
             ),
             PROPOSE_CHECK.name,
             describe=_describe_checks,
+            schema=_propose_schema,
         ),
         HarnessTool(
             Tool(
                 "replace_check",
-                "Replace a check you proposed by a corrected one, for a rule that turned out "
-                "wrong. A check from the dictionary is changed through its dictionary row. Code "
-                "runs the new check at once, and a recipe step that cut by the old check leaves "
-                "the recipe. It changes no value: a value of a question variable is never cut.",
+                describe(_REPLACE_SUMMARY, (*REPLACE_RULES, *AFTER_RUN_RULES), [_REPLACE_EXAMPLE]),
                 ReplaceCheckArgs,
                 _replace_check,
                 mutates=True,
             ),
             REPLACE_CHECK.name,
             describe=_describe_replace,
+            schema=_replace_schema,
         ),
         HarnessTool(
             Tool(
                 "record_no_rule",
-                "Record that a numeric covariate has no valid range (no_bound) or that a "
-                "numeric column has no unit (no_unit), with the reason, one entry per column. "
-                "Send every column of the item in one call. Each entry is checked on its own: "
-                "the accepted ones are recorded, each refused one comes back with its reason. "
-                "Use an entry only when it makes sense for the data.",
+                describe(_NO_RULE_SUMMARY, NO_RULE_RULES, [_NO_RULE_EXAMPLE]),
                 NoRulesArgs,
                 _record_no_rule,
                 mutates=True,
             ),
             RECORD_NO_RULE.name,
             describe=_describe_no_rules,
+            schema=_no_rule_schema,
         ),
         HarnessTool(
             Tool(
                 "write_recipe_step",
-                "Add one step to the cleaning recipe. It must cite an existing anomaly. "
-                "Cleaning fixes wrong values only. A step that selects rows, or sets a value of "
-                "a question variable (exposure or outcome) to missing, is refused. Only a failing "
-                "rule the researcher confirmed can cut a value. A cast, or a set_missing_codes "
-                "step for a token_as_missing word, leaves the recipe when you send it with "
-                "withdraw true; sent again without it, a step in the recipe is refused.",
+                describe(_STEP_SUMMARY, (*STEP_RULES, *STEP_TABLE_RULES), [_STEP_EXAMPLE]),
                 StepArgs,
                 _write_recipe_step,
                 mutates=True,
             ),
             WRITE_RECIPE_STEP.name,
             describe=_describe_step,
+            schema=_step_schema,
         ),
         HarnessTool(
             Tool(
                 "record_requirement",
-                "Record for the analysis plan that a rule the researcher confirmed rules "
-                "out values of a column the recipe cannot cut, citing its validity or "
-                "token_as_missing anomaly. It changes no value.",
+                describe(_REQUIREMENT_SUMMARY, REQUIREMENT_RULES, [_REQUIREMENT_EXAMPLE]),
                 RequirementArgs,
                 _record_requirement,
                 mutates=True,
             ),
             RECORD_REQUIREMENT.name,
+            schema=_requirement_schema,
         ),
         HarnessTool(
             Tool(
@@ -1066,13 +1604,13 @@ def cleaning_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "confirm_rule",
-                "Ask the researcher whether the rule of a check is true of the data. Only their "
-                "yes gives the rule the authority to cut a value.",
+                describe(_CONFIRM_RULE_SUMMARY, CONFIRM_RULE_RULES, [_CONFIRM_RULE_EXAMPLE]),
                 ConfirmRuleArgs,
                 _confirm_rule,
                 mutates=True,
             ),
             CONFIRM_RULE.name,
             describe=_describe_confirm_rule,
+            schema=_confirm_rule_schema,
         ),
     ]

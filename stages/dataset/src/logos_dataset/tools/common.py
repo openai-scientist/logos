@@ -75,6 +75,12 @@ def refusal_of(entry: str, reason: str) -> dict[str, Any]:
     return {"entry": entry, "error": reason, "next": "correct this entry and send it again"}
 
 
+def enum_of(node: dict[str, Any], values: Iterable[str]) -> None:
+    """Close the choice a schema property offers to ``values``; with none, it stays open."""
+    if listed := list(values):
+        node["enum"] = listed
+
+
 def refused_entry(
     entry: str, found: Sequence[tuple[ToolRule, str]], note: str | None = None
 ) -> dict[str, Any]:
@@ -329,6 +335,7 @@ __all__ = [
     "OWNED_RULE",
     "batch_outcome",
     "cut_columns",
+    "enum_of",
     "has_codebook",
     "key_columns",
     "owned_by_researcher",

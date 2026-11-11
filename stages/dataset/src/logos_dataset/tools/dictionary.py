@@ -666,9 +666,10 @@ ROW_RULES = (
     ),
     ToolRule("min is not above max.", _bounds_ordered, "give min at most max"),
     ToolRule(
-        "A range or levels rule agrees with the file: a range lies on the numbers the file "
-        "holds, a levels list names values the file spells that way, and a rule marked file "
-        "lists every value the file holds.",
+        "A range or levels rule agrees with the file: a range lies on numbers the file holds "
+        "and leaves out less than half of the column; levels are values of the column as the "
+        "file spells them, not their labels, and leave out less than half of its rows; a rule "
+        "marked file lists every value the file holds.",
         _file_agrees,
         "give a range or levels that fit the values of the column, as the file spells them",
     ),
