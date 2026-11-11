@@ -74,6 +74,15 @@ class HarnessState(BaseModel):
     cannot_repair: str = ""
     review: dict[str, Any] | None = None
     stage_review: StageReview | None = None
+    #: The scheduled unit that made each version, by object name and version number, for the
+    #: versions a unit made.
+    put_units: dict[str, dict[str, str]] = Field(default_factory=dict)
+    #: The input key each derived object was last computed for, by name: a rerun computes again
+    #: only an object whose inputs changed since.
+    derived: dict[str, str] = Field(default_factory=dict)
+    #: Seconds of the stage's active time (its wall time less the time a question waited for the
+    #: researcher) that earlier runs of this step spent.
+    active_s: float = 0.0
 
 
 class Journal:

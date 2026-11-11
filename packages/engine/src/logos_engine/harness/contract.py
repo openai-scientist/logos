@@ -2,7 +2,9 @@
 
 import json
 import re
+import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -16,6 +18,10 @@ if TYPE_CHECKING:
     from .journal import Journal
 
 
+#: The key of the scheduled unit whose code is running, for the record of each put.
+current_unit: ContextVar[str | None] = ContextVar("harness_unit", default=None)
+
+
 class Actor(StrEnum):
     user = "user"
     agent = "agent"
@@ -26,14 +32,38 @@ class Actor(StrEnum):
 class Workspace:
     """The objects of a stage run. Every ``put`` adds a version, saved as ``<name>.v<n>.json``;
     older versions stay. ``get`` returns the latest one. With a journal the versions live in it
-    and survive a rerun of the step; values must then be JSON-able."""
+    and survive a rerun of the step; values must then be JSON-able.
+
+    Puts are taken one at a time under a lock, since units of a stage may run at once. A put made
+    by a scheduled unit records the unit's key beside the version. Each function given to
+    ``watch`` is told the name of every put, after the put is saved."""
 
     def __init__(self, ctx: HarnessHost, journal: "Journal | None" = None):
         self._ctx = ctx
         self._journal = journal
         self._versions: dict[str, list[Any]] = journal.state.versions if journal else {}
         self._user_puts: list[str] = journal.state.user_puts if journal else []
+        self._units: dict[str, dict[str, str]] = journal.state.put_units if journal else {}
         self._put_log: list[str] = []  # the name of every put of this process, in order
+        self._lock = threading.RLock()
+        self._watchers: list[Callable[[str], None]] = []
+
+    def __getstate__(self) -> dict[str, Any]:
+        """A copy (``copy.deepcopy``, pickle) takes the objects, not the lock or the watchers of
+        this one."""
+        state = dict(self.__dict__)
+        del state["_lock"], state["_watchers"]
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._lock = threading.RLock()
+        self._watchers = []
+
+    def watch(self, watcher: Callable[[str], None]) -> Callable[[], None]:
+        """Tell ``watcher`` the name of every later put; returns the function that stops it."""
+        self._watchers.append(watcher)
+        return lambda: self._watchers.remove(watcher) if watcher in self._watchers else None
 
     @property
     def ctx(self) -> Any:  # a stage's host is its RunContext; its code reads the run's files
@@ -49,16 +79,21 @@ class Workspace:
         return versions[-1] if versions else None
 
     def put(self, name: str, value: Any, actor: Actor) -> int:
-        versions = self._versions.setdefault(name, [])
-        versions.append(value)
-        version = len(versions)
-        self._put_log.append(name)
-        if actor is Actor.user and name not in self._user_puts:
-            self._user_puts.append(name)
-        self._save()
-        # A number, a bool or None is saved as its JSON text; the store writes a str as is.
-        saved = value if isinstance(value, dict | list) else json.dumps(value)
-        self._ctx.write(f"{name}.v{version}.json", saved)
+        with self._lock:
+            versions = self._versions.setdefault(name, [])
+            versions.append(value)
+            version = len(versions)
+            self._put_log.append(name)
+            if actor is Actor.user and name not in self._user_puts:
+                self._user_puts.append(name)
+            if (unit := current_unit.get()) is not None:
+                self._units.setdefault(name, {})[str(version)] = unit
+            self._save()
+            # A number, a bool or None is saved as its JSON text; the store writes a str as is.
+            saved = value if isinstance(value, dict | list) else json.dumps(value)
+            self._ctx.write(f"{name}.v{version}.json", saved)
+        for watcher in list(self._watchers):
+            watcher(name)
         return version
 
     def put_mark(self) -> int:
@@ -165,6 +200,10 @@ class ContractItem:
     #: red item, so the agent edits what needs judgment instead of typing what the workspace
     #: already holds. Empty or ``None``: the task carries no draft.
     draft: Callable[[Workspace], str] | None = None
+    #: The derived objects (``HarnessSpec.derives``) the check reads. While one of them is being
+    #: computed the item gets no repair task, and a check that cannot read its new version says
+    #: the item is not judged yet, never that it is met.
+    needs: tuple[str, ...] = ()
 
     @property
     def plain_label(self) -> str:

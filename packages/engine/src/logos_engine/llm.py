@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .agent import Reply, ToolCall, Usage
 from .context import StepError
-from .provider import ProviderMalformed, ProviderRejected, ProviderUnavailable
+from .provider import CallDeadline, ProviderMalformed, ProviderRejected, ProviderUnavailable
 from .spec import SpecError
 
 log = logging.getLogger(__name__)
@@ -405,6 +405,7 @@ class OpenAIClient:
         max_tokens: int | None = None,
         temperature: float | None = None,
         max_attempts: int | None = None,
+        deadline_sec: float | None = None,
     ) -> Reply:
         """With a ``usage`` meter the client charges the call (``settle_attempts`` is the policy):
         reported usage, and for attempts without a report the bound, with a ``usage.assumed``
@@ -412,7 +413,11 @@ class OpenAIClient:
         attempt (the agent loop does, from ``Reply.attempts`` or the error's ``attempts``).
         The attempts belong to this call, so one client serves concurrent calls.
         ``response_format``, ``max_tokens``, ``temperature`` and ``max_attempts`` override the
-        config for one call. Every error that leaves ``complete`` carries ``attempts``."""
+        config for one call. Every error that leaves ``complete`` carries ``attempts``.
+
+        ``deadline_sec`` is the caller's own limit for this call, below the config's deadline: the
+        HTTP request is cut when it runs out, its slot goes back to the limiter, and the call
+        raises ``CallDeadline`` (not an outage) instead of retrying."""
         check_tools(tools)
         attempts: list[dict] = []
         tries = self.max_attempts if max_attempts is None else max(1, max_attempts)
@@ -444,7 +449,12 @@ class OpenAIClient:
         slept = 0.0
         began = time.monotonic()
         deadline = self.cfg.call_deadline
+        if deadline_sec is not None:
+            deadline = min(deadline, deadline_sec)
         failure: Exception = RuntimeError("no attempt made")
+
+        def caller_deadline_passed(extra: float = 0.0) -> bool:
+            return deadline_sec is not None and time.monotonic() - began + extra >= deadline
 
         def note(status, body) -> None:
             if self.recorder is not None and record:
@@ -456,6 +466,8 @@ class OpenAIClient:
                     self.checkpoint()
                 started = time.monotonic()
                 left = deadline - (started - began)
+                if attempt and left <= 0 and deadline_sec is not None:
+                    raise CallDeadline(f"the call outlasted its limit ({deadline:g}s): {failure}")
                 if attempt and left <= 0:
                     raise ProviderUnavailable(
                         f"model call outlasted its deadline ({deadline:g}s): {failure}"
@@ -499,9 +511,13 @@ class OpenAIClient:
                     if not _is_transient(code, text):
                         raise ProviderRejected(f"model request rejected: HTTP {code} {text[:200]}")
                     failure = RuntimeError(f"HTTP {code}")
+                delay = self._delay(attempt, response)
+                if caller_deadline_passed(0.0 if attempt == tries - 1 else delay):
+                    raise CallDeadline(
+                        f"the call outlasted its limit ({deadline:g}s): {failure}"
+                    ) from failure
                 if attempt == tries - 1:
                     raise ProviderUnavailable(f"model request failed: {failure}") from failure
-                delay = self._delay(attempt, response)
                 if time.monotonic() - began + delay >= deadline:
                     raise ProviderUnavailable(
                         f"model call outlasted its deadline ({deadline:g}s): {failure}"
