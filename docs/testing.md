@@ -56,7 +56,8 @@ Other paths:
 
 | Change | Selects |
 |---|---|
-| a shared root (`uv.lock`, root `pyproject.toml`, `.importlinter`, root `Taskfile.yml`, `.github/**`, the selector) | every project |
+| `uv.lock`, when only entries of workspace projects differ from the base (local work: `HEAD`; a branch: its merge base) | those projects and their dependents |
+| a shared root (`uv.lock` with any other difference or that does not parse, root `pyproject.toml`, `.importlinter`, root `Taskfile.yml`, `.github/**`, the selector) | every project |
 | a project's `pyproject.toml` or `shared` path (management: `alembic/**`, `docker/**`, `scripts/**`) | that project and its dependents |
 | a file a test reads at run time (`[data_deps]`) | the lanes listed for it |
 | a data file under `src` | the tests of the modules in its nearest folder that has code |

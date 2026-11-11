@@ -9,6 +9,7 @@ from logos_engine import EngineSpec, ServiceUnavailable, Step, StepResult, runne
 from logos_engine.budget import TokenBudget
 from logos_engine.runner import MAX_PROVIDER_PAUSES, PROVIDER_WAITS
 from logos_engine.testing import EngineHarness
+from logos_engine.testing.backoff import Backoff
 from logos_engine.testing.harness import keys
 
 
@@ -85,6 +86,7 @@ async def test_second_provider_pause_overwrites_first_archive(tmp_path):
     async with EngineHarness(_spec(s0, s1), tmp_path / "runs") as h:
         run_id = await h.create("auto")
         for n in (1, 2):
+            pause = Backoff()
             async with asyncio.timeout(5):
                 while True:
                     ev = [
@@ -93,7 +95,7 @@ async def test_second_provider_pause_overwrites_first_archive(tmp_path):
                     st = await h.state(run_id)
                     if st["phase"] == "paused" and len(ev) == n:
                         break
-                    await asyncio.sleep(0.01)
+                    await pause()
             await h.resume(run_id, keys())
         await h.wait_phase(run_id, "published")
         archived = sorted((tmp_path / "runs" / run_id / "attempts").rglob("hits.md"))
@@ -125,6 +127,7 @@ async def test_counter_reset_by_rerun_step_allows_endless_pauses(tmp_path):
         run_id = await h.create("auto")
         total = 3 * MAX_PROVIDER_PAUSES
         for n in range(1, total + 1):
+            pause = Backoff()
             async with asyncio.timeout(10):
                 while True:
                     ev = [
@@ -135,7 +138,7 @@ async def test_counter_reset_by_rerun_step_allows_endless_pauses(tmp_path):
                         break
                     if st["phase"] == "paused" and len(ev) == n:
                         break
-                    await asyncio.sleep(0.005)
+                    await pause()
             st = await h.state(run_id)
             if st["phase"] == "failed":
                 break
@@ -171,9 +174,10 @@ async def test_stage_cap_reached_in_gate_apply_fails_run_instead_of_ending_incom
     )
     async with EngineHarness(_spec(s0, gates=[gate]), tmp_path / "runs", token_cap=100) as h:
         run_id = await h.create("light")
+        pause = Backoff()
         async with asyncio.timeout(5):
             while not (await h.state(run_id))["open_gate"]:
-                await asyncio.sleep(0.01)
+                await pause()
         gate_id = (await h.state(run_id))["open_gate"]["gate_id"]
         resp = await h.answer(
             run_id,

@@ -345,6 +345,66 @@ def test_changes_come_from_git_staged_unstaged_deleted_renamed_and_untracked(ws)
     assert set(lanes.changed_paths("main")) == local | {"README.md"}
 
 
+LOCK = """version = 1
+requires-python = ">=3.12"
+
+[[package]]
+name = "core"
+version = "0.1.0"
+source = { editable = "libs/core" }
+
+[[package]]
+name = "web"
+version = "0.1.0"
+source = { editable = "apps/web" }
+dependencies = [{ name = "core" }]
+
+[[package]]
+name = "httpx"
+version = "0.27.0"
+source = { registry = "https://pypi.org/simple" }
+"""
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        (  # a workspace project gains a dependency: it and its dependents
+            'dependencies = [{ name = "core" }]',
+            'dependencies = [{ name = "core" }, { name = "httpx" }]',
+            {"web": "all"},
+        ),
+        (  # a library gains a dependency: the projects that depend on it run too
+            'source = { editable = "libs/core" }',
+            'source = { editable = "libs/core" }\ndependencies = [{ name = "httpx" }]',
+            {"core": "all", "web": "all"},
+        ),
+        ('version = "0.27.0"', 'version = "0.28.0"', "every"),  # a third-party package
+        ('requires-python = ">=3.12"', 'requires-python = ">=3.13"', "every"),  # the header
+        ("[[package]]", "[[package", "every"),  # a lock that does not parse
+    ],
+)
+def test_a_lock_change_selects_only_the_workspace_projects_it_touches(
+    ws, capsys, old, new, expected
+):
+    def sh(*args):
+        subprocess.run(["git", *args], cwd=ws, check=True, capture_output=True)
+
+    (ws / "uv.lock").write_text(LOCK)
+    (ws / ".gitignore").write_text(".cache/\n")  # the selector's own import cache
+    sh("init", "-q", "-b", "main")
+    sh("-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
+    sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+    (ws / "uv.lock").write_text(LOCK.replace(old, new, 1))
+    assert lanes.main(["plan", "--local"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    if expected == "every":
+        assert result["projects"] == EVERY and result["reason"].endswith(": uv.lock")
+    else:
+        assert picked(result) == expected
+
+
 def test_without_git_everything_runs(ws, monkeypatch, capsys):
     def no_git(*args):
         raise OSError("git is not installed")

@@ -27,6 +27,8 @@ from logos_contract import (
 from logos_contract.paths import SERVICE_KEY_HEADER
 from pydantic import ValidationError
 
+from .backoff import Backoff
+
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 LOCK_SCHEMA = "experiment_design.lock/v1"
 PLAN_SCHEMA = "experiment_design.plan/v1"
@@ -100,9 +102,10 @@ class FakePlatform:
         return self.artifacts[artifact_id]
 
     async def wait_for(self, predicate: Callable[[], bool], timeout: float = 5.0) -> None:
+        pause = Backoff()
         async with asyncio.timeout(timeout):
             while not predicate():
-                await asyncio.sleep(0.01)
+                await pause()
 
     # -- the Platform side of the contract ----------------------------------------------
 

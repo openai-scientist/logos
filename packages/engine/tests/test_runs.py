@@ -8,6 +8,7 @@ from dataclasses import replace
 from logos_contract.artifacts import SIGNALS_FILE
 
 from logos_engine.testing import EngineHarness, FakeLLMFactory, SampleHooks, sample_spec
+from logos_engine.testing.backoff import Backoff
 from logos_engine.testing.harness import MODEL_KEY
 
 
@@ -24,12 +25,13 @@ def _primary(h):
 
 
 async def _next_gate(h, run_id, previous_gate_id, timeout=5.0):
+    pause = Backoff()
     async with asyncio.timeout(timeout):
         while True:
             gate = (await h.state(run_id))["open_gate"]
             if gate and gate["gate_id"] != previous_gate_id:
                 return gate
-            await asyncio.sleep(0.01)
+            await pause()
 
 
 async def test_auto_runs_to_the_end_without_a_mid_gate(make):
