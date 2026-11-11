@@ -186,7 +186,8 @@ class FanOut:
     """One declared call made for each of many items: ``build(item)`` gives the keyword arguments
     of ``call`` for that item (its task, finish and key). At most ``concurrency`` calls run at once
     (the stage's setting of that name, read from ``ctx.settings`` when it is a string), and each
-    call may spend ``share`` of the budget left when the fan-out starts, split evenly."""
+    call may spend ``share`` of the budget left when the fan-out first starts, split evenly
+    (a rerun of the step keeps it)."""
 
     call: CallSpec
     build: Callable[[Any], dict[str, Any]]
@@ -200,6 +201,28 @@ def _width(ctx: Any, concurrency: int | str) -> int:
     return max(1, concurrency)
 
 
+def _share_each(ctx: Any, spec: FanOut, count: int) -> int | None:
+    """The tokens each item may spend: ``share`` of the budget left when the fan-out first
+    started, split evenly. A host that keeps the step's state saves it then, so a rerun of the
+    step after a pause gives each item the same share, whatever the budget has left by then.
+    ``None`` for a host with no budget."""
+    left = getattr(getattr(ctx, "budget", None), "remaining", None)
+    if not isinstance(left, int):
+        return None
+    claim = getattr(ctx, "claim_key", None)
+    load = getattr(ctx, "load_step_state", None)
+    save = getattr(ctx, "save_agent_state", None)
+    key = claim(f"fanout-{spec.call.name}") if callable(claim) else None
+    if key is not None and callable(load):
+        saved = load(key)
+        if saved is not None and isinstance(saved.get("each"), int):
+            return saved["each"]
+    each = max(1, int(left * spec.share / count))
+    if key is not None and callable(save):
+        save(key, {"each": each})
+    return each
+
+
 async def fan_out(
     ctx: Any, spec: FanOut, items: Sequence[Any], *, system: str
 ) -> list[AgentResult[Any] | None]:
@@ -209,9 +232,7 @@ async def fan_out(
     if not items:
         return []
     gate = asyncio.Semaphore(_width(ctx, spec.concurrency))
-    budget = getattr(ctx, "budget", None)
-    left = getattr(budget, "remaining", None)
-    each = max(1, int(left * spec.share / len(items))) if isinstance(left, int) else None
+    each = _share_each(ctx, spec, len(items))
 
     async def one(index: int, item: Any) -> AgentResult[Any] | None:
         queued = time.monotonic()

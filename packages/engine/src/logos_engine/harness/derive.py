@@ -178,22 +178,23 @@ class Derivations:
             started = time.monotonic()
             self.runs[name] += 1
             token = current_unit.set(f"derive:{name}")
-            try:
-                value = await asyncio.to_thread(d.compute, self._ctx, self._ws)
-            except Exception as exc:
-                self._span(name, started, "error")
-                if not d.optional:
-                    raise
-                logger.warning("derived %s failed: %s", name, scrub(f"{exc!r}"))
-                self._failed[name] = key
-                return
+            try:  # the unit stays set through the put, so the version records it
+                try:
+                    value = await asyncio.to_thread(d.compute, self._ctx, self._ws)
+                except Exception as exc:
+                    self._span(name, started, "error")
+                    if not d.optional:
+                        raise
+                    logger.warning("derived %s failed: %s", name, scrub(f"{exc!r}"))
+                    self._failed[name] = key
+                    return
+                if self.input_key(name) != key:
+                    self._span(name, started, "cancelled")  # its inputs changed: compute again
+                    continue
+                if value is not None:
+                    self._ws.put(name, value, Actor.code)
             finally:
                 current_unit.reset(token)
-            if self.input_key(name) != key:
-                self._span(name, started, "cancelled")  # its inputs changed: compute again
-                continue
-            if value is not None:
-                self._ws.put(name, value, Actor.code)
             self._known[name] = key
             self._save()
             self._span(name, started, "accepted")

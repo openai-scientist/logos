@@ -99,9 +99,11 @@ class _Counting:
         self.lock = threading.Lock()
         self.flying = 0
         self.most = 0
+        self.calls = 0
 
     def complete(self, messages, tools, **kwargs):
         with self.lock:
+            self.calls += 1
             self.flying += 1
             self.most = max(self.most, self.flying)
         time.sleep(0.05)
@@ -126,3 +128,52 @@ async def test_a_fan_out_answers_every_item_in_order_and_never_runs_more_than_it
     fanned = _spans(host, "fanout")
     assert sorted(p["name"] for p in fanned) == [f"say_word[{i}]" for i in range(5)]
     assert any(p["queued_ms"] > 0 for p in fanned)
+
+
+class _Saving(Host):
+    """A host that keeps what a step saves, as a run's step directory does across a resume."""
+
+    def __init__(self, llm, logs, saved: dict) -> None:
+        super().__init__(llm, logs)
+        self.saved = saved
+        self._keys: dict[str, int] = {}
+
+    def claim_key(self, key: str) -> str:
+        count = self._keys.get(key, 0)
+        self._keys[key] = count + 1
+        return key if count == 0 else f"{key}~{count}"
+
+    def save_agent_state(self, name: str, state: dict) -> None:
+        self.saved[name] = state
+
+    def load_step_state(self, name: str) -> dict | None:
+        return self.saved.get(name)
+
+
+async def test_a_resumed_fan_out_gives_each_item_the_share_it_had_and_calls_none_again(
+    monkeypatch,
+):
+    from logos_engine.harness import calls as calls_module
+
+    caps: list[int] = []
+    real = calls_module.call
+
+    async def watched(ctx, spec, **kwargs):
+        caps.append(kwargs["max_tokens"])
+        return await real(ctx, spec, **kwargs)
+
+    monkeypatch.setattr(calls_module, "call", watched)
+    llm, logs, saved = _Counting(), MemoryLogStore(), {}
+    spec = FanOut(
+        CallSpec("say_word", (), "the word of code stands"),
+        lambda item: {"role": "stage", "task": item, "finish": _plain(), "key": f"w-{item}"},
+    )
+    first = _Saving(llm, logs, saved)
+    await fan_out(first, spec, ["a", "b"], system="s")
+    calls = llm.calls
+    again = _Saving(llm, logs, saved)  # the rerun after a pause, with less of the budget left
+    again.budget.charge(500_000_000)
+    results = await fan_out(again, spec, ["a", "b"], system="s")
+    assert [r.output.word for r in results] == ["a", "b"]
+    assert llm.calls == calls
+    assert caps[:2] == caps[2:]  # the share each item got does not move with the budget left

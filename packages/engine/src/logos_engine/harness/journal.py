@@ -2,6 +2,7 @@
 inbox. It is saved after every change, so a step that runs again after a pause, a crash or a
 restart continues from it instead of redoing finished work."""
 
+import threading
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -86,13 +87,28 @@ class HarnessState(BaseModel):
 
 
 class Journal:
-    """Holds the state and saves it in the current step's directory after each change."""
+    """Holds the state and saves it in the current step's directory after each change.
+
+    A save takes ``lock``, the lock the workspace of the journal puts under: the state is read
+    and written whole while no put changes it, so a save made on the event loop and one made by
+    a put in a worker thread land in the order of the changes they hold."""
 
     def __init__(self, ctx: HarnessHost, state: HarnessState, *, persist: bool = True):
         """``persist=False`` keeps the state in memory only (a host with no step directory)."""
         self._ctx = ctx
         self.state = state
         self._persist = persist
+        self.lock = threading.RLock()
+
+    def __getstate__(self) -> dict[str, Any]:
+        """A copy (``copy.deepcopy``, pickle) takes the state, not the lock."""
+        state = dict(self.__dict__)
+        del state["lock"]
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self.lock = threading.RLock()
 
     @classmethod
     def open(cls, ctx: HarnessHost, seed: HarnessState | None = None) -> "Journal":
@@ -104,4 +120,5 @@ class Journal:
 
     def save(self) -> None:
         if self._persist:
-            self._ctx.save_agent_state(STATE, self.state.model_dump(mode="json"))
+            with self.lock:
+                self._ctx.save_agent_state(STATE, self.state.model_dump(mode="json"))

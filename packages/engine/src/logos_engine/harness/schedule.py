@@ -82,7 +82,7 @@ def chain(steps: Sequence[Callable[[Any, Any], Any] | Unit], kind: str = "prelud
     for index, step in enumerate(steps):
         if isinstance(step, Unit):
             units.append(step)
-            previous = None
+            previous = step.key
             continue
         name = getattr(step, "__name__", kind)
         key = name if all(u.key != name for u in units) else f"{name}#{index}"

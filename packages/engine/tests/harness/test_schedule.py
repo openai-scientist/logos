@@ -4,10 +4,13 @@ question's units go first, and the test mode starts units in the same order what
 
 import asyncio
 import random
+import threading
 import time
 
 import pytest
 
+from logos_engine.harness import Actor, Workspace
+from logos_engine.harness.journal import HarnessState, Journal
 from logos_engine.harness.schedule import Scheduler, Unit, chain, feeders
 
 from .conftest import FakeCtx
@@ -186,3 +189,51 @@ def test_a_unit_of_an_unknown_kind_or_slot_is_refused():
         Unit("chore", "x", lambda c, w: None)
     with pytest.raises(ValueError, match="slot"):
         Unit("derive", "x", lambda c, w: None, slot="disk")
+
+
+def test_a_function_after_a_unit_runs_after_that_unit():
+    def reading(ctx, ws):
+        return None
+
+    def quality(ctx, ws):
+        return None
+
+    units = chain([reading, Unit("prelude", "screening", reading), quality])
+    assert units[1].after == ()  # a unit stays as declared
+    assert units[2].after == ("screening",)
+
+
+class _SlowFirstSave:
+    """A host whose first save of the state is slow, as a large state on a busy disk is."""
+
+    engine_key = "toy"
+
+    def __init__(self) -> None:
+        self.saved: list[dict] = []
+        self.first = True
+        self.lock = threading.Lock()
+
+    def write(self, name, data) -> None:
+        return None
+
+    def save_agent_state(self, name, state) -> None:
+        with self.lock:
+            slow, self.first = self.first, False
+        if slow:
+            time.sleep(0.3)
+        self.saved.append(state)
+
+
+def test_a_save_of_the_state_never_writes_over_a_newer_one_made_by_a_put():
+    host = _SlowFirstSave()
+    state = HarnessState()
+    journal = Journal(host, state)
+    ws = Workspace(host, journal)
+    saving = threading.Thread(target=journal.save)  # the loop saves its own change
+    saving.start()
+    time.sleep(0.05)
+    putting = threading.Thread(target=ws.put, args=("recipe", {"steps": 1}, Actor.code))
+    putting.start()  # a unit puts from a worker thread meanwhile
+    saving.join()
+    putting.join()
+    assert "recipe" in host.saved[-1]["versions"]  # the last save holds the put

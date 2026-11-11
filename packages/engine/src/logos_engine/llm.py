@@ -468,6 +468,9 @@ class OpenAIClient:
         if deadline_sec is not None:
             deadline = min(deadline, deadline_sec)
         failure: Exception = RuntimeError("no attempt made")
+        # Whether the limit in force is the caller's: a shorter deadline of the config that cuts a
+        # request is the provider's slowness, an outage that pauses the run.
+        own = deadline_sec is not None and deadline_sec <= self.cfg.call_deadline
         # True while the last failure is a request the caller's own limit cut: only that ends the
         # call as a timeout. Errors of the provider until the limit are an outage.
         cut = False
@@ -476,7 +479,7 @@ class OpenAIClient:
             return deadline_sec is not None and time.monotonic() - began + extra >= deadline
 
         def out_of_time() -> Exception:
-            if deadline_sec is not None and (cut or not attempts):
+            if own and (cut or not attempts):
                 return CallDeadline(f"the call outlasted its limit ({deadline:g}s): {failure}")
             return ProviderUnavailable(
                 f"model call outlasted its deadline ({deadline:g}s): {failure}"
@@ -503,7 +506,7 @@ class OpenAIClient:
                     self.cfg.max_concurrent_model_calls, self.checkpoint, until=started + left
                 ):
                     # the caller's limit counts the wait for a slot, as the caller's clock does
-                    cut = True
+                    cut = own
                     raise out_of_time() from failure
                 started = time.monotonic()
                 left = deadline - (started - began)
@@ -519,7 +522,7 @@ class OpenAIClient:
                 except httpx.RequestError as exc:
                     # A timeout or dropped connection may hide processed work: usage is unknown.
                     timed_out = isinstance(exc, httpx.TimeoutException)
-                    cut = timed_out and deadline_sec is not None and left < self.cfg.timeout_sec
+                    cut = timed_out and own and left < self.cfg.timeout_sec
                     self._report(started, "timeout" if timed_out else "error", None, None)
                     self._attempt(attempts, "error", (None, None, None), None, type(exc).__name__)
                     note(None, None)

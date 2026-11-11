@@ -26,6 +26,7 @@ from logos_engine.harness import (
     work,
 )
 from logos_engine.harness.clock import StageClock
+from logos_engine.harness.journal import HarnessState, Journal
 from logos_engine.harness.loop import LIMIT_GAP, TIME_LIMIT, Repaired
 from logos_engine.llm import CallLimiter, LLMConfig, OpenAIClient
 from logos_engine.provider import CallDeadline, ProviderUnavailable
@@ -198,3 +199,37 @@ async def test_a_call_that_gives_up_on_its_limit_holds_no_slot_of_the_limiter(sl
     assert limiter._in_flight == 0  # the request ended with the caller, not after it
     holder.join()
     client.close()
+
+
+def test_a_request_cut_by_the_clients_own_deadline_is_an_outage_not_a_timeout(slow_gateway):
+    cfg = LLMConfig(
+        base_url=slow_gateway, model="m", retry_base_delay=0, deadline_sec=0.3, max_retries=0
+    )
+    client = OpenAIClient(cfg, "test-key")
+    with pytest.raises(ProviderUnavailable):  # the caller's limit of 5 s did not cut it
+        client.complete([{"role": "user", "content": "hi"}], [], deadline_sec=5)
+    client.close()
+
+
+async def test_a_task_cut_by_a_pause_resumes_before_the_stage_ends_on_its_time_limit():
+    ctx = ToyCtx(GOOD_REPLIES, budget=2_000)
+    ctx.settings = HarnessSettings(enforce_budgets=True)
+    # the step stopped inside a repair task, which may hold an action the researcher answered
+    state = HarnessState(
+        prelude_done=True,
+        pending={
+            "item": "greeting",
+            "attempt": 1,
+            "task": "Fix the greeting.",
+            "max_tokens": 1_000,
+            "max_turns": 5,
+            "used_before": 0,
+            "entries_before": 0,
+        },
+    )
+    journal = Journal(ctx, state, persist=False)
+    ws = Workspace(ctx, journal)
+    spec = replace(TOY, budgets=Budgets(stage_s=0))
+    status = await work(ctx, spec, ws, _pipeline(ctx, ws), journal)
+    assert ctx.llm_calls > 0  # the task ran to its end
+    assert status["greeting"].state is ItemState.green

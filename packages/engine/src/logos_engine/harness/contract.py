@@ -45,7 +45,8 @@ class Workspace:
         self._user_puts: list[str] = journal.state.user_puts if journal else []
         self._units: dict[str, dict[str, str]] = journal.state.put_units if journal else {}
         self._put_log: list[str] = []  # the name of every put of this process, in order
-        self._lock = threading.RLock()
+        # one lock with the journal: a save of the state never runs in the middle of a put
+        self._lock = journal.lock if journal is not None else threading.RLock()
         self._watchers: list[Callable[[str], None]] = []
 
     def __getstate__(self) -> dict[str, Any]:
@@ -57,7 +58,7 @@ class Workspace:
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update(state)
-        self._lock = threading.RLock()
+        self._lock = self._journal.lock if self._journal is not None else threading.RLock()
         self._watchers = []
 
     def watch(self, watcher: Callable[[str], None]) -> Callable[[], None]:

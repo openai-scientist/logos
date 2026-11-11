@@ -217,8 +217,8 @@ def _by_code_spec(gate: threading.Event, starts: list[str]):
             ContractItem("right", "right", check("right"), by_code=by_code("right")),
         ],
         tools=[
-            HarnessTool(writer("left"), SET_GREETING.name),
-            HarnessTool(writer("right"), SET_GREETING.name),
+            HarnessTool(writer("left"), SET_GREETING.name, writes=("left",)),
+            HarnessTool(writer("right"), SET_GREETING.name, writes=("right",)),
         ],
     )
 
@@ -290,3 +290,57 @@ async def test_an_item_whose_call_by_code_queued_nothing_does_not_wait_for_a_que
     assert state.waiting.get("a") == [SET_GREETING.name]  # the question is the call of a's
     assert "b" not in state.waiting
     assert "repair-b" in {e["agent"] for e in ctx.events if e["type"] == "toy.agent.done"}
+
+
+def _one_object_spec(writes: tuple[str, ...]):
+    """Two items on two objects whose calls by code both write ``recipe`` (each puts its own
+    step into it): the objects the items cover are not the object the calls write."""
+
+    class Step(BaseModel):
+        step: str
+
+    flying: list[int] = [0, 0]  # in flight now, most at once
+    lock = threading.Lock()
+
+    def add_step(ctx: Any, args: Step) -> dict[str, Any]:
+        with lock:
+            flying[0] += 1
+            flying[1] = max(flying)
+        time.sleep(0.1)
+        ws = current_workspace()
+        recipe = ws.get("recipe") or {"steps": []}
+        ws.put("recipe", {"steps": [*recipe["steps"], args.step]}, Actor.code)
+        ws.put(args.step, {"done": True}, Actor.code)
+        with lock:
+            flying[0] -= 1
+        return {"ok": True}
+
+    tool = Tool("add_step", "Add a step to the recipe.", Step, add_step)
+
+    def check(obj: str):
+        return lambda ws: CheckResult(ws.get(obj) is not None, f"{obj} is missing")
+
+    def by_code(obj: str):
+        return lambda ws: ("add_step", tool.args(step=obj))
+
+    spec = replace(
+        TOY,
+        contract=[
+            ContractItem("left", "left", check("left"), by_code=by_code("left")),
+            ContractItem("right", "right", check("right"), by_code=by_code("right")),
+        ],
+        tools=[HarnessTool(tool, SET_GREETING.name, writes=writes)],
+    )
+    return spec, flying
+
+
+async def test_calls_by_code_that_write_one_object_never_run_together():
+    for writes in (("recipe", "left", "right"), ()):  # declared, and a tool that declares nothing
+        spec, flying = _one_object_spec(writes)
+        ctx = ToyCtx(GOOD_REPLIES, budget=2_000)
+        ctx.settings = HarnessSettings(concurrency=2)
+        ws = Workspace(ctx)
+        status = await work(ctx, spec, ws, _pipeline(ctx, ws))
+        assert all(s.state is ItemState.green for s in status.values())
+        assert flying[1] == 1
+        assert sorted(ws.get("recipe")["steps"]) == ["left", "right"]  # no step was lost

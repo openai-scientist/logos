@@ -322,6 +322,16 @@ def test_a_spec_whose_reader_needs_an_unknown_derived_object_is_refused():
         to_engine_spec(replace(TOY, derives=[Derive("card", ("card",), _card)]))
 
 
+async def test_a_version_a_derived_object_puts_records_the_unit_that_computed_it():
+    ctx = FakeCtx()
+    state = HarnessState()
+    ws = Workspace(ctx, Journal(ctx, state, persist=False))
+    ws.put("greeting", {"text": "Hello"}, Actor.code)
+    d = _derivations(ctx, ws, [Derive("card", ("greeting",), _card)], background=False)
+    await d.settle_all()
+    assert state.put_units["card"] == {"1": "derive:card"}
+
+
 async def test_every_computation_emits_a_derive_span():
     ctx = FakeCtx()
     ws = Workspace(ctx)

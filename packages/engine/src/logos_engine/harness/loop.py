@@ -76,6 +76,9 @@ class HarnessTool:
     #: The derived objects (``HarnessSpec.derives``) the tool reads: a call waits until they are
     #: computed for the current workspace, and for no other one.
     needs: tuple[str, ...] = ()
+    #: Every object a call of the tool may put. Calls by code of tools that write different
+    #: objects may run at once; a tool that declares none never runs beside another call.
+    writes: tuple[str, ...] = ()
 
 
 class Repaired(BaseModel):
@@ -905,13 +908,14 @@ async def _work(
         while ctx.settings.repair_enabled and not ctx.budget.exhausted:
             _release_answered(state, pipeline, status)
             _release_limited(state, status)
-            if budgets is not None and clock.over(budgets.stage_s):
-                # an item red only while a derived object is computed is judged before any gap
+            if budgets is not None and state.pending is None and clock.over(budgets.stage_s):
+                # a task cut by a pause runs to its end first: it may hold an action the
+                # researcher has just answered. An item red only while a derived object is
+                # computed is judged before any gap.
                 await derivations.settle_all()
                 status = await settled_refresh(ctx, spec, ws, status, state.limited)
                 unjudged = set(await _unjudged(spec))
                 _end_on_time(ctx, state, status, pipeline, budgets.stage_s, unjudged)
-                state.pending = None
                 state.status = status
                 break
             computing = derivations.pending()
@@ -941,11 +945,12 @@ async def _work(
                         journal.save()
                         continue
                     break
-                batch = _code_batch(ready, items, ws, coded) if concurrency > 1 else []
+                batch = _code_batch(spec, ready, items, ws, coded) if concurrency > 1 else []
                 if len(batch) > 1:
-                    # calls by code of items that write different objects run together
+                    # calls by code whose tools write different objects run together
                     if spec.before_item is not None:
-                        await asyncio.to_thread(spec.before_item, ctx, ws, [i.key for i in batch])
+                        keys = [item.key for item, _ in batch]
+                        await asyncio.to_thread(spec.before_item, ctx, ws, keys)
                     queued_by = await _by_code_together(
                         ctx, spec, batch, status, ws, wrapped, pipeline, coded, concurrency
                     )
@@ -1102,29 +1107,35 @@ async def _work(
 
 
 def _code_batch(
+    spec: "HarnessSpec",
     ready: Sequence[ItemStatus],
     items: Mapping[str, ContractItem],
     ws: Workspace,
     coded: dict[str, list[str]],
-) -> list[ContractItem]:
-    """The ready red items whose call by code can be made now, at most one for each object
-    they cover, in the order of ``ready``."""
-    batch: list[ContractItem] = []
+) -> list[tuple[ContractItem, frozenset[str]]]:
+    """The ready red items whose call by code can be made now, with the objects the tool of
+    each call writes (``HarnessTool.writes``), in the order of ``ready``; no two calls of the
+    batch write one object. The call of a tool that declares no writes runs alone, later."""
+    writes_of = {ht.tool.name: frozenset(ht.writes) for ht in spec.tools}
+    batch: list[tuple[ContractItem, frozenset[str]]] = []
     objects: set[str] = set()
     for row in ready:
         item = items[row.key]
-        obj = item.covers.partition(".")[0]
-        if obj in objects or not _code_ready(item, ws, row.reason, coded):
+        if not _code_ready(item, ws, row.reason, coded):
             continue
-        objects.add(obj)
-        batch.append(item)
+        made = item.by_code(ws) if item.by_code is not None else None
+        writes = writes_of.get(made[0], frozenset()) if made is not None else frozenset()
+        if not writes or writes & objects:
+            continue
+        objects |= writes
+        batch.append((item, writes))
     return batch
 
 
 async def _by_code_together(
     ctx: RunContext,
     spec: "HarnessSpec",
-    batch: Sequence[ContractItem],
+    batch: Sequence[tuple[ContractItem, frozenset[str]]],
     status: dict[str, ItemStatus],
     ws: Workspace,
     tools: Sequence[Tool[Any]],
@@ -1132,8 +1143,8 @@ async def _by_code_together(
     coded: dict[str, list[str]],
     concurrency: int,
 ) -> dict[str, list[str]]:
-    """Make the calls by code of ``batch`` as units that run at once (each writes the object its
-    item covers, so no two write one object); return the actions each queued, by item key."""
+    """Make the calls by code of ``batch`` as units that run at once (each writes the objects its
+    tool declares, so no two write one object); return the actions each queued, by item key."""
     queued: dict[str, list[str]] = {}
 
     async def make(item: ContractItem, _ctx: Any, _ws: Any) -> None:
@@ -1145,10 +1156,10 @@ async def _by_code_together(
             "by_code",
             f"by_code:{item.key}",
             partial(make, item),
-            writes=frozenset({item.covers.partition(".")[0]}),
+            writes=writes,
             item=item.key,
         )
-        for item in batch
+        for item, writes in batch
     ]
     # each call emits its own span (``_call_by_code``)
     await Scheduler(ctx, ws, concurrency, spans=False).run(units)
