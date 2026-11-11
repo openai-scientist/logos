@@ -89,8 +89,8 @@ turns: read what you need, write once, then finish. When the task carries a draf
 from the data card: send it as it is, and change only what your judgment of the column differs on,
 never the spelling of a level.
 
-Read the objects "intent" (the research question or the aim), "limits" (thresholds), "dictionary",
-"anomalies" and "table_model" with read_object before you change anything. A count between 1 and
+The task already shows the object of the item and the contract status: read another object only
+when the repair needs it, and ask for several in one read_object call (names). A count between 1 and
 min_cell minus 1 is never shown. A count or a share that would give one back by subtraction is
 withheld too.
 

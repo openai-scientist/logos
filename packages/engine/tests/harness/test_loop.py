@@ -710,3 +710,19 @@ def test_a_repair_task_carries_the_draft_code_built_for_its_item(toy_ctx):
     assert f"Draft of {item.key}" in task and "Hybrid (some remote)" in task
     empty = replace(item, draft=lambda _ws: "  ")
     assert "Draft of" not in _task(spec, empty, status, ws)
+
+
+def test_read_object_reads_several_objects_in_one_call_and_offers_only_readable_names(toy_ctx):
+    from logos_engine.harness.loop import _builtins, _ReadArgs
+
+    ws = Workspace(toy_ctx)
+    ws.put("greeting", {"text": "Hello"}, Actor.code)
+    ws.put("other", {"n": 1}, Actor.code)
+    read = next(t for t in _builtins(TOY, ws, []) if t.name == "read_object")
+    got = read.run(toy_ctx, _ReadArgs(names=["greeting", "other", "greeting"]))["objects"]
+    assert [o["name"] for o in got] == ["greeting", "other"]  # a repeated name reads once
+    assert "Hello" in got[0]["value"] and '"n": 1' in got[1]["value"]
+    assert "error" in read.run(toy_ctx, _ReadArgs(name="a", names=["b"]))
+    props = read.parameters["properties"]
+    assert {"greeting", "other"} <= set(props["names"]["items"]["enum"])
+    assert "nothing" not in props["name"]["enum"]

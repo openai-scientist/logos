@@ -137,9 +137,9 @@ class HarnessSpec:
     recover: Callable[[RunContext, Workspace], None] | None = None
     #: Does the work that a tool marked ``defers`` left for later, and nothing when none is left.
     #: It runs before any other tool call, before an agent looks at an object, before the
-    #: contract is checked and when the tools of an agent are released. It may return the names
-    #: of the work it ran; each run emits ``<engine_key>.settle`` with those and the milliseconds.
-    settle: Callable[[RunContext, Workspace], Sequence[str] | None] | None = None
+    #: contract is checked and when the tools of an agent are released. It may return the
+    #: milliseconds of each part it ran, by name; each run emits ``<engine_key>.settle`` with them.
+    settle: Callable[[RunContext, Workspace], Mapping[str, int] | None] | None = None
     #: Whether a present researcher at ``milestones`` gets one question at the end of the stage,
     #: with the choice to send it back with a note. Set it only for a stage whose ``fix`` can act
     #: on a note; a note that can only become a gap is a question that changes nothing.

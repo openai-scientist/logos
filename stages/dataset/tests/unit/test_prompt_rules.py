@@ -210,3 +210,11 @@ def test_a_boundary_on_a_field_the_object_lacks_is_found():
     assert boundary_problems((*rules.BOUNDARIES, bad), snapshot_fields(), [AUDITOR]) == [
         "old_field.key: not a field of the object"
     ]
+
+
+def test_the_prompt_does_not_send_the_agent_to_read_five_objects_the_task_already_holds():
+    from logos_dataset.engine import SYSTEM_PROMPT
+
+    prompt = " ".join(SYSTEM_PROMPT.split())
+    assert "before you change anything" not in prompt
+    assert "ask for several in one read_object call" in prompt

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from logos_contract.actions import CATALOGUE, ActionType, Level
 from logos_contract.artifacts import InfoTier, Signal, SignalKind, SignalRefs, SignalSeverity
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from ..agent import AgentLimits, Finish, Tool, _emit_quietly, run_agent
 from ..context import RunContext, RunInterrupted
@@ -161,26 +161,27 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
         _tools.reset(token)
 
 
-_SETTLE_NOTE_MS = 20  # a settle shorter than this, that names no work, leaves no event
+SETTLE_NOTE_MS = 20  # a settle or a part of one shorter than this leaves no note
 
 
 def run_settle(
-    settle: Callable[[RunContext, Workspace], Sequence[str] | None], ctx: Any, ws: Workspace
+    settle: Callable[[RunContext, Workspace], Mapping[str, int] | None], ctx: Any, ws: Workspace
 ) -> None:
     """Run the deferred work of a stage and emit ``<engine_key>.settle`` with the milliseconds it
-    took and the names of the work that ran (what ``settle`` returns, when it names any)."""
+    took and, as ``work``, the milliseconds of each part that ran (what ``settle`` returns, as a
+    mapping from the name of a part to its milliseconds, when it names any)."""
     started = time.monotonic()
     ran = settle(ctx, ws)
     ms = round((time.monotonic() - started) * 1000)
-    names = list(ran or ())
-    if not names and ms < _SETTLE_NOTE_MS:
+    parts = dict(ran or {})
+    if not parts and ms < SETTLE_NOTE_MS:
         return
     try:
         _emit_quietly(
             ctx,
             f"{ctx.engine_key}.settle",
-            {"ms": ms, "work": names},
-            f"settle: {', '.join(names) or 'nothing'} ({ms} ms)",
+            {"ms": ms, "work": parts},
+            f"settle: {', '.join(parts) or 'nothing'} ({ms} ms)",
         )
     except AttributeError:  # a context with no engine to speak for
         return
@@ -219,6 +220,29 @@ async def _call(tool: Tool[Any], ctx: Any, args: Any) -> Any:
     return await result if inspect.isawaitable(result) else result
 
 
+def outside_enum(schema: Mapping[str, Any], args: Any) -> str:
+    """The refusal for an argument whose value is not in the enum the schema gives it (a property,
+    or the items of a list property); an empty string when every value is allowed."""
+    given = args.model_dump(mode="json") if isinstance(args, BaseModel) else dict(args)
+    for name, prop in (schema.get("properties") or {}).items():
+        if name not in given:
+            continue
+        value = given[name]
+        if prop.get("enum") is not None:
+            allowed, values = prop["enum"], [value]
+        elif (prop.get("items") or {}).get("enum") is not None and isinstance(value, list):
+            allowed, values = prop["items"]["enum"], value
+        else:
+            continue
+        if bad := [v for v in values if v not in allowed]:
+            shown = ", ".join(map(str, allowed[:40])) + (" ..." if len(allowed) > 40 else "")
+            return (
+                f"{name} {bad[0]!r} is not one of the values that exist now; nothing was run. "
+                f"Use one of: {shown}"
+            )
+    return ""
+
+
 def _wrapped(
     ht: HarnessTool,
     action: ActionType,
@@ -231,6 +255,12 @@ def _wrapped(
     settles the deferred work first."""
 
     async def run(ctx: Any, args: Any) -> Any:
+        if ht.schema is not None:
+            # the enum is built again from the workspace as it is now, not as it was when the
+            # task opened: a value that is not in it never reaches the tool
+            refused = outside_enum(ht.schema(current_workspace()), args)
+            if refused:
+                return {"error": refused}
         if settle is not None and not ht.defers:
             await asyncio.to_thread(run_settle, settle, ctx, current_workspace())
         box: list[Any] = []
@@ -283,7 +313,10 @@ def peek(items: Sequence[ContractItem], ws: Workspace) -> list[dict[str, str]]:
 
 
 class _ReadArgs(BaseModel):
-    name: str
+    name: str = Field(default="", description="One object to read; use names to read several.")
+    names: list[str] = Field(
+        default_factory=list, description="Several objects to read in one call, from the list."
+    )
     offset: int = Field(
         default=0, ge=0, description="Where to start, for the next part of a long object."
     )
@@ -300,6 +333,18 @@ class _GiveUpArgs(BaseModel):
         description="The contract item you cannot repair. Required in a task for an outcome: "
         "one item of that outcome.",
     )
+
+
+def _read_schema(spec: "HarnessSpec", ws: Workspace, contract_objects: set[str]) -> dict[str, Any]:
+    """The schema of ``read_object`` with the names the agent may read as an enum: the objects
+    written now and those of the contract that are not written yet."""
+    names = sorted({*_readable(spec, ws), *(n for n in contract_objects if _may_read(spec, n))})
+    schema = _ReadArgs.model_json_schema()
+    props = schema["properties"]
+    if names:
+        props["name"]["enum"] = ["", *names]
+        props["names"]["items"] = {"type": "string", "enum": names}
+    return schema
 
 
 def _may_read(spec: "HarnessSpec", name: str) -> bool:
@@ -334,26 +379,39 @@ def _builtins(
 
     contract_objects = {item.covers.partition(".")[0] for item in spec.contract}
 
-    def read_object(ctx: Any, args: _ReadArgs) -> dict[str, Any]:
-        if spec.settle is not None:
-            run_settle(spec.settle, ctx, ws)
-        value = _agent_value(spec, ws, args.name)
-        if value is None and args.name in contract_objects:
-            return {"name": args.name, "version": 0, "value": None, "note": "not written yet"}
+    def read_one(name: str, offset: int) -> dict[str, Any]:
+        value = _agent_value(spec, ws, name)
+        if value is None and name in contract_objects:
+            return {"name": name, "version": 0, "value": None, "note": "not written yet"}
         if value is None:
-            return {"error": f"no object named {args.name!r}", "objects": _readable(spec, ws)}
+            return {"error": f"no object named {name!r}", "objects": _readable(spec, ws)}
         text = json.dumps(value, ensure_ascii=False, default=str)
-        end = args.offset + _READ
+        end = offset + _READ
         return {
-            "name": args.name,
-            "version": ws.history(args.name)[-1],
-            "value": text[args.offset : end],
+            "name": name,
+            "version": ws.history(name)[-1],
+            "value": text[offset:end],
             **(
                 {"truncated": True, "next_offset": end, "total": len(text)}
                 if end < len(text)
                 else {}
             ),
         }
+
+    def read_object(ctx: Any, args: _ReadArgs | dict[str, Any]) -> dict[str, Any]:
+        if isinstance(args, dict):  # the schema above is raw, so the arguments come as a dict
+            try:
+                args = _ReadArgs.model_validate(args)
+            except ValidationError as exc:
+                return {"error": "; ".join(e["msg"] for e in exc.errors())}
+        if spec.settle is not None:
+            run_settle(spec.settle, ctx, ws)
+        if not args.names:
+            return read_one(args.name, args.offset)
+        if args.name:
+            return {"error": "give name or names, not both"}
+        # several objects in one call: each from its start, so a long one says it is cut
+        return {"objects": [read_one(n, 0) for n in dict.fromkeys(args.names)]}
 
     def contract_status(ctx: Any, args: _NoArgs) -> list[dict[str, str]]:
         if spec.settle is not None:
@@ -381,11 +439,13 @@ def _builtins(
     return [
         Tool(
             "read_object",
-            "Read the latest version of a workspace object by name. A long object comes in parts: "
-            "when the answer says truncated, read again with next_offset as the offset.",
+            "Read the latest version of workspace objects by name: one with name, or several in "
+            "one call with names. A long object comes in parts: when the answer says truncated, read "
+            "it again alone with next_offset as the offset.",
             _ReadArgs,
             read_object,
             memo=False,
+            parameters=_read_schema(spec, ws, contract_objects),
         ),
         Tool(
             "contract_status",

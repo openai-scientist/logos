@@ -103,11 +103,13 @@ async def test_the_repair_loop_leaves_the_event_loop_free_for_a_settle():
 
 
 def test_a_settle_that_names_its_work_emits_one_event_with_the_work_and_the_milliseconds(ctx, ws):
-    spec = replace(_spec([], (True, False)), settle=lambda c, w: ["screening", "map_draft"])
+    spec = replace(
+        _spec([], (True, False)), settle=lambda c, w: {"screening": 120, "map_draft": 35}
+    )
     looks = {t.name: t for t in _builtins(spec, ws, [])}
     looks["contract_status"].run(ctx, looks["contract_status"].args())
     (event,) = [p for t, p in ctx.emitted if t == "toy.settle"]
-    assert event["work"] == ["screening", "map_draft"] and event["ms"] >= 0
+    assert event["work"] == {"screening": 120, "map_draft": 35} and event["ms"] >= 0
 
 
 def test_a_settle_that_is_instant_and_names_no_work_leaves_no_event(ctx, ws):
@@ -115,3 +117,34 @@ def test_a_settle_that_is_instant_and_names_no_work_leaves_no_event(ctx, ws):
     looks = {t.name: t for t in _builtins(spec, ws, [])}
     looks["contract_status"].run(ctx, looks["contract_status"].args())
     assert not [t for t, _ in ctx.emitted if t == "toy.settle"]
+
+
+def test_a_value_outside_the_enum_of_now_is_refused_and_the_tool_does_not_run(ctx, ws, pipeline):
+    from logos_engine.harness.loop import outside_enum
+
+    ran: list[str] = []
+    open_ids = ["a", "b"]
+
+    def schema(w):
+        return {
+            "type": "object",
+            "properties": {"text": {"type": "string", "enum": list(open_ids)}},
+        }
+
+    def run(c, args):
+        ran.append(args.text)
+        return {"ok": True}
+
+    tool = replace(set_greeting_tool, run=run)
+    spec = replace(TOY, tools=[HarnessTool(tool, SET_GREETING.name, schema=schema)], settle=None)
+    with bound_workspace(ws), bound_tools(spec, pipeline):
+        wrapped = next(t for t in current_tools() if t.name == tool.name)
+        assert _run(wrapped, ctx, tool.args(text="a")) == {"ok": True}
+        open_ids.remove("a")  # the workspace changed after the task opened
+        refused = _run(wrapped, ctx, tool.args(text="a"))
+    assert ran == ["a"]
+    assert "not one of the values" in refused["error"] and "Use one of: b" in refused["error"]
+    # a list property is checked item by item
+    listed = {"properties": {"ids": {"type": "array", "items": {"enum": ["x"]}}}}
+    assert outside_enum(listed, {"ids": ["x", "y"]}).startswith("ids 'y'")
+    assert outside_enum(listed, {"ids": ["x"]}) == ""

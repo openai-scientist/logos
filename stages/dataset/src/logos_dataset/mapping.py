@@ -16,6 +16,7 @@ from logos_engine import Finish, RunContext
 from logos_engine.framing import frame, nonce_for
 from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.calls import CallSpec, call_blocking
+from logos_engine.harness.loop import SETTLE_NOTE_MS
 from logos_engine.harness.tool_rules import ToolRule, violations
 from pydantic import BaseModel, Field, ValidationError
 
@@ -196,12 +197,12 @@ def draft(ctx: RunContext, ws: Workspace) -> None:
     put(ws, MAP_DRAFT, stored, Actor.code)
 
 
-def settle(ctx: RunContext, ws: Workspace) -> list[str]:
+def settle(ctx: RunContext, ws: Workspace) -> dict[str, int]:
     """The work that needs a context between two tools: the recipe steps of the kinds code checked
     (a column that became an exposure or an outcome keeps its values), the screening that is due,
     the draft of the map, then the sentences on what the findings mean for the question. Returns
-    the names of the parts that took noticeable time."""
-    ran: list[str] = []
+    the milliseconds of each part that took noticeable time."""
+    ran: dict[str, int] = {}
     for name, part in (
         ("kinds", kinds.settle),
         ("confirmations", confirmations.settle),
@@ -211,6 +212,7 @@ def settle(ctx: RunContext, ws: Workspace) -> list[str]:
     ):
         started = time.monotonic()
         part(ctx, ws)
-        if time.monotonic() - started >= 0.02:
-            ran.append(name)
+        ms = round((time.monotonic() - started) * 1000)
+        if ms >= SETTLE_NOTE_MS:
+            ran[name] = ms
     return ran
