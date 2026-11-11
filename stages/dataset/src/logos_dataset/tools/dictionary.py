@@ -211,6 +211,10 @@ def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
     # code judges each kind the model named and applies the limits of those that fit
     kinds.store(ctx, ws, {n: log.kinds[n] for n in names if n in log.kinds})
     derived.refresh_order_candidates(ctx, ws)
+    # the draft of the question map is written once, here: when the last columns are described
+    from logos_dataset import mapping  # a late import: mapping reads the tools of the question
+
+    mapping.draft(ctx, ws)
     held = kinds.records(ws)
     return {
         "described": len(described),

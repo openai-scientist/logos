@@ -20,7 +20,7 @@ from logos_engine.harness.loop import SETTLE_NOTE_MS
 from logos_engine.harness.tool_rules import ToolRule, violations
 from pydantic import BaseModel, Field, ValidationError
 
-from logos_dataset import confirmations, consequences, derived, kinds, screen
+from logos_dataset import confirmations, derived, kinds, screen
 from logos_dataset.ask import REPAIRS, SUBMIT, drop_empty, prompt_json, repair_problems
 from logos_dataset.card import listed_levels
 from logos_dataset.items import MAP_DRAFT, dictionary_call
@@ -198,10 +198,10 @@ def draft(ctx: RunContext, ws: Workspace) -> None:
 
 
 def settle(ctx: RunContext, ws: Workspace) -> dict[str, int]:
-    """The work that needs a context between two tools: the recipe steps of the kinds code checked
-    (a column that became an exposure or an outcome keeps its values), the screening that is due,
-    the draft of the map, then the sentences on what the findings mean for the question. Returns
-    the milliseconds of each part that took noticeable time."""
+    """The work that needs a context between two tools, none of it a model call: the recipe steps
+    of the kinds code checked (a column that became an exposure or an outcome keeps its values),
+    the confirmations and the screening that is due. Returns the milliseconds of each part that
+    took noticeable time."""
     ran: dict[str, int] = {}
     for name, part in (
         ("kinds", kinds.settle),
@@ -209,8 +209,6 @@ def settle(ctx: RunContext, ws: Workspace) -> dict[str, int]:
         # the first description of the columns does not read the findings, so the screening of the
         # prelude is left to run beside it
         ("screening", lambda c, w: screen.settle(c, w, may_wait=dictionary_call(w) is not None)),
-        ("map_draft", draft),
-        ("consequences", consequences.phrase),
     ):
         started = time.monotonic()
         part(ctx, ws)

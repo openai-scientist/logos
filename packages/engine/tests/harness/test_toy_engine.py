@@ -7,6 +7,7 @@ from logos_contract.base import Severity
 
 from logos_engine import BudgetExhausted, SpecError, StageCapReached
 from logos_engine.harness import (
+    Actor,
     HarnessFinding,
     HarnessTool,
     Reviewer,
@@ -327,3 +328,19 @@ async def test_a_major_finding_is_published_with_the_reviewers_severity(tmp_path
     (finding,) = report["findings"]
     assert (finding["severity"], finding["open"]) == ("major", True)
     assert report["passed"] is True
+
+
+async def test_the_work_declared_for_the_hand_off_runs_once_before_the_hand_off_is_built(tmp_path):
+    seen: list[str] = []
+
+    def before(ctx, ws) -> None:
+        seen.append(ws.get("greeting")["text"])  # the repair is done when it runs
+        ws.put("greeting", {"text": "Hello world, checked"}, Actor.code)
+
+    spec = to_engine_spec(replace(TOY, before_handoff=before))
+    async with EngineHarness(spec, tmp_path, client_factory=_factory(GOOD_REPLIES)) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "published")
+        await h.wait_delivered(run)
+        assert seen == ["Hello world"]
+        assert published(h)[1] == {"greeting": "Hello world, checked"}

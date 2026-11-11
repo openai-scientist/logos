@@ -3,7 +3,7 @@
 import pytest
 from logos_engine.harness import bound_workspace
 
-from logos_dataset import engine, handoff, rules
+from logos_dataset import engine, handoff, mapping, rules
 from logos_dataset.tools import dictionary as dictionary_tools
 from logos_dataset.tools import public, question
 from logos_dataset.workspace import dictionary_of, limits_of, put, row_of
@@ -415,6 +415,7 @@ def test_descriptions_kept_from_a_stopped_call_record_the_models_access(state, m
                 v["description"] = f"what {v['name']} holds"
                 log.answered.add(v["name"])
 
+    monkeypatch.setattr(mapping, "draft", lambda c, w: None)  # the map draft is a model call
     monkeypatch.setattr(describe, "describe_batch", kept_only)
     monkeypatch.setattr(dictionary_tools, "with_lead_feedback", lambda notes, ctx: notes)
     ctx.llm = lambda role: None
@@ -449,6 +450,7 @@ def test_a_column_described_now_loses_its_old_describe_gap(state, monkeypatch):
                 v["description"] = f"what {v['name']} holds"
                 log.answered.add(v["name"])
 
+    monkeypatch.setattr(mapping, "draft", lambda c, w: None)  # the map draft is a model call
     monkeypatch.setattr(describe, "describe_batch", answered)
     monkeypatch.setattr(dictionary_tools, "with_lead_feedback", lambda notes, ctx: notes)
     ctx.llm = lambda role: None

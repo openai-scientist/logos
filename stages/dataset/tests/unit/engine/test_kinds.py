@@ -9,7 +9,7 @@ import io
 import pandas as pd
 import pytest
 
-from logos_dataset import derived, describe, handoff, items, kinds
+from logos_dataset import derived, describe, handoff, items, kinds, mapping
 from logos_dataset.data.kind_library import BY_NAME
 from logos_dataset.tools import dataset_tools, dictionary
 from logos_dataset.tools.kinds import RULES
@@ -149,6 +149,7 @@ def test_a_number_a_model_writes_never_becomes_a_limit(state, monkeypatch):
             if name == "Age":
                 log.kinds[name] = "age_years"
 
+    monkeypatch.setattr(mapping, "draft", lambda c, w: None)  # the map draft is a model call
     monkeypatch.setattr(describe, "describe_batch", batch)
     monkeypatch.setattr(describe, "dataset_fields", lambda *a, **k: None)
     monkeypatch.setattr(dictionary, "with_lead_feedback", lambda notes, ctx: notes)

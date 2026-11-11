@@ -98,3 +98,10 @@ def test_nothing_is_written_with_the_setting_off_or_before_the_verdict(state):
     assert consequences.due(off, ws) is False
     put(ws, "fitness", None)
     assert consequences.due(on, ws) is False
+
+
+def test_the_sentences_are_written_by_the_hand_off_step_not_by_the_settle_before_each_tool():
+    from logos_dataset import engine, plain
+
+    assert engine.harness_spec().before_handoff is consequences.phrase
+    assert plain.CALL.timeout_s <= 10  # a rewrite that is slow leaves the words of code

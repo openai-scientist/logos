@@ -185,7 +185,7 @@ CALL = CallSpec(
     "plain_question",
     RULES,
     "the question and the options as code wrote them stand",
-    timeout_s=30,
+    timeout_s=10,
 )
 
 

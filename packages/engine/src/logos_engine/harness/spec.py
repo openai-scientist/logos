@@ -1,6 +1,7 @@
 """A stage declared as a ``HarnessSpec`` runs as an ordinary ``EngineSpec``: a ``work`` step that
 repairs the contract and a ``review`` step that reviews the result and writes the hand-off."""
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -140,6 +141,10 @@ class HarnessSpec:
     #: contract is checked and when the tools of an agent are released. It may return the
     #: milliseconds of each part it ran, by name; each run emits ``<engine_key>.settle`` with them.
     settle: Callable[[RunContext, Workspace], Mapping[str, int] | None] | None = None
+    #: Work that needs a context and belongs to the hand-off, not to the repair loop: it runs once
+    #: in the review step, after the reviewers and the stage review and before the hand-off is
+    #: built, off the event loop. It must change nothing when nothing is due.
+    before_handoff: Callable[[RunContext, Workspace], None] | None = None
     #: Whether a present researcher at ``milestones`` gets one question at the end of the stage,
     #: with the choice to send it back with a note. Set it only for a stage whose ``fix`` can act
     #: on a note; a note that can only become a gap is a question that changes nothing.
@@ -509,6 +514,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     header=h.stage_review_header,
                     on_accepted=h.on_stage_accepted,
                 )
+        if h.before_handoff is not None:
+            await asyncio.to_thread(h.before_handoff, ctx, ws)
         return await close(ctx, journal, ws)
 
     key = h.engine_key

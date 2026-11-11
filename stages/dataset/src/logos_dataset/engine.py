@@ -489,6 +489,7 @@ def harness_spec() -> HarnessSpec:
         prelude=PRELUDE,
         tools=dataset_tools(),
         settle=mapping.settle,
+        before_handoff=consequences.phrase,
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,

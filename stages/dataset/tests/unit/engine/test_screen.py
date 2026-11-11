@@ -1022,8 +1022,6 @@ def test_the_settle_of_the_stage_leaves_the_screening_running_only_while_columns
     from logos_dataset import mapping
 
     ctx, ws = _prepared(tmp_path, _table())
-    monkeypatch.setattr(mapping, "draft", lambda c, w: None)  # no model here
-    monkeypatch.setattr(mapping.consequences, "phrase", lambda c, w: None)
     release = threading.Event()
     screen.start_background(
         ws, lambda: release.wait(5) and {"screening": {"findings": [], "not_applicable": []}}
