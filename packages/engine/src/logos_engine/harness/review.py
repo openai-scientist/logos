@@ -1,6 +1,7 @@
 """The bounded independent review loop: reviewers judge one object, a fixer repairs the findings
 that are confirmed and blocking, and the loop ends after a fixed number of rounds."""
 
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -166,6 +167,7 @@ async def _rounds(
     for round_no in range(1, max_rounds + 1):
         outcome.rounds = round_no
         pending.clear()
+        round_started = time.monotonic()
 
         # from round two a repeat of an unchanged field with no new computed fact is dropped
         keep = _keeper(round_no, changed, seen_facts)
@@ -192,6 +194,7 @@ async def _rounds(
                 "round": round_no,
                 "findings": len(found),
                 "blocking": len(blocking),
+                "ms": round((time.monotonic() - round_started) * 1000),
             },
             summary=f"Review round {round_no} of {obj_name}: {len(blocking)} blocking",
         )
@@ -415,6 +418,7 @@ async def review_before(
         return review_words(record, dict(ws.get(REVIEWERS_FAILED) or {}))
 
     round_no = previous["rounds"] + 1 if previous else 1
+    round_started = time.monotonic()
     outcome = ReviewOutcome(known_risks=carried, rounds=round_no)
     seen_facts = {
         f["computed_fact"]
@@ -461,7 +465,13 @@ async def review_before(
         blocking = sum(1 for f in confirmed if _is_blocking(f))
         ctx.emit(
             f"{ctx.engine_key}.review",
-            {"object": obj_name, "round": round_no, "findings": len(new), "blocking": blocking},
+            {
+                "object": obj_name,
+                "round": round_no,
+                "findings": len(new),
+                "blocking": blocking,
+                "ms": round((time.monotonic() - round_started) * 1000),
+            },
             summary=f"Review round {round_no} of {obj_name}: {blocking} blocking",
         )
     return review_words(record, dict(ws.get(REVIEWERS_FAILED) or {}))

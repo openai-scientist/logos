@@ -542,6 +542,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             f"{key}.action",
             f"{key}.inbox_item",
             f"{key}.review",
+            f"{key}.span",
             *h.activity_types,
         ],
         settings_model=_settings_model(h),
