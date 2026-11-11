@@ -9,7 +9,7 @@ import io
 import pandas as pd
 import pytest
 from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
-from logos_engine.context import Answer
+from logos_engine.context import Answer, AskLimitReached
 
 from logos_dataset import confirmations, handoff, kinds, orders
 from logos_dataset.workspace import dictionary_of, put
@@ -18,12 +18,16 @@ from tests.unit.engine.test_orders import GOOD, LABELS
 
 
 class Asker:
-    """A researcher who picks ``option`` (or an agent, with ``by``), counting the cards."""
+    """A researcher who picks ``option`` (or an agent, with ``by``), counting the cards. Like the
+    engine, it refuses a counted question past ``limit`` in one step."""
 
-    def __init__(self, option: str, by: str = "researcher"):
-        self.option, self.by, self.cards = option, by, []
+    def __init__(self, option: str, by: str = "researcher", limit: int = 3):
+        self.option, self.by, self.cards, self.limit, self.spent = option, by, [], limit, 0
 
-    def __call__(self, question, options, recommended, why, *, header="", **_):
+    def __call__(self, question, options, recommended, why, *, header="", counted=True, **_):
+        if counted and self.spent >= self.limit:
+            raise AskLimitReached("limit reached")
+        self.spent += counted
         self.cards.append({"question": question, "options": options, "header": header})
         label = next(o.label for o in options if o.id == self.option)
         return Answer(option_id=self.option, label=label, text="", by=self.by)
@@ -190,3 +194,18 @@ def test_a_card_holds_at_most_four_lines_and_one_word_is_one_line(tmp_path, monk
     assert shown[0][0].startswith("- the word 'NA' means no answer in 25 columns (Q0, Q1")
     assert all(c["header"] == confirmations.HEADER for c in ctx.ask.cards)
     assert len(confirmations.recorded(ws)["answers"]) == 29  # every suggestion of both cards
+
+
+def test_more_cards_than_the_agent_may_ask_are_all_asked_and_leave_its_questions(
+    tmp_path, monkeypatch
+):
+    ctx, ws = prepared(tmp_path)
+    keys = [
+        _item("key_meaning", f"K{i}", {"meaning": "an id"}, f"K{i} is a key") for i in range(13)
+    ]
+    monkeypatch.setattr(confirmations, "pending", lambda _ws: keys)
+    monkeypatch.setattr(confirmations, "_apply", lambda *_: None)
+    ctx.ask = Asker(confirmations.KEEP_ALL, limit=3)
+    confirmations.settle(ctx, ws)
+    assert len(ctx.ask.cards) == 4 and ctx.ask.spent == 0
+    assert len(confirmations.recorded(ws)["answers"]) == 13

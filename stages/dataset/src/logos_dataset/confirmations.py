@@ -217,6 +217,7 @@ def _ask_card(
         KEEP_ALL,
         "each reading is a suggestion of the stage and none is confirmed until you say so",
         header=HEADER,
+        counted=False,  # code asks the cards, not the agent, so they spend none of its questions
     )
     if answer.option_id == KEEP_ALL and answer.by == "researcher":
         for item in left:
