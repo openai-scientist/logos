@@ -24,7 +24,10 @@ DUTY = (
     "result could contradict it, so the hypothesis cannot fail; a confounder that the cards "
     "name but the hypothesis leaves out; causal words (causes, raises, leads to) for a claim "
     "type that is an association; a hypothesis that rests on an effect whose quote_support "
-    "verdict is partial or no (its quote may not say what the card says)."
+    "verdict is partial or no (its quote may not say what the card says); a confounder or another "
+    "explanation that the cards name and the rivals of the hypothesis leave out; a statement that "
+    "claims more than an association while every rival but the one the table cannot measure is "
+    "one the table cannot tell apart."
 )
 
 

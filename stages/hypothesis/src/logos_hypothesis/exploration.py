@@ -217,6 +217,50 @@ def exploration_scan(ctx: RunContext, ws: Workspace) -> None:
     ws.put(EXPLORATION_SCANS, [*reads, {**entry, **read}], Actor.code)
 
 
+#: The purpose of a scan that tells a rival from a hypothesis; it proposes no hypothesis.
+RIVAL_CHECK = "rival_check"
+
+
+def adjusted_scan(
+    ctx: RunContext, ws: Workspace, exposure: str, outcome: str, adjust: list[str]
+) -> dict[str, Any] | None:
+    """The check that tells a rival from a hypothesis: the pair on the exploration rows, adjusted
+    for the columns the rival names. It is logged like the first scan, before it is read, so the
+    project record counts it among the tests tried on those rows. ``None`` when the run has no
+    exploration rows; a check that cannot be read is logged as failed and fails nothing."""
+    snapshot = ws.get("snapshot") or {}
+    rows = rows_arg(snapshot)
+    if rows is None:
+        return None
+    settings = ctx.settings
+    args = {
+        "outcomes": [outcome],
+        "exposures": [exposure],
+        "adjust": {outcome: list(adjust)},
+        "cluster": rows.get("unit_column"),
+        "min_rows": settings.exploration_min_rows,
+        "min_cell": settings.exploration_min_cell,
+        "rows": rows,
+    }
+    reads: list[dict[str, Any]] = ws.get(EXPLORATION_SCANS) or []
+    entry = {
+        "scan_id": f"scan-{len(reads) + 1}",
+        "op": OP,
+        "args_digest": _digest(args),
+        "part": PART,
+        "status": "asked",
+        "purpose": RIVAL_CHECK,
+    }
+    ws.put(EXPLORATION_SCANS, [*reads, entry], Actor.code)
+    try:
+        read = _read(_answer(ctx, snapshot, args), settings.exploration_fdr)
+    except (_NoAnswer, TableError) as exc:
+        read = {"status": "failed", "reason": str(exc)}
+    done = {**entry, **read}
+    ws.put(EXPLORATION_SCANS, [*reads, done], Actor.code)
+    return done
+
+
 def candidates(scan: dict[str, Any]) -> list[dict[str, Any]]:
     """The tests of an answered scan whose adjusted p is at most its level, best rank first."""
     return [t for t in scan.get("tests") or [] if t["q_value"] <= scan["level"]]
@@ -241,6 +285,7 @@ def agent_view(_ws: Workspace, scans: list[dict[str, Any]]) -> list[dict[str, An
                     "rank": t["rank"],
                 }
                 for t in candidates(scan)
+                if scan.get("purpose") != RIVAL_CHECK
             ],
         }
         for scan in scans
@@ -262,8 +307,9 @@ RECORDED = "exploration_recorded"
 
 
 def _answered(ws: Workspace) -> dict[str, Any] | None:
-    """The last scan of the log that was answered."""
-    return next((s for s in reversed(ws.get(EXPLORATION_SCANS) or []) if "tests" in s), None)
+    """The last scan of the log that was answered, other than a check of a rival."""
+    scans = reversed(ws.get(EXPLORATION_SCANS) or [])
+    return next((s for s in scans if "tests" in s and s.get("purpose") != RIVAL_CHECK), None)
 
 
 def data_hypothesis(ws: Workspace, scan: dict[str, Any], test: dict[str, Any]) -> dict[str, Any]:

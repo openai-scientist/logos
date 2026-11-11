@@ -296,6 +296,8 @@ class ScriptedReview:
             return {"judgments": [self._judgment(item) for item in shown["items"]]}
         if system.startswith("You write two sentences"):
             return self._anatomy()
+        if system.startswith("You name the explanations"):
+            return self._rivals(shown)
         if system.startswith("You check one hypothesis for prior art"):
             first = shown["papers"][0]
             return {
@@ -334,6 +336,30 @@ class ScriptedReview:
         return {
             "evidence_needed": needed,
             "assumption": "The gap assumes remote work is not chosen by satisfaction.",
+        }
+
+    @staticmethod
+    def _rivals(shown: dict[str, Any]) -> dict[str, Any]:
+        """For each hypothesis the reverse order of its own columns and the line no column
+        measures: no rival adjusts for a column, so no check reads the exploration rows."""
+        return {
+            "entries": [
+                {
+                    "hypothesis_id": h["id"],
+                    "rivals": [
+                        {
+                            "kind": "reverse_order",
+                            "statement": "Satisfaction may shape the work setting.",
+                            "columns": [*h["exposure_columns"], *h["outcome_columns"]],
+                        },
+                        {
+                            "kind": "confounder",
+                            "statement": "A cause of both that no column measures.",
+                        },
+                    ],
+                }
+                for h in shown["hypotheses"]
+            ]
         }
 
     @staticmethod

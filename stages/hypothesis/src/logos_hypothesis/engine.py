@@ -35,7 +35,7 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel
 
-from logos_hypothesis import __version__, exploration, names, snapshot_view
+from logos_hypothesis import __version__, exploration, inquiry, names, snapshot_view
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.appraisal import (
     APPRAISE,
@@ -104,6 +104,7 @@ from logos_hypothesis.hypotheses import (
     selection_call,
     selection_gaps,
 )
+from logos_hypothesis.inquiry import rival_findings
 from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
 from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
 from logos_hypothesis.settings import HypothesisSettings
@@ -310,6 +311,14 @@ gaps.
   search_limited, and the prior effect range holds only quotes that support the claim. Run
   check_prior_art on a hypothesis to see whether a paper already tests it; a hit makes it a
   replication and removes nothing.
+- Rivals and stakes: before the selection, code finds what is surprising in each and
+  one call names two to four rival explanations for each from a closed list (direct_effect,
+  confounder, reverse_order, selection, measurement_error, mediator), one of them the explanation
+  the table cannot measure. Code checks them, decides whether the table can tell each rival from
+  its hypothesis, runs that check on the exploration rows when it adjusts for a column, and
+  computes the stakes (the smallest effect the confirmation rows detect, what each result would
+  change). You write none of it, and no step says which rival is right; the researcher and the
+  Skeptic read the rivals in the field "rivals" of each hypothesis.
 - Selection: select_set with at least two known hypotheses that make distinct claims (one when
   the chosen cells offer one pair), and one of them as the primary. The selection holds at
   least hypotheses_min distinct pairs, or all pairs proposed when there are fewer, and a
@@ -570,7 +579,13 @@ ACTIONS = {
 
 
 def _stage_gaps(ws: Workspace) -> list[str]:
-    return [*not_screened_gaps(ws), *selection_gaps(ws), *anatomy_findings(ws), *scan_gaps(ws)]
+    return [
+        *not_screened_gaps(ws),
+        *selection_gaps(ws),
+        *anatomy_findings(ws),
+        *scan_gaps(ws),
+        *rival_findings(ws),
+    ]
 
 
 def build_harness(kit: Kit | None = None) -> HarnessSpec:
@@ -608,6 +623,8 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         checkpoints=CHECKPOINTS,
         stage_review=True,
         gaps=_stage_gaps,
+        before_item=inquiry.before_item,
+        before_handoff=inquiry.before_handoff,
         guards=GUARDS,
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,
