@@ -1365,35 +1365,101 @@ def _describe_answer_word(args: AnswerWordArgs) -> str:
     return f"Read the word {args.word} as no answer in {place}. No cell changes."
 
 
-def _word_problem(
-    ws: Workspace, args: AnswerWordArgs
-) -> tuple[tuple[dict[str, Any], list[str]] | None, str]:
-    """The open word and the columns the answer is about, or why no question can be asked."""
-    held = _open_word(ws, args.word)
-    if held is None:
-        return None, f"no word {args.word} is waiting for an answer"
-    _, waiting = held
-    columns = args.columns or waiting
-    if not columns:
-        return None, f"the word {args.word} has no column that waits for an answer"
-    if stray := [c for c in columns if c not in waiting]:
-        return None, f"the word {args.word} is not waiting for an answer in {', '.join(stray)}"
-    return held, ""
+_ANSWER_WORD_SUMMARY = (
+    "Ask the researcher what a word of a token_as_missing anomaly means, in one call for every "
+    "column where it is still open. Only their yes keeps a word as an answer. If they refuse one "
+    "answer, call again with the other."
+)
+_ANSWER_WORD_EXAMPLE = 'answer_word(word="NA", answer="missing", columns=["EdLevel", "Country"])'
 
 
-def _precheck_answer_word(args: AnswerWordArgs) -> str | None:
+@dataclass(frozen=True)
+class _WordCall:
+    """What ``answer_word`` is asked to check: the word and the columns the answer is about."""
+
+    ws: Workspace
+    word: str
+    columns: list[str]
+
+    @property
+    def held(self) -> tuple[dict[str, Any], list[str]] | None:
+        return _open_word(self.ws, self.word)
+
+    @property
+    def about(self) -> list[str]:
+        return self.columns or (self.held[1] if self.held else [])
+
+
+def _word_open(call: _WordCall) -> str | None:
+    return None if call.held else f"no word {call.word} is waiting for an answer"
+
+
+def _word_has_columns(call: _WordCall) -> str | None:
+    if not call.held or call.about:
+        return None
+    return f"the word {call.word} has no column that waits for an answer"
+
+
+def _word_columns_open(call: _WordCall) -> str | None:
+    if not call.held:
+        return None
+    stray = [c for c in call.columns if c not in call.held[1]]
+    if not stray:
+        return None
+    return f"the word {call.word} is not waiting for an answer in {', '.join(stray)}"
+
+
+#: The hard rules of ``answer_word``: the tool description prints them, the same list refuses a
+#: call before the researcher is asked and again when the tool runs.
+ANSWER_WORD_RULES = (
+    ToolRule(
+        "The word is the word of a token_as_missing anomaly that still waits for an answer.",
+        _word_open,
+        "name a word the contract status or an open anomaly lists",
+    ),
+    ToolRule(
+        "The word still waits for an answer in some column.",
+        _word_has_columns,
+        "leave this word: nothing about it is left to ask",
+    ),
+    ToolRule(
+        "Every column named is one where the word still waits for an answer.",
+        _word_columns_open,
+        "name only the columns where the word is still open, or none for all of them",
+    ),
+)
+
+
+def _word_call(ws: Workspace, raw: Any) -> tuple[AnswerWordArgs, _WordCall]:
+    args = raw if isinstance(raw, AnswerWordArgs) else AnswerWordArgs.model_validate(raw)
+    return args, _WordCall(ws, args.word, list(args.columns))
+
+
+def _answer_word_schema(ws: Workspace) -> dict[str, Any]:
+    schema = copy.deepcopy(AnswerWordArgs.model_json_schema())
+    held = open_words(ws)
+    enum_of(schema["properties"]["word"], sorted({a["levels"][0] for a, _ in held}))
+    columns = sorted({c for _, cols in held for c in cols})
+    if columns:
+        schema["properties"]["columns"]["items"] = {"type": "string", "enum": columns}
+    return schema
+
+
+def _precheck_answer_word(raw: Any) -> str | None:
     """Refuse before the researcher is asked: a word nobody waits on, or a column it is not open
     in, would put a question to them that no answer can settle."""
-    return _word_problem(current_workspace(), args)[1] or None
+    found = violations(ANSWER_WORD_RULES, _word_call(current_workspace(), raw)[1])
+    return "; ".join(f"{error} ({rule.fix})" for rule, error in found) or None
 
 
-def _answer_word(ctx: RunContext, args: AnswerWordArgs) -> dict[str, Any]:
+def _answer_word(ctx: RunContext, raw: Any) -> dict[str, Any]:
     ws = current_workspace()
-    held, problem = _word_problem(ws, args)
-    if held is None:
-        return refuse(problem)
-    anomaly, waiting = held
-    columns = args.columns or waiting
+    args, call = _word_call(ws, raw)
+    if found := violations(ANSWER_WORD_RULES, call):
+        return observation(found)
+    assert call.held is not None
+    anomaly, _ = call.held
+    columns = call.about
     if answered_by() != "researcher":
         # a default or an assumed answer is not the researcher saying what the word means
         close_columns(ws, anomaly, columns, confirmed=False)
@@ -1591,15 +1657,14 @@ def cleaning_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "answer_word",
-                "Ask the researcher what a word of a token_as_missing anomaly means, in one call "
-                "for every column where it is still open. Only their yes keeps a word as an "
-                "answer. If they refuse one answer, call again with the other.",
+                describe(_ANSWER_WORD_SUMMARY, ANSWER_WORD_RULES, [_ANSWER_WORD_EXAMPLE]),
                 AnswerWordArgs,
                 _answer_word,
                 mutates=True,
             ),
             ANSWER_WORD.name,
-            describe=_describe_answer_word,
+            describe=on(AnswerWordArgs, _describe_answer_word),
+            schema=_answer_word_schema,
             precheck=_precheck_answer_word,
         ),
         HarnessTool(

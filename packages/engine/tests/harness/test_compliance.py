@@ -33,7 +33,7 @@ STAGES = {
 #: its tools that carry no ``ToolRule``. Each is a violation the stage has yet to put right; a fix
 #: removes its line here.
 DATASET_OPEN_CALLS: dict[str, int] = {}
-DATASET_TOOLS_WITHOUT_RULES = 1
+DATASET_TOOLS_WITHOUT_RULES = 0
 
 
 def _spec(name: str, monkeypatch) -> HarnessSpec | None:
