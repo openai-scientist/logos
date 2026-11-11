@@ -28,8 +28,10 @@ def test_a_missing_checkpoint_is_found():
 def test_each_checkpoint_has_four_plain_parts():
     for name, checkpoint in CHECKPOINTS.items():
         for part in fields(checkpoint):
-            if part.name in ("idea", "otherwise", "header"):
+            if part.name in ("idea", "otherwise"):
                 continue  # checked in its own test: it names a source with a year
+            if part.name == "header":
+                continue  # optional; the frame of a question is checked in the engine
             text = getattr(checkpoint, part.name)
             assert text.strip(), f"{name}: {part.name} is empty"
             assert not any(c.isdigit() for c in text), f"{name}: {part.name} states a number"
