@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from logos_dataset import describe, items, progress
+from logos_dataset import describe, items, mapping, progress
 from logos_dataset.tools import dictionary
 from logos_dataset.workspace import dictionary_of, row_of
 from tests.fakes import ScriptedLLM, host
@@ -97,6 +97,8 @@ def _with_model(monkeypatch, ctx, model):
     monkeypatch.setattr(describe, "dataset_fields", model.dataset)
     monkeypatch.setattr(dictionary, "with_lead_feedback", lambda notes, ctx: notes)
     ctx.llm = lambda role: None
+    ctx.drafted = []  # the draft of the map is a model call of its own: no model here
+    monkeypatch.setattr(mapping, "draft", lambda c, w: ctx.drafted.append(1))
 
 
 def _run_by_code(ctx, ws, key):
@@ -283,3 +285,14 @@ def test_no_call_by_code_for_an_anomaly_of_a_column_outside_the_question(state):
     _validity_on(ctx, ws, "JobSat", 1, 5)
     assert any(a["id"] == "check:range:JobSat" for a in ws.get("anomalies"))
     assert items.requirement_call(ws) is None
+
+
+def test_the_draft_of_the_question_map_is_made_by_the_description_not_by_a_settle(
+    state, monkeypatch
+):
+    ctx, ws = state
+    _with_model(monkeypatch, ctx, Model())
+    mapping.settle(ctx, ws)  # the deferred work of the stage makes no model call
+    assert ctx.drafted == []
+    _run_by_code(ctx, ws, "dictionary")
+    assert ctx.drafted == [1]  # written once, when the columns are described

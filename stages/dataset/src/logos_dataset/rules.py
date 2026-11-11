@@ -85,7 +85,7 @@ ENGINE = (
     ),
     Rule(
         "A self-selected sample is never said to represent the larger set.",
-        "tools.dictionary:_attributes_refusal",
+        "tools.dictionary:ATTRIBUTES_RULES",
     ),
     Rule(
         "ask the researcher with set_survey_design; only their reply fills the survey design",
@@ -101,7 +101,7 @@ ENGINE = (
     ),
     Rule(
         "A column that only numbers the rows (1..N) is not a key across sources.",
-        "tools.dictionary:_refusal",
+        "tools.dictionary:ROW_RULES",
     ),
     Rule(
         "Use the mark codebook only when documentation was read for the dataset",
@@ -218,7 +218,7 @@ ENGINE = (
     Rule(
         "a check not marked codebook that leaves out most rows of its column is refused, and the "
         "refusal names the values the file holds.",
-        "tools.cleaning:_check_refusal",
+        "tools.cleaning:CHECK_RULES",
     ),
     Rule("A set_invalid_missing step on a key column", "data.recipe:recipe_refusal"),
     Rule("or on a check that most rows fail, is refused", "tools.cleaning:_cut_refusal"),
@@ -476,7 +476,7 @@ METHOD_CARDS = (
         ),
         roadmap="observed_data",
         consumers=(
-            "logos_dataset.tools.dictionary:_refusal",
+            "logos_dataset.tools.dictionary:ROW_RULES",
             "logos_dataset.handoff:build_snapshot",
         ),
     ),
@@ -783,6 +783,102 @@ METHOD_CARDS = (
         ),
     ),
     MethodCard(
+        "gap_readings",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            Requirement(
+                "Say a reading of a gap as a reading: it names both columns and every level, "
+                "holds no number and is never a confirmed fact.",
+                "must",
+                "check",
+                "gaps:_known_gate",
+            ),
+        ),
+        roadmap="observed_data",
+        consumers=("logos_dataset.handoff:build_data_card",),
+    ),
+    MethodCard(
+        "method_notes",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            Requirement(
+                "State how the data were collected from the documentation, each note on a "
+                "passage found in a document the run read.",
+                "should",
+                "check",
+                "method_notes:_stands",
+            ),
+        ),
+        roadmap="observed_data",
+        consumers=("logos_dataset.handoff:build_data_card",),
+    ),
+    MethodCard(
+        "label_groups",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            Requirement(
+                "Group many labels by meaning only as a proposal: every label in one group, "
+                "every group large enough.",
+                "should",
+                "check",
+                "label_groups:_each_once",
+            ),
+        ),
+        roadmap="observed_data",
+        consumers=("logos_dataset.handoff:build_data_card",),
+    ),
+    MethodCard(
+        "order_encodings",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            Requirement(
+                "Code ordered text labels as numbers only as a proposal: every label once, numbers "
+                "that rise and agree with the numbers of each label.",
+                "should",
+                "check",
+                "orders:_agree",
+            ),
+        ),
+        roadmap="observed_data",
+        consumers=("logos_dataset.handoff:build_snapshot",),
+    ),
+    MethodCard(
+        "investigation",
+        "Resampling-Based Multiple Testing, single-step minP (Westfall and Young 1993)",
+        "https://doi.org/10.1002/9780470316535",
+        (
+            Requirement(
+                "Keep a relation as a lead only when its p value is below the noise bar that "
+                "shuffles of the target give the best of all candidates, on the exploration rows.",
+                "must",
+                "check",
+                "leads:_target",
+            ),
+        ),
+        roadmap="observed_data",
+        consumers=("logos_dataset.handoff:build_snapshot",),
+    ),
+    MethodCard(
+        "question_variants",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            Requirement(
+                "Offer a variant of the question only as an option, with the rows code counted, "
+                "and only when it fills more rows than the question.",
+                "should",
+                "check",
+                "variants:_more_rows",
+            ),
+        ),
+        roadmap="observed_data",
+        consumers=("logos_dataset.handoff:build_data_card",),
+    ),
+    MethodCard(
         "gap_search",
         _DATASHEETS,
         _DATASHEETS_SOURCE,
@@ -814,19 +910,19 @@ BOUNDARIES = (
     # sample that "represents" the larger set is refused; the statements stay marked model, even
     # with a quote, until the researcher confirms them, and a sample that is not known stays
     # unconfirmed after the researcher approves.
-    Boundary("sources.attributes", "bound", "tools.dictionary:_attributes_refusal"),
+    Boundary("sources.attributes", "bound", "tools.dictionary:ATTRIBUTES_RULES"),
     # The agent writes the value map of a pair. Code computes the overlap of levels and the
     # item fails below the minimum; it does not test that the two columns mean the same thing.
     Boundary("sources.harmonisation", "check", "items:check_harmonisation"),
     Boundary("dictionary", "derive", "prelude:_row"),
     # The role is a model's choice from a closed set. Code refuses a question role on a column
     # the recipe cuts; no code tests the role against the data. The Data Auditor reads it.
-    Boundary("dictionary.role", "bound", "tools.dictionary:_refusal"),
+    Boundary("dictionary.role", "bound", "tools.dictionary:ROW_RULES"),
     Boundary("dictionary.role", "judge", "the Data Auditor: provenance"),
     # A model may only propose an order for a nominal text variable that passes the order check;
     # the proposal is a gap of the card and the measure stays as the profile read it.
     Boundary("dictionary.measure", "derive", "describe:apply_model"),
-    Boundary("dictionary.meaning", "bound", "tools.dictionary:_refusal"),
+    Boundary("dictionary.meaning", "bound", "tools.dictionary:ROW_RULES"),
     Boundary("dictionary.meaning", "judge", "the Data Auditor: provenance"),
     # A unit needs a source mark (or a recorded no_unit); the unit itself is not tested.
     Boundary("dictionary.unit", "bound", "items:check_dictionary"),
@@ -850,7 +946,7 @@ BOUNDARIES = (
     Boundary("table_limits", "derive", "derived:verdict"),
     Boundary("data_checks", "derive", "derived:run_checks"),
     # The agent proposes a check; code validates its shape and its columns and runs it.
-    Boundary("data_checks.checks", "check", "tools.cleaning:_check_refusal"),
+    Boundary("data_checks.checks", "check", "tools.cleaning:CHECK_RULES"),
     # Every tier stays proposed in this stage: a passage code found that names the column is kept
     # as evidence for the researcher, who is asked about the order only in a later stage.
     Boundary("timeline", "derive", "derived:timeline_of"),
@@ -859,4 +955,11 @@ BOUNDARIES = (
     Boundary("findings", "derive", "workspace:put_findings"),
     Boundary("pair_fitness", "derive", "derived:pair_fitness_of"),
     Boundary("sensitivity_requests", "derive", "derived:sensitivity_requests"),
+    # Only the researcher's own yes on the card, or the same yes an earlier run recorded on the
+    # same file, enters the list; an answer the agent picks in an auto run confirms nothing.
+    Boundary("confirmations", "derive", "confirmations:snapshot"),
+    # The agent picks the column a search starts from, among those findings are about; code
+    # computes every p value and the noise bar, and keeps a lead only below the bar.
+    Boundary("leads", "derive", "leads:search"),
+    Boundary("leads", "check", "leads:_target"),
 )

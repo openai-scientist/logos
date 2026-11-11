@@ -341,7 +341,8 @@
             "dominance",
             "screening",
             "cross_rules",
-            "exposure_scan"
+            "exposure_scan",
+            "lead_scan"
           ],
           "title": "Op",
           "type": "string"

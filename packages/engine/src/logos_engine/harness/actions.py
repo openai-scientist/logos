@@ -75,6 +75,9 @@ class DecisionEntry(BaseModel):
     typed: str = ""
     #: The call as the researcher or the agent proposed it, in the words of the question.
     proposal: str = ""
+    #: The question in the words code wrote, when a stage rewrote it for the researcher; empty
+    #: when the researcher saw the words of code.
+    question_original: str = ""
     #: The labels of the options the researcher saw; empty when no question was put.
     options: list[str] = Field(default_factory=list)
     #: The id of the option the researcher chose; empty when no question was answered.
@@ -155,7 +158,24 @@ class InboxItem(BaseModel):
     blocks: list[str] = Field(default_factory=list)
 
 
+#: Rewrites a question and its options in plainer words, or returns them as they are: (question,
+#: options, header) -> (question, options).
+Reword = Callable[[str, list[AskOption], str], Awaitable[tuple[str, list[AskOption]]]]
 _OPTIONS = [AskOption(id=APPROVE, label="Approve"), AskOption(id=REJECT, label="Reject")]
+#: The options of a question whose checkpoint has a header: each says what picking it does, and the
+#: approval, which the agent proposes, comes first and marked.
+_FRAMED_OPTIONS = [
+    AskOption(
+        id=APPROVE,
+        label="Approve (recommended)",
+        description="The agent goes ahead with what is described above.",
+    ),
+    AskOption(
+        id=REJECT,
+        label="Reject",
+        description="Nothing is run; type what you want changed and the agent tries again.",
+    ),
+]
 
 
 def describe(action: ActionType, args: dict[str, Any], limit: int = 300) -> str:
@@ -190,6 +210,7 @@ class ActionPipeline:
         note_limit: int = NOTE_LIMIT,
         content_limit: int = CONTENT_LIMIT,
         policy_chosen: bool = False,
+        reword: Reword | None = None,
     ):
         """With a journal, the decision log and the inbox live in it and survive a rerun.
         ``policy_chosen`` says the researcher set the permissions of this run: only then does a
@@ -211,6 +232,8 @@ class ActionPipeline:
         self._journal = journal
         self._checkpoints = checkpoints or {}
         self._policy_chosen = policy_chosen
+        self._reword = reword
+        self._reworded: dict[str, str] = {}
         self._before_ask = before_ask
         self._send_back = send_back
         self._note_limit = note_limit
@@ -285,12 +308,21 @@ class ActionPipeline:
                 )
             asking = _pipeline_asking.set(True)
             try:
+                header = self._header(action)
+                question = self._question(action, args, text, asking=True, notes=notes)
+                options = _FRAMED_OPTIONS if header else _OPTIONS
+                if header and self._reword is not None:
+                    worded, options = await self._reword(question, options, header)
+                    if worded != question:
+                        self._reworded[action.name] = question
+                    question = worded
                 answer = await self._ctx.ask_async(
-                    self._question(action, args, text, asking=True, notes=notes),
-                    _OPTIONS,
+                    question,
+                    options,
                     APPROVE,
                     self._why_asked(action),
                     counted=False,
+                    **({"header": header} if header else {}),
                 )
             finally:
                 _pipeline_asking.reset(asking)
@@ -352,6 +384,12 @@ class ActionPipeline:
             answered_by=by if chosen else "",
         )
 
+    def _header(self, action: ActionType) -> str:
+        """The topic label of the question about ``action``: its checkpoint's; empty when the
+        checkpoint has none, and the question then has no frame."""
+        found = self._checkpoints.get(action.name)
+        return found.header if found is not None else ""
+
     def _refusals(self, action: ActionType) -> int:
         """How many times the researcher has refused this action."""
         return sum(
@@ -393,6 +431,7 @@ class ActionPipeline:
             chosen=chosen,
             affected=list(affected),
             answered_by=answered_by,
+            question_original=self._reworded.pop(action.name, ""),
         )
         self._record(entry)
         return outcome

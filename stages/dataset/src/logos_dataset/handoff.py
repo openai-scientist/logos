@@ -28,7 +28,18 @@ from logos_engine.store import encode, sha256
 from logos_tables.quality import suppress_together
 from logos_tables.split import split_seed
 
-from logos_dataset import record
+from logos_dataset import (
+    confirmations,
+    consequences,
+    impact,
+    kinds,
+    label_groups,
+    leads,
+    method_notes,
+    orders,
+    record,
+    variants,
+)
 from logos_dataset.brief import render_brief
 from logos_dataset.card import render_markdown, without_small_changes
 from logos_dataset.derived import (
@@ -276,6 +287,19 @@ def build_data_card_markdown(ws: Workspace) -> str:
         attributes=_attributes_of(snapshot),
         snapshot=snapshot,
         provenance=ws.get("provenance"),
+        key_points=impact.key_points(
+            snapshot.findings,
+            record.question_columns(snapshot),
+            limits_of(ws).top_findings,
+            (ws.get(consequences.NOTES) or {}).get("notes"),
+        ),
+        variant_lines=variants.lines(ws.get(variants.PROPOSALS)),
+        group_lines=label_groups.lines(ws.get(label_groups.PROPOSALS)),
+        method_lines=method_notes.lines(ws.get(method_notes.NOTES)),
+        fix_lines=kinds.lines(ws),
+        order_lines=orders.lines(ws),
+        confirm_lines=confirmations.lines(ws),
+        lead_lines=leads.lines(ws),
         meaning_sources=Counter(
             (row.get("source_marks") or {}).get("meaning", "code") for row in dictionary_of(ws)
         ),
@@ -338,8 +362,23 @@ def _data_checks(ws: Workspace) -> list[dict]:
     return listed
 
 
+def _with_kind(
+    row: dict[str, Any], held: dict[str, dict[str, Any]], coded: dict[str, Any]
+) -> dict[str, Any]:
+    """The row with the kind a model named for its column, once code found that it fits, and the
+    coding of its ordered labels with its status and range."""
+    record = held.get(row["column"]) or {}
+    found = {**row, "semantic_type": record["kind"]} if record.get("fit") else dict(row)
+    if row["column"] in coded:
+        entry = coded[row["column"]]
+        low, high = orders.value_range(entry)
+        found["order_coding"] = {**entry, "range": {"min": low, "max": high}}
+    return found
+
+
 def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     min_cell = limits_of(ws).min_cell
+    kinds_of = kinds.records(ws)
     outcome = outcome_column(ws)
     attributes = ws.get("source_attributes")
     # The later stages map the validation source's columns through its harmonisation pairs.
@@ -375,7 +414,9 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "id": SNAPSHOT_ID,
         "version": 1,
         "sources": sources,
-        "dictionary": [_published_row(r) for r in dictionary_of(ws)],
+        "dictionary": [
+            _with_kind(_published_row(r), kinds_of, orders.encodings(ws)) for r in dictionary_of(ws)
+        ],
         "cleaning_recipe": {
             **(ws.get("cleaning_recipe") or {}),
             "plan_requirements": ws.get("plan_requirements") or [],
@@ -389,6 +430,8 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "findings": findings_of(ws),
         "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
         "pair_fitness": [p.model_dump(mode="json") for p in pair_fitness_of(ws)],
+        "confirmations": [c.model_dump(mode="json") for c in confirmations.snapshot(ws)],
+        "leads": [x.model_dump(mode="json") for x in leads.snapshot(ws)],
         "timeline": timeline.model_dump(mode="json") if (timeline := timeline_of(ws)) else None,
     }
     return DatasetSnapshot.model_validate(_scrub(to_jsonable(snapshot), min_cell))

@@ -84,13 +84,16 @@ async def test_the_researcher_is_asked_who_the_question_is_about_and_the_answer_
     assert "Who is your question about?" in question
     # "employed" sits in "Not employed" too: each label is its own option, never merged with it
     assert [o.label for o in options] == [
-        f"Employment = Employed ({employed} rows)",
+        f"Employment = Employed ({employed} rows) (recommended)",
         f"Employment = Not employed ({other} rows)",
         "Everyone in the table",
     ]
     assert employed > other and recommended == options[0].id
     # a choice among options: the suggestion names the option, it does not ask for an approval
-    assert f"Suggested: {options[0].label}: " in question and "Approve" not in question
+    assert (
+        f"Suggested: {options[0].label.removesuffix(' (recommended)')}: " in question
+        and "Approve" not in question
+    )
     [row] = _who(ws)
     assert (row["column"], row["levels"], row["coverage"], row["coverage_by"]) == (
         "Employment",

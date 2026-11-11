@@ -8,6 +8,7 @@
     ],
     "default_option_id": null,
     "gate_id": "g1",
+    "header": "Result",
     "kind": "artifact_review",
     "opened_at": "2026-10-14T00:00:00Z",
     "options": [],

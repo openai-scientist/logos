@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
@@ -14,9 +15,9 @@ from typing import TYPE_CHECKING, Any
 
 from logos_contract.actions import CATALOGUE, ActionType, Level
 from logos_contract.artifacts import InfoTier, Signal, SignalKind, SignalRefs, SignalSeverity
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
-from ..agent import AgentLimits, Finish, Tool, run_agent
+from ..agent import AgentLimits, Finish, Tool, _emit_quietly, run_agent
 from ..context import RunContext, RunInterrupted
 from ..framing import frame, nonce_for
 from ..redact import scrub
@@ -34,6 +35,7 @@ from .contract import (
 from .journal import AttemptNote, HarnessState, Journal
 from .project import PROJECT_TOOL_NAMES, project_tools
 from .signals import add_signal
+from .timing import span
 
 if TYPE_CHECKING:
     from .spec import HarnessSpec
@@ -55,6 +57,16 @@ class HarnessTool:
     #: agent and every check of the contract settles that work first, so no one reads a result
     #: that is not yet computed.
     defers: bool = False
+    #: The JSON schema of the arguments, built from the workspace each time an agent task starts,
+    #: for a choice code can list (a column, an open finding): an enum the model cannot misspell.
+    #: ``None`` keeps the schema of the tool's own argument model. The tool then gets the parsed
+    #: arguments as a ``dict``.
+    schema: Callable[[Workspace], dict[str, Any]] | None = None
+    #: What code can tell from the arguments and the workspace before anything is asked or run:
+    #: the refusal, or ``None``. A call with a refusal never reaches the pipeline, so the
+    #: researcher is not asked a question that code knows cannot be answered. It runs inside the
+    #: loop, after the deferred work, so ``current_workspace`` works.
+    precheck: Callable[[Any], str | None] | None = None
 
 
 class Repaired(BaseModel):
@@ -141,7 +153,10 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
     looks = [t for t in _builtins(spec, ws, []) if t.name in _LOOKS] if ws is not None else []
     token = _tools.set(
         [
-            *(_wrapped(ht, action_of(spec, ht.action), pipeline, spec.settle) for ht in spec.tools),
+            *(
+                _wrapped(ht, action_of(spec, ht.action), pipeline, spec.settle, ws)
+                for ht in spec.tools
+            ),
             *looks,
             *project_tools(),
         ]
@@ -152,11 +167,37 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
         _tools.reset(token)
 
 
+SETTLE_NOTE_MS = 20  # a settle or a part of one shorter than this leaves no note
+
+
+def run_settle(
+    settle: Callable[[RunContext, Workspace], Mapping[str, int] | None], ctx: Any, ws: Workspace
+) -> None:
+    """Run the deferred work of a stage and emit ``<engine_key>.settle`` with the milliseconds it
+    took and, as ``work``, the milliseconds of each part that ran (what ``settle`` returns, as a
+    mapping from the name of a part to its milliseconds, when it names any)."""
+    started = time.monotonic()
+    ran = settle(ctx, ws)
+    ms = round((time.monotonic() - started) * 1000)
+    parts = dict(ran or {})
+    if not parts and ms < SETTLE_NOTE_MS:
+        return
+    try:
+        _emit_quietly(
+            ctx,
+            f"{ctx.engine_key}.settle",
+            {"ms": ms, "work": parts},
+            f"settle: {', '.join(parts) or 'nothing'} ({ms} ms)",
+        )
+    except AttributeError:  # a context with no engine to speak for
+        return
+
+
 async def _settle(ctx: RunContext, spec: "HarnessSpec", ws: Workspace) -> None:
     """Do the work a tool deferred. It may wait for a runner job, which needs the event loop free,
     so it always runs on a worker thread."""
     if spec.settle is not None:
-        await asyncio.to_thread(spec.settle, ctx, ws)
+        await asyncio.to_thread(run_settle, spec.settle, ctx, ws)
 
 
 @asynccontextmanager
@@ -185,11 +226,35 @@ async def _call(tool: Tool[Any], ctx: Any, args: Any) -> Any:
     return await result if inspect.isawaitable(result) else result
 
 
+def outside_enum(schema: Mapping[str, Any], args: Any) -> str:
+    """The refusal for an argument whose value is not in the enum the schema gives it (a property,
+    or the items of a list property); an empty string when every value is allowed."""
+    given = args.model_dump(mode="json") if isinstance(args, BaseModel) else dict(args)
+    for name, prop in (schema.get("properties") or {}).items():
+        if name not in given:
+            continue
+        value = given[name]
+        if prop.get("enum") is not None:
+            allowed, values = prop["enum"], [value]
+        elif (prop.get("items") or {}).get("enum") is not None and isinstance(value, list):
+            allowed, values = prop["items"]["enum"], value
+        else:
+            continue
+        if bad := [v for v in values if v not in allowed]:
+            shown = ", ".join(map(str, allowed[:40])) + (" ..." if len(allowed) > 40 else "")
+            return (
+                f"{name} {bad[0]!r} is not one of the values that exist now; nothing was run. "
+                f"Use one of: {shown}"
+            )
+    return ""
+
+
 def _wrapped(
     ht: HarnessTool,
     action: ActionType,
     pipeline: ActionPipeline,
     settle: Callable[[RunContext, Workspace], None] | None = None,
+    ws: Workspace | None = None,
 ) -> Tool[Any]:
     """The tool with its call routed through ``pipeline.submit``: a queued or refused call
     returns the outcome to the agent instead of the tool's result. A call that does not defer
@@ -197,7 +262,15 @@ def _wrapped(
 
     async def run(ctx: Any, args: Any) -> Any:
         if settle is not None and not ht.defers:
-            await asyncio.to_thread(settle, ctx, current_workspace())
+            await asyncio.to_thread(run_settle, settle, ctx, current_workspace())
+        if ht.schema is not None:
+            # the enum is built again from the workspace as it stands now, after the deferred work
+            # is done (it may have made the value): a value that is not in it never reaches the tool
+            refused = outside_enum(ht.schema(current_workspace()), args)
+            if refused:
+                return {"error": refused}
+        if ht.precheck is not None and (refused := ht.precheck(args)):
+            return {"error": refused}
         box: list[Any] = []
 
         async def do() -> None:
@@ -223,7 +296,8 @@ def _wrapped(
             }
         return {"outcome": outcome.value, "reason": reason or "waiting for the researcher"}
 
-    return replace(ht.tool, run=run)
+    shown = ht.schema(ws) if ht.schema is not None and ws is not None else ht.tool.parameters
+    return replace(ht.tool, run=run, parameters=shown)
 
 
 def _json(value: Any, limit: int) -> str:
@@ -247,7 +321,10 @@ def peek(items: Sequence[ContractItem], ws: Workspace) -> list[dict[str, str]]:
 
 
 class _ReadArgs(BaseModel):
-    name: str
+    name: str = Field(default="", description="One object to read; use names to read several.")
+    names: list[str] = Field(
+        default_factory=list, description="Several objects to read in one call, from the list."
+    )
     offset: int = Field(
         default=0, ge=0, description="Where to start, for the next part of a long object."
     )
@@ -298,20 +375,18 @@ def _builtins(
 
     contract_objects = {item.covers.partition(".")[0] for item in spec.contract}
 
-    def read_object(ctx: Any, args: _ReadArgs) -> dict[str, Any]:
-        if spec.settle is not None:
-            spec.settle(ctx, ws)
-        value = _agent_value(spec, ws, args.name)
-        if value is None and args.name in contract_objects:
-            return {"name": args.name, "version": 0, "value": None, "note": "not written yet"}
+    def read_one(name: str, offset: int) -> dict[str, Any]:
+        value = _agent_value(spec, ws, name)
+        if value is None and name in contract_objects:
+            return {"name": name, "version": 0, "value": None, "note": "not written yet"}
         if value is None:
-            return {"error": f"no object named {args.name!r}", "objects": _readable(spec, ws)}
+            return {"error": f"no object named {name!r}", "objects": _readable(spec, ws)}
         text = json.dumps(value, ensure_ascii=False, default=str)
-        end = args.offset + _READ
+        end = offset + _READ
         return {
-            "name": args.name,
-            "version": ws.history(args.name)[-1],
-            "value": text[args.offset : end],
+            "name": name,
+            "version": ws.history(name)[-1],
+            "value": text[offset:end],
             **(
                 {"truncated": True, "next_offset": end, "total": len(text)}
                 if end < len(text)
@@ -319,9 +394,24 @@ def _builtins(
             ),
         }
 
+    def read_object(ctx: Any, args: _ReadArgs | dict[str, Any]) -> dict[str, Any]:
+        if isinstance(args, dict):  # the schema above is raw, so the arguments come as a dict
+            try:
+                args = _ReadArgs.model_validate(args)
+            except ValidationError as exc:
+                return {"error": "; ".join(e["msg"] for e in exc.errors())}
+        if spec.settle is not None:
+            run_settle(spec.settle, ctx, ws)
+        if not args.names:
+            return read_one(args.name, args.offset)
+        if args.name:
+            return {"error": "give name or names, not both"}
+        # several objects in one call: each from its start, so a long one says it is cut
+        return {"objects": [read_one(n, 0) for n in dict.fromkeys(args.names)]}
+
     def contract_status(ctx: Any, args: _NoArgs) -> list[dict[str, str]]:
         if spec.settle is not None:
-            spec.settle(ctx, ws)
+            run_settle(spec.settle, ctx, ws)
         return peek(spec.contract, ws)
 
     def cannot_repair(ctx: Any, args: _GiveUpArgs) -> dict[str, str]:
@@ -345,8 +435,9 @@ def _builtins(
     return [
         Tool(
             "read_object",
-            "Read the latest version of a workspace object by name. A long object comes in parts: "
-            "when the answer says truncated, read again with next_offset as the offset.",
+            "Read the latest version of workspace objects by name: one with name, or several in "
+            "one call with names. A long object comes in parts: when the answer says truncated, "
+            "read it again alone with next_offset as the offset.",
             _ReadArgs,
             read_object,
             memo=False,
@@ -440,9 +531,18 @@ def _task(
         f"Reason it is not met: {status.reason or 'no reason given'}\n"
         f"Field it covers: {item.covers}\n"
         f"Current value of {obj}: {_shown(spec, ws, obj, nonce)}\n"
+        f"{_draft(item, ws)}"
         f"Contract status:\n{_rows(spec, ws)}\n"
         f"{_earlier_attempts(notes)}"
     )
+
+
+def _draft(item: ContractItem, ws: Workspace) -> str:
+    """The draft code built for a red ``item``, as lines of a task; nothing when it has none."""
+    text = item.draft(ws).strip() if item.draft is not None else ""
+    if not text:
+        return ""
+    return f"Draft of {item.key} that code built (edit only what needs judgment):\n{text}\n"
 
 
 def _outcome_task(
@@ -472,12 +572,14 @@ def _outcome_task(
     red = [m for m in scope if rows[m.key]["state"] == "red"]
     objects = list(dict.fromkeys(m.covers.partition(".")[0] for m in red))
     values = "".join(f"Current value of {obj}: {_shown(spec, ws, obj, nonce)}\n" for obj in objects)
+    drafts = "".join(_draft(m, ws) for m in red)
     return (
         f"Reach outcome {outcome.key}: {outcome.goal}.\n"
         f"{_OUTCOME_RULES}"
         f"{_shared(spec, ws, guidance, standing)}"
         f"Items of the outcome:\n" + "\n".join(lines) + "\n"
         f"{values}"
+        f"{drafts}"
         f"Contract status:\n{_rows(spec, ws)}\n"
         f"{_earlier_attempts(notes, 'outcome')}"
     )
@@ -635,7 +737,8 @@ async def work(
         if not state.prelude_done:
             for prelude in spec.prelude:
                 # off the event loop, as a tool runs: a step may wait on a Platform call
-                await asyncio.to_thread(prelude, ctx, ws)
+                with span(ctx, "prelude", getattr(prelude, "__name__", "prelude")):
+                    await asyncio.to_thread(prelude, ctx, ws)
             state.prelude_done = True
             journal.save()
         if spec.recover is not None:
@@ -645,9 +748,15 @@ async def work(
             state.allowance = max(1, int(ctx.settings.item_budget_share * ctx.budget.remaining))
         allowance = state.allowance
         max_attempts = ctx.settings.item_max_attempts
-        wrapped = [
-            _wrapped(ht, action_of(spec, ht.action), pipeline, spec.settle) for ht in spec.tools
-        ]
+
+        def wrapped_now() -> list[Tool[Any]]:
+            """The tools with the schemas the workspace gives them now."""
+            return [
+                _wrapped(ht, action_of(spec, ht.action), pipeline, spec.settle, ws)
+                for ht in spec.tools
+            ]
+
+        wrapped = wrapped_now()
         items = {item.key: item for item in spec.contract}
         outcomes = {o.key: o for o in spec.outcomes}
         coded: dict[str, list[str]] = {}
@@ -663,25 +772,34 @@ async def work(
                 # outcome reads its items from the contract state, not from a stored list.
                 key = pending.get("outcome") or pending["item"]
             else:
-                red = next(
-                    (
-                        s
-                        for s in status.values()
-                        if s.state is ItemState.red
-                        and s.key not in state.waiting
-                        and s.key not in state.limited
-                        and _ready(items[s.key], status)
-                    ),
-                    None,
-                )
-                if red is None:
+                ready = [
+                    s
+                    for s in status.values()
+                    if s.state is ItemState.red
+                    and s.key not in state.waiting
+                    and s.key not in state.limited
+                    and _ready(items[s.key], status)
+                ]
+                if not ready:
                     break
+                # an item whose call code can make now goes first: it costs no agent turn, and a
+                # question that call puts to the researcher comes before the agent's long work
+                red = ready[0]
+                if len(ready) > 1:
+                    red = next(
+                        (s for s in ready if _code_ready(items[s.key], ws, s.reason, coded)), red
+                    )
                 key = items[red.key].outcome or red.key
             outcome = outcomes.get(key)
             members = _members(spec, key)
             held = state.waiting.keys() | state.limited.keys()
             scope = _scope(members, status, held) if outcome else members
             if pending is None:
+                if spec.before_item is not None:
+                    # off the event loop, as a tool runs: it may call a model
+                    await asyncio.to_thread(
+                        spec.before_item, ctx, ws, [m.key for m in scope if m.key in status]
+                    )
                 queued_by_code = await _by_code_first(
                     ctx, scope, status, ws, wrapped, pipeline, coded
                 )
@@ -712,7 +830,7 @@ async def work(
                 system=spec.system_prompt,
                 task=pending["task"],
                 frame_results=True,
-                tools=[*wrapped, *builtins],
+                tools=[*wrapped_now(), *builtins],
                 finish=Finish(
                     Repaired,
                     _accepted(spec, scope, ws, gave_up, pipeline, entries_before, coded),
@@ -912,13 +1030,15 @@ async def _call_by_code(
         raise SpecError(f"item {item.key!r} makes its call with {name!r}, which is not a tool")
     earlier.append(red.reason)
     before = len(pipeline.entries())
-    try:
-        await tool.run(ctx, args)
-    except RunInterrupted:
-        raise
-    except Exception as exc:  # noqa: BLE001 - the item stays red and its agent task reads why
-        logger.warning("%s: the call %s failed: %s", item.key, name, scrub(f"{exc!r}"))
-        return []
+    with span(ctx, "by_code", name, item=item.key) as timer:
+        try:
+            await tool.run(ctx, args)
+        except RunInterrupted:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the item stays red and its agent task reads why
+            logger.warning("%s: the call %s failed: %s", item.key, name, scrub(f"{exc!r}"))
+            timer.result = "rejected"
+            return []
     return sorted({e.action for e in pipeline.entries()[before:] if e.outcome is Outcome.queued})
 
 

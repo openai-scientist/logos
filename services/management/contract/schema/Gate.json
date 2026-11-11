@@ -10,6 +10,11 @@
     },
     "GateOption": {
       "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
         "label": {
           "title": "Label",
           "type": "string"
@@ -86,6 +91,11 @@
     },
     "gate_id": {
       "title": "Gate Id",
+      "type": "string"
+    },
+    "header": {
+      "default": "",
+      "title": "Header",
       "type": "string"
     },
     "kind": {

@@ -162,12 +162,28 @@ def _unmet(journal: Journal, review: StageReview) -> dict[str, str]:
     }
 
 
-def _options(last: bool) -> list[AskOption]:
+RECOMMENDED_MARK = " (recommended)"
+
+
+def _options(last: bool, framed: bool = False) -> list[AskOption]:
+    accept = "Accept the stage as it is"
+    send_back = "Keep my note as an open gap" if last else "Send it back: I will type a note"
+    if not framed:
+        return [AskOption(id=APPROVE, label=accept), AskOption(id=SEND_BACK, label=send_back)]
     return [
-        AskOption(id=APPROVE, label="Accept the stage as it is"),
+        AskOption(
+            id=APPROVE,
+            label=f"{accept}{RECOMMENDED_MARK}",
+            description="The stage ends with the work as it is and what code decided is kept.",
+        ),
         AskOption(
             id=SEND_BACK,
-            label="Keep my note as an open gap" if last else "Send it back: I will type a note",
+            label=send_back,
+            description=(
+                "Your note stays as an open gap of the stage."
+                if last
+                else "The agent works on your note, then the question comes again."
+            ),
         ),
     ]
 
@@ -210,6 +226,7 @@ async def ask_stage_review(
     policy_chosen: bool = False,
     summary: Callable[[Workspace], list[str]] | None = None,
     on_accepted: Callable[[Workspace], None] | None = None,
+    header: str = "",
 ) -> None:
     """Ask the researcher once, near the end of the stage, about what the agent did for them and
     what the stage's code decided (``summary``). Accept ends the question and runs ``on_accepted``
@@ -232,7 +249,7 @@ async def ask_stage_review(
         risks = [r["failure_scenario"] for r in (state.review or {}).get("known_risks", [])]
         answer = await ctx.ask_async(
             question_words(lines, risks, review.rounds, last, list(unmet.values()), decided),
-            _options(last),
+            _options(last, framed=bool(header)),
             APPROVE,
             (
                 "Your permission settings let the agent act on its own on this kind of work. This "
@@ -241,6 +258,7 @@ async def ask_stage_review(
                 else "The agent did this work on its own, and this is where you can answer it."
             ),
             counted=False,
+            **({"header": header} if header else {}),
         )
         if answer.by != "researcher":
             review.closed = True

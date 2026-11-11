@@ -93,3 +93,11 @@ async def test_a_call_that_succeeds_has_no_cause():
     host, _ = await _run([step(("search", {"q": "x"})), accept()], [searcher()])
     assert _failed_events(host) == []
     assert all("cause" not in p for t, p in host.events if t.endswith("agent.tool"))
+
+
+async def test_every_tool_event_and_turn_event_carries_its_milliseconds():
+    host, _ = await _run([step(("search", {"q": "x"})), accept()], [searcher()])
+    tools = [p for t, p in host.events if t.endswith("agent.tool")]
+    turns = [p for t, p in host.events if t.endswith("agent.turn")]
+    assert tools and all(isinstance(p["ms"], int) and p["ms"] >= 0 for p in tools)
+    assert turns and all(p["model_ms"] >= 0 and p["tools_ms"] >= 0 for p in turns)

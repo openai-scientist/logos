@@ -115,6 +115,7 @@ TableOp = Literal[
     "screening",
     "cross_rules",
     "exposure_scan",
+    "lead_scan",
 ]
 
 

@@ -8,6 +8,41 @@ from pydantic import BaseModel, Field, model_validator
 class DatasetSettings(BaseModel):
     min_cell: int = Field(5, ge=1)  # a category with fewer rows shows no count
     high_missing: float = Field(0.5, gt=0, le=1)  # missing share above which a column is flagged
+    # a model rewrites each question of a gate in plain words for a beginner; code keeps the rewrite
+    # only when it says the same thing (numbers, column names, option ids), else the words of code
+    plain_questions: bool = True
+    # a model drafts the link between the question and the columns before the agent starts, so
+    # the researcher is asked the first questions early; code refuses a draft that breaks the rules
+    draft_map: bool = True
+    # a model phrases, for the question, the consequence the table gives each finding the card puts
+    # first; code keeps a sentence only when it names a given finding and holds no number
+    phrase_consequences: bool = True
+    # an agent reads the documentation of a source for how people were recruited, when the data
+    # were collected and how each column of the question is measured; each note needs its quote
+    read_methods: bool = True
+    # an agent proposes groups for the many labels of a column of the question; code checks that
+    # every label is in one group and every group is large enough; the data do not change
+    group_labels: bool = True
+    group_levels_min: int = Field(8, ge=3)  # listed levels from which a column is offered
+    # when most rows cannot answer the question, an agent proposes variants that replace one of
+    # its columns; code counts the rows and keeps only variants that fill more of them
+    propose_variants: bool = True
+    variant_share_below: float = Field(0.5, gt=0, le=1)  # share of complete rows below which
+    # rows a model may read of the exploration part, only for a source on the platform with an
+    # open licence (an upload too); a local file stays aggregate only; 0 turns it off
+    public_sample_rows: int = Field(20, ge=0)
+    # the most of a column's values code sets to missing by the limit of the kind a model named for
+    # it (an age above what any person lived); above it the kind is refused as not fitting the data
+    auto_fix_share_max: float = Field(0.01, ge=0, le=1)
+    # an agent codes the ordered text labels of a column of the question as numbers; code checks
+    # the coding and the researcher confirms it; the values do not change
+    encode_orders: bool = True
+    # an agent searches the exploration rows for relations with the columns of the findings; code
+    # keeps a lead only below the noise bar of shuffles; the investigation has its own budget
+    investigate_max_ops: int = Field(3, ge=0)  # searches of one run
+    investigate_budget_seconds: int = Field(120, ge=0)  # seconds of computing of one run
+    leads_max: int = Field(5, ge=0)  # leads handed to the hypothesis stage; 0 turns it off
+    top_findings: int = Field(5, ge=1)  # findings the data card puts first, ranked by their impact
     max_levels: int = Field(30, ge=2)  # values listed per variable
     text_codes_max: int = Field(5, ge=0)  # text codes allowed in an otherwise numeric column
     numeric_share: float = Field(0.98, gt=0, le=1)  # share of cells that must parse

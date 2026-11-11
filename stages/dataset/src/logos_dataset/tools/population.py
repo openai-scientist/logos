@@ -11,14 +11,14 @@ from typing import Any
 from logos_contract.actions import ActionGroup, ActionType, Presence
 from logos_engine import Tool
 from logos_engine.context import AskOption, RunContext
-from logos_engine.harness import HarnessTool, current_workspace
+from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from logos_engine.harness.checkpoint import frame
 from logos_engine.harness.permissions import policy_for
+from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
 from pydantic import BaseModel
 
-from logos_dataset import population
-from logos_dataset.checkpoints import CHECKPOINTS
-from logos_dataset.tools.common import refuse
+from logos_dataset import framing, population
+from logos_dataset.checkpoints import CHECKPOINTS, HEADERS
 from logos_dataset.tools.question import record_population
 from logos_dataset.workspace import question_rows
 
@@ -29,8 +29,36 @@ _WHY = (
 )
 
 
+HEADER = HEADERS["dataset.ask_population"]
+_ABOUT_THEM = "The result speaks only for the rows with this label; every row stays in the table."
+_ABOUT_ALL = "No limit on who the result speaks for is recorded."
+
+
+_SUMMARY = (
+    "Ask the researcher who the question is about, among the columns that list a label of the "
+    "question. Code calls it; you do not."
+)
+_EXAMPLE = "ask_population()"
+
+
 class AskPopulationArgs(BaseModel):
     """Code makes the call: it takes no argument."""
+
+
+def _is_offered(ws: Workspace) -> str | None:
+    if population.pending(ws) is not None:
+        return None
+    return "no column lists a label of the question that you have not been asked about"
+
+
+RULES = (
+    ToolRule(
+        "A column lists a label that shares a word with the question, and the researcher was not "
+        "asked about it yet.",
+        _is_offered,
+        "ask nothing: the population stays as it is",
+    ),
+)
 
 
 def _text(ws: Any, first: dict[str, Any]) -> str:
@@ -54,12 +82,13 @@ def _text(ws: Any, first: dict[str, Any]) -> str:
 
 async def _ask_population(ctx: RunContext, args: AskPopulationArgs) -> dict[str, Any]:
     ws = current_workspace()
+    if found := violations(RULES, ws):
+        return observation(found)
     offered = population.pending(ws)
-    if offered is None:
-        return refuse("no column lists a label of the question that you have not been asked about")
+    assert offered is not None
     options = [
-        *(AskOption(id=o["id"], label=o["label"]) for o in offered),
-        AskOption(id=population.EVERYONE, label=population.EVERYONE_LABEL),
+        *(AskOption(id=o["id"], label=o["label"], description=_ABOUT_THEM) for o in offered),
+        AskOption(id=population.EVERYONE, label=population.EVERYONE_LABEL, description=_ABOUT_ALL),
     ]
     first = offered[0]
     chosen, by = first["id"], "code"
@@ -73,10 +102,11 @@ async def _ask_population(ctx: RunContext, args: AskPopulationArgs) -> dict[str,
     else:
         answer = await ctx.ask_async(
             _text(ws, first),
-            options,
+            framing.recommended_first(options, first["id"]),
             first["id"],
             _WHY,
             counted=False,
+            header=HEADER,
         )
         if answer.by == "researcher" and answer.option_id in {o.id for o in options}:
             chosen, by = answer.option_id, "researcher"
@@ -100,12 +130,11 @@ async def _ask_population(ctx: RunContext, args: AskPopulationArgs) -> dict[str,
             "by": by,
         },
     )
-    return {
-        "ok": True,
-        "column": picked["column"] if picked else None,
-        "levels": picked["levels"] if picked else None,
-        "confirmed": by == "researcher",
-    }
+    return accepted(
+        column=picked["column"] if picked else None,
+        levels=picked["levels"] if picked else None,
+        confirmed=by == "researcher",
+    )
 
 
 def population_tools() -> list[HarnessTool]:
@@ -113,8 +142,7 @@ def population_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "ask_population",
-                "Ask the researcher who the question is about, among the columns that list a label "
-                "of the question. Code calls it; you do not.",
+                describe(_SUMMARY, RULES, [_EXAMPLE]),
                 AskPopulationArgs,
                 _ask_population,
                 mutates=True,

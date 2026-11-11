@@ -41,6 +41,7 @@ from logos_dataset.data.pair_fitness import (
 from logos_dataset.data.recipe import (
     CUT_BY,
     PLAUSIBILITY,
+    REGISTRY,
     SUSPICION_KINDS,
     UNCONFIRMED_RULE,
     UNPLACED_PREFIX,
@@ -81,7 +82,8 @@ DATA_MARK = "data"
 #: The sources whose rule may change a value. A rule only a model states is a reading; a rule marked
 #: file describes the values the file holds, so a value that fails it contradicts the mark; a rule
 #: marked codebook is a model's reading of a document, a proposal until the researcher confirms it.
-CUT_SOURCES = ("researcher",)
+#: A range marked registry holds the limits code keeps for a kind that fits the column (``kinds``).
+CUT_SOURCES = ("researcher", REGISTRY)
 PART_LABELS = {name: code for code, name in PART_NAMES.items()}
 _RULE_KEYS = ("id", "kind", "columns", "params", "source_mark")
 _QUALITY_KINDS = {
@@ -163,6 +165,9 @@ def run_checks(
     taken = {c["id"] for c in compiled}
     entries = compiled + [c for c in keep if c["id"] not in taken]
     entries += [c for c in cross_entries(ws) if c["id"] not in {e["id"] for e in entries}]
+    from logos_dataset import kinds as column_kinds  # it reads this module
+
+    entries += [c for c in column_kinds.entries(ws) if c["id"] not in {e["id"] for e in entries}]
     entries = _per_answer(ws, entries)
     before = ws.get("data_checks") or {}
     old = {c["id"]: c for c in before.get("checks", [])}
@@ -325,7 +330,9 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
         for column in anomaly["columns"]
         if column in asked
     ]
-    return requests
+    from logos_dataset import kinds as column_kinds  # it reads this module
+
+    return requests + column_kinds.sensitivity(ws)
 
 
 def refresh_order_candidates(ctx: RunContext, ws: Workspace) -> None:

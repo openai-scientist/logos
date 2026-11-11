@@ -26,6 +26,7 @@ from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness, RepairScript
 
 from logos_dataset.engine import build_spec
+from logos_dataset.screen import finding_id
 from tests.fakes import case_params
 from tests.fixtures import pair
 from tests.support import runner_jobs
@@ -95,7 +96,33 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
             ],
         ],
     ],
+    "gap_readings": [
+        [
+            [
+                (
+                    "explain_finding",
+                    {
+                        "finding": finding_id(
+                            "gated_missing", ["RemoteWork", "Employment"], "gated_share"
+                        ),
+                        "explanation": "RemoteWork is empty when Employment is Not employed, "
+                        "probably because it asks only people with a job.",
+                    },
+                )
+            ]
+        ]
+    ],
     "question_map": [[[("map_question", MAP)], [("define_outcome", {"column": "JobSat"})]]],
+    # three searches spend the budget of the investigation; code keeps the leads
+    "investigation": [
+        [
+            [
+                ("investigate", {"target": "YearsCode"}),
+                ("investigate", {"target": "Pay"}),
+                ("investigate", {"target": "JobSat"}),
+            ]
+        ]
+    ],
     "data_checks": [
         [
             [
@@ -161,6 +188,7 @@ class ScriptedModel:
         self._ids = 0
         self.repair = RepairScript(script)
         self.structured: Counter[str] = Counter()
+        self.repair_tasks = 0  # the agent turns of the repair tasks
         self.seen: list[str] = []
         self.review: dict[str, Any] | None = {"findings": []}  # None: an answer nobody can read
         self.rounds: list[
@@ -203,6 +231,7 @@ class ScriptedModel:
         return Reply(tool_calls=tuple(built), usage=Usage(10, 5))
 
     def _repair(self, messages: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
+        self.repair_tasks += 1
         return self.repair.turn(messages)
 
     def _answer(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
@@ -210,6 +239,19 @@ class ScriptedModel:
         if "dataset-level fields" in system:
             self.structured["dataset"] += 1
             return {"unit_of_observation": "one survey respondent"}
+        if "what a data finding means for their research question" in system:
+            self.structured["consequences"] += 1
+            framed = user.split("Findings: ", 1)[1].strip()
+            shown = json.loads(framed.split("\n", 1)[1].rsplit("\n", 1)[0])
+            return {
+                "consequences": [
+                    {"finding": f["finding"], "text": "This matters for your question."}
+                    for f in shown
+                ]
+            }
+        if "link a researcher's question to the columns" in system:
+            self.structured["map"] += 1
+            return {"requirements": self.script.get("map_draft", MAP["requirements"])}
         assert "complete the data card of a research dataset" in system
         self.structured["describe"] += 1
         framed = user.split("Variables:\n", 1)[1].strip()
@@ -354,7 +396,12 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert meta.metadata["gaps"] == []
     states = last_states(h)
     assert states.pop("gap_search") == "not_applicable"  # every requirement has a column
-    assert len(states) == 11 and set(states.values()) == {"green"}, states
+    assert states.pop("method_notes") == "not_applicable"  # no documentation was read
+    assert states.pop("label_groups") == "not_applicable"  # no column lists many labels
+    assert states.pop("order_encodings") == "not_applicable"  # no column has ordered labels
+    assert states.pop("investigation") == "green"
+    assert states.pop("question_variants") == "not_applicable"  # most rows answer
+    assert len(states) == 12 and set(states.values()) == {"green"}, states
     card = DataCard.model_validate(json.loads(body))
     assert card.split is not None and card.n_rows == pair.PRIMARY_ROWS
     snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
@@ -411,7 +458,12 @@ async def test_a_validation_file_sent_without_a_licence_does_not_stop_the_work_o
     files = uploaded(h)
     states = last_states(h)
     assert states.pop("gap_search") == "not_applicable"
-    assert len(states) == 11 and set(states.values()) == {"green"}, states
+    assert states.pop("method_notes") == "not_applicable"  # no documentation was read
+    assert states.pop("label_groups") == "not_applicable"  # no column lists many labels
+    assert states.pop("order_encodings") == "not_applicable"  # no column has ordered labels
+    assert states.pop("investigation") == "green"
+    assert states.pop("question_variants") == "not_applicable"  # most rows answer
+    assert len(states) == 12 and set(states.values()) == {"green"}, states
     assert asked == 3  # the same three questions as a run whose files carry a licence
     card = DataCard.model_validate(json.loads(files["data_card.json"][1]))
     assert [g for g in card.gaps if "licence" in g] == [
@@ -714,6 +766,7 @@ async def test_a_requirement_no_column_covers_gets_a_search_and_a_suggestion_fil
         "question_map": [
             [[("map_question", question_map)], [("define_outcome", {"column": "JobSat"})]]
         ],
+        "map_draft": question_map["requirements"],
         "gap_search": [[[search_gap]]],
     }
     search = Search(candidate("C7"))
@@ -750,6 +803,7 @@ async def test_a_question_no_column_can_answer_is_reviewed_and_the_run_still_pub
                 [("define_outcome", {"column": "JobSat"})],
             ]
         ],
+        "map_draft": requirements,
         "gap_search": [[[search_gap]]],
     }
     monkeypatch.setattr("logos_dataset.tools.public.discover", Search(candidate("C7")))
@@ -799,3 +853,21 @@ async def test_a_local_dataset_runs_to_the_same_snapshot_with_only_jobs(tmp_path
     assert two == one
     stored = [p.name for p in h.runs_root.rglob("*.parquet")]
     assert stored == ["tables.validation.parquet"]  # the primary table never reached the engine
+
+
+async def test_the_first_question_comes_before_any_agent_task(tmp_path):
+    h, model = await start(tmp_path)
+    async with h:
+        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
+        for _ in range(600):
+            state = await h.state(run)
+            assert state["phase"] not in ("published", "failed", "cancelled"), state
+            if state["phase"] == "awaiting_researcher":
+                break
+            await _tick()
+        else:
+            pytest.fail("no question came")
+        # code described the columns and a model drafted the map: no agent has worked yet
+        assert state["open_gate"]["header"] == "Audience"
+        assert (model.structured["describe"], model.structured["map"]) == (1, 1)
+        assert model.repair_tasks == 0

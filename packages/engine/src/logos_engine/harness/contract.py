@@ -161,6 +161,10 @@ class ContractItem:
     #: plain words. It joins the question about the item, whose notes may be hidden for using terms
     #: of the code. ``None`` or an empty answer: the question says only what those notes allow.
     plain_gap: Callable[[Workspace], str] | None = None
+    #: A draft of the repair that code builds from the workspace, as text. It joins the task of a
+    #: red item, so the agent edits what needs judgment instead of typing what the workspace
+    #: already holds. Empty or ``None``: the task carries no draft.
+    draft: Callable[[Workspace], str] | None = None
 
     @property
     def plain_label(self) -> str:

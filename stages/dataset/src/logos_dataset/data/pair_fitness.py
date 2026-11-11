@@ -417,8 +417,15 @@ def _empty_cell_kinds(read: Sequence[str], facts: PairFacts) -> list[str]:
     that stopped before it, or left blank. The words state what the table shows; whether those
     rows were asked the question is for the researcher."""
     kinds = {f.columns[0]: f for f in facts.findings if f.check_id == "blank_kinds" and f.columns}
+    readings = {
+        f.columns[0]: f.explanation
+        for f in facts.findings
+        if f.check_id == "gated_missing" and f.columns and f.explanation
+    }
     said = []
     for column in dict.fromkeys(read):
+        if column in readings:
+            said.append(f"{column}: a model reads its empty cells as follows: {readings[column]}")
         finding = kinds.get(column)
         if finding is None:
             continue

@@ -1070,6 +1070,7 @@ class _Agent[T: BaseModel]:
             raise _Stop from exc
         charged = charge(self.host, self.role, reply, budget, agent=self.name, llm=self.llm)
         usage = reply.usage
+        self._model_ms = round((time.monotonic() - started) * 1000)
         self._write(
             {
                 "op": "chat",
@@ -1233,6 +1234,13 @@ class _Agent[T: BaseModel]:
                 "tool": call.name,
                 "args": _short(args),
                 "ok": ok,
+                "ms": record["latency_ms"],
+                # a tool that checks hard rules says what it found: "accepted" or the rules broken
+                **(
+                    {"check": result["check"]}
+                    if isinstance(result, dict) and isinstance(result.get("check"), str)
+                    else {}
+                ),
                 **(
                     {
                         "cause": cause or "undetermined",
@@ -1257,6 +1265,7 @@ class _Agent[T: BaseModel]:
         """Run the open turn's calls that have no record yet; True when an answer was accepted."""
         turn = self.state.open
         assert turn is not None
+        calls_started = time.monotonic()
         for index in range(turn.done, len(turn.calls)):
             if self.state.accepted is not None:
                 break
@@ -1275,6 +1284,9 @@ class _Agent[T: BaseModel]:
                 "finish_reason": turn.reply.finish_reason,
                 "tools": [c.name for c in turn.reply.tool_calls],
                 "result_chars": turn.result_chars,
+                # the wait for the model and the time of this turn's tools, in milliseconds
+                "model_ms": getattr(self, "_model_ms", 0),
+                "tools_ms": round((time.monotonic() - calls_started) * 1000),
             },
             f"{self.name}: turn {turn.number}",
         )

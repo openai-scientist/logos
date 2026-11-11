@@ -223,8 +223,10 @@ def read_sources(
     put(ws, "identifiers", identifiers, Actor.code)
     quality: dict[str, Any] = {}
     keys: list[dict[str, Any]] = []
+    screening: TableCall | None = None
     for sid, r in done.items():
-        answers, withheld = _survey(ctx, ws, sid, identifiers[sid], r.variables)
+        answers, withheld, asked = _survey(ctx, ws, sid, identifiers[sid], r.variables)
+        screening = asked or screening
         quality[sid] = answers[0]["quality"]
         keys += [
             {"source_id": sid, "column": column, **report}
@@ -240,6 +242,9 @@ def read_sources(
     put(ws, "table_model", {"tables": entries, "keys": keys, "joins": []}, Actor.code)
     _harmonisation(ctx, ws, done)
     _read_documents(ctx, ws, planned)
+    if screening is not None:
+        # every job of the prelude is done: the screening runs beside what follows
+        screen.start_background(ws, lambda: _optional_answer(ctx, ws, PRIMARY, screening))
 
 
 def _read_documents(
@@ -291,7 +296,7 @@ def _survey(
     source_id: str,
     identifiers: list[str],
     variables: list[Variable],
-) -> tuple[list[dict[str, Any]], list[str]]:
+) -> tuple[list[dict[str, Any]], list[str], TableCall | None]:
     """Quality and candidate keys of every source; for the primary also its hash, the numeric
     oddities, the text variants and the screening, with the gaps of the answers the output firewall
     withheld or the runner could not compute. Quality, keys and hash are what every later step and
@@ -310,6 +315,7 @@ def _survey(
         tables.call("keys", columns=identifiers),
     ]
     optional: list[TableCall] = []
+    screening: TableCall | None = None
     if source_id == PRIMARY:
         numeric = [v.name for v in variables if v.type == "numeric"]
         codes = {v.name: v.missing_values for v in variables if v.missing_values}
@@ -328,25 +334,25 @@ def _survey(
                 mixed_unit_ratio=s.mixed_unit_ratio,
             ),
             tables.call("text_variants"),
-            screen.screening_call(
-                s,
-                numeric,
-                [v.name for v in variables if v.type == "date"],
-                identifiers,
-                codes,
-                not_groups=[v.name for v in variables if v.kind in screen.NOT_GROUP_KINDS],
-                no_value_names=screen.no_value_names([v.model_dump() for v in variables]),
-            ),
         ]
+        # the screening reads nothing the other answers give: ``read_sources`` starts it when
+        # every other job is done, and ``screen.settle`` records it
+        screening = screen.screening_call(
+            s,
+            numeric,
+            [v.name for v in variables if v.type == "date"],
+            identifiers,
+            codes,
+            not_groups=[v.name for v in variables if v.kind in screen.NOT_GROUP_KINDS],
+            no_value_names=screen.no_value_names([v.model_dump() for v in variables]),
+        )
     answered = tables.answered(ctx, ws, source_id, calls)
     answered += [_optional_answer(ctx, ws, source_id, c) for c in optional]
     answers: list[dict[str, Any]] = []
     gaps: list[str] = []
     for asked, answer in zip([*calls, *optional], answered, strict=True):
         lost = answer == _RUNNER_LOST
-        if not (tables.is_withheld(answer) or lost) or asked.op == "screening":
-            # a screening with no answer goes on as it is: ``screen`` publishes it as a screening
-            # that could not run, with its reason, where a stand-in would read as a clean one
+        if not (tables.is_withheld(answer) or lost):
             answers.append(answer)
         elif asked.op in _WITHOUT_ANSWER:
             answers.append(_WITHOUT_ANSWER[asked.op])
@@ -354,7 +360,7 @@ def _survey(
             gaps.append(f"{who} the {asked.op} answer: no anomaly from it.")
         else:
             raise tables.TableAnswerWithheld(source_id)
-    return answers, gaps
+    return answers, gaps, screening
 
 
 def _optional_answer(
@@ -407,7 +413,7 @@ def _primary(
     withheld: list[str],
 ) -> None:
     """The data card draft, the first dictionary, the empty recipe and the anomalies."""
-    hashed, missing, variants, screened = answers
+    hashed, missing, variants = answers
     frame = read.raw if read.raw is not None else pd.DataFrame()
     loaded = Loaded.from_report(frame, read.report)
     loaded.source = loaded.source.model_copy(
@@ -480,7 +486,6 @@ def _primary(
     put_anomalies(ws, oddities + texts + column_anomalies(read.variables))
     if policy_for(ws.ctx.request).presence is Presence.away:
         leave_open_words(ws)  # nobody can answer, and a run never waits for this answer
-    screen.record(ws, screened)
     if missing is _WITHOUT_ANSWER["missingness"]:
         screen.note_unchecked_anomalies(ws)
         return

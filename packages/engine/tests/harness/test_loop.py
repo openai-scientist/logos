@@ -694,3 +694,38 @@ async def test_a_call_by_code_keeps_the_permission_level_of_its_action():
         ("toy.select_set", Outcome.queued)
     ]
     assert journal.state.waiting == {"greeting": ["toy.select_set"]}
+
+
+def test_a_repair_task_carries_the_draft_code_built_for_its_item(toy_ctx):
+    from logos_engine.harness.contract import ItemStatus
+    from logos_engine.harness.loop import _task
+
+    item = TOY.contract[0]
+    ws = Workspace(toy_ctx)
+    status = ItemStatus(key=item.key, state=ItemState.red, reason="x")
+    assert "Draft of" not in _task(TOY, item, status, ws)  # an item with no draft adds no lines
+    drafted = replace(item, draft=lambda _ws: "levels of a column: Hybrid (some remote)")
+    spec = replace(TOY, contract=[drafted, *TOY.contract[1:]])
+    task = _task(spec, drafted, status, ws)
+    assert f"Draft of {item.key}" in task and "Hybrid (some remote)" in task
+    empty = replace(item, draft=lambda _ws: "  ")
+    assert "Draft of" not in _task(spec, empty, status, ws)
+
+
+def test_read_object_reads_several_objects_in_one_call_and_lists_the_objects_for_a_wrong_name(
+    toy_ctx,
+):
+    from logos_engine.harness.loop import _builtins, _ReadArgs
+
+    ws = Workspace(toy_ctx)
+    ws.put("greeting", {"text": "Hello"}, Actor.code)
+    ws.put("other", {"n": 1}, Actor.code)
+    read = next(t for t in _builtins(TOY, ws, []) if t.name == "read_object")
+    got = read.run(toy_ctx, _ReadArgs(names=["greeting", "other", "greeting"]))["objects"]
+    assert [o["name"] for o in got] == ["greeting", "other"]  # a repeated name reads once
+    assert "Hello" in got[0]["value"] and '"n": 1' in got[1]["value"]
+    assert "error" in read.run(toy_ctx, _ReadArgs(name="a", names=["b"]))
+    assert read.run(toy_ctx, _ReadArgs(names=["nothing"]))["objects"][0]["objects"] == [
+        "greeting",
+        "other",
+    ]  # an unknown name is refused with the objects that exist
