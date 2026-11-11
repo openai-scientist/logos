@@ -148,3 +148,25 @@ def test_a_value_outside_the_enum_of_now_is_refused_and_the_tool_does_not_run(ct
     listed = {"properties": {"ids": {"type": "array", "items": {"enum": ["x"]}}}}
     assert outside_enum(listed, {"ids": ["x", "y"]}).startswith("ids 'y'")
     assert outside_enum(listed, {"ids": ["x"]}) == ""
+
+
+def test_a_value_the_deferred_work_makes_is_accepted_by_the_next_tool(ctx, ws, pipeline):
+    open_ids = ["a"]
+
+    def settle(c, w) -> None:
+        if "b" not in open_ids:
+            open_ids.append("b")  # the work a tool left: it makes the value the next call uses
+
+    def schema(w):
+        return {
+            "type": "object",
+            "properties": {"text": {"type": "string", "enum": list(open_ids)}},
+        }
+
+    ran: list[str] = []
+    tool = replace(set_greeting_tool, run=lambda c, args: ran.append(args.text) or {"ok": True})
+    spec = replace(TOY, tools=[HarnessTool(tool, SET_GREETING.name, schema=schema)], settle=settle)
+    with bound_workspace(ws), bound_tools(spec, pipeline):
+        wrapped = next(t for t in current_tools() if t.name == tool.name)
+        assert _run(wrapped, ctx, tool.args(text="b")) == {"ok": True}
+    assert ran == ["b"]

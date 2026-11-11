@@ -255,14 +255,14 @@ def _wrapped(
     settles the deferred work first."""
 
     async def run(ctx: Any, args: Any) -> Any:
+        if settle is not None and not ht.defers:
+            await asyncio.to_thread(run_settle, settle, ctx, current_workspace())
         if ht.schema is not None:
-            # the enum is built again from the workspace as it is now, not as it was when the
-            # task opened: a value that is not in it never reaches the tool
+            # the enum is built again from the workspace as it stands now, after the deferred work
+            # is done (it may have made the value): a value that is not in it never reaches the tool
             refused = outside_enum(ht.schema(current_workspace()), args)
             if refused:
                 return {"error": refused}
-        if settle is not None and not ht.defers:
-            await asyncio.to_thread(run_settle, settle, ctx, current_workspace())
         box: list[Any] = []
 
         async def do() -> None:
@@ -333,18 +333,6 @@ class _GiveUpArgs(BaseModel):
         description="The contract item you cannot repair. Required in a task for an outcome: "
         "one item of that outcome.",
     )
-
-
-def _read_schema(spec: "HarnessSpec", ws: Workspace, contract_objects: set[str]) -> dict[str, Any]:
-    """The schema of ``read_object`` with the names the agent may read as an enum: the objects
-    written now and those of the contract that are not written yet."""
-    names = sorted({*_readable(spec, ws), *(n for n in contract_objects if _may_read(spec, n))})
-    schema = _ReadArgs.model_json_schema()
-    props = schema["properties"]
-    if names:
-        props["name"]["enum"] = ["", *names]
-        props["names"]["items"] = {"type": "string", "enum": names}
-    return schema
 
 
 def _may_read(spec: "HarnessSpec", name: str) -> bool:
@@ -445,7 +433,6 @@ def _builtins(
             _ReadArgs,
             read_object,
             memo=False,
-            parameters=_read_schema(spec, ws, contract_objects),
         ),
         Tool(
             "contract_status",

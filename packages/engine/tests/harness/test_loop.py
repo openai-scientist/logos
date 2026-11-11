@@ -712,7 +712,9 @@ def test_a_repair_task_carries_the_draft_code_built_for_its_item(toy_ctx):
     assert "Draft of" not in _task(spec, empty, status, ws)
 
 
-def test_read_object_reads_several_objects_in_one_call_and_offers_only_readable_names(toy_ctx):
+def test_read_object_reads_several_objects_in_one_call_and_lists_the_objects_for_a_wrong_name(
+    toy_ctx,
+):
     from logos_engine.harness.loop import _builtins, _ReadArgs
 
     ws = Workspace(toy_ctx)
@@ -723,6 +725,7 @@ def test_read_object_reads_several_objects_in_one_call_and_offers_only_readable_
     assert [o["name"] for o in got] == ["greeting", "other"]  # a repeated name reads once
     assert "Hello" in got[0]["value"] and '"n": 1' in got[1]["value"]
     assert "error" in read.run(toy_ctx, _ReadArgs(name="a", names=["b"]))
-    props = read.parameters["properties"]
-    assert {"greeting", "other"} <= set(props["names"]["items"]["enum"])
-    assert "nothing" not in props["name"]["enum"]
+    assert read.run(toy_ctx, _ReadArgs(names=["nothing"]))["objects"][0]["objects"] == [
+        "greeting",
+        "other",
+    ]  # an unknown name is refused with the objects that exist
