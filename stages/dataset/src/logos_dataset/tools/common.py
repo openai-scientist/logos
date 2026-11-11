@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from logos_engine.harness import Workspace
@@ -11,6 +11,7 @@ from logos_tables.checks import level_text
 from logos_tables.profiling import is_merged
 from logos_tables.quality import suppress_counts
 from logos_tables.screening.registry import CHECKS as SCREENING_CHECKS
+from pydantic import BaseModel, ValidationError
 
 from logos_dataset.data.recipe import VALUE_CUTS
 from logos_dataset.documents import documents_of
@@ -73,6 +74,19 @@ def refuse(reason: str) -> dict[str, Any]:
 def refusal_of(entry: str, reason: str) -> dict[str, Any]:
     """One refused entry of a batch call: which entry, why, and what to do."""
     return {"entry": entry, "error": reason, "next": "correct this entry and send it again"}
+
+
+def on(model: type[BaseModel], read: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """``read`` for the arguments of a call whose tool has a schema of its own: they arrive as a
+    dict. Arguments that do not parse give ``None``, which the loop shows as plain JSON."""
+
+    def parsed(args: Any) -> Any:
+        try:
+            return read(args if isinstance(args, model) else model.model_validate(args))
+        except ValidationError:
+            return None
+
+    return parsed
 
 
 def enum_of(node: dict[str, Any], values: Iterable[str]) -> None:
@@ -336,6 +350,7 @@ __all__ = [
     "batch_outcome",
     "cut_columns",
     "enum_of",
+    "on",
     "has_codebook",
     "key_columns",
     "owned_by_researcher",

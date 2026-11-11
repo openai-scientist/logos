@@ -52,6 +52,7 @@ from logos_dataset.tools.common import (
     enum_of,
     has_codebook,
     numeric_columns,
+    on,
     owned_by_researcher,
     refuse,
     refused_entry,
@@ -1537,7 +1538,7 @@ def cleaning_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             PROPOSE_CHECK.name,
-            describe=_describe_checks,
+            describe=on(ChecksArgs, _describe_checks),
             schema=_propose_schema,
         ),
         HarnessTool(
@@ -1549,7 +1550,7 @@ def cleaning_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             REPLACE_CHECK.name,
-            describe=_describe_replace,
+            describe=on(ReplaceCheckArgs, _describe_replace),
             schema=_replace_schema,
         ),
         HarnessTool(
@@ -1561,7 +1562,7 @@ def cleaning_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             RECORD_NO_RULE.name,
-            describe=_describe_no_rules,
+            describe=on(NoRulesArgs, _describe_no_rules),
             schema=_no_rule_schema,
         ),
         HarnessTool(
@@ -1573,7 +1574,7 @@ def cleaning_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             WRITE_RECIPE_STEP.name,
-            describe=_describe_step,
+            describe=on(StepArgs, _describe_step),
             schema=_step_schema,
         ),
         HarnessTool(
@@ -1610,7 +1611,7 @@ def cleaning_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             CONFIRM_RULE.name,
-            describe=_describe_confirm_rule,
+            describe=on(ConfirmRuleArgs, _describe_confirm_rule),
             schema=_confirm_rule_schema,
         ),
     ]

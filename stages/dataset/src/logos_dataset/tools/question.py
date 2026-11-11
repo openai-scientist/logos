@@ -39,6 +39,7 @@ from logos_dataset.tools.common import (
     cut_columns,
     enum_of,
     key_columns,
+    on,
     refuse,
     unknown_columns,
 )
@@ -862,7 +863,7 @@ def question_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             DEFINE_OUTCOME,
-            describe=_describe_outcome,
+            describe=on(OutcomeArgs, _describe_outcome),
             defers=True,
             schema=_outcome_schema,
         ),

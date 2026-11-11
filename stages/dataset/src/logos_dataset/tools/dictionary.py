@@ -47,6 +47,7 @@ from logos_dataset.tools.common import (
     has_codebook,
     key_columns,
     numeric_columns,
+    on,
     owned_by_researcher,
     profiled_type,
     refused_entry,
@@ -1208,7 +1209,7 @@ def dictionary_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             SET_DICTIONARY_ROW.name,
-            describe=_describe_rows,
+            describe=on(SetRowsArgs, _describe_rows),
             schema=_row_schema,
         ),
         HarnessTool(
@@ -1220,7 +1221,7 @@ def dictionary_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             CONFIRM_KEY_MEANING.name,
-            describe=_describe_key,
+            describe=on(ConfirmArgs, _describe_key),
             schema=_key_schema,
         ),
         HarnessTool(
