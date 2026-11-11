@@ -7,7 +7,11 @@ operation ``lead_scan``), and keeps as a lead only a column whose p value is bel
 is exploratory: it changes no verdict and no value, the confirmation rows never shaped it, and its
 call computes it again from the snapshot. The investigation has its own budget: at most
 ``investigate_max_ops`` searches and ``investigate_budget_seconds`` of computing; the best
-``leads_max`` leads by p value are handed on."""
+``leads_max`` leads by p value are handed on. The seconds of the budget count the time of the
+searches and the time of the agent's own turns between them, each wait at most ``WAIT_CAP``
+seconds, so a slow agent spends it as a slow search does. The item comes last in the contract, so
+it runs after every other item that can run, or while the researcher answers one, and it closes
+with the leads found so far when its budget is spent; the card then says what was not searched."""
 
 from __future__ import annotations
 
@@ -34,6 +38,10 @@ OBJECT = "investigation"
 #: tenth smallest of two hundred family-wise minima.
 PERMUTATIONS = 200
 LEVEL = 0.05
+#: The most seconds the wait between two searches counts for: the researcher may be the one who
+#: kept the agent waiting, and that is not the investigation's time.
+WAIT_CAP = 30.0
+EVENT = "dataset.investigation"
 #: The most columns one search relates with its target.
 CANDIDATES_MAX = 60
 
@@ -79,12 +87,21 @@ def open_targets(ws: Workspace) -> list[str]:
     return [t for t in targets(ws) if t not in done]
 
 
+def seconds_spent(ws: Workspace) -> bool:
+    """Whether the seconds of the investigation, the agent's turns between searches included, are
+    spent."""
+    limits, runs = limits_of(ws), recorded(ws)["runs"]
+    return (
+        sum(r["seconds"] + r.get("waited", 0.0) for r in runs) >= limits.investigate_budget_seconds
+    )
+
+
 def spent(ws: Workspace) -> str | None:
     """Why the budget of the investigation is spent, or None while some is left."""
     limits, runs = limits_of(ws), recorded(ws)["runs"]
     if len(runs) >= limits.investigate_max_ops:
         return f"the {limits.investigate_max_ops} searches of the investigation are spent"
-    if sum(r["seconds"] for r in runs) >= limits.investigate_budget_seconds:
+    if seconds_spent(ws):
         return f"the {limits.investigate_budget_seconds} seconds of the investigation are spent"
     return None
 
@@ -141,7 +158,8 @@ RULES = (
         "leave the candidates empty, or name only columns the table holds",
     ),
     ToolRule(
-        "The investigation has a budget of searches and seconds; when it is spent, stop.",
+        "The investigation has a budget of searches and seconds, your own turns between searches "
+        "counted; when it is spent, stop.",
         _budget,
         "stop searching: the leads found so far are kept",
     ),
@@ -175,6 +193,8 @@ def search(ctx: Any, ws: Workspace, target: str, chosen: list[str]) -> dict[str,
         "level": LEVEL,
     }
     started = time.monotonic()
+    ended = recorded(ws).get("ended")
+    waited = 0.0 if ended is None else min(max(time.time() - ended, 0.0), WAIT_CAP)
     (answer,) = tables.ask(
         ctx, ws, PRIMARY, [tables.call("lead_scan", **args)], derived.recipe_of(ws)
     )
@@ -201,9 +221,20 @@ def search(ctx: Any, ws: Workspace, target: str, chosen: list[str]) -> dict[str,
             if bar is not None and t["p_value"] < bar
         ]
     held = recorded(ws)
-    run = {"target": target, "seconds": round(seconds, 3), "tested": tested, "noise_bar": bar}
+    run = {
+        "target": target,
+        "seconds": round(seconds, 3),
+        "waited": round(waited, 3),
+        "tested": tested,
+        "noise_bar": bar,
+    }
     kept = sorted([*held["leads"], *found], key=lambda x: (x["p_value"], x["id"]))
-    put(ws, OBJECT, {"runs": [*held["runs"], run], "leads": kept[: limits.leads_max]})
+    put(
+        ws,
+        OBJECT,
+        {"runs": [*held["runs"], run], "leads": kept[: limits.leads_max], "ended": time.time()},
+    )
+    _note(ctx, target, seconds + waited, tested, len(found), seconds)
     return {
         "target": target,
         "tested": tested,
@@ -211,6 +242,31 @@ def search(ctx: Any, ws: Workspace, target: str, chosen: list[str]) -> dict[str,
         "leads": [x["column"] for x in found],
         **({"error": answer["error"]} if "error" in answer else {}),
     }
+
+
+def _note(ctx: Any, target: str, counted: float, tested: int, found: int, ran: float) -> None:
+    """The event of one search: the milliseconds it ran and the milliseconds the budget counts."""
+    payload = {
+        "target": target,
+        "ms": round(ran * 1000),
+        "counted_ms": round(counted * 1000),
+        "tested": tested,
+        "leads": found,
+    }
+    try:
+        ctx.emit(EVENT, payload, f"investigation of {target}: {found} leads", check=False)
+    except (AttributeError, TypeError):  # a context with no engine to speak for
+        return
+
+
+def gaps(ws: Workspace) -> list[str]:
+    """What the investigation did not reach because its time ran out: the columns a finding is
+    about that were not searched, with the reason. The cap on the number of searches is a limit of
+    the design, not a gap: a run that ends on it has nothing to say."""
+    left = open_targets(ws)
+    if seconds_spent(ws) and left and limits_of(ws).leads_max and screen.exploration_rows(ws):
+        return [f"The investigation stopped before it searched {', '.join(left)}: {spent(ws)}."]
+    return []
 
 
 def snapshot(ws: Workspace) -> list[Lead]:

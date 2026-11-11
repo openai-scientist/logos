@@ -304,8 +304,8 @@ withheld too.
   finding is about. Code relates the other columns with it on the exploration rows only, computes
   a noise bar from shuffles and keeps a column as a lead only below it; you never judge a relation
   yourself. The investigation has its own budget (investigate_max_ops searches,
-  investigate_budget_seconds seconds); when it is spent, stop. A lead is exploratory: it goes to
-  the hypothesis stage and changes no verdict and no value.
+  investigate_budget_seconds seconds, your own turns counted); when it is spent, stop. A lead is
+  exploratory: it goes to the hypothesis stage and changes no verdict and no value.
 - Sources and joins: a validation source is never joined. Code already paired each column of the
   same name whose levels overlap enough; pair the others with harmonise_pair (a value_map from the
   primary's levels to the validation spelling when they differ). The object "harmonisation" lists
@@ -367,12 +367,13 @@ _ON_SOURCES = [
     ("method_notes", "method_notes", method_notes.check_method_notes),
     ("label_groups", "label_groups", label_groups.check_label_groups),
     ("order_encodings", "order_encodings", orders.check_order_encodings),
-    ("investigation", "investigation", leads.check_investigation),
     ("question_variants", "question_variants", variants.check_variants),
     ("fitness", "fitness", items.check_fitness),
     ("disclosure", "data_card", items.check_disclosure),
     ("harmonisation", "harmonisation", items.check_harmonisation),
     ("gap_search", "public_data", items.check_gap_search),
+    # last: it runs after every other item that can run, or while the researcher answers one
+    ("investigation", "investigation", leads.check_investigation),
 ]
 #: Items that wait for more than the sources: the findings a reading is about exist only once the
 #: question and the split are settled.
@@ -491,6 +492,7 @@ def harness_spec() -> HarnessSpec:
         settle=mapping.settle,
         before_item=mapping.before_item,
         before_handoff=consequences.phrase,
+        gaps=leads.gaps,
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,
@@ -511,7 +513,7 @@ def harness_spec() -> HarnessSpec:
         handoff=(names.DATA_CARD_FILE, names.DATA_CARD),
         build_handoff=handoff.build_final_card,
         input_schemas=[PLATFORM_DATASET],
-        activity_types=[progress.PROGRESS],
+        activity_types=[progress.PROGRESS, leads.EVENT],
         settings_model=DatasetSettings,
         repair_turns=REPAIR_TURNS,
         review_object=OBJECT,
