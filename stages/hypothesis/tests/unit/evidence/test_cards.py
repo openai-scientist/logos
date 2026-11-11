@@ -580,3 +580,61 @@ def test_an_effect_stored_before_these_fields_keeps_its_direction_and_its_shape(
     assert set(old.model_dump(mode="json")) == {
         "exposure", "outcome", "measure", "value", "ci_low", "ci_high", "direction", "quote",
     }  # fmt: skip
+
+
+class _OverlapLLM(_LLM):
+    """Answers the card of the first record only once the call of the second has started: the
+    two calls must overlap, and the second one ends first."""
+
+    def __init__(self, wait: float) -> None:
+        super().__init__([tool_reply(("finish", _draft()))])
+        self.second_started = threading.Event()
+        self.wait = wait
+        self.overlapped = False
+        self.started: list[str] = []
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kw: Any):
+        if "Other study" in json.dumps(messages):
+            self.started.append("r2")
+            self.second_started.set()
+        else:
+            self.started.append("r1")
+            self.overlapped = self.second_started.wait(timeout=self.wait)
+        return super().complete(messages, tools, **kw)
+
+
+class _RecordingCtx(_Ctx):
+    def __init__(self, wait: float = 5, concurrency: int = 4) -> None:
+        super().__init__([])
+        self.llm = _OverlapLLM(wait)
+        self.settings = self.settings.model_copy(update={"card_concurrency": concurrency})
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    def emit(self, kind: str, payload: dict[str, Any], **_: Any) -> None:
+        self.events.append((kind, payload))
+
+
+async def test_cards_are_filled_at_once_in_a_fixed_order_with_progress_after_each():
+    from logos_hypothesis.engine import build_spec
+    from logos_hypothesis.evidence.cards import CARD_PROGRESS
+
+    ctx = _RecordingCtx()
+    ws = _workspace(ctx)
+    result = await _run_tool(ctx, ws)
+    assert ctx.llm.overlapped
+    # the second card ended first, yet the cards keep the order of the included records
+    assert result["extracted"] == ["card-r1", "card-r2"]
+    assert [c["card_id"] for c in ws.get("cards")] == ["card-r1", "card-r2"]
+    progress = [payload for kind, payload in ctx.events if kind == CARD_PROGRESS]
+    assert [(p["record_id"], p["done"], p["total"]) for p in progress] == [
+        ("r2", 1, 2),
+        ("r1", 2, 2),
+    ]
+    assert CARD_PROGRESS in build_spec().activity_types
+
+
+async def test_positive_control_one_card_at_a_time_does_not_overlap():
+    ctx = _RecordingCtx(wait=0.2, concurrency=1)
+    result = await _run_tool(ctx, _workspace(ctx))
+    assert ctx.llm.started == ["r1", "r2"] and not ctx.llm.overlapped
+    assert result["extracted"] == ["card-r1", "card-r2"]

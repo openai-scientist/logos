@@ -63,6 +63,9 @@ class HypothesisSettings(BaseModel):
     max_screened_per_round: int = Field(200, ge=1)
     #: Screening calls (a batch with its second and third screener) that run at the same time.
     screening_concurrency: int = Field(4, ge=1)
+    #: Cards filled at the same time: each is one call that fills it from its abstract, then the
+    #: call that checks its quotes. The stage reports its progress after each card.
+    card_concurrency: int = Field(4, ge=1)
     #: One call of the review model per card asks whether each effect quote supports what the
     #: card says; the answer is a known risk beside the card, never a reason to drop it.
     check_quote_support: bool = True

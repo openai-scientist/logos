@@ -43,7 +43,13 @@ from logos_hypothesis.evidence.appraisal import (
     appraise_call,
     check_appraisal,
 )
-from logos_hypothesis.evidence.cards import EXTRACT, card_tools, check_cards, extract_call
+from logos_hypothesis.evidence.cards import (
+    CARD_PROGRESS,
+    EXTRACT,
+    card_tools,
+    check_cards,
+    extract_call,
+)
 from logos_hypothesis.evidence.evidence_map import (
     BUILD_MAP,
     build_map_call,
@@ -650,6 +656,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         before_item=inquiry.before_item,
         before_handoff=inquiry.before_handoff,
         guards=[*GUARDS, frozen_after_selection],
+        activity_types=[CARD_PROGRESS],
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.HYPOTHESES_FILE, names.HYPOTHESES),

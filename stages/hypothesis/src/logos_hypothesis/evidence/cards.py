@@ -3,6 +3,7 @@ the ids and the scope and proves every quote and every number against the abstra
 
 from __future__ import annotations
 
+import asyncio
 import re
 import unicodedata
 from collections.abc import Collection, Mapping
@@ -21,11 +22,14 @@ from logos_engine.quotes import normalise_quote
 from pydantic import BaseModel, ConfigDict, Field
 
 from logos_hypothesis.framing import RULE, frame, nonce_for
+from logos_hypothesis.names import ENGINE_KEY
 
-from .models import Card, Effect, Protocol, Quoted, Record, Screening
-from .support import check_cards_support
+from .models import Card, Effect, Protocol, Quoted, QuoteSupport, Record, Screening
+from .support import check_card, store_support
 
 EXTRACT = ActionType(name="hypothesis.extract_cards", group=ActionGroup.object_drafting)
+#: The activity event of the extraction's progress: one each time the calls of a card end.
+CARD_PROGRESS = f"{ENGINE_KEY}.cards_progress"
 
 #: The Quoted fields of a card, in the order the problems are listed.
 _QUOTED_FIELDS = ("population", "setting", "design", "sample_size")
@@ -326,37 +330,76 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
         wanted = [r for r in included if r not in have]
     exposures, outcomes = _concepts(protocol)
     columns = _exposure_columns(protocol)
-    new: dict[str, Card] = {}
-    failed: list[dict[str, str]] = []
-    for record_id in wanted:
-        record = records.get(record_id)
-        if record is None:
-            failed.append({"record_id": record_id, "reason": "the record is not stored"})
-            continue
-        card_id = f"card-{record_id}"
 
-        def check(draft: CardDraft, trace: Any, _id: str = card_id, _rec: Record = record):
-            card = _build(_id, _rec.record_id, draft)
-            return card_problems(card, _rec.abstract, exposures, outcomes, columns)
+    async def fill(record: Record) -> tuple[Card | None, str, QuoteSupport | None]:
+        """The card of ``record`` and its support check, or no card and the reason."""
+        card_id = f"card-{record.record_id}"
+
+        def check(draft: CardDraft, trace: Any) -> list[str]:
+            card = _build(card_id, record.record_id, draft)
+            return card_problems(card, record.abstract, exposures, outcomes, columns)
 
         result = await run_call(
             ctx,
-            f"extract-{record_id}",
+            f"extract-{record.record_id}",
             role="stage",
             system=SYSTEM,
-            task=_card_task(record, protocol, nonce_for(ctx, f"extract-{record_id}")),
+            task=_card_task(record, protocol, nonce_for(ctx, f"extract-{record.record_id}")),
             finish=Finish(CardDraft, check),
         )
         if result.output is None:
-            failed.append({"record_id": record_id, "reason": result.reason})
+            return None, result.reason, None
+        card = _build(card_id, record.record_id, result.output)
+        return card, "", await check_card(ctx, card, protocol)
+
+    # Cards are filled at the same time up to the concurrency of the settings; the results are
+    # read in the order of ``wanted``, so the stored cards do not depend on which call ends first.
+    gate = asyncio.Semaphore(ctx.settings.card_concurrency)
+    ended = 0
+
+    async def job(record_id: str) -> tuple[Card | None, str, QuoteSupport | None]:
+        nonlocal ended
+        record = records.get(record_id)
+        if record is None:
+            outcome: tuple[Card | None, str, QuoteSupport | None] = (
+                None,
+                "the record is not stored",
+                None,
+            )
+        else:
+            async with gate:
+                outcome = await fill(record)
+        ended += 1
+        ctx.emit(
+            CARD_PROGRESS,
+            {"done": ended, "total": len(wanted), "record_id": record_id, "ok": bool(outcome[0])},
+            summary=f"cards: {ended} of {len(wanted)}",
+        )
+        return outcome
+
+    jobs = [asyncio.ensure_future(job(record_id)) for record_id in wanted]
+    try:
+        outcomes = await asyncio.gather(*jobs)
+    except BaseException:
+        for pending in jobs:
+            pending.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        raise
+    new: dict[str, Card] = {}
+    failed: list[dict[str, str]] = []
+    supports: list[QuoteSupport] = []
+    for record_id, (card, reason, support) in zip(wanted, outcomes, strict=True):
+        if card is None:
+            failed.append({"record_id": record_id, "reason": reason})
             continue
-        new[record_id] = _build(card_id, record_id, result.output)
+        new[record_id] = card
+        if support is not None:
+            supports.append(support)
     # A card of a record that is no longer included (a retraction) is dropped with the rest.
     kept = [c for c in cards if c.record_id not in new and c.record_id in included_set]
     if new or len(kept) != len([c for c in cards if c.record_id not in new]):
         ws.put("cards", [c.model_dump(mode="json") for c in (*kept, *new.values())], Actor.agent)
-    if new:
-        await check_cards_support(ctx, ws, list(new.values()), protocol)
+    store_support(ws, supports)
     return {"extracted": [c.card_id for c in new.values()], "failed": failed}
 
 
