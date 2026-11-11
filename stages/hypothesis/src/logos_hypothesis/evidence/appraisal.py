@@ -120,7 +120,9 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
             continue
         done.update({a.card_id: a for a in result.output.appraisals})
         appraised += ids
-    if appraised:
+    # The appraisal of a card that is gone (its record left the review) goes with the card.
+    stale = any(i not in cards for i in done)
+    if appraised or stale:
         ordered = [done[i] for i in cards if i in done]
         ws.put("appraisals", [a.model_dump(mode="json") for a in ordered], Actor.agent)
     return {"appraised": appraised, "failed": failed}
@@ -138,10 +140,11 @@ def appraisal_tools() -> list[HarnessTool]:
 
 
 def appraise_call(ws: Workspace) -> tuple[str, AppraiseArgs] | None:
-    """The appraisal of every card that has none: the call the tool makes with no card ids."""
+    """The appraisal of every card that has none, and the removal of the appraisal of a card that
+    is gone: the call the tool makes with no card ids."""
     done = {a["card_id"] for a in ws.get("appraisals") or []}
-    missing = any(c["card_id"] not in done for c in ws.get("cards") or [])
-    return ("appraise", AppraiseArgs()) if missing else None
+    cards = {c["card_id"] for c in ws.get("cards") or []}
+    return ("appraise", AppraiseArgs()) if cards ^ done else None
 
 
 def check_appraisal(ws: Workspace) -> CheckResult:

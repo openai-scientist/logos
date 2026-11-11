@@ -1096,3 +1096,44 @@ async def test_a_budget_stop_in_the_middle_of_screening_still_reaches_cards_and_
         gaps = files["hypotheses.json"][0].metadata["gaps"]
         assert any(g.startswith("Not screened: 6 of the 8") for g in gaps)
         assert "hypothesis_set.json" in files
+
+
+async def test_a_spent_search_budget_leaves_the_stopping_rule_a_gap_and_the_set_asked_once(
+    tmp_path, monkeypatch
+):
+    """The search budget is spent after the first round, so the stopping rule cannot be met: it
+    opens no repair task, the protocol keeps its first version, and the researcher approves the
+    selection once."""
+    monkeypatch.setitem(
+        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
+    )
+    model = CostlyFirstScreen(60_000)
+    kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
+    h = EngineHarness(
+        build_spec(kit),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        token_cap=100_000,
+        settings={
+            "literature_inter_query_delay_sec": 0,
+            "min_screened": 1,
+            "screening_batch": 2,
+            "screening_concurrency": 1,
+            "search_budget_share": 0.5,
+        },
+    )
+    async with h:
+        await run_light(h, ["G1"])
+        assert last_states(h)["stopping"] == "not_applicable"
+        protocol = workspace_object(h, "protocol")
+        assert (protocol["version"], protocol["locked"]) == (1, True)
+        asked = [
+            e
+            for e in h.platform.of_type("hypothesis.ask_user")
+            if "Choose which hypotheses" in json.dumps(e.payload)
+        ]
+        assert len(asked) == 1
+        cards = workspace_object(h, "cards")
+        assert sorted(c["card_id"] for c in cards) == sorted(card_id(t) for t in TITLES[:2])
+        gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
+        assert any(g.startswith("stopping: ") and engine.STOPPING_GAP in g for g in gaps)

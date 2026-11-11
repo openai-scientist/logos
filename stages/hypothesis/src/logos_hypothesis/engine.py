@@ -54,6 +54,7 @@ from logos_hypothesis.evidence.protocol import (
     DRAFT_PROTOCOL,
     check_protocol,
     draft_first_protocol,
+    frozen_after_selection,
     protocol_call,
     protocol_tools,
 )
@@ -155,7 +156,9 @@ gaps.
   changes; code refuses it without one. Every version stays in the record. Lock it, then
   screen: new terms or sources keep the screening done so far, and a change of the
   eligibility criteria screens every record again. Amend when screening keeps nothing, and add
-  terms to a concept when the stopping rule asks for another round. You do not write search
+  terms to a concept when the stopping rule asks for another round. Once the researcher approved
+  a selection of hypotheses, code refuses write_protocol and lock_protocol: the set rests on the
+  screening, the cards and the map of that protocol. You do not write search
   strings: code composes them from the concepts. Each concept has a label and at most two other
   terms (words the literature uses for it); for every exposure x outcome cell, code searches each
   exposure term with each outcome term, and with a dataset only the cells whose concepts both list
@@ -166,10 +169,11 @@ gaps.
   After each round, screen the new records. Run another round while the last round added as many
   eligible papers as saturation_k (an object "limits") or more; stop when it added fewer, at
   least two rounds were answered and at least min_screened records are screened. A round in which
-  no source answered does not count. After max_search_rounds rounds no round runs; if the rule is
-  still unmet, call cannot_repair on it; before that limit the call is refused on this rule. A
-  round after the first also does not run once the stage has spent search_budget_share of its
-  tokens (an object "limits"): the rule is then a gap too, so call cannot_repair on it. A
+  no source answered does not count. After max_search_rounds rounds no round runs, and a round
+  after the first also does not run once the stage has spent search_budget_share of its tokens
+  (an object "limits"). Past either limit code records a rule still unmet as a gap of the review
+  and gives no task to repair it: go on with the records you have and do not amend the protocol
+  for it. Before both limits, cannot_repair on this rule is refused. A
   source that failed has no finding: run its
   queries again, or call cannot_repair to keep the failure as a gap of the review. A source that
   answers HTTP 429 is an external gap that code records once; do not repair it. A round whose
@@ -350,9 +354,10 @@ gaps.
   or that has no reason. The researcher
   sees these targets and their reasons and may type a request to add one. A typed request to add
   a target rules over every size of the set: propose a hypothesis on it and select it, however
-  many pairs the set already holds. A column that is in no concept has no cell yet: amend the
-  protocol with a concept that lists the column, lock
-  it, search, screen, extract cards, appraise and build the map again, then propose. Once
+  many pairs the set already holds. A column that is in no concept has no cell yet: before a
+  selection is approved, amend the protocol with a concept that lists the column, lock
+  it, search, screen, extract cards, appraise and build the map again, then propose; after it,
+  propose a hypothesis with basis question or theory on the column. Once
   hypotheses_min is met you never add a hypothesis on your own to shrink not_studied: the reason
   is yours to write and the science is the researcher's to choose.
   When the hypotheses are complete and hold no more pairs than hypotheses_min, every one stays
@@ -428,16 +433,34 @@ def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
     ws.put("snapshot", snapshot.model_dump(mode="json"), Actor.code)
 
 
+#: The end of the reason of a stopping rule that a stage limit left unmet.
+STOPPING_GAP = "no round can run, so the rule stays a gap of the review"
+
+
 def _stopping(ws: Workspace) -> CheckResult:
+    """The stopping rule. Once a limit keeps every further round from running, an unmet rule is
+    not applicable: no repair can meet it, so it opens no repair task (one would only rewrite the
+    protocol and screen again what no round can add to), and ``_stopping_gaps`` records it."""
     limits: dict[str, Any] = ws.get("limits") or {}
     defaults = HypothesisSettings()
-    return check_stopping(
+    result = check_stopping(
         ws,
         limits.get("saturation_k", defaults.saturation_k),
         limits.get("min_screened", defaults.min_screened),
         limits.get("max_search_rounds", defaults.max_search_rounds),
         limits.get("search_budget_share", defaults.search_budget_share),
     )
+    reached = _stopping_limit(ws)
+    if result.ok or not reached:
+        return result
+    named = result.reason if reached in result.reason else f"{result.reason}; {reached}"
+    return CheckResult(False, f"{named}; {STOPPING_GAP}", not_applicable=True)
+
+
+def _stopping_gaps(ws: Workspace) -> list[str]:
+    """The stopping rule a limit left unmet, as a gap of the stage."""
+    result = _stopping(ws)
+    return [f"stopping: {result.reason}"] if result.not_applicable else []
 
 
 def _stopping_give_up(ws: Workspace) -> str:
@@ -580,6 +603,7 @@ ACTIONS = {
 
 def _stage_gaps(ws: Workspace) -> list[str]:
     return [
+        *_stopping_gaps(ws),
         *not_screened_gaps(ws),
         *selection_gaps(ws),
         *anatomy_findings(ws),
@@ -625,7 +649,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         gaps=_stage_gaps,
         before_item=inquiry.before_item,
         before_handoff=inquiry.before_handoff,
-        guards=GUARDS,
+        guards=[*GUARDS, frozen_after_selection],
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.HYPOTHESES_FILE, names.HYPOTHESES),
