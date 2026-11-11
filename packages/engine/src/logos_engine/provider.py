@@ -32,3 +32,8 @@ class ProviderRejected(ProviderError):
 
 class ProviderMalformed(ProviderError):
     """A 2xx reply that is not a chat completion."""
+
+
+class CallDeadline(ProviderError):
+    """The time limit the caller gave one call ran out: the request was cut and its slot freed.
+    It is not an outage, so the runner does not pause the run; the caller decides what follows."""

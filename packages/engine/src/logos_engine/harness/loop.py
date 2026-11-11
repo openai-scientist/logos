@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mappi
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from logos_contract.actions import CATALOGUE, ActionType, Level
@@ -22,7 +23,10 @@ from ..context import RunContext, RunInterrupted
 from ..framing import frame, nonce_for
 from ..redact import scrub
 from ..spec import SpecError
-from .actions import ActionPipeline, InboxKind, Outcome, ToolRefused
+from .actions import ActionPipeline, InboxKind, Outcome, ToolRefused, entry_owner
+from .arguments import NORMALIZED, check_arguments
+from .calls import call_limit
+from .clock import StageClock
 from .contract import (
     Actor,
     ContractItem,
@@ -32,8 +36,10 @@ from .contract import (
     Workspace,
     evaluate,
 )
+from .derive import Derivations, bound_derivations, current_derivations
 from .journal import AttemptNote, HarnessState, Journal
 from .project import PROJECT_TOOL_NAMES, project_tools
+from .schedule import Scheduler, Unit, chain
 from .signals import add_signal
 from .timing import span
 
@@ -67,6 +73,12 @@ class HarnessTool:
     #: researcher is not asked a question that code knows cannot be answered. It runs inside the
     #: loop, after the deferred work, so ``current_workspace`` works.
     precheck: Callable[[Any], str | None] | None = None
+    #: The derived objects (``HarnessSpec.derives``) the tool reads: a call waits until they are
+    #: computed for the current workspace, and for no other one.
+    needs: tuple[str, ...] = ()
+    #: Every object a call of the tool may put. Calls by code of tools that write different
+    #: objects may run at once; a tool that declares none never runs beside another call.
+    writes: tuple[str, ...] = ()
 
 
 class Repaired(BaseModel):
@@ -154,7 +166,7 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
     token = _tools.set(
         [
             *(
-                _wrapped(ht, action_of(spec, ht.action), pipeline, spec.settle, ws)
+                _wrapped(ht, action_of(spec, ht.action), pipeline, spec.settle, ws, spec.contract)
                 for ht in spec.tools
             ),
             *looks,
@@ -229,24 +241,20 @@ async def _call(tool: Tool[Any], ctx: Any, args: Any) -> Any:
 def outside_enum(schema: Mapping[str, Any], args: Any) -> str:
     """The refusal for an argument whose value is not in the enum the schema gives it (a property,
     or the items of a list property); an empty string when every value is allowed."""
-    given = args.model_dump(mode="json") if isinstance(args, BaseModel) else dict(args)
-    for name, prop in (schema.get("properties") or {}).items():
-        if name not in given:
-            continue
-        value = given[name]
-        if prop.get("enum") is not None:
-            allowed, values = prop["enum"], [value]
-        elif (prop.get("items") or {}).get("enum") is not None and isinstance(value, list):
-            allowed, values = prop["items"]["enum"], value
-        else:
-            continue
-        if bad := [v for v in values if v not in allowed]:
-            shown = ", ".join(map(str, allowed[:40])) + (" ..." if len(allowed) > 40 else "")
-            return (
-                f"{name} {bad[0]!r} is not one of the values that exist now; nothing was run. "
-                f"Use one of: {shown}"
-            )
-    return ""
+    return check_arguments(schema, args).refusal
+
+
+def _setting(ctx: Any, name: str, default: Any) -> Any:
+    """A harness setting of the run, or ``default`` for a host whose settings lack it."""
+    return getattr(getattr(ctx, "settings", None), name, default)
+
+
+def _changes(
+    before: Sequence[Mapping[str, str]], after: Sequence[Mapping[str, str]]
+) -> list[Mapping[str, str]]:
+    """The contract items whose state or reason a call changed, as they stand after it."""
+    earlier = {row["key"]: (row["state"], row["reason"]) for row in before}
+    return [row for row in after if earlier.get(row["key"]) != (row["state"], row["reason"])]
 
 
 def _wrapped(
@@ -255,22 +263,38 @@ def _wrapped(
     pipeline: ActionPipeline,
     settle: Callable[[RunContext, Workspace], None] | None = None,
     ws: Workspace | None = None,
+    contract: Sequence[ContractItem] = (),
 ) -> Tool[Any]:
     """The tool with its call routed through ``pipeline.submit``: a queued or refused call
     returns the outcome to the agent instead of the tool's result. A call that does not defer
-    settles the deferred work first."""
+    settles the deferred work first, and a call waits for the derived objects it ``needs``.
+
+    With the run's ``push_progress`` setting, the answer of a call that ran carries the contract
+    items it changed (``contract``), so the agent need not ask for the contract status."""
 
     async def run(ctx: Any, args: Any) -> Any:
         if settle is not None and not ht.defers:
             await asyncio.to_thread(run_settle, settle, ctx, current_workspace())
+        stale: list[str] = []
+        derivations = current_derivations()
+        if ht.needs and derivations is not None:
+            stale = await derivations.ready(ht.needs)
+        fixed: list[tuple[str, Any, Any]] = []
         if ht.schema is not None:
             # the enum is built again from the workspace as it stands now, after the deferred work
             # is done (it may have made the value): a value that is not in it never reaches the tool
-            refused = outside_enum(ht.schema(current_workspace()), args)
-            if refused:
-                return {"error": refused}
+            checked = check_arguments(
+                ht.schema(current_workspace()),
+                args,
+                normalize=bool(_setting(ctx, "normalize_arguments", False)),
+            )
+            if checked.refusal:
+                return {"error": checked.refusal}
+            args, fixed = checked.args, checked.fixed
         if ht.precheck is not None and (refused := ht.precheck(args)):
             return {"error": refused}
+        push = bool(contract) and bool(_setting(ctx, "push_progress", False))
+        before = peek(contract, current_workspace()) if push else []
         box: list[Any] = []
 
         async def do() -> None:
@@ -284,7 +308,21 @@ def _wrapped(
         text = ht.describe(args) if ht.describe is not None else None
         outcome = await pipeline.submit(action, plain, Actor.agent, do, hint, text=text)
         if box:  # the tool ran: its own answer reaches the agent, a refusal included
-            return box[0]
+            answer = box[0]
+            if isinstance(answer, dict) and "error" not in answer:
+                extra: dict[str, Any] = {}
+                if fixed:
+                    extra["check"] = NORMALIZED
+                    extra["normalized"] = [
+                        {"argument": name, "given": given, "used": used}
+                        for name, given, used in fixed
+                    ]
+                if push and (changed := _changes(before, peek(contract, current_workspace()))):
+                    extra["contract"] = changed
+                if stale:
+                    extra["stale"] = stale
+                answer = {**answer, **extra} if extra else answer
+            return answer
         reason = pipeline.entries()[-1].reason
         if outcome is Outcome.queued:
             # a second call would put a second question to the researcher for the same action
@@ -441,6 +479,7 @@ def _builtins(
             _ReadArgs,
             read_object,
             memo=False,
+            read_only=spec.settle is None,  # two settles must never run at once
         ),
         Tool(
             "contract_status",
@@ -448,6 +487,7 @@ def _builtins(
             _NoArgs,
             contract_status,
             memo=False,
+            read_only=spec.settle is None,
         ),
         Tool(
             "cannot_repair",
@@ -683,16 +723,26 @@ def _emit_change(ctx: RunContext, before: ItemStatus | None, after: ItemStatus) 
     )
 
 
+#: The reason of an item whose check reads a derived object that is not computed yet.
+NOT_JUDGED = "not judged yet: code is still computing {names}"
+
+
 def refresh(
     ctx: RunContext,
     spec: "HarnessSpec",
     ws: Workspace,
     status: dict[str, ItemStatus],
     limited: Mapping[str, str] | None = None,
+    unjudged: Mapping[str, str] | None = None,
 ) -> dict[str, ItemStatus]:
     """Run every check; emit ``<engine_key>.item`` for each item whose state or reason changed.
-    A red item of ``limited`` (item key to the stage limit that ended it) keeps saying so."""
+    A red item of ``limited`` (item key to the stage limit that ended it) keeps saying so. An item
+    of ``unjudged`` (item key to the reason) is red with that reason, whatever its check says: it
+    reads a derived object that is not computed for the current workspace."""
     fresh = evaluate(spec.contract, ws, status)
+    for key, why in (unjudged or {}).items():
+        if key in fresh and fresh[key].state is not ItemState.needs_you:
+            fresh[key] = fresh[key].model_copy(update={"state": ItemState.red, "reason": why})
     for key, limit in (limited or {}).items():
         if key in fresh and fresh[key].state is ItemState.red:
             reason = _at_limit(fresh[key].reason, limit)
@@ -709,9 +759,57 @@ async def settled_refresh(
     status: dict[str, ItemStatus],
     limited: Mapping[str, str] | None = None,
 ) -> dict[str, ItemStatus]:
-    """``refresh`` once the deferred work is done, so the contract never reads what is still due."""
+    """``refresh`` once the deferred work is done, so the contract never reads what is still due.
+    Without units at once the derived objects the checks need are computed first; with them, an
+    item whose derived object is still being computed is not judged yet."""
     await _settle(ctx, spec, ws)
-    return refresh(ctx, spec, ws, status, limited)
+    return refresh(ctx, spec, ws, status, limited, await _unjudged(spec))
+
+
+async def _unjudged(spec: "HarnessSpec") -> dict[str, str]:
+    """The items whose check reads a derived object that is not computed for the current
+    workspace, with the reason each says."""
+    derivations = current_derivations()
+    needed = {name for item in spec.contract for name in item.needs}
+    if derivations is None or not needed:
+        return {}
+    if derivations.background:
+        waiting = (derivations.pending() | derivations.failed()) & needed
+    else:
+        waiting = set(await derivations.ready(sorted(needed)))
+    return {
+        item.key: NOT_JUDGED.format(names=", ".join(sorted(set(item.needs) & waiting)))
+        for item in spec.contract
+        if set(item.needs) & waiting
+    }
+
+
+#: The limit a stage that ran out of active time names for each item it leaves unmet.
+TIME_LIMIT = "the stage's time limit of {seconds:g} s of active time was reached"
+
+
+def _end_on_time(
+    ctx: RunContext,
+    state: HarnessState,
+    status: dict[str, ItemStatus],
+    pipeline: ActionPipeline,
+    seconds: float,
+    unjudged: Collection[str] = (),
+) -> None:
+    """Leave every red item that would get a task as a gap of the stage, as a token limit does:
+    the stage ends on its best output and says which limit ended it. An item of ``unjudged`` is
+    red because its derived object could not be computed, not for want of time: it is no gap."""
+    ended = TIME_LIMIT.format(seconds=seconds)
+    for key, now in list(status.items()):
+        if now.state is not ItemState.red or key in state.limited or key in state.waiting:
+            continue
+        if key in unjudged:
+            continue
+        state.limited[key] = ended
+        left = now.model_copy(update={"reason": _at_limit(now.reason, ended)})
+        _emit_change(ctx, now, left)
+        status[key] = left
+        pipeline.leave_gap(key, ended)
 
 
 async def work(
@@ -730,15 +828,59 @@ async def work(
     gets no further task.
 
     With a journal every step is saved, so a rerun after a pause or a restart continues: the
-    prelude does not run again, and an interrupted repair task resumes from its log."""
+    prelude does not run again, and an interrupted repair task resumes from its log.
+
+    The run's ``concurrency`` setting (1 by default) is how many units run at once: above 1 the
+    units of the prelude run by their reads and writes, the derived objects are computed in the
+    background, the calls by code of items that write different objects run together and the
+    reads of one agent turn run at once. With ``enforce_budgets`` the stage's ``Budgets`` hold:
+    past ``stage_s`` of active time no task starts and the red items stay gaps, a task ends after
+    ``task_s`` and a declared call with no limit of its own gets ``call_s``."""
     journal = journal or Journal(ctx, HarnessState(), persist=False)
+    concurrency = max(1, int(_setting(ctx, "concurrency", 1)))
+    enforce = bool(_setting(ctx, "enforce_budgets", False))
+    budgets = spec.budgets if enforce else None
+    clock = StageClock(ctx, journal.state.active_s)
+    derivations = Derivations(
+        ctx,
+        ws,
+        spec.derives,
+        spec.version,
+        background=concurrency > 1,
+        known=journal.state.derived,
+        save=journal.save,
+        model_wait_s=spec.budgets.call_s if spec.budgets is not None else None,
+    )
+    limit = call_limit.set(budgets.call_s if budgets is not None else None)
+    try:
+        with bound_workspace(ws), bound_derivations(derivations):
+            derivations.start()
+            try:
+                return await _work(
+                    ctx, spec, ws, pipeline, journal, concurrency, budgets, clock, derivations
+                )
+            finally:
+                await derivations.close()
+    finally:
+        call_limit.reset(limit)
+
+
+async def _work(
+    ctx: RunContext,
+    spec: "HarnessSpec",
+    ws: Workspace,
+    pipeline: ActionPipeline,
+    journal: Journal,
+    concurrency: int,
+    budgets: Any,
+    clock: StageClock,
+    derivations: Derivations,
+) -> dict[str, ItemStatus]:
     state = journal.state
     with bound_workspace(ws):
         if not state.prelude_done:
-            for prelude in spec.prelude:
-                # off the event loop, as a tool runs: a step may wait on a Platform call
-                with span(ctx, "prelude", getattr(prelude, "__name__", "prelude")):
-                    await asyncio.to_thread(prelude, ctx, ws)
+            # off the event loop, as a tool runs: a step may wait on a Platform call
+            await Scheduler(ctx, ws, concurrency).run(chain(spec.prelude))
             state.prelude_done = True
             journal.save()
         if spec.recover is not None:
@@ -752,7 +894,7 @@ async def work(
         def wrapped_now() -> list[Tool[Any]]:
             """The tools with the schemas the workspace gives them now."""
             return [
-                _wrapped(ht, action_of(spec, ht.action), pipeline, spec.settle, ws)
+                _wrapped(ht, action_of(spec, ht.action), pipeline, spec.settle, ws, spec.contract)
                 for ht in spec.tools
             ]
 
@@ -762,9 +904,21 @@ async def work(
         coded: dict[str, list[str]] = {}
         state.status = status
         journal.save()
+        last_waited: set[str] | None = None
         while ctx.settings.repair_enabled and not ctx.budget.exhausted:
             _release_answered(state, pipeline, status)
             _release_limited(state, status)
+            if budgets is not None and state.pending is None and clock.over(budgets.stage_s):
+                # a task cut by a pause runs to its end first: it may hold an action the
+                # researcher has just answered. An item red only while a derived object is
+                # computed is judged before any gap.
+                await derivations.settle_all()
+                status = await settled_refresh(ctx, spec, ws, status, state.limited)
+                unjudged = set(await _unjudged(spec))
+                _end_on_time(ctx, state, status, pipeline, budgets.stage_s, unjudged)
+                state.status = status
+                break
+            computing = derivations.pending()
             pending = state.pending
             if pending is not None:
                 # A task cut by a pause or a restart resumes first, whatever its items' states
@@ -779,9 +933,35 @@ async def work(
                     and s.key not in state.waiting
                     and s.key not in state.limited
                     and _ready(items[s.key], status)
+                    and not set(items[s.key].needs) & computing
                 ]
                 if not ready:
+                    if computing and computing != last_waited:
+                        # an item waits for a derived object: wait for it, then judge again
+                        last_waited = computing
+                        await derivations.ready(sorted(computing))
+                        status = await settled_refresh(ctx, spec, ws, status, state.limited)
+                        state.status = status
+                        journal.save()
+                        continue
                     break
+                batch = _code_batch(spec, ready, items, ws, coded) if concurrency > 1 else []
+                if len(batch) > 1:
+                    # calls by code whose tools write different objects run together
+                    if spec.before_item is not None:
+                        keys = [item.key for item, _ in batch]
+                        await asyncio.to_thread(spec.before_item, ctx, ws, keys)
+                    queued_by = await _by_code_together(
+                        ctx, spec, batch, status, ws, wrapped, pipeline, coded, concurrency
+                    )
+                    status = await settled_refresh(ctx, spec, ws, status, state.limited)
+                    for done_key, queued_actions in queued_by.items():
+                        if queued_actions and status[done_key].state is ItemState.red:
+                            state.waiting[done_key] = queued_actions
+                    state.status = status
+                    state.active_s = clock.active_s()
+                    journal.save()
+                    continue
                 # an item whose call code can make now goes first: it costs no agent turn, and a
                 # question that call puts to the researcher comes before the agent's long work
                 red = ready[0]
@@ -792,7 +972,11 @@ async def work(
                 key = items[red.key].outcome or red.key
             outcome = outcomes.get(key)
             members = _members(spec, key)
-            held = state.waiting.keys() | state.limited.keys()
+            held = (
+                state.waiting.keys()
+                | state.limited.keys()
+                | {m.key for m in members if set(m.needs) & computing}
+            )
             scope = _scope(members, status, held) if outcome else members
             if pending is None:
                 if spec.before_item is not None:
@@ -839,6 +1023,9 @@ async def work(
                     max_turns=pending.get("max_turns", spec.repair_turns),
                     max_tokens=pending["max_tokens"],
                 ),
+                time_limit_s=budgets.task_s if budgets is not None else None,
+                clock=clock.active_s,
+                parallel_reads=concurrency > 1,
             )
             spent = max(0, ctx.budget.used - pending["used_before"])
             called = {c.tool for c in result.trace.calls} - {*BUILTIN_TOOLS, "finish"}
@@ -907,8 +1094,76 @@ async def work(
                     m.key, m.plain_label, why, now.reason, cause, m.if_stuck, gap
                 )
             state.status = status
+            state.active_s = clock.active_s()
             journal.save()
+        if derivations.names:
+            # the hand-off reads every derived object: none stays due
+            await derivations.settle_all()
+            status = await settled_refresh(ctx, spec, ws, status, state.limited)
+            state.status = status
+        state.active_s = clock.active_s()
+        journal.save()
     return status
+
+
+def _code_batch(
+    spec: "HarnessSpec",
+    ready: Sequence[ItemStatus],
+    items: Mapping[str, ContractItem],
+    ws: Workspace,
+    coded: dict[str, list[str]],
+) -> list[tuple[ContractItem, frozenset[str]]]:
+    """The ready red items whose call by code can be made now, with the objects the tool of
+    each call writes (``HarnessTool.writes``), in the order of ``ready``; no two calls of the
+    batch write one object. The call of a tool that declares no writes runs alone, later."""
+    writes_of = {ht.tool.name: frozenset(ht.writes) for ht in spec.tools}
+    batch: list[tuple[ContractItem, frozenset[str]]] = []
+    objects: set[str] = set()
+    for row in ready:
+        item = items[row.key]
+        if not _code_ready(item, ws, row.reason, coded):
+            continue
+        made = item.by_code(ws) if item.by_code is not None else None
+        writes = writes_of.get(made[0], frozenset()) if made is not None else frozenset()
+        if not writes or writes & objects:
+            continue
+        objects |= writes
+        batch.append((item, writes))
+    return batch
+
+
+async def _by_code_together(
+    ctx: RunContext,
+    spec: "HarnessSpec",
+    batch: Sequence[tuple[ContractItem, frozenset[str]]],
+    status: dict[str, ItemStatus],
+    ws: Workspace,
+    tools: Sequence[Tool[Any]],
+    pipeline: ActionPipeline,
+    coded: dict[str, list[str]],
+    concurrency: int,
+) -> dict[str, list[str]]:
+    """Make the calls by code of ``batch`` as units that run at once (each writes the objects its
+    tool declares, so no two write one object); return the actions each queued, by item key."""
+    queued: dict[str, list[str]] = {}
+
+    async def make(item: ContractItem, _ctx: Any, _ws: Any) -> None:
+        found = await _call_by_code(ctx, item, status[item.key], ws, tools, pipeline, coded)
+        queued[item.key] = found or []
+
+    units = [
+        Unit(
+            "by_code",
+            f"by_code:{item.key}",
+            partial(make, item),
+            writes=writes,
+            item=item.key,
+        )
+        for item, writes in batch
+    ]
+    # each call emits its own span (``_call_by_code``)
+    await Scheduler(ctx, ws, concurrency, spans=False).run(units)
+    return queued
 
 
 async def _by_code_first(
@@ -1015,7 +1270,9 @@ async def _call_by_code(
 ) -> list[str] | None:
     """Make the call the item names for itself (``ContractItem.by_code``) instead of starting an
     agent task. ``None`` when no call was made; else the actions this call queued for the away
-    researcher. A call that fails leaves the item red, and the item gets its agent task."""
+    researcher: only those of entries this call made, so a call that runs beside another of the
+    same action never takes that one's question for its own. A call that fails leaves the item
+    red, and the item gets its agent task."""
     if item.by_code is None:
         return None
     earlier = coded.setdefault(item.key, [])
@@ -1030,16 +1287,23 @@ async def _call_by_code(
         raise SpecError(f"item {item.key!r} makes its call with {name!r}, which is not a tool")
     earlier.append(red.reason)
     before = len(pipeline.entries())
-    with span(ctx, "by_code", name, item=item.key) as timer:
-        try:
-            await tool.run(ctx, args)
-        except RunInterrupted:
-            raise
-        except Exception as exc:  # noqa: BLE001 - the item stays red and its agent task reads why
-            logger.warning("%s: the call %s failed: %s", item.key, name, scrub(f"{exc!r}"))
-            timer.result = "rejected"
-            return []
-    return sorted({e.action for e in pipeline.entries()[before:] if e.outcome is Outcome.queued})
+    owner = object()
+    owning = entry_owner.set(owner)
+    try:
+        with span(ctx, "by_code", name, item=item.key) as timer:
+            try:
+                await tool.run(ctx, args)
+            except RunInterrupted:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the item stays red; its agent task reads why
+                logger.warning("%s: the call %s failed: %s", item.key, name, scrub(f"{exc!r}"))
+                timer.result = "rejected"
+                return []
+    finally:
+        entry_owner.reset(owning)
+    return sorted(
+        {e.action for e in pipeline.entries_of(owner, before) if e.outcome is Outcome.queued}
+    )
 
 
 def _release_answered(
