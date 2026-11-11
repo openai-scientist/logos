@@ -1,0 +1,418 @@
+"""Questions to the researcher as scheduled work: built by code, checked before they are asked,
+asked one at a time through the run's one gate, and never a reason for the rest of the stage to
+stand still.
+
+A stage declares each question once (``Question``): ``build(ws)`` writes it from the workspace
+(its topic label, words, options and recommended option) or returns ``None`` while what it needs is
+missing, and ``on_answer(ws, answer)`` is the code that writes the answer into the workspace. The
+objects it writes are its ``feeds``: the work that reads them waits for the answer, and no other
+work does.
+
+Before a question reaches the researcher, code checks it against the rules of the frame
+(``FRAME``) and the question's own ``rules``. A question that breaks one is never asked: it is
+recorded as refused and built again after the next change of the workspace.
+
+A question may have a ``reword``: a model call that writes it in plainer words for a beginner. It
+starts as soon as the question is built and is never waited for: when the question's turn at the
+gate comes and the call has not ended, or its words break a rule of the frame, the question goes
+out in the words of code.
+
+``Questions`` is the queue of one work step. Ready questions are asked in this order: the one that
+holds back the most contract items, then a question about the science (``science``), then the
+one that was ready first. With ``background`` the queue asks from its own task while the repair
+loop goes on; without it the loop asks every ready question itself before its next unit of work,
+which is the order of a run where questions were asked inside the work. Each answer is kept in the
+journal, so a rerun after a pause neither asks again nor writes the answer twice.
+
+Compared with open-source designs: LangGraph's ``interrupt()`` stops a graph at a node until a
+person answers; Temporal's signals let a workflow take an answer while it keeps running. The queue
+takes the second: a question is a unit of work like any other, and only its readers wait.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import inspect
+import json
+import logging
+import time
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any
+
+from ..context import OTHER_OPTION, Answer, AskOption
+from ..redact import scrub
+from .contract import Workspace, current_unit
+from .rules import HarnessRule, violations
+from .timing import emit_span
+
+if TYPE_CHECKING:
+    from .journal import Journal
+
+logger = logging.getLogger("logos_engine.harness")
+
+#: The most characters of a question's topic label.
+HEADER_MAX = 12
+#: The fewest and the most options of a question's own; the run adds the option to type an answer.
+OPTIONS_MIN, OPTIONS_MAX = 2, 3
+#: Why a question was put, when its ``Ask`` says nothing.
+WHY = "This decision is yours, so the run does not take it for you."
+
+
+@dataclass(frozen=True)
+class Ask:
+    """A question as the researcher sees it."""
+
+    header: str  # a topic label of at most ``HEADER_MAX`` characters
+    text: str
+    options: tuple[AskOption, ...]
+    recommended: str  # the id of the option code suggests; it comes first
+    why: str = ""
+
+
+@dataclass(frozen=True)
+class Question:
+    """One question of a stage; see the module docstring."""
+
+    key: str
+    build: Callable[[Workspace], Ask | None]
+    #: Writes the answer into the workspace; a coroutine function is awaited, any other function
+    #: runs on a worker thread.
+    on_answer: Callable[[Workspace, Answer], Any]
+    #: Rules of the question beyond the frame, checked on its ``Ask``.
+    rules: Sequence[HarnessRule] = ()
+    #: The objects ``on_answer`` writes.
+    feeds: tuple[str, ...] = ()
+    #: A question about the science goes before a question about anything else.
+    science: bool = False
+    #: Rewrites the question in plainer words: (ctx, ask) -> ask. Optional and never waited for.
+    reword: Callable[[Any, Ask], Awaitable[Ask]] | None = None
+
+
+def _no_words(ask: Ask) -> str | None:
+    return None if ask.text.strip() else "the question has no words"
+
+
+def _header(ask: Ask) -> str | None:
+    label = ask.header.strip()
+    if not label:
+        return "the question has no topic label"
+    if len(label) > HEADER_MAX:
+        return f"the topic label {label!r} has {len(label)} characters, more than {HEADER_MAX}"
+    return None
+
+
+def _count(ask: Ask) -> str | None:
+    n = len(ask.options)
+    if OPTIONS_MIN <= n <= OPTIONS_MAX:
+        return None
+    return f"the question has {n} options of its own, not {OPTIONS_MIN} to {OPTIONS_MAX}"
+
+
+def _ids(ask: Ask) -> str | None:
+    ids = [o.id for o in ask.options]
+    if len(set(ids)) != len(ids):
+        return "two options share an id"
+    if OTHER_OPTION.id in ids:
+        return f"an option has the id {OTHER_OPTION.id!r}, which the run adds itself"
+    return None
+
+
+def _described(ask: Ask) -> str | None:
+    bare = [o.label for o in ask.options if not o.description.strip()]
+    return f"these options do not say what picking them does: {', '.join(bare)}" if bare else None
+
+
+def _recommended_first(ask: Ask) -> str | None:
+    if not ask.options or ask.options[0].id != ask.recommended:
+        return f"the recommended option {ask.recommended!r} is not the first option"
+    return None
+
+
+#: The frame every question passes before it is asked.
+FRAME: tuple[HarnessRule, ...] = (
+    HarnessRule("A question has words.", _no_words, "Write the question."),
+    HarnessRule(
+        f"A question has a topic label of at most {HEADER_MAX} characters.",
+        _header,
+        f"Give a topic label of 1 to {HEADER_MAX} characters.",
+    ),
+    HarnessRule(
+        f"A question offers {OPTIONS_MIN} or {OPTIONS_MAX} options of its own; with the option to "
+        f"type an answer the researcher sees at most {OPTIONS_MAX + 1}.",
+        _count,
+        "Offer two or three options.",
+    ),
+    HarnessRule(
+        "The options have distinct ids.", _ids, "Give each option its own id, never 'other'."
+    ),
+    HarnessRule("Every option says what picking it does.", _described, "Describe every option."),
+    HarnessRule(
+        "The recommended option comes first.", _recommended_first, "Put the suggestion first."
+    ),
+)
+
+
+def problems(ask: Ask, rules: Sequence[HarnessRule] = ()) -> list[str]:
+    """What is wrong with ``ask`` by the frame and by ``rules``; empty when it may be asked."""
+    return [problem for _, problem in violations((*FRAME, *rules), ask)]
+
+
+def _digest(ask: Ask) -> str:
+    text = json.dumps(
+        [ask.header, ask.text, [o.model_dump() for o in ask.options], ask.recommended],
+        sort_keys=True,
+    )
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+_queue: ContextVar[Questions | None] = ContextVar("harness_questions", default=None)
+
+
+def current_questions() -> Questions | None:
+    """The question queue of the running work step, or ``None`` outside one."""
+    return _queue.get()
+
+
+@contextmanager
+def bound_questions(queue: Questions) -> Iterator[None]:
+    token = _queue.set(queue)
+    try:
+        yield
+    finally:
+        _queue.reset(token)
+
+
+class Questions:
+    """The question queue of one work step; see the module docstring."""
+
+    def __init__(
+        self,
+        ctx: Any,
+        ws: Workspace,
+        questions: Sequence[Question],
+        journal: Journal,
+        *,
+        background: bool = False,
+        blocks: Callable[[Question], int] = lambda q: 0,
+    ) -> None:
+        self._ctx = ctx
+        self._ws = ws
+        self.journal = journal
+        self._questions: dict[str, Question] = {}
+        self.background = background
+        self._blocks = blocks
+        self._order: dict[str, int] = {}  # the order in which questions were first ready
+        self._refused: dict[str, str] = {}  # key to the digest of the broken question refused
+        self._rewording: dict[str, tuple[str, asyncio.Task[Ask]]] = {}
+        self._open: str | None = None
+        self._lock = asyncio.Lock()  # one question at the gate at a time
+        self._wake = asyncio.Event()
+        self._serving: asyncio.Task[None] | None = None
+        self._stop_watch: Callable[[], None] | None = None
+        self._error: BaseException | None = None
+        #: The keys of the questions asked by this process, in order.
+        self.asked: list[str] = []
+        for question in questions:
+            self.add(question)
+
+    def add(self, question: Question) -> None:
+        """Queue ``question``; a key already queued or answered is not queued twice."""
+        if question.key not in self._questions:
+            self._questions[question.key] = question
+            self._wake.set()
+
+    def answered(self, key: str) -> bool:
+        return key in self.journal.state.answered
+
+    def _ready(self) -> list[tuple[Question, Ask]]:
+        """The questions that can be asked now, in the order they are asked."""
+        found: list[tuple[Question, Ask]] = []
+        for question in self._questions.values():
+            if self.answered(question.key) or question.key == self._open:
+                continue
+            try:
+                ask = question.build(self._ws)
+            except Exception as exc:  # noqa: BLE001 - a question that cannot be built waits
+                logger.warning("question %s: build failed: %s", question.key, scrub(f"{exc!r}"))
+                continue
+            if ask is None:
+                continue
+            if found_problems := problems(ask, question.rules):
+                self._refuse(question, ask, found_problems)
+                continue
+            self._order.setdefault(question.key, len(self._order))
+            self._start_reword(question, ask)
+            found.append((question, ask))
+        found.sort(key=lambda qa: (-self._blocks(qa[0]), not qa[0].science, self._order[qa[0].key]))
+        return found
+
+    def _refuse(self, question: Question, ask: Ask, found: list[str]) -> None:
+        """Record once that a built question broke a rule and was not asked."""
+        digest = _digest(ask)
+        if self._refused.get(question.key) == digest:
+            return
+        self._refused[question.key] = digest
+        logger.warning("question %s not asked: %s", question.key, "; ".join(found))
+        emit_span(self._ctx, "question", question.key, 0, result="rejected")
+
+    def held(self) -> set[str]:
+        """The objects that a question that is open or ready will write: their readers wait."""
+        keys = {q.key for q, _ in self._ready()}
+        if self._open is not None:
+            keys.add(self._open)
+        return {name for key in keys for name in self._questions[key].feeds}
+
+    def busy(self) -> bool:
+        """True while a question is open or ready to be asked."""
+        return self._open is not None or bool(self._ready())
+
+    def _start_reword(self, question: Question, ask: Ask) -> None:
+        if question.reword is None:
+            return
+        digest = _digest(ask)
+        running = self._rewording.get(question.key)
+        if running is not None and running[0] == digest:
+            return
+        if running is not None:
+            running[1].cancel()
+        self._rewording[question.key] = (
+            digest,
+            asyncio.ensure_future(question.reword(self._ctx, ask)),
+        )
+
+    def _worded(self, question: Question, ask: Ask) -> tuple[Ask, bool]:
+        """The question as it goes out: the plainer words when their call has ended with words
+        that pass the frame, else the words of code. True when the plainer words are used."""
+        running = self._rewording.pop(question.key, None)
+        if running is None:
+            return ask, False
+        digest, task = running
+        if digest != _digest(ask) or not task.done():
+            task.cancel()  # never waited for
+            return ask, False
+        if task.cancelled() or task.exception() is not None:
+            return ask, False
+        worded = task.result()
+        # the plainer words may change the words and the labels, never the choice offered
+        same_choice = [o.id for o in worded.options] == [o.id for o in ask.options]
+        if not same_choice or worded.recommended != ask.recommended or problems(worded):
+            return ask, False
+        return replace(worded, header=worded.header or ask.header), True
+
+    async def ask_one(self) -> bool:
+        """Ask the first ready question and write its answer; False when none is ready."""
+        async with self._lock:
+            ready = self._ready()
+            if not ready:
+                return False
+            question, ask = ready[0]
+            shown, reworded = self._worded(question, ask)
+            self._open = question.key
+            started = time.monotonic()
+            try:
+                answer = await self._ctx.ask_async(
+                    shown.text,
+                    list(shown.options),
+                    shown.recommended,
+                    shown.why or ask.why or WHY,
+                    counted=False,
+                    header=shown.header,
+                )
+                token = current_unit.set(f"question:{question.key}")
+                try:
+                    if inspect.iscoroutinefunction(question.on_answer):
+                        await question.on_answer(self._ws, answer)
+                    else:
+                        await asyncio.to_thread(question.on_answer, self._ws, answer)
+                finally:
+                    current_unit.reset(token)
+                with self.journal.changing() as state:
+                    state.answered[question.key] = {
+                        "option": answer.option_id,
+                        "text": answer.text,
+                        "by": answer.by,
+                        "question": shown.text,
+                        **({"original": ask.text} if reworded else {}),
+                    }
+                self.asked.append(question.key)
+            finally:
+                self._open = None
+                emit_span(
+                    self._ctx,
+                    "question",
+                    question.key,
+                    round((time.monotonic() - started) * 1000),
+                    result="accepted" if reworded or question.reword is None else "fallback",
+                )
+            return True
+
+    async def ask_all(self) -> int:
+        """Ask every ready question, one after another; return how many were asked."""
+        asked = 0
+        while await self.ask_one():
+            asked += 1
+        return asked
+
+    def start(self) -> None:
+        """With ``background``, ask from a task of the queue's own from now on; a question that
+        becomes ready after a put is asked without the loop asking for it."""
+        if not self.background or self._serving is not None:
+            return
+        loop = asyncio.get_running_loop()
+        self._stop_watch = self._ws.watch(lambda _name: loop.call_soon_threadsafe(self._wake.set))
+        self._serving = asyncio.ensure_future(self._serve())
+
+    async def _serve(self) -> None:
+        try:
+            while True:
+                self._wake.clear()
+                if not await self.ask_one():
+                    await self._wake.wait()
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:  # a pause at the gate, or an answer code could not write
+            self._error = exc
+
+    def check(self) -> None:
+        """Raise what ended the background asking (a pause at the gate, a failed answer), so the
+        step stops as it would had it asked itself."""
+        if self._error is not None:
+            raise self._error
+
+    async def settle(self) -> int:
+        """Ask every question that is ready now, the one at the gate included, and return when
+        none is left open or ready."""
+        self.check()
+        return await self.ask_all()
+
+    async def close(self) -> None:
+        """Stop asking from the background and drop the rewrites still running. A question at the
+        gate keeps the gate: a stop cancels it with the step."""
+        if self._stop_watch is not None:
+            self._stop_watch()
+        if self._serving is not None:
+            self._serving.cancel()
+            try:
+                await self._serving
+            except asyncio.CancelledError:
+                pass
+            self._serving = None
+        for _, task in self._rewording.values():
+            task.cancel()
+        self._rewording.clear()
+
+
+__all__ = [
+    "FRAME",
+    "HEADER_MAX",
+    "Ask",
+    "Question",
+    "Questions",
+    "bound_questions",
+    "current_questions",
+    "problems",
+]

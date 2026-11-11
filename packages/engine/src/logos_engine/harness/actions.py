@@ -168,7 +168,7 @@ Reword = Callable[[str, list[AskOption], str], Awaitable[tuple[str, list[AskOpti
 _OPTIONS = [AskOption(id=APPROVE, label="Approve"), AskOption(id=REJECT, label="Reject")]
 #: The options of a question whose checkpoint has a header: each says what picking it does, and the
 #: approval, which the agent proposes, comes first and marked.
-_FRAMED_OPTIONS = [
+FRAMED_OPTIONS = [
     AskOption(
         id=APPROVE,
         label="Approve (recommended)",
@@ -253,6 +253,10 @@ class ActionPipeline:
     def entries(self) -> list[DecisionEntry]:
         return list(self._entries)
 
+    def checkpoint(self, action: str) -> Checkpoint | None:
+        """The words of the questions about ``action``, or ``None`` when it has none."""
+        return self._checkpoints.get(action)
+
     def entries_of(self, owner: object, since: int = 0) -> list[DecisionEntry]:
         """The entries from index ``since`` on that were recorded while ``entry_owner`` was
         ``owner``."""
@@ -272,16 +276,23 @@ class ActionPipeline:
         hint: Level | None = None,
         blocks: Sequence[str] = (),
         text: str | None = None,
+        *,
+        later: bool = False,
+        on_queued: Callable[[InboxItem], None] | None = None,
+        answer: Answer | None = None,
     ) -> Outcome:
         """Guards first: a refusal is logged and ``run`` is not called. Then by level: ``auto``
         runs; ``do_then_review`` runs and adds a review item; ``must_ask`` asks the present
         researcher (only ``approve`` runs it) or queues a question while the researcher is away.
         A user actor is the one asking, so ``must_ask`` does not stop it. ``text`` is the call in
-        plain words for the researcher; without it they see the action and its arguments."""
+        plain words for the researcher; without it they see the action and its arguments.
+
+        ``later`` queues the question of a ``must_ask`` call as if the researcher were away, so
+        the agent goes on; ``on_queued`` gets the inbox item of a queued question. ``answer`` is
+        the researcher's answer to such a question, given later: the call is not asked again and
+        runs only when the answer approves it."""
         level = effective_level(action, self._policy, self._stage_key, hint)
-        chosen = ""
         note = floor_note(action, self._policy)
-        by = "researcher" if actor is Actor.user else "agent"
         proposal = text or describe(action, args)
         for guard in self._guards:
             reason = guard(action, args)
@@ -301,13 +312,21 @@ class ActionPipeline:
                     "again; call finish",
                     proposal=proposal,
                 )
+            if answer is not None:  # answered later: not asked again
+                if answer.option_id != APPROVE:
+                    return self._not_approved(action, level, args, actor, proposal, answer)
+                return await self._run(
+                    action, level, args, actor, run, blocks, text, proposal, note, answer
+                )
             notes = await self._before_ask(action) if self._before_ask is not None else ""
             if self._send_back is not None and (returned := self._send_back(action)):
                 return self._finish(
                     action, level, args, actor, Outcome.refused, returned, proposal=proposal
                 )
-            if self._policy.presence is Presence.away:
-                self._add_item(InboxKind.question, action, args, blocks, text, notes)
+            if self._policy.presence is Presence.away or later:
+                item = self._add_item(InboxKind.question, action, args, blocks, text, notes)
+                if on_queued is not None:
+                    on_queued(item)
                 return self._finish(
                     action,
                     level,
@@ -322,7 +341,7 @@ class ActionPipeline:
             try:
                 header = self._header(action)
                 question = self._question(action, args, text, asking=True, notes=notes)
-                options = _FRAMED_OPTIONS if header else _OPTIONS
+                options = FRAMED_OPTIONS if header else _OPTIONS
                 if header and self._reword is not None:
                     worded, options = await self._reword(question, options, header)
                     if worded != question:
@@ -339,28 +358,63 @@ class ActionPipeline:
             finally:
                 _pipeline_asking.reset(asking)
             if answer.option_id != APPROVE:
-                typed = answer.text.strip()
-                reason = (
-                    f'{NOT_APPROVED} this and wrote: "{typed}". Change your call to follow '
-                    "these words and call again"
-                    if typed
-                    else f"{NOT_APPROVED} this"
-                )
-                return self._finish(
-                    action,
-                    level,
-                    args,
-                    actor,
-                    Outcome.refused,
-                    reason,
-                    typed,
-                    proposal=proposal,
-                    options=_OPTIONS,
-                    chosen=answer.option_id,
-                    answered_by=answer.by,
-                )
-            chosen = answer.option_id
-            by = answer.by
+                return self._not_approved(action, level, args, actor, proposal, answer)
+            return await self._run(
+                action, level, args, actor, run, blocks, text, proposal, note, answer
+            )
+        return await self._run(action, level, args, actor, run, blocks, text, proposal, note, None)
+
+    def _not_approved(
+        self,
+        action: ActionType,
+        level: Level,
+        args: dict[str, Any],
+        actor: Actor,
+        proposal: str,
+        answer: Answer,
+    ) -> Outcome:
+        typed = answer.text.strip()
+        reason = (
+            f'{NOT_APPROVED} this and wrote: "{typed}". Change your call to follow '
+            "these words and call again"
+            if typed
+            else f"{NOT_APPROVED} this"
+        )
+        return self._finish(
+            action,
+            level,
+            args,
+            actor,
+            Outcome.refused,
+            reason,
+            typed,
+            proposal=proposal,
+            options=_OPTIONS,
+            chosen=answer.option_id,
+            answered_by=answer.by,
+        )
+
+    def resolve(self, item_id: str) -> None:
+        """Take the question ``item_id`` out of the inbox: the researcher has answered it."""
+        self._inbox[:] = [item for item in self._inbox if item.id != item_id]
+        self._save()
+
+    async def _run(
+        self,
+        action: ActionType,
+        level: Level,
+        args: dict[str, Any],
+        actor: Actor,
+        run: Callable[[], Awaitable[Any]],
+        blocks: Sequence[str],
+        text: str | None,
+        proposal: str,
+        note: str,
+        answer: Answer | None,
+    ) -> Outcome:
+        """Run an action that may run: approved by ``answer``, or needing no answer (``None``)."""
+        chosen = answer.option_id if answer is not None else ""
+        by = answer.by if answer is not None else ("researcher" if actor is Actor.user else "agent")
         mark = self._ws.put_mark()
         token = _answered_by.set(by)
         try:
@@ -486,7 +540,7 @@ class ActionPipeline:
         blocks: Sequence[str],
         text: str | None = None,
         notes: str = "",
-    ) -> None:
+    ) -> InboxItem:
         asking = kind is InboxKind.question
         item = InboxItem(
             id=self._next_id(),
@@ -504,6 +558,7 @@ class ActionPipeline:
             blocks=list(blocks),
         )
         self._publish(item)
+        return item
 
     def _why_asked(self, action: ActionType) -> str:
         if not self._policy_chosen:
@@ -603,7 +658,10 @@ class ActionPipeline:
             self._journal.save()
 
     def _next_id(self) -> str:
-        return f"{self._stage_key}-inbox-{len(self._inbox) + 1}"
+        # an answered question leaves the inbox, so the next id counts past the highest one
+        numbers = [len(self._inbox)]
+        numbers += [int(n) for i in self._inbox if (n := i.id.rpartition("-")[2]).isdigit()]
+        return f"{self._stage_key}-inbox-{max(numbers) + 1}"
 
     def _publish(self, item: InboxItem) -> None:
         self._inbox.append(item)

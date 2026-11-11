@@ -38,6 +38,7 @@ from typing import Any
 
 from logos_engine.agent import AgentResult, Finish, _blocking, _emit_quietly, run_call
 from logos_engine.framing import RULE
+from logos_engine.harness.rules import HarnessRule
 from logos_engine.harness.timing import emit_span
 from logos_engine.harness.tool_rules import ACCEPTED, ToolRule, describe, violations
 from logos_engine.provider import CallDeadline, ProviderError, ServiceUnavailable
@@ -68,7 +69,7 @@ class CallSpec:
     its time limit and whether the stage goes on when the provider fails (``optional``)."""
 
     name: str
-    rules: Sequence[ToolRule]
+    rules: Sequence[ToolRule | HarnessRule]
     fallback: str  # what code does when no answer passes, in one sentence
     timeout_s: float | None = None
     #: True: a provider outage ends in the words of code, as a rejected answer does. False: the
