@@ -1,8 +1,8 @@
 """The answers that only confirm what the stage suggests: that a word read as missing means no
 answer in a column, that a key column means what its row says, that ordered labels take the numbers
-proposed for them. Code asks them on one card instead of one question each, and records every
-answer with the sha256 of the primary file, so a later run of the project on the same file reuses
-it and a run on another file asks again."""
+proposed for them. Code asks them on cards of a few lines instead of one question each, and records
+every answer with the sha256 of the primary file, so a later run of the project on the same file
+reuses it and a run on another file asks again."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from logos_engine.context import AskOption
 from logos_engine.harness import Actor, Workspace
 
 from logos_dataset import orders, words
-from logos_dataset.workspace import PRIMARY, dictionary_of, put, sources_of
+from logos_dataset.workspace import PRIMARY, dictionary_of, put, short_list, sources_of
 
 OBJECT = "confirmations"
 HEADER = "Confirm"
@@ -23,6 +23,8 @@ KEEP_ALL = "keep_all"
 ONE_BY_ONE = "one_by_one"
 #: Fewer agree-only questions than this are asked by their own tools.
 GROUP_MIN = 2
+#: The lines of one card: more go on the next card, so no card is a long list.
+MAX_LINES = 4
 
 
 def _sha(ws: Workspace) -> str:
@@ -102,6 +104,7 @@ def _apply(ws: Workspace, item: dict[str, Any]) -> None:
             if row["column"] == item["column"]:
                 row = {
                     **row,
+                    "meaning": item["answer"]["meaning"],
                     "key_confirmed": True,
                     "source_marks": {**row["source_marks"], "meaning": "researcher"},
                 }
@@ -139,32 +142,66 @@ def _prior(ctx: Any, ws: Workspace) -> dict[str, dict[str, Any]]:
     return found
 
 
+def _reusable(item: dict[str, Any], given: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The suggestion as the earlier answer settles it, or None when that answer does not. A key
+    keeps the meaning the researcher confirmed, whatever words a model wrote this time; any other
+    answer counts only when it says the same."""
+    if given is None:
+        return None
+    if item["kind"] == "key_meaning":
+        return {**item, "answer": given["answer"], "at": given["at"]}
+    return {**item, "at": given["at"]} if given["answer"] == item["answer"] else None
+
+
+def _cards(items: list[dict[str, Any]]) -> list[list[tuple[str, list[dict[str, Any]]]]]:
+    """The cards to ask: one line per word read as missing whatever its columns, one per other
+    suggestion, at most ``MAX_LINES`` lines a card."""
+    lines: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+    for item in items:
+        name = f"word:{item['answer']['word']}" if item["kind"] == "na_word" else _key(item)
+        lines.setdefault(name, (item["line"], []))[1].append(item)
+    out = []
+    for line, members in lines.values():
+        if len(members) > 1:
+            word = members[0]["answer"]["word"]
+            columns = short_list([m["column"] for m in members])
+            line = f"the word {word!r} means no answer in {len(members)} columns ({columns})"
+        out.append((line, members))
+    return [out[i : i + MAX_LINES] for i in range(0, len(out), MAX_LINES)]
+
+
 def settle(ctx: Any, ws: Workspace) -> None:
     """Reuse the answers an earlier run gave on the same file for the same suggestion; then, when
-    at least ``GROUP_MIN`` suggestions not asked before still wait, ask them on one card. Keeping
-    them all applies every answer; one by one leaves each to the tool that asks it alone."""
+    at least ``GROUP_MIN`` suggestions not asked before still wait, ask them on cards of at most
+    ``MAX_LINES`` lines. Keeping them all applies every answer of the card; one by one leaves each
+    to the tool that asks it alone."""
     items = pending(ws)
     if not items:
         return
     now = datetime.now(UTC).date().isoformat()
     prior = _prior(ctx, ws)
-    reused = []
-    for item in items:
-        given = prior.get(_key(item))
-        if given is not None and given["answer"] == item["answer"]:
-            _apply(ws, item)
-            reused.append({**item, "at": given["at"]})
+    reused = [r for i in items if (r := _reusable(i, prior.get(_key(i)))) is not None]
+    for item in reused:
+        _apply(ws, item)
     if reused:
         _record(ws, reused, now, earlier=True)
     asked = set(recorded(ws)["asked"])
     left = [i for i in pending(ws) if _key(i) not in asked]
     if len(left) < GROUP_MIN:
         return
+    for card in _cards(left):
+        _ask_card(ctx, ws, card, now)
+
+
+def _ask_card(
+    ctx: Any, ws: Workspace, card: list[tuple[str, list[dict[str, Any]]]], now: str
+) -> None:
+    left = [m for _, members in card for m in members]
     held = recorded(ws)
     put(ws, OBJECT, {**held, "asked": [*held["asked"], *(_key(i) for i in left)]}, Actor.code)
     answer = ctx.ask(
         "Keep these readings of your data? Each one only confirms what the stage suggests:\n"
-        + "\n".join(f"- {i['line']}" for i in left),
+        + "\n".join(f"- {line}" for line, _ in card),
         [
             AskOption(
                 id=KEEP_ALL,

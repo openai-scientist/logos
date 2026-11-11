@@ -146,3 +146,47 @@ def test_a_single_suggestion_is_left_to_its_own_question(tmp_path):
     assert [p["kind"] for p in confirmations.pending(ws)] == ["key_meaning"]
     confirmations.settle(ctx, ws)
     assert ctx.ask.cards == [] and not _key_confirmed(ws)
+
+
+def test_a_key_is_not_asked_again_when_a_model_words_its_meaning_otherwise(tmp_path, first):
+    ctx, ws = first
+    ctx.ask = Asker(confirmations.KEEP_ALL)
+    confirmations.settle(ctx, ws)
+    prior = [c.model_dump(mode="json") for c in handoff.build_snapshot(ws).confirmations]
+    confirmed = next(c["answer"]["meaning"] for c in prior if c["kind"] == "key_meaning")
+
+    later_ctx, later = _run(tmp_path / "later", _primary(), prior)
+    reworded = [
+        {**r, "meaning": "a unique respondent id"} if r["column"] == "ResponseId" else r
+        for r in dictionary_of(later)
+    ]
+    put(later, "dictionary", reworded)
+    assert confirmed != "a unique respondent id"
+    later_ctx.ask = Asker(confirmations.ONE_BY_ONE)
+    confirmations.settle(later_ctx, later)
+    assert later_ctx.ask.cards == []
+    assert _key_confirmed(later)
+    row = next(r for r in dictionary_of(later) if r["column"] == "ResponseId")
+    assert row["meaning"] == confirmed  # the words the researcher confirmed, not the new ones
+
+
+def _item(kind, column, answer, line):
+    return {"kind": kind, "column": column, "answer": answer, "line": line}
+
+
+def test_a_card_holds_at_most_four_lines_and_one_word_is_one_line(tmp_path, monkeypatch):
+    ctx, ws = prepared(tmp_path)
+    na = [
+        _item("na_word", f"Q{i}", {"word": "NA", "answer": "missing"}, f"Q{i}: the word 'NA'")
+        for i in range(25)
+    ]
+    keys = [_item("key_meaning", f"K{i}", {"meaning": "an id"}, f"K{i} is a key") for i in range(4)]
+    monkeypatch.setattr(confirmations, "pending", lambda _ws: [*na, *keys])
+    monkeypatch.setattr(confirmations, "_apply", lambda *_: None)
+    ctx.ask = Asker(confirmations.KEEP_ALL)
+    confirmations.settle(ctx, ws)
+    shown = [[x for x in c["question"].splitlines() if x.startswith("- ")] for c in ctx.ask.cards]
+    assert [len(lines) for lines in shown] == [4, 1]
+    assert shown[0][0].startswith("- the word 'NA' means no answer in 25 columns (Q0, Q1")
+    assert all(c["header"] == confirmations.HEADER for c in ctx.ask.cards)
+    assert len(confirmations.recorded(ws)["answers"]) == 29  # every suggestion of both cards
