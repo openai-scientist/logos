@@ -408,6 +408,10 @@ _ROBINSON = "Framework to identify research gaps from systematic reviews (Robins
 _ROBINSON_SOURCE = "https://doi.org/10.1016/j.jclinepi.2011.06.009"
 _PECO = "PECO framework (Morgan 2018), adapted"
 _PECO_SOURCE = "https://pmc.ncbi.nlm.nih.gov/articles/PMC6908441/"
+_PLATT = "Strong inference (Platt 1964), adapted"
+_PLATT_SOURCE = "https://doi.org/10.1126/science.146.3642.347"
+_GELMAN_CARLIN = "Design calculations: type S and type M errors (Gelman and Carlin 2014), adapted"
+_GELMAN_CARLIN_SOURCE = "https://doi.org/10.1177/1745691614551642"
 
 METHOD_CARDS = (
     # Garritty 2024 recommendations 1, 2 and 3.3, and "allow for changes to the protocol".
@@ -1069,6 +1073,64 @@ METHOD_CARDS = (
             "logos_hypothesis.handoff:build_hypothesis_set",
         ),
     ),
+    # Platt 1964, strong inference: devise alternative hypotheses, devise the experiment that
+    # excludes some of them, carry it out.
+    MethodCard(
+        "selected_set",
+        _PLATT,
+        _PLATT_SOURCE,
+        (
+            Requirement(
+                "Devise alternative hypotheses for each hypothesis.",
+                "must",
+                "check",
+                "evidence.rivals:entry_problems",
+            ),
+            Requirement(
+                "Devise the observation that would exclude one or more of them.",
+                "must",
+                "check",
+                "evidence.rivals:distinguish",
+            ),
+            Requirement(
+                "Carry out that observation to get a clean result.",
+                "should",
+                "different",
+                "the check runs on the exploration rows only and is logged as a scan; the "
+                "confirmation rows decide in the execution stage, and this stage names no rival "
+                "as right",
+            ),
+        ),
+        roadmap="identifiability",
+        consumers=(
+            "wire:hypothesis.set/v1.hypotheses",
+            "logos_hypothesis.review:reviewed",
+        ),
+    ),
+    # Gelman and Carlin 2014: design calculations from an effect size taken from outside the data.
+    MethodCard(
+        "selected_set",
+        _GELMAN_CARLIN,
+        _GELMAN_CARLIN_SOURCE,
+        (
+            Requirement(
+                "Compute the power, the chance of the wrong sign and the exaggeration of a "
+                "significant estimate at a plausible effect.",
+                "should",
+                "check",
+                "evidence.stakes:sign_and_size_errors",
+            ),
+            Requirement(
+                "Take the plausible effect from outside the data, never from the noisy estimate "
+                "the test will read.",
+                "must",
+                "check",
+                "evidence.stakes:stakes",
+            ),
+        ),
+        roadmap="statistical_estimand",
+        consumers=("wire:hypothesis.set/v1.hypotheses",),
+    ),
 )
 
 
@@ -1148,9 +1210,14 @@ BOUNDARIES = (
     Boundary("hypotheses.evidence_trail", "check", "hypotheses:hypothesis_problems"),
     # Written by code from an exploration scan; a tool call cannot set it.
     Boundary("hypotheses.exploration", "derive", "handoff:_entry"),
-    # Not written yet: a tool call cannot set it, so the handoff leaves it out until the code that
-    # computes the rivals and the stakes fills it.
-    Boundary("hypotheses.inquiry", "derive", "handoff:_entry"),
+    # The rivals come from one model call: code bounds the kind to the closed list, checks every
+    # column against the dictionary and every card against the stored ones, and decides whether
+    # the table tells each apart. The Skeptic looks for a rival the cards name that is left out.
+    Boundary("hypotheses.inquiry", "check", "evidence.rivals:entry_problems"),
+    Boundary("hypotheses.inquiry", "derive", "evidence.rivals:distinguish"),
+    Boundary("hypotheses.inquiry", "judge", "the Skeptic: confounding"),
+    # The stakes are computed by code from the confirmation rows, the set's size and the cell.
+    Boundary("hypotheses.inquiry", "derive", "evidence.stakes:stakes"),
     # A closed set chosen by the agent. Code checks it: gap sits on a chosen gap and cites a card of
     # that cell, question reads a column the question names, theory states a mechanism.
     Boundary("hypotheses.basis", "check", "hypotheses:basis_problems"),

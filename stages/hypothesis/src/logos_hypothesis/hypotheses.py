@@ -16,7 +16,7 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.evidence import claim_key, pair_key
 from logos_contract.artifacts.hypothesis import Construct, HypothesisVariables
-from logos_contract.handoff import ContributionType, HypothesisBasis, MapLabel
+from logos_contract.handoff import ContributionType, HypothesisBasis, MapLabel, Stakes
 from logos_contract.handoff_dataset import Timeline
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
@@ -34,6 +34,7 @@ from logos_hypothesis import (
     snapshot_view,
     time_order,
 )
+from logos_hypothesis.evidence import rivals, stakes
 from logos_hypothesis.evidence.claim_support import (
     all_refuted,
     cited_effects,
@@ -691,10 +692,26 @@ def check_hypotheses(ws: Workspace) -> CheckResult:
 RISKS_SENT_BACK = "risks_sent_back"
 
 
-def hypotheses_view(_ws: Workspace, hypotheses: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The stored hypotheses as a model reads them. The risks are written for the researcher and
-    can quote what the dataset stage counted; a model hears of one only when it is sent back."""
-    return [{k: v for k, v in h.items() if k != "risks"} for h in hypotheses]
+def hypotheses_view(ws: Workspace | None, hypotheses: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The stored hypotheses as a model reads them, each with its rivals once code wrote them. The
+    risks are written for the researcher and can quote what the dataset stage counted; a model
+    hears of one only when it is sent back."""
+    records = (ws.get(rivals.RIVALS) if ws is not None else None) or {}
+    return [
+        {
+            **{k: v for k, v in h.items() if k != "risks"},
+            **({"rivals": records[h["id"]]["rivals"]} if h.get("id") in records else {}),
+        }
+        for h in hypotheses
+    ]
+
+
+def stakes_of(ws: Workspace, h: dict[str, Any], family: int) -> Stakes:
+    """The stakes of ``h`` in a set of ``family`` hypotheses, from the confirmation rows the
+    dataset stage published and the claim's cell of the evidence map."""
+    cell = _cell(ws, h["exposure"], h["outcome"])
+    cell = cell_for_columns(cell, h.get("variables")) if cell is not None else None
+    return stakes.stakes(h, cell, stakes.confirmation_rows(ws.get("snapshot")), family)
 
 
 #: What a proposal reads of an effect; the quote stays on the card.
@@ -1102,9 +1119,10 @@ MAP_WORDS = {
 COVARIATES_WORDS = "covariates chosen by code at design"
 
 
-def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
-    """One selected hypothesis from its stored fields, by code. The only model words are the first
-    sentence of its statement, when that sentence is short."""
+def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, family: int = 1) -> str:
+    """One selected hypothesis from its stored fields, by code, with its rivals and its stakes in
+    a set of ``family`` hypotheses. The only model words are the first sentence of its statement,
+    when that sentence is short."""
     line = (
         f"- {h['id']}{' (primary)' if primary else ''}: {_columns(h, 'exposure')} -> "
         f"{_columns(h, 'outcome')}; expects "
@@ -1145,6 +1163,9 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
             )
     for risk in h.get("risks") or []:
         line += f" Risk: {risk}."
+    ws = current_workspace()
+    line += rivals.line((ws.get(rivals.RIVALS) or {}).get(h["id"]))
+    line += stakes.line(stakes_of(ws, h, family))
     why = _why(h, why_limit)
     return f"{line} Why: {why}" if why else line
 
@@ -1267,7 +1288,7 @@ def describe_selection(args: SelectArgs) -> str:
     text = ""
     for limit in (140, 80, 0):
         chosen = [
-            _chosen_line(by_id[i], i == args.primary, limit)
+            _chosen_line(by_id[i], i == args.primary, limit, len(ids))
             if i in by_id
             else f"- {i}: not a proposed hypothesis"
             for i in ids

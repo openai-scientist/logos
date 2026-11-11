@@ -137,5 +137,6 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "even when it fails a check that the question shows.",
         risk="A choice made because a result looks promising, or one that is too wide, weakens "
         "what the study can claim.",
+        header="Hypotheses",
     ),
 }

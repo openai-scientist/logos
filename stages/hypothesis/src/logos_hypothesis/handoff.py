@@ -47,6 +47,7 @@ from logos_hypothesis.hypotheses import (
     handover_selection,
     map_label,
 )
+from logos_hypothesis.inquiry import inquiry_of
 
 LITERATURE_BASE_ID = "literature-base"
 HYPOTHESIS_SET_ID = "hypothesis-set"
@@ -363,6 +364,7 @@ def _entry(
     primary: str,
     cards: list[dict[str, Any]],
     appraisals: list[dict[str, Any]],
+    family: int = 1,
 ) -> HypothesisEntry:
     variables = h["variables"]
     columns = [*variables["exposure"], *variables["outcome"], *variables["covariates"]]
@@ -400,6 +402,7 @@ def _entry(
         map_label=map_label(ws, h),
         mechanism=h.get("mechanism"),
         exploration=ExplorationTrace(**h["exploration"]) if h.get("exploration") else None,
+        inquiry=inquiry_of(ws, h, family),
     )
 
 
@@ -417,7 +420,14 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
         version=1,
         pinned={**_pinned(ws), base.id: content_hash(base)},
         hypotheses=[
-            _entry(ws, by_id[i], selection["primary"], ws.get("cards") or [], appraisals)
+            _entry(
+                ws,
+                by_id[i],
+                selection["primary"],
+                ws.get("cards") or [],
+                appraisals,
+                len(selection["ids"]),
+            )
             for i in selection["ids"]
         ],
         not_studied=list(selection.get("not_studied") or []),

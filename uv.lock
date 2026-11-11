@@ -1655,6 +1655,7 @@ version = "0.1.0"
 source = { editable = "stages/hypothesis" }
 dependencies = [
     { name = "httpx" },
+    { name = "logos-analysis" },
     { name = "logos-contract" },
     { name = "logos-engine", extra = ["typesafe"] },
     { name = "logos-tables" },
@@ -1674,6 +1675,7 @@ dev = [
 requires-dist = [
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.2" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "logos-analysis", editable = "packages/analysis" },
     { name = "logos-contract", editable = "packages/contract" },
     { name = "logos-engine", extras = ["typesafe"], editable = "packages/engine" },
     { name = "logos-tables", editable = "packages/tables" },
