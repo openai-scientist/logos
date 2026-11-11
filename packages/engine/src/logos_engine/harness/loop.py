@@ -61,6 +61,11 @@ class HarnessTool:
     #: ``None`` keeps the schema of the tool's own argument model. The tool then gets the parsed
     #: arguments as a ``dict``.
     schema: Callable[[Workspace], dict[str, Any]] | None = None
+    #: What code can tell from the arguments and the workspace before anything is asked or run:
+    #: the refusal, or ``None``. A call with a refusal never reaches the pipeline, so the
+    #: researcher is not asked a question that code knows cannot be answered. It runs inside the
+    #: loop, after the deferred work, so ``current_workspace`` works.
+    precheck: Callable[[Any], str | None] | None = None
 
 
 class Repaired(BaseModel):
@@ -263,6 +268,8 @@ def _wrapped(
             refused = outside_enum(ht.schema(current_workspace()), args)
             if refused:
                 return {"error": refused}
+        if ht.precheck is not None and (refused := ht.precheck(args)):
+            return {"error": refused}
         box: list[Any] = []
 
         async def do() -> None:

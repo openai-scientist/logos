@@ -354,9 +354,7 @@ async def test_the_work_declared_for_the_hand_off_runs_before_the_reviewers_read
 
 async def test_the_work_a_red_item_reads_runs_before_its_repair_with_the_keys_of_the_task(tmp_path):
     seen: list[tuple[str, ...]] = []
-    spec = to_engine_spec(
-        replace(TOY, before_item=lambda ctx, ws, keys: seen.append(tuple(keys)))
-    )
+    spec = to_engine_spec(replace(TOY, before_item=lambda ctx, ws, keys: seen.append(tuple(keys))))
     async with EngineHarness(spec, tmp_path, client_factory=_factory(GOOD_REPLIES)) as h:
         run = await h.create(mode="light")
         await h.wait_phase(run, "published")

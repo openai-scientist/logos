@@ -170,3 +170,20 @@ def test_a_value_the_deferred_work_makes_is_accepted_by_the_next_tool(ctx, ws, p
         wrapped = next(t for t in current_tools() if t.name == tool.name)
         assert _run(wrapped, ctx, tool.args(text="b")) == {"ok": True}
     assert ran == ["b"]
+
+
+def test_a_call_code_can_refuse_is_refused_before_the_pipeline_asks_anything(ctx, ws, pipeline):
+    ran: list[str] = []
+    tool = replace(set_greeting_tool, run=lambda c, args: ran.append(args.text) or {"ok": True})
+    ht = HarnessTool(
+        tool,
+        SET_GREETING.name,
+        precheck=lambda args: "no one waits for this" if not args.text else None,
+    )
+    spec = replace(TOY, tools=[ht], settle=None)
+    with bound_workspace(ws), bound_tools(spec, pipeline):
+        wrapped = next(t for t in current_tools() if t.name == tool.name)
+        refused = _run(wrapped, ctx, tool.args(text=""))
+        assert refused == {"error": "no one waits for this"}
+        assert ran == [] and not pipeline.entries()  # nothing was asked, nothing was recorded
+        assert _run(wrapped, ctx, tool.args(text="hi")) == {"ok": True}

@@ -844,15 +844,35 @@ def _describe_answer_word(args: AnswerWordArgs) -> str:
     return f"Read the word {args.word} as no answer in {place}. No cell changes."
 
 
-def _answer_word(ctx: RunContext, args: AnswerWordArgs) -> dict[str, Any]:
-    ws = current_workspace()
+def _word_problem(
+    ws: Workspace, args: AnswerWordArgs
+) -> tuple[tuple[dict[str, Any], list[str]] | None, str]:
+    """The open word and the columns the answer is about, or why no question can be asked."""
     held = _open_word(ws, args.word)
     if held is None:
-        return refuse(f"no word {args.word} is waiting for an answer")
+        return None, f"no word {args.word} is waiting for an answer"
+    _, waiting = held
+    columns = args.columns or waiting
+    if not columns:
+        return None, f"the word {args.word} has no column that waits for an answer"
+    if stray := [c for c in columns if c not in waiting]:
+        return None, f"the word {args.word} is not waiting for an answer in {', '.join(stray)}"
+    return held, ""
+
+
+def _precheck_answer_word(args: AnswerWordArgs) -> str | None:
+    """Refuse before the researcher is asked: a word nobody waits on, or a column it is not open
+    in, would put a question to them that no answer can settle."""
+    return _word_problem(current_workspace(), args)[1] or None
+
+
+def _answer_word(ctx: RunContext, args: AnswerWordArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    held, problem = _word_problem(ws, args)
+    if held is None:
+        return refuse(problem)
     anomaly, waiting = held
     columns = args.columns or waiting
-    if stray := [c for c in columns if c not in waiting]:
-        return refuse(f"the word {args.word} is not waiting for an answer in {', '.join(stray)}")
     if answered_by() != "researcher":
         # a default or an assumed answer is not the researcher saying what the word means
         close_columns(ws, anomaly, columns, confirmed=False)
@@ -1041,6 +1061,7 @@ def cleaning_tools() -> list[HarnessTool]:
             ),
             ANSWER_WORD.name,
             describe=_describe_answer_word,
+            precheck=_precheck_answer_word,
         ),
         HarnessTool(
             Tool(
