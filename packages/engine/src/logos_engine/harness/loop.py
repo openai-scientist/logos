@@ -35,6 +35,7 @@ from .contract import (
 from .journal import AttemptNote, HarnessState, Journal
 from .project import PROJECT_TOOL_NAMES, project_tools
 from .signals import add_signal
+from .timing import span
 
 if TYPE_CHECKING:
     from .spec import HarnessSpec
@@ -736,7 +737,8 @@ async def work(
         if not state.prelude_done:
             for prelude in spec.prelude:
                 # off the event loop, as a tool runs: a step may wait on a Platform call
-                await asyncio.to_thread(prelude, ctx, ws)
+                with span(ctx, "prelude", getattr(prelude, "__name__", "prelude")):
+                    await asyncio.to_thread(prelude, ctx, ws)
             state.prelude_done = True
             journal.save()
         if spec.recover is not None:
@@ -1028,13 +1030,15 @@ async def _call_by_code(
         raise SpecError(f"item {item.key!r} makes its call with {name!r}, which is not a tool")
     earlier.append(red.reason)
     before = len(pipeline.entries())
-    try:
-        await tool.run(ctx, args)
-    except RunInterrupted:
-        raise
-    except Exception as exc:  # noqa: BLE001 - the item stays red and its agent task reads why
-        logger.warning("%s: the call %s failed: %s", item.key, name, scrub(f"{exc!r}"))
-        return []
+    with span(ctx, "by_code", name, item=item.key) as timer:
+        try:
+            await tool.run(ctx, args)
+        except RunInterrupted:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the item stays red and its agent task reads why
+            logger.warning("%s: the call %s failed: %s", item.key, name, scrub(f"{exc!r}"))
+            timer.result = "rejected"
+            return []
     return sorted({e.action for e in pipeline.entries()[before:] if e.outcome is Outcome.queued})
 
 
