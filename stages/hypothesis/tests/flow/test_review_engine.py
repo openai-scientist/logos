@@ -22,6 +22,7 @@ from logos_engine.testing import EngineHarness, RepairScript
 from logos_hypothesis import engine, exploration
 from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.models import EvidenceMap, Prisma
+from logos_hypothesis.evidence.protocol import ACCEPT_PROTOCOL, DRAFT_PROTOCOL, FROZEN
 from logos_hypothesis.evidence.search import check_prisma
 from logos_hypothesis.kit import Kit
 from logos_hypothesis.literature.models import Paper, SearchReport, make_paper_id
@@ -1137,3 +1138,98 @@ async def test_a_spent_search_budget_leaves_the_stopping_rule_a_gap_and_the_set_
         assert sorted(c["card_id"] for c in cards) == sorted(card_id(t) for t in TITLES[:2])
         gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
         assert any(g.startswith("stopping: ") and engine.STOPPING_GAP in g for g in gaps)
+
+
+#: A review item that turns red only once the selection is stored, as the appraisals of dropped
+#: cards did in a live run: it opens a repair task of the review after the approval.
+LATE = "late_review"
+
+
+def late_review_after_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    from logos_engine.harness import CheckResult, ContractItem
+
+    def check(ws: Any) -> CheckResult:
+        if ws.get("selected_set") is None:
+            return CheckResult(True)
+        return CheckResult(False, "the review changed after the selection")
+
+    late = ContractItem(LATE, LATE, check, outcome=engine.REVIEW, label="a late review item")
+    monkeypatch.setattr(engine, "CONTRACT", [*engine.CONTRACT, late])
+    amended = {**PROTOCOL, "exposures": TELEWORK, "amendment_reason": REASON}
+    monkeypatch.setitem(SCRIPT, LATE, [[("write_protocol", amended)], [("lock_protocol", {})]])
+
+
+def budget_harness(tmp_path: Path, model: ScriptedReview) -> EngineHarness:
+    kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
+    return EngineHarness(
+        build_spec(kit),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        token_cap=100_000,
+        settings={
+            "literature_inter_query_delay_sec": 0,
+            "min_screened": 1,
+            "screening_batch": 2,
+            "screening_concurrency": 1,
+            "search_budget_share": 0.5,
+        },
+    )
+
+
+REVIEW_OBJECTS = ("protocol", "screening", "cards", "evidence_map")
+
+
+async def test_after_the_approval_a_repair_task_cannot_rewrite_the_review_of_the_set(
+    tmp_path, monkeypatch
+):
+    """The state of the live run: the search budget is spent, the stopping rule is unmet, the
+    researcher approves the set, and a review item turns red after it. Its repair task tries to
+    amend and lock the protocol: both calls are refused, the review the set rests on stays as it
+    was, and the selection is not asked again."""
+    late_review_after_selection(monkeypatch)
+    monkeypatch.setitem(
+        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
+    )
+    h = budget_harness(tmp_path, CostlyFirstScreen(60_000))
+    async with h:
+        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
+        gate = await selection_gate(h, run, ["G1"])
+        before = {name: workspace_object(h, name) for name in REVIEW_OBJECTS}
+        answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
+        assert answered.status_code == 200, answered.text
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        refused = [
+            e.payload
+            for e in h.platform.of_type("hypothesis.action")
+            if e.payload["outcome"] == "refused"
+            and e.payload["action"] in (DRAFT_PROTOCOL.name, ACCEPT_PROTOCOL)
+        ]
+        assert refused and all(p["reason"] == FROZEN for p in refused)
+        assert {name: workspace_object(h, name) for name in REVIEW_OBJECTS} == before
+        assert last_states(h)["stopping"] == "not_applicable"
+        asked = [
+            e
+            for e in h.platform.of_type("hypothesis.ask_user")
+            if "Choose which hypotheses" in json.dumps(e.payload)
+        ]
+        assert len(asked) == 1
+        assert last_states(h)["selected_set"] == "green"
+
+
+async def test_positive_control_before_the_approval_with_budget_left_the_protocol_is_amended(
+    tmp_path,
+):
+    """The same review with tokens left and no selection yet: the stopping rule asks for a
+    second round, and its repair task amends, locks and searches again."""
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        protocol = workspace_object(h, "protocol")
+        assert protocol["version"] == 2 and protocol["locked"]
+        assert not [
+            e
+            for e in h.platform.of_type("hypothesis.action")
+            if e.payload["outcome"] == "refused"
+            and e.payload["action"] in (DRAFT_PROTOCOL.name, ACCEPT_PROTOCOL)
+        ]
