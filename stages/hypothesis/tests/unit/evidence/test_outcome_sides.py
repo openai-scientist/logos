@@ -141,3 +141,20 @@ def test_after_the_sides_are_given_a_later_build_needs_none_and_code_builds_with
     assert "error" not in _run(ws, BuildMapArgs())  # positive control: the refusal is lifted
     fresh = _workspace()
     assert "error" not in _run(fresh, _NoArgs())  # code's own build proposes no side
+
+
+def test_a_later_build_with_one_side_keeps_the_stored_side_of_the_other_outcome():
+    pay = Concept(key="pay", label="Pay", columns=["Pay"])
+    protocol = PROTOCOL.model_copy(update={"outcomes": [*PROTOCOL.outcomes, pay]})
+    pay_card = _card("p", "down")
+    pay_card.effects[0].outcome = "pay"
+    ws = _workspace()
+    ws.put("protocol", protocol.model_dump(mode="json"), Actor.code)
+    ws.put("cards", [c.model_dump(mode="json") for c in [*ATTRITION, pay_card]], Actor.code)
+    both = [OutcomeSide(outcome="retention", good="down"), OutcomeSide(outcome="pay", good="up")]
+    _run(ws, BuildMapArgs(outcome_sides=both))
+    _run(ws, BuildMapArgs(outcome_sides=[OutcomeSide(outcome="retention", good="down")]))
+    assert ws.get("outcome_sides") == {"retention": "down", "pay": "up"}
+    cells = {c.outcome: c for c in EvidenceMap.model_validate(ws.get("evidence_map")).cells}
+    assert cells["pay"].direction_unclear  # the pay side still meets the cards' opposite side
+    assert not cells["retention"].direction_unclear  # positive control: an agreeing side

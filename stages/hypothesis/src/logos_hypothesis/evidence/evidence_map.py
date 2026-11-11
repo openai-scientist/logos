@@ -735,7 +735,10 @@ def _build_map_tool(ctx: Any, args: BuildMapArgs) -> dict[str, Any]:
     if problem := _side_problem(ws, args):
         return {"error": problem}
     if args.outcome_sides:
-        ws.put("outcome_sides", {s.outcome: s.good for s in args.outcome_sides}, Actor.agent)
+        # A later call adds to or changes the stored sides; it never drops the others.
+        sides = dict(ws.get("outcome_sides") or {})
+        sides.update({s.outcome: s.good for s in args.outcome_sides})
+        ws.put("outcome_sides", sides, Actor.agent)
     ws.put(
         "map_rules",
         {"conflict_minority_share": ctx.settings.conflict_minority_share},
