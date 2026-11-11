@@ -425,8 +425,15 @@ def typed_number_problems(text: str, ledger: dict[str, Entry], allowed: TypedNum
         for n in numerals_of([render_value(ledger[k], form)])
     }
     bare = NAMED.sub(" ", strip_marks(text))
+    # Plain-ASCII text can hold a plain-ASCII name only if its lowercase form holds the name's:
+    # the regex runs only for the few names a sentence may use.
+    ascii_text = bare.isascii()
+    lower = bare.lower()
     for name in sorted(allowed.names, key=len, reverse=True):
+        if ascii_text and name.isascii() and name.lower() not in lower:
+            continue
         bare = re.sub(re.escape(name), " ", bare, flags=re.I)
+        lower = bare.lower()
     out: list[str] = []
     found = [
         (m.start(), m.end(), m[0], m[1].replace(",", "") + (m[2] or ""))
