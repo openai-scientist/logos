@@ -146,7 +146,7 @@ def _proposed_entry(ws: Any, check: DataCheck, quote: str | None) -> dict[str, A
 def _about_its_columns(ctx: RunContext, args: CheckArgs) -> tuple[CheckArgs, str | None]:
     """The entry as it stands. A real passage that does not state the rule of every column of the
     check cannot back it, so the check is the model's, and the note says so; every other quote
-    problem is refused by ``_check_refusal``."""
+    problem is refused by ``CHECK_RULES``."""
     ws = current_workspace()
     if args.source_mark != "codebook" or not has_codebook(ws) or _quote_refusal(ctx, ws, args):
         return args, None

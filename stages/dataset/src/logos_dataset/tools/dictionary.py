@@ -398,7 +398,7 @@ def _lowered(ws: Workspace, args: SetRowArgs, row: dict[str, Any]) -> tuple[SetR
 def _about_its_column(
     ctx: RunContext, ws: Workspace, args: SetRowArgs, row: dict[str, Any]
 ) -> tuple[SetRowArgs, str | None]:
-    """The entry as it stands; every other quote problem is refused by ``_refusal``."""
+    """The entry as it stands; every other quote problem is refused by ``ROW_RULES``."""
     if _quote_refusal(ctx, ws, args, row):
         return args, None
     return _lowered(ws, args, row)
