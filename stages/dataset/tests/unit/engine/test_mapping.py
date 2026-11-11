@@ -69,3 +69,13 @@ def test_the_loop_maps_from_the_draft_then_asks_the_outcome_by_code(state):
     name, args = items.question_call(ws)
     assert name == "map_question" and args.question == QUESTION
     assert [r.label for r in args.requirements] == ["exposure", "outcome"]
+
+
+def test_the_draft_is_written_when_the_question_map_is_about_to_be_repaired(state, monkeypatch):
+    ctx, ws = state
+    drafted: list[int] = []
+    monkeypatch.setattr(mapping, "draft", lambda c, w: drafted.append(1))
+    mapping.before_item(ctx, ws, ["dictionary"])  # another item: no draft
+    assert drafted == []
+    mapping.before_item(ctx, ws, ["question_map"])  # whoever repairs it starts from the draft
+    assert drafted == [1]

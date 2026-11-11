@@ -141,9 +141,15 @@ class HarnessSpec:
     #: contract is checked and when the tools of an agent are released. It may return the
     #: milliseconds of each part it ran, by name; each run emits ``<engine_key>.settle`` with them.
     settle: Callable[[RunContext, Workspace], Mapping[str, int] | None] | None = None
-    #: Work that needs a context and belongs to the hand-off, not to the repair loop: it runs once
-    #: in the review step, after the reviewers and the stage review and before the hand-off is
-    #: built, off the event loop. It must change nothing when nothing is due.
+    #: Work that needs a context and that a red item reads before its repair, whoever makes it (code
+    #: or an agent): it gets the keys of the items about to be repaired, and runs off the event loop
+    #: before the call by code and before the agent task opens. It must change nothing when
+    #: nothing is due.
+    before_item: Callable[[RunContext, Workspace, Sequence[str]], None] | None = None
+    #: Work that needs a context and belongs to the hand-off, not to the repair loop: it runs at the
+    #: start of the review step, off the event loop, before the reviewers and the question that
+    #: closes the stage, so what they and the researcher read already holds what it wrote. It must
+    #: change nothing when nothing is due.
     before_handoff: Callable[[RunContext, Workspace], None] | None = None
     #: Whether a present researcher at ``milestones`` gets one question at the end of the stage,
     #: with the choice to send it back with a note. Set it only for a stage whose ``fix`` can act
@@ -454,6 +460,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
         state = journal.state
         ws = Workspace(ctx, journal)
+        if h.before_handoff is not None:
+            await asyncio.to_thread(h.before_handoff, ctx, ws)
         if h.reviewers and state.review is None and not ctx.settings.review_enabled:
             # an empty review that says why, so no reader takes it for a clean one
             state.review = {"rounds": 0, "findings": [], "known_risks": [], "stopped": REVIEW_OFF}
@@ -514,8 +522,6 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     header=h.stage_review_header,
                     on_accepted=h.on_stage_accepted,
                 )
-        if h.before_handoff is not None:
-            await asyncio.to_thread(h.before_handoff, ctx, ws)
         return await close(ctx, journal, ws)
 
     key = h.engine_key

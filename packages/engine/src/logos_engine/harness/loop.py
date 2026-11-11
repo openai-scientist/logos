@@ -786,6 +786,11 @@ async def work(
             held = state.waiting.keys() | state.limited.keys()
             scope = _scope(members, status, held) if outcome else members
             if pending is None:
+                if spec.before_item is not None:
+                    # off the event loop, as a tool runs: it may call a model
+                    await asyncio.to_thread(
+                        spec.before_item, ctx, ws, [m.key for m in scope if m.key in status]
+                    )
                 queued_by_code = await _by_code_first(
                     ctx, scope, status, ws, wrapped, pipeline, coded
                 )

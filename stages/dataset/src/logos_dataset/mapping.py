@@ -9,6 +9,7 @@ A run that looks for its own question in the data has none to map and is left to
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -195,6 +196,13 @@ def draft(ctx: RunContext, ws: Workspace) -> None:
         else {"requirements": None}
     )
     put(ws, MAP_DRAFT, stored, Actor.code)
+
+
+def before_item(ctx: RunContext, ws: Workspace, keys: Sequence[str]) -> None:
+    """Write the draft of the map when the item of the question map is about to be repaired and the
+    draft is due: whoever repairs it, by code or by an agent, then starts from the draft."""
+    if "question_map" in keys:
+        draft(ctx, ws)
 
 
 def settle(ctx: RunContext, ws: Workspace) -> dict[str, int]:

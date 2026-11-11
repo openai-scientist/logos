@@ -330,17 +330,35 @@ async def test_a_major_finding_is_published_with_the_reviewers_severity(tmp_path
     assert report["passed"] is True
 
 
-async def test_the_work_declared_for_the_hand_off_runs_once_before_the_hand_off_is_built(tmp_path):
-    seen: list[str] = []
+async def test_the_work_declared_for_the_hand_off_runs_before_the_reviewers_read(tmp_path):
+    ran: list[str] = []
+    saw: list[str] = []
 
     def before(ctx, ws) -> None:
-        seen.append(ws.get("greeting")["text"])  # the repair is done when it runs
-        ws.put("greeting", {"text": "Hello world, checked"}, Actor.code)
+        ran.append(ws.get("greeting")["text"])  # the repair is done when it runs
+        ws.put("greeting", {"text": "Hello checked"}, Actor.code)
 
-    spec = to_engine_spec(replace(TOY, before_handoff=before))
+    async def review(ctx, obj):
+        saw.append(obj["text"])  # what the reviewer is given
+        return []
+
+    reviewer = replace(TOY_WITH_REVIEW.reviewers[0], review=review)
+    spec = to_engine_spec(replace(TOY_WITH_REVIEW, before_handoff=before, reviewers=[reviewer]))
     async with EngineHarness(spec, tmp_path, client_factory=_factory(GOOD_REPLIES)) as h:
         run = await h.create(mode="light")
         await h.wait_phase(run, "published")
         await h.wait_delivered(run)
-        assert seen == ["Hello world"]
-        assert published(h)[1] == {"greeting": "Hello world, checked"}
+        assert ran == ["Hello world"] and saw == ["Hello checked"]
+        assert published(h)[1] == {"greeting": "Hello checked"}
+
+
+async def test_the_work_a_red_item_reads_runs_before_its_repair_with_the_keys_of_the_task(tmp_path):
+    seen: list[tuple[str, ...]] = []
+    spec = to_engine_spec(
+        replace(TOY, before_item=lambda ctx, ws, keys: seen.append(tuple(keys)))
+    )
+    async with EngineHarness(spec, tmp_path, client_factory=_factory(GOOD_REPLIES)) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "published")
+        await h.wait_delivered(run)
+    assert seen and seen[0] == ("greeting",)
