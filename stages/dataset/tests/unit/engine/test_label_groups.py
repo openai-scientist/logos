@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from logos_dataset import label_groups
+from logos_dataset.card import listed_levels, rare_levels
 from logos_dataset.tools import dataset_tools
 from logos_dataset.tools.label_groups import _schema
 from logos_dataset.workspace import put
@@ -97,3 +98,33 @@ def test_the_card_carries_the_proposal_under_its_own_heading(tmp_path):
     assert "Proposed groups of labels" not in handoff.build_data_card_markdown(ws)
     label_groups.record(ws, "Employment", GOOD, {"Europe": 7, "Asia": 7, "Latin America": 7})
     assert "Proposed groups of labels" in handoff.build_data_card_markdown(ws)
+
+
+def test_labels_too_rare_to_list_go_into_the_group_code_makes(tmp_path):
+    frame = pd.read_csv(io.BytesIO(pair.primary_csv()))
+    frame["Country"] = [LABELS[i % len(LABELS)] for i in range(len(frame))]
+    frame.loc[0, "Country"] = "Tuvalu"  # one row: below min_cell, so the card never names it
+    ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
+    meanings(ws)
+    put(ws, "question_map", [{"column": "Country", "kind": "exposure"}])
+    entry = next(v for v in ws.get("data_card")["variables"] if v["name"] == "Country")
+    hidden = rare_levels(entry)
+    assert "Tuvalu" not in listed_levels(entry) and hidden >= 1
+    listed = set(listed_levels(entry))
+    groups = [{"name": g["name"], "labels": [x for x in g["labels"] if x in listed]} for g in GOOD]
+    # the rare label is not the model's to place, and the code's group is not the model's to name
+    named = [*groups[:2], {**groups[2], "labels": [*groups[2]["labels"], "Tuvalu"]}]
+    assert call(ctx, ws, "group_labels", column="Country", groups=named)["check"] != "accepted"
+    taken = [*groups[:2], {**groups[2], "name": label_groups.RARE_GROUP}]
+    assert call(ctx, ws, "group_labels", column="Country", groups=taken)["check"] != "accepted"
+    assert call(ctx, ws, "group_labels", column="Country", groups=groups)["check"] == "accepted"
+    assert label_groups.proposals(ws)["Country"]["rare_levels"] == hidden
+    (line,) = label_groups.lines(label_groups.proposals(ws))
+    assert f"{label_groups.RARE_GROUP} ({hidden} labels too rare to list, made by code)" in line
+
+
+def test_a_column_with_no_rare_label_has_no_rare_group(state):
+    group(state)
+    assert label_groups.proposals(state[1])["Country"]["rare_levels"] == 0
+    (line,) = label_groups.lines(label_groups.proposals(state[1]))
+    assert label_groups.RARE_GROUP not in line

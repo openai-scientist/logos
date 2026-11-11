@@ -2,8 +2,10 @@
 many levels. An agent proposes, with the tool ``group_labels``, a table from the labels of the
 column to a few groups (tools to a family of tools, countries to a region). Code keeps the table
 only when every listed label goes into exactly one group, no label is new, the groups really
-merge labels, and every group reaches ``min_cell`` rows by the counts of the table. The table is a
-proposal on the data card: no column is created and the data are not changed."""
+merge labels, and every group reaches ``min_cell`` rows by the counts of the table. Labels too rare
+to list (each below ``min_cell``) are never shown to a model: code puts them in a group of its own,
+``RARE_GROUP``, whose rows it does not show. The table is a proposal on the data card: no column is
+created and the data are not changed."""
 
 from __future__ import annotations
 
@@ -14,11 +16,12 @@ from logos_engine.harness import CheckResult, Workspace
 from logos_engine.harness.tool_rules import ToolRule
 
 from logos_dataset import derived
-from logos_dataset.card import listed_levels
+from logos_dataset.card import listed_levels, rare_levels
 from logos_dataset.workspace import dictionary_of, limits_of, put, question_columns
 
 PROPOSALS = "label_groups"
 MAX_NAME = 40
+RARE_GROUP = "other (rare)"  # the group code makes of the labels too rare to list
 
 
 @dataclass
@@ -79,6 +82,8 @@ def _named(call: Call) -> list[tuple[str, list[str]]]:
 
 def _names(call: Call) -> str | None:
     names = [n for n, _ in _named(call)]
+    if RARE_GROUP in names:
+        return f"{RARE_GROUP!r} is the group code makes of the rare labels; name yours otherwise"
     if all(n and len(n) <= MAX_NAME for n in names) and len(set(names)) == len(names):
         return None
     return f"each group has its own name of 1 to {MAX_NAME} characters"
@@ -146,7 +151,8 @@ RULES = (
         "name each group once, in few words",
     ),
     ToolRule(
-        "Every label of the column goes into exactly one group, and no label is new.",
+        "Every label the column lists goes into exactly one group, and no label is new. Labels too "
+        f"rare to list go into a group code makes, {RARE_GROUP!r}; do not name it.",
         _each_once,
         "list each label of the column in one group, spelled as the column spells it",
     ),
@@ -166,12 +172,14 @@ RULES = (
 def record(
     ws: Workspace, column: str, groups: list[dict[str, Any]], counted: dict[str, int]
 ) -> None:
-    """Keep the proposal with the rows code counted for each group."""
+    """Keep the proposal with the rows code counted for each group and the number of labels too
+    rare to list, which go into the group code makes."""
     kept = [
         {"name": g["name"].strip(), "labels": list(g["labels"]), "rows": counted[g["name"].strip()]}
         for g in groups
     ]
-    put(ws, PROPOSALS, {**proposals(ws), column: {"groups": kept}})
+    rare = rare_levels(_variables(ws).get(column))
+    put(ws, PROPOSALS, {**proposals(ws), column: {"groups": kept, "rare_levels": rare}})
 
 
 def lines(held: dict[str, Any] | None) -> list[str]:
@@ -182,6 +190,8 @@ def lines(held: dict[str, Any] | None) -> list[str]:
             f"{g['name']} ({len(g['labels'])} labels, at least {g['rows']} rows)"
             for g in entry["groups"]
         )
+        if rare := entry.get("rare_levels"):
+            shown += f"; {RARE_GROUP} ({rare} labels too rare to list, made by code)"
         out.append(
             f"- {column}: proposal, no column was made: {shown}. The researcher decides whether "
             "to use it."
