@@ -440,8 +440,8 @@ def _builtins(
         Tool(
             "read_object",
             "Read the latest version of workspace objects by name: one with name, or several in "
-            "one call with names. A long object comes in parts: when the answer says truncated, read "
-            "it again alone with next_offset as the offset.",
+            "one call with names. A long object comes in parts: when the answer says truncated, "
+            "read it again alone with next_offset as the offset.",
             _ReadArgs,
             read_object,
             memo=False,
