@@ -128,7 +128,8 @@ Frontend impact: none. | Frontend impact: <what the frontend can notice>
   `IMPORT_HOSTS`.
 - **dataset**: a model never sees a data row and no row reaches a published artifact. One
   exception: for a source with a public license that sits on the cloud, a model may read at most
-  `public_sample_rows` rows from the exploration part; uploads and local data stay aggregate only.
+  `public_sample_rows` rows from the exploration part; an upload counts as such a source only when
+  its licence is public, and local data always stay aggregate only.
   Every JSON
   goes through `jsonsafe.to_jsonable`. What a model reads goes through one view per object
   (`AGENT_VIEWS`); an object with no view is not readable. A table that may hold data rows is never
