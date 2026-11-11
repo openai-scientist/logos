@@ -181,8 +181,8 @@ ENGINE = (
         "hypotheses:_confounder_problems",
     ),
     Rule(
-        "A rival of kind confounder that names a column or a card counts as a confounder its "
-        "hypothesis names.",
+        "A rival of kind confounder that names a covariate column outside the claim or cards of "
+        "its cell, as a confounder must, counts as a confounder its hypothesis names.",
         "hypotheses:rival_confounders",
     ),
     Rule(

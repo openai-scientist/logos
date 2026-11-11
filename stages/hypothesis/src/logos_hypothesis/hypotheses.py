@@ -610,16 +610,30 @@ def _confounder_problems(
     return []
 
 
-def rival_confounders(ws: Workspace, h: dict[str, Any]) -> list[dict[str, Any]]:
-    """The rivals of kind confounder that code checked for ``h`` and that name a column or a card:
-    each is a confounder the hypothesis names, so the check of its confounders reads them too and
-    the selection never says one is missing beside a rival that names it."""
+def rival_confounders(
+    ws: Workspace,
+    h: dict[str, Any],
+    cell: MapCell | None,
+    cards: set[str],
+    dictionary: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The rivals of kind confounder that code wrote for ``h`` and that stand as a named confounder
+    would: one of their columns is a covariate of the dictionary outside the claim, or their cards
+    are stored cards of the cell. The check of the confounders reads them too, so the selection
+    never says one is missing beside a rival that names a third variable."""
     record = (ws.get(rivals.RIVALS) or {}).get(h.get("id")) or {}
+
+    def stands(rival: dict[str, Any]) -> bool:
+        name, cited = rival.get("statement", ""), rival.get("card_ids") or []
+        named = [{"name": name, "card_ids": [], "column": c} for c in rival.get("columns") or []]
+        if cited:
+            named.append({"name": name, "card_ids": cited, "column": None})
+        return any(not _confounder_problems(c, h, cell, cards, dictionary) for c in named)
+
     return [
         r
         for r in record.get("rivals") or []
-        if r["kind"] == RivalKind.confounder.value
-        and not rivals.unmeasured(r.get("columns") or [], r.get("card_ids") or [])
+        if r["kind"] == RivalKind.confounder.value and stands(r)
     ]
 
 
@@ -655,7 +669,7 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
             problems.append(
                 f"the cell {cell.exposure} x {cell.outcome} is not testable with the dataset"
             )
-    if not h["confounders"] and not rival_confounders(ws, h):
+    if not h["confounders"] and not rival_confounders(ws, h, cell, cards, dictionary):
         problems.append(
             "a causal claim holds only as an effect under stated assumptions: name at least one "
             "confounder, a cause of both exposure and outcome that the claim assumes away or "

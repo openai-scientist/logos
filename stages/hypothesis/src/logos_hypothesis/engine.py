@@ -329,7 +329,8 @@ gaps.
   computes the stakes (the smallest effect the confirmation rows detect, what each result would
   change). You write none of it, and no step says which rival is right; the researcher and the
   Skeptic read the rivals in the field "rivals" of each hypothesis. A rival of kind confounder
-  that names a column or a card counts as a confounder its hypothesis names.
+  that names a covariate column outside the claim or cards of its cell, as a confounder must,
+  counts as a confounder its hypothesis names.
 - Selection: select_set with at least two known hypotheses that make distinct claims (one when
   the chosen cells offer one pair), and one of them as the primary. The selection holds at
   least hypotheses_min distinct pairs, or all pairs proposed when there are fewer, and a
