@@ -19,8 +19,17 @@ workers (default 4). A run of three test files or fewer uses one process, becaus
 workers costs more than it saves.
 
 While you implement, run light after each edit and impact once before a commit. CI runs the
-feature tier on a pull request with one job per project and management in four shards (about 4
-minutes; 20 or more on one machine), so a draft pull request is the cheaper place to run it.
+feature tier on a pull request with one job per project (about 4 minutes; 20 or more on one
+machine), so a draft pull request is the cheaper place to run it. A project whose whole run takes
+more than about 3 minutes on CI has `shards` in `lanes.toml` (management 4, writing 3,
+experiment-design, execution and eval 2): CI splits its run across that many jobs with
+pytest-split, balanced by the test times stored in `<project dir>/.test_durations`. A missing or
+stale file still runs; pytest-split then guesses the time of a test it does not know. Refresh a
+file after large test changes, from the project's folder:
+
+```text
+uv run --package <project> pytest -m "not live and not bench" -n 4 --store-durations --clean-durations
+```
 
 Two commands explain and check the selection:
 
