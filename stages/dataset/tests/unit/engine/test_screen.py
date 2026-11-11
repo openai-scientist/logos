@@ -971,3 +971,67 @@ def test_the_exploration_rows_are_those_of_the_stored_split_whatever_the_outcome
     assert digest([]) != stored["mask_digest"]
     put(ws, "question_map", [{"kind": "exposure", "column": "x"}])  # the question now declares none
     assert screen.exploration_rows(ws)["outcomes"] == ["y"]
+
+
+def test_the_prelude_screening_runs_beside_the_description_and_is_recorded_after_it(tmp_path):
+    import threading
+
+    ctx, ws = _prepared(tmp_path, _table())
+    answer = {"screening": {"findings": [], "not_applicable": []}}
+    release, started = threading.Event(), threading.Event()
+
+    def slow_screening() -> dict:
+        started.set()
+        assert release.wait(5)
+        return answer
+
+    screen.start_background(ws, slow_screening)
+    assert started.wait(5)  # the screening is running ...
+    recorded: list[str] = []
+    real = screen.record
+    screen.record = lambda w, a: recorded.append("recorded") or real(w, a)  # type: ignore[assignment]
+    try:
+        # ... while the description of the columns runs: settle leaves it alone
+        screen.settle(ctx, ws, may_wait=True)
+        assert recorded == [] and ws.get(screen.BACKGROUND_PENDING) is True
+        release.set()
+        screen._BACKGROUND[id(ws)].result(5)
+        screen.settle(ctx, ws, may_wait=True)  # it is done: recorded without waiting
+        assert recorded == ["recorded"] and ws.get(screen.BACKGROUND_PENDING) is False
+    finally:
+        screen.record = real  # type: ignore[assignment]
+
+
+def test_a_settle_that_may_not_wait_joins_the_screening_and_a_restart_screens_again(tmp_path):
+    ctx, ws = _prepared(tmp_path, _table())
+    screen.start_background(ws, lambda: {"screening": {"findings": [], "not_applicable": []}})
+    screen.settle(ctx, ws)  # no description is running: it waits for the screening and records it
+    assert ws.get(screen.BACKGROUND_PENDING) is False and not findings_of(ws)
+    # a process that restarted lost the thread but kept the object: screened again, not forgotten
+    put(ws, screen.BACKGROUND_PENDING, True)
+    screen._BACKGROUND.pop(id(ws), None)
+    screen.settle(ctx, ws)
+    assert ws.get(screen.BACKGROUND_PENDING) is False
+
+
+def test_the_settle_of_the_stage_leaves_the_screening_running_only_while_columns_are_undescribed(
+    tmp_path, monkeypatch
+):
+    import threading
+
+    from logos_dataset import mapping
+
+    ctx, ws = _prepared(tmp_path, _table())
+    monkeypatch.setattr(mapping, "draft", lambda c, w: None)  # no model here
+    monkeypatch.setattr(mapping.consequences, "phrase", lambda c, w: None)
+    release = threading.Event()
+    screen.start_background(
+        ws, lambda: release.wait(5) and {"screening": {"findings": [], "not_applicable": []}}
+    )
+    monkeypatch.setattr(mapping, "dictionary_call", lambda w: ("describe_columns", None))
+    mapping.settle(ctx, ws)  # the first description is still due: the screening runs beside it
+    assert ws.get(screen.BACKGROUND_PENDING) is True
+    release.set()
+    monkeypatch.setattr(mapping, "dictionary_call", lambda w: None)
+    mapping.settle(ctx, ws)  # described: every later reader gets the findings
+    assert ws.get(screen.BACKGROUND_PENDING) is False

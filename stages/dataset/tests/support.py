@@ -254,6 +254,7 @@ def prepared(
     with bound_workspace(ws):
         for step in PRELUDE:
             step(ctx, ws)  # type: ignore[arg-type]
+        screen.settle(ctx, ws)  # type: ignore[arg-type]  # records the screening the prelude began
     if not shared:
         return ctx, ws
     ctx.inputs, ctx.jobs = [], None  # the files and the runner belong to this test

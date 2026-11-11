@@ -206,7 +206,9 @@ def settle(ctx: RunContext, ws: Workspace) -> dict[str, int]:
     for name, part in (
         ("kinds", kinds.settle),
         ("confirmations", confirmations.settle),
-        ("screening", screen.settle),
+        # the first description of the columns does not read the findings, so the screening of the
+        # prelude is left to run beside it
+        ("screening", lambda c, w: screen.settle(c, w, may_wait=dictionary_call(w) is not None)),
         ("map_draft", draft),
         ("consequences", consequences.phrase),
     ):

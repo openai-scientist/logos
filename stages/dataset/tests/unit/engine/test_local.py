@@ -92,14 +92,15 @@ def test_a_local_run_ends_with_the_same_workspace_and_tool_answers(both):
 def test_the_prelude_asks_the_answers_it_stands_on_together_and_each_other_alone(both):
     _, (ctx, _) = both
     assert [r.kind for r in ctx.sent] == ["profile", *["table"] * 5]
-    assert [[c.op for c in r.table.calls] for r in ctx.sent[1:5]] == [
+    assert [[c.op for c in r.table.calls] for r in ctx.sent[1:4]] == [
         ["quality", "keys", "hash"],
         ["missingness"],
         ["text_variants"],
-        ["screening"],
     ]
     # one job for all the columns of the same name in the validation source
-    assert {c.op for c in ctx.sent[5].table.calls} == {"overlap"}
+    assert {c.op for c in ctx.sent[4].table.calls} == {"overlap"}
+    # the screening goes last, once every other job is done: it runs beside what follows
+    assert [c.op for c in ctx.sent[5].table.calls] == ["screening"]
 
 
 @pytest.mark.parametrize("op", ["missingness", "screening"])

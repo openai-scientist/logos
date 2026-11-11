@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from collections.abc import Mapping, Sequence
+from concurrent.futures import Future
 from typing import Any
 
 from logos_contract import TableCall, TableRecipe
@@ -365,9 +367,57 @@ def _last_read(ws: Workspace) -> str | None:
     return held or None
 
 
-def settle(ctx: RunContext, ws: Workspace) -> None:
+#: The screening of the prelude while it runs next to the first description of the columns, by
+#: workspace. It is a future of the answer; ``settle`` joins it and records it.
+_BACKGROUND: dict[int, Future[dict[str, Any]]] = {}
+#: The workspace object that holds True from the prelude until its screening is recorded, so a run
+#: that restarted before that screens again.
+BACKGROUND_PENDING = "screening_pending"
+
+
+def start_background(ws: Workspace, compute: Any) -> None:
+    """Run ``compute`` (the screening answer of the prelude) on a thread now and leave its record
+    to ``settle``: the description of the columns, which does not read the findings, runs at the
+    same time."""
+    future: Future[dict[str, Any]] = Future()
+
+    def run() -> None:
+        try:
+            future.set_result(compute())
+        except BaseException as exc:  # noqa: BLE001 - the joining thread raises it
+            future.set_exception(exc)
+
+    _BACKGROUND[id(ws)] = future
+    put(ws, BACKGROUND_PENDING, True, Actor.code)
+    threading.Thread(target=run, name="prelude-screening", daemon=True).start()
+
+
+def _join_background(ctx: RunContext, ws: Workspace, may_wait: bool) -> bool:
+    """Record the screening that ran next to the description of the columns. It is left alone
+    while it still runs and ``may_wait`` is true; a restart lost it, so it is screened again.
+    True when nothing is left to join."""
+    if not ws.get(BACKGROUND_PENDING):
+        return True
+    future = _BACKGROUND.get(id(ws))
+    if future is None:
+        put(ws, BACKGROUND_PENDING, False, Actor.code)
+        refresh(ctx, ws)
+        return True
+    if may_wait and not future.done():
+        return False
+    del _BACKGROUND[id(ws)]
+    put(ws, BACKGROUND_PENDING, False, Actor.code)
+    record(ws, future.result())
+    return True
+
+
+def settle(ctx: RunContext, ws: Workspace, may_wait: bool = False) -> None:
     """Do the screening that ``defer`` left; nothing when none is due, or while no outcome is
-    chosen: choosing one changes what is screened, so this screening would be done twice."""
+    chosen: choosing one changes what is screened, so this screening would be done twice. The
+    screening of the prelude is recorded here too; with ``may_wait`` it stays out while it still
+    runs."""
+    if not _join_background(ctx, ws, may_wait):
+        return
     if is_due(ws) and outcome_column(ws):
         refresh(ctx, ws)
 
