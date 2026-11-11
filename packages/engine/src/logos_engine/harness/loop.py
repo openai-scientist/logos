@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
@@ -16,7 +17,7 @@ from logos_contract.actions import CATALOGUE, ActionType, Level
 from logos_contract.artifacts import InfoTier, Signal, SignalKind, SignalRefs, SignalSeverity
 from pydantic import BaseModel, Field
 
-from ..agent import AgentLimits, Finish, Tool, run_agent
+from ..agent import AgentLimits, Finish, Tool, _emit_quietly, run_agent
 from ..context import RunContext, RunInterrupted
 from ..framing import frame, nonce_for
 from ..redact import scrub
@@ -160,11 +161,36 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
         _tools.reset(token)
 
 
+_SETTLE_NOTE_MS = 20  # a settle shorter than this, that names no work, leaves no event
+
+
+def run_settle(
+    settle: Callable[[RunContext, Workspace], Sequence[str] | None], ctx: Any, ws: Workspace
+) -> None:
+    """Run the deferred work of a stage and emit ``<engine_key>.settle`` with the milliseconds it
+    took and the names of the work that ran (what ``settle`` returns, when it names any)."""
+    started = time.monotonic()
+    ran = settle(ctx, ws)
+    ms = round((time.monotonic() - started) * 1000)
+    names = list(ran or ())
+    if not names and ms < _SETTLE_NOTE_MS:
+        return
+    try:
+        _emit_quietly(
+            ctx,
+            f"{ctx.engine_key}.settle",
+            {"ms": ms, "work": names},
+            f"settle: {', '.join(names) or 'nothing'} ({ms} ms)",
+        )
+    except AttributeError:  # a context with no engine to speak for
+        return
+
+
 async def _settle(ctx: RunContext, spec: "HarnessSpec", ws: Workspace) -> None:
     """Do the work a tool deferred. It may wait for a runner job, which needs the event loop free,
     so it always runs on a worker thread."""
     if spec.settle is not None:
-        await asyncio.to_thread(spec.settle, ctx, ws)
+        await asyncio.to_thread(run_settle, spec.settle, ctx, ws)
 
 
 @asynccontextmanager
@@ -206,7 +232,7 @@ def _wrapped(
 
     async def run(ctx: Any, args: Any) -> Any:
         if settle is not None and not ht.defers:
-            await asyncio.to_thread(settle, ctx, current_workspace())
+            await asyncio.to_thread(run_settle, settle, ctx, current_workspace())
         box: list[Any] = []
 
         async def do() -> None:
@@ -310,7 +336,7 @@ def _builtins(
 
     def read_object(ctx: Any, args: _ReadArgs) -> dict[str, Any]:
         if spec.settle is not None:
-            spec.settle(ctx, ws)
+            run_settle(spec.settle, ctx, ws)
         value = _agent_value(spec, ws, args.name)
         if value is None and args.name in contract_objects:
             return {"name": args.name, "version": 0, "value": None, "note": "not written yet"}
@@ -331,7 +357,7 @@ def _builtins(
 
     def contract_status(ctx: Any, args: _NoArgs) -> list[dict[str, str]]:
         if spec.settle is not None:
-            spec.settle(ctx, ws)
+            run_settle(spec.settle, ctx, ws)
         return peek(spec.contract, ws)
 
     def cannot_repair(ctx: Any, args: _GiveUpArgs) -> dict[str, str]:

@@ -8,6 +8,7 @@ A run that looks for its own question in the data has none to map and is left to
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -195,12 +196,21 @@ def draft(ctx: RunContext, ws: Workspace) -> None:
     put(ws, MAP_DRAFT, stored, Actor.code)
 
 
-def settle(ctx: RunContext, ws: Workspace) -> None:
+def settle(ctx: RunContext, ws: Workspace) -> list[str]:
     """The work that needs a context between two tools: the recipe steps of the kinds code checked
     (a column that became an exposure or an outcome keeps its values), the screening that is due,
-    the draft of the map, then the sentences on what the findings mean for the question."""
-    kinds.settle(ctx, ws)
-    confirmations.settle(ctx, ws)
-    screen.settle(ctx, ws)
-    draft(ctx, ws)
-    consequences.phrase(ctx, ws)
+    the draft of the map, then the sentences on what the findings mean for the question. Returns
+    the names of the parts that took noticeable time."""
+    ran: list[str] = []
+    for name, part in (
+        ("kinds", kinds.settle),
+        ("confirmations", confirmations.settle),
+        ("screening", screen.settle),
+        ("map_draft", draft),
+        ("consequences", consequences.phrase),
+    ):
+        started = time.monotonic()
+        part(ctx, ws)
+        if time.monotonic() - started >= 0.02:
+            ran.append(name)
+    return ran

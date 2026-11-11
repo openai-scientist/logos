@@ -100,3 +100,18 @@ async def test_the_repair_loop_leaves_the_event_loop_free_for_a_settle():
 
     assert status["greeting"].state is ItemState.green
     assert done
+
+
+def test_a_settle_that_names_its_work_emits_one_event_with_the_work_and_the_milliseconds(ctx, ws):
+    spec = replace(_spec([], (True, False)), settle=lambda c, w: ["screening", "map_draft"])
+    looks = {t.name: t for t in _builtins(spec, ws, [])}
+    looks["contract_status"].run(ctx, looks["contract_status"].args())
+    (event,) = [p for t, p in ctx.emitted if t == "toy.settle"]
+    assert event["work"] == ["screening", "map_draft"] and event["ms"] >= 0
+
+
+def test_a_settle_that_is_instant_and_names_no_work_leaves_no_event(ctx, ws):
+    spec = _spec([], (True, False))
+    looks = {t.name: t for t in _builtins(spec, ws, [])}
+    looks["contract_status"].run(ctx, looks["contract_status"].args())
+    assert not [t for t, _ in ctx.emitted if t == "toy.settle"]
