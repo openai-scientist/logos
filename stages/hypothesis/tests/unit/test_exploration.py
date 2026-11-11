@@ -64,13 +64,14 @@ def table(tmp_path: Path, part: str, sign: float = 1.0) -> Path:
     rng = np.random.default_rng(7)
     rows = 3000
     labels = split_labels(rows, SHA, FRACTIONS, None, None, [])
-    code = next(c for c, name in PART_NAMES.items() if name == part)
+    code = None if part == "all" else next(c for c, name in PART_NAMES.items() if name == part)
+    inside = np.ones(rows, dtype=bool) if code is None else labels == code
     x = rng.normal(size=rows)
     frame = pd.DataFrame(
         {
             "x": x,
             "noise": rng.normal(size=rows),
-            "y": rng.normal(size=rows) + sign * 5.0 * x * (labels == code),
+            "y": rng.normal(size=rows) + sign * 5.0 * x * inside,
         }
     )
     path = tmp_path / "t.csv"
@@ -234,3 +235,13 @@ def test_only_the_scan_can_ask_for_table_rows_and_it_names_no_other_part():
     assert _other_parts_named_in_code(tree) == []
     planted = ast.parse('"""A docstring on the reserve."""\nparts = ["confirmation"]\n')
     assert _other_parts_named_in_code(planted) == ["confirmation"]
+
+
+def test_a_relation_present_in_every_part_is_found_in_the_exploration_rows_alone(tmp_path):
+    """Positive control of the not-read tests: the same scan finds the relation as soon as it is in
+    the rows it reads, and it reads only the exploration rows, so an empty result there comes from
+    the part and not from the data or the matcher."""
+    ws = scanned(_Ctx(table(tmp_path, "all")))
+    (scan,) = ws.get(EXPLORATION_SCANS)
+    assert [(t["exposure"], t["outcome"]) for t in exploration.candidates(scan)] == [("x", "y")]
+    assert 500 < scan["rows"] < 1500  # the exploration share of 3000 rows, not the whole table

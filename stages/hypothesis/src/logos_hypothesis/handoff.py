@@ -12,6 +12,7 @@ from logos_contract.artifacts.hypothesis import (
     Construct,
     EvidenceArtifact,
     EvidenceCard,
+    ExplorationScan,
     Falsify,
     HypothesesArtifact,
     Hypothesis,
@@ -39,6 +40,7 @@ from logos_hypothesis.evidence.search import (
     unsent_sources,
 )
 from logos_hypothesis.hypotheses import (
+    EXPLORATION_SCANS,
     EXPOSURE_LISTING,
     check_selected_set,
     falling_is_good,
@@ -144,7 +146,28 @@ def build_hypotheses(ws: Workspace) -> HypothesesArtifact:
     so the review it did (literature base, evidence) is kept; the open contract items are the
     run's gaps."""
     protocol = _protocol(ws)
-    return HypothesesArtifact(hypotheses=[_hypothesis(ws, h, protocol) for h in _selected(ws)])
+    return HypothesesArtifact(
+        hypotheses=[_hypothesis(ws, h, protocol) for h in _selected(ws)],
+        exploration_scans=_scans_read(ws),
+    )
+
+
+def _scans_read(ws: Workspace) -> list[ExplorationScan]:
+    """Each scan of the exploration rows that was answered: what it read and how many pairs it
+    tested, with no estimate. The Platform keeps them in the project record."""
+    digest = ((ws.get("snapshot") or {}).get("split") or {}).get("mask_digest")
+    return [
+        ExplorationScan(
+            scan_id=scan["scan_id"],
+            op=scan["op"],
+            args_digest=scan["args_digest"],
+            rows_digest=digest,
+            rows=scan["rows"],
+            pairs_tested=scan["pairs_tested"],
+        )
+        for scan in ws.get(EXPLORATION_SCANS) or []
+        if scan.get("status") == "answered"
+    ]
 
 
 # -- evidence.json ----------------------------------------------------------------------------

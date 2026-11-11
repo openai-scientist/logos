@@ -1138,6 +1138,11 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
     line += f" Map: {MAP_WORDS[map_label(current_workspace(), h)]}."
     if cell := _cell(current_workspace(), h["exposure"], h["outcome"]):
         line += f" Cell: {cell_sentence(cell)}."
+        if cell.direction_unclear:
+            line += (
+                " Direction unclear: the good side proposed for the outcome column differs from "
+                "the one the studies call good, so the studies are not flipped to it."
+            )
     for risk in h.get("risks") or []:
         line += f" Risk: {risk}."
     why = _why(h, why_limit)

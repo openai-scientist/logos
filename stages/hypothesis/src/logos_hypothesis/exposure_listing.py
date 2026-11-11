@@ -17,11 +17,31 @@ from logos_contract.handoff_dataset import Timeline
 from logos_hypothesis.coverage import EXPOSURE_ROLES
 from logos_hypothesis.snapshot_view import leaking, near_copies
 
+#: The check id the dataset stage gives a column tied to an outcome whose order nobody confirmed.
+ORDER = "order_unconfirmed"
+
 NAMED, CANDIDATE, LEFT_OUT = "named", "candidate", "left_out"
 #: The roles that put a column on the list; a filter, a date or free text is not a candidate.
 #: A row with no role is listed: nothing says it is not one.
 LISTED_ROLES = (*EXPOSURE_ROLES, "key", "outcome", None)
 FULL_LIST_NOTE = "The full list is in the published record."
+ORDER_NOTE = "order unconfirmed against"
+
+
+def unconfirmed_order(
+    snapshot: dict[str, Any], outcomes: Collection[str], timeline: Timeline
+) -> dict[str, str]:
+    """The columns that an ``order_unconfirmed`` finding pairs with an outcome, each with that
+    outcome. The finding says the column is closely tied to the outcome and nobody confirmed it was
+    fixed first; it goes when the timeline confirms the column comes before the outcome."""
+    found: dict[str, str] = {}
+    for finding in snapshot.get("findings") or []:
+        pair = list(finding.get("columns") or []) if finding.get("check_id") == ORDER else []
+        if len(pair) == 2 and pair[0] in outcomes and pair[1] not in outcomes:
+            outcome, column = pair
+            if not timeline.precedes(column, outcome):
+                found.setdefault(column, outcome)
+    return found
 
 
 def build(
@@ -39,6 +59,7 @@ def build(
     copies = near_copies(snapshot, outcome_columns)
     flagged = leaking(snapshot)
     timeline = Timeline.of_snapshot(snapshot)
+    unconfirmed = unconfirmed_order(snapshot, outcome_columns, timeline)
     found = []
     for row in rows:
         if "column" not in row or row.get("role") not in LISTED_ROLES:
@@ -59,8 +80,12 @@ def build(
             elif column in flagged:
                 why = "flagged as possible leakage"
             state = LEFT_OUT if why else CANDIDATE
-        found.append({"column": column, "state": state, "why": why})
-    return found
+        entry = {"column": column, "state": state, "why": why}
+        if state != LEFT_OUT and column in unconfirmed:
+            entry["note"] = f"{ORDER_NOTE} {unconfirmed[column]}"
+        found.append(entry)
+    # a column whose order with an outcome nobody confirmed stays listed, after the others
+    return [e for e in found if "note" not in e] + [e for e in found if "note" in e]
 
 
 def _names(items: list[str], limit: int) -> tuple[str, bool]:
@@ -76,6 +101,11 @@ def _names(items: list[str], limit: int) -> tuple[str, bool]:
     return ", ".join(shown) + (f", and {cut} more" if cut and shown else ""), bool(cut)
 
 
+def _shown(entry: dict[str, str]) -> str:
+    """The column with its note, when it has one."""
+    return f"{entry['column']} ({entry['note']})" if entry.get("note") else entry["column"]
+
+
 def _by_reason(entries: list[dict[str, str]]) -> list[tuple[str, list[str]]]:
     grouped: dict[str, list[str]] = {}
     for e in entries:
@@ -87,7 +117,7 @@ def question_lines(entries: list[dict[str, str]], limit: int) -> list[str]:
     """The lines of the researcher's question: the candidates no selected hypothesis tests and the
     columns left out with their reasons. Each name list is cut at ``limit`` characters; a cut or a
     zero limit shows counts and the first names, and says where the full list is."""
-    untested = [e["column"] for e in entries if e["state"] == CANDIDATE]
+    untested = [_shown(e) for e in entries if e["state"] == CANDIDATE]
     left = [e for e in entries if e["state"] == LEFT_OUT]
     lines: list[str] = []
     cut = False
@@ -112,7 +142,7 @@ def record_lines(entries: list[dict[str, str]]) -> list[str]:
     if not entries:
         return []
     named = [e["column"] for e in entries if e["state"] == NAMED]
-    untested = [e["column"] for e in entries if e["state"] == CANDIDATE]
+    untested = [_shown(e) for e in entries if e["state"] == CANDIDATE]
     left = [e for e in entries if e["state"] == LEFT_OUT]
     lines = [
         f"Columns that could be an exposure: {len(entries)}. Code lists them from the dictionary; "

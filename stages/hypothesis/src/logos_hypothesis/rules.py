@@ -120,6 +120,7 @@ ENGINE = (
     Rule("column belongs to at most one concept.", "evidence.protocol:_refusal"),
     Rule("appraise every card.", "evidence.appraisal:check_appraisal"),
     Rule("Counts, gaps and testability come from code", "evidence.evidence_map:build_map"),
+    Rule("give outcome_sides", "evidence.evidence_map:_side_problem"),
     Rule(
         "A cell whose appraised cards are all high risk is never read as a replication",
         "evidence.evidence_map:contribution_type",
@@ -1147,6 +1148,9 @@ BOUNDARIES = (
     Boundary("hypotheses.evidence_trail", "check", "hypotheses:hypothesis_problems"),
     # Written by code from an exploration scan; a tool call cannot set it.
     Boundary("hypotheses.exploration", "derive", "handoff:_entry"),
+    # Not written yet: a tool call cannot set it, so the handoff leaves it out until the code that
+    # computes the rivals and the stakes fills it.
+    Boundary("hypotheses.inquiry", "derive", "handoff:_entry"),
     # A closed set chosen by the agent. Code checks it: gap sits on a chosen gap and cites a card of
     # that cell, question reads a column the question names, theory states a mechanism.
     Boundary("hypotheses.basis", "check", "hypotheses:basis_problems"),

@@ -442,7 +442,7 @@
   "id": "evidence-bundle",
   "next_step": "write_paper",
   "pinned": {
-    "analysis-lock": "e95337354d233ed12af648e3b10ac2f8d083ac9028c7b1e6b13a859bb7670237",
+    "analysis-lock": "9298b5f444c17f310de5c95cbc47dfc27ab84055dbad1018707049405af31798",
     "analysis-plan": "9252e13ddb5175cd3b6742bd2408431d223a9425281fe62bf9139f7088080dff",
     "dataset-snapshot": "56628db2fae69f63a51e9ee72f98e35525799ed34d16bc9511a439461928ef12"
   },

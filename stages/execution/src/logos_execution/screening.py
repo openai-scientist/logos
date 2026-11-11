@@ -27,7 +27,7 @@ from logos_execution.data.screen import (
     one_sided,
     screen,
 )
-from logos_execution.data.subgroups import PROCEDURE, prior_tests, unit_column
+from logos_execution.data.subgroups import PROCEDURE, prior_procedures, unit_column
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import pairs
 from logos_execution.validation import prepared
@@ -97,7 +97,8 @@ def screen_exposures(ctx: RunContext, ws: Workspace) -> None:
             margin=limits.scan_margin,
             min_rows=limits.scan_min_rows,
             min_cell=limits.min_cell,
-            prior_scans=prior_tests(views, PROCEDURE, rows) + prior_tests(views, SCREEN, rows),
+            prior_scans=prior_procedures(views, PROCEDURE, rows)
+            + prior_procedures(views, SCREEN, rows),
         )
     except DataUnavailable as error:
         put(ws, "screen", {"ran": False, "gaps": [str(error)]})
