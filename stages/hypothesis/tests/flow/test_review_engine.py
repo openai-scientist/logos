@@ -18,6 +18,7 @@ from logos_contract.handoff import HypothesisSet, LiteratureBase
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.quotes import normalise_quote
 from logos_engine.testing import EngineHarness, RepairScript
+from logos_engine.testing.backoff import Backoff
 
 from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.models import EvidenceMap, Prisma
@@ -421,12 +422,13 @@ GAP_QUESTION = "Choose which gaps"
 
 
 async def next_gate(h: EngineHarness, run: str, after: dict[str, Any]) -> dict[str, Any]:
+    pause = Backoff()
     async with asyncio.timeout(60):
         while True:
             gate = (await h.state(run)).get("open_gate")
             if gate and gate["gate_id"] != after["gate_id"]:
                 return gate
-            await asyncio.sleep(0.01)
+            await pause()
 
 
 async def gap_gate(h: EngineHarness, run: str) -> dict[str, Any]:
