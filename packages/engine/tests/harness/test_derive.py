@@ -13,6 +13,7 @@ from logos_contract.actions import PermissionPolicy, Presence, Preset
 from logos_engine.harness import (
     ActionPipeline,
     Actor,
+    Budgets,
     CheckResult,
     ContractItem,
     HarnessSettings,
@@ -267,6 +268,27 @@ async def test_an_item_whose_derived_object_is_being_computed_is_not_judged_met(
         status = await settled_refresh(ctx, spec, ws, status)
         assert status["card"].state is ItemState.green  # the same check, once computed
         await d.close()
+
+
+async def test_a_stage_past_its_time_limit_leaves_no_gap_for_an_item_still_being_judged():
+    ctx = ToyCtx(GOOD_REPLIES, budget=2_000)
+    ctx.settings = HarnessSettings(concurrency=2, enforce_budgets=True)
+    ws = Workspace(ctx)
+    ws.put("greeting", {"text": "Hello"}, Actor.code)
+
+    def slow(ctx_, ws_):
+        time.sleep(0.3)
+        return _card(ctx_, ws_)
+
+    spec = replace(
+        DERIVED_TOY, derives=[Derive("card", ("greeting",), slow)], budgets=Budgets(stage_s=0)
+    )
+    policy = PermissionPolicy(presets={"toy": Preset.co_work}, presence=Presence.present)
+    pipeline = ActionPipeline(ctx, ws, policy, "toy", [], lambda: None)
+    status = await work(ctx, spec, ws, pipeline)
+    assert status["card"].state is ItemState.green
+    assert "time limit" not in status["card"].reason
+    assert not [e for e in pipeline.entries() if e.reason.startswith("card is left as a gap")]
 
 
 async def test_a_rerun_of_the_step_does_not_derive_again_what_its_journal_holds():

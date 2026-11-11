@@ -23,7 +23,7 @@ from ..context import RunContext, RunInterrupted
 from ..framing import frame, nonce_for
 from ..redact import scrub
 from ..spec import SpecError
-from .actions import ActionPipeline, InboxKind, Outcome, ToolRefused
+from .actions import ActionPipeline, InboxKind, Outcome, ToolRefused, entry_owner
 from .arguments import NORMALIZED, check_arguments
 from .calls import call_limit
 from .clock import StageClock
@@ -791,12 +791,16 @@ def _end_on_time(
     status: dict[str, ItemStatus],
     pipeline: ActionPipeline,
     seconds: float,
+    unjudged: Collection[str] = (),
 ) -> None:
     """Leave every red item that would get a task as a gap of the stage, as a token limit does:
-    the stage ends on its best output and says which limit ended it."""
+    the stage ends on its best output and says which limit ended it. An item of ``unjudged`` is
+    red because its derived object could not be computed, not for want of time: it is no gap."""
     ended = TIME_LIMIT.format(seconds=seconds)
     for key, now in list(status.items()):
         if now.state is not ItemState.red or key in state.limited or key in state.waiting:
+            continue
+        if key in unjudged:
             continue
         state.limited[key] = ended
         left = now.model_copy(update={"reason": _at_limit(now.reason, ended)})
@@ -902,7 +906,11 @@ async def _work(
             _release_answered(state, pipeline, status)
             _release_limited(state, status)
             if budgets is not None and clock.over(budgets.stage_s):
-                _end_on_time(ctx, state, status, pipeline, budgets.stage_s)
+                # an item red only while a derived object is computed is judged before any gap
+                await derivations.settle_all()
+                status = await settled_refresh(ctx, spec, ws, status, state.limited)
+                unjudged = set(await _unjudged(spec))
+                _end_on_time(ctx, state, status, pipeline, budgets.stage_s, unjudged)
                 state.pending = None
                 state.status = status
                 break
@@ -1126,13 +1134,10 @@ async def _by_code_together(
 ) -> dict[str, list[str]]:
     """Make the calls by code of ``batch`` as units that run at once (each writes the object its
     item covers, so no two write one object); return the actions each queued, by item key."""
-    actions = {ht.tool.name: ht.action for ht in spec.tools}
     queued: dict[str, list[str]] = {}
 
     async def make(item: ContractItem, _ctx: Any, _ws: Any) -> None:
-        found = await _call_by_code(
-            ctx, item, status[item.key], ws, tools, pipeline, coded, actions=actions
-        )
+        found = await _call_by_code(ctx, item, status[item.key], ws, tools, pipeline, coded)
         queued[item.key] = found or []
 
     units = [
@@ -1251,14 +1256,12 @@ async def _call_by_code(
     tools: Sequence[Tool[Any]],
     pipeline: ActionPipeline,
     coded: dict[str, list[str]],
-    *,
-    actions: Mapping[str, str] | None = None,
 ) -> list[str] | None:
     """Make the call the item names for itself (``ContractItem.by_code``) instead of starting an
     agent task. ``None`` when no call was made; else the actions this call queued for the away
-    researcher. A call that fails leaves the item red, and the item gets its agent task.
-    ``actions`` (tool name to action) keeps only the actions of this call's own tool, for calls
-    that run beside others."""
+    researcher: only those of entries this call made, so a call that runs beside another of the
+    same action never takes that one's question for its own. A call that fails leaves the item
+    red, and the item gets its agent task."""
     if item.by_code is None:
         return None
     earlier = coded.setdefault(item.key, [])
@@ -1273,22 +1276,22 @@ async def _call_by_code(
         raise SpecError(f"item {item.key!r} makes its call with {name!r}, which is not a tool")
     earlier.append(red.reason)
     before = len(pipeline.entries())
-    with span(ctx, "by_code", name, item=item.key) as timer:
-        try:
-            await tool.run(ctx, args)
-        except RunInterrupted:
-            raise
-        except Exception as exc:  # noqa: BLE001 - the item stays red and its agent task reads why
-            logger.warning("%s: the call %s failed: %s", item.key, name, scrub(f"{exc!r}"))
-            timer.result = "rejected"
-            return []
-    own = actions.get(name) if actions is not None else None
+    owner = object()
+    owning = entry_owner.set(owner)
+    try:
+        with span(ctx, "by_code", name, item=item.key) as timer:
+            try:
+                await tool.run(ctx, args)
+            except RunInterrupted:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the item stays red; its agent task reads why
+                logger.warning("%s: the call %s failed: %s", item.key, name, scrub(f"{exc!r}"))
+                timer.result = "rejected"
+                return []
+    finally:
+        entry_owner.reset(owning)
     return sorted(
-        {
-            e.action
-            for e in pipeline.entries()[before:]
-            if e.outcome is Outcome.queued and (own is None or e.action == own)
-        }
+        {e.action for e in pipeline.entries_of(owner, before) if e.outcome is Outcome.queued}
     )
 
 

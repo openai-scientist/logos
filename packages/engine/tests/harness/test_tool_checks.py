@@ -3,10 +3,11 @@ turn run at once; calls by code of items on different objects run together."""
 
 import asyncio
 import threading
+import time
 from dataclasses import replace
 from typing import Any
 
-from logos_contract.actions import PermissionPolicy, Presence, Preset
+from logos_contract.actions import Level, PermissionPolicy, Presence, Preset
 from pydantic import BaseModel
 
 from logos_engine import AgentLimits, Finish, MemoryLogStore, Tool
@@ -25,9 +26,17 @@ from logos_engine.harness import (
     work,
 )
 from logos_engine.harness.arguments import NORMALIZED, check_arguments
+from logos_engine.harness.journal import HarnessState, Journal
 from logos_engine.harness.loop import _wrapped
 
-from .toy_engine import GOOD_REPLIES, SET_GREETING, TOY, ToyCtx, set_greeting_tool
+from .toy_engine import (
+    GOOD_REPLIES,
+    SET_GREETING,
+    STUBBORN_REPLIES,
+    TOY,
+    ToyCtx,
+    set_greeting_tool,
+)
 
 COLUMNS = {
     "type": "object",
@@ -228,3 +237,56 @@ async def test_calls_by_code_of_items_on_different_objects_run_together_only_at_
         assert ctx.llm_calls == 0
         # together, neither call waits out the other's half second
         assert (took < 0.45) is together
+
+
+def _shared_action_spec():
+    """Two items on two objects whose calls by code share one action: the call of ``b`` runs and
+    leaves ``b`` red, the call of ``a`` must be approved, so it is queued for the away researcher
+    while the call of ``b`` is still running."""
+
+    class Text(BaseModel):
+        text: str
+
+    def writer(obj: str, pause: float):
+        def run(ctx: Any, args: Text) -> dict[str, Any]:
+            time.sleep(pause)
+            current_workspace().put(obj, {"text": args.text}, Actor.code)
+            return {"ok": True}
+
+        return Tool(f"write_{obj}", f"Write {obj}.", Text, run)
+
+    def check(obj: str):
+        def judged(ws: Workspace) -> CheckResult:
+            value = ws.get(obj)
+            return CheckResult(value is not None and value["text"] == "good", f"{obj} is not good")
+
+        return judged
+
+    def by_code(obj: str):
+        return lambda ws: (f"write_{obj}", writer(obj, 0).args(text="first try"))
+
+    return replace(
+        TOY,
+        contract=[
+            ContractItem("b", "b", check("b"), by_code=by_code("b")),
+            ContractItem("a", "a", check("a"), by_code=by_code("a")),
+        ],
+        tools=[
+            HarnessTool(writer("b", 0.3), SET_GREETING.name),
+            HarnessTool(writer("a", 0), SET_GREETING.name, hint=lambda args: Level.must_ask),
+        ],
+    )
+
+
+async def test_an_item_whose_call_by_code_queued_nothing_does_not_wait_for_a_question_of_another():
+    ctx = ToyCtx(STUBBORN_REPLIES, budget=100_000)
+    ctx.settings = HarnessSettings(concurrency=2, item_max_attempts=1)
+    state = HarnessState()
+    journal = Journal(ctx, state, persist=False)
+    ws = Workspace(ctx, journal)
+    policy = PermissionPolicy(presets={"toy": Preset.co_work}, presence=Presence.away)
+    pipeline = ActionPipeline(ctx, ws, policy, "toy", [], lambda: None)
+    await work(ctx, _shared_action_spec(), ws, pipeline, journal)
+    assert state.waiting.get("a") == [SET_GREETING.name]  # the question is the call of a's
+    assert "b" not in state.waiting
+    assert "repair-b" in {e["agent"] for e in ctx.events if e["type"] == "toy.agent.done"}

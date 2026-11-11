@@ -9,8 +9,9 @@ call``, with the result of the check, whether the words of code stood in its pla
 whether it ran out of time (``timeout``) and the milliseconds it took, and one ``<engine_key>.span``
 of kind ``call`` with how it ended.
 
-The time limit of a call goes down to the model client (``deadline_sec``): the HTTP request is cut
-and its slot in the process's call limiter is freed, not only the wait of the caller. A call with
+The time limit of a call goes down to the model client (``deadline_at``, on the caller's clock): the
+HTTP request is cut and its slot in the process's call limiter is freed, not only the wait of the
+caller. A call with
 no limit of its own takes the stage's ``Budgets.call_s`` when the stage enforces its budgets.
 
 A call that fails or runs out of time returns ``None``: the caller keeps the words of code and the
@@ -140,9 +141,14 @@ async def call(
     if "finish" in kwargs:
         kwargs["finish"] = _self_checked(spec, kwargs["finish"])
     if limit:
-        # the client cuts its request at the limit and frees its slot; the wait below also ends
-        # the call for a client that cannot (a scripted one)
-        kwargs["call_options"] = {**(kwargs.get("call_options") or {}), "deadline_sec": limit}
+        # the client cuts its request at the limit and frees its slot, on the clock of the wait
+        # below (its wait for a slot included), so the caller never gives up on a request that
+        # still holds a slot; the wait below also ends the call for a client that cannot cut
+        kwargs["call_options"] = {
+            **(kwargs.get("call_options") or {}),
+            "deadline_sec": limit,
+            "deadline_at": time.monotonic() + limit,
+        }
     try:
         running = run_call(ctx, spec.name, system=system_of(spec, system), **kwargs)
         result = await (asyncio.wait_for(running, limit) if limit else running)

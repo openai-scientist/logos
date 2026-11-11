@@ -40,6 +40,10 @@ _answered_by: ContextVar[str] = ContextVar("answered_by", default="agent")
 # True while the pipeline asks about an action: its own entry records that question.
 _pipeline_asking: ContextVar[bool] = ContextVar("pipeline_asking", default=False)
 
+#: The caller whose calls the pipeline records now. Code that runs beside other calls of the same
+#: action reads back only the entries its own calls made (``ActionPipeline.entries_of``).
+entry_owner: ContextVar[object | None] = ContextVar("entry_owner", default=None)
+
 
 def answered_by() -> str:
     """Who gave the answer that let the running action go on: ``researcher`` when the researcher
@@ -240,6 +244,7 @@ class ActionPipeline:
         self._content_limit = content_limit
         self._entries: list[DecisionEntry] = journal.state.entries if journal else []
         self._inbox: list[InboxItem] = journal.state.inbox if journal else []
+        self._owners: dict[int, object] = {}  # entry index to the ``entry_owner`` that made it
 
     @property
     def policy(self) -> PermissionPolicy:
@@ -247,6 +252,13 @@ class ActionPipeline:
 
     def entries(self) -> list[DecisionEntry]:
         return list(self._entries)
+
+    def entries_of(self, owner: object, since: int = 0) -> list[DecisionEntry]:
+        """The entries from index ``since`` on that were recorded while ``entry_owner`` was
+        ``owner``."""
+        return [
+            e for i, e in enumerate(self._entries[since:], since) if self._owners.get(i) is owner
+        ]
 
     def inbox(self) -> list[InboxItem]:
         return list(self._inbox)
@@ -456,6 +468,8 @@ class ActionPipeline:
 
     def _record(self, entry: DecisionEntry) -> None:
         self._entries.append(entry)
+        if (owner := entry_owner.get()) is not None:
+            self._owners[len(self._entries) - 1] = owner
         self._save()
         self._recheck()
         self._ctx.emit(
