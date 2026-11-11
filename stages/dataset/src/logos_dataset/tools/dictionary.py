@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType, Level
@@ -22,6 +23,15 @@ from logos_engine.harness import (
     Workspace,
     answered_by,
     current_workspace,
+)
+from logos_engine.harness.tool_rules import (
+    ToolRule,
+    accepted,
+    observation,
+    violations,
+)
+from logos_engine.harness.tool_rules import (
+    describe as describe_rules,
 )
 from logos_tables.checks import compile_dictionary
 from pydantic import BaseModel, Field
@@ -39,8 +49,7 @@ from logos_dataset.tools.common import (
     numeric_columns,
     owned_by_researcher,
     profiled_type,
-    refusal_of,
-    refuse,
+    refused_entry,
     rule_refusal,
     wide_rule_refusal,
 )
@@ -134,11 +143,58 @@ def _with_time_axis(row: dict[str, Any], log: describe.Log) -> dict[str, Any]:
     return {**row, "time_axis": axis, "source_marks": {**row["source_marks"], "time_axis": mark}}
 
 
-def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
+_DESCRIBE_SUMMARY = (
+    "Have a model write the meaning, the time axis and the unit of columns, from the data card "
+    "(names, labels, types, value counts and summaries; never a row, and no extreme value of an "
+    "identifier). One call per batch of columns. With no columns it covers every column without a "
+    "meaning, a time axis (a key needs none) or the unit of a numeric column."
+)
+_DESCRIBE_EXAMPLE = 'describe_columns(columns=["Age", "JobSat"])'
+
+
+@dataclass(frozen=True)
+class _Described:
+    ws: Workspace
+    columns: list[str]
+
+
+def _described_known(call: _Described) -> str | None:
+    known = {r["column"] for r in dictionary_of(call.ws)}
+    if unknown := [n for n in call.columns if n not in known]:
+        return f"these columns are not in the dictionary: {', '.join(unknown)}"
+    return None
+
+
+DESCRIBE_RULES = (
+    ToolRule(
+        "Every column named is a column of the dictionary.",
+        _described_known,
+        "name columns of the dictionary, or name none to cover every column that lacks a reading",
+    ),
+)
+
+
+def _describe_schema(ws: Workspace) -> dict[str, Any]:
+    names = [r["column"] for r in dictionary_of(ws)]
+    return {
+        "type": "object",
+        "properties": {
+            "columns": {
+                "type": ["array", "null"],
+                "description": "Columns to describe; none means every column that lacks a "
+                "meaning, a time axis (a key needs none) or the unit of a numeric column.",
+                "items": {"type": "string", **({"enum": names} if names else {})},
+            }
+        },
+    }
+
+
+def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
+    args = raw if isinstance(raw, DescribeArgs) else DescribeArgs.model_validate(raw)
     ws = current_workspace()
     rows = {r["column"]: r for r in dictionary_of(ws)}
-    if unknown := [n for n in args.columns or [] if n not in rows]:
-        return refuse(f"these columns are not in the dictionary: {', '.join(unknown)}")
+    if found := violations(DESCRIBE_RULES, _Described(ws, args.columns or [])):
+        return observation(found)
     wanted = set(args.columns or undescribed(ws))
     names = [c for c in rows if c in wanted]  # the order of the file: the same table, same batches
     if not names:
@@ -216,14 +272,14 @@ def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
 
     mapping.draft(ctx, ws)
     held = kinds.records(ws)
-    return {
-        "described": len(described),
-        "not_described": [n for n in names if n not in described],
-        "no_unit": no_unit,
-        "kinds_refused": [n for n in names if n in held and not held[n].get("fit")],
-        "values_fixed_by_code": kinds.undoable(ws),
-        "gaps": log.gaps[:5],
-    }
+    return accepted(
+        described=len(described),
+        not_described=[n for n in names if n not in described],
+        no_unit=no_unit,
+        kinds_refused=[n for n in names if n in held and not held[n].get("fit")],
+        values_fixed_by_code=kinds.undoable(ws),
+        gaps=log.gaps[:5],
+    )
 
 
 # -- set_dictionary_row ------------------------------------------------------------------------
@@ -375,76 +431,6 @@ def _owned_rule(ws: Workspace, column: str) -> bool:
     )
 
 
-def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | None:
-    ws = current_workspace()
-    given = {f for f in args.model_fields_set - {"column"} if getattr(args, f) is not None}
-    if not given:
-        return "give at least one field to set"
-    if args.meaning is not None and not 0 < len(args.meaning.strip()) <= _MEANING_MAX:
-        return f"meaning has 1 to {_MEANING_MAX} characters"
-    if args.type not in (None, *_NUMERIC_TYPES) and profiled_type(ws, args.column) == "numeric":
-        # a numeric column needs a unit and a range; another type would drop both unchecked
-        return (
-            f"{args.column} holds numbers in the file, so its type is numeric (ordinal for an "
-            "ordered scale); a code that stands for a category stays numeric and is a finding"
-        )
-    if args.type == "date" and profiled_type(ws, args.column) != "date":
-        # a date type drops the column from the adjustment set and feeds the longitudinal reading
-        return (
-            f"{args.column} is not read as dates in the file, so its type stays what the profile "
-            "gave it; a column of dates is typed by code"
-        )
-    if reason := _time_refusal(ctx, ws, args):
-        return reason
-    if _rules_given(args) and args.rule_source is None:
-        return "a rule (min, max, levels, unique) needs a rule_source"
-    if args.rule_source == "codebook" and not has_codebook(ws):
-        return "no codebook was read for this dataset; use file or model as the rule_source"
-    if args.rule_source == "codebook" and (reason := _quote_refusal(ctx, ws, args, row)):
-        return reason
-    if _rules_given(args) and answered_by() != "researcher" and _owned_rule(ws, args.column):
-        return OWNED_RULE[0].upper() + OWNED_RULE[1:]
-    held = _held_rule(args, row)
-    if held["low"] is not None and held["high"] is not None and held["low"] > held["high"]:
-        return "min is above max (with the bound the row already holds)"
-    if refused := _rule_refusal(ws, args):
-        return refused
-    if args.role in ("exposure", "outcome") and args.column in cut_columns(ws):
-        return already_cut([args.column])
-    if args.role not in (None, "exposure", "outcome") and args.column in _question_variables(ws):
-        return (
-            f"the question map names {args.column} as an exposure or an outcome; change the map "
-            "to give it another role"
-        )
-    if args.role in _MAP_ROLES:
-        return (
-            f"the role {args.role} comes from the question map, not from the "
-            "dictionary; map the question with map_question and the role follows"
-        )
-    if args.role == "key" and answered_by() != "researcher" and args.column not in key_columns(ws):
-        return (
-            "code found no identifier here, and a repeated or ordinary column "
-            "stays out of the key role (a key leaves the leakage screen, the adjustment set and "
-            "the negative controls); give it another role, or leave it for the researcher"
-        )
-    scope = args.key_scope or row.get("key_scope")
-    report = next(
-        (
-            k
-            for k in (ws.get("table_model") or {}).get("keys", [])
-            if k["source_id"] == PRIMARY and k["column"] == args.column
-        ),
-        {},
-    )
-    if (
-        (args.role or row.get("role")) == "key"
-        and scope == "across_sources"
-        and report.get("row_sequence")
-    ):
-        return f"{args.column} is row numbering, not an identifier across sources"
-    return None
-
-
 class SetRowsArgs(BaseModel):
     rows: list[SetRowArgs] = Field(
         min_length=1,
@@ -452,6 +438,284 @@ class SetRowsArgs(BaseModel):
         "is checked on its own, the good ones are stored and each refused one comes back with "
         "its reason.",
     )
+
+
+_ROW_SUMMARY = (
+    "Set attributes of dictionary rows, one entry per column: meaning, type, unit, role, time "
+    "axis, a valid range or levels or uniqueness (with rule_source) and the scope of a key. Send "
+    "every column of the item in one call; the contract status names the columns left. Each entry "
+    "is checked on its own: the accepted ones are stored, each refused one comes back with its "
+    "reason. A rule is run at once as a data check."
+)
+_ROW_EXAMPLE = (
+    'set_dictionary_row(rows=[{"column": "Age", "meaning": "Age of the respondent in years", '
+    '"type": "numeric", "unit": "years", "time_axis": "before", "min": 18, "max": 100, '
+    '"rule_source": "model"}])'
+)
+
+
+@dataclass
+class _Row:
+    ctx: RunContext
+    ws: Workspace
+    args: SetRowArgs
+    row: dict[str, Any] | None
+
+    @property
+    def column(self) -> str:
+        return self.args.column
+
+
+def _in_dictionary(call: _Row) -> str | None:
+    return None if call.row is not None else f"{call.column} is not in the dictionary"
+
+
+def _gives_a_field(call: _Row) -> str | None:
+    args = call.args
+    given = {f for f in args.model_fields_set - {"column"} if getattr(args, f) is not None}
+    return None if given else "give at least one field to set"
+
+
+def _meaning_length(call: _Row) -> str | None:
+    meaning = call.args.meaning
+    if meaning is not None and not 0 < len(meaning.strip()) <= _MEANING_MAX:
+        return f"meaning has 1 to {_MEANING_MAX} characters"
+    return None
+
+
+def _numeric_type(call: _Row) -> str | None:
+    kind = call.args.type
+    if kind not in (None, *_NUMERIC_TYPES) and profiled_type(call.ws, call.column) == "numeric":
+        # a numeric column needs a unit and a range; another type would drop both unchecked
+        return (
+            f"{call.column} holds numbers in the file, so its type is numeric (ordinal for an "
+            "ordered scale); a code that stands for a category stays numeric and is a finding"
+        )
+    return None
+
+
+def _date_type(call: _Row) -> str | None:
+    if call.args.type == "date" and profiled_type(call.ws, call.column) != "date":
+        # a date type drops the column from the adjustment set and feeds the longitudinal reading
+        return (
+            f"{call.column} is not read as dates in the file, so its type stays what the profile "
+            "gave it; a column of dates is typed by code"
+        )
+    return None
+
+
+def _time_quote(call: _Row) -> str | None:
+    return _time_refusal(call.ctx, call.ws, call.args)
+
+
+def _rule_has_source(call: _Row) -> str | None:
+    if _rules_given(call.args) and call.args.rule_source is None:
+        return "a rule (min, max, levels, unique) needs a rule_source"
+    return None
+
+
+def _codebook_read(call: _Row) -> str | None:
+    if call.args.rule_source == "codebook" and not has_codebook(call.ws):
+        return "no codebook was read for this dataset; use file or model as the rule_source"
+    return None
+
+
+def _codebook_quote(call: _Row) -> str | None:
+    if call.args.rule_source != "codebook" or not has_codebook(call.ws) or call.row is None:
+        return None
+    return _quote_refusal(call.ctx, call.ws, call.args, call.row)
+
+
+def _not_owned(call: _Row) -> str | None:
+    mine = _rules_given(call.args) and answered_by() != "researcher"
+    if mine and _owned_rule(call.ws, call.column):
+        return OWNED_RULE[0].upper() + OWNED_RULE[1:]
+    return None
+
+
+def _bounds_ordered(call: _Row) -> str | None:
+    if call.row is None:
+        return None
+    held = _held_rule(call.args, call.row)
+    if held["low"] is not None and held["high"] is not None and held["low"] > held["high"]:
+        return "min is above max (with the bound the row already holds)"
+    return None
+
+
+def _file_agrees(call: _Row) -> str | None:
+    return _rule_refusal(call.ws, call.args)
+
+
+def _question_role_not_cut(call: _Row) -> str | None:
+    if call.args.role in ("exposure", "outcome") and call.column in cut_columns(call.ws):
+        return already_cut([call.column])
+    return None
+
+
+def _map_names_it(call: _Row) -> str | None:
+    role = call.args.role
+    if role not in (None, "exposure", "outcome") and call.column in _question_variables(call.ws):
+        return (
+            f"the question map names {call.column} as an exposure or an outcome; change the map "
+            "to give it another role"
+        )
+    return None
+
+
+def _role_from_map(call: _Row) -> str | None:
+    if call.args.role in _MAP_ROLES:
+        return (
+            f"the role {call.args.role} comes from the question map, not from the "
+            "dictionary; map the question with map_question and the role follows"
+        )
+    return None
+
+
+def _key_found(call: _Row) -> str | None:
+    unproven = call.args.role == "key" and answered_by() != "researcher"
+    if unproven and call.column not in key_columns(call.ws):
+        return (
+            "code found no identifier here, and a repeated or ordinary column "
+            "stays out of the key role (a key leaves the leakage screen, the adjustment set "
+            "and the negative controls); give it another role, or leave it for the researcher"
+        )
+    return None
+
+
+def _key_not_numbering(call: _Row) -> str | None:
+    if call.row is None:
+        return None
+    args, row = call.args, call.row
+    scope = args.key_scope or row.get("key_scope")
+    report = next(
+        (
+            k
+            for k in (call.ws.get("table_model") or {}).get("keys", [])
+            if k["source_id"] == PRIMARY and k["column"] == call.column
+        ),
+        {},
+    )
+    across = (args.role or row.get("role")) == "key" and scope == "across_sources"
+    if across and report.get("row_sequence"):
+        return f"{call.column} is row numbering, not an identifier across sources"
+    return None
+
+
+def _not_wide(call: _Row) -> str | None:
+    if call.row is None:
+        return None
+    return _wide_refusal(call.ctx, call.ws, call.args, call.row)
+
+
+ROW_RULES = (
+    ToolRule(
+        "The column is a column of the dictionary.",
+        _in_dictionary,
+        "name a column of the dictionary",
+    ),
+    ToolRule(
+        "An entry sets at least one field besides the column.",
+        _gives_a_field,
+        "set a field of the row",
+    ),
+    ToolRule(
+        f"The meaning has 1 to {_MEANING_MAX} characters.",
+        _meaning_length,
+        "write the meaning in one or two sentences",
+    ),
+    ToolRule(
+        "A column that holds numbers in the file has the type numeric (ordinal for an ordered "
+        "scale); a code that stands for a category stays numeric.",
+        _numeric_type,
+        "keep the type numeric or ordinal and say in the meaning what the codes stand for",
+    ),
+    ToolRule(
+        "The type date goes only to a column the file reads as dates.",
+        _date_type,
+        "leave the type of the column as the profile gave it",
+    ),
+    ToolRule(
+        "A time_quote backs a time_axis of before, concurrent or after, and is the whole label "
+        "the file gives the column or a passage of the documentation, copied exactly.",
+        _time_quote,
+        "copy the passage exactly from read_document, or leave time_quote out",
+    ),
+    ToolRule(
+        "A rule (min, max, levels, unique) needs a rule_source.",
+        _rule_has_source,
+        "add the rule_source: file, codebook or model",
+    ),
+    ToolRule(
+        "A rule_source of codebook needs documentation that was read.",
+        _codebook_read,
+        "use file or model as the rule_source",
+    ),
+    ToolRule(
+        "With rule_source codebook the quote is a passage of the documentation, copied exactly, "
+        "that states the whole rule of the row (its bounds and levels, with those the row "
+        "already holds).",
+        _codebook_quote,
+        "copy the passage that states the rule exactly from read_document, or mark the rule model",
+    ),
+    ToolRule(
+        "A rule the researcher owns (they confirmed it, or a codebook states it and the data "
+        "break it) is changed only by the researcher.",
+        _not_owned,
+        "leave the rule, or propose a check under another id and ask the researcher with "
+        "confirm_rule",
+    ),
+    ToolRule("min is not above max.", _bounds_ordered, "give min at most max"),
+    ToolRule(
+        "A range or levels rule agrees with the file: a range lies on the numbers the file "
+        "holds, a levels list names values the file spells that way, and a rule marked file "
+        "lists every value the file holds.",
+        _file_agrees,
+        "give a range or levels that fit the values of the column, as the file spells them",
+    ),
+    ToolRule(
+        "A column the recipe already cuts is not given the role exposure or outcome.",
+        _question_role_not_cut,
+        "take the cut back with write_recipe_step withdraw, or ask about another column",
+    ),
+    ToolRule(
+        "A column the question map names as an exposure or an outcome keeps that role.",
+        _map_names_it,
+        "change the question map to give the column another role",
+    ),
+    ToolRule(
+        "The roles exposure, outcome and filter come from the question map, not from the "
+        "dictionary.",
+        _role_from_map,
+        "map the question with map_question and the role follows",
+    ),
+    ToolRule(
+        "The role key goes only to a column in which code found an identifier.",
+        _key_found,
+        "give the column another role, or leave it for the researcher",
+    ),
+    ToolRule(
+        "A key across sources is an identifier, not row numbering.",
+        _key_not_numbering,
+        "use within_source as the key_scope, or give the column another role",
+    ),
+)
+#: Run only when ``ROW_RULES`` all hold: it reads the table.
+ROW_WIDE_RULES = (
+    ToolRule(
+        "A rule marked file or model that fails on more than check_fail_share_max of the rows it "
+        "reads is not kept.",
+        _not_wide,
+        "give a rule that the values hold, or quote the documentation and mark it codebook",
+    ),
+)
+
+
+def _row_schema(ws: Workspace) -> dict[str, Any]:
+    schema = copy.deepcopy(SetRowsArgs.model_json_schema())
+    columns = [r["column"] for r in dictionary_of(ws)]
+    if columns:
+        schema["$defs"]["SetRowArgs"]["properties"]["column"]["enum"] = columns
+    return schema
 
 
 def _apply_row(ws: Workspace, args: SetRowArgs, row: dict[str, Any]) -> dict[str, Any]:
@@ -537,43 +801,46 @@ def _describe_rows(args: SetRowsArgs) -> str:
     )
 
 
-def _set_dictionary_row(ctx: RunContext, args: SetRowsArgs) -> dict[str, Any]:
+def _set_dictionary_row(ctx: RunContext, raw: Any) -> dict[str, Any]:
+    args = raw if isinstance(raw, SetRowsArgs) else SetRowsArgs.model_validate(raw)
     ws = current_workspace()
     rows = {r["column"]: r for r in dictionary_of(ws)}
-    accepted: list[dict[str, Any]] = []
+    stored: list[dict[str, Any]] = []
     refused: list[dict[str, Any]] = []
     ruled: list[str] = []
     reorder = False
     for entry in args.rows:
         row = rows.get(entry.column)
-        if row is None:
-            refused.append(refusal_of(entry.column, f"{entry.column} is not in the dictionary"))
+        note = None
+        if row is not None:
+            entry, note = _about_its_column(ctx, ws, entry, row)  # noqa: PLW2901
+        call = _Row(ctx, ws, entry, row)
+        found = violations(ROW_RULES, call)
+        if found:
+            refused.append(refused_entry(entry.column, found))
             continue
-        entry, note = _about_its_column(ctx, ws, entry, row)  # noqa: PLW2901
-        reason = _refusal(ctx, entry, row)
-        if reason is None and (wide := _wide_refusal(ctx, ws, entry, row)):
-            reason = f"{note}; {wide}" if note else wide  # the note says why it is marked model
-        if reason:
-            refused.append(refusal_of(entry.column, reason))
+        if wide := violations(ROW_WIDE_RULES, call):
+            refused.append(refused_entry(entry.column, wide, note))
             continue
+        assert row is not None
         rows[entry.column] = _apply_row(ws, entry, row)
         if entry.time_quote and "time_claim" not in rows[entry.column]:
             unkept = documents.not_about([entry.column], "the passage is not kept as its evidence")
             note = f"{note}; {unkept}" if note else unkept
-        accepted.append({"column": entry.column, **({"note": note} if note else {})})
+        stored.append({"column": entry.column, **({"note": note} if note else {})})
         reorder = reorder or bool({"unit", "type", "role"} & entry.model_fields_set)
         if entry.model_fields_set & set(_RULES):
             ruled.append(entry.column)
-    if accepted:
+    if stored:
         put(ws, "dictionary", [rows[r["column"]] for r in dictionary_of(ws)])
         if reorder:
             derived.refresh_order_candidates(ctx, ws)
         if ruled:
             derived.run_checks(ctx, ws)
-            for item in accepted:
+            for item in stored:
                 if item["column"] in ruled:
                     item["checks"] = _runs_of(ws, item["column"])
-    return batch_outcome(accepted, refused)
+    return batch_outcome(stored, refused)
 
 
 def _runs_of(ws: Any, column: str) -> list[dict[str, Any]]:
@@ -599,13 +866,59 @@ def _describe_key(args: ConfirmArgs) -> str:
     return f"{args.column}: {meaning}"
 
 
-def _confirm_key_meaning(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
+_KEY_SUMMARY = "Ask the researcher to confirm the meaning a model wrote for a key column."
+_KEY_EXAMPLE = 'confirm_key_meaning(column="ResponseId")'
+
+
+@dataclass(frozen=True)
+class _Key:
+    ws: Workspace
+    column: str
+
+
+def _key_listed(call: _Key) -> str | None:
+    if row_of(call.ws, call.column) is not None:
+        return None
+    return f"{call.column} is not in the dictionary"
+
+
+def _is_key(call: _Key) -> str | None:
+    row = row_of(call.ws, call.column)
+    if row is None or row.get("role") == "key":
+        return None
+    return f"{call.column} is not a key; there is nothing to confirm"
+
+
+KEY_RULES = (
+    ToolRule(
+        "The column is a column of the dictionary.",
+        _key_listed,
+        "name a column of the dictionary",
+    ),
+    ToolRule(
+        "The column has the role key.",
+        _is_key,
+        "name a column whose role is key",
+    ),
+)
+
+
+def _key_schema(ws: Workspace) -> dict[str, Any]:
+    keys = [r["column"] for r in dictionary_of(ws) if r.get("role") == "key"]
+    return {
+        "type": "object",
+        "properties": {"column": {"type": "string", **({"enum": keys} if keys else {})}},
+        "required": ["column"],
+    }
+
+
+def _confirm_key_meaning(ctx: RunContext, raw: Any) -> dict[str, Any]:
+    args = raw if isinstance(raw, ConfirmArgs) else ConfirmArgs.model_validate(raw)
     ws = current_workspace()
+    if found := violations(KEY_RULES, _Key(ws, args.column)):
+        return observation(found)
     row = row_of(ws, args.column)
-    if row is None:
-        return refuse(f"{args.column} is not in the dictionary")
-    if row.get("role") != "key":
-        return refuse(f"{args.column} is not a key; there is nothing to confirm")
+    assert row is not None
     if answered_by() != "researcher":
         # a default or an assumed answer is not the researcher saying it
         return {
@@ -622,7 +935,7 @@ def _confirm_key_meaning(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
         [new if r["column"] == args.column else r for r in dictionary_of(ws)],
         Actor.user,
     )
-    return {"ok": True, "column": args.column, "meaning": new["meaning"]}
+    return accepted(column=args.column, meaning=new["meaning"])
 
 
 # -- set_source_attributes ---------------------------------------------------------------------
@@ -649,14 +962,40 @@ class AttributesArgs(BaseModel):
     )
 
 
-def _attributes_refusal(ctx: RunContext, args: AttributesArgs, ws: Any) -> str | None:
-    if args.source == "codebook" and not has_codebook(ws):
+_ATTRIBUTES_SUMMARY = (
+    "State how the primary source was measured (self_report, instrument or administrative), its "
+    "design and its sampling, the larger set the sample is drawn from (empty only for a census) "
+    "and whether the sample represents it (yes, no or unknown; a self-selected sample is never "
+    "yes), with where the statements come from. The fitness verdict reads them."
+)
+_ATTRIBUTES_EXAMPLE = (
+    'set_source_attributes(measurement="self_report", design="cross_section", '
+    'sampling="self_selected", larger_set="all Stack Overflow users in 2025", '
+    'represents="unknown", source="model")'
+)
+
+
+@dataclass(frozen=True)
+class _Attributes:
+    ctx: RunContext
+    ws: Workspace
+    args: AttributesArgs
+
+
+def _attributes_codebook(call: _Attributes) -> str | None:
+    if call.args.source == "codebook" and not has_codebook(call.ws):
         return "no codebook was read for this dataset; use file or model as the source"
-    if args.source == "codebook" and (
-        reason := documents.quote_refusal(ws, args.quote, ctx.settings.quote_min_chars)
-    ):
-        return reason
-    if args.sampling == "self_selected" and args.represents == "yes":
+    return None
+
+
+def _attributes_quote(call: _Attributes) -> str | None:
+    if call.args.source != "codebook" or not has_codebook(call.ws):
+        return None
+    return documents.quote_refusal(call.ws, call.args.quote, call.ctx.settings.quote_min_chars)
+
+
+def _self_selected(call: _Attributes) -> str | None:
+    if call.args.sampling == "self_selected" and call.args.represents == "yes":
         return (
             "a self-selected sample cannot be said to represent the larger set: use represents "
             "no or unknown, or change the sampling"
@@ -664,10 +1003,31 @@ def _attributes_refusal(ctx: RunContext, args: AttributesArgs, ws: Any) -> str |
     return None
 
 
-def _set_source_attributes(ctx: RunContext, args: AttributesArgs) -> dict[str, Any]:
+ATTRIBUTES_RULES = (
+    ToolRule(
+        "A source of codebook needs documentation that was read.",
+        _attributes_codebook,
+        "use file or model as the source",
+    ),
+    ToolRule(
+        "With source codebook the quote is a passage of the documentation, copied exactly, long "
+        "enough to stand for a passage.",
+        _attributes_quote,
+        "copy the passage exactly from read_document, or use file or model as the source",
+    ),
+    ToolRule(
+        "A self-selected sample is never said to represent the larger set.",
+        _self_selected,
+        "use represents no or unknown, or change the sampling",
+    ),
+)
+
+
+def _set_source_attributes(ctx: RunContext, raw: Any) -> dict[str, Any]:
+    args = raw if isinstance(raw, AttributesArgs) else AttributesArgs.model_validate(raw)
     ws = current_workspace()
-    if reason := _attributes_refusal(ctx, args, ws):
-        return refuse(reason)
+    if found := violations(ATTRIBUTES_RULES, _Attributes(ctx, ws, args)):
+        return observation(found)
     evidence = documents.evidence_of(ws, args.quote or "") if args.source == "codebook" else None
     put(
         ws,
@@ -686,7 +1046,7 @@ def _set_source_attributes(ctx: RunContext, args: AttributesArgs) -> dict[str, A
             **({"evidence": evidence} if evidence else {}),
         },
     )
-    return {"ok": True}
+    return accepted()
 
 
 # -- confirm_source_attributes -----------------------------------------------------------------
@@ -759,11 +1119,34 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
     )
 
 
+_CONFIRM_ATTRIBUTES_SUMMARY = (
+    "Ask the researcher to confirm the measurement, design, sampling, larger set and "
+    "representativeness you stated with set_source_attributes. Until they confirm, the data card "
+    "marks the statements as not confirmed."
+)
+_CONFIRM_ATTRIBUTES_EXAMPLE = "confirm_source_attributes()"
+
+
+def _stated(ws: Workspace) -> str | None:
+    if ws.get("source_attributes") is not None:
+        return None
+    return "no source attributes are stated yet; call set_source_attributes first"
+
+
+CONFIRM_ATTRIBUTES_RULES = (
+    ToolRule(
+        "Source attributes were stated with set_source_attributes.",
+        _stated,
+        "call set_source_attributes first",
+    ),
+)
+
+
 def _confirm_source_attributes(ctx: RunContext, args: ConfirmAttributesArgs) -> dict[str, Any]:
     ws = current_workspace()
+    if found := violations(CONFIRM_ATTRIBUTES_RULES, ws):
+        return observation(found)
     stored = ws.get("source_attributes")
-    if stored is None:
-        return refuse("no source attributes are stated yet; call set_source_attributes first")
     if answered_by() != "researcher":
         # a default or an assumed answer is not the researcher reading the statements
         return {
@@ -780,12 +1163,11 @@ def _confirm_source_attributes(ctx: RunContext, args: ConfirmAttributesArgs) -> 
     # The researcher saw these statements in the question and approved them. Approving a sample
     # that is not known makes no claim about the larger group, so those statements stay open.
     put(ws, "source_attributes", confirmed, Actor.user)
-    return {
-        "ok": True,
-        "confirmed": not open_,
+    return accepted(
+        confirmed=not open_,
         **({"not_known": sorted(open_)} if open_ else {}),
         **{k: confirmed.get(k) for k in ATTRIBUTE_KEYS},
-    }
+    )
 
 
 _SAMPLE_KEYS = ("sampling", "larger_set", "represents")
@@ -808,52 +1190,42 @@ def dictionary_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "describe_columns",
-                "Have a model write the meaning, the time axis and the unit of columns, from "
-                "the data card (names, labels, types, value counts and summaries; never a row, "
-                "and no extreme value of an identifier). One call per batch of columns. With no "
-                "columns it covers every column without a meaning, a time axis (a key needs "
-                "none) or the unit of a numeric column.",
+                describe_rules(_DESCRIBE_SUMMARY, DESCRIBE_RULES, [_DESCRIBE_EXAMPLE]),
                 DescribeArgs,
                 _describe_columns,
                 mutates=True,
             ),
             DESCRIBE_COLUMNS.name,
+            schema=_describe_schema,
         ),
         HarnessTool(
             Tool(
                 "set_dictionary_row",
-                "Set attributes of dictionary rows, one entry per column: meaning, type, unit, "
-                "role, time axis, a valid range or levels or uniqueness (with rule_source) and "
-                "the scope of a key. Send every column of the item in one call; the contract "
-                "status names the columns left. Each entry is checked on its own: the accepted "
-                "ones are stored, each refused one comes back with its reason. A rule is run at "
-                "once as a data check.",
+                describe_rules(_ROW_SUMMARY, (*ROW_RULES, *ROW_WIDE_RULES), [_ROW_EXAMPLE]),
                 SetRowsArgs,
                 _set_dictionary_row,
                 mutates=True,
             ),
             SET_DICTIONARY_ROW.name,
             describe=_describe_rows,
+            schema=_row_schema,
         ),
         HarnessTool(
             Tool(
                 "confirm_key_meaning",
-                "Ask the researcher to confirm the meaning a model wrote for a key column.",
+                describe_rules(_KEY_SUMMARY, KEY_RULES, [_KEY_EXAMPLE]),
                 ConfirmArgs,
                 _confirm_key_meaning,
                 mutates=True,
             ),
             CONFIRM_KEY_MEANING.name,
             describe=_describe_key,
+            schema=_key_schema,
         ),
         HarnessTool(
             Tool(
                 "set_source_attributes",
-                "State how the primary source was measured (self_report, instrument or "
-                "administrative), its design and its sampling, the larger set the sample is "
-                "drawn from (empty only for a census) and whether the sample represents it "
-                "(yes, no or unknown; a self-selected sample is never yes), with where the "
-                "statements come from. The fitness verdict reads them.",
+                describe_rules(_ATTRIBUTES_SUMMARY, ATTRIBUTES_RULES, [_ATTRIBUTES_EXAMPLE]),
                 AttributesArgs,
                 _set_source_attributes,
                 mutates=True,
@@ -863,9 +1235,11 @@ def dictionary_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "confirm_source_attributes",
-                "Ask the researcher to confirm the measurement, design, sampling, larger set and "
-                "representativeness you stated with set_source_attributes. Until they confirm, the "
-                "data card marks the statements as not confirmed.",
+                describe_rules(
+                    _CONFIRM_ATTRIBUTES_SUMMARY,
+                    CONFIRM_ATTRIBUTES_RULES,
+                    [_CONFIRM_ATTRIBUTES_EXAMPLE],
+                ),
                 ConfirmAttributesArgs,
                 _confirm_source_attributes,
                 mutates=True,

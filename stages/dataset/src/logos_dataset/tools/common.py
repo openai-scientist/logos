@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from logos_engine.harness import Workspace
+from logos_engine.harness.tool_rules import ToolRule, observation
 from logos_tables.checks import level_text
 from logos_tables.profiling import is_merged
 from logos_tables.quality import suppress_counts
@@ -72,6 +73,15 @@ def refuse(reason: str) -> dict[str, Any]:
 def refusal_of(entry: str, reason: str) -> dict[str, Any]:
     """One refused entry of a batch call: which entry, why, and what to do."""
     return {"entry": entry, "error": reason, "next": "correct this entry and send it again"}
+
+
+def refused_entry(
+    entry: str, found: Sequence[tuple[ToolRule, str]], note: str | None = None
+) -> dict[str, Any]:
+    """One refused entry of a batch call: which entry, each broken rule with its fix. A note says
+    why the entry stands as it does (a rule its passage cannot back is marked model)."""
+    seen = observation(found)
+    return {"entry": entry, **seen, "error": f"{note}; {seen['error']}" if note else seen["error"]}
 
 
 def batch_outcome(accepted: list[dict[str, Any]], refused: list[dict[str, Any]]) -> dict[str, Any]:
@@ -323,6 +333,7 @@ __all__ = [
     "key_columns",
     "owned_by_researcher",
     "refusal_of",
+    "refused_entry",
     "refuse",
     "rule_refusal",
     "small_counts_hidden",
