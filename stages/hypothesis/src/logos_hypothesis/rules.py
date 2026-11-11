@@ -181,6 +181,11 @@ ENGINE = (
         "hypotheses:_confounder_problems",
     ),
     Rule(
+        "A rival of kind confounder that names a column or a card counts as a confounder its "
+        "hypothesis names.",
+        "hypotheses:rival_confounders",
+    ),
+    Rule(
         'A claim_type "causal" is an effect under stated assumptions',
         "hypotheses:hypothesis_problems",
     ),

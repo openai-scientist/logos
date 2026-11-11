@@ -16,7 +16,7 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.evidence import claim_key, pair_key
 from logos_contract.artifacts.hypothesis import Construct, HypothesisVariables
-from logos_contract.handoff import ContributionType, HypothesisBasis, MapLabel, Stakes
+from logos_contract.handoff import ContributionType, HypothesisBasis, MapLabel, RivalKind, Stakes
 from logos_contract.handoff_dataset import Timeline
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
@@ -610,6 +610,19 @@ def _confounder_problems(
     return []
 
 
+def rival_confounders(ws: Workspace, h: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rivals of kind confounder that code checked for ``h`` and that name a column or a card:
+    each is a confounder the hypothesis names, so the check of its confounders reads them too and
+    the selection never says one is missing beside a rival that names it."""
+    record = (ws.get(rivals.RIVALS) or {}).get(h.get("id")) or {}
+    return [
+        r
+        for r in record.get("rivals") or []
+        if r["kind"] == RivalKind.confounder.value
+        and not rivals.unmeasured(r.get("columns") or [], r.get("card_ids") or [])
+    ]
+
+
 def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
     """Why a stored hypothesis is not backed by the map, the cards or the dataset (empty when it
     is)."""
@@ -642,7 +655,7 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
             problems.append(
                 f"the cell {cell.exposure} x {cell.outcome} is not testable with the dataset"
             )
-    if not h["confounders"]:
+    if not h["confounders"] and not rival_confounders(ws, h):
         problems.append(
             "a causal claim holds only as an effect under stated assumptions: name at least one "
             "confounder, a cause of both exposure and outcome that the claim assumes away or "

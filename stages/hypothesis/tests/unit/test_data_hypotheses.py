@@ -236,3 +236,33 @@ def test_the_student_claim_is_stored_before_the_scan_hypotheses():
         Actor.user,
     )
     assert _hypotheses_by_code(ws)[0] == "record_student_claim"
+
+
+def _rival(kind: str, columns: list[str]) -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "statement": "A rival explanation.",
+        "columns": columns,
+        "card_ids": [],
+        "distinguishable": bool(columns),
+    }
+
+
+def test_the_question_does_not_call_a_confounder_missing_beside_a_rival_that_names_one():
+    exposure, _, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01))
+    record(ws)
+    (h,) = ws.get("hypotheses")
+    assert not h["confounders"]
+    # the line no column measures names no confounder: the check still asks for one
+    unmeasured = [_rival("reverse_order", [exposure, outcome]), _rival("confounder", [])]
+    ws.put("rivals", {h["id"]: {"rivals": unmeasured, "surprise": []}}, Actor.code)
+    with bound_workspace(ws):
+        line = _chosen_line(h, False, 200)
+    assert "name at least one confounder" in line
+    named = [*unmeasured, _rival("confounder", ["Age"])]
+    ws.put("rivals", {h["id"]: {"rivals": named, "surprise": []}}, Actor.code)
+    with bound_workspace(ws):
+        line = _chosen_line(h, False, 200)
+    assert "name at least one confounder" not in line
+    assert "Rivals:" in line and "confounder (Age;" in line
