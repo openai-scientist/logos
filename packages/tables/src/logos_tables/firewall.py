@@ -112,6 +112,7 @@ TABLE_WORDS = frozenset(
         "family", "params", "tolerance", "when", "allowed", "start_age",
         "not_greater", "date_order", "sum_equals", "not_asked", "conditional_levels",
         "conditional_max", "limits",
+        "lead_scan", "target", "noise_bar", "permutations", "level", "no_target_variation",
     }
 )  # fmt: skip
 # "fewer than <n> non-missing rows" is a reason of ``profile_quality``.

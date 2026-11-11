@@ -173,6 +173,7 @@ async def test_activities_one_per_call_and_one_done():
     await go(ctx)
     events = [e for e in ctx.events if e[0] != "demo.agent.turn"]
     assert [t for t, _ in events] == ["demo.agent.tool", "demo.agent.tool", "demo.agent.done"]
+    assert isinstance(events[0][1].pop("ms"), int)  # the time of the call, in milliseconds
     assert events[0][1] == {
         "agent": "picker",
         "turn": 1,

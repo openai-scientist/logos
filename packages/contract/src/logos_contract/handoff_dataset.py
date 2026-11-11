@@ -26,6 +26,9 @@ __all__ = [
     "ClaimEvidence",
     "ClaimSource",
     "ClaimStatus",
+    "Confirmation",
+    "ConfirmationKind",
+    "Lead",
     "DESCRIPTIVE",
     "FLOOR_CEILING",
     "Finding",
@@ -183,6 +186,10 @@ class Finding(_Fact):
     levels: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: A ``unit_break``: the value of the second column where the first one changes.
     cut: float | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: A ``gated_missing``: a model's plain reading of why the first column is empty at those
+    #: levels. It is a reading, never a fact; code checked that it names both columns and the
+    #: levels and holds no number the finding lacks.
+    explanation: str = Field(default="", exclude_if=lambda value: not value)
 
 
 class PairDimension(_Fact):
@@ -211,6 +218,44 @@ class PairFitness(_Fact):
         if self.claim_ceiling == "causal" and self.timing.status != "ok":
             raise ValueError("a pair whose time order is not settled has no causal ceiling")
         return self
+
+
+ConfirmationKind = Literal["na_word", "key_meaning", "order_coding"]
+
+
+class Confirmation(_Fact):
+    """An answer the researcher gave that only confirms a suggestion: what a word read as missing
+    means in a column, what a key column means, the numbers of ordered labels. It names the file
+    it was given on (``sha256`` of the primary source), so a later run on the same file reuses it
+    and a run on another file asks again."""
+
+    kind: ConfirmationKind
+    column: str = Field(min_length=1)
+    #: What was confirmed: ``{"word", "answer"}``, ``{"meaning"}`` or ``{"labels"}``.
+    answer: dict[str, Any] = Field(default_factory=dict)
+    sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    at: str = Field(min_length=1)  # the day it was given, ISO 8601
+    #: True when this run reused the answer an earlier run on the same file recorded.
+    earlier: bool = False
+
+
+class Lead(_Fact):
+    """A relation found while exploring, for the hypothesis stage to weigh: a column whose relation
+    with the column of a finding beats the noise bar of shuffles on the exploration rows. It is
+    exploratory: it changes no verdict and no value, and the confirmation rows never shaped it.
+    ``call`` is the table operation that computes it again from the snapshot."""
+
+    id: str = Field(min_length=1)
+    kind: Literal["relation"] = "relation"
+    label: Literal["exploratory"] = "exploratory"
+    finding_id: str = Field(min_length=1)  # the finding whose column the search started from
+    target: str = Field(min_length=1)
+    column: str = Field(min_length=1)
+    p_value: float = Field(ge=0, le=1)
+    noise_bar: float = Field(ge=0, le=1)  # the p value chance gives the best of the candidates
+    n: int = Field(ge=0)  # exploration rows that hold both columns
+    candidates: int = Field(ge=1)  # columns the search tested, which the bar pays for
+    call: dict[str, Any] = Field(default_factory=dict)
 
 
 class SensitivityRequest(_Fact):

@@ -129,6 +129,22 @@ def _calls() -> list[TableCall]:
             "min_cell": 5,
             "min_rows": 5,
         },
+        "lead_scan": {
+            "target": {"name": "years", "kind": "numeric"},
+            "candidates": [
+                {"name": "exp", "kind": "numeric"},
+                {"name": "setting", "kind": "categorical"},
+            ],
+            "rows": {
+                "seed_sha256": "ab" * 32,
+                "fractions": {"exploration": 0.5, "confirmation": 0.5},
+                "parts": ["exploration"],
+            },
+            "min_cell": 5,
+            "max_levels": 5,
+            "permutations": 20,
+            "seed": 3,
+        },
     }
     assert set(args) == set(OPS)  # every operation is exercised
     return [TableCall(op=op, args=a) for op, a in args.items()]

@@ -94,6 +94,11 @@ def _covariate_screen(args: dict[str, Any]) -> list[list[str]]:
     return [[exposure, _name(c)] for c in args.get("candidates", [])]
 
 
+def _lead_scan(args: dict[str, Any]) -> list[list[str]]:
+    target = _name(args["target"])
+    return [[target, _name(c)] for c in args.get("candidates", [])]
+
+
 def _collinearity(args: dict[str, Any]) -> list[list[str]]:
     return [[_name(args["exposure"]), *(_name(c) for c in args.get("covariates", []))]]
 
@@ -154,6 +159,7 @@ OP_READS: dict[str, Reads] = {
     "dominance": _dominance,
     "screening": _screening,
     "cross_rules": _cross_rules,
+    "lead_scan": _lead_scan,
 }
 
 

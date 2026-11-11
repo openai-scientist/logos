@@ -26,6 +26,10 @@ _NAMED_CUTS = ("set_missing_codes", "set_invalid_missing")
 # or a word the file reader took for an empty cell.
 CUT_BY = ("validity", TOKEN_ANOMALY)
 SUSPECT_CODE = "suspect_code"
+#: The source mark of a range whose limits come from the library of kinds in code
+#: (``kind_library.py``): code cuts by it only when the kind fits the data and few values fail it,
+#: and never a value of an exposure or an outcome.
+REGISTRY = "registry"
 #: A failing range or levels rule that a codebook states and the researcher has not confirmed: the
 #: values stay, the rule is a limit, and a later stage analyses the column both ways.
 UNCONFIRMED_RULE = "unconfirmed_rule"

@@ -30,6 +30,10 @@ SIGNALS_FILE = "signals.json"
 #: the results are opened; the stage reads it and then ends with the descriptive results.
 BLIND_END_ACCEPTED_PARAM = "blind_end_accepted"
 
+#: The run parameter that carries the confirmations an earlier dataset run of the same project
+#: recorded on the same file (``Confirmation`` dumps); the stage reuses those whose file matches.
+PRIOR_CONFIRMATIONS_PARAM = "prior_confirmations"
+
 
 class SignalKind(StrEnum):
     dataset_fitness = "dataset_fitness"

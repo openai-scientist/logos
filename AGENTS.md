@@ -126,10 +126,18 @@ Frontend impact: none. | Frontend impact: <what the frontend can notice>
 - **discovery**: a model sees repository metadata only, never a data row. Coverage, ranks and ids
   come from code. A `manual` candidate is never imported; the Platform downloads only from
   `IMPORT_HOSTS`.
-- **dataset**: a model never sees a data row and no row reaches a published artifact. Every JSON
+- **dataset**: a model never sees a data row and no row reaches a published artifact. One
+  exception: for a source with a public license that sits on the cloud, a model may read at most
+  `public_sample_rows` rows from the exploration part; an upload counts as such a source only when
+  its licence is public, and local data always stay aggregate only.
+  Every JSON
   goes through `jsonsafe.to_jsonable`. What a model reads goes through one view per object
   (`AGENT_VIEWS`); an object with no view is not readable. A table that may hold data rows is never
-  read as documentation. A rule can cut a value only when the researcher confirms it; a rule from a
+  read as documentation. A rule can cut a value only when the researcher confirms it. One exception:
+  the model names a column's type, the limits come from the code's own sourced library, the code
+  checks that the type fits the data, and the change touches at most `auto_fix_share_max` of the
+  column's cells and can be undone; a change to an exposure or outcome also asks for a two-version
+  sensitivity analysis. A rule from a
   codebook is a proposal, its values stay, and it yields a limit and a sensitivity request. The data
   card, the pair fitness and the screening read the table the recipe leaves and are computed again
   when the recipe changes. A pair ceiling is only `descriptive` or `association`: time order is

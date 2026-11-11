@@ -4,6 +4,7 @@ that breaks it."""
 from __future__ import annotations
 
 import copy
+import json
 from contextlib import nullcontext
 
 import numpy as np
@@ -539,6 +540,22 @@ def test_every_question_column_needs_a_check_and_the_outcome_needs_leakage_flags
     assert items.check_data_checks(ws).ok
 
 
+def test_the_draft_checks_hold_the_levels_as_the_file_spells_them_and_the_tool_takes_them(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    drafts = [json.loads(line) for line in items.data_check_draft(ws).splitlines()]
+    assert {d["columns"][0] for d in drafts} == {"RemoteWork", "JobSat"}
+    by_column = {d["columns"][0]: d for d in drafts}
+    assert by_column["RemoteWork"]["kind"] == "levels"
+    assert by_column["RemoteWork"]["params"]["allowed"] == held_values(ws, "RemoteWork")
+    assert by_column["JobSat"]["kind"] in ("levels", "range")
+    for draft in drafts:  # the tool keeps every draft: no label typed wrong, no bound refused
+        one_check(ctx, ws, **draft)
+    put(ws, "leakage", {"outcome": "JobSat", "flags": []})
+    assert items.check_data_checks(ws).ok
+    assert items.data_check_draft(ws) == ""  # nothing is left to draft once the columns are covered
+
+
 def _one_failing_check(ws, failing: int, checked: int, mark: str = "model") -> None:
     check = {
         "id": "levels:RemoteWork",
@@ -855,7 +872,7 @@ def test_the_dictionary_the_recipe_the_map_and_the_fitness_items_are_repaired_by
     assert keyed == {
         "dictionary": items.dictionary_call,
         "cleaning_recipe": items.requirement_call,
-        "question_map": items.population_call,
+        "question_map": items.question_call,
         "fitness": items.fitness_call,
     }
 
@@ -1032,6 +1049,22 @@ def test_a_step_refused_after_a_role_change_leaves_the_recipe_when_withdrawn(sta
     assert RULED["id"] in red(items.check_cleaning_recipe, ws)
     assert call(ctx, ws, "record_requirement", column="Pay", cites=RULED["id"])["ok"]
     assert items.check_cleaning_recipe(ws).ok
+
+
+def test_a_step_whose_anomaly_is_gone_can_still_be_withdrawn_past_the_enum(state):
+    from logos_engine.harness.loop import outside_enum
+
+    from logos_dataset.tools import dataset_tools
+
+    ctx, ws = state
+    step = _step_then_pay_becomes_the_outcome(ctx, ws, RULED["id"])
+    put_anomalies(ws, [], drop_prefix=RULED["id"])  # a screening run again replaced the anomaly
+    assert RULED["id"] not in {a["id"] for a in ws.get("anomalies")}
+    held = next(t for t in dataset_tools() if t.tool.name == "write_recipe_step")
+    schema = held.schema(ws)
+    assert outside_enum(schema, {**step, "withdraw": True}) == ""
+    # control: a cites that neither an anomaly nor a step of the recipe holds is still refused
+    assert "cites" in outside_enum(schema, {**step, "cites": "check:none", "withdraw": True})
 
 
 def test_withdrawing_a_refused_step_does_not_hide_a_cleaning_still_open(state):
@@ -1493,3 +1526,14 @@ def test_a_range_that_reads_no_row_covers_nothing(state):
     assert "range:RemoteWork" in reason and "read no row" in reason
     assert "RemoteWork" in items._unexamined(ws, stored["checks"])[0]
     assert "no data check covers these question columns: RemoteWork" in reason
+
+
+@pytest.mark.parametrize(
+    ("low", "high"), [(1234567.4, 2345678.6), (-0.00123456789, 0.0987654321), (0, 7)]
+)
+def test_a_draft_range_is_never_narrower_than_the_values_of_the_file(low, high):
+    # the card keeps six significant digits: its min and max can lie inside the file's own
+    card = {"min": float(f"{low:.6g}"), "max": float(f"{high:.6g}")}
+    draft = items._draft_check({"name": "Pay", "summary": card}, numeric=True)
+    assert draft["params"]["min"] <= low and draft["params"]["max"] >= high
+    assert draft["params"]["min"] < card["min"] or low == 0
