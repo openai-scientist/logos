@@ -205,8 +205,15 @@ def undo(ctx: Any, ws: Workspace, column: str) -> None:
 
 
 def undoable(ws: Workspace) -> list[str]:
-    """The columns whose change can be undone."""
-    return [c for c, r in records(ws).items() if r.get("fix") == "applied"]
+    """The columns whose change can be undone: code set some of their values to missing. An
+    exposure or an outcome keeps its values, so it has nothing to undo, and its sensitivity
+    request stays."""
+    roles = roles_of(ws)
+    return [
+        c
+        for c, r in records(ws).items()
+        if r.get("fix") == "applied" and roles.get(c) not in _QUESTION_ROLES
+    ]
 
 
 def sensitivity(ws: Workspace) -> list[SensitivityRequest]:

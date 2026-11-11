@@ -116,6 +116,10 @@ def test_an_outcome_keeps_its_values_and_asks_for_the_analysis_both_ways(tmp_pat
     (request,) = [r for r in derived.sensitivity_requests(ws) if r.id == "kind:JobSat"]
     assert request.rule == {"kind": "range", "params": {"min": 0, "max": 100}}
     assert request.kind == "unconfirmed_rule"
+    # code changed no value, so there is nothing to undo and the request cannot be dropped
+    assert "JobSat" not in kinds.undoable(ws)
+    assert call(ctx, ws, "undo_kind_fix", column="JobSat")["check"] != "accepted"
+    assert any(r.id == "kind:JobSat" for r in derived.sensitivity_requests(ws))
 
 
 def test_a_column_that_becomes_an_exposure_loses_the_step_and_gets_the_request(state):
