@@ -29,7 +29,7 @@ class DatasetSettings(BaseModel):
     propose_variants: bool = True
     variant_share_below: float = Field(0.5, gt=0, le=1)  # share of complete rows below which
     # rows a model may read of the exploration part, only for a source on the platform with an
-    # open licence; an upload and a local file stay aggregate only; 0 turns it off
+    # open licence (an upload too); a local file stays aggregate only; 0 turns it off
     public_sample_rows: int = Field(20, ge=0)
     # the most of a column's values code sets to missing by the limit of the kind a model named for
     # it (an age above what any person lived); above it the kind is refused as not fitting the data

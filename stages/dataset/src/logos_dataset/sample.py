@@ -1,9 +1,9 @@
 """A few data rows for a model, only where the data are public and already on the cloud. A model
 may read at most ``public_sample_rows`` rows of the exploration part of the primary source, and
 only when the source sits on the platform, its licence is open, and the exploration part is
-decided. An upload and a local file stay aggregate only. Identifiers, free text and columns that
-look like personal data never leave. Code remembers every row it showed, and the disclosure check
-finds a published text that holds one of them."""
+decided; an upload counts only when its licence is open, and a local file stays aggregate only.
+Identifiers, free text and columns that look like personal data never leave. Code remembers every
+row it showed, and the disclosure check finds a published text that holds one of them."""
 
 from __future__ import annotations
 
