@@ -72,3 +72,5 @@ class ExperimentDesignSettings(BaseModel):
         0.2, ge=0, le=1
     )  # share of incomplete rows above which the plan names its missing-data branch, which is
     # deferred; a starting value until calibration
+    question_checks: bool = True  # check each question of a tool against the frame of a question
+    # and put it through the question queue before the researcher sees it; off asks it directly

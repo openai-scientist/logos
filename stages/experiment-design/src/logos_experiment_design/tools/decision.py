@@ -10,13 +10,26 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import Answer, AskOption, Tool
 from logos_engine.context import OTHER_OPTION, RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, frame
+from logos_engine.harness import (
+    Actor,
+    Ask,
+    HarnessTool,
+    QuestionRefused,
+    Workspace,
+    current_workspace,
+    frame,
+)
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import answer_findings, releases
 from logos_experiment_design.families import BOUNDS, measure_words, metric_of, metric_words
 from logos_experiment_design.plan import current_diagnosis
-from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
+from logos_experiment_design.tools.common import (
+    ask_researcher,
+    first,
+    refuse,
+    unknown_hypothesis,
+)
 from logos_experiment_design.workspace import (
     DIRECTIONS,
     LABELS,
@@ -762,18 +775,27 @@ def _ask_margin(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> Answe
     counted against the limit of the step: a wider set asks once per hypothesis. The first value
     proposed is kept to compare with the value the researcher finally states."""
     answer_findings.note_first_margin(ws, hid, sesoi)
-    options = [
-        AskOption(id=ACCEPT, label="I have no value in mind: use the one the agent proposes"),
-        AskOption(id=DECLINE, label="I have a value, but I cannot give it as one number"),
-    ]
-    return ctx.ask(
-        margin_question(ctx, ws, hid),
-        options,
-        DECLINE,
-        "The SESOI decides every verdict of the hypothesis and only you can judge it.",
-        counted=False,
+    ask = Ask(
+        header="Margin",
+        text=margin_question(ctx, ws, hid),
+        options=(
+            AskOption(
+                id=ACCEPT,
+                label="I have no value in mind: use the one the agent proposes",
+                description="The proposed value is kept and the plan says you accepted it.",
+            ),
+            AskOption(
+                id=DECLINE,
+                label="I have a value, but I cannot give it as one number",
+                description="The proposal is not kept; say your value in words and the agent "
+                "proposes it.",
+            ),
+        ),
+        recommended=DECLINE,
+        why="The SESOI decides every verdict of the hypothesis and only you can judge it.",
         sealed=True,
     )
+    return ask_researcher(ctx, f"margin:{hid}", lambda _: ask, ("sesoi_statements",))
 
 
 def _typed_margin(answer: Answer) -> float | None:
@@ -842,7 +864,10 @@ def _confirm_convention(ctx: RunContext, ws: Workspace, hid: str, value: float) 
     if (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi") == value:
         return None
     declined = (mapping(ws, "sesoi_declines").get(hid) or {}).get("sesoi") == value
-    answer = None if declined else _ask_margin(ctx, ws, hid, value)
+    try:
+        answer = None if declined else _ask_margin(ctx, ws, hid, value)
+    except QuestionRefused as exc:
+        return f"{hid}: {exc}"
     if answer is not None and answer.by != "researcher":
         return None
     if answer is not None:
@@ -876,7 +901,10 @@ def _confirm_margin(
     plan states that nobody confirmed the value."""
     if (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi") == sesoi:
         return None
-    answer = _ask_margin(ctx, ws, hid, sesoi)
+    try:
+        answer = _ask_margin(ctx, ws, hid, sesoi)
+    except QuestionRefused as exc:
+        return f"{hid}: {exc}"
     if answer.by != "researcher":
         if kind == "instrument":
             return None
