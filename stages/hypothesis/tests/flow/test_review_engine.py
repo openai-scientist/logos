@@ -296,6 +296,13 @@ class ScriptedReview:
             return {"appraisals": [self._appraisal(c) for c in shown["cards"]]}
         if system.startswith("You check whether quotes support claims"):
             return {"judgments": [self._judgment(item) for item in shown["items"]]}
+        if system.startswith("You check whether a study measured the concepts"):
+            return {
+                "judgments": [
+                    {"id": item["id"], "verdict": "same", "reason": "Both sides match."}
+                    for item in shown["items"]
+                ]
+            }
         if system.startswith("You write two sentences"):
             return self._anatomy()
         if system.startswith("You name the explanations"):
