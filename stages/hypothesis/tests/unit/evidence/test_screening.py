@@ -1,5 +1,6 @@
 """Screening: eligibility decisions, the second and third screener, kappa and the contract check."""
 
+import asyncio
 import json
 import threading
 import time
@@ -938,3 +939,23 @@ async def test_a_slow_batch_still_reports_how_far_the_screening_is():
     progress = [(p["done"], p["running"]) for kind, p in ctx.events if kind == SCREEN_PROGRESS]
     # while the batch is out: nothing done, one running; then the stored batch
     assert progress[0] == (0, 1) and progress[-1] == (1, 0)
+
+
+class SlowLiterature(FakeLiterature):
+    async def lookup(self, dois: list[str]) -> SearchReport:
+        await asyncio.sleep(0.3)  # the other sources answer slowly, or one DOI after another
+        return await super().lookup(dois)
+
+
+async def test_a_slow_lookup_of_abstracts_still_reports_how_far_the_screening_is():
+    ctx = Ctx(
+        [answer(("r1", True, 0.9, None))], [answer(("r1", True, 0.9, None))], progress_seconds=0.05
+    )
+    ws = workspace(ctx, [record("r1", abstract="", doi="10.1/abc")])
+    lit = SlowLiterature([Paper(paper_id="", title="T", doi="10.1/abc", abstract="Found text.")])
+    await run(ctx, ws, literature=lit)
+    looking = [p for kind, p in ctx.events if kind == SCREEN_PROGRESS and "looking_up" in p]
+    # one at the start and more while the lookup runs, far apart from the batch progress
+    assert len(looking) >= 3 and all(p["looking_up"] == 1 for p in looking)
+    progress = [p for kind, p in ctx.events if kind == SCREEN_PROGRESS]
+    assert progress[-1]["done"] == 1 and "looking_up" not in progress[-1]

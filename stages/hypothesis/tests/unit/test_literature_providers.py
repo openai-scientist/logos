@@ -432,6 +432,53 @@ def paper(title: str, provider: str, doi: str = "", cites: int = 0) -> Paper:
     )
 
 
+class LookupStub:
+    """A source that looks a DOI up, behind its own circuit breaker."""
+
+    def __init__(self, name: str, breaker: CircuitBreaker, papers: dict[str, Paper]) -> None:
+        self.name = name
+        self.breaker = breaker
+        self._papers = papers
+        self.asked: list[str] = []
+
+    async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
+        return []
+
+    async def lookup(self, doi: str) -> list[Paper]:
+        self.asked.append(doi)
+        return [self._papers[doi]] if doi in self._papers else []
+
+
+async def test_a_lookup_skips_a_source_whose_breaker_is_open_and_spends_no_wait_on_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = {"t": 0.0}
+    monkeypatch.setattr(
+        "logos_hypothesis.literature.providers.http.time.monotonic", lambda: now["t"]
+    )
+    limited = CircuitBreaker("openalex", cooldown_sec=120)
+    limited.open_for(3600)  # a daily quota that ran out
+    first = LookupStub("openalex", limited, {})
+    found = {d: paper(f"Paper {d}", "crossref", d) for d in ("10.1/a", "10.1/b", "10.1/c")}
+    second = LookupStub("crossref", CircuitBreaker("crossref"), found)
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    search = MultiSourceSearch([first, second], inter_query_delay=1.0, sleep=sleep)
+    report = await search.lookup(["10.1/a", "10.1/b", "10.1/c"])
+    assert first.asked == [] and second.asked == ["10.1/a", "10.1/b", "10.1/c"]
+    assert [p.doi for p in report.papers] == ["10.1/a", "10.1/b", "10.1/c"]
+    assert waits == [1.0, 1.0]  # one wait between each two requests sent, none for the skipped
+    assert report.per_source["openalex"].errors == ["not asked: circuit breaker open"]
+    assert limited.state == "open"  # skipping never moves the breaker to half-open
+    # once the breaker has cooled down, the source is asked again
+    now["t"] += 3601
+    await search.lookup(["10.1/d"])
+    assert first.asked == ["10.1/d"]
+
+
 async def test_per_source_errors_are_recorded_and_other_sources_still_answer() -> None:
     good = StubProvider("openalex", [paper("Sleep and exams", "openalex", "10.1/a")])
     bad = StubProvider("semantic_scholar", error="semantic_scholar: HTTP 429")

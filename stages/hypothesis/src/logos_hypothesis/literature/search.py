@@ -27,6 +27,8 @@ from logos_hypothesis.settings import HypothesisSettings
 logger = logging.getLogger(__name__)
 
 _MAX_STALE_SEC = 30 * 86400.0  # cached results are only a fallback when a provider fails
+#: The error a lookup records once for a provider it did not ask because its breaker is open.
+_BLOCKED = "not asked: circuit breaker open"
 
 
 class Provider(Protocol):
@@ -195,7 +197,9 @@ class MultiSourceSearch:
     async def lookup(self, dois: Sequence[str]) -> SearchReport:
         """The papers with these DOIs. Each DOI is asked of the providers in order until one has
         a record. A DOI no provider could give has no paper; why is in ``per_source`` errors (a
-        404 is such an error), so the caller can state the gap."""
+        404 is such an error), so the caller can state the gap. A provider whose circuit breaker
+        is open is not asked, and the wait between requests comes only before a request sent:
+        a quota that ran out would otherwise cost one wait per DOI and give nothing."""
         before = self._published_before
         report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
         finders = [p for p in self._providers if hasattr(p, "lookup")]
@@ -203,6 +207,12 @@ class MultiSourceSearch:
         for doi in dois:
             found: list[Paper] = []
             for provider in finders:
+                breaker = getattr(provider, "breaker", None)
+                if breaker is not None and breaker.blocks:
+                    errors = report.per_source[provider.name].errors
+                    if not errors or errors[-1] != _BLOCKED:
+                        errors.append(_BLOCKED)
+                    continue
                 if calls > 0 and self._delay > 0:
                     await self._sleep(self._delay)
                 calls += 1
