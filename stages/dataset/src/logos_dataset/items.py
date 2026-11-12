@@ -428,9 +428,10 @@ def question_call(ws: Workspace) -> tuple[str, Any] | None:
 
 
 def population_call(ws: Workspace) -> tuple[str, AskPopulationArgs] | None:
-    """The question to the researcher about who the question is about, once the map is stored and
-    a column lists a label of the question: code makes it, and the answer sets the population
-    row."""
+    """The question to the researcher about who the question is about, when a column lists a label
+    of the question and the stored answer does not stand for it: code makes it. The prelude
+    already asked it before the map; this call is left for the offers that only the map brings, and
+    the answer sets the population row."""
     return ("ask_population", AskPopulationArgs()) if population.pending(ws) else None
 
 
