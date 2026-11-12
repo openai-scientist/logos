@@ -154,12 +154,18 @@ def run_tables(
             frame, truth = generate(seed, rows, null=null, variant=TIMING)
             clean = timing_dictionary(frame, TIMING_EXPOSURES)
             cache: dict[tuple, Any] = {}  # the estimates of this table by covariate set
+            seen: dict[str, Any] = {}  # the answers of this table by ask
             for scenario, state in left:
                 dictionary = _READ_AS[scenario](clean, seed)
                 started = time.perf_counter()
                 records = score_table(
                     analyse_timing(
-                        frame, dictionary, f"timing:{seed}:{null}", state == CONFIRMED, cache
+                        frame,
+                        dictionary,
+                        f"timing:{seed}:{null}",
+                        state == CONFIRMED,
+                        cache,
+                        seen,
                     ),
                     truth,
                 )

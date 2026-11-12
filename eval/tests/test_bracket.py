@@ -23,7 +23,6 @@ from logos_eval.bracket import (
     format_score,
     load_lines,
     main,
-    run_tables,
     score,
 )
 from logos_eval.gate_run import (
@@ -242,7 +241,11 @@ def test_the_scorer_merges_files_counts_an_analysis_once_and_prints_every_bar(tm
 
 
 def test_a_small_run_saves_lines_that_score_and_goes_on_after_a_stop(tmp_path):
-    lines = list(run_tables(2, 1500, scenarios=(CLEAN,)))
+    out = tmp_path / "bench.jsonl"
+    args = ["run", "--out", str(out), "--tables", "2", "--rows", "1500", "--scenarios", CLEAN]
+    assert main(args) == 0
+    saved = out.read_text(encoding="utf-8").splitlines(keepends=True)
+    lines = [json.loads(s) for s in saved]  # the run computes each analysis once
     assert [(t["null"], t["state"]) for t in lines[:4]] == [
         (False, CONFIRMED),
         (False, UNCONFIRMED),
@@ -260,10 +263,6 @@ def test_a_small_run_saves_lines_that_score_and_goes_on_after_a_stop(tmp_path):
             assert a["base_verdict"] == b["base_verdict"]
             assert a["planned_verdict"] == a["base_verdict"] and a["unconfirmed_columns"] == []
             assert not a["limited"] or b["limited"]
-    out = tmp_path / "bench.jsonl"
-    args = ["run", "--out", str(out), "--tables", "2", "--rows", "1500", "--scenarios", CLEAN]
-    assert main(args) == 0
-    saved = out.read_text(encoding="utf-8").splitlines(keepends=True)
     assert len(saved) == 8
     out.write_text("".join(saved[:5]) + saved[5][:30], encoding="utf-8")  # the stop cut a line
     assert main(args) == 0
