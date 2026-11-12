@@ -161,7 +161,9 @@ gaps.
   one profession); how well each study's population matches is judged in the appraisal and shown
   as a gap of the evidence map, so do not exclude for population what can inform the question.
   An edit after screening is an amendment and needs amendment_reason, the reason the protocol
-  changes; code refuses it without one. Every version stays in the record. Lock it, then
+  changes; code refuses it without one. An amendment keeps every concept of the earlier version
+  with its key and its columns; code refuses one that drops a concept, renames its key or removes
+  a column: add terms or a new concept instead. Every version stays in the record. Lock it, then
   screen: new terms or sources keep the screening done so far, and a change of the
   eligibility criteria screens every record again. Amend when screening keeps nothing, and add
   terms to a concept when the stopping rule asks for another round. Once the researcher approved

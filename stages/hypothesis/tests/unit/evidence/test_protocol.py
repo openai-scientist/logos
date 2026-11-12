@@ -292,6 +292,36 @@ def test_an_amendment_after_screening_without_a_reason_is_refused(reason: str) -
     assert run.ws.get("protocol")["version"] == 1
 
 
+@pytest.mark.parametrize(
+    ("exposures", "named"),
+    [
+        ([{"key": "ai", "label": "AI use", "columns": ["AIUsage"]}], "ai_use is gone"),
+        ([{"key": "ai_use", "label": "AI use", "columns": []}], "ai_use lost the columns AIUsage"),
+    ],
+)
+def test_an_amendment_that_renames_a_concept_or_drops_its_column_is_refused(
+    exposures: list[dict[str, Any]], named: str
+) -> None:
+    run = Run()
+    run.call("write_protocol", **_args())
+    run.ws.put("screening", [{"record_id": "p-1"}], Actor.agent)
+    result = run.call("write_protocol", **_args(exposures=exposures, amendment_reason="a round"))
+    assert named in result["error"]
+    assert run.ws.get("protocol")["version"] == 1
+
+
+def test_positive_control_an_amendment_that_adds_a_term_and_a_concept_is_accepted() -> None:
+    run = Run()
+    run.call("write_protocol", **_args())
+    run.ws.put("screening", [{"record_id": "p-1"}], Actor.agent)
+    more = [
+        {"key": "ai_use", "label": "AI use", "terms": ["AI assistant"], "columns": ["AIUsage"]},
+        {"key": "remote", "label": "Remote work"},
+    ]
+    result = run.call("write_protocol", **_args(exposures=more, amendment_reason="a round"))
+    assert result["version"] == 2
+
+
 def test_the_first_version_needs_no_reason() -> None:
     run = Run()
     assert run.call("write_protocol", **_args())["version"] == 1
