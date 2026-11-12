@@ -17,6 +17,7 @@ from tests.support import (
     confirmed,
     mapped,
     one_check,
+    per_batch,
     prepared,
     stated,
     with_codebook,
@@ -93,7 +94,7 @@ def state(tmp_path):
 
 
 def _with_model(monkeypatch, ctx, model):
-    monkeypatch.setattr(describe, "describe_batch", model.batch)
+    monkeypatch.setattr(describe, "describe_batches", per_batch(model.batch))
     monkeypatch.setattr(describe, "dataset_fields", model.dataset)
     monkeypatch.setattr(dictionary, "with_lead_feedback", lambda notes, ctx: notes)
     ctx.llm = lambda role: None
@@ -130,7 +131,7 @@ def test_a_model_that_takes_long_to_describe_is_reported_while_it_runs(state, mo
         time.sleep(0.15)
         return answer(*args)
 
-    monkeypatch.setattr(describe, "describe_batch", slow)
+    monkeypatch.setattr(describe, "describe_batches", per_batch(slow))
     ctx.emitted.clear()
     call(ctx, ws, "describe_columns")
     states = [
