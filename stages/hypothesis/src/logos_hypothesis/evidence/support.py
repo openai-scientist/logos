@@ -170,14 +170,6 @@ async def check_card(ctx: Any, card: Card, protocol: Protocol) -> QuoteSupport |
     )
 
 
-async def check_cards_support(
-    ctx: Any, ws: Workspace, cards: list[Card], protocol: Protocol
-) -> None:
-    """Check ``cards`` and store the results (replacing earlier ones of the same card)."""
-    results = [r for card in cards if (r := await check_card(ctx, card, protocol)) is not None]
-    store_support(ws, results)
-
-
 def store_support(ws: Workspace, results: list[QuoteSupport]) -> None:
     """Store the support checks ``results``, replacing earlier ones of the same card."""
     if not results:
