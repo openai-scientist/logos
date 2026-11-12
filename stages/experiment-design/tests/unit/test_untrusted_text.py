@@ -33,8 +33,12 @@ async def test_a_category_value_in_the_workspace_reaches_the_agent_only_inside_t
     spec = harness_spec()
     ctx = ProbeCtx(spec.engine_key, [tool_reply(("finish", {"note": "done"}))])
     ws = Workspace(ctx)
-    ws.put("levels", {"column": "RemoteWork", "values": [INJECTION]}, Actor.code)
-    item = ContractItem("levels", "levels", lambda w: CheckResult(False, "levels not checked"))
+    # the data dictionary is the readable object that holds the values a column takes; an object
+    # with no view is not read by the agent at all
+    ws.put("variables", [{"column": "RemoteWork", "values": [INJECTION]}], Actor.code)
+    item = ContractItem(
+        "variables", "variables", lambda w: CheckResult(False, "variables not checked")
+    )
     one = replace(spec, contract=[item], prelude=[], reviewers=[], guards=[], checkpoints=[])
     policy = PermissionPolicy(presets={spec.engine_key: Preset.co_work}, presence=Presence.present)
     pipeline = ActionPipeline(ctx, ws, policy, spec.engine_key, [], lambda: None)

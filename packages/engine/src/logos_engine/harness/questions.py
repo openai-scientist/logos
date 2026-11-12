@@ -71,6 +71,9 @@ class Ask:
     options: tuple[AskOption, ...]
     recommended: str  # the id of the option code suggests; it comes first
     why: str = ""
+    #: The researcher is not shown the suggestion, so the answer does not lean on it: the option
+    #: that is applied when no one answers still has to be one of the options.
+    sealed: bool = False
 
 
 @dataclass(frozen=True)
@@ -127,6 +130,10 @@ def _described(ask: Ask) -> str | None:
 
 
 def _recommended_first(ask: Ask) -> str | None:
+    if ask.sealed:  # nothing is suggested to the researcher, so no option is put first
+        if ask.recommended in {o.id for o in ask.options}:
+            return None
+        return f"the option {ask.recommended!r} that stands when no one answers is not an option"
     if not ask.options or ask.options[0].id != ask.recommended:
         return f"the recommended option {ask.recommended!r} is not the first option"
     return None
@@ -154,6 +161,16 @@ FRAME: tuple[HarnessRule, ...] = (
         "The recommended option comes first.", _recommended_first, "Put the suggestion first."
     ),
 )
+
+
+class QuestionRefused(Exception):
+    """A question a tool put broke a rule of the frame or of its own, or could not be built: it
+    was not asked. ``problems`` says why, in words the tool can give back to the agent."""
+
+    def __init__(self, key: str, problems: Sequence[str]) -> None:
+        self.key = key
+        self.problems = list(problems)
+        super().__init__(f"the question {key!r} was not asked: {'; '.join(self.problems)}")
 
 
 def problems(ask: Ask, rules: Sequence[HarnessRule] = ()) -> list[str]:
@@ -194,7 +211,7 @@ class Questions:
         ctx: Any,
         ws: Workspace,
         questions: Sequence[Question],
-        journal: Journal,
+        journal: Journal | None,
         *,
         background: bool = False,
         blocks: Callable[[Question], int] = lambda q: 0,
@@ -209,6 +226,7 @@ class Questions:
         self._refused: dict[str, str] = {}  # key to the digest of the broken question refused
         self._rewording: dict[str, tuple[str, asyncio.Task[Ask]]] = {}
         self._open: str | None = None
+        self._open_feeds: tuple[str, ...] = ()  # what the open question writes
         self._lock = asyncio.Lock()  # one question at the gate at a time
         self._objects: dict[str, asyncio.Lock] = {}  # one writer of an object at a time
         self._wake = asyncio.Event()
@@ -227,7 +245,7 @@ class Questions:
             self._wake.set()
 
     def answered(self, key: str) -> bool:
-        return key in self.journal.state.answered
+        return self.journal is not None and key in self.journal.state.answered
 
     @asynccontextmanager
     async def writing(self, names: Iterable[str]) -> AsyncIterator[None]:
@@ -272,10 +290,8 @@ class Questions:
 
     def held(self) -> set[str]:
         """The objects that a question that is open or ready will write: their readers wait."""
-        keys = {q.key for q, _ in self._ready()}
-        if self._open is not None:
-            keys.add(self._open)
-        return {name for key in keys for name in self._questions[key].feeds}
+        names = {name for q, _ in self._ready() for name in q.feeds}
+        return names | set(self._open_feeds)
 
     def busy(self) -> bool:
         """True while a question is open or ready to be asked."""
@@ -314,6 +330,28 @@ class Questions:
             return ask, False
         return replace(worded, header=worded.header or ask.header), True
 
+    async def _answer(self, question: Question, shown: Ask, why: str) -> Answer:
+        """Put ``shown`` at the gate and give the answer to ``question.on_answer``."""
+        answer = await self._ctx.ask_async(
+            shown.text,
+            list(shown.options),
+            shown.recommended,
+            shown.why or why or WHY,
+            counted=False,
+            header=shown.header,
+            **({"sealed": True} if shown.sealed else {}),
+        )
+        token = current_unit.set(f"question:{question.key}")
+        try:
+            async with self.writing(question.feeds):
+                if inspect.iscoroutinefunction(question.on_answer):
+                    await question.on_answer(self._ws, answer)
+                else:
+                    await asyncio.to_thread(question.on_answer, self._ws, answer)
+        finally:
+            current_unit.reset(token)
+        return answer
+
     async def ask_one(self) -> bool:
         """Ask the first ready question and write its answer; False when none is ready."""
         async with self._lock:
@@ -322,26 +360,10 @@ class Questions:
                 return False
             question, ask = ready[0]
             shown, reworded = self._worded(question, ask)
-            self._open = question.key
+            self._open, self._open_feeds = question.key, question.feeds
             started = time.monotonic()
             try:
-                answer = await self._ctx.ask_async(
-                    shown.text,
-                    list(shown.options),
-                    shown.recommended,
-                    shown.why or ask.why or WHY,
-                    counted=False,
-                    header=shown.header,
-                )
-                token = current_unit.set(f"question:{question.key}")
-                try:
-                    async with self.writing(question.feeds):
-                        if inspect.iscoroutinefunction(question.on_answer):
-                            await question.on_answer(self._ws, answer)
-                        else:
-                            await asyncio.to_thread(question.on_answer, self._ws, answer)
-                finally:
-                    current_unit.reset(token)
+                answer = await self._answer(question, shown, ask.why)
                 with self.journal.changing() as state:
                     state.answered[question.key] = {
                         "option": answer.option_id,
@@ -352,7 +374,7 @@ class Questions:
                     }
                 self.asked.append(question.key)
             finally:
-                self._open = None
+                self._open, self._open_feeds = None, ()
                 emit_span(
                     self._ctx,
                     "question",
@@ -361,6 +383,40 @@ class Questions:
                     result="accepted" if reworded or question.reword is None else "fallback",
                 )
             return True
+
+    async def ask_for(self, question: Question) -> Answer:
+        """Ask ``question`` now, for a tool of the agent that needs the answer in its own call.
+
+        The question is built and checked against the frame and its rules first: one that breaks
+        a rule is never asked and ``QuestionRefused`` says why. It waits its turn at the gate
+        behind a question already open, and while it is open the work that reads what it feeds
+        waits. Its answer goes to ``on_answer`` and is returned. It is not kept in the journal:
+        the run's record of asks gives a rerun of the tool the same answer in the same order, and
+        ``on_answer`` runs again with it."""
+        ask = question.build(self._ws)
+        if ask is None:
+            raise QuestionRefused(question.key, ["what the question needs is not known yet"])
+        if found := problems(ask, question.rules):
+            self._refuse(question, ask, found)
+            raise QuestionRefused(question.key, found)
+        async with self._lock:
+            self._open, self._open_feeds = question.key, question.feeds
+            started = time.monotonic()
+            result = "accepted"
+            try:
+                return await self._answer(question, ask, ask.why)
+            except BaseException:
+                result = "cancelled"
+                raise
+            finally:
+                self._open, self._open_feeds = None, ()
+                emit_span(
+                    self._ctx,
+                    "question",
+                    question.key,
+                    round((time.monotonic() - started) * 1000),
+                    result=result,
+                )
 
     async def ask_all(self) -> int:
         """Ask every ready question, one after another; return how many were asked."""
@@ -418,12 +474,41 @@ class Questions:
         self._rewording.clear()
 
 
+def ask_question(ctx: Any, question: Question) -> Answer:
+    """``Questions.ask_for`` for a tool run on a worker thread. Without a queue (a host that runs
+    no work step) the question passes the same checks and goes straight to the run's gate."""
+    queue = current_questions()
+    if queue is not None:
+        return ctx._blocking(queue.ask_for(question))
+    from .loop import current_workspace
+
+    ws = current_workspace()
+    ask = question.build(ws)
+    if ask is None:
+        raise QuestionRefused(question.key, ["what the question needs is not known yet"])
+    if found := problems(ask, question.rules):
+        raise QuestionRefused(question.key, found)
+    answer = ctx.ask(
+        ask.text,
+        list(ask.options),
+        ask.recommended,
+        ask.why or WHY,
+        counted=False,
+        header=ask.header,
+        **({"sealed": True} if ask.sealed else {}),
+    )
+    question.on_answer(ws, answer)
+    return answer
+
+
 __all__ = [
     "FRAME",
     "HEADER_MAX",
     "Ask",
     "Question",
+    "QuestionRefused",
     "Questions",
+    "ask_question",
     "bound_questions",
     "current_questions",
     "problems",

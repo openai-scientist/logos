@@ -99,7 +99,9 @@ def test_the_recommended_option_is_i_do_not_know_any_and_is_sealed(at_timing):
 
     ctx.ask = ask
     call(ctx, ws, "confirm_timing")
-    assert seen == [(DECLINE, {"counted": False, "sealed": True}, [ANSWER, DECLINE])]
+    # the header is the topic label the researcher sees over the question
+    expected = {"counted": False, "sealed": True, "header": "Timing"}
+    assert seen == [(DECLINE, expected, [ANSWER, DECLINE])]
 
 
 @pytest.mark.parametrize(

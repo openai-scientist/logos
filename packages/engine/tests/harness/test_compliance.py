@@ -35,6 +35,14 @@ STAGES = {
 #: removes its line here.
 DATASET_OPEN_CALLS: dict[str, int] = {}
 DATASET_TOOLS_WITHOUT_RULES = 0
+#: What the experiment design stage still does outside the harness, each with its reason. Its views,
+#: budgets, calls and question frame are in place; a fix removes its line, a new violation fails.
+EXD_OPEN = [
+    "tools without declared rules: 21 (their hard rules sit in the system prompt and in the "
+    "checks of the contract items; the tool descriptions do not repeat them)",
+    "checkpoint headers: 21 actions have none, because a header switches the action's question "
+    "to the framed options, which would change the question every researcher already meets",
+]
 OVERSIGHT = ROOT / "services" / "oversight" / "src" / "logos_oversight"
 DISCOVERY = ROOT / "packages" / "discovery" / "src" / "logos_discovery"
 #: What the oversight service still does outside the harness, each with its reason. A fix removes
@@ -118,6 +126,19 @@ def test_the_dataset_stage_uses_the_harness_as_it_is_meant_to_be_used(monkeypatc
     missing = [t.tool.name for t in spec.tools if "Hard rules" not in t.tool.description]
     assert len(missing) == DATASET_TOOLS_WITHOUT_RULES, missing
     assert _call_sites(ROOT / "stages" / "dataset" / "src") == DATASET_OPEN_CALLS
+
+
+def test_the_experiment_design_stage_leaves_exactly_the_violations_named_above(monkeypatch):
+    spec = _spec("experiment_design", monkeypatch)
+    assert spec is not None, "the experiment design stage must load"
+    found = violations_of(spec)
+    rules = [v for v in found if v.startswith("tools without declared rules")]
+    headers = [v for v in found if "no header of at most 12 characters" in v]
+    assert [v for v in found if v not in rules + headers] == []
+    assert rules == ["tools without declared rules: 21"]
+    assert len(headers) == 21
+    assert _call_sites(ROOT / "stages" / "experiment-design" / "src") == {}
+    assert EXD_OPEN[0].startswith(rules[0]) and EXD_OPEN[1].startswith("checkpoint headers: 21")
 
 
 def test_the_dataset_stage_declares_what_the_harness_runs_and_starts_no_pool_of_its_own(
