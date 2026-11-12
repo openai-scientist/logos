@@ -13,6 +13,7 @@ from logos_engine.harness import Actor, Workspace, bound_workspace
 from logos_engine.host import claim
 from logos_engine.testing import tool_reply
 
+from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.models import (
     Concept,
     ExclusionReason,
@@ -24,6 +25,7 @@ from logos_hypothesis.evidence.models import (
 )
 from logos_hypothesis.evidence.screening import (
     SCREEN,
+    SCREEN_PROGRESS,
     ScreenArgs,
     _Answer,
     _Decision,
@@ -65,6 +67,7 @@ class Ctx:
         self.usage = UsageMeter(budget=self.budget)
         self.settings = HypothesisSettings(**settings)
         self.writes: dict[str, Any] = {}
+        self.events: list[tuple[str, dict[str, Any]]] = []
         self._keys: dict[str, int] = {}
         self._lock = threading.Lock()
 
@@ -87,8 +90,8 @@ class Ctx:
     def write(self, name: str, value: Any) -> None:
         self.writes[name] = value
 
-    def emit(self, *args: Any, **kwargs: Any) -> None:
-        return None
+    def emit(self, kind: str, payload: dict[str, Any], **_: Any) -> None:
+        self.events.append((kind, payload))
 
 
 def answer(*decisions: tuple[str, bool, float, str | None]) -> Reply:
@@ -308,6 +311,10 @@ async def test_the_batch_size_splits_the_first_screener_calls():
     await run(ctx, ws)
     assert ctx.llms["stage"].calls == 2
     assert [r["record_id"] for r in ctx.llms["stage"].tasks[0]["records"]] == ["r1", "r2"]
+    # each stored batch tells the researcher how far the screening is
+    progress = [p for kind, p in ctx.events if kind == SCREEN_PROGRESS]
+    assert [(p["done"], p["total"]) for p in progress] == [(2, 3), (3, 3)]
+    assert SCREEN_PROGRESS in build_spec().activity_types
 
 
 async def test_the_task_shows_the_protocol_and_the_fixed_reasons_and_the_system_names_the_rules():

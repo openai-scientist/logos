@@ -11,8 +11,10 @@ from logos_engine.harness import Actor, Workspace, bound_workspace
 from logos_engine.host import claim
 from logos_engine.testing import tool_reply
 
+from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.appraisal import (
     APPRAISE,
+    APPRAISE_PROGRESS,
     appraisal_tools,
     check_appraisal,
 )
@@ -70,6 +72,7 @@ class _Ctx:
         self.usage = UsageMeter(budget=self.budget)
         self.settings = HypothesisSettings(screening_batch=batch)
         self.writes: dict[str, Any] = {}
+        self.events: list[tuple[str, dict[str, Any]]] = []
         self._keys: dict[str, int] = {}
         self._lock = threading.Lock()
 
@@ -92,8 +95,8 @@ class _Ctx:
     def write(self, name: str, value: Any) -> None:
         self.writes[name] = value
 
-    def emit(self, *_: Any, **__: Any) -> None:
-        return None
+    def emit(self, kind: str, payload: dict[str, Any], **_: Any) -> None:
+        self.events.append((kind, payload))
 
 
 def _workspace(ctx: _Ctx, n: int = 3) -> Workspace:
@@ -125,6 +128,10 @@ async def test_appraisal_calls_once_per_batch_and_stores_every_appraisal():
     assert [a["card_id"] for a in ws.get("appraisals")] == ["card-r1", "card-r2", "card-r3"]
     assert all(a["label"] == "rapid appraisal" for a in ws.get("appraisals"))
     assert check_appraisal(ws).ok
+    # each batch that ends tells the researcher how far the appraisal is
+    progress = [p for kind, p in ctx.events if kind == APPRAISE_PROGRESS]
+    assert [(p["done"], p["total"]) for p in progress] == [(2, 3), (3, 3)]
+    assert APPRAISE_PROGRESS in build_spec().activity_types
 
 
 async def test_appraisal_shows_the_protocol_population_to_the_model():
