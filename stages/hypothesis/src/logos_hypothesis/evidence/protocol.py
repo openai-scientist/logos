@@ -128,6 +128,19 @@ class NoArgs(BaseModel):
     pass
 
 
+def _lost_concepts(previous: dict[str, Any], concepts: list[Concept]) -> list[str]:
+    """The concepts of the earlier version that the new one drops, or whose columns it removes."""
+    now = {c.key: set(c.columns) for c in concepts}
+    lost = []
+    for old in [*previous.get("exposures", []), *previous.get("outcomes", [])]:
+        key, columns = old["key"], old.get("columns") or []
+        if key not in now:
+            lost.append(f"{key} is gone")
+        elif missing := [c for c in columns if c not in now[key]]:
+            lost.append(f"{key} lost the columns {', '.join(missing)}")
+    return lost
+
+
 def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | None:
     empty = [name for name, text in args.peco.model_dump().items() if not text.strip()]
     if empty:
@@ -143,6 +156,15 @@ def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | N
             "protocol changes (what the screening showed and what the change fixes)"
         )
     concepts = [*args.exposures, *args.outcomes]
+    previous = ws.get("protocol")
+    if previous is not None and ws.get("screening"):
+        lost = _lost_concepts(previous, concepts)
+        if lost:
+            return (
+                "an amendment keeps every concept of the earlier version with its key and its "
+                "columns, because the screening, the cards and the map rest on them; add terms or "
+                "a new concept instead. Dropped or changed: " + "; ".join(lost)
+            )
     keys = [c.key for c in concepts]
     repeated = sorted({k for k in keys if keys.count(k) > 1})
     if repeated:

@@ -228,6 +228,11 @@ ENGINE = (
         "evidence.evidence_map:_only_described",
     ),
     Rule(
+        "An amendment keeps every concept of the earlier version with its key and its columns; "
+        "code refuses one that drops a concept, renames its key or removes a column",
+        "evidence.protocol:_refusal",
+    ),
+    Rule(
         "needs amendment_reason, the reason the protocol changes; code refuses it without one",
         "evidence.protocol:_refusal",
     ),
