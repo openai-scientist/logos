@@ -1,6 +1,8 @@
 # Dev stack: Platform (management) + Postgres + the engines + oversight, built from the monorepo root.
 # Keys below are local-only service keys. Model keys are set in the Platform (admin models), never here.
-# Start: docker compose -f deploy/docker-compose.dev.yml up -d --build
+# Start: docker compose --env-file .env.local -f deploy/docker-compose.dev.yml up -d --build
+# The --env-file is what fills the ${VAR} settings below (CONNECTION_SECRET_KEY, DEFAULT_ADMIN_EMAIL,
+# STORAGE_BACKEND). Without it they fall back to their defaults and the connection routes answer 503.
 name: logos-dev
 
 x-keys: &keys
@@ -44,7 +46,9 @@ services:
       CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173
       SESSION_SIGNING_SECRET: local-only-session-secret-change-me-32
       COOKIE_SECURE: "false"
-      STORAGE_BACKEND: local
+      # Files live in the volume by default. Set STORAGE_BACKEND=r2 (with the R2_* settings) to
+      # store them in a bucket instead; pass --env-file .env.local so the value is read.
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
       STORAGE_LOCAL_ROOT: /app/var/storage
       PUBLIC_BASE_URL: http://management:8080
       APP_URL: http://localhost:3000

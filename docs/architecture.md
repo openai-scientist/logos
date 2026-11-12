@@ -935,13 +935,15 @@ through Resend. Swagger UI at `/docs` is the reference for every public route.
 **Features.** Passwordless sign-in (emailed code or link; optional Google), cookie sessions with
 CSRF tokens; projects with fixed roles (Project Manager, Researcher, Reviewer; Platform Admin
 above), invitations, archive and restore; versioned datasets (upload of csv, tsv, xlsx, sav, zsav, dta or zip, or import from
-a data connection: PostgreSQL, MySQL, BigQuery, Google Sheets and Drive, Prometheus, InfluxDB);
+a data connection: a relational database (PostgreSQL or MySQL), BigQuery, Google Sheets and
+Drive, Prometheus, InfluxDB);
 project files; runs with gates, results and comments; notifications and run events over SSE; an
 audit log of every change; admin pages for usage, settings, models and log monitoring.
 
 **Rules that always hold.** A project has one active run (`409 RUN_ACTIVE`) and one active
 Project Manager. An archived project is read-only. A non-member gets `404` for everything in a
-project. Project status is derived from its data and runs, except `completed`. Datasets are
+project. Project status is derived from its data and runs, except `completed`. Who may read,
+contribute and manage is in `docs/permissions.md`. Datasets are
 versioned, never overwritten. Connection credentials are sealed with `CONNECTION_SECRET_KEY`
 (`SecretBox`) and never returned. A run's token budget covers every stage and every PI
 consultation; when it is spent the run is `budget_exceeded` until a member raises it.
