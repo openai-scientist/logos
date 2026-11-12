@@ -20,18 +20,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-import threading
-from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Any
 
 import numpy as np
 import pandas as pd
-from logos_contract import PLATFORM_DATASET, JobRequest, JobResult, TableAsk, TableCall, TableRecipe
+from logos_contract import PLATFORM_DATASET, JobRequest, TableAsk, TableCall, TableRecipe
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.jobs import TableOp
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
+from logos_engine.table_jobs import FrameCache, JobWords, run_job, table_answers
 from logos_tables.firewall import answer_screened
 from logos_tables.masks import as_missing
 from logos_tables.ops import stored
@@ -69,9 +68,13 @@ _PLATFORM_FILE_CHANGED = (
 )
 #: The keys of a data check that the table operations read.
 _CHECK_KEYS = ("id", "kind", "columns", "params", "source_mark")
-_KEPT = 2  # platform files held in memory at once
-_lock = threading.Lock()
-_frames: OrderedDict[tuple[str, str], pd.DataFrame] = OrderedDict()
+_WORDS = JobWords(
+    start_runner=_START_RUNNER,
+    register_again=_REGISTER_AGAIN,
+    failed="The data host could not compute the release",
+)
+#: The Platform files held in memory at once, by run and file hash.
+_frames: FrameCache[pd.DataFrame] = FrameCache(2)
 
 
 def outcomes_of_all(ws: Workspace) -> set[str]:
@@ -338,24 +341,6 @@ def cleaning_recipe(ws: Workspace) -> TableRecipe | None:
     return TableRecipe(steps=steps, checks=checks)
 
 
-def _run(ctx: RunContext, request: JobRequest, timeout: int) -> JobResult:
-    result = ctx.run_job_blocking(request, timeout_seconds=timeout)
-    if result.status == "failed_technical" and result.error != "timeout in poll":
-        # a rerun would find the same failed job: ask the runner once more
-        result = ctx.run_job_blocking(request, timeout_seconds=timeout, fresh=True)
-    if result.status == "done":
-        return result
-    if result.status == "snapshot_changed":
-        raise StepError("DATASET_CHANGED", _REGISTER_AGAIN)
-    if result.error == "timeout in poll":
-        raise StepError("RUNNER_OFFLINE", f"No runner answered in time. {_START_RUNNER}")
-    raise StepError(
-        "RUNNER_FAILED",
-        f"The data host could not compute the release ({result.error or 'no reason given'}). "
-        f"{_START_RUNNER}",
-    )
-
-
 def _platform_frame(ctx: RunContext, ws: Workspace, ask: TableAsk) -> pd.DataFrame | None:
     """The table of the snapshot's primary source when the Platform sent its file to this run (an
     input whose hash is the source's), read once per run; None when the file stays elsewhere."""
@@ -370,20 +355,16 @@ def _platform_frame(ctx: RunContext, ws: Workspace, ask: TableAsk) -> pd.DataFra
     )
     if held is None:
         return None
-    key = (ctx.run_id, sha256)
-    with _lock:
-        if key in _frames:
-            _frames.move_to_end(key)
-            return _frames[key]
-    try:
-        frame = read_dataset(held.path, ask.filename, ask.max_unpacked_bytes).frame
-    except TableError as exc:
-        raise StepError("VALIDATION_ERROR", f"The dataset file could not be read: {exc}") from None
-    with _lock:
-        _frames[key] = frame
-        while len(_frames) > _KEPT:
-            _frames.popitem(last=False)
-    return frame
+
+    def read() -> pd.DataFrame:
+        try:
+            return read_dataset(held.path, ask.filename, ask.max_unpacked_bytes).frame
+        except TableError as exc:
+            raise StepError(
+                "VALIDATION_ERROR", f"The dataset file could not be read: {exc}"
+            ) from None
+
+    return _frames.get((ctx.run_id, sha256), read)
 
 
 def _platform_stored(ctx: RunContext) -> bool:
@@ -472,10 +453,8 @@ def _answers(
         # a Platform-stored file has no runner: a file that is not the source's will not change
         # by waiting
         raise StepError("DATASET_CHANGED", _PLATFORM_FILE_CHANGED)
-    result = _run(ctx, request, int(ctx.settings.table_job_timeout_seconds))
-    if result.table is None or len(result.table) != len(table.calls):
-        raise StepError("RUNNER_FAILED", f"The data host sent no complete answer. {_START_RUNNER}")
-    return result.table
+    result = run_job(ctx, request, int(ctx.settings.table_job_timeout_seconds), _WORDS)
+    return table_answers(result, len(table.calls), _WORDS)
 
 
 def release_missing(ctx: RunContext, ws: Workspace, calls: list[dict[str, Any]]) -> str | None:
