@@ -14,22 +14,21 @@ def test_the_screening_is_derived_and_every_look_waits_for_it():
 
 def test_only_the_items_that_read_no_finding_do_not_wait_for_the_screening():
     free = {i.key for i in engine.CONTRACT if not i.needs}
-    assert free == {
-        "sources",
-        "table_model",
-        "profile_quality",
-        "dictionary",
-        "question_map",
-        "split",
-    }
+    assert free == engine._NOT_SCREENED
     assert all(i.needs == ("screening",) for i in engine.CONTRACT if i.key not in free)
 
 
-def test_the_description_of_the_columns_and_the_tools_that_defer_run_beside_the_screening():
+def test_the_description_of_the_columns_and_the_tools_that_never_read_it_run_beside_the_screening():
     spec = engine.harness_spec()
     free = {ht.tool.name for ht in spec.tools if not ht.needs}
-    assert "describe_columns" in free
+    assert "describe_columns" in free and free >= engine._NOT_WAITING
     assert {ht.tool.name for ht in spec.tools if ht.defers} <= free
+    assert {
+        "set_dictionary_row",
+        "propose_check",
+        "write_recipe_step",
+        "investigate",
+    } & free == set()
     assert all(ht.needs == ("screening",) for ht in spec.tools if ht.tool.name not in free)
 
 

@@ -441,12 +441,42 @@ _OUTCOME_OF = {
     "data_checks": "validity",
     "cleaning_recipe": "validity",
 }
-#: Items and tools that never read what the screening writes (its findings, anomalies and skipped
-#: checks): the others wait for it. ``describe_columns`` is left out so the first description of
-#: the columns runs beside the screening of the prelude; the tools that change the question or the
-#: outcome leave the next screening to whoever reads it.
+#: The items whose check reads nothing the screening writes (its findings, anomalies, skipped
+#: checks and gaps of the data card): the others wait for it.
 _NOT_SCREENED = frozenset(
-    {"sources", "table_model", "profile_quality", "dictionary", "question_map", "split"}
+    {
+        "sources",
+        "table_model",
+        "profile_quality",
+        "dictionary",
+        "question_map",
+        "split",
+        "method_notes",
+        "label_groups",
+        "order_encodings",
+        "harmonisation",
+        "gap_search",
+    }
+)
+#: The tools that read nothing the screening writes, and the description of the columns, which
+#: runs beside the screening of the prelude. A tool that defers work leaves the next screening to
+#: whoever reads it. Every other tool waits for the screening.
+_NOT_WAITING = frozenset(
+    {
+        "describe_columns",
+        "set_survey_design",
+        "group_labels",
+        "encode_order",
+        "set_provenance",
+        "read_sample",
+        "propose_join",
+        "harmonise_pair",
+        "propose_variant",
+        "ask_population",
+        "quote_method",
+        "confirm_sensitive",
+        "read_document",
+    }
 )
 _SCREENING = (mapping.SCREENING.name,)
 CONTRACT = [
@@ -471,10 +501,10 @@ CONTRACT = [
 
 
 def _tools() -> list[HarnessTool]:
-    """The tools of the stage; each waits for the screening unless it defers work or describes."""
+    """The tools of the stage; each waits for the screening unless it never reads it."""
     return [
         ht
-        if ht.defers or ht.tool.name == "describe_columns"
+        if ht.defers or ht.tool.name in _NOT_WAITING
         else dataclasses.replace(ht, needs=_SCREENING)
         for ht in dataset_tools()
     ]
