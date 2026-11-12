@@ -17,6 +17,7 @@ either sign) and the dictionary. The planted truth reaches ``score_table`` only.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -259,9 +260,13 @@ def _workspace(
 
 
 @contextmanager
-def _host_answers(frame: pd.DataFrame) -> Iterator[None]:
+def _host_answers(
+    frame: pd.DataFrame, seen: dict[str, list[dict[str, Any]]] | None = None
+) -> Iterator[None]:
     """Have ``releases.ask`` answer from ``frame`` in memory, as it does for a file the Platform
-    holds: the same operation behind the same output firewall."""
+    holds: the same operation behind the same output firewall. ``seen`` keeps the answers of the
+    asks of ``frame`` by ask, so a caller that asks the same table the same thing again (another
+    state or dictionary of one table) gets a copy of the first answers instead of a new screen."""
     held = as_missing(stored(frame), None)
     original = releases.ask
 
@@ -275,8 +280,15 @@ def _host_answers(frame: pd.DataFrame) -> Iterator[None]:
                 outcome=outcome,
                 exposure=exposure,
             )
-            for position, found in zip(positions, answer_screened(held, table), strict=True):
-                answers[position] = found
+            key = table.model_dump_json()
+            if seen is None:
+                found = answer_screened(held, table)
+            else:
+                if key not in seen:
+                    seen[key] = answer_screened(held, table)
+                found = copy.deepcopy(seen[key])
+            for position, answer in zip(positions, found, strict=True):
+                answers[position] = answer
         return "job-in-memory", answers
 
     releases.ask = ask  # type: ignore[assignment]
@@ -323,18 +335,21 @@ def _card(frame: pd.DataFrame, rows: list[dict[str, Any]], digest: str) -> DataC
 
 
 def _setup(
-    frame: pd.DataFrame, rows: list[dict[str, Any]], name: str
+    frame: pd.DataFrame,
+    rows: list[dict[str, Any]],
+    name: str,
+    seen: dict[str, list[dict[str, Any]]] | None = None,
 ) -> tuple[Workspace, list[dict[str, Any]], dict[str, dict[str, Any]], str]:
     """The workspace of the claims of ``frame`` after the product chose the default covariates of
     each (``covariates.apply_defaults``), the hypotheses with those covariates, the program of each
     (family and variables) and the digest that seeds the split. The spreads of the numeric columns
-    are released, so the margin can be read."""
+    are released, so the margin can be read. ``seen`` is the answer memory of ``_host_answers``."""
     digest = _digest(name)
     exposures = [r["column"] for r in rows if r["role"] == "exposure"]
     outcomes = [r["column"] for r in rows if r["role"] == "outcome"]
     pairs = [(x, y) for y in outcomes for x in exposures]
     ws = _workspace(frame, rows, pairs, digest)
-    with _host_answers(frame):
+    with _host_answers(frame, seen):
         covariates.apply_defaults(None, ws)  # type: ignore[arg-type]  # the answers need no ctx
         hypotheses = ws.get("hypotheses")
         programs = {}
@@ -484,6 +499,7 @@ def analyse_timing(
     name: str,
     confirmed: bool,
     cache: dict[tuple, dict[str, Any]],
+    seen: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     """The verdicts of every claim of ``frame`` under the dictionary ``rows`` with the timing rule
     of the product: the planned set (``covariates.apply_defaults``), the comparison forks of the
@@ -491,8 +507,9 @@ def analyse_timing(
     planned one left out), the verdict of the planned set (``judge``), the verdict of each fork
     (``fork_verdict``) and the limit the forks put on the verdict (``apply_adjustment_limit``).
     ``confirmed`` says that a researcher, the file or a codebook gave the timing, so the
-    no-adjustment leg drops out. ``cache`` holds the estimates of this table by covariate set."""
-    ws, hypotheses, programs, digest = _setup(frame, rows, name)
+    no-adjustment leg drops out. ``cache`` holds the estimates of this table by covariate set and
+    ``seen`` the answers of its asks (``_host_answers``)."""
+    ws, hypotheses, programs, digest = _setup(frame, rows, name, seen)
     labels = split_labels(len(frame), digest, FRACTIONS, None, frame)
     keep = labels == CONFIRMATION
     card = _card(frame, rows, digest)
