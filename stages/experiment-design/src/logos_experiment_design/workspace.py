@@ -258,3 +258,28 @@ def short_list(names: list[str], shown: int = 6) -> str:
     """Names for a reason text: the first few, then how many are left."""
     head = ", ".join(names[:shown])
     return head + (f" and {len(names) - shown} more" if len(names) > shown else "")
+
+
+#: Every object of the workspace holds aggregates and the researcher's words, never a data row, so
+#: an agent reads each as it is stored. ``release_answers`` is the one exception: the answers of the
+#: data host are read by code alone, and the spec hides them. An object with no entry is not
+#: readable, so a new object stays closed until it is named here.
+READABLE = (
+    "answer_findings", "collinearity", "covariate_lock", "model_form", "rehearsals",
+    "sesoi_first_proposals",
+    "compile_status", "comparison", "dags", "decision_rules", "default_covariates", "diagnosis",
+    "estimand_approval", "estimands", "external_validation", "families", "findings", "forecasts",
+    "hypotheses", "hypothesis_variables", "inputs", "limits", "lock", "lock_renders", "measures",
+    "not_studied", "plan_requirements", "population_limitations", "population_requirements",
+    "premortem", "prior_knowledge", "prior_unseals", "programs", "protocols", "releases",
+    "robustness", "sensitivity_requests", "sesoi_declines", "sesoi_statements", "set_aside",
+    "snapshot", "split", "student_forecasts", "tail_choices", "timing", "unit_breaks",
+    "unit_breaks_kept", "unit_shifts", "unit_waivers", "validation_sources", "variables", "waivers",
+)  # fmt: skip
+
+
+def _as_stored(_ws: Workspace, value: Any) -> Any:
+    return value
+
+
+AGENT_VIEWS = dict.fromkeys(READABLE, _as_stored)

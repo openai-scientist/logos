@@ -31,7 +31,7 @@ from importlib import metadata
 
 from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
-from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
+from logos_engine.harness import Budgets, HarnessSpec, no_fix, to_engine_spec
 
 from logos_experiment_design import handoff, names, story
 from logos_experiment_design.checkpoints import CHECKPOINTS
@@ -43,6 +43,7 @@ from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import ACTIONS, design_tools
 from logos_experiment_design.tools.aside import aside_gaps
 from logos_experiment_design.tools.lock import LOCK_PLAN
+from logos_experiment_design.workspace import AGENT_VIEWS
 
 ENGINE_KEY = names.ENGINE_KEY
 
@@ -423,12 +424,20 @@ def _version() -> str:
         return "0+unknown"
 
 
+#: The time limits are measured on the saved runs (median active time 415 s, longest 881 s, longest
+#: wait for an answer 415 s); they are not enforced until the run's ``enforce_budgets`` is on.
+BUDGETS = Budgets(stage_s=900, call_s=120, task_s=300)
+
+
 def harness_spec() -> HarnessSpec:
     return HarnessSpec(
         engine_key=ENGINE_KEY,
         repair_turns=20,
         # the answers of the releases: read by code only, so no agent reads an aggregate directly
         hidden=frozenset({"release_answers"}),
+        agent_views=AGENT_VIEWS,
+        views_only=True,
+        budgets=BUDGETS,
         version=_version(),
         contract=CONTRACT,
         outcomes=OUTCOMES,
