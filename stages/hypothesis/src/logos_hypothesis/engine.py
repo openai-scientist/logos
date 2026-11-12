@@ -259,8 +259,8 @@ gaps.
   - on a cell of the evidence map, cites only cards in that cell; off the map, only stored cards;
   - makes a claim (exposure, outcome, prediction) that no other hypothesis makes;
   - names at least one confounder. Each one cites cards of its cell (off the map, stored cards)
-    or names in column a column of the dictionary outside the claim that is not a key, a filter
-    or an outcome; code refuses any other and writes
+    or names in column a column of the dictionary outside the claim whose role is covariate or
+    other; code refuses any other and writes
     which of the two it came from. A claim_type
     "causal" is an effect under stated assumptions, because the data are observational: it needs
     its confounders, and code refuses it without them;
@@ -330,9 +330,8 @@ gaps.
   computes the stakes (the smallest effect the confirmation rows detect, what each result would
   change). You write none of it, and no step says which rival is right; the researcher and the
   Skeptic read the rivals in the field "rivals" of each hypothesis. A rival of kind confounder
-  that names a column of the dictionary outside the claim that is not a key, a filter or an
-  outcome, or cards of its cell, as a confounder must, counts as a confounder its hypothesis
-  names.
+  that names a column of the dictionary outside the claim whose role is covariate or other, or
+  cards of its cell, as a confounder must, counts as a confounder its hypothesis names.
 - Selection: select_set with at least two known hypotheses that make distinct claims (one when
   the chosen cells offer one pair), and one of them as the primary. The selection holds at
   least hypotheses_min distinct pairs, or all pairs proposed when there are fewer, and a

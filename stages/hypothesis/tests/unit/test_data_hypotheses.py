@@ -311,12 +311,19 @@ def _with_role(ws: Workspace, column: str, role: str) -> None:
 
 @pytest.mark.parametrize(
     ("role", "named"),
-    [("other", True), ("covariate", True), ("key", False), ("filter", False), ("outcome", False)],
+    [
+        ("other", True),
+        ("covariate", True),
+        ("exposure", False),
+        ("key", False),
+        ("filter", False),
+        ("outcome", False),
+    ],
 )
 def test_the_rival_and_the_confounder_check_read_one_rule_of_the_column_role(role, named):
     # a dataset stage marks most columns "other": a confounder rival on such a column is told
-    # apart by adjusting for it, so the same column stands as a named confounder; a key, a
-    # filter or an outcome is neither
+    # apart by adjusting for it, so the same column stands as a named confounder; another
+    # exposure, a key, a filter or an outcome is neither
     exposure, age, outcome = columns()
     ws = scanned(_test(exposure, outcome, 1, 0.01))
     record(ws)

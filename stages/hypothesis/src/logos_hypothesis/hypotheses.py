@@ -106,8 +106,8 @@ class Confounder(BaseModel):
     card_ids: list[str] = Field(default_factory=list)
     column: str | None = Field(
         default=None,
-        description="A column of the dataset dictionary outside the claim, not a key, a filter or "
-        "an outcome, that measures this confounder, when no card of the cell reports it.",
+        description="A column of the dataset dictionary outside the claim whose role is covariate "
+        "or other, that measures this confounder, when no card of the cell reports it.",
     )
 
 
@@ -599,14 +599,13 @@ def _confounder_problems(
         ]
     if column and not rivals.adjustable(column, h, dictionary):
         return [
-            f"confounder {name!r} names {column!r}, which is no third variable of this claim: "
-            "name a column of the dictionary outside the claim that is not a key, a filter or an "
-            "outcome"
+            f"confounder {name!r} names {column!r}, which is not a covariate of this claim: name a "
+            "column of the dictionary outside the claim whose role is covariate or other"
         ]
     if not cited and not column:
         return [
             f"confounder {name!r} must cite existing cards of its cell or name a column of the "
-            "dictionary outside the claim that is not a key, a filter or an outcome"
+            "dictionary outside the claim whose role is covariate or other"
         ]
     return []
 

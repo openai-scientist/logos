@@ -199,19 +199,23 @@ def entry_problems(entry: EntryAnswer, columns: set[str], cards: set[str]) -> li
 
 #: The kinds whose columns code adjusts for on the exploration rows.
 ADJUSTED = (RivalKind.confounder.value, RivalKind.direct_effect.value)
-#: Dictionary roles a column to adjust for never has: an identifier, a row filter, an outcome.
-NOT_ADJUSTABLE_ROLES = frozenset({"key", "filter", "outcome"})
+#: Dictionary roles of a column code may adjust for. A dataset stage marks most columns other; an
+#: exposure, an outcome, a key and a filter are never a third variable.
+ADJUSTABLE_ROLES = frozenset({"covariate", "other"})
 #: What a rival's note says when its check on the exploration rows was logged but gave no answer.
 UNREAD = "; the check on the exploration rows could not be read"
 
 
 def adjustable(column: str, h: dict[str, Any], dictionary: dict[str, dict[str, Any]]) -> bool:
     """Whether ``column`` can stand as a third variable of hypothesis ``h``: a column of the
-    dataset dictionary outside the claim, whose role is not a key, a filter or an outcome. A named
-    confounder, a confounder rival and the columns code adjusts for all read this one rule."""
+    dataset dictionary outside the claim whose role is covariate or other. A named confounder, a
+    confounder rival and the columns code adjusts for all read this one rule. A column with no
+    role is other, as the dataset stage reads it."""
     claim = {*h["variables"]["exposure"], *h["variables"]["outcome"]}
     row = dictionary.get(column)
-    return row is not None and column not in claim and row.get("role") not in NOT_ADJUSTABLE_ROLES
+    if row is None or column in claim:
+        return False
+    return (row.get("role") or "other") in ADJUSTABLE_ROLES
 
 
 def adjusted_columns(
@@ -246,8 +250,8 @@ def distinguish(
         if adjust := adjusted_columns(rival, h, dictionary):
             return True, f"adjusting for {', '.join(adjust)} tells it apart"
         return False, (
-            "names no column beside the exposure and the outcome to adjust for (a key, a filter "
-            "or an outcome is none)"
+            "names no column beside the exposure and the outcome to adjust for (only a column "
+            "whose role is covariate or other is one)"
         )
     if kind == RivalKind.reverse_order.value:
         if ordered:

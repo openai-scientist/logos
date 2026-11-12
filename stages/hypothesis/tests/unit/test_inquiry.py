@@ -116,6 +116,7 @@ ROLES = {
     "ResponseId": {"role": "key"},
     "Country": {"role": "filter"},
     "CompTotal": {"role": "outcome"},
+    "RemoteWork": {"role": "exposure"},
 }
 
 
@@ -124,7 +125,8 @@ ROLES = {
     [
         ("confounder", ["Age"], NONE, True),
         ("confounder", [], NONE, False),
-        # a key, a filter or another outcome is no third variable to adjust for
+        # another exposure, a key, a filter or another outcome is no third variable to adjust for
+        ("confounder", ["RemoteWork"], NONE, False),
         ("confounder", ["ResponseId"], NONE, False),
         ("confounder", ["Country"], NONE, False),
         ("confounder", ["CompTotal"], NONE, False),
