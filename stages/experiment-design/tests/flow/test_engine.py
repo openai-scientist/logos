@@ -232,6 +232,7 @@ def present_run(tmp_path_factory) -> tuple[EngineHarness, dict[str, Any], int]:
     return asyncio.run(run())
 
 
+@pytest.mark.slow
 def test_a_present_researcher_locks_a_plan_with_all_items_green(present_run):
     h, state, asked = present_run
     assert state["phase"] == "published", state
@@ -284,6 +285,7 @@ def test_a_present_researcher_locks_a_plan_with_all_items_green(present_run):
     assert render_sap(plan) == render_sap(AnalysisPlan.model_validate(plan.model_dump()))
 
 
+@pytest.mark.slow
 async def test_a_timeline_that_orders_nothing_asks_the_timing_question_and_holds_the_claim(
     tmp_path,
 ):
@@ -327,6 +329,7 @@ async def test_a_hypothesis_keeps_the_id_it_had_at_the_hypothesis_gate(tmp_path,
     assert "H3" not in files["sap.md"][1].decode()
 
 
+@pytest.mark.slow
 async def test_the_claim_the_student_stated_stays_in_the_plan_up_to_the_lock(tmp_path):
     body = world.set_dict()
     body["hypotheses"][1]["origin"] = "student"
@@ -345,6 +348,7 @@ async def test_the_claim_the_student_stated_stays_in_the_plan_up_to_the_lock(tmp
     assert stated["statement"] in files["sap.md"][1].decode()
 
 
+@pytest.mark.slow
 async def test_an_empty_harmonisation_leaves_a_gap_and_does_not_hold_the_lock(tmp_path):
     snapshot = world.snapshot_dict()
     (validation,) = [s for s in snapshot["sources"] if s["role"] == "validation"]
@@ -365,6 +369,7 @@ async def test_an_empty_harmonisation_leaves_a_gap_and_does_not_hold_the_lock(tm
     assert "the dataset stage must harmonise it first" in gap
 
 
+@pytest.mark.slow
 async def test_the_plan_is_reviewed_before_the_lock_question_and_a_blocking_finding_is_kept(
     tmp_path,
 ):
@@ -445,6 +450,7 @@ async def test_the_twin_is_outcome_blind_and_the_releases_are_logged(tmp_path):
     assert all(r["job_id"] == log[3]["job_id"] for r in log[3:])
 
 
+@pytest.mark.slow
 async def test_two_renders_of_the_locked_plan_are_identical_across_runs(tmp_path, present_run):
     first = present_run[0]
     second, _ = await start(tmp_path / "b")
@@ -487,6 +493,7 @@ class Waiving(ScriptedModel):
         return super().complete(messages, tools, **kwargs)
 
 
+@pytest.mark.slow
 async def test_the_researcher_overrides_an_adjustment_set_and_the_plan_records_it(tmp_path):
     model = Waiving()
     h = EngineHarness(
@@ -515,6 +522,7 @@ async def test_the_researcher_overrides_an_adjustment_set_and_the_plan_records_i
     _green_with_no_unit_break(last_states(h))
 
 
+@pytest.mark.slow
 async def test_a_hypothesis_that_cannot_compute_is_set_aside_and_the_rest_locks(
     tmp_path, monkeypatch
 ):
@@ -575,6 +583,7 @@ async def test_a_hypothesis_that_cannot_compute_is_set_aside_and_the_rest_locks(
     _green_with_no_unit_break(last_states(h))
 
 
+@pytest.mark.slow
 async def test_a_column_of_mixed_units_is_filtered_and_what_was_not_studied_reaches_the_plan(
     tmp_path, monkeypatch
 ):

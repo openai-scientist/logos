@@ -110,9 +110,9 @@ passes with a note to run a wider tier. In feature and critical, collecting no t
 
 ## Analysis, runner, execution and tables
 
-`logos-analysis`, `logos-tables`, `logos-runner` and `logos-execution` have no `slow` or `db`
-tests (their `live` and `bench` tests run in no tier); `lanes.toml` maps them like the other
-projects. The registry tests of `logos-analysis` compare every family with R reference values in
+`logos-analysis`, `logos-tables` and `logos-runner` have no `slow` or `db` tests, and
+`logos-execution` has no `db` tests (their `live` and `bench` tests run in no tier); `lanes.toml`
+maps them like the other projects. The registry tests of `logos-analysis` compare every family with R reference values in
 `packages/analysis/tests/fixtures/<name>_reference.json` (`means`, `regression`, `tables`,
 `survey`, `cluster`).
 
