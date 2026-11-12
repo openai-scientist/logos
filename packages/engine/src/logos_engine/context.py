@@ -1044,7 +1044,10 @@ class RunContext:
         self._asked = count
 
     def save_agent_state(self, agent: str, state: dict[str, Any]) -> None:
-        write_atomic(self._agent_state_path(agent), encode(state))
+        # Saved after every change of a step's state and read back only by ``load_step_state``:
+        # compact JSON, which the C encoder writes; an indented dump runs the Python one, 2x slower.
+        data = json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        write_atomic(self._agent_state_path(agent), data.encode("utf-8"))
 
     def load_step_state(self, name: str) -> dict[str, Any] | None:
         """What a step saved (``save_agent_state``) before it asked: a rerun after a pause starts
