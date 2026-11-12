@@ -275,6 +275,7 @@ class Imports:
     def __init__(self, data: bytes, fail_first_download: bool = False) -> None:
         self.data = data
         self.imported: list[str] = []
+        self.bodies: list[Any] = []
         self.fail = fail_first_download
 
     def import_dataset_blocking(self, body: Any) -> Any:
@@ -282,6 +283,7 @@ class Imports:
         from logos_contract.runs import ArtifactRef
 
         self.imported.append(body.file_url)
+        self.bodies.append(body)
         return ArtifactRef(
             artifact_id="dv-public",
             schema=PLATFORM_DATASET,
@@ -350,3 +352,31 @@ def test_an_unreadable_import_is_a_refusal_that_says_the_run_cannot_take_another
     found = call(ctx, ws, "import_public_dataset", candidate_id="C1", reason="x" * 12)
     assert "could not be read" in found["error"] and "cannot_repair" in found["error"]
     assert ws.get("sources") == []
+
+
+def test_the_digest_the_record_published_is_sent_to_the_platform_with_the_import():
+    """The repository said what the file is; the Platform is the one that downloads it, so the
+    claim has to travel with the request or nothing can be held to it."""
+    digest = "a" * 64
+    platform = Imports(pair.primary_csv())
+    ctx, ws = empty()
+    ctx.import_dataset_blocking = platform.import_dataset_blocking  # type: ignore[attr-defined]
+    ctx.download_blocking = platform.download_blocking  # type: ignore[attr-defined]
+    file = {
+        "url": "https://zenodo.org/files/C1",
+        "filename": "s.csv",
+        "format": "csv",
+        "published_sha256": digest,
+    }
+    searched(ws, candidate("C1", file=file))
+    run_as(ws, InteractionMode.light)
+    call(ctx, ws, "import_public_dataset", candidate_id="C1", reason="x" * 12)
+    assert [body.published_sha256 for body in platform.bodies] == [digest]
+
+
+def test_a_record_publishing_no_digest_sends_none_rather_than_an_empty_string():
+    """Most portals publish nothing, and an import of one must still be made."""
+    platform = Imports(pair.primary_csv())
+    ctx, ws = importing(platform)
+    call(ctx, ws, "import_public_dataset", candidate_id="C1", reason="x" * 12)
+    assert [body.published_sha256 for body in platform.bodies] == [None]

@@ -412,6 +412,10 @@ def _import_public_dataset(ctx: RunContext, args: ImportArgs) -> dict[str, Any]:
             filename=candidate.file.filename,
             title=candidate.title,
             license=candidate.license,
+            # The digest the repository published for this file, so the Platform can hold the
+            # bytes it downloads to what the record says they are. A repository that publishes
+            # none sends nothing, and the Platform records the file as unverifiable.
+            published_sha256=candidate.file.published_sha256,
             citation=citation,
             source_url=candidate.source_url,
         )
