@@ -11,17 +11,16 @@ a stage can read from the events how often a rule is broken.
 
 The same list also checks the answer of a plain model call, where no agent is running.
 
-Not to be confused with ``rules.Rule``, which ties a prompt phrase to the name of its check in the
-tests of a stage.
+``ToolRule`` gives way to ``rules.HarnessRule``, the one rule concept of the harness, which the
+functions here take as well; they live in ``rules``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
-#: The value of ``check`` in the result of a call that broke no rule.
-ACCEPTED = "accepted"
+from .rules import ACCEPTED, accepted, describe, observation, violations
 
 
 class ToolRule(NamedTuple):
@@ -30,34 +29,4 @@ class ToolRule(NamedTuple):
     fix: str  # how to put a violation right, in one sentence
 
 
-def describe(summary: str, rules: Sequence[ToolRule], examples: Sequence[str] = ()) -> str:
-    """The description of a tool: what it does, every hard rule word for word, and one or two
-    examples of a call that passes."""
-    listed = "\n".join(f"- {rule.text}" for rule in rules)
-    head = "Hard rules, all checked; a broken rule is refused with the rule and the fix:"
-    shown = "".join(f"\n\nExample: {example}" for example in examples)
-    return f"{summary}\n\n{head}\n{listed}{shown}"
-
-
-def violations(rules: Sequence[ToolRule], subject: Any) -> list[tuple[ToolRule, str]]:
-    """Every rule the subject breaks with the problem it found, in the order of the list."""
-    found = []
-    for rule in rules:
-        problem = rule.check(subject)
-        if problem:
-            found.append((rule, problem))
-    return found
-
-
-def observation(found: Sequence[tuple[ToolRule, str]]) -> dict[str, Any]:
-    """The result of a refused call: each problem, the rules it broke and how to fix them."""
-    return {
-        "error": "; ".join(problem for _, problem in found),
-        "check": " | ".join(rule.text for rule, _ in found),
-        "next": " ".join(dict.fromkeys(rule.fix for rule, _ in found)),
-    }
-
-
-def accepted(**result: Any) -> dict[str, Any]:
-    """The result of a call that broke no rule."""
-    return {"ok": True, "check": ACCEPTED, **result}
+__all__ = ["ACCEPTED", "ToolRule", "accepted", "describe", "observation", "violations"]

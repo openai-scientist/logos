@@ -3,6 +3,8 @@ inbox. It is saved after every change, so a step that runs again after a pause, 
 restart continues from it instead of redoing finished work."""
 
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -12,6 +14,8 @@ from .contract import ItemStatus
 from .host import HarnessHost
 
 STATE = "harness"  # the name the step saves its state under
+#: The most characters of the agent's last words a continuation keeps.
+CONTINUATION_WORDS = 600
 SNAPSHOT = "harness.json"  # the work step's final state, read by the review step
 
 
@@ -24,6 +28,18 @@ class AttemptNote(BaseModel):
     reason_after: str = ""
     #: The agent's last ``cannot_repair`` reason and its finish note, those it gave.
     note: str = ""
+    #: How the task ended when it did not finish (``turns``, ``time``, ``no_progress``); empty
+    #: when it finished. Such a task leaves what follows to the next task of its item: the
+    #: continuation, so the next task starts where it stopped instead of from the beginning.
+    stopped: str = ""
+    #: The objects the task wrote, with the version it left.
+    written: dict[str, int] = Field(default_factory=dict)
+    #: The calls the task made that were refused, each with what refused it.
+    refusals: list[str] = Field(default_factory=list)
+    #: The agent's last words, cut to ``CONTINUATION_WORDS`` characters.
+    last_words: str = ""
+    #: The items of the task still red when it ended, each with its reason.
+    red: list[str] = Field(default_factory=list)
 
 
 class StageReview(BaseModel):
@@ -50,6 +66,9 @@ class HarnessState(BaseModel):
     status: dict[str, ItemStatus] = Field(default_factory=dict)
     entries: list[DecisionEntry] = Field(default_factory=list)
     inbox: list[InboxItem] = Field(default_factory=list)
+    #: The number of the latest inbox item: an answered item leaves the inbox, so the next id
+    #: counts on from here and never names an item twice.
+    inbox_issued: int = 0
     prelude_done: bool = False
     #: Tokens one contract item may spend, fixed when the step first starts.
     allowance: int | None = None
@@ -84,6 +103,13 @@ class HarnessState(BaseModel):
     #: Seconds of the stage's active time (its wall time less the time a question waited for the
     #: researcher) that earlier runs of this step spent.
     active_s: float = 0.0
+    #: The answer of each declared question asked in this step, by question key: a rerun neither
+    #: asks it again nor writes the answer twice.
+    answered: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    #: The calls of an action answered later (``HarnessTool.answer_later``) that wait for the
+    #: researcher, by the id of their question in the inbox: the tool, its arguments and the
+    #: action, so the approved call runs as it was made.
+    later: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 class Journal:
@@ -122,3 +148,12 @@ class Journal:
         if self._persist:
             with self.lock:
                 self._ctx.save_agent_state(STATE, self.state.model_dump(mode="json"))
+
+    @contextmanager
+    def changing(self) -> Iterator[HarnessState]:
+        """Hold the lock while the event loop changes several fields of the state that belong
+        together, then save: a put on a worker thread saves either none of the change or all of
+        it. Never await inside: such a put waits for the lock."""
+        with self.lock:
+            yield self.state
+            self.save()

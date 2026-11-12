@@ -179,6 +179,8 @@ class Trace:
     #: Set by the harness while a check runs: no turn or rejection is left after this answer.
     #: A check that is more lenient on the last try reads it, so it keeps no state of its own.
     final: bool = False
+    #: The text of the agent's latest reply that had any, for a task that goes on from this one.
+    last_words: str = ""
 
     def seen(self, key: str) -> set[str]:
         """Values that tools recorded under ``key`` with ``observe``."""
@@ -758,6 +760,8 @@ class _Fold:
         self.close_turn()
         s = self.s
         reply = _reply_of(record)
+        if reply.content.strip():
+            s.trace.last_words = reply.content.strip()
         if record.get("final_turn"):
             s.messages.append(rules.final_notice(self.finish_name))
         s.messages.append(_assistant(reply))

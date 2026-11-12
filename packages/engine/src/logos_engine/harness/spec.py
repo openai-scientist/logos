@@ -24,6 +24,7 @@ from .guard import no_fix
 from .journal import SNAPSHOT, HarnessState, Journal
 from .loop import BUILTIN_TOOLS, HarnessTool, agent_tools, settled_refresh, work
 from .permissions import policy_for
+from .questions import Question
 from .review import (
     REVIEWERS_FAILED,
     HarnessFinding,
@@ -33,6 +34,7 @@ from .review import (
     review_before,
     review_loop,
     reviewed_record,
+    stable_findings,
     wire_findings,
 )
 from .schedule import Unit, chain
@@ -41,6 +43,7 @@ from .stage_review import ask_stage_review, asks_at_the_end
 WORK = "work"
 REVIEW = "review"
 REVIEW_OFF = "the independent review was switched off for this run"
+REVIEWERS_OFF = "every reviewer of this stage is switched off"
 
 
 class HarnessSettings(BaseModel):
@@ -89,6 +92,10 @@ class HarnessSettings(BaseModel):
     normalize_arguments: bool = False
     #: Whether the answer of a tool call carries the contract items the call changed.
     push_progress: bool = False
+    #: Whether the task after one that ended on its turns, its time or for want of progress
+    #: starts from what that task left (what it wrote, the calls refused, its last words, the
+    #: items still red) instead of from the beginning.
+    continue_tasks: bool = False
 
 
 @dataclass(frozen=True)
@@ -198,6 +205,10 @@ class HarnessSpec:
     #: The objects code derives from other objects, again whenever those change (see
     #: ``derive.Derive``). A tool or a contract item names those it reads in its ``needs``.
     derives: Sequence[Derive] = ()
+    #: The questions code puts to the researcher, each checked before it is asked and asked one
+    #: at a time while the work that does not read its answer goes on (see
+    #: ``questions.Question``).
+    questions: Sequence[Question] = ()
 
 
 _SENTENCE_END = re.compile(r"[.!?](\s|$)")
@@ -286,6 +297,9 @@ def _check(h: HarnessSpec) -> None:
                 raise ValueError(f"prelude unit {unit.key!r} runs after unknown units: {missing}")
     except ValueError as exc:
         raise SpecError(str(exc)) from None
+    asked = [q.key for q in h.questions]
+    if repeated := sorted({k for k in asked if asked.count(k) > 1}):
+        raise SpecError(f"question keys must be distinct: {', '.join(repeated)}")
     if h.reviewed_actions and not h.reviewers:
         raise SpecError("reviewed_actions need reviewers")
     for name in h.reviewed_actions:
@@ -380,6 +394,11 @@ async def _publish_findings(
     )
 
 
+def _active(h: HarnessSpec) -> list[Reviewer]:
+    """The reviewers that run: every one not switched off."""
+    return [r for r in h.reviewers if r.start != "off"]
+
+
 def to_engine_spec(h: HarnessSpec) -> EngineSpec:
     _check(h)
 
@@ -431,9 +450,11 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             return ""
         if not ctx.settings.review_enabled:
             return "The independent review is switched off for this run: nothing here was reviewed."
+        if not _active(h):
+            return "Every reviewer of this stage is switched off: nothing here was reviewed."
         async with agent_tools(h, pipeline, ctx, ws):
             return await review_before(
-                ctx, obj_name, ws, h.reviewers, ctx.settings.review_max_rounds
+                ctx, obj_name, ws, _active(h), ctx.settings.review_max_rounds
             )
 
     async def run_work(ctx: RunContext) -> StepResult:
@@ -505,6 +526,14 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             # an empty review that says why, so no reader takes it for a clean one
             state.review = {"rounds": 0, "findings": [], "known_risks": [], "stopped": REVIEW_OFF}
             journal.save()
+        if h.reviewers and state.review is None and not _active(h):
+            state.review = {
+                "rounds": 0,
+                "findings": [],
+                "known_risks": [],
+                "stopped": REVIEWERS_OFF,
+            }
+            journal.save()
         if h.reviewers and state.review is None and h.review_object:
             if done := reviewed_record(ws, h.review_object):
                 # this version was reviewed before a pinned action: it is not reviewed twice
@@ -534,9 +563,24 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         if h.reviewers and state.review is None:
             # reviewers and the fix reach the workspace and the tools as the work step's do,
             # every tool call under the run's permission policy
+            active = _active(h)
+            stable = {r.name for r in active if r.start == "stable"}
+            # a stable reviewer that judged this very version during the work is not called again
+            seeded = {
+                name: found
+                for name, found in stable_findings(ws, h.review_object).items()
+                if name in stable
+            }
             async with agent_tools(h, pipeline, ctx, ws):
                 outcome = await review_loop(
-                    ctx, h.review_object, ws, h.reviewers, repair, ctx.settings.review_max_rounds
+                    ctx,
+                    h.review_object,
+                    ws,
+                    active,
+                    repair,
+                    ctx.settings.review_max_rounds,
+                    together=ctx.settings.concurrency > 1,
+                    seeded=seeded,
                 )
             state.review = {
                 "rounds": outcome.rounds,
