@@ -69,7 +69,7 @@ def test_a_rival_on_a_column_the_dictionary_lacks_is_refused():
         ((_rival(),) * 4 + (_unmeasured(),), "H1 has 5 rivals"),
         ((_rival("luck"), _unmeasured()), "H1: luck is not a kind"),
         ((_rival(cards=("c9",)), _unmeasured()), "H1: c9 is not a card"),
-        ((_rival(), _rival()), "H1 has 0 rivals with no column and no card"),
+        ((_rival(),) * 4, "H1 has 5 rivals"),  # the line code adds counts
         ((_unmeasured(), _unmeasured()), "H1 has 2 rivals with no column and no card"),
         ((_rival(statement="Age over 40 drives both."), _unmeasured()), "holds a number"),
         ((_rival(statement="  "), _unmeasured()), "a statement is empty"),
@@ -255,6 +255,26 @@ def test_the_rivals_are_checked_told_apart_and_the_check_reaches_the_project_rec
     assert "0.3" not in published.model_dump_json()
     # a check of a rival never becomes a hypothesis from the data
     assert exploration._answered(ws) is None
+
+
+def test_an_answer_without_the_line_keeps_the_model_rivals_and_code_adds_the_line(monkeypatch):
+    ws = _ws()
+    found = _entry_of(
+        _rival("confounder", ("Age",)), _rival("reverse_order", ("OrgSize", "JobSat"))
+    )
+    assert rivals.entry_problems(found, COLUMNS, CARDS) == []
+    _answers(monkeypatch, RivalsAnswer(entries=[found]))
+    _scans(monkeypatch)
+    _record(ws)
+    record = ws.get(rivals.RIVALS)["H1"]
+    assert record["by"] == "model" and record["findings"] == []
+    confounder, reverse, line = record["rivals"]
+    assert confounder["columns"] == ["Age"] and confounder["distinguishable"]
+    assert line == {
+        **rivals.UNMEASURED_LINE,
+        "distinguishable": False,
+        "distinguishing_note": line["distinguishing_note"],
+    }
 
 
 def test_an_answer_that_still_fails_gives_the_rivals_of_code_and_a_finding(monkeypatch):

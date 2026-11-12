@@ -173,7 +173,7 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
             else [f"the model gave no rivals for it: {result.reason or 'no entry'}"]
         )
         kept = [r.model_dump() for r in entry.rivals] if entry is not None and not failed else []
-        written = kept or rivals.by_code(h)
+        written = rivals.with_line(kept) if kept else rivals.by_code(h)
         records[h["id"]] = {
             "rivals": [_told(ctx, ws, h, r, timeline) for r in written],
             "surprise": surprises(ws, h),

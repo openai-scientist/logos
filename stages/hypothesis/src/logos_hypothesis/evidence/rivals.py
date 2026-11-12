@@ -84,7 +84,8 @@ def _ids_problem(subject: Answer) -> str | None:
 
 
 def _count_problem(subject: Entry) -> str | None:
-    n = len(subject.answer.rivals)
+    found = subject.answer.rivals
+    n = len(found) + (0 if any(unmeasured(r.columns, r.card_ids) for r in found) else 1)
     return None if 2 <= n <= 4 else f"{subject.answer.hypothesis_id} has {n} rivals"
 
 
@@ -112,7 +113,7 @@ def unmeasured(columns: list[str], card_ids: list[str]) -> bool:
 
 def _grounding_problem(subject: Entry) -> str | None:
     lines = sum(1 for r in subject.answer.rivals if unmeasured(r.columns, r.card_ids))
-    if lines == 1:
+    if lines <= 1:
         return None
     return f"{subject.answer.hypothesis_id} has {lines} rivals with no column and no card"
 
@@ -135,9 +136,10 @@ ANSWER_RULES = (
 )
 ENTRY_RULES = (
     ToolRule(
-        "Each entry holds two to four rivals.",
+        "Each entry holds two to four rivals, counting the line code adds when the entry has "
+        "none that names no column and no card.",
         _count_problem,
-        "Keep two to four rivals in each entry.",
+        "Keep two to four rivals in each entry, counting the line code adds.",
     ),
     ToolRule(
         f"The kind of a rival is one of: {', '.join(KINDS)}.",
@@ -155,11 +157,12 @@ ENTRY_RULES = (
         "Cite only card ids the task lists.",
     ),
     ToolRule(
-        "Exactly one rival of each entry names no column and no card: the explanation the table "
-        "cannot measure; every other rival names a column or a card.",
+        "At most one rival of each entry names no column and no card: the explanation the table "
+        "cannot measure, which code adds when the entry has none; every other rival names a "
+        "column or a card.",
         _grounding_problem,
-        "Give every rival but one a column or a card, and keep one line for what no column "
-        "measures.",
+        "Keep at most one line for what no column measures, and give every other rival a column "
+        "or a card.",
     ),
     ToolRule(
         "A statement is one plain sentence and holds no number.",
@@ -281,25 +284,33 @@ def distinguish(
     return False, "the table cannot tell them apart"
 
 
+#: The rival no column of the table measures, in the words code writes it.
+UNMEASURED_LINE = {
+    "kind": RivalKind.confounder.value,
+    "statement": "A cause of both that no column of the table measures may produce the relation.",
+    "columns": [],
+    "card_ids": [],
+}
+
+
+def with_line(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``found`` with the line the table cannot measure added when no rival of it is that line."""
+    if any(unmeasured(r.get("columns") or [], r.get("card_ids") or []) for r in found):
+        return found
+    return [*found, dict(UNMEASURED_LINE)]
+
+
 def by_code(h: dict[str, Any]) -> list[dict[str, Any]]:
     """The rivals code writes when no answer of a model passed its checks: the reverse order of
     the hypothesis's own columns and the cause of both that no column measures."""
     columns = [*h["variables"]["exposure"], *h["variables"]["outcome"]]
-    return [
-        {
-            "kind": RivalKind.reverse_order.value,
-            "statement": "The outcome may come first and shape the exposure.",
-            "columns": columns,
-            "card_ids": [],
-        },
-        {
-            "kind": RivalKind.confounder.value,
-            "statement": "A cause of both that no column of the table measures may produce the "
-            "relation.",
-            "columns": [],
-            "card_ids": [],
-        },
-    ]
+    reverse = {
+        "kind": RivalKind.reverse_order.value,
+        "statement": "The outcome may come first and shape the exposure.",
+        "columns": columns,
+        "card_ids": [],
+    }
+    return with_line([reverse])
 
 
 # -- what the researcher reads --------------------------------------------------------------------
