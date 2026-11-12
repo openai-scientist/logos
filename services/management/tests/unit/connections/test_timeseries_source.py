@@ -130,7 +130,7 @@ def test_a_live_view_ends_at_the_last_bucket_that_has_ended(
     assert live_source("latency", [], [], "max", last, now=end).end == end
 
 
-@pytest.mark.parametrize("kind", ["postgres", "mysql", "bigquery", "google_sheets", "google_drive"])
+@pytest.mark.parametrize("kind", ["database", "bigquery", "google_sheets", "google_drive"])
 def test_the_older_kinds_read_tables_and_queries_but_no_time_series(kind: str) -> None:
     ensure_source_supported(kind, TableSource(type="table", schema="public", name="orders"))
     ensure_source_supported(kind, QuerySource(type="query", sql="SELECT 1"))

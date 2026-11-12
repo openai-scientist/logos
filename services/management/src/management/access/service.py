@@ -162,6 +162,11 @@ async def require_project_access(
     return project, membership
 
 
+def manages(membership: ProjectMembership | None) -> bool:
+    """A Project Manager, or a Platform Admin, who has no membership."""
+    return membership is None or membership.role_code == ProjectRole.MANAGER
+
+
 def ensure_writable_project(project: Project) -> None:
     if project.archived_at is not None:
         raise APIError(409, "PROJECT_ARCHIVED", "Archived project is read-only")
