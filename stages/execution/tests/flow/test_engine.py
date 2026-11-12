@@ -525,6 +525,27 @@ def _estimate_texts(envelope: dict[str, Any]) -> set[str]:
     return texts
 
 
+def _holds_number(text: str, number: str) -> bool:
+    """Whether ``text`` holds ``number`` as a whole numeral. A numeral that only contains its
+    digits does not count: not ``00.109`` of a timestamp, not ``0.1093`` of another number."""
+    return re.search(rf"(?<![\d.]){re.escape(number)}(?!\.?\d)", text) is not None
+
+
+def test_the_estimate_matcher_takes_whole_numerals_only():
+    estimate = "0.109"
+    planted = '{\\"value\\": 0.109}'
+    others = [
+        "started 2026-11-13T03:06:00.109Z",
+        "ratio 0.1093 and 10.109 and 0.109.5",
+        "estimate_0.1090 span 0.1091",
+    ]
+    for text in others:
+        assert not _holds_number(text, estimate), text
+    # the same matcher finds the estimate where it is, in each form a message can carry it
+    for text in (planted, "value 0.109.", "(0.109)", '"0.109"', "-0.109", "r=0.109, n=40"):
+        assert _holds_number(text, estimate), text
+
+
 def _has_key(text: str, key: str) -> bool:
     """Whether ``text`` holds ``key`` as a JSON key, however many times the JSON was encoded
     into a string (each level adds a backslash before the quotes)."""
@@ -557,13 +578,13 @@ async def test_nothing_the_model_sees_before_the_unseal_holds_an_estimate(tmp_pa
             turns = sum(m["role"] == "assistant" for m in messages)
             (before if turns <= 2 else after).append(seen)
     # the same check finds the estimates once the Engineer reads the opened results
-    assert any(n in seen for seen in after for n in numbers)
+    assert any(_holds_number(seen, n) for seen in after for n in numbers)
     # and the key pattern of the check below matches the encoding the opened results arrive in
     assert any(_has_key(seen, k) for seen in after for k in ("ci_low", "p_value", "estimate"))
     assert len(before) == 3 and "lock_check" in before[-1] and "rehearsal" in before[-1]
     for seen in before:
         assert not any(_has_key(seen, k) for k in ("ci_low", "ci_high", "p_value", "estimate"))
-        assert not [n for n in numbers if n in seen]
+        assert not [n for n in numbers if _holds_number(seen, n)]
 
 
 class Cut:
