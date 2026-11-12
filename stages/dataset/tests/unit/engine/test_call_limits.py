@@ -15,7 +15,13 @@ def test_every_call_of_the_stage_that_is_not_the_proposal_has_a_limit_below_the_
 
 
 def test_a_description_that_hangs_is_cut_before_the_gateway_gives_up_in_120_seconds():
-    assert {c.name: c.timeout_s for c in engine.CALLS}["describe"] <= 60
+    assert {c.name: c.timeout_s for c in engine.CALLS}["describe"] < 120
+
+
+def test_a_batch_that_a_busy_gateway_answers_in_seventy_seconds_is_not_cut():
+    """Six side by side description calls on a live gateway took from 44 to more than 60 seconds;
+    a limit of one minute cut almost every batch and left the dictionary without meanings."""
+    assert {c.name: c.timeout_s for c in engine.CALLS}["describe"] > 70
 
 
 def test_a_wide_survey_is_described_in_one_round_of_batches_that_fit_the_limit():
