@@ -47,11 +47,15 @@ Rules, all checked by code:
 - verdict is same, narrower or different.
 - same: the study's exposure measures the exposure concept and its outcome measures the outcome
   concept, in other words or with another scale.
-- narrower: both are measured, but one side is a part or a specific measure of its concept (one
-  facet of a broader construct, one kind of experience).
+- narrower: both are measured, but one side is a special case that lies inside its concept: every
+  value the study measures is also a value of the concept (full-time remote work for work
+  arrangement, years of Python for years of programming).
 - different: the exposure or the outcome the quote reports is another construct than its concept:
   a group of people (gender, an occupation), a mediator or a moderator, a neighbouring variable
-  that is related but not the same, or something the quote does not report at all.
+  that is related but not the same, or something the quote does not report at all. A measure
+  broader than its concept is different (years of work in general for years of programming), and
+  so is another attribute of the same domain (working conditions or a work unit for work
+  arrangement).
 - reason is one short sentence of at most {MAX_REASON} characters that names what decided the
   verdict.
 
