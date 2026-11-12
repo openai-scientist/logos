@@ -494,6 +494,19 @@ class _GiveUpArgs(BaseModel):
     )
 
 
+def wait_for_derived(names: Collection[str]) -> None:
+    """Block the calling worker thread until the derived objects ``names`` are computed for the
+    workspace as it stands: a look of an agent reads what they write. It does nothing outside a
+    step that has derived objects, and on the thread of the event loop, which it would stall."""
+    derivations = current_derivations()
+    if not names or derivations is None or derivations.loop is None:
+        return
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run_coroutine_threadsafe(derivations.ready(names), derivations.loop).result()
+
+
 def _may_read(spec: "HarnessSpec", name: str) -> bool:
     return name not in spec.hidden and (not spec.views_only or name in spec.agent_views)
 
@@ -551,6 +564,7 @@ def _builtins(
                 args = _ReadArgs.model_validate(args)
             except ValidationError as exc:
                 return {"error": "; ".join(e["msg"] for e in exc.errors())}
+        wait_for_derived(spec.look_needs)
         if spec.settle is not None:
             run_settle(spec.settle, ctx, ws)
         if not args.names:
@@ -561,6 +575,7 @@ def _builtins(
         return {"objects": [read_one(n, 0) for n in dict.fromkeys(args.names)]}
 
     def contract_status(ctx: Any, args: _NoArgs) -> list[dict[str, str]]:
+        wait_for_derived(spec.look_needs)
         if spec.settle is not None:
             run_settle(spec.settle, ctx, ws)
         return peek(spec.contract, ws)
@@ -875,8 +890,9 @@ async def settled_refresh(
     """``refresh`` once the deferred work is done, so the contract never reads what is still due.
     Without units at once the derived objects the checks need are computed first; with them, an
     item whose derived object is still being computed is not judged yet."""
-    await _settle(ctx, spec, ws)
-    return refresh(ctx, spec, ws, status, limited, await _unjudged(spec))
+    with span(ctx, "check", "contract"):
+        await _settle(ctx, spec, ws)
+        return refresh(ctx, spec, ws, status, limited, await _unjudged(spec))
 
 
 async def _unjudged(spec: "HarnessSpec") -> dict[str, str]:
@@ -1193,8 +1209,12 @@ async def _repairs(
                         with journal.changing():
                             state.status = status
                         continue
-                    if computing and computing != last_waited:
-                        # an item waits for a derived object: wait for it, then judge again
+                    if computing and (
+                        computing != last_waited or computing & derivations.running()
+                    ):
+                        # an item waits for a derived object: wait for it, then judge again. A
+                        # wait for one a model computes ends at the call limit, so the loop waits
+                        # again while it still runs; the stage limit above ends a wait that hangs
                         last_waited = computing
                         await derivations.ready(sorted(computing))
                         status = await settled_refresh(ctx, spec, ws, status, state.limited)

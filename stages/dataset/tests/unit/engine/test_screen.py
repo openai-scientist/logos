@@ -1071,9 +1071,11 @@ def test_the_settle_of_the_stage_leaves_the_screening_running_only_while_columns
         ws, lambda: release.wait(5) and {"screening": {"findings": [], "not_applicable": []}}
     )
     monkeypatch.setattr(mapping, "dictionary_call", lambda w: ("describe_columns", None))
-    mapping.settle(ctx, ws)  # the first description is still due: the screening runs beside it
+    mapping.SCREENING.compute(
+        ctx, ws
+    )  # the first description is still due: the screening runs beside it
     assert ws.get(screen.BACKGROUND_PENDING) is True
     release.set()
     monkeypatch.setattr(mapping, "dictionary_call", lambda w: None)
-    mapping.settle(ctx, ws)  # described: every later reader gets the findings
+    mapping.SCREENING.compute(ctx, ws)  # described: every later reader gets the findings
     assert ws.get(screen.BACKGROUND_PENDING) is False

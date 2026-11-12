@@ -13,8 +13,9 @@ from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
 from logos_contract.handoff_dataset import Confirmation
 from logos_engine.context import AskOption
 from logos_engine.harness import Actor, Workspace
+from logos_engine.harness.loop import wait_for_derived
 
-from logos_dataset import orders, words
+from logos_dataset import orders, screen, words
 from logos_dataset.workspace import PRIMARY, dictionary_of, put, short_list, sources_of
 
 OBJECT = "confirmations"
@@ -178,6 +179,7 @@ def settle(ctx: Any, ws: Workspace) -> None:
     items = pending(ws)
     if not items:
         return
+    wait_for_derived((screen.DERIVED,))  # an answer applied here changes what a screening reads
     now = datetime.now(UTC).date().isoformat()
     prior = _prior(ctx, ws)
     reused = [r for i in items if (r := _reusable(i, prior.get(_key(i)))) is not None]

@@ -9,7 +9,6 @@ meaning turns that mark into ``researcher``."""
 from __future__ import annotations
 
 import copy
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -208,21 +207,11 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
     batches = [names[start : start + size] for start in range(0, len(names), size)]
     logs = [describe.Log() for _ in batches]
 
-    def read(position: int) -> None:
-        ctx.checkpoint()
-        describe.describe_batch(ctx, client, card, batches[position], notes, logs[position])
-
-    # a batch shows the model only its own columns and changes only them, so the batches can wait
-    # for the model side by side; their records are joined in the order of the file, as when one
-    # follows the other
-    threads = min(ctx.settings.describe_parallel, len(batches))
+    # a batch shows the model only its own columns and changes only them, so the batches wait for
+    # the model side by side (``describe_parallel`` at once); what each answered goes into the card
+    # in the order of the file, as when one follows the other
     with progress.reporting(ctx, progress.DESCRIBING):
-        if threads > 1:
-            with ThreadPoolExecutor(max_workers=threads) as pool:
-                list(pool.map(read, range(len(batches))))
-        else:
-            for position in range(len(batches)):
-                read(position)
+        describe.describe_batches(ctx, client, card, batches, notes, logs)
     for part in logs:
         log.merge(part)
     if not card.get("unit_of_observation"):

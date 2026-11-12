@@ -14,7 +14,7 @@ from logos_dataset.data.kind_library import BY_NAME
 from logos_dataset.tools import dataset_tools, dictionary
 from logos_dataset.tools.kinds import RULES
 from logos_dataset.workspace import put, question_rows
-from tests.support import call, mapped, meanings, pair, prepared
+from tests.support import call, mapped, meanings, pair, per_batch, prepared
 
 AGES = [20 + (i % 40) for i in range(600)]
 
@@ -150,7 +150,7 @@ def test_a_number_a_model_writes_never_becomes_a_limit(state, monkeypatch):
                 log.kinds[name] = "age_years"
 
     monkeypatch.setattr(mapping, "draft", lambda c, w: None)  # the map draft is a model call
-    monkeypatch.setattr(describe, "describe_batch", batch)
+    monkeypatch.setattr(describe, "describe_batches", per_batch(batch))
     monkeypatch.setattr(describe, "dataset_fields", lambda *a, **k: None)
     monkeypatch.setattr(dictionary, "with_lead_feedback", lambda notes, ctx: notes)
     ctx.llm = lambda role: None
