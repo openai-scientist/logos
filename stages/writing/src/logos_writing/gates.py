@@ -25,10 +25,10 @@ from logos_writing.paper import (
     abstract_verdict_problems,
     citing_problems,
     exhibit_claim_problems,
+    exploratory_keys,
     exploratory_label_problems,
-    met,
-    obligation_text,
     paper_said_once_problems,
+    unmet_obligations,
 )
 from logos_writing.render import cited_keys
 from logos_writing.sources import Source
@@ -142,12 +142,9 @@ def exhibit_problems(paper: Paper, exhibits: Iterable[str]) -> list[str]:
 
 def obligation_problems(paper: Paper, frame: Frame) -> list[str]:
     """The obligations of the evidence the paper does not meet, and the abstract's verdicts."""
-    body = "\n".join(text for _, text in paper.texts())
     return [
         f"{o.section}: obligation {o.obligation_id} is not met ({o.what})"
-        for o in frame.evidence.obligations
-        if o.requires
-        and not met(o, obligation_text(paper, o, body), frame.ledger, frame.code_printed)
+        for o in unmet_obligations(paper, frame)
     ] + abstract_verdict_problems(paper.abstract, frame)
 
 
@@ -198,9 +195,10 @@ def content_problems(
         citing += cites
     values += scale_problems(paper.texts())
     strength += placement_problems(paper, frame)
+    exploratory = exploratory_keys(frame.evidence)
     for sec in paper.sections:
         for p in sec.paragraphs:
-            strength += exploratory_label_problems(p, frame)
+            strength += exploratory_label_problems(p, frame, exploratory)
     return {
         "structure": list(structure),
         "sections": [
