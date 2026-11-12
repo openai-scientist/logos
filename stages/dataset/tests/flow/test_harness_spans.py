@@ -63,7 +63,6 @@ class _SlowDescription:
 
 async def _first_question_and_description(tmp_path, monkeypatch, concurrency: int):
     from logos_dataset import confirmations
-
     from logos_dataset.items import dictionary_call
 
     shown = {"sent": False}
