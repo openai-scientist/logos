@@ -371,3 +371,26 @@ async def test_a_look_of_the_agent_waits_for_the_derived_objects_the_stage_names
         assert '"ready": true' in (await waiting)["value"]
         await status
         await d.close()
+
+
+@pytest.mark.parametrize("background", [False, True])
+async def test_a_derived_object_never_makes_itself_due_by_what_it_writes_into_its_own_reads(
+    background,
+):
+    ctx = FakeCtx()
+    ws = Workspace(ctx)
+    ws.put("recipe", {"steps": 1}, Actor.code)
+
+    def screen(ctx_, ws_):
+        ws_.put("notes", ["a gap"], Actor.code)  # an object the computation reads and writes
+        return {"found": 1}
+
+    d = _derivations(ctx, ws, [Derive("screening", ("recipe", "notes"), screen)], background)
+    d.start()
+    await asyncio.wait_for(d.settle_all(), 5)  # a derived object that wakes itself never ends
+    assert d.runs["screening"] == 1 and not d.due("screening")
+    ws.put("notes", ["a gap of a tool"], Actor.code)  # another writer still makes it due
+    assert d.due("screening")
+    await asyncio.wait_for(d.settle_all(), 5)  # a derived object that wakes itself never ends
+    assert d.runs["screening"] == 2
+    await d.close()
