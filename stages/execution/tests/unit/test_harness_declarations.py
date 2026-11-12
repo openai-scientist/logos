@@ -17,7 +17,7 @@ from logos_execution.workspace import AGENT_VIEWS, put
 from tests.support import world
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def done(tmp_path_factory):
     """A run after the unseal, an exploration and a confirmed candidate: every object the run
     writes is in its workspace."""
