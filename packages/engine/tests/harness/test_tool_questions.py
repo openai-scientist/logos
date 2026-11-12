@@ -39,11 +39,19 @@ class BlockingResearcher(ToyCtx):
         self._loop = asyncio.get_running_loop()
         self.asked: list[str] = []
         self.headers: list[str] = []
+        self.sealed: list[str] = []
         self._answer_when = answer_when
         self._patience = patience
 
-    async def ask_async(self, question, options, recommended, why, *, counted=True, header=""):
+    def ask(self, question, options, recommended, why, **kwargs):
+        return self._blocking(self.ask_async(question, options, recommended, why, **kwargs))
+
+    async def ask_async(
+        self, question, options, recommended, why, *, counted=True, header="", sealed=False
+    ):
         self.asked.append(question)
+        if sealed:
+            self.sealed.append(question)
         self.headers.append(header)
         waited = 0.0
         while self._answer_when is not None and not self._answer_when() and waited < self._patience:
@@ -158,3 +166,41 @@ async def test_two_questions_of_tools_take_the_gate_one_after_the_other():
     await asyncio.gather(queue.ask_for(first), queue.ask_for(second))
     # the second text is only asked once the first answer is in: the spans do not overlap
     assert [s["name"] for s in _spans(ctx)] == ["tool:outcome", "tool:second"]
+
+
+SEALED = replace(GOOD, recommended="salary", sealed=True)
+
+
+async def test_a_sealed_question_keeps_its_suggestion_to_itself_and_needs_no_option_first():
+    ctx = BlockingResearcher(GOOD_REPLIES)
+    ws = Workspace(ctx)
+    answer = await _queue(ctx, ws).ask_for(_question(lambda ws: SEALED))
+    assert ctx.sealed == [GOOD.text] and answer.option_id == "salary"
+    # the stand-in answer is still one of the options, sealed or not
+    stranger = replace(SEALED, recommended="wages")
+    with pytest.raises(QuestionRefused, match="wages"):
+        await _queue(ctx, ws).ask_for(_question(lambda ws: stranger))
+
+
+class SyncResearcher:
+    """A run context that has only the sync ask of a step run on a worker thread."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    def ask(self, question, options, recommended, why, **kwargs):
+        self.calls.append({"question": question, "recommended": recommended, **kwargs})
+        return Answer(option_id=recommended, label=recommended, text="", by="researcher")
+
+
+def test_without_a_queue_the_checked_question_goes_to_the_sync_ask_of_the_run():
+    ctx = SyncResearcher()
+    ws = Workspace(ToyCtx([]))
+    with bound_workspace(ws):
+        answer = ask_question(ctx, _question(lambda ws: SEALED))
+        assert answer.option_id == "salary" and ws.get("outcome") == {"column": "salary"}
+        assert ctx.calls[0]["sealed"] is True and ctx.calls[0]["header"] == "Outcome"
+        assert ctx.calls[0]["counted"] is False
+        with pytest.raises(QuestionRefused):
+            ask_question(ctx, _question(lambda ws: replace(GOOD, options=())))
+    assert len(ctx.calls) == 1

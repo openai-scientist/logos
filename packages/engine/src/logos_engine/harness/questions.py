@@ -71,6 +71,9 @@ class Ask:
     options: tuple[AskOption, ...]
     recommended: str  # the id of the option code suggests; it comes first
     why: str = ""
+    #: The researcher is not shown the suggestion, so the answer does not lean on it: the option
+    #: that is applied when no one answers still has to be one of the options.
+    sealed: bool = False
 
 
 @dataclass(frozen=True)
@@ -127,6 +130,10 @@ def _described(ask: Ask) -> str | None:
 
 
 def _recommended_first(ask: Ask) -> str | None:
+    if ask.sealed:  # nothing is suggested to the researcher, so no option is put first
+        if ask.recommended in {o.id for o in ask.options}:
+            return None
+        return f"the option {ask.recommended!r} that stands when no one answers is not an option"
     if not ask.options or ask.options[0].id != ask.recommended:
         return f"the recommended option {ask.recommended!r} is not the first option"
     return None
@@ -332,6 +339,7 @@ class Questions:
             shown.why or why or WHY,
             counted=False,
             header=shown.header,
+            **({"sealed": True} if shown.sealed else {}),
         )
         token = current_unit.set(f"question:{question.key}")
         try:
@@ -468,13 +476,29 @@ class Questions:
 
 def ask_question(ctx: Any, question: Question) -> Answer:
     """``Questions.ask_for`` for a tool run on a worker thread. Without a queue (a host that runs
-    no work step) the question passes the same checks and goes straight to the gate."""
+    no work step) the question passes the same checks and goes straight to the run's gate."""
     queue = current_questions()
-    if queue is None:
-        from .loop import current_workspace
+    if queue is not None:
+        return ctx._blocking(queue.ask_for(question))
+    from .loop import current_workspace
 
-        queue = Questions(ctx, current_workspace(), (), None)
-    return ctx._blocking(queue.ask_for(question))
+    ws = current_workspace()
+    ask = question.build(ws)
+    if ask is None:
+        raise QuestionRefused(question.key, ["what the question needs is not known yet"])
+    if found := problems(ask, question.rules):
+        raise QuestionRefused(question.key, found)
+    answer = ctx.ask(
+        ask.text,
+        list(ask.options),
+        ask.recommended,
+        ask.why or WHY,
+        counted=False,
+        header=ask.header,
+        **({"sealed": True} if ask.sealed else {}),
+    )
+    question.on_answer(ws, answer)
+    return answer
 
 
 __all__ = [
