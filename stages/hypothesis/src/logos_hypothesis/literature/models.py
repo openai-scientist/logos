@@ -239,15 +239,11 @@ class SearchReport:
     """Deduplicated result of a multi-query, multi-provider search."""
 
     papers: list[Paper] = field(default_factory=list)
-    raw_count: int = 0
     per_source: dict[str, SourceStats] = field(default_factory=dict)
     per_query: dict[str, dict[str, int]] = field(default_factory=dict)
     #: The papers each source returned for each query, in the source's own rank order, before
     #: deduplication: query -> source -> papers.
     ranked: dict[str, dict[str, list[Paper]]] = field(default_factory=dict)
-    dropped_without_title: int = 0
-    #: Snowball seeds that no configured provider could look up (no id it understands).
-    skipped: list[str] = field(default_factory=list)
 
     @property
     def errors(self) -> list[str]:
@@ -266,5 +262,3 @@ class LiteraturePort(Protocol):
     ) -> SearchReport: ...
 
     async def lookup(self, dois: list[str]) -> SearchReport: ...
-
-    async def lookup_id(self, provider: str, source_id: str) -> SearchReport: ...

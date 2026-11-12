@@ -28,9 +28,9 @@ from logos_hypothesis.evidence.models import (
 from logos_hypothesis.evidence.support import (
     Item,
     check_card,
-    check_cards_support,
     claim_text,
     judge,
+    store_support,
 )
 from logos_hypothesis.handoff import build_literature_base, cards_with_support
 from logos_hypothesis.llm.models import LLMConfigError
@@ -247,7 +247,7 @@ async def test_results_replace_the_earlier_result_of_the_same_card():
         [{"card_id": "card-r1", "checked": False, "effects": [], "gap": "x"}],
         Actor.code,
     )
-    await check_cards_support(ctx, ws, [_card()], PROTOCOL)
+    store_support(ws, [await check_card(ctx, _card(), PROTOCOL)])
     [stored] = ws.get("quote_support")
     assert stored["checked"] is True and stored["effects"][0]["verdict"] == "partial"
 
@@ -331,5 +331,5 @@ async def test_a_weak_verdict_never_drops_the_card(verdict):
     ctx = _Ctx([_verdict(verdict, "Weaker than the claim.")])
     ws = Workspace(ctx)
     ws.put("cards", [_card().model_dump(mode="json")], Actor.agent)
-    await check_cards_support(ctx, ws, [_card()], PROTOCOL)
+    store_support(ws, [await check_card(ctx, _card(), PROTOCOL)])
     assert [c["card_id"] for c in ws.get("cards")] == ["card-r1"]

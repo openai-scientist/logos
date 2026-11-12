@@ -144,7 +144,7 @@ class FixtureLiterature:
         return SearchReport(papers=found, per_query=per_query)
 
     async def lookup(self, dois: list[str]) -> SearchReport:
-        return SearchReport(skipped=list(dois))
+        return SearchReport()
 
 
 # -- the scripted model ---------------------------------------------------------------------------
