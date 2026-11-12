@@ -24,7 +24,7 @@ from __future__ import annotations
 from importlib import metadata
 
 from logos_engine import EngineSpec
-from logos_engine.harness import HarnessSpec, Workspace, no_fix, to_engine_spec
+from logos_engine.harness import Budgets, HarnessSpec, Workspace, no_fix, to_engine_spec
 
 from logos_execution import handoff, judging, names, prelude, story
 from logos_execution.checkpoints import CHECKPOINTS
@@ -35,6 +35,8 @@ from logos_execution.report import result_package
 from logos_execution.review import OBJECT, SKEPTIC
 from logos_execution.settings import ExecutionSettings
 from logos_execution.tools import ACTIONS, engineer_tools
+from logos_execution.tools.interpret import CALL as INTERPRET_CALL
+from logos_execution.workspace import AGENT_VIEWS
 
 ENGINE_KEY = names.ENGINE_KEY
 
@@ -152,6 +154,13 @@ def _gaps(ws: Workspace) -> list[str]:
     return [*prelude.blind_gaps(ws), *result_package.package_gaps(ws)]
 
 
+#: The time limits of the stage in seconds. The baseline of the runs before the harness upgrade is
+#: 420 to 590 s of active time for a whole stage; the limits hold only when the run's
+#: ``enforce_budgets`` setting is on, and the owner sets their values once the baseline is measured
+#: on the harness spans.
+BUDGETS = Budgets(stage_s=900, call_s=120, task_s=180)
+
+
 def build_spec() -> EngineSpec:
     harness = HarnessSpec(
         engine_key=ENGINE_KEY,
@@ -161,6 +170,10 @@ def build_spec() -> EngineSpec:
         prelude=PRELUDE,
         recover=judging.finish_derivation,
         tools=engineer_tools(),
+        calls=(INTERPRET_CALL,),
+        budgets=BUDGETS,
+        agent_views=AGENT_VIEWS,
+        views_only=True,
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         guards=GUARDS,

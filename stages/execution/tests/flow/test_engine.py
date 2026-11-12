@@ -645,3 +645,48 @@ async def test_a_run_stopped_inside_the_unseal_finishes_the_derivation_on_resume
             assert {v["hypothesis_id"] for v in bundle.verdicts} >= {"H1", "H2"}
     finally:
         cut.release.set()
+
+
+async def test_a_stage_past_its_enforced_time_limit_ends_with_a_gap_and_does_not_fail(
+    tmp_path, monkeypatch
+):
+    """With ``enforce_budgets`` on and no active time left, no repair task starts: the items the
+    prelude left red stay as gaps and the run still publishes. The control above is the same run
+    without the limit: every item green."""
+    from logos_engine.harness import Budgets
+    from logos_engine.harness.loop import LIMIT_GAP, TIME_LIMIT
+
+    from logos_execution import engine
+
+    monkeypatch.setattr(engine, "BUDGETS", Budgets(stage_s=0))
+    made = world.build(tmp_path / "world")
+    model = ScriptedModel()
+    h = EngineHarness(
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        settings={**world.FAST, "enforce_budgets": True},
+    )
+    async with await h.start():
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+        gaps = uploaded(h)["evidence_bundle.json"][0].metadata["gaps"]
+        states = last_states(h)
+    assert states["confirmatory"] == "green" and states["unseal"] == "red"  # the prelude ran
+    assert (
+        sum(1 for g in gaps if TIME_LIMIT.format(seconds=0) in g and g.endswith(LIMIT_GAP)) >= 1
+    ), gaps
+    assert not model.tasks  # no repair task ever started
+
+
+async def test_every_tool_call_of_the_engineer_reports_its_milliseconds(tmp_path):
+    """The loop emits ``execution.agent.tool`` for each tool call, with its name and the time it
+    took, so ``timing.summarize`` can read the time of a tool."""
+    h, _, made = await start(tmp_path)
+    async with h:
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+        tools = h.platform.of_type("execution.agent.tool")
+    named = {e.payload["tool"] for e in tools}
+    assert {"request_unseal", "explore", "propose_candidate"} <= named  # positive control
+    assert all(isinstance(e.payload["ms"], int) and e.payload["ms"] >= 0 for e in tools)

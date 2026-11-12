@@ -65,6 +65,69 @@ def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.code) -> None
     ws.put(name, json.loads(json.dumps(value, default=str)), actor)
 
 
+def _as_stored(ws: Workspace, value: Any) -> Any:
+    return value
+
+
+def _run_record_shown(ws: Workspace, record: Any) -> Any:
+    """The run record without the machine it ran on: an agent has no use for the hardware."""
+    shown = dict(record)
+    shown["environments"] = [
+        {k: v for k, v in e.items() if k not in ("hardware", "os")}
+        for e in record.get("environments", [])
+    ]
+    return shown
+
+
+#: The one owner of what a model reads of an object of the workspace, by ``read_object``, in a
+#: repair task and for the reviewers. An object that has no entry cannot be read. Each holds
+#: aggregates, receipts and the words of code, never a data row, so most are shown as stored.
+AGENT_VIEWS = {
+    **dict.fromkeys(
+        (
+            "snapshot",
+            "plan",
+            "lock",
+            "files",
+            "limits",
+            "lock_check",
+            "rehearsal",
+            "skipped",
+            "dry_runs",
+            "drift",
+            "envelope",
+            "envelope_log",
+            "unseal",
+            "results",
+            "verdicts",
+            "flags",
+            "grades",
+            "evalues",
+            "replication",
+            "replicator",
+            "screen",
+            "ledger",
+            "candidates",
+            "post_hoc",
+            "deviations",
+            "redesigns",
+            "interpretation",
+            "table_one",
+            "blind_end",
+            "blind_fallback",
+            "blind_warnings",
+            "branches",
+            "branch_merges",
+            "branch_problems",
+            "bundle",
+            "result_package_gap",
+        ),
+        _as_stored,
+    ),
+    "run_record": _run_record_shown,
+}
+
+
 def now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
