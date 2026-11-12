@@ -859,3 +859,27 @@ def test_reading_only_abstracts_is_a_limit_of_the_review_and_not_a_gap_of_a_cell
     built = build_map(PROTOCOL, CARDS, APPRAISALS, None)
     assert "abstract_only" not in {g.value for c in built.cells for g in c.gaps}
     assert "abstract_only" not in {g.value for g in GapType}
+
+
+def _judged(card_id: str, verdict: str) -> dict[str, Any]:
+    judged = {"effect": 1, "verdict": verdict, "reason": "x"}
+    return {"card_id": card_id, "checked": True, "effects": [judged]}
+
+
+def _remote_satisfaction(ws: Workspace) -> dict[str, Any]:
+    cells = ws.get("evidence_map")["cells"]
+    return next(c for c in cells if (c["exposure"], c["outcome"]) == ("remote", "satisfaction"))
+
+
+def test_an_effect_whose_quote_does_not_support_it_places_no_study_in_the_cell():
+    ws = full_workspace()
+    ws.put("quote_support", [_judged("c1", "no"), _judged("c2", "partial")], Actor.code)
+    run_tool(ws)
+    cell = _remote_satisfaction(ws)
+    assert cell["card_ids"] == ["c2"] and cell["directions"] == {"negative": 1}
+    assert "c1" in ws.get("evidence_map")["unplaced_card_ids"]
+    assert ws.get("cards")[0]["effects"]  # the card itself keeps its effect
+    # positive control: without the judgment the card is in the cell
+    plain = full_workspace()
+    run_tool(plain)
+    assert _remote_satisfaction(plain)["card_ids"] == ["c1", "c2"]

@@ -1,8 +1,9 @@
 """Does the quote of an effect support what its card says? One model call per card. Code already
 proves that a quote is in the abstract and that the numbers are in it; this check asks the
 reviewer model whether the passage says what the card claims (same exposure and outcome, same
-direction, same population, same size). The answer is a known risk stored beside the card. It
-never drops a card and never fails a run; a call that gives no valid answer is a recorded gap."""
+direction, same population, same size). The answer is stored beside the card, and an effect
+judged "no" places no study in a cell of the evidence map. It never drops a card and never fails a
+run; a call that gives no valid answer is a recorded gap."""
 
 from __future__ import annotations
 
