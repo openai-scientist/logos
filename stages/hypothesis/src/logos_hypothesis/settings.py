@@ -63,6 +63,9 @@ class HypothesisSettings(BaseModel):
     max_screened_per_round: int = Field(200, ge=1)
     #: Screening calls (a batch with its second and third screener) that run at the same time.
     screening_concurrency: int = Field(4, ge=1)
+    #: While screening batches are out, the stage reports how far it is at least this often, in
+    #: seconds: one batch runs two or three screeners in a row and can take minutes.
+    progress_seconds: float = Field(30, gt=0)
     #: Cards filled at the same time: each is one call that fills it from its abstract, then the
     #: call that checks its quotes. The stage reports its progress after each card.
     card_concurrency: int = Field(4, ge=1)

@@ -920,3 +920,21 @@ async def test_screening_batches_run_at_once_up_to_the_concurrency_setting():
         assert got["screened"] == 16
         assert llm.most_in_flight == concurrency
         assert [s["record_id"] for s in ws.get("screening")] == [f"r{n}" for n in range(16)]
+
+
+async def test_a_slow_batch_still_reports_how_far_the_screening_is():
+    ctx = Ctx(
+        [answer(("r1", True, 0.9, None))], [answer(("r1", True, 0.9, None))], progress_seconds=0.05
+    )
+    ask = ctx.llms["stage"].complete
+
+    def slow(*args: Any, **kwargs: Any) -> Reply:
+        time.sleep(0.4)  # a screener call that takes long
+        return ask(*args, **kwargs)
+
+    ctx.llms["stage"].complete = slow  # type: ignore[method-assign]
+    ws = workspace(ctx, [record("r1")])
+    await run(ctx, ws)
+    progress = [(p["done"], p["running"]) for kind, p in ctx.events if kind == SCREEN_PROGRESS]
+    # while the batch is out: nothing done, one running; then the stored batch
+    assert progress[0] == (0, 1) and progress[-1] == (1, 0)
