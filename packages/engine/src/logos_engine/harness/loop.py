@@ -1208,8 +1208,12 @@ async def _repairs(
                         with journal.changing():
                             state.status = status
                         continue
-                    if computing and computing != last_waited:
-                        # an item waits for a derived object: wait for it, then judge again
+                    if computing and (
+                        computing != last_waited or computing & derivations.running()
+                    ):
+                        # an item waits for a derived object: wait for it, then judge again. A
+                        # wait for one a model computes ends at the call limit, so the loop waits
+                        # again while it still runs; the stage limit above ends a wait that hangs
                         last_waited = computing
                         await derivations.ready(sorted(computing))
                         status = await settled_refresh(ctx, spec, ws, status, state.limited)

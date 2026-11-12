@@ -138,6 +138,10 @@ class Derivations:
         """The optional objects whose computation failed for their current inputs."""
         return {n for n, key in self._failed.items() if key == self.input_key(n)}
 
+    def running(self) -> set[str]:
+        """The objects whose computation has started and not ended."""
+        return {n for n, t in self._tasks.items() if not t.done()}
+
     def pending(self) -> set[str]:
         """The objects that are being computed or are due, in the background mode; none
         otherwise, since then a reader computes what it needs before it reads."""

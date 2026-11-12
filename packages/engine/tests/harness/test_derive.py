@@ -242,6 +242,29 @@ async def test_the_repair_loop_derives_what_its_items_need_one_at_a_time_or_at_o
     assert ws.get("card") == {"greeting": "Hello world"}
 
 
+async def test_the_repair_loop_keeps_waiting_for_a_model_derived_object_past_the_call_limit():
+    """A reader of a derived object a model computes waits at most the call limit at a time;
+    the repair loop waits again while it still runs instead of ending with its item unjudged."""
+    ctx = ToyCtx(GOOD_REPLIES, budget=2_000)
+    ctx.settings = _settings(2)
+    ws = Workspace(ctx)
+    ws.put("greeting", {"text": "Hello world"}, Actor.code)
+
+    def slow(ctx_, ws_):
+        time.sleep(0.5)
+        return _card(ctx_, ws_)
+
+    spec = replace(
+        DERIVED_TOY,
+        derives=[Derive("card", ("greeting",), slow, slot="model")],
+        budgets=Budgets(call_s=0.1),
+    )
+    policy = PermissionPolicy(presets={"toy": Preset.co_work}, presence=Presence.present)
+    pipeline = ActionPipeline(ctx, ws, policy, "toy", [], lambda: None)
+    status = await work(ctx, spec, ws, pipeline)
+    assert status["card"].state is ItemState.green, status["card"].reason
+
+
 async def test_an_item_whose_derived_object_is_being_computed_is_not_judged_met():
     from logos_engine.harness.loop import settled_refresh
 
