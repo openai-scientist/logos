@@ -3,6 +3,7 @@ consultation's folder, so they outlast the job."""
 
 import json
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +50,12 @@ class ConsultationHost:
         if not activity_type.startswith(ENGINE_KEY + "."):
             raise ValueError(f"activity type must start with {ENGINE_KEY + '.'!r}")
         line = json.dumps(
-            {"type": activity_type, "summary": summary, "payload": payload},
+            {
+                "type": activity_type,
+                "summary": summary,
+                "payload": payload,
+                "ts": datetime.now(UTC).isoformat(),
+            },
             ensure_ascii=False,
             default=str,
         )

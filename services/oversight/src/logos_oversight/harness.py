@@ -6,7 +6,7 @@ import hashlib
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from logos_contract import NextStepProposal, NoteDraft
+from logos_contract import ConsultationRequest, NextStepProposal, NoteDraft
 from logos_contract.actions import (
     ActionGroup,
     ActionType,
@@ -19,6 +19,7 @@ from logos_contract.handoff import NextStepKind
 from logos_engine.harness import (
     ActionPipeline,
     Actor,
+    Budgets,
     CheckResult,
     ContractItem,
     DecisionEntry,
@@ -32,6 +33,7 @@ from logos_engine.harness import (
     object_guard,
 )
 from logos_engine.harness.journal import Journal
+from logos_engine.harness.timing import span
 from pydantic import ValidationError
 
 from logos_oversight.facts import PiFacts, proposal_refusal, ranking_refusal, unlisted_gaps
@@ -59,6 +61,13 @@ REVIEW_DUTY = (
     "computed fact, when the reason does not explain a departure from the computed next step, or "
     "when a known risk misstates an open gap. Do not report wording."
 )
+
+
+def budgets_of(req: ConsultationRequest) -> Budgets:
+    """The time limits of one consultation. A model call may take what the request's settings
+    allow (``llm_timeout_seconds``, the admin's setting on the Platform); the consultation ends on
+    its steps and its tokens, so it sets no limit of its own."""
+    return Budgets(call_s=req.settings.llm_timeout_seconds)
 
 
 def _digest(text: str) -> str:
@@ -304,6 +313,12 @@ class PiHarness:
         """(a blocking finding as a refusal, the other findings as remarks)."""
         if self.reviewer_host is None:
             return None, []
+        with span(self.host, "review", "proposal") as timer:
+            blocked, remarks = await self._reviewed(args)
+            timer.result = "rejected" if blocked else "accepted"
+        return blocked, remarks
+
+    async def _reviewed(self, args: dict[str, Any]) -> tuple[str | None, list[str]]:
         candidate = self._candidate(args)
         reviewer = object_guard(
             "Proposal reviewer",

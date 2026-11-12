@@ -14,6 +14,7 @@ from logos_contract.paths import SERVICE_KEY_HEADER
 from logos_engine import TokenBudget
 
 from logos_oversight.deliberation import DeliberationError, deliberate
+from logos_oversight.harness import budgets_of
 from logos_oversight.llm import ChatLLM, Meter, SharedClientLLM
 from logos_oversight.request_rules import redacted
 from logos_oversight.settings import Settings
@@ -89,7 +90,7 @@ class Jobs:
             folder=self.store.folder(req.consultation_id),
         )
         try:
-            timeout = req.settings.llm_timeout_seconds
+            timeout = budgets_of(req).call_s
             lead = self.llm_factory(req.models.lead, role="lead", meter=meter, timeout=timeout)
             result = await deliberate(req, session, lead=lead)
         except DeliberationError as exc:
