@@ -36,7 +36,7 @@ from .loop import (
 )
 from .permissions import effective_level, floor_note, policy_for
 from .project import PROJECT_TOOL_NAMES, load_views, project_tools
-from .questions import Ask, Question
+from .questions import Ask, Question, QuestionRefused, ask_question
 from .review import (
     REVIEWERS_FAILED,
     HarnessFinding,
@@ -77,12 +77,14 @@ __all__ = [
     "ItemStatus",
     "Outcome",
     "Question",
+    "QuestionRefused",
     "ReviewOutcome",
     "Reviewer",
     "StoryBuilder",
     "Verification",
     "Workspace",
     "add_signal",
+    "ask_question",
     "agent_fix",
     "answered_by",
     "bound_workspace",
