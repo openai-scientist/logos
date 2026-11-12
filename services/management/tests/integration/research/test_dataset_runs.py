@@ -227,6 +227,8 @@ async def test_a_run_that_imported_its_dataset_goes_on_to_the_next_stage(env):
             "filename": "t.csv",
             "title": "A public table",
             "source_url": "https://zenodo.org/records/7",
+            # Importing needs terms that allow it; this test is about what happens afterwards.
+            "license": "CC-BY-4.0",
         },
         headers={"X-Service-Key": "test-service-key"},
     )
