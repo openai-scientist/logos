@@ -18,6 +18,7 @@ vars:
   DIR_logos-execution: stages/execution
   DIR_logos-discovery: packages/discovery
   DIR_logos-analysis: packages/analysis
+  DIR_logos-connectors: packages/connectors
 
 includes:
   platform:
