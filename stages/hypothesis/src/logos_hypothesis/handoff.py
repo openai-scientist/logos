@@ -30,6 +30,7 @@ from logos_contract.handoff import (
 from logos_engine.harness import Workspace
 
 from logos_hypothesis import exposure_listing
+from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
 from logos_hypothesis.evidence.models import Card, EvidenceMap, Protocol, Record
 from logos_hypothesis.evidence.screening import agreement_restrictions
@@ -332,8 +333,11 @@ def build_literature_base(ws: Workspace) -> LiteratureBase:
 
 
 def _placed(ws: Workspace, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The cards as the evidence map counts them: without the effects judged unsupported."""
-    found = placed_effects([Card.model_validate(c) for c in cards], ws.get("quote_support"))
+    """The cards as the evidence map counts them: without the effects judged unsupported or about
+    another construct."""
+    found = placed_effects(
+        [Card.model_validate(c) for c in cards], ws.get("quote_support"), ws.get(CONCEPT_MATCH)
+    )
     return [c.model_dump(mode="json") for c in found]
 
 

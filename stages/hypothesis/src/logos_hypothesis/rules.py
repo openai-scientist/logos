@@ -140,6 +140,10 @@ ENGINE = (
         "evidence.evidence_map:certainty_ceiling",
     ),
     Rule(
+        'Nor does an effect that the concept check judged "different"',
+        "evidence.evidence_map:placed_effects",
+    ),
+    Rule(
         "on a cell of the evidence map, cites only cards in that cell; off the map, only stored "
         "cards",
         "hypotheses:hypothesis_problems",
@@ -388,6 +392,15 @@ SUPPORT = (
     ),
     Rule("verdict is supports, partial or no.", "evidence.support:_Judgment"),
     Rule("of at most", "evidence.support:_Judgment"),
+)
+
+CONCEPT = (
+    Rule(
+        "The judgments have exactly the ids of the task",
+        "evidence.concept:_problems",
+    ),
+    Rule("verdict is same, narrower or different.", "evidence.concept:_Judgment"),
+    Rule("of at most", "evidence.concept:_Judgment"),
 )
 
 PRIOR_ART = (

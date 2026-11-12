@@ -69,6 +69,9 @@ class HypothesisSettings(BaseModel):
     #: One call of the review model per card asks whether each effect quote supports what the
     #: card says; the answer is a known risk beside the card, never a reason to drop it.
     check_quote_support: bool = True
+    #: One call of the review model per card asks whether each effect measures the concepts its
+    #: card files it under; an effect judged about another construct is placed in no cell.
+    check_concept_match: bool = True
     #: A cell of the evidence map is conflicting when, on one exposure column, the cards of the
     #: less common direction are at least this share of the cards that are positive or negative.
     conflict_minority_share: float = Field(0.2, ge=0, le=0.5)
