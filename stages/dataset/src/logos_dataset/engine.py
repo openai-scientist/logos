@@ -25,6 +25,7 @@ the candidates or the data suggestions.
 
 from __future__ import annotations
 
+import dataclasses
 from importlib import metadata
 
 from logos_contract import PLATFORM_DATASET
@@ -35,6 +36,7 @@ from logos_engine.harness import (
     ContractItem,
     ContractOutcome,
     HarnessSpec,
+    HarnessTool,
     agent_fix,
     to_engine_spec,
 )
@@ -439,6 +441,14 @@ _OUTCOME_OF = {
     "data_checks": "validity",
     "cleaning_recipe": "validity",
 }
+#: Items and tools that never read what the screening writes (its findings, anomalies and skipped
+#: checks): the others wait for it. ``describe_columns`` is left out so the first description of
+#: the columns runs beside the screening of the prelude; the tools that change the question or the
+#: outcome leave the next screening to whoever reads it.
+_NOT_SCREENED = frozenset(
+    {"sources", "table_model", "profile_quality", "dictionary", "question_map", "split"}
+)
+_SCREENING = (mapping.SCREENING.name,)
 CONTRACT = [
     ContractItem("sources", "sources", items.check_sources, label="the data sources"),
     *(
@@ -453,10 +463,21 @@ CONTRACT = [
             outcome=_OUTCOME_OF.get(key, ""),
             plain_gap=_PLAIN_GAP.get(key),
             draft=_DRAFTS.get(key),
+            needs=() if key in _NOT_SCREENED else _SCREENING,
         )
         for key, covers, check in _ON_SOURCES
     ),
 ]
+
+
+def _tools() -> list[HarnessTool]:
+    """The tools of the stage; each waits for the screening unless it defers work or describes."""
+    return [
+        ht
+        if ht.defers or ht.tool.name == "describe_columns"
+        else dataclasses.replace(ht, needs=_SCREENING)
+        for ht in dataset_tools()
+    ]
 
 
 def _version() -> str:
@@ -488,7 +509,9 @@ def harness_spec() -> HarnessSpec:
         contract=CONTRACT,
         outcomes=OUTCOMES,
         prelude=PRELUDE,
-        tools=dataset_tools(),
+        tools=_tools(),
+        derives=[mapping.SCREENING],
+        look_needs=_SCREENING,
         settle=mapping.settle,
         before_item=mapping.before_item,
         before_handoff=consequences.phrase,

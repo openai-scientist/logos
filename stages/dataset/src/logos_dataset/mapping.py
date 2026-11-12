@@ -17,6 +17,7 @@ from logos_engine import Finish, RunContext
 from logos_engine.framing import frame, nonce_for
 from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.calls import CallSpec, call_blocking
+from logos_engine.harness.derive import Derive
 from logos_engine.harness.loop import SETTLE_NOTE_MS
 from logos_engine.harness.tool_rules import ToolRule, violations
 from pydantic import BaseModel, Field, ValidationError
@@ -207,16 +208,13 @@ def before_item(ctx: RunContext, ws: Workspace, keys: Sequence[str]) -> None:
 
 def settle(ctx: RunContext, ws: Workspace) -> dict[str, int]:
     """The work that needs a context between two tools, none of it a model call: the recipe steps
-    of the kinds code checked (a column that became an exposure or an outcome keeps its values),
-    the confirmations and the screening that is due. Returns the milliseconds of each part that
+    of the kinds code checked (a column that became an exposure or an outcome keeps its values)
+    and the confirmations. Returns the milliseconds of each part that
     took noticeable time."""
     ran: dict[str, int] = {}
     for name, part in (
         ("kinds", kinds.settle),
         ("confirmations", confirmations.settle),
-        # the first description of the columns does not read the findings, so the screening of the
-        # prelude is left to run beside it
-        ("screening", lambda c, w: screen.settle(c, w, may_wait=dictionary_call(w) is not None)),
     ):
         started = time.monotonic()
         part(ctx, ws)
@@ -224,3 +222,31 @@ def settle(ctx: RunContext, ws: Workspace) -> dict[str, int]:
         if ms >= SETTLE_NOTE_MS:
             ran[name] = ms
     return ran
+
+
+def _screen(ctx: RunContext, ws: Workspace) -> None:
+    """Record the screening of the prelude and do the one a change of the question, the outcome or
+    the recipe left due. The first description of the columns does not read the findings, so while
+    it is still to come the screening of the prelude is left to run beside it; the description
+    writes the dictionary, which makes this derived object due again."""
+    screen.settle(ctx, ws, may_wait=dictionary_call(ws) is not None)
+
+
+#: The screening: it reads every object its inputs come from (the table the recipe leaves, the
+#: question map, the outcome, the checks, the split) and writes its findings itself.
+SCREENING = Derive(
+    "screening",
+    (
+        "sources",
+        "columns",
+        "identifiers",
+        "data_card",
+        "dictionary",
+        "question_map",
+        "outcome",
+        "data_checks",
+        "cleaning_recipe",
+        "split",
+    ),
+    _screen,
+)
