@@ -378,3 +378,34 @@ async def test_the_host_keeps_state_and_outputs_in_the_consultation_folder(tmp_p
     host.write("notes.v1.json", [{"kind": "lesson", "text": "x"}])
     assert ConsultationHost(tmp_path / "c-1").load_step_state("harness") == {"versions": {}}
     assert (tmp_path / "c-1" / "outputs" / "notes.v1.json").exists()
+
+
+async def test_a_consultation_leaves_spans_the_timing_reader_measures(tmp_path):
+    from logos_engine.harness.timing import summarize
+
+    req, contents = _world()
+    replies = [_propose(), NO_FINDINGS, call("decide", **_accept())]
+    await _run(req, replies, contents, tmp_path)
+    events = [
+        json.loads(line)
+        for line in (tmp_path / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    spans = [e["payload"] for e in events if e["type"] == "oversight.span"]
+    kinds = {(s["kind"], s["name"]) for s in spans}
+    assert ("agent_task", "pi") in kinds and ("review", "proposal") in kinds
+    assert ("tool", "propose_next_step") in kinds
+    timing = summarize(events)
+    assert timing.spans == len(spans) and timing.by_kind["agent_task"]["count"] == 1
+
+
+def test_the_time_limits_of_a_consultation_are_the_budgets_of_its_request():
+    from logos_contract import OversightSettings
+
+    from logos_oversight.harness import budgets_of
+
+    req, _ = _world()
+    req = req.model_copy(update={"settings": OversightSettings(llm_timeout_seconds=42)})
+    budgets = budgets_of(req)
+    assert budgets.call_s == 42
+    # a consultation ends on its steps and its tokens, not on a clock of its own
+    assert budgets.stage_s is None and budgets.task_s is None
