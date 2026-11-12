@@ -24,7 +24,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.names import ENGINE_KEY
 
-from .models import Card, Effect, Protocol, Quoted, QuoteSupport, Record, Screening
+from . import concept
+from .models import Card, ConceptMatch, Effect, Protocol, Quoted, QuoteSupport, Record, Screening
 from .support import check_card, store_support
 
 EXTRACT = ActionType(name="hypothesis.extract_cards", group=ActionGroup.object_drafting)
@@ -365,11 +366,18 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
     if stop is not None:  # the cards filled before a stop are kept
         raise stop
 
-    async def support(record_id: str) -> QuoteSupport | None:
-        return await check_card(ctx, new[record_id], protocol)
+    async def support(record_id: str) -> tuple[QuoteSupport | None, ConceptMatch | None]:
+        # the quote check and the concept check of a card are independent calls
+        quote, match = await asyncio.gather(
+            check_card(ctx, new[record_id], protocol),
+            concept.check_card(ctx, new[record_id], protocol),
+        )
+        return quote, match
 
     checked, stop = await _each(ctx, "support", list(new), support)
-    store_support(ws, [result for r in new if (result := checked.get(r)) is not None])
+    pairs = [checked[r] for r in new if r in checked]
+    store_support(ws, [quote for quote, _ in pairs if quote is not None])
+    concept.store_matches(ws, [match for _, match in pairs if match is not None])
     if stop is not None:
         raise stop
     return {"extracted": [c.card_id for c in new.values()], "failed": failed}

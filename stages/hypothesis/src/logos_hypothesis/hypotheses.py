@@ -199,6 +199,20 @@ def _hypotheses(ws: Workspace) -> list[dict[str, Any]]:
     return ws.get("hypotheses") or []
 
 
+def _selectable(ws: Workspace) -> list[dict[str, Any]]:
+    """The hypotheses a selection may hold: all but those retained as not testable."""
+    return [h for h in _hypotheses(ws) if not h.get("not_testable")]
+
+
+def _retained(ws: Workspace) -> list[dict[str, Any]]:
+    """A dropped entry for each hypothesis retained as not testable, with the reason code wrote."""
+    return [
+        {"id": h["id"], "reason": f"{NOT_TESTABLE}: {h['not_testable']}"}
+        for h in _hypotheses(ws)
+        if h.get("not_testable")
+    ]
+
+
 def _cell(ws: Workspace, exposure: str, outcome: str) -> MapCell | None:
     cells = (ws.get("evidence_map") or {}).get("cells") or []
     found = next((c for c in cells if c["exposure"] == exposure and c["outcome"] == outcome), None)
@@ -355,7 +369,7 @@ def with_pairs(
     hypothesis code added: advice the researcher reads, not a drop."""
     if ws.researcher_words(SELECT_SET):
         return ids, dropped, []
-    found = _hypotheses(ws)
+    found = _selectable(ws)
     by_id = {h["id"]: h for h in found}
     chosen = [i for i in ids if i in by_id]
     added: list[str] = []
@@ -438,8 +452,8 @@ def _pool_floor(ws: Workspace) -> int:
 
 def _selection_floor(ws: Workspace) -> int:
     """The least number of distinct pairs a selection holds: ``hypotheses_min``, capped by the
-    pairs of the pool."""
-    return min(_wanted_pairs(ws), len({_pair(h) for h in _hypotheses(ws)}))
+    pairs of the pool that a selection may hold."""
+    return min(_wanted_pairs(ws), len({_pair(h) for h in _selectable(ws)}))
 
 
 def breadth_gaps(ws: Workspace) -> list[str]:
@@ -511,8 +525,8 @@ def handover_selection(ws: Workspace) -> dict[str, Any] | None:
     hypotheses when none is stored or none exists), the claims of the student first and always
     in, completed like a selection (``with_pairs``), one hypothesis per claim key. The primary
     is the student's claim, else the stored primary when it is in the set, else the first.
-    ``None`` when there is no hypothesis."""
-    by_id = {h["id"]: h for h in _hypotheses(ws)}
+    ``None`` when there is no hypothesis a selection may hold."""
+    by_id = {h["id"]: h for h in _selectable(ws)}
     if not by_id:
         return None
     stored = ws.get("selected_set") or {}
@@ -539,9 +553,19 @@ def handover_gaps(ws: Workspace) -> list[str]:
     return [f"the hypothesis set was handed over without a valid selection: {check.reason}"]
 
 
+def retained_gaps(ws: Workspace) -> list[str]:
+    """Each hypothesis retained as not testable, with why: the stage keeps it, no set holds it."""
+    return [f"{r['id']} is {r['reason']}" for r in _retained(ws)]
+
+
 def selection_gaps(ws: Workspace) -> list[str]:
     return (
-        handover_gaps(ws) + breadth_gaps(ws) + outcome_gaps(ws) + risk_gaps(ws) + student_gaps(ws)
+        handover_gaps(ws)
+        + breadth_gaps(ws)
+        + outcome_gaps(ws)
+        + risk_gaps(ws)
+        + student_gaps(ws)
+        + retained_gaps(ws)
     )
 
 
@@ -717,6 +741,8 @@ def check_hypotheses(ws: Workspace) -> CheckResult:
 #: The claims whose column risks were already sent back once, as ``pair_key:kind``. It is kept in
 #: the workspace because a guard sees no decision log.
 RISKS_SENT_BACK = "risks_sent_back"
+#: What a hypothesis above the ceiling of its pair is once the agent proposed it a second time.
+NOT_TESTABLE = "retained, not testable with current evidence"
 
 
 def hypotheses_view(ws: Workspace | None, hypotheses: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -785,7 +811,9 @@ def selected_gaps_view(ws: Workspace, chosen: dict[str, Any]) -> dict[str, Any]:
 def _column_risks(ws: Workspace, stored: dict[str, Any], user: bool) -> str | None:
     """Write the column risks of a hypothesis on it. The first time an agent proposes a claim with
     a risk the proposal is sent back with the reason; the same claim again is kept with the risk
-    shown to the researcher. A hypothesis the researcher adds is never sent back."""
+    shown to the researcher. A claim above the ceiling of its pair proposed again is kept as
+    retained, not testable with current evidence: it is never selected. A hypothesis the
+    researcher adds is never sent back."""
     snapshot = ws.get("snapshot")
     if snapshot is None:
         stored["risks"] = []
@@ -803,17 +831,25 @@ def _column_risks(ws: Workspace, stored: dict[str, Any], user: bool) -> str | No
         for kind, text in told
         if kind not in time_order.SHOWN_ONLY and f"{_distinct_key(stored)}:{kind}" not in sent
     ]
-    if user or not fresh:
+    if user:
+        return None
+    if not fresh:
+        if ceilings := [text for kind, text in found if kind == time_order.CEILING]:
+            stored["not_testable"] = "; ".join(ceilings)
         return None
     ws.put(
         RISKS_SENT_BACK,
         [*sent, *(f"{_distinct_key(stored)}:{kind}" for kind, _ in fresh)],
         Actor.code,
     )
+    again = (
+        f"propose the same claim again to keep it {NOT_TESTABLE}, which no selection can hold"
+        if any(kind == time_order.CEILING for kind, _ in fresh)
+        else "propose the same claim again to keep it with this risk shown to the researcher"
+    )
     return (
         "; ".join(text for _, text in fresh)
-        + ". Propose a different exposure or outcome, or propose the same claim again to keep it "
-        "with this risk shown to the researcher"
+        + f". Propose a different exposure or outcome, or {again}"
     )
 
 
@@ -1071,6 +1107,8 @@ def _set_problems(
         problems.append(f"select at least {least} hypotheses")
     if unknown := [i for i in ids if i not in by_id]:
         problems.append(f"these hypotheses do not exist: {unknown}")
+    if retained := [i for i in ids if i in by_id and by_id[i].get("not_testable")]:
+        problems.append(f"{retained} are {NOT_TESTABLE}, so no selection holds them")
     if len(set(ids)) != len(ids):
         problems.append("an id is selected twice")
     keys = [_distinct_key(by_id[i]) for i in dict.fromkeys(ids) if i in by_id]
@@ -1406,7 +1444,7 @@ def selection_call(ws: Workspace) -> tuple[str, SelectArgs] | None:
     holds no more pairs than the floor, so every proposed hypothesis stays. The researcher still
     approves it. ``None`` while the pool is short, after a selection, or once the researcher has
     written about the selection."""
-    found = _hypotheses(ws)
+    found = _selectable(ws)
     if (
         not found
         or ws.get("selected_set") is not None
@@ -1422,9 +1460,12 @@ def selection_call(ws: Workspace) -> tuple[str, SelectArgs] | None:
 
 
 def _kept_dropped(ws: Workspace, dropped: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """``dropped`` without the claim of the student: no step drops it."""
+    """``dropped`` without the claim of the student, since no step drops it, and with each
+    hypothesis retained as not testable that it does not list."""
     held = student_ids(ws)
-    return [d for d in dropped if d.get("id") not in held]
+    kept = [d for d in dropped if d.get("id") not in held]
+    listed = {d.get("id") for d in kept}
+    return kept + [r for r in _retained(ws) if r["id"] not in listed]
 
 
 def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:

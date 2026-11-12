@@ -368,6 +368,25 @@ class QuoteSupport(_Record):
     gap: str = ""
 
 
+class EffectConcept(_Record):
+    """Whether one effect measures the concepts its card files it under."""
+
+    #: The position of the effect in the card, counted from 1.
+    effect: int = Field(ge=1)
+    verdict: Literal["same", "narrower", "different"]
+    reason: str
+
+
+class ConceptMatch(_Record):
+    """The concept check of one card. A check that did not run says why in ``gap``; its effects
+    stay placed."""
+
+    card_id: str
+    checked: bool
+    effects: list[EffectConcept] = Field(default_factory=list)
+    gap: str = ""
+
+
 # -- evidence map ---------------------------------------------------------------------------------
 
 

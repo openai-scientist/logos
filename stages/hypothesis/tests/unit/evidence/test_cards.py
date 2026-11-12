@@ -227,8 +227,8 @@ class _Ctx:
         self.llm = _LLM(replies)
         self.budget = TokenBudget(1_000_000, name="stage")
         self.usage = UsageMeter(budget=self.budget)
-        # extraction is tested alone; test_support.py covers the support check
-        self.settings = HypothesisSettings(check_quote_support=False)
+        # extraction is tested alone; test_support.py and test_concept.py cover the two checks
+        self.settings = HypothesisSettings(check_quote_support=False, check_concept_match=False)
         self.writes: dict[str, Any] = {}
         self._keys: dict[str, int] = {}
         self._lock = threading.Lock()
@@ -672,7 +672,9 @@ class _StoppingLLM(_LLM):
 async def test_a_spent_budget_keeps_what_was_filled_before_it(prefix, cards_kept, supports_kept):
     ctx = _Ctx([])
     ctx.llm = _StoppingLLM(prefix, stop_at=2)
-    ctx.settings = HypothesisSettings(card_concurrency=1, check_quote_support=True)
+    ctx.settings = HypothesisSettings(
+        card_concurrency=1, check_quote_support=True, check_concept_match=False
+    )
     ws = _workspace(ctx)
     with pytest.raises(BudgetExhausted):
         await _run_tool(ctx, ws)

@@ -162,6 +162,9 @@ def test_without_a_published_row_count_nothing_is_computed():
 
 def test_the_confirmation_rows_come_from_the_published_split():
     assert stakes.confirmation_rows({"split": {"parts": {"confirmation": 640}}}) == 640
+    # the rows complete on the columns of the split are the ones that carry power
+    both = {"parts": {"confirmation": 26928}, "sizes": {"confirmation": 12324}}
+    assert stakes.confirmation_rows({"split": both}) == 12324
     assert stakes.confirmation_rows({"split": {"parts": {}}}) is None
     assert stakes.confirmation_rows(None) is None
 

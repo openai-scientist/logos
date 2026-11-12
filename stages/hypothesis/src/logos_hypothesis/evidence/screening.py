@@ -544,31 +544,48 @@ async def _screen(
     gate = asyncio.Semaphore(ctx.settings.screening_concurrency)
     failures: list[str] = []
     over_budget = False
+    running = 0
+
+    def progress() -> None:
+        ctx.emit(
+            SCREEN_PROGRESS,
+            {"done": len(added), "total": len(todo), "running": running},
+            summary=f"screening: {len(added)} of {len(todo)} records, {running} batches running",
+        )
 
     async def worker(stem: str, n: int, batch: list[Record]) -> None:
-        nonlocal over_budget
+        nonlocal over_budget, running
         async with gate:
             if failures or over_budget:
                 return
             if over_search_budget(ctx, share):
                 over_budget = True
                 return
-            failure = await screen_batch(stem, n, batch)
+            running += 1
+            try:
+                failure = await screen_batch(stem, n, batch)
+            finally:
+                running -= 1
             if failure:
                 failures.append(failure)
                 return
             store(batch)
-            ctx.emit(
-                SCREEN_PROGRESS,
-                {"done": len(added), "total": len(todo)},
-                summary=f"screening: {len(added)} of {len(todo)} records",
-            )
+            progress()
+
+    async def heartbeat() -> None:
+        # one batch is two or three screeners in a row; the researcher hears how far it is
+        # while the first batches are still out
+        while True:
+            await asyncio.sleep(ctx.settings.progress_seconds)
+            if running:
+                progress()
 
     jobs = [
         asyncio.ensure_future(worker(stem, n, batch))
         for stem, group in (("screen-first", judged), ("screen-title", titled))
         for n, batch in enumerate(_batches(group, size), start=1)
     ]
+    beat = asyncio.ensure_future(heartbeat())
     try:
         await asyncio.gather(*jobs)
     except BaseException:
@@ -576,6 +593,9 @@ async def _screen(
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
         raise
+    finally:
+        beat.cancel()
+        await asyncio.gather(beat, return_exceptions=True)
     if failures:
         return ended(failures[0])
 

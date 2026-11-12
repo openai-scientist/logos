@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from logos_hypothesis.evidence.appraisal import check_appraisal
 from logos_hypothesis.evidence.cards import check_cards
+from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.protocol import names_cell
 from logos_hypothesis.settings import HypothesisSettings
 
@@ -664,15 +665,26 @@ def literature_summary(
 # -- harness: tool and contract check -------------------------------------------------------------
 
 
-def placed_effects(cards: list[Card], support: list[dict[str, Any]] | None) -> list[Card]:
-    """``cards`` without the effects whose quote the support check judged ``no``: a quote that
-    says nothing of the claim or contradicts it places no study in a cell. The card keeps its
-    effects; a card left with none is unplaced. A partial verdict and an unchecked effect stay."""
+def placed_effects(
+    cards: list[Card],
+    support: list[dict[str, Any]] | None,
+    concepts: list[dict[str, Any]] | None = None,
+) -> list[Card]:
+    """``cards`` without the effects whose quote the support check judged ``no`` and without the
+    effects the concept check judged ``different``: a quote that says nothing of the claim, or a
+    result about another construct than the concept, places no study in a cell. The card keeps
+    its effects; a card left with none is unplaced. A partial or narrower verdict and an unchecked
+    effect stay."""
     refuted = {
         (s["card_id"], e["effect"])
         for s in support or []
         for e in s.get("effects") or []
         if e["verdict"] == "no"
+    } | {
+        (s["card_id"], e["effect"])
+        for s in concepts or []
+        for e in s.get("effects") or []
+        if e["verdict"] == "different"
     }
     return [
         c.model_copy(
@@ -695,7 +707,9 @@ def _from_workspace(ws: Workspace) -> EvidenceMap | str:
     ]
     if missing:
         return "Cannot build the map: " + ", ".join(missing) + " not stored yet."
-    card_models = placed_effects([Card.model_validate(c) for c in cards], ws.get("quote_support"))
+    card_models = placed_effects(
+        [Card.model_validate(c) for c in cards], ws.get("quote_support"), ws.get(CONCEPT_MATCH)
+    )
     # A check sees no settings, so the build stores the share it used.
     share = (ws.get("map_rules") or {}).get(
         "conflict_minority_share", HypothesisSettings().conflict_minority_share

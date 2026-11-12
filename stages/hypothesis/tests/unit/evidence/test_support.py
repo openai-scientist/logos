@@ -295,7 +295,10 @@ async def test_extraction_frames_the_abstract_stores_the_support_and_still_check
         "population": {"value": "developers", "quote": "We surveyed 1,234 developers"},
         "effects": [_effect().model_dump(mode="json")],
     }
-    ctx = _Ctx([tool_reply(("finish", draft)), _verdict("partial", "The claim names no CI.")])
+    # the concept check of the card has its own tests; here the support call is the second
+    settings = HypothesisSettings(check_concept_match=False)
+    replies = [tool_reply(("finish", draft)), _verdict("partial", "The claim names no CI.")]
+    ctx = _Ctx(replies, settings)
     ws = Workspace(ctx)
     ws.put("protocol", PROTOCOL.model_dump(mode="json"), Actor.code)
     record = Record(

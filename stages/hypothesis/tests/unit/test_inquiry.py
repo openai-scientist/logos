@@ -376,7 +376,7 @@ def test_the_selection_question_shows_the_rivals_and_the_stakes(monkeypatch):
         line = _chosen_line(h, True, 200, 3)
     assert "Rivals: confounder (Age; the table can tell it apart)" in line
     assert "reverse order (OrgSize, JobSat; it cannot)" in line
-    assert "Stakes: the 800 confirmation rows detect a correlation of 0.11 or more" in line
+    assert "Stakes: the 800 complete confirmation rows detect a correlation of 0.11 or more" in line
 
 
 def test_the_skeptic_reads_the_rivals_of_each_candidate(monkeypatch):

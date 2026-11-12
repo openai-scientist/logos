@@ -227,7 +227,8 @@ gaps.
   good marks the cell as direction unclear; it never flips the cards. A cell whose appraised
   cards are all high risk is never read as a replication, and code sets a certainty ceiling for
   each cell that the selection question shows. An effect whose quote the support check judged
-  "no" places no study in a cell; the card keeps it. Counts, gaps and
+  "no" places no study in a cell; the card keeps it. Nor does an effect that the concept check
+  judged "different": the study measured another construct than the concept. Counts, gaps and
   testability come from code, never from your text.
 - Gaps: after the map, code ranks the gaps, one for each exposure and outcome column pair (what
   the table can answer first, and a pair it cannot
@@ -298,8 +299,10 @@ gaps.
     measures the same thing (a change regressed on its own start, regression to the mean), a pair
     the dataset stage says can only be described, and a causal claim on a pair whose time order
     is settled and that the dataset stage holds at an association, are sent back once; proposed
-    again they are kept and the researcher sees the risk. What is sent back names the sides that
-    hold a pair and no count of the table; you do not read the risks written on a stored
+    again they are kept and the researcher sees the risk. The last two go above the ceiling of
+    the pair: proposed again, such a claim is retained, not testable with current evidence, and
+    select_set refuses it; code lists it as dropped with that reason. What is sent back names the
+    sides that hold a pair and no count of the table; you do not read the risks written on a stored
     hypothesis. A cell is not testable when the dataset
     stage says every column pair in it can only be described. What the dataset stage measured
     and you do not read (a pair it limits or never assessed, a floor or ceiling, a rare event, a
