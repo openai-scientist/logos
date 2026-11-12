@@ -32,7 +32,16 @@ from logos_tables.quality import suppress_counts
 from logos_tables.reading import Loaded
 from pydantic import ValidationError
 
-from logos_dataset import confirmations, documents, local, progress, screen, tables
+from logos_dataset import (
+    confirmations,
+    documents,
+    local,
+    population,
+    population_ask,
+    progress,
+    screen,
+    tables,
+)
 from logos_dataset.anomalies import (
     column_anomalies,
     duplicate_anomalies,
@@ -339,6 +348,20 @@ def _step_ask(ctx: RunContext, ws: Workspace, held: _Held) -> None:
     )
     if items:
         held.early = confirmations.ask_early(ctx, ws, items)
+
+
+def _step_population(ctx: RunContext, ws: Workspace, held: _Held) -> None:
+    """Ask who the question is about right after the card about the words, from the labels of the
+    columns and the researcher's own question: no map and no model are needed. The answer is
+    stored for the map to take. A run with no question, or that looks for its own, asks nothing;
+    an answer already stored for these offers is not asked for again."""
+    read = held.done.get(PRIMARY)
+    question = population.question_of(ws)
+    if read is None or question is None:
+        return
+    offered = population.offers_in([v.model_dump(mode="json") for v in read.variables], question)
+    if offered and not population.stands(ws.get(population.ANSWER), offered):
+        population_ask.ask_before_the_map(ctx, ws, offered)
 
 
 def _step_apply(ctx: RunContext, ws: Workspace, held: _Held) -> None:
@@ -868,9 +891,17 @@ PRELUDE_UNITS = [
     _unit("screening", _screening, after=("documents", "harmonisation")),
     _unit("ask", _job(_step_ask), after=("survey",), feeds_question=True, asks=True),
     _unit(
+        "population",
+        _job(_step_population),
+        after=("ask",),
+        writes=(population.ANSWER,),
+        feeds_question=True,
+        asks=True,
+    ),
+    _unit(
         "apply",
         _applied,
-        after=("ask", "card", "screening"),
+        after=("ask", "population", "card", "screening"),
         writes=("anomalies", "findings", confirmations.OBJECT),
     ),
 ]
