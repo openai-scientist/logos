@@ -16,9 +16,10 @@ import pandas as pd
 import pytest
 from logos_engine.context import Answer
 from logos_engine.harness import Workspace, bound_workspace
+from logos_engine.harness.derive import Derivations, bound_derivations
 from logos_engine.harness.schedule import Scheduler, chain
 
-from logos_dataset import confirmations, prelude, screen, tables, words
+from logos_dataset import confirmations, mapping, prelude, screen, tables, words
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.prelude import PRELUDE, PRELUDE_UNITS
 from logos_dataset.settings import DatasetSettings
@@ -88,8 +89,14 @@ class StoredAsker:
     so a rerun gets the answer back without a second gate. ``script`` says what each gate that
     opens does: ``answer`` (keep all) or ``pause`` (the run stops with the card open)."""
 
-    def __init__(self, script: list[str] | None = None, wait: float = 0.0) -> None:
+    def __init__(
+        self,
+        script: list[str] | None = None,
+        wait: float = 0.0,
+        choice: str = confirmations.KEEP_ALL,
+    ) -> None:
         self.script = list(script or [])
+        self.choice = choice
         self.wait = wait
         self.entries: list[dict[str, Any]] = []
         self.position = 0
@@ -114,10 +121,8 @@ class StoredAsker:
             time.sleep(self.wait)  # the researcher reads the card
             if (self.script.pop(0) if self.script else "answer") == "pause":
                 raise Paused
-            label = next(o.label for o in options if o.id == confirmations.KEEP_ALL)
-            entry["answer"] = Answer(
-                option_id=confirmations.KEEP_ALL, label=label, text="", by="researcher"
-            )
+            label = next(o.label for o in options if o.id == self.choice)
+            entry["answer"] = Answer(option_id=self.choice, label=label, text="", by="researcher")
             self.answered_at = time.monotonic()
         return entry["answer"]
 
@@ -359,3 +364,70 @@ def test_a_run_that_stops_at_the_open_card_asks_it_again_once_and_never_twice(
     _units(ctx, ws, 2)
     assert len(asker.calls) == 3
     assert len(confirmations.recorded(ws)["answers"]) == 2
+
+
+# -- the card has every suggestion the reading gives --
+
+
+def _keyed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The key column of the file comes with a meaning a model wrote, so it is a suggestion too."""
+    real = prelude._read_file
+
+    def labelled(*args, **kwargs):
+        read = real(*args, **kwargs)
+        for v in read.variables:
+            if v.kind == "identifier":
+                v.label, v.label_source = "the number of a respondent", "llm"
+        return read
+
+    monkeypatch.setattr(prelude, "_read_file", labelled)
+
+
+def test_a_word_in_two_columns_and_a_key_meaning_are_one_card_as_before(tmp_path, monkeypatch):
+    _keyed(monkeypatch)
+    plain_ctx, plain_ws = _fresh(tmp_path / "plain", _with_words())
+    plain_ctx.ask = plain = StoredAsker()
+    _plain(plain_ctx, plain_ws)
+    confirmations.settle(plain_ctx, plain_ws)
+    (plain_card,) = plain.calls
+    # the control: the word in two columns is one line, the key another
+    assert plain_card.count("\n- ") == 2 and "is a key that means" in plain_card
+
+    ctx, ws = _fresh(tmp_path / "units", _with_words())
+    ctx.ask = asker = StoredAsker()
+    _units(ctx, ws, 2)
+    assert asker.calls == [plain_card]  # one card of the same lines, nothing left to ask
+    kept = confirmations.recorded(ws)
+    assert sorted(a["kind"] for a in kept["answers"]) == ["key_meaning", "na_word", "na_word"]
+    assert confirmations.pending(ws) == []
+
+
+# -- an answer that changes a reading makes the job that reads it run again --
+
+
+def test_the_answer_of_the_card_makes_the_screening_that_reads_the_dictionary_run_again(
+    tmp_path, monkeypatch
+):
+    _keyed(monkeypatch)
+    ctx, ws = _fresh(tmp_path, _with_words())
+    ctx.ask = StoredAsker(choice=confirmations.ONE_BY_ONE)  # the card is answered: none applied
+    _units(ctx, ws, 2)
+    (key,) = [i for i in confirmations.pending(ws) if i["kind"] == "key_meaning"]
+    early = confirmations.Early("2026-11-13")
+    answer = Answer(option_id=confirmations.KEEP_ALL, label="", text="", by="researcher")
+    early.cards = [([(key["line"], [key])], answer)]
+    derivations = Derivations(ctx, ws, [mapping.SCREENING], "1", background=True, known={})
+
+    async def answered() -> None:
+        with bound_workspace(ws), bound_derivations(derivations):
+            derivations.start()
+            await derivations.settle_all()
+            assert derivations.runs[screen.DERIVED] == 1
+            # the answer writes the dictionary, which the screening reads
+            await asyncio.to_thread(confirmations.apply_early, ws, early)
+            await derivations.settle_all()
+            await derivations.close()
+
+    asyncio.run(answered())
+    assert derivations.runs[screen.DERIVED] == 2
+    assert [i for i in confirmations.pending(ws) if i["kind"] == "key_meaning"] == []

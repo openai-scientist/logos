@@ -338,14 +338,20 @@ def _step_card(ctx: RunContext, ws: Workspace, held: _Held) -> None:
 
 
 def _step_ask(ctx: RunContext, ws: Workspace, held: _Held) -> None:
-    """Put the card about the words read as missing as soon as the quality answer is in, while the
-    other jobs go on. It only asks: ``_step_apply`` writes the answer once the card they feed is
-    written. A researcher who is away is asked nothing: ``_primary`` closes the words."""
-    if PRIMARY not in held.done or policy_for(ws.ctx.request).presence is Presence.away:
+    """Put the card of the suggestions the reading gives (the words read as missing, the key
+    columns whose meaning a model wrote) as soon as the quality answer is in, while the other jobs
+    go on: the same suggestions the card after the reading holds. It only asks: ``_step_apply``
+    writes the answers once the card they feed is written. A researcher who is away is asked
+    nothing: ``_primary`` closes the words."""
+    read = held.done.get(PRIMARY)
+    if read is None or policy_for(ws.ctx.request).presence is Presence.away:
         return
-    items = confirmations.word_items(
-        [(a, a["open_columns"]) for a in held.tokens if a["open_columns"]]
-    )
+    items = [
+        *confirmations.word_items(
+            [(a, a["open_columns"]) for a in held.tokens if a["open_columns"]]
+        ),
+        *confirmations.key_items([_row(v) for v in read.variables]),
+    ]
     if items:
         held.early = confirmations.ask_early(ctx, ws, items)
 

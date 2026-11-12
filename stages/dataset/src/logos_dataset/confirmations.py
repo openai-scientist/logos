@@ -51,11 +51,11 @@ def word_items(found: list[tuple[dict[str, Any], list[str]]]) -> list[dict[str, 
     return items
 
 
-def pending(ws: Workspace) -> list[dict[str, Any]]:
-    """Every suggestion still waiting for the researcher's yes: kind, column, the answer a yes
-    gives and the line the card shows."""
-    found: list[dict[str, Any]] = word_items(words.open_words(ws))
-    for row in dictionary_of(ws):
+def key_items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The suggestions for key columns whose meaning a model wrote and the researcher has not
+    confirmed, from dictionary rows."""
+    found = []
+    for row in rows:
         meaning = (row.get("meaning") or "").strip()
         if (
             row.get("role") == "key"
@@ -71,6 +71,14 @@ def pending(ws: Workspace) -> list[dict[str, Any]]:
                     "line": f"{row['column']} is a key that means: {meaning}",
                 }
             )
+    return found
+
+
+def pending(ws: Workspace) -> list[dict[str, Any]]:
+    """Every suggestion still waiting for the researcher's yes: kind, column, the answer a yes
+    gives and the line the card shows."""
+    found: list[dict[str, Any]] = word_items(words.open_words(ws))
+    found += key_items(dictionary_of(ws))
     for column, entry in orders.encodings(ws).items():
         if entry["status"] == "proposed":
             labels = [{"label": x["label"], "value": x["value"]} for x in entry["labels"]]
