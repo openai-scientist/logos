@@ -66,7 +66,7 @@ from logos_dataset import (
 from logos_dataset.checkpoints import CHECKPOINTS, STAGE_REVIEW_HEADER
 from logos_dataset.guards import GUARDS
 from logos_dataset.items import dictionary_call
-from logos_dataset.prelude import PRELUDE
+from logos_dataset.prelude import PRELUDE_UNITS
 from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, dataset_tools
@@ -575,7 +575,7 @@ def harness_spec() -> HarnessSpec:
         version=_version(),
         contract=CONTRACT,
         outcomes=OUTCOMES,
-        prelude=PRELUDE,
+        prelude=PRELUDE_UNITS,
         tools=_tools(),
         derives=[DESCRIPTION, mapping.SCREENING],
         look_needs=(*_DESCRIPTION, *_SCREENING),

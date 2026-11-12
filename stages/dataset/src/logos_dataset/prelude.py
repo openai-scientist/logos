@@ -11,7 +11,8 @@ run came with."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from logos_contract.artifacts import AccessRecord, Disclosure, Split, Variable
 from logos_contract.case import IntentKind
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace, policy_for
+from logos_engine.harness.schedule import Unit
 from logos_tables.harmonise import is_numeric, level_set
 from logos_tables.numeric_anomalies import NEAR_COPY_ROWS
 from logos_tables.profiling import profile, repeat_gaps, repeated_units
@@ -36,7 +38,7 @@ from logos_dataset.anomalies import (
     numeric_anomalies,
     token_anomalies,
 )
-from logos_dataset.card import build_card
+from logos_dataset.card import build_card, split_of
 from logos_dataset.case import objective_of, read_case
 from logos_dataset.data.sources import Location, Origin, Role, SourceInfo, file_sha256
 from logos_dataset.derived import digest
@@ -185,6 +187,9 @@ def _read_file(ctx: RunContext, planned: Planned, path: Path) -> _Read:
         raw = tables.read_raw(ctx, planned.id)
         report = loaded.to_report()
         variables = profile(raw, Loaded.from_report(raw, report), ctx.settings)
+        # the table the answers are computed over, made once here: jobs that start together would
+        # each make their own copy of it
+        tables.read_table(ctx, planned.id)
     public = planned.origin == "public"
     info = SourceInfo(
         id=planned.id,
@@ -204,47 +209,150 @@ def _read_file(ctx: RunContext, planned: Planned, path: Path) -> _Read:
     return _Read(info, report, variables, raw)
 
 
-def read_sources(
-    ctx: RunContext, ws: Workspace, planned: list[tuple[Planned, Path | None]]
-) -> None:
-    """Read the sources (the primary first) and write every object the prelude writes."""
-    done: dict[str, _Read] = {}
-    for p, path in planned:
+@dataclass
+class _Held:
+    """What the jobs of one run's prelude hand to each other: the sources read, the answers over
+    their tables and the split. The workspace holds aggregates only, so the tables and the raw
+    answers stay here until the prelude ends."""
+
+    planned: list[tuple[Planned, Path | None]]
+    done: dict[str, _Read] = field(default_factory=dict)
+    #: per source: the answers of quality and keys, and for the primary also hash
+    surveyed: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    #: of the primary: per operation, its answer and the gap that tells of an answer it lacks
+    optional: dict[str, tuple[dict[str, Any], str | None]] = field(default_factory=dict)
+    split: Split | None = None
+    screening: TableCall | None = None
+
+
+#: The held state of each run whose prelude is running, by run id. The jobs of the prelude run on
+#: separate threads and share it; the last job drops it.
+_HELD: dict[str, _Held] = {}
+#: The operations of the primary that a job answers on its own, in the order their gaps are told.
+_OPTIONAL_OPS = ("missingness", "text_variants")
+
+
+def _held(ctx: RunContext) -> _Held:
+    try:
+        return _HELD[str(ctx.run_id)]
+    except KeyError:
+        raise StepError(
+            "PRELUDE_ORDER", "A job of the prelude ran before the job that reads the sources."
+        ) from None
+
+
+def _step_read(ctx: RunContext, ws: Workspace, held: _Held) -> None:
+    """Read the sources (the primary first) and write what the file says of them."""
+    for p, path in held.planned:
         if p.location == "local":
-            done[p.id] = _read_local(ctx, p)
+            held.done[p.id] = _read_local(ctx, p)
         else:
             assert path is not None  # a Platform source arrives as a file
-            done[p.id] = _read_file(ctx, p, path)
+            held.done[p.id] = _read_file(ctx, p, path)
+    done = held.done
     put(ws, "sources", [r.info.model_dump(mode="json") for r in done.values()], Actor.code)
     put(ws, "columns", {sid: [v.name for v in r.variables] for sid, r in done.items()}, Actor.code)
-    identifiers = {
-        sid: [v.name for v in r.variables if v.kind == "identifier"] for sid, r in done.items()
-    }
-    put(ws, "identifiers", identifiers, Actor.code)
+    put(ws, "identifiers", {sid: _identifiers(r) for sid, r in done.items()}, Actor.code)
+
+
+def _identifiers(read: _Read) -> list[str]:
+    return [v.name for v in read.variables if v.kind == "identifier"]
+
+
+def _step_survey(ctx: RunContext, ws: Workspace, held: _Held) -> None:
+    """The quality and the candidate keys of every source, and the hash of the primary: what
+    every later step and the recipe's provenance stand on."""
     quality: dict[str, Any] = {}
     keys: list[dict[str, Any]] = []
-    screening: TableCall | None = None
-    for sid, r in done.items():
-        answers, withheld, asked = _survey(ctx, ws, sid, identifiers[sid], r.variables)
-        screening = asked or screening
+    for sid, read in held.done.items():
+        calls = _required_calls(ctx, sid, _identifiers(read), read.variables)
+        answers = [
+            _settled(sid, asked, answer)[0]
+            for asked, answer in zip(calls, tables.answered(ctx, ws, sid, calls), strict=True)
+        ]
+        held.surveyed[sid] = answers
         quality[sid] = answers[0]["quality"]
         keys += [
             {"source_id": sid, "column": column, **report}
             for column, report in answers[1]["keys"].items()
         ]
-        if sid == PRIMARY:
-            _primary(ctx, ws, planned[0][0], r, answers[2:], answers[0], withheld)
     put(ws, "profile", quality, Actor.code)
     entries = [
         {"source_id": sid, "rows": r.info.rows, "columns": r.info.columns}
-        for sid, r in done.items()
+        for sid, r in held.done.items()
     ]
     put(ws, "table_model", {"tables": entries, "keys": keys, "joins": []}, Actor.code)
-    _harmonisation(ctx, ws, done)
-    _read_documents(ctx, ws, planned)
-    if screening is not None:
+    held.screening = _screening_of(ctx, held)
+
+
+def _step_optional(ctx: RunContext, ws: Workspace, held: _Held, op: str) -> None:
+    """The answer of one operation of the primary that the stage can go on without."""
+    read = held.done.get(PRIMARY)
+    if read is None:
+        return
+    asked = _optional_calls(ctx, _identifiers(read), read.variables)[op]
+    held.optional[op] = _settled(PRIMARY, asked, _optional_answer(ctx, ws, PRIMARY, asked))
+
+
+def _step_split(ctx: RunContext, ws: Workspace, held: _Held) -> None:
+    """The split of the primary's rows. It reads the table and its hash only, so it is drawn
+    beside the answers the card waits for. A source on a runner arrives with its split."""
+    read = held.done.get(PRIMARY)
+    if read is None or read.split is not None or read.raw is None:
+        return
+    loaded = _loaded(held.planned[0][0], read)
+    held.split = split_of(loaded, read.variables, ctx.settings, read.info.rows)
+
+
+def _step_card(ctx: RunContext, ws: Workspace, held: _Held) -> None:
+    """The data card draft, the first dictionary, the empty recipe and the anomalies of the
+    primary, from the answers the jobs before it gave."""
+    read = held.done.get(PRIMARY)
+    if read is None:
+        return
+    surveyed = held.surveyed[PRIMARY]
+    answers = [surveyed[2], *(held.optional[op][0] for op in _OPTIONAL_OPS)]
+    withheld = [gap for op in _OPTIONAL_OPS if (gap := held.optional[op][1])]
+    _primary(
+        ctx, ws, held.planned[0][0], read, answers, surveyed[0], withheld, held.split or read.split
+    )
+
+
+def _step_harmonisation(ctx: RunContext, ws: Workspace, held: _Held) -> None:
+    _harmonisation(ctx, ws, held.done)
+
+
+def _step_documents(ctx: RunContext, ws: Workspace, held: _Held) -> None:
+    _read_documents(ctx, ws, held.planned)
+
+
+def _step_screening(ctx: RunContext, ws: Workspace, held: _Held) -> None:
+    if held.screening is not None:
+        screening = held.screening
         # every job of the prelude is done: the screening runs beside what follows
         screen.start_background(ws, lambda: _optional_answer(ctx, ws, PRIMARY, screening))
+
+
+def read_sources(
+    ctx: RunContext, ws: Workspace, planned: list[tuple[Planned, Path | None]]
+) -> None:
+    """Read the sources (the primary first) and write every object the prelude writes, one job
+    after the other. The stage's own prelude runs the same jobs side by side (``PRELUDE_UNITS``)."""
+    held = _Held(planned)
+    _step_read(ctx, ws, held)
+    _step_survey(ctx, ws, held)
+    for op in _OPTIONAL_OPS:
+        _step_optional(ctx, ws, held, op)
+    _step_split(ctx, ws, held)
+    _step_card(ctx, ws, held)
+    _step_harmonisation(ctx, ws, held)
+    _step_documents(ctx, ws, held)
+    _step_screening(ctx, ws, held)
+
+
+def _screening_of(ctx: RunContext, held: _Held) -> TableCall | None:
+    read = held.done.get(PRIMARY)
+    return None if read is None else _screening_call(ctx, _identifiers(read), read.variables)
 
 
 def _read_documents(
@@ -292,20 +400,12 @@ _RUNNER_FAILED = "RUNNER_FAILED"  # the code of ``local.run_job`` for a job that
 _RUNNER_LOST = {"error": "the runner could not compute this answer"}
 
 
-def _survey(
-    ctx: RunContext,
-    ws: Workspace,
-    source_id: str,
-    identifiers: list[str],
-    variables: list[Variable],
-) -> tuple[list[dict[str, Any]], list[str], TableCall | None]:
-    """Quality and candidate keys of every source; for the primary also its hash, the numeric
-    oddities, the text variants and the screening, with the gaps of the answers the output firewall
-    withheld or the runner could not compute. Quality, keys and hash are what every later step and
-    the recipe's provenance stand on: they go in one job when the table is on a runner, and a
-    withheld one ends the stage with ``TableAnswerWithheld``. Each other answer goes in a job of its
-    own, because a runner fails the whole job of an answer its firewall stops; it can be left out
-    with a gap."""
+def _required_calls(
+    ctx: RunContext, source_id: str, identifiers: list[str], variables: list[Variable]
+) -> list[TableCall]:
+    """Quality and candidate keys of every source, and for the primary its hash. They are what
+    every later step and the recipe's provenance stand on: they go in one job when the table is on
+    a runner, and a withheld one ends the stage with ``TableAnswerWithheld``."""
     s = ctx.settings
     calls = [
         tables.call(
@@ -316,53 +416,64 @@ def _survey(
         ),
         tables.call("keys", columns=identifiers),
     ]
-    optional: list[TableCall] = []
-    screening: TableCall | None = None
     if source_id == PRIMARY:
-        numeric = [v.name for v in variables if v.type == "numeric"]
-        codes = {v.name: v.missing_values for v in variables if v.missing_values}
         calls.append(tables.call("hash"))
-        optional = [
-            tables.call(
-                "missingness",
-                numeric=numeric,
-                min_cell=s.min_cell,
-                identifiers=identifiers,
-                missing_codes=codes,
-                max_columns=s.numeric_compare_max,
-                outlier_distance=s.outlier_distance,
-                skew_max=s.skew_max,
-                threads=s.screening_threads,
-                mixed_unit_ratio=s.mixed_unit_ratio,
-            ),
-            tables.call("text_variants"),
-        ]
-        # the screening reads nothing the other answers give: ``read_sources`` starts it when
-        # every other job is done, and ``screen.settle`` records it
-        screening = screen.screening_call(
-            s,
-            numeric,
-            [v.name for v in variables if v.type == "date"],
-            identifiers,
-            codes,
-            not_groups=[v.name for v in variables if v.kind in screen.NOT_GROUP_KINDS],
-            no_value_names=screen.no_value_names([v.model_dump() for v in variables]),
-        )
-    answered = tables.answered(ctx, ws, source_id, calls)
-    answered += [_optional_answer(ctx, ws, source_id, c) for c in optional]
-    answers: list[dict[str, Any]] = []
-    gaps: list[str] = []
-    for asked, answer in zip([*calls, *optional], answered, strict=True):
-        lost = answer == _RUNNER_LOST
-        if not (tables.is_withheld(answer) or lost):
-            answers.append(answer)
-        elif asked.op in _WITHOUT_ANSWER:
-            answers.append(_WITHOUT_ANSWER[asked.op])
-            who = "The runner could not compute" if lost else "The output firewall withheld"
-            gaps.append(f"{who} the {asked.op} answer: no anomaly from it.")
-        else:
-            raise tables.TableAnswerWithheld(source_id)
-    return answers, gaps, screening
+    return calls
+
+
+def _optional_calls(
+    ctx: RunContext, identifiers: list[str], variables: list[Variable]
+) -> dict[str, TableCall]:
+    """The numeric oddities and the text variants of the primary. Each goes in a job of its own,
+    because a runner fails the whole job of an answer its firewall stops; it can be left out with
+    a gap."""
+    s = ctx.settings
+    codes = {v.name: v.missing_values for v in variables if v.missing_values}
+    return {
+        "missingness": tables.call(
+            "missingness",
+            numeric=[v.name for v in variables if v.type == "numeric"],
+            min_cell=s.min_cell,
+            identifiers=identifiers,
+            missing_codes=codes,
+            max_columns=s.numeric_compare_max,
+            outlier_distance=s.outlier_distance,
+            skew_max=s.skew_max,
+            threads=s.screening_threads,
+            mixed_unit_ratio=s.mixed_unit_ratio,
+        ),
+        "text_variants": tables.call("text_variants"),
+    }
+
+
+def _screening_call(
+    ctx: RunContext, identifiers: list[str], variables: list[Variable]
+) -> TableCall:
+    """The screening of the primary reads nothing the other answers give: the prelude starts it
+    when every other job is done, and ``screen.settle`` records it."""
+    codes = {v.name: v.missing_values for v in variables if v.missing_values}
+    return screen.screening_call(
+        ctx.settings,
+        [v.name for v in variables if v.type == "numeric"],
+        [v.name for v in variables if v.type == "date"],
+        identifiers,
+        codes,
+        not_groups=[v.name for v in variables if v.kind in screen.NOT_GROUP_KINDS],
+        no_value_names=screen.no_value_names([v.model_dump() for v in variables]),
+    )
+
+
+def _settled(source_id: str, asked: TableCall, answer: dict[str, Any]) -> tuple[dict, str | None]:
+    """The answer to ``asked`` and the gap that tells of a missing one. An answer the output
+    firewall withheld or the runner could not compute stands as no anomaly, with a gap, when the
+    stage can go on without it; any other ends the stage."""
+    lost = answer == _RUNNER_LOST
+    if not (tables.is_withheld(answer) or lost):
+        return answer, None
+    if asked.op in _WITHOUT_ANSWER:
+        who = "The runner could not compute" if lost else "The output firewall withheld"
+        return _WITHOUT_ANSWER[asked.op], f"{who} the {asked.op} answer: no anomaly from it."
+    raise tables.TableAnswerWithheld(source_id)
 
 
 def _optional_answer(
@@ -405,17 +516,9 @@ def _found_unit_gaps(variables: list[Variable], quality: dict[str, Any]) -> list
     ]
 
 
-def _primary(
-    ctx: RunContext,
-    ws: Workspace,
-    planned: Planned,
-    read: _Read,
-    answers: list[dict[str, Any]],
-    surveyed: dict[str, Any],
-    withheld: list[str],
-) -> None:
-    """The data card draft, the first dictionary, the empty recipe and the anomalies."""
-    hashed, missing, variants = answers
+def _loaded(planned: Planned, read: _Read) -> Loaded:
+    """The table of the primary with what the file says of it and the Platform says of its
+    dataset."""
     frame = read.raw if read.raw is not None else pd.DataFrame()
     loaded = Loaded.from_report(frame, read.report)
     loaded.source = loaded.source.model_copy(
@@ -429,6 +532,23 @@ def _primary(
             if v
         }
     )
+    return loaded
+
+
+def _primary(
+    ctx: RunContext,
+    ws: Workspace,
+    planned: Planned,
+    read: _Read,
+    answers: list[dict[str, Any]],
+    surveyed: dict[str, Any],
+    withheld: list[str],
+    split: Split | None,
+) -> None:
+    """The data card draft, the first dictionary, the empty recipe and the anomalies. ``split`` is
+    the one already drawn for the table; without it the card draws it."""
+    hashed, missing, variants = answers
+    loaded = _loaded(planned, read)
     params = ctx.params
     if planned.title and not local.dataset_info(ctx).get("name"):
         params = {**ctx.params, "dataset": {**local.dataset_info(ctx), "name": planned.title}}
@@ -452,7 +572,7 @@ def _primary(
         params,
         gaps,
         read.info.rows,
-        split=read.split,
+        split=split,
         disclosure=read.disclosure,
         imported_away=(
             planned.origin == "public" and policy_for(ws.ctx.request).presence is Presence.away
@@ -578,4 +698,125 @@ def _row(v: Variable) -> dict:
     }
 
 
+#: The steps of ``prelude_sources`` in plain order, for a caller that runs the prelude itself: a
+#: test, a bench, the tool that imports a public dataset.
 PRELUDE = [prelude_intent, prelude_sources]
+
+#: Runs whose held state is kept at once; a run that ended in an error leaves its state behind.
+_KEPT_RUNS = 4
+
+
+def _begin(ctx: RunContext, ws: Workspace) -> None:
+    """The first job: plan the sources and read them. A run with none reads nothing."""
+    planned = _plan(ctx)
+    held = _Held(planned)
+    _HELD[str(ctx.run_id)] = held
+    for stale in list(_HELD)[:-_KEPT_RUNS]:
+        del _HELD[stale]
+    if not planned:
+        put(ws, "sources", [], Actor.code)
+        return
+    _step_read(ctx, ws, held)
+
+
+def _job(step: Callable[[RunContext, Workspace, _Held], None]) -> Callable[[Any, Any], None]:
+    """A job of the prelude that works on what the first job held; a run with no source has none."""
+
+    def run(ctx: RunContext, ws: Workspace) -> None:
+        held = _held(ctx)
+        if held.planned:
+            step(ctx, ws, held)
+
+    return run
+
+
+def _last(ctx: RunContext, ws: Workspace) -> None:
+    """The last job: the screening starts beside what follows, and the tables are let go."""
+    held = _held(ctx)
+    if held.planned:
+        _step_screening(ctx, ws, held)
+    _HELD.pop(str(ctx.run_id), None)
+
+
+def _unit(
+    key: str,
+    run: Callable[[Any, Any], None],
+    after: tuple[str, ...] = (),
+    reads: tuple[str, ...] = (),
+    writes: tuple[str, ...] = (),
+    feeds_question: bool = False,
+) -> Unit:
+    return Unit(
+        "prelude",
+        key,
+        run,
+        reads=frozenset(reads),
+        writes=frozenset(writes),
+        after=after,
+        feeds_question=feeds_question,
+    )
+
+
+#: What the jobs of the prelude write besides ``sources``, so that two of them never put one
+#: object at once. The card is whole when its job and the documents job have ended.
+_CARD_OBJECTS = (
+    "data_card",
+    "dictionary",
+    "sensitive",
+    "repeated_units",
+    "plan_requirements",
+    "data_checks",
+    "cleaning_recipe",
+    "anomalies",
+    "findings",
+    screen.SKIPPED_CHECKS,
+)
+
+#: The prelude as units of the harness scheduler. After the sources are read, the quality, the
+#: split, the numeric oddities and the text variants are independent: they run side by side up to
+#: the stage's ``concurrency``. The card waits for all four, the documents for the card, and the
+#: screening starts last. With ``concurrency`` 1 the units run in this order, one at a time.
+PRELUDE_UNITS = [
+    _unit("prelude_intent", prelude_intent, writes=("intent", "limits")),
+    _unit("read", _begin, writes=("sources", "columns", "identifiers")),
+    _unit(
+        "survey",
+        _job(_step_survey),
+        after=("read",),
+        reads=("sources",),
+        writes=("profile", "table_model"),
+    ),
+    _unit("split", _job(_step_split), after=("read",)),
+    *(
+        _unit(
+            op,
+            _job(lambda ctx, ws, held, op=op: _step_optional(ctx, ws, held, op)),
+            after=("read",),
+            reads=("sources",),
+        )
+        for op in _OPTIONAL_OPS
+    ),
+    _unit(
+        "card",
+        _job(_step_card),
+        after=("survey", "split", *_OPTIONAL_OPS),
+        reads=("intent", "limits", "sources", "columns"),
+        writes=_CARD_OBJECTS,
+    ),
+    _unit(
+        "documents",
+        _job(_step_documents),
+        after=("card",),
+        reads=("data_card",),
+        writes=("data_card", documents.DOCUMENTS),
+        feeds_question=True,
+    ),
+    _unit(
+        "harmonisation",
+        _job(_step_harmonisation),
+        after=("read",),
+        reads=("sources",),
+        writes=("harmonisation",),
+    ),
+    _unit("screening", _last, after=("documents", "harmonisation")),
+]
