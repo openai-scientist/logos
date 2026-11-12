@@ -25,7 +25,7 @@ from logos_engine.harness import (
 )
 from logos_engine.harness.derive import Derivations, Derive, bound_derivations
 from logos_engine.harness.journal import HarnessState, Journal
-from logos_engine.harness.loop import NOT_JUDGED, _wrapped
+from logos_engine.harness.loop import NOT_JUDGED, _builtins, _call, _wrapped
 from logos_engine.harness.spec import to_engine_spec
 from logos_engine.spec import SpecError
 
@@ -341,3 +341,33 @@ async def test_every_computation_emits_a_derive_span():
     (span,) = [p for t, p in ctx.emitted if t == "toy.span"]
     assert span["kind"] == "derive" and span["name"] == "card" and span["result"] == "accepted"
     assert span["ms"] >= 0
+
+
+async def test_a_look_of_the_agent_waits_for_the_derived_objects_the_stage_names_for_looks():
+    ctx = ToyCtx(GOOD_REPLIES)
+    ws = Workspace(ctx)
+    release = threading.Event()
+
+    def slow(ctx_, ws_):
+        release.wait(timeout=5)
+        return {"ready": True}
+
+    d = _derivations(ctx, ws, [Derive("card", ("recipe",), slow)], background=True)
+    named = replace(TOY, look_needs=("card",))
+    plain = {t.name: t for t in _builtins(TOY, ws, [])}
+    held = {t.name: t for t in _builtins(named, ws, [])}
+    with bound_workspace(ws), bound_derivations(d):
+        d.start()
+        ws.put("recipe", {"steps": 1}, Actor.code)
+        await asyncio.sleep(0.01)
+        # a stage that names nothing is not held: the look answers while the object computes
+        free = await asyncio.wait_for(_call(plain["read_object"], ctx, {"name": "card"}), 1)
+        assert "error" in free  # not computed yet: there is no such object
+        waiting = asyncio.ensure_future(_call(held["read_object"], ctx, {"name": "card"}))
+        status = asyncio.ensure_future(_call(held["contract_status"], ctx, None))
+        await asyncio.sleep(0.1)
+        assert not waiting.done() and not status.done()
+        release.set()
+        assert '"ready": true' in (await waiting)["value"]
+        await status
+        await d.close()

@@ -108,6 +108,11 @@ class Derivations:
         self.runs: Counter[str] = Counter()
 
     @property
+    def loop(self) -> asyncio.AbstractEventLoop | None:
+        """The event loop the step runs on; ``None`` before ``start``."""
+        return self._loop
+
+    @property
     def names(self) -> list[str]:
         return list(self._by_name)
 
