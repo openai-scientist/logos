@@ -259,7 +259,8 @@ def test_the_question_says_it_comes_from_exploration_data_and_counts_the_tests()
     with bound_workspace(ws):
         line = _chosen_line(h, False, 200)
     assert "From exploration data" in line
-    assert "scan of 900 rows" in line and "tested 12 column pairs" in line and "rank 1" in line
+    assert "scan of all 900 rows set aside for exploration" in line
+    assert "tested 12 column pairs" in line and "rank 1" in line
     assert "Basis: the exploration rows of the table." in line
     assert "0.4321" not in line
 
