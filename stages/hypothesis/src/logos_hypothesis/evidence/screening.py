@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Finish, Tool, run_call
@@ -56,8 +56,29 @@ from .models import (
 from .search import build_prisma, over_search_budget
 
 SCREEN = ActionType(name="hypothesis.screen", group=ActionGroup.content_judgment)
-#: The activity event of the screening's progress: one each time a batch of records is stored.
+#: The activity event of the screening's progress: one each time a batch of records is stored, and
+#: at least every ``progress_seconds`` while the abstracts are looked up or a batch is out.
 SCREEN_PROGRESS = f"{ENGINE_KEY}.screen_progress"
+
+T = TypeVar("T")
+
+
+async def _beating(ctx: Any, work: Awaitable[T], beat: Callable[[], None]) -> T:
+    """Await ``work``, calling ``beat`` every ``progress_seconds`` while it runs: one lookup or
+    one batch can take minutes, and the researcher hears how far the screening is meanwhile. A
+    cancelled wait cancels ``work``."""
+    task = asyncio.ensure_future(work)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=ctx.settings.progress_seconds)
+            if done:
+                return task.result()
+            beat()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
 
 #: The reasons a screener may give. Code alone excludes a retracted record.
 REASONS = [reason.value for reason in ExclusionReason if reason is not ExclusionReason.retracted]
@@ -403,7 +424,17 @@ async def _screen(
     blank = [r for r in live if not r.abstract.strip() and r.doi]
     found: dict[str, str] = {}
     if blank:
-        report = await literature(ctx).lookup([r.doi for r in blank])
+
+        def looking_up() -> None:
+            ctx.emit(
+                SCREEN_PROGRESS,
+                {"done": 0, "total": len(todo), "running": 0, "looking_up": len(blank)},
+                summary=f"screening: looking up the abstracts of {len(blank)} records by DOI",
+            )
+
+        looking_up()
+        lookup = literature(ctx).lookup([r.doi for r in blank])
+        report = await _beating(ctx, lookup, looking_up)
         found = _abstracts_by_doi(blank, report.papers)
     if found:
         todo = [
@@ -572,30 +603,23 @@ async def _screen(
             store(batch)
             progress()
 
-    async def heartbeat() -> None:
-        # one batch is two or three screeners in a row; the researcher hears how far it is
-        # while the first batches are still out
-        while True:
-            await asyncio.sleep(ctx.settings.progress_seconds)
-            if running:
-                progress()
+    def beat() -> None:
+        # one batch is two or three screeners in a row
+        if running:
+            progress()
 
     jobs = [
         asyncio.ensure_future(worker(stem, n, batch))
         for stem, group in (("screen-first", judged), ("screen-title", titled))
         for n, batch in enumerate(_batches(group, size), start=1)
     ]
-    beat = asyncio.ensure_future(heartbeat())
     try:
-        await asyncio.gather(*jobs)
+        await _beating(ctx, asyncio.gather(*jobs), beat)
     except BaseException:
         for job in jobs:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
         raise
-    finally:
-        beat.cancel()
-        await asyncio.gather(beat, return_exceptions=True)
     if failures:
         return ended(failures[0])
 

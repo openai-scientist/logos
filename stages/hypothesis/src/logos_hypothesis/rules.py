@@ -279,7 +279,7 @@ ENGINE = (
         "student_claim:student_hypothesis",
     ),
     Rule(
-        "stores each pair that clears the false discovery rate as a hypothesis with basis data",
+        "each pair that clears the false discovery rate and no hypothesis claims yet",
         "exploration:candidates",
     ),
     Rule("You cannot give basis data yourself", "hypotheses:trace_problems"),

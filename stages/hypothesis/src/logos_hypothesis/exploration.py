@@ -1,5 +1,6 @@
 """The exploration of the table: code reads the outcome relations of the rows the dataset stage set
-aside for exploration, once, before the agent proposes anything.
+aside for exploration, once, and stores the pairs that clear it after the agent has proposed, on
+the pairs no hypothesis claims yet.
 
 Which rows. The ``rows`` argument of a scan is built here and always names the exploration part, so
 this stage has no way to ask for a confirmation or a reserve row; the table operation refuses any
@@ -37,6 +38,7 @@ from logos_hypothesis.evidence.evidence_map import cell_for_columns, contributio
 from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.falsification import falsification, sesoi_suggestion
 from logos_hypothesis.hypotheses import (
+    _WRITTEN_BY_CODE,
     DATA,
     EXPLORATION_SCANS,
     _cell,
@@ -414,9 +416,12 @@ class _NoArgs(BaseModel):
 
 
 def data_call(ws: Workspace) -> tuple[str, BaseModel] | None:
-    """The call that stores the hypotheses from the scan, once the evidence map exists and before
-    the agent proposes; it runs once."""
+    """The call that stores the hypotheses from the scan, once the agent has proposed one of its
+    own; it runs once and fills only the pairs no hypothesis claims yet, so a pair the literature
+    covers keeps the agent's hypothesis with its cards."""
     if ws.get("evidence_map") is None or ws.get(RECORDED) is not None:
+        return None
+    if not any(h.get("origin") not in _WRITTEN_BY_CODE for h in _hypotheses(ws)):
         return None
     scan = _answered(ws)
     return (RECORD_TOOL, _NoArgs()) if scan is not None and candidates(scan) else None

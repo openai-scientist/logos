@@ -318,10 +318,11 @@ gaps.
   the other hypotheses beside it, and list its two columns in concepts of the protocol so that it
   sits on a cell of the map. It cites no card, so it fails the checks that need one; such a check
   never removes it, and the failed check stays a known gap on its record.
-  Code scans the rows the dataset stage set aside for exploration and stores each pair that clears
-  the false discovery rate as a hypothesis with basis data and origin data, before you propose;
-  you do not write, change or drop one. You cannot give basis data yourself. The object
-  "exploration_scans" shows the rank and direction of each such pair, never its size.
+  Code scans the rows the dataset stage set aside for exploration and, after you propose, stores
+  each pair that clears the false discovery rate and no hypothesis claims yet as a hypothesis with
+  basis data and origin data; you do not write, change or drop one. You cannot give basis data
+  yourself. The object "exploration_scans" shows the rank and direction of each such pair, never
+  its size.
   Code sets the id, the claim key, the falsification, the contribution type, the smallest effect
   of interest and the prior effect range. A cell
   groups several columns: cite only cards whose effect is about your own exposure and outcome
@@ -500,10 +501,25 @@ def _stopping_limit(ws: Workspace) -> str:
     )
 
 
-def _hypotheses_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
-    """The call code makes before the agent proposes: the student's claim first, so it takes the
-    first id, then the hypotheses from the exploration scan."""
-    return claim_call(ws) or exploration.data_call(ws)
+def _review_settled(ws: Workspace) -> bool:
+    """Whether every item of the literature review is met or out of reach of any repair. While
+    one is red its repair can search, screen and map again, which changes the cells and the cards
+    the hypotheses stand on."""
+    for item in CONTRACT:
+        if item.outcome == REVIEW:
+            result = item.check(ws)
+            if not (result.ok or result.not_applicable):
+                return False
+    return True
+
+
+def _set_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
+    """The calls code makes once the agent has proposed and the literature review is settled: the
+    hypotheses from the exploration scan on the pairs still free, then the choice of the set. The
+    researcher is asked about the set only on the evidence it will be handed over with."""
+    if not _review_settled(ws):
+        return None
+    return exploration.data_call(ws) or selection_call(ws)
 
 
 #: The items of the literature review: one repair task owns them, so a red item whose repair needs
@@ -586,14 +602,14 @@ CONTRACT = [
         "hypotheses",
         "hypotheses",
         check_hypotheses,
-        by_code=_hypotheses_by_code,
+        by_code=claim_call,
         label="the hypotheses",
     ),
     ContractItem(
         "selected_set",
         "selected_set",
         check_selected_set,
-        by_code=selection_call,
+        by_code=_set_by_code,
         label="the choice of hypotheses",
     ),
 ]

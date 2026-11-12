@@ -47,6 +47,12 @@ class CircuitBreaker:
     def state(self) -> str:
         return self._state
 
+    @property
+    def blocks(self) -> bool:
+        """Open and still cooling down: a request now would fail at once. Unlike :meth:`allow` it
+        never moves the breaker to half-open."""
+        return self._state == "open" and time.monotonic() - self._opened_at < self._cooldown
+
     def allow(self) -> bool:
         if self._state == "closed":
             return True
