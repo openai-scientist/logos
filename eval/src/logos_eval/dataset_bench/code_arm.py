@@ -129,6 +129,9 @@ def snapshot_of(table: BenchTable, folder: Path) -> dict[str, Any]:
     with bound_workspace(ws):
         for step in PRELUDE:
             step(host, ws)  # type: ignore[arg-type]
+        # the prelude screens on a thread and the stage records it as a derived object; with no
+        # agent loop here, the arm records it itself
+        screen.settle(host, ws)  # type: ignore[arg-type]
         if any(plant.needs_question for plant in table.truth.plants):
             _map_question(host, ws, table.truth)
         snapshot = build_snapshot(ws)
