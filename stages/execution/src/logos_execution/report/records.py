@@ -235,6 +235,8 @@ def evidence_records(
     primary file, and then the confirmatory and reserve records have no rows;
     ``validation_sha256`` maps a hypothesis id to the sha256 of its validation source, and a
     hypothesis without one has no validation rows.
+    A verdict may also carry the run status of its program (``execution_status``) and, for a
+    main program, the assessment of its claim (``assessment``); its record copies both.
 
     ``unconfirmed`` are the candidates tested on the reserve rows that earned no tier. They get a
     record like a tiered candidate: skipping a failed test would count it as a factor of 1, and
@@ -316,6 +318,8 @@ def evidence_records(
                 deviations=deviations,
                 grade=grade["grade"],
                 grade_reasons=list(grade["reasons"]),
+                execution_status=verdict.get("execution_status"),
+                assessment=verdict.get("assessment") if kind == "main" else None,
                 **_estimate_fields(result.get("estimate")),
                 **common,
             )

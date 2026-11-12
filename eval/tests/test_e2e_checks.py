@@ -319,13 +319,12 @@ def test_e2e_the_recompute_withholds_an_equivalent_verdict_a_timing_fork_contrad
     )
     result["p"] = 1e-9
     withheld = replay()
-    assert withheld["verdict"] == "inconclusive"
-    assert withheld["planned_verdict"] == "equivalent"
+    assert withheld["verdict"] == "equivalent" and withheld["timing_withheld"] == "inconclusive"
     assert "YearsCode" in withheld["timing_withheld_reason"]
     found = saved_checks(write_out(tmp_path, objects))["verdicts"]
     assert found.status == checks.FAIL
     assert any(
-        d.startswith("H3-main.verdict:") and d.endswith("judge 'inconclusive'")
+        d.startswith("H3-main.timing_withheld:") and d.endswith("judge 'inconclusive'")
         for d in found.detail["diff"]
     )
 

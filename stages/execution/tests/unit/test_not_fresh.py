@@ -44,7 +44,12 @@ def shows_estimate(value, ws) -> bool:
 
 def judgement(ws) -> dict:
     return {
-        hid: {k: v for k, v in verdict.items() if k not in ("not_fresh", "certainty_cell")}
+        # the label acts on the claim assessment, as it acts on the grade
+        hid: {
+            k: v
+            for k, v in verdict.items()
+            if k not in ("not_fresh", "certainty_cell", "assessment")
+        }
         for hid, verdict in mains(ws).items()
     } | {"grades": ws.get("grades")}
 

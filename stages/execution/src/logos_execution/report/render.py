@@ -277,6 +277,20 @@ def _not_fresh_lines(verdict: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _layer_lines(verdict: dict[str, Any]) -> list[str]:
+    """The run status of the main program and the assessment of its claim, when code computed
+    them: the verdict reads the estimate alone, the assessment reads the verdict with the
+    validity conditions, the flags and the freshness of the rows."""
+    lines = []
+    if status := verdict.get("execution_status"):
+        code = f":{status['code']}" if status.get("code") else ""
+        lines.append(f"- Run status: {status['state']}{code}")
+    if found := verdict.get("assessment"):
+        codes = f" ({', '.join(found['codes'])})" if found.get("codes") else ""
+        lines.append(f"- Claim assessment: {found['value']}{codes}. {found['reason']}")
+    return lines
+
+
 def _hypothesis_lines(
     verdict: dict[str, Any],
     result: dict[str, Any],
@@ -297,6 +311,7 @@ def _hypothesis_lines(
         f"- Statement: {verdict['statement']}",
         f"- Gate: {verdict['gate']}. {verdict['reason']}",
         f"- Grade: {grade['grade']} (points: {fmt(grade['points'])})",
+        *_layer_lines(verdict),
         "",
     ]
     lines += _table(

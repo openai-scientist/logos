@@ -106,7 +106,7 @@ def test_an_unconfirmed_label_whose_fork_disagrees_costs_a_point(monkeypatch):
     # positive control: the same plan costs a point once the fork reaches another verdict
     _, base = judged(monkeypatch, s.SUPPORTED, timing_plan(True), fork=s.INCONCLUSIVE)
     verdict, got = judged(monkeypatch, s.SUPPORTED, timing_plan(), fork=s.INCONCLUSIVE)
-    assert verdict["planned_verdict"] == "supported" and verdict["verdict"] == "inconclusive"
+    assert verdict["verdict"] == "supported" and verdict["timing_withheld"] == "inconclusive"
     assert UNCONFIRMED_LABEL_REASON in got["reasons"]
     assert got["points"] == base["points"] - 1
     assert UNCONFIRMED_LABEL_NOTE not in got.get("notes", [])
