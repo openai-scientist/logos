@@ -1174,8 +1174,9 @@ BASIS_WORDS = {
     HypothesisBasis.data: "the exploration rows of the table",
 }
 MAP_WORDS = {
-    MapLabel.supported_prior: "prior studies agree",
-    MapLabel.contested: "prior studies disagree",
+    MapLabel.supported_prior: "at least half of the prior studies with a direction point the way "
+    "it expects",
+    MapLabel.contested: "the prior studies conflict, or fewer than half point the way it expects",
     MapLabel.no_prior: "no prior study",
     MapLabel.unmapped: "off the map",
 }
@@ -1205,7 +1206,8 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, family: int =
     if h.get("origin") == DATA:
         trace = h["exploration"]
         line += (
-            f" From exploration data: a scan of {trace['rows']} rows set aside for exploration "
+            f" From exploration data: a scan of all {trace['rows']} rows set aside for "
+            "exploration, complete or not, "
             f"tested {trace['pairs_tested']} column pairs and placed this one at rank "
             f"{trace['rank']}. It was chosen from the data, so only rows the scan did not read can "
             "confirm it."
