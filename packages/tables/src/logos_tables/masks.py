@@ -91,10 +91,7 @@ def _token_counts(
         if counts.empty:
             continue
         rest = cells[~cells.isin(["", *MISSING_TOKENS])].dropna()
-        if (
-            rest.empty
-            or numbers_of(rest).notna().mean() >= NUMERIC_COLUMN_SHARE
-        ):
+        if rest.empty or numbers_of(rest).notna().mean() >= NUMERIC_COLUMN_SHARE:
             continue
         found[str(column)] = {str(w): int(n) for w, n in counts.items()}
         doubts[str(column)] = [str(w) for w in counts.index if _may_be_answer(str(w), cells, rest)]

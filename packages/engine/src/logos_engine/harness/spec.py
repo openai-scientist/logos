@@ -205,6 +205,9 @@ class HarnessSpec:
     #: The objects code derives from other objects, again whenever those change (see
     #: ``derive.Derive``). A tool or a contract item names those it reads in its ``needs``.
     derives: Sequence[Derive] = ()
+    #: The derived objects every look of an agent (``read_object``, ``contract_status``) waits for,
+    #: because it may read what they write.
+    look_needs: tuple[str, ...] = ()
     #: The questions code puts to the researcher, each checked before it is asked and asked one
     #: at a time while the work that does not read its answer goes on (see
     #: ``questions.Question``).

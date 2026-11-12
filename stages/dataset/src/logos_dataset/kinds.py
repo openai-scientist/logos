@@ -20,9 +20,10 @@ from typing import Any
 
 from logos_contract.handoff_dataset import Finding, SensitivityRequest
 from logos_engine.harness import Actor, Workspace
+from logos_engine.harness.loop import wait_for_derived
 from logos_tables.recipe import RecipeStep
 
-from logos_dataset import derived
+from logos_dataset import derived, screen
 from logos_dataset.data.kind_library import BY_NAME, Kind, limits_of_kind
 from logos_dataset.data.recipe import REGISTRY
 from logos_dataset.workspace import (
@@ -187,6 +188,9 @@ def settle(ctx: Any, ws: Workspace) -> None:
         r.get("fix") == "applied" for r in records(ws).values()
     ):
         return
+    wait_for_derived(
+        (screen.DERIVED,)
+    )  # the steps and the checks they run write what a screening writes
     steps = derived.recipe_steps(ws)
     others = [s for s in steps if not str(s.check_id or "").startswith(CHECK_PREFIX)]
     ours = [s for s in steps if str(s.check_id or "").startswith(CHECK_PREFIX)]

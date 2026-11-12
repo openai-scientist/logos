@@ -275,9 +275,11 @@ def _read_documents(
         gaps += zip_gaps
     names = [v["name"] for v in (card or {}).get("variables", [])]
     records, unread = documents.stored(members, ctx.settings.document_max_chars, names)
-    put(ws, documents.DOCUMENTS, records, Actor.code)
     if gaps or unread:
         put(ws, "data_card", {**card, "gaps": [*card["gaps"], *gaps, *unread]}, Actor.code)
+    # the last write of the prelude to the card and the dictionary: the description of the columns
+    # reads the documents, so it starts only when the card is whole
+    put(ws, documents.DOCUMENTS, records, Actor.code)
 
 
 #: What stands in for an anomaly answer the output firewall withheld: no anomaly from it.
