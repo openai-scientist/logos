@@ -107,6 +107,23 @@ def test_the_dataset_stage_uses_the_harness_as_it_is_meant_to_be_used(monkeypatc
     assert _call_sites(ROOT / "stages" / "dataset" / "src") == DATASET_OPEN_CALLS
 
 
+def test_the_dataset_stage_declares_what_the_harness_runs_and_starts_no_pool_of_its_own(
+    monkeypatch,
+):
+    spec = _spec("dataset", monkeypatch)
+    assert spec is not None
+    # a derived object the harness computes, a budget it enforces, a fan-out it runs
+    assert {d.name for d in spec.derives} >= {"description", "screening"}
+    assert spec.budgets is not None and spec.budgets.stage_s and spec.budgets.call_s
+    assert all(c.timeout_s for c in spec.calls if c.name in ("describe", "draft_map"))
+    own = []
+    for path in sorted((ROOT / "stages" / "dataset" / "src").rglob("*.py")):
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if re.search(r"ThreadPoolExecutor|asyncio\.Semaphore|asyncio\.gather", text):
+            own.append(path.name)
+    assert own == []
+
+
 def _rule_concepts() -> list[str]:
     found = []
     for path in sorted(ROOT.glob("**/src/**/*.py")):
