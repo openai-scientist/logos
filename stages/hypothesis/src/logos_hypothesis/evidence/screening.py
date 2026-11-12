@@ -41,6 +41,7 @@ from pydantic import BaseModel, Field
 
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort
+from logos_hypothesis.names import ENGINE_KEY
 
 from .models import (
     ExclusionReason,
@@ -55,6 +56,8 @@ from .models import (
 from .search import build_prisma, over_search_budget
 
 SCREEN = ActionType(name="hypothesis.screen", group=ActionGroup.content_judgment)
+#: The activity event of the screening's progress: one each time a batch of records is stored.
+SCREEN_PROGRESS = f"{ENGINE_KEY}.screen_progress"
 
 #: The reasons a screener may give. Code alone excludes a retracted record.
 REASONS = [reason.value for reason in ExclusionReason if reason is not ExclusionReason.retracted]
@@ -555,6 +558,11 @@ async def _screen(
                 failures.append(failure)
                 return
             store(batch)
+            ctx.emit(
+                SCREEN_PROGRESS,
+                {"done": len(added), "total": len(todo)},
+                summary=f"screening: {len(added)} of {len(todo)} records",
+            )
 
     jobs = [
         asyncio.ensure_future(worker(stem, n, batch))

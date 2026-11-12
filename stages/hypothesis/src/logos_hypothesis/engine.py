@@ -39,6 +39,7 @@ from logos_hypothesis import __version__, exploration, inquiry, names, snapshot_
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.appraisal import (
     APPRAISE,
+    APPRAISE_PROGRESS,
     appraisal_tools,
     appraise_call,
     check_appraisal,
@@ -66,6 +67,7 @@ from logos_hypothesis.evidence.protocol import (
 )
 from logos_hypothesis.evidence.screening import (
     SCREEN,
+    SCREEN_PROGRESS,
     check_screening,
     not_screened_gaps,
     screen_call,
@@ -659,7 +661,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         before_item=inquiry.before_item,
         before_handoff=inquiry.before_handoff,
         guards=[*GUARDS, frozen_after_selection],
-        activity_types=[CARD_PROGRESS],
+        activity_types=[CARD_PROGRESS, SCREEN_PROGRESS, APPRAISE_PROGRESS],
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.HYPOTHESES_FILE, names.HYPOTHESES),

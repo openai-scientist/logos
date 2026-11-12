@@ -17,10 +17,13 @@ from logos_engine.harness import (
 from pydantic import BaseModel, ConfigDict, Field
 
 from logos_hypothesis.framing import RULE, frame_quotes, nonce_for
+from logos_hypothesis.names import ENGINE_KEY
 
 from .models import Appraisal, Card, Design, Protocol
 
 APPRAISE = ActionType(name="hypothesis.appraise", group=ActionGroup.content_judgment)
+#: The activity event of the appraisal's progress: one each time a batch of cards ends.
+APPRAISE_PROGRESS = f"{ENGINE_KEY}.appraise_progress"
 
 _SHOWN = 6
 
@@ -114,6 +117,12 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
             system=SYSTEM,
             task=task,
             finish=Finish(AppraisalBatch, check),
+        )
+        ended = start + len(ids)
+        ctx.emit(
+            APPRAISE_PROGRESS,
+            {"done": ended, "total": len(wanted)},
+            summary=f"appraisal: {ended} of {len(wanted)} cards",
         )
         if result.output is None:
             failed.append({"card_ids": ids, "reason": result.reason})
