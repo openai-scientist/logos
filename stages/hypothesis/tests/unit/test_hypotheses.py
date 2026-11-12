@@ -4,6 +4,7 @@ import copy
 import json
 import random
 import threading
+from dataclasses import replace
 from itertools import permutations
 from typing import Any
 
@@ -17,10 +18,12 @@ from logos_engine.context import Answer
 from logos_engine.harness import ActionPipeline, Actor, Outcome, Workspace, bound_workspace
 from logos_engine.harness.actions import DecisionEntry
 from logos_engine.harness.checkpoint import render
+from logos_engine.harness.contract import CheckResult
 from logos_engine.harness.journal import HarnessState, Journal
 from logos_engine.host import claim
 from logos_engine.testing import tool_reply
 
+from logos_hypothesis import engine
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.engine import CONTRACT
 from logos_hypothesis.evidence.claim_support import all_refuted, direction_against
@@ -1080,9 +1083,21 @@ def test_code_does_not_select_for_a_pool_that_is_still_short_or_after_the_resear
     assert selection_call(ws) is None
 
 
-def test_the_selected_set_item_lets_code_make_the_selection():
-    item = next(i for i in CONTRACT if i.key == "selected_set")
-    assert item.by_code is selection_call
+def test_the_selected_set_item_lets_code_make_the_selection_once_the_review_is_settled(
+    monkeypatch,
+):
+    ws = wide_workspace()
+    for pair in PAIRS[:4]:
+        propose_pair(ws, *pair)
+    expected = selection_call(ws)
+    assert expected is not None
+    settled = [
+        replace(i, check=lambda _ws: CheckResult(ok=True)) if i.outcome == engine.REVIEW else i
+        for i in CONTRACT
+    ]
+    monkeypatch.setattr(engine, "CONTRACT", settled)
+    item = next(i for i in settled if i.key == "selected_set")
+    assert item.by_code(ws) == expected
 
 
 def test_a_narrow_dictionary_caps_the_floor():
