@@ -501,9 +501,24 @@ def _stopping_limit(ws: Workspace) -> str:
     )
 
 
+def _review_settled(ws: Workspace) -> bool:
+    """Whether every item of the literature review is met or out of reach of any repair. While
+    one is red its repair can search, screen and map again, which changes the cells and the cards
+    the hypotheses stand on."""
+    for item in CONTRACT:
+        if item.outcome == REVIEW:
+            result = item.check(ws)
+            if not (result.ok or result.not_applicable):
+                return False
+    return True
+
+
 def _set_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
-    """The calls code makes once the agent has proposed: the hypotheses from the exploration scan
-    on the pairs still free, then the choice of the set."""
+    """The calls code makes once the agent has proposed and the literature review is settled: the
+    hypotheses from the exploration scan on the pairs still free, then the choice of the set. The
+    researcher is asked about the set only on the evidence it will be handed over with."""
+    if not _review_settled(ws):
+        return None
     return exploration.data_call(ws) or selection_call(ws)
 
 

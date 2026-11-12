@@ -2,14 +2,16 @@
 to the logged scan, and it says so to the researcher."""
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
 from logos_contract.handoff import ContributionType, HypothesisBasis, Origin
 from logos_contract.handoff_dataset import Timeline
 from logos_engine.harness import Actor, Workspace, bound_workspace
+from logos_engine.harness.contract import CheckResult
 
-from logos_hypothesis import snapshot_view
+from logos_hypothesis import engine, snapshot_view
 from logos_hypothesis.engine import CONTRACT
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, contribution_type
 from logos_hypothesis.evidence.rivals import distinguish
@@ -100,6 +102,24 @@ def test_the_scan_waits_for_the_agent_and_then_fills_only_the_pairs_still_free()
     written = [h for h in ws.get("hypotheses") if h["origin"] == DATA]
     assert [h["variables"]["exposure"] for h in written] == [[free]]
     assert ws.get(RECORDED)["already_claimed"] == [on_claimed["pair_key"]]
+
+
+def test_code_chooses_nothing_for_the_set_while_the_literature_review_can_still_change(
+    monkeypatch,
+):
+    exposure, _, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01))
+    proposed(ws)
+    assert data_call(ws)[0] == RECORD_TOOL
+    review = [item for item in CONTRACT if item.outcome == engine.REVIEW]
+    assert any(not item.check(ws).ok for item in review)  # this workspace has no search log
+    assert engine._set_by_code(ws) is None
+    settled = [
+        replace(item, check=lambda _ws: CheckResult(ok=True)) if item in review else item
+        for item in CONTRACT
+    ]
+    monkeypatch.setattr(engine, "CONTRACT", settled)
+    assert engine._set_by_code(ws)[0] == RECORD_TOOL
 
 
 def test_a_pair_that_clears_the_rate_becomes_a_hypothesis_with_its_trace():
