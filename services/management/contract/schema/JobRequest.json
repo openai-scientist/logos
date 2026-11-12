@@ -661,7 +661,8 @@
     "kind": {
       "enum": [
         "profile",
-        "table"
+        "table",
+        "describe"
       ],
       "title": "Kind",
       "type": "string"

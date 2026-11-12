@@ -372,17 +372,18 @@ async def _import_csv(
     version_id = uuid4()
     key = storage_key(project_id, dataset_id, version_id)
     fetched_at = datetime.now(UTC)
+    filename = _import_filename(body.source)
     handle = await _fetch_csv(
         request, db, gate, factory, project_id, principal, body.connection_id, saved, body.source
     )
     with handle:
         summary, stored = await store_csv(handle, store, key)
-        digest = await content_hash_of(handle, ".csv")
+        digest = await content_hash_of(handle, filename)
     details, audit = _import_source(body.connection_id, saved, body.source, fetched_at)
     return StoredCsv(
         version_id,
         key,
-        _import_filename(body.source),
+        filename,
         summary,
         stored,
         source_type="connection",

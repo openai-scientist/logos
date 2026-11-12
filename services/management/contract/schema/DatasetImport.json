@@ -34,6 +34,11 @@
       "title": "Filename",
       "type": "string"
     },
+    "licence_confirmed": {
+      "default": false,
+      "title": "Licence Confirmed",
+      "type": "boolean"
+    },
     "license": {
       "anyOf": [
         {
@@ -45,6 +50,19 @@
       ],
       "default": null,
       "title": "License"
+    },
+    "published_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Published Sha256"
     },
     "record_id": {
       "title": "Record Id",
