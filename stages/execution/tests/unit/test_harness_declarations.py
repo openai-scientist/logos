@@ -133,3 +133,53 @@ def test_a_good_answer_breaks_no_rule_and_each_fault_breaks_its_own_rule(done):
     assert answer_problems(
         subject.answer, subject.hypotheses, subject.records, subject.facts, subject.items
     ) == [p for _, p in interpret._found(subject)]
+
+
+#: What the stage still does outside the harness, each with its reason. A fix removes its line; a
+#: new violation fails the test.
+#: - A checkpoint has no topic label (``header``): the questions about a pinned action keep the
+#:   words they have, and a label changes what the researcher reads, which is a decision for the
+#:   stage's own upgrade of its questions.
+#: - A tool states no ``Hard rules`` block in its description: its checks refuse in code and answer
+#:   the agent with the reason; stating each rule in the description is a change of 12 prompts.
+OPEN_HEADERS = {
+    "execution.unseal",
+    "execution.rerun",
+    "execution.explore",
+    "execution.propose_candidate",
+    "execution.confirm_candidate",
+    "execution.post_hoc",
+    "execution.interpret",
+    "execution.redesign",
+    "execution.deviate",
+}
+OPEN_TOOLS_WITHOUT_RULES = 12
+
+
+def test_the_stage_leaves_exactly_the_violations_named_above(monkeypatch):
+    monkeypatch.setattr(engine, "to_engine_spec", lambda harness: harness)
+    spec = engine.build_spec()
+    no_header = {a for a, c in spec.checkpoints.items() if not 0 < len(c.header or "") <= 12}
+    assert no_header == OPEN_HEADERS
+    bare = [t.tool.name for t in spec.tools if "Hard rules" not in t.tool.description]
+    assert len(bare) == OPEN_TOOLS_WITHOUT_RULES, bare
+    assert spec.calls and all(c.rules and c.fallback for c in spec.calls)
+
+
+async def test_the_call_emits_its_event_and_a_span_with_its_milliseconds(done):
+    from logos_engine.harness import bound_workspace
+    from logos_engine.testing import ProbeCtx, tool_reply
+
+    _, ws = done
+    assert ws.get("interpretation") is None  # the call has not run in this workspace yet
+    model = ProbeCtx("execution", [tool_reply(("finish", _good(ws)))])
+    model.run_id = "span-run"
+    with bound_workspace(ws):
+        await interpret.interpret(model, ws)
+    spans = [e for e in model.events if e["type"] == "execution.span"]
+    assert [(s["kind"], s["name"], s["result"]) for s in spans] == [
+        ("call", "interpretation", "accepted")
+    ]
+    assert isinstance(spans[0]["ms"], int)
+    calls = [e for e in model.events if e["type"] == "execution.agent.call"]
+    assert calls and calls[0]["call"] == "interpretation" and calls[0]["check"] == "accepted"
