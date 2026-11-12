@@ -70,3 +70,10 @@ def test_the_suggestion_is_the_smallest_published_effect_at_most_the_conventiona
 def test_a_range_that_gives_no_threshold_records_the_limitation(found, word):
     made = sesoi_suggestion(found)
     assert made["value"] is None and word in made["limitation"]
+
+
+def test_only_a_causal_claim_names_an_effect():
+    association = falsification("> 0", ["Hours"], ["Score"])["text"]
+    assert "association of Hours with Score" in association and "effect of Hours" not in association
+    causal = falsification("> 0", ["Hours"], ["Score"], causal=True)["text"]
+    assert "the effect of Hours on Score" in causal

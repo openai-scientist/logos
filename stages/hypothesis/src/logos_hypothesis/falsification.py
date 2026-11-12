@@ -47,12 +47,18 @@ def falsification(
     exposure: list[str],
     outcome: list[str],
     sesoi: dict[str, Any] | None = None,
+    causal: bool = False,
 ) -> dict[str, Any]:
     """The result that would show the claim wrong: the text, the zone of the effect (a None end is
     open) and its unit. The threshold is the suggested smallest effect of interest; without one the
     zone stops at zero and the text names the margin the design stage sets. A claim of no effect
-    has no single zone, so its bounds are in ``within``."""
-    effect = f"the effect of {', '.join(exposure)} on {', '.join(outcome)}"
+    has no single zone, so its bounds are in ``within``. Only a causal claim names an effect; any
+    other names the association, so the words claim no more than the claim type."""
+    effect = (
+        f"the effect of {', '.join(exposure)} on {', '.join(outcome)}"
+        if causal
+        else f"the association of {', '.join(exposure)} with {', '.join(outcome)}"
+    )
     threshold = sesoi or {}
     value = threshold.get("value")
     if value is None:

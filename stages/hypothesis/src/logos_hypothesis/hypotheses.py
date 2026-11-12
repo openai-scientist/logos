@@ -878,6 +878,7 @@ def _draft(
             args.variables.exposure or [args.exposure],
             args.variables.outcome or [args.outcome],
             sesoi,
+            causal=args.claim_type == "causal",
         ),
         "confounders": [
             {
