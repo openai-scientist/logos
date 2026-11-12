@@ -206,6 +206,16 @@ class DatasetSettings(BaseModel):
     # largest public file offered as open and imported without an upload
     discover_max_bytes: int = Field(200_000_000, ge=1)
 
+    # the harness settings the stage runs with: the screening, the questions and the reads of one
+    # turn run beside each other; the stage ends its repairs at its time limit; code puts right an
+    # argument that differs from an allowed value only in case; a tool answer names the items it
+    # changed; a task after one that ran out starts from what that one left
+    concurrency: int = Field(2, ge=1, le=8)
+    enforce_budgets: bool = True
+    normalize_arguments: bool = True
+    push_progress: bool = True
+    continue_tasks: bool = True
+
     @model_validator(mode="after")
     def _parts_fit(self) -> Self:
         if self.exploration_fraction + self.reserve_fraction >= 1:

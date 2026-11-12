@@ -226,16 +226,19 @@ def settle(ctx: RunContext, ws: Workspace) -> dict[str, int]:
 
 def _screen(ctx: RunContext, ws: Workspace) -> None:
     """Record the screening of the prelude and do the one a change of the question, the outcome or
-    the recipe left due. The first description of the columns does not read the findings, so while
-    it is still to come the screening of the prelude is left to run beside it; the description
-    writes the dictionary, which makes this derived object due again."""
-    screen.settle(ctx, ws, may_wait=dictionary_call(ws) is not None)
+    the recipe left due. While the first description of the columns is still to come nothing is
+    recorded, so the description and the screening never write the data card together; the
+    screening of the prelude computes beside the description and the description writes the
+    dictionary, which makes this derived object due again."""
+    if dictionary_call(ws) is not None:
+        return  # the description of the columns is to come and writes the card: it makes this due
+    screen.settle(ctx, ws)
 
 
 #: The screening: it reads every object its inputs come from (the table the recipe leaves, the
 #: question map, the outcome, the checks, the split) and writes its findings itself.
 SCREENING = Derive(
-    "screening",
+    screen.DERIVED,
     (
         "sources",
         "columns",
