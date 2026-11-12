@@ -208,11 +208,16 @@ def knowledge_change(state: str, verdict: str, prediction: str = "> 0") -> tuple
 
 
 def confirmation_rows(snapshot: dict[str, Any] | None) -> int | None:
-    """The rows of the confirmation part the dataset stage published; ``None`` when it withheld
-    the counts or set no confirmation part."""
-    parts = ((snapshot or {}).get("split") or {}).get("parts") or {}
-    rows = parts.get("confirmation")
-    return int(rows) if isinstance(rows, int) and rows > 0 else None
+    """The rows of the confirmation part that the analysis can use: those complete on the columns
+    of the split (``sizes``) when the dataset stage published them, otherwise every row of the
+    part (``parts``); ``None`` when it withheld the counts or set no confirmation part. A row
+    with an empty cell of the claim adds nothing to its power."""
+    split = (snapshot or {}).get("split") or {}
+    for counts in (split.get("sizes") or {}, split.get("parts") or {}):
+        rows = counts.get("confirmation")
+        if isinstance(rows, int) and rows > 0:
+            return rows
+    return None
 
 
 def as_correlation(value: float, measure: str) -> float | None:
@@ -337,8 +342,8 @@ def line(found: Stakes) -> str:
     if found.mde is None:
         return ""
     text = (
-        f" Stakes: the {found.confirmation_rows} confirmation rows detect a correlation of "
-        f"{found.mde:.2g} or more at the corrected level"
+        f" Stakes: the {found.confirmation_rows} complete confirmation rows detect a correlation "
+        f"of {found.mde:.2g} or more at the corrected level"
     )
     if found.p_no_change is not None:
         text += f"; a result changes nothing known with a chance of {_percent(found.p_no_change)}"
