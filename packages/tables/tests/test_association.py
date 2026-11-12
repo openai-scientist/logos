@@ -4,10 +4,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from logos_contract.jobs import TableAsk, TableCall
 from pydantic import ValidationError
 
 from logos_tables.association import association_scan
 from logos_tables.dominance import EXPLORATION_ONLY
+from logos_tables.firewall import answer_screened
 from logos_tables.ops import OPS, exposure_scan
 from logos_tables.relations import UNKNOWN_COLUMN
 from logos_tables.split import PART_NAMES, split_labels
@@ -64,14 +66,40 @@ def test_the_effect_is_in_standard_deviations_of_the_outcome_and_of_a_numeric_ex
 
 
 def test_a_pair_that_cannot_be_fitted_is_skipped_and_counted():
-    frame = reference_table().assign(
-        const=1.0, word=["a", "b"] * (len(reference_table()) // 2), few=0.0
-    )
+    rows = len(reference_table())
+    frame = reference_table().assign(const=1.0, word=[f"w{i}" for i in range(rows)], few=0.0)
     frame.iloc[:4, frame.columns.get_loc("few")] = 1.0
     tests, skipped = scan(frame, exposures=["const", "word", "few", "absent", "age"])
     assert [t.exposure for t in tests if t.outcome == "pay"] == ["age"]
-    # const does not vary, word is text, few has an arm under min_cell, absent is not a column
+    # const does not vary, word has more levels than max_levels, few has an arm under min_cell,
+    # absent is not a column
     assert skipped == 8 and len(tests) == 2
+
+
+@pytest.mark.parametrize("case", ["independent", "clustered"])
+def test_an_exposure_of_labels_matches_the_f_test_of_statsmodels(case):
+    frame = reference_table()
+    tests, skipped = scan(
+        frame, exposures=["team"], cluster="unit" if case == "clustered" else None
+    )
+    expected = {t["outcome"]: t for t in REFERENCE["levels"][case]}
+    assert skipped == 0 and len(tests) == len(expected)
+    for test in tests:
+        want = expected[test.outcome]
+        assert (test.n, test.levels) == (want["n"], want["levels"])
+        assert test.estimate is None and test.se is None
+        assert test.statistic == pytest.approx(want["statistic"], rel=1e-8)
+        assert test.p_value == pytest.approx(want["p_value"], rel=1e-6, abs=1e-12)
+
+
+def test_an_exposure_of_labels_with_a_level_under_min_cell_or_too_many_levels_is_skipped():
+    frame = reference_table()
+    # positive control: the three levels each hold enough rows
+    assert len(scan(frame, exposures=["team"])[0]) == 2
+    rare = frame.copy()
+    rare.iloc[:3, rare.columns.get_loc("team")] = "rare"
+    assert scan(rare, exposures=["team"]) == ([], 2)
+    assert scan(frame, exposures=["team"], max_levels=2) == ([], 2)
 
 
 def test_too_few_complete_rows_skip_the_test():
@@ -205,3 +233,25 @@ def test_a_planted_binary_exposure_is_found_and_noise_is_not():
         0.5, abs=0.1
     )
     assert by_name["noise"].p_value > 0.01
+
+
+def _setting_in(part: str) -> pd.DataFrame:
+    """A table of text cells where ``y`` differs across three work settings in one part only."""
+    rng = np.random.default_rng(11)
+    rows = 3000
+    labels = split_labels(rows, SEED, FRACTIONS, None, None, [])
+    code = next(c for c, name in PART_NAMES.items() if name == part)
+    setting = rng.choice(["Remote", "Hybrid", "In-person"], rows)
+    y = rng.normal(size=rows) + 1.5 * (setting == "Remote") * (labels == code)
+    return pd.DataFrame({"setting": setting, "y": y}).astype(str).astype(object)
+
+
+def test_the_table_job_tests_an_exposure_of_labels_and_the_answer_passes_the_firewall():
+    args = {**_job_args("exploration"), "exposures": ["setting"]}
+    ask = TableAsk(filename="t.csv", calls=[TableCall(op="exposure_scan", args=args)])
+    (found,) = answer_screened(_setting_in("exploration"), ask)
+    (test,) = found["exposure_scan"]["tests"]
+    assert test["levels"] == 3 and test["estimate"] is None and test["p_value"] < 1e-6
+    # the same scan finds nothing when the difference sits in rows it may not read
+    (hidden,) = answer_screened(_setting_in("confirmation"), ask)
+    assert hidden["exposure_scan"]["tests"][0]["p_value"] > 0.01

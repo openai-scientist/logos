@@ -190,11 +190,12 @@ class _Impute(BaseModel):
 
 class _ExposureScan(BaseModel):
     outcomes: list[str]
-    exposures: list[str]  # numeric or two-valued (0 and 1) columns
+    exposures: list[str]  # numeric columns, or columns of labels tested by their levels
     adjust: dict[str, list[str]] = {}  # the covariates of each outcome; the same for every exposure
     cluster: str | None = None  # standard errors are clustered by the units of this column
     min_rows: int = Field(ge=3)  # complete rows a test needs
-    min_cell: int = Field(ge=1)  # rows an arm of a two-valued exposure needs
+    min_cell: int = Field(ge=1)  # rows an arm of a two-valued exposure or a level of labels needs
+    max_levels: int = Field(10, ge=2)  # an exposure of labels with more levels is skipped
 
 
 class _ExplorationScan(_ExposureScan):
@@ -571,7 +572,8 @@ def exposure_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     robust standard errors, see ``association``). An answer holds, for each test, the exposure
     and outcome names, the estimate as a size and a sign (``_signed``), its standard error, the
     two-sided p, the rows used and the size of the effect in standard deviations; and the number
-    of tests skipped. No row and no cell value of one row leaves."""
+    of tests skipped. A test of an exposure of labels has no estimate and no standard error (both
+    None), but its number of levels and its Wald F. No row and no cell value of one row leaves."""
     a = _ExposureScan.model_validate(args)
     tests, skipped = association_scan(
         frame,
@@ -581,6 +583,7 @@ def exposure_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
         cluster=a.cluster,
         min_rows=a.min_rows,
         min_cell=a.min_cell,
+        max_levels=a.max_levels,
     )
     return {
         "exposure_scan": {
@@ -588,11 +591,16 @@ def exposure_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
                 {
                     "exposure": t.exposure,
                     "outcome": t.outcome,
-                    "estimate": _signed(t.estimate),
+                    "estimate": None if t.estimate is None else _signed(t.estimate),
                     "se": t.se,
                     "p_value": t.p_value,
                     "n": t.n,
                     "effect": t.effect,
+                    **(
+                        {"levels": t.levels, "statistic": t.statistic}
+                        if t.levels is not None
+                        else {}
+                    ),
                 }
                 for t in tests
             ],
@@ -625,9 +633,15 @@ def exploration_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
 
 def _as_numbers(part: pd.DataFrame, a: _ExplorationScan) -> pd.DataFrame:
     """The rows with the outcomes and exposures read as numbers, since a file gives its cells as
-    text and a scan fits numbers. A cell that is no number is missing. A covariate is read as
-    numbers only when every filled cell of it is one; otherwise its levels are indicators."""
-    columns = {c: _numbers(part[c], []) for c in {*a.outcomes, *a.exposures}}
+    text and a scan fits numbers. A cell that is no number is missing. An exposure with no number
+    in any filled cell stays as its labels, which the scan tests by their levels. A covariate is
+    read as numbers only when every filled cell of it is one; otherwise its levels are
+    indicators."""
+    columns = {c: _numbers(part[c], []) for c in a.outcomes}
+    for exposure in a.exposures:
+        numbers = _numbers(part[exposure], [])
+        if numbers.notna().any() or part[exposure].notna().sum() == 0:
+            columns[exposure] = numbers
     for covariate in {c for names in a.adjust.values() for c in names}:
         numbers = _numbers(part[covariate], [])
         if numbers.notna().sum() == part[covariate].notna().sum():

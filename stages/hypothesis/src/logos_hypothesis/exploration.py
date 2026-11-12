@@ -267,6 +267,9 @@ def candidates(scan: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def direction(test: dict[str, Any]) -> str:
+    """The predicted direction of a pair; a test of the levels of labels has none: ``!= 0``."""
+    if test.get("estimate") is None:
+        return "!= 0"
     return "< 0" if test["estimate"]["negative"] else "> 0"
 
 

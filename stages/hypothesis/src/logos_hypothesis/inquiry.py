@@ -95,9 +95,10 @@ def _scan_note(scan: dict[str, Any] | None, prediction: str) -> tuple[str, str |
         return "; the run has no exploration rows to check it on", None
     if scan.get("status") != "answered" or not scan.get("tests"):
         return rivals.UNREAD, scan["scan_id"]
-    negative = scan["tests"][0]["estimate"]["negative"]
-    if prediction not in _DIRECTED:
+    estimate = scan["tests"][0].get("estimate")
+    if prediction not in _DIRECTED or estimate is None:  # a test of levels has no direction
         return "; the check ran on the exploration rows", scan["scan_id"]
+    negative = estimate["negative"]
     held = "held" if negative == _DIRECTED[prediction] else "turned"
     return f"; on the exploration rows the predicted direction {held} after adjusting", scan[
         "scan_id"
