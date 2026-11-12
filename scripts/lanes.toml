@@ -45,6 +45,7 @@ ignore = [
 "eval/fixtures/**" = ["logos-eval:tests", "logos-eval:tests/kits", "logos-eval:tests/rival", "logos-eval:tests/suite_v"]
 "eval/fixtures/so2025/**" = ["logos-contract:tests", "logos-analysis:tests", "logos-hypothesis:tests/flow", "logos-execution:tests/data"]
 "eval/kits/**" = ["logos-eval:tests", "logos-eval:tests/kits"]
+"stages/hypothesis/tests/fixtures/live/**" = ["logos-hypothesis:tests/unit", "logos-experiment-design:tests/contract"]
 "eval/recompute/**" = ["logos-eval:tests"]
 
 # One entry per workspace project. `roots` are composition roots (they import every feature):
