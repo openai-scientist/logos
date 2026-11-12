@@ -12,6 +12,7 @@ from logos_engine.harness import ActionPipeline, Workspace, work
 from logos_engine.harness.journal import HarnessState, Journal
 from logos_engine.harness.spec import to_engine_spec
 from logos_engine.harness.timing import emit_span, span, summarize
+from logos_engine.testing import EngineHarness, FakeLLMFactory
 
 from .test_outcomes import ALONE, UnitArgs, _ctx, _nothing, tool_reply
 from .toy_engine import TOY, TOY_SPEC_PRELUDE_ONLY, ScriptedLLM, ToyCtx
@@ -290,3 +291,19 @@ def _raises(ctx: Any, args: Any) -> Any:
 
 def test_a_stage_declares_its_span_event():
     assert f"{TOY.engine_key}.span" in to_engine_spec(TOY).activity_types
+
+
+async def test_the_start_of_a_stage_leaves_a_span_before_its_first_work(tmp_path):
+    """The seconds from the start of the run to its first step (the inputs fetched and checked) are
+    the stage's time too: they come first among the spans of the run."""
+    async with EngineHarness(
+        to_engine_spec(TOY_SPEC_PRELUDE_ONLY), tmp_path, client_factory=FakeLLMFactory()
+    ) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "published")
+        spans = [e.payload for e in h.platform.of_type("toy.span")]
+    assert [(s["kind"], s["name"]) for s in spans[:2]] == [
+        ("start", "stage_start"),
+        ("prelude", "_hello_from_code"),
+    ]
+    assert [s["name"] for s in spans].count("stage_start") == 1
