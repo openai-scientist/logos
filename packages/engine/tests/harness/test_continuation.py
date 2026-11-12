@@ -98,3 +98,30 @@ async def test_a_task_that_finished_leaves_no_continuation():
     await work(ctx, TOY, ws, ActionPipeline(ctx, ws, policy, "toy", [], lambda: None), journal)
     (note,) = journal.state.notes["greeting"]
     assert note.stopped == "" and note.written == {} and note.last_words == ""
+
+
+async def test_a_continuation_names_only_what_its_own_task_wrote():
+    from logos_engine.harness import CheckResult, ContractItem
+    from logos_engine.harness.derive import Derive
+
+    def loud(ctx: Any, ws: Workspace) -> Any:
+        greeting = ws.get("greeting")
+        return greeting["text"].upper() if greeting else "NONE"
+
+    spec = replace(
+        SLOW,
+        contract=[
+            *SLOW.contract,
+            ContractItem("loud", "loud", lambda ws: CheckResult(True), needs=("loud",)),
+        ],
+        derives=[Derive("loud", ("greeting",), loud)],
+    )
+    ctx = ToyCtx(REPLIES, budget=100_000)
+    ctx.settings = HarnessSettings(enforce_budgets=True, item_max_attempts=2, continue_tasks=True)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    ws = Workspace(ctx, journal)
+    policy = PermissionPolicy(presets={"toy": Preset.milestones}, presence=Presence.present)
+    await work(ctx, spec, ws, ActionPipeline(ctx, ws, policy, "toy", [], lambda: None), journal)
+    assert len(ws.history("loud")) > 1  # the derived object was computed again after the task
+    # the object derived from the greeting was written by code, not by the task
+    assert journal.state.notes["greeting"][0].written == {"greeting": 1}

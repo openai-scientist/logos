@@ -8,7 +8,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial
@@ -43,6 +43,7 @@ from .contract import (
     ItemState,
     ItemStatus,
     Workspace,
+    current_unit,
     evaluate,
 )
 from .derive import Derivations, bound_derivations, current_derivations
@@ -313,7 +314,10 @@ def _wrapped(
         box: list[Any] = []
 
         async def do() -> None:
-            result = await _call(ht.tool, ctx, args)
+            # the objects the tool declares are not written by an answer while it runs
+            held = current_questions()
+            async with held.writing(ht.writes) if held is not None else nullcontext():
+                result = await _call(ht.tool, ctx, args)
             box.append(result)
             if isinstance(result, dict) and "error" in result:
                 raise ToolRefused(str(result["error"]))
@@ -407,8 +411,8 @@ def later_question(
     record: Mapping[str, Any],
 ) -> Question:
     """The question about a call answered later: its inbox words with approve first; the
-    answer takes the question out of the inbox and runs the call as it was made, through the
-    pipeline, only when it approves."""
+    answer runs the call as it was made, through the pipeline, only when it approves, and then
+    takes the question out of the inbox."""
     checkpoint = pipeline.checkpoint(action.name)
     header = checkpoint.header if checkpoint is not None and checkpoint.header else LATER_HEADER
 
@@ -419,7 +423,6 @@ def later_question(
         return Ask(header, item.question, tuple(FRAMED_OPTIONS), APPROVE, LATER_WHY)
 
     async def on_answer(ws: Workspace, answer: Any) -> None:
-        pipeline.resolve(item_id)
         plain = dict(record["args"])
         # the agent's call was parsed as the agent loop parses it: a raw schema gives a dict
         model = ht.tool.args
@@ -441,6 +444,9 @@ def later_question(
             text=ht.describe(args) if ht.describe is not None else None,
             answer=answer,
         )
+        # only now: a stop while the approved call runs leaves the question in the inbox, so a
+        # rerun puts it again and the call runs, instead of handing its item back to the agent
+        pipeline.resolve(item_id)
 
     return Question(f"later:{item_id}", build, on_answer, feeds=tuple(ht.writes))
 
@@ -1258,41 +1264,48 @@ async def _repairs(
                 if outcome
                 else _builtins(spec, ws, gave_up, members[0])
             )
-            result = await run_agent(
-                ctx,
-                f"repair-{key}",
-                key=f"repair-{key}-{pending['attempt']}",
-                role="stage",
-                system=spec.system_prompt,
-                task=pending["task"],
-                frame_results=True,
-                tools=[*wrapped_now(), *builtins],
-                finish=Finish(
-                    Repaired,
-                    _accepted(spec, scope, ws, gave_up, pipeline, entries_before, coded),
-                ),
-                limits=AgentLimits(
-                    max_turns=pending.get("max_turns", spec.repair_turns),
-                    max_tokens=pending["max_tokens"],
-                ),
-                time_limit_s=budgets.task_s if budgets is not None else None,
-                clock=clock.active_s,
-                parallel_reads=concurrency > 1,
-            )
-            spent = max(0, ctx.budget.used - pending["used_before"])
-            called = {c.tool for c in result.trace.calls} - {*BUILTIN_TOOLS, "finish"}
-            # the state takes the end of the task as one change, after the contract is checked
-            status = dict(status)
-            if outcome is None:
-                before = status[key]
-                status[key] = before.model_copy(
-                    update={"spent_tokens": before.spent_tokens + spent}
+            # the task's puts, and those of the work its tools deferred, carry its own unit: its
+            # continuation names only what it wrote, not an object derived or an answer beside it
+            unit = f"repair-{key}-{pending['attempt']}"
+            unit_token = current_unit.set(unit)
+            try:
+                result = await run_agent(
+                    ctx,
+                    f"repair-{key}",
+                    key=unit,
+                    role="stage",
+                    system=spec.system_prompt,
+                    task=pending["task"],
+                    frame_results=True,
+                    tools=[*wrapped_now(), *builtins],
+                    finish=Finish(
+                        Repaired,
+                        _accepted(spec, scope, ws, gave_up, pipeline, entries_before, coded),
+                    ),
+                    limits=AgentLimits(
+                        max_turns=pending.get("max_turns", spec.repair_turns),
+                        max_tokens=pending["max_tokens"],
+                    ),
+                    time_limit_s=budgets.task_s if budgets is not None else None,
+                    clock=clock.active_s,
+                    parallel_reads=concurrency > 1,
                 )
-                spent_so_far, limit = status[key].spent_tokens, allowance
-            else:
-                spent_so_far = state.spent.get(key, 0) + spent
-                limit = _outcome_allowance(ctx, allowance, len(members))
-            status = await settled_refresh(ctx, spec, ws, status, state.limited)
+                spent = max(0, ctx.budget.used - pending["used_before"])
+                called = {c.tool for c in result.trace.calls} - {*BUILTIN_TOOLS, "finish"}
+                # the state takes the end of the task as one change, after the contract is checked
+                status = dict(status)
+                if outcome is None:
+                    before = status[key]
+                    status[key] = before.model_copy(
+                        update={"spent_tokens": before.spent_tokens + spent}
+                    )
+                    spent_so_far, limit = status[key].spent_tokens, allowance
+                else:
+                    spent_so_far = state.spent.get(key, 0) + spent
+                    limit = _outcome_allowance(ctx, allowance, len(members))
+                status = await settled_refresh(ctx, spec, ws, status, state.limited)
+            finally:
+                current_unit.reset(unit_token)
             red_after = [m for m in scope if status[m.key].state is ItemState.red]
             note = _note(
                 pending["attempt"],
@@ -1305,6 +1318,7 @@ async def _repairs(
                 result,
                 ws,
                 pending.get("versions"),
+                unit,
             )
             queued = sorted(
                 {
@@ -1519,11 +1533,12 @@ def _note(
     result: Any,
     ws: Workspace | None = None,
     versions: Mapping[str, int] | None = None,
+    unit: str | None = None,
 ) -> AttemptNote:
     """What one finished repair task did, for the next task of its item or outcome. A task that
     ended on its turns, its time or for want of progress also leaves its continuation: what it
-    wrote (``versions`` holds the version of each object when it started), the calls refused,
-    its last words and the items still red."""
+    wrote (``versions`` holds the version of each object when it started; only the versions put
+    under ``unit``, its own, count), the calls refused, its last words and the items still red."""
     finish = result.output.note if result.output is not None else ""
     if outcome is None:
         state_after, reason_after = status[key].state.value, status[key].reason
@@ -1541,11 +1556,12 @@ def _note(
     )
     if result.stopped not in CONTINUE_ON or ws is None:
         return note
-    written = {
-        name: len(ws.history(name))
-        for name in ws.names()
-        if versions is not None and len(ws.history(name)) > versions.get(name, 0)
-    }
+    written: dict[str, int] = {}
+    for name in ws.names():
+        start = versions.get(name, 0) if versions is not None else len(ws.history(name))
+        mine = [v for v in ws.history(name)[start:] if ws.unit_of(name, v) == unit]
+        if mine:
+            written[name] = mine[-1]
     refused = [c for c in result.trace.calls if not c.ok and c.tool != "finish"]
     return note.model_copy(
         update={

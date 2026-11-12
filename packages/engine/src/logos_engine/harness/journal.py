@@ -66,6 +66,9 @@ class HarnessState(BaseModel):
     status: dict[str, ItemStatus] = Field(default_factory=dict)
     entries: list[DecisionEntry] = Field(default_factory=list)
     inbox: list[InboxItem] = Field(default_factory=list)
+    #: The number of the latest inbox item: an answered item leaves the inbox, so the next id
+    #: counts on from here and never names an item twice.
+    inbox_issued: int = 0
     prelude_done: bool = False
     #: Tokens one contract item may spend, fixed when the step first starts.
     allowance: int | None = None

@@ -22,6 +22,7 @@ from logos_engine.harness import (
     Outcome,
     Question,
     Workspace,
+    current_workspace,
 )
 from logos_engine.harness import work as run_work
 from logos_engine.harness.journal import HarnessState, Journal
@@ -301,3 +302,117 @@ async def test_a_call_answered_later_that_the_researcher_refuses_does_not_run():
     assert ws.get("selection") is None
     last = [e for e in pipeline.entries() if e.action == SELECT_SET.name][-1]
     assert last.outcome is Outcome.refused and last.typed == "not a"
+
+
+async def test_an_inbox_id_is_never_given_twice_across_an_answer_and_a_restart():
+    ctx = Researcher([])
+    journal = Journal(ctx, HarnessState(), persist=False)
+    policy = PermissionPolicy(presets={"toy": Preset.milestones}, presence=Presence.present)
+    items: list[Any] = []
+
+    async def nothing() -> None:
+        return None
+
+    async def queue(pipeline: ActionPipeline) -> None:
+        outcome = await pipeline.submit(
+            SELECT_SET, {"ids": ["a"]}, Actor.agent, nothing, later=True, on_queued=items.append
+        )
+        assert outcome is Outcome.queued
+
+    first = ActionPipeline(ctx, Workspace(ctx, journal), policy, "toy", [], lambda: None, journal)
+    await queue(first)
+    first.resolve(items[-1].id)  # the researcher answered: the inbox is empty again
+    await queue(first)
+    first.resolve(items[-1].id)
+    restarted = Journal(ctx, journal.state.model_copy(deep=True), persist=False)
+    second = ActionPipeline(
+        ctx, Workspace(ctx, restarted), policy, "toy", [], lambda: None, restarted
+    )
+    await queue(second)
+    assert [item.id for item in items] == ["toy-inbox-1", "toy-inbox-2", "toy-inbox-3"]
+
+
+class _Paused(BaseException):
+    """A stop of the step in the middle of a tool, as a pause cancels it."""
+
+
+async def test_a_stop_while_an_approved_call_runs_leaves_its_question_to_be_answered_again():
+    stops = [True]
+
+    def select_once_stopped(ctx: Any, args: Any) -> dict[str, Any]:
+        if stops and stops.pop():
+            raise _Paused
+        return select_set_tool.run(ctx, args)
+
+    tool = HarnessTool(
+        replace(select_set_tool, run=select_once_stopped),
+        SELECT_SET.name,
+        writes=("selection",),
+        answer_later=True,
+    )
+    spec = replace(TOY_WITH_PINNED, tools=[*TOY.tools, tool])
+    ctx = Researcher(PINNED_REPLIES)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    ws = Workspace(ctx, journal)
+    with pytest.raises(_Paused):
+        await run_work(ctx, spec, ws, _pipeline_with(ctx, ws, journal), journal)
+    assert ws.get("selection") is None
+    again = Researcher(PINNED_REPLIES)
+    resumed = Journal(again, journal.state.model_copy(deep=True), persist=False)
+    ws = Workspace(again, resumed)
+    pipeline = _pipeline_with(again, ws, resumed)
+    await run_work(again, spec, ws, pipeline, resumed)
+    # the approval was not lost: the question was put again and the approved call ran
+    assert len(again.asked) == 1
+    assert ws.get("selection") == {"ids": ["a"]}
+    assert [i for i in pipeline.inbox() if i.kind.value == "question"] == []
+
+
+def _pipeline_with(ctx, ws, journal):
+    policy = PermissionPolicy(presets={"toy": Preset.milestones}, presence=Presence.present)
+    return ActionPipeline(ctx, ws, policy, "toy", [], lambda: None, journal)
+
+
+async def _answer_inside_the_tool(declared: tuple[str, ...]) -> bool:
+    """True when the answer wrote ``note`` while the agent's tool, which writes it too and
+    declares ``declared``, was running."""
+    import threading
+    import time
+
+    from logos_engine import Tool
+
+    from .toy_engine import SET_GREETING, GreetingArgs
+
+    started = threading.Event()
+    times: dict[str, float] = {}
+
+    def slow_greeting(ctx: Any, args: GreetingArgs) -> dict[str, Any]:
+        times["tool_start"] = time.monotonic()
+        started.set()
+        time.sleep(0.3)
+        ws = current_workspace()
+        ws.put("note", {"by": "agent"}, Actor.agent)
+        ws.put("greeting", {"text": args.text}, Actor.agent)
+        times["tool_end"] = time.monotonic()
+        return {"ok": True}
+
+    def write_note(ws: Workspace, answer: Answer) -> None:
+        times["answer"] = time.monotonic()
+        ws.put("note", {"by": "researcher"}, Actor.user)
+
+    tool = HarnessTool(
+        Tool("set_greeting", "Set it.", GreetingArgs, slow_greeting),
+        SET_GREETING.name,
+        writes=declared,
+    )
+    question = Question("note", lambda ws: GOOD, write_note, feeds=("note",))
+    ctx = Researcher(GOOD_REPLIES, answer_when=started.is_set)
+    ctx.settings = HarnessSettings(concurrency=2)
+    await _work(ctx, replace(TOY, tools=[tool], questions=[question]))
+    return times["tool_start"] < times["answer"] < times["tool_end"]
+
+
+async def test_an_answer_never_writes_an_object_while_a_tool_of_the_agent_writes_it():
+    assert not await _answer_inside_the_tool(("greeting", "note"))
+    # the control: a tool that does not declare the object is not held back by the answer
+    assert await _answer_inside_the_tool(("greeting",))

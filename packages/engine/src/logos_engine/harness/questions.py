@@ -37,8 +37,8 @@ import inspect
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -210,6 +210,7 @@ class Questions:
         self._rewording: dict[str, tuple[str, asyncio.Task[Ask]]] = {}
         self._open: str | None = None
         self._lock = asyncio.Lock()  # one question at the gate at a time
+        self._objects: dict[str, asyncio.Lock] = {}  # one writer of an object at a time
         self._wake = asyncio.Event()
         self._serving: asyncio.Task[None] | None = None
         self._stop_watch: Callable[[], None] | None = None
@@ -227,6 +228,16 @@ class Questions:
 
     def answered(self, key: str) -> bool:
         return key in self.journal.state.answered
+
+    @asynccontextmanager
+    async def writing(self, names: Iterable[str]) -> AsyncIterator[None]:
+        """Hold the objects ``names`` while one writer writes them: an answer and a tool of the
+        agent that write one object never run at once. Taken in name order, so two writers never
+        wait for each other."""
+        async with AsyncExitStack() as held:
+            for name in sorted(set(names)):
+                await held.enter_async_context(self._objects.setdefault(name, asyncio.Lock()))
+            yield
 
     def _ready(self) -> list[tuple[Question, Ask]]:
         """The questions that can be asked now, in the order they are asked."""
@@ -324,10 +335,11 @@ class Questions:
                 )
                 token = current_unit.set(f"question:{question.key}")
                 try:
-                    if inspect.iscoroutinefunction(question.on_answer):
-                        await question.on_answer(self._ws, answer)
-                    else:
-                        await asyncio.to_thread(question.on_answer, self._ws, answer)
+                    async with self.writing(question.feeds):
+                        if inspect.iscoroutinefunction(question.on_answer):
+                            await question.on_answer(self._ws, answer)
+                        else:
+                            await asyncio.to_thread(question.on_answer, self._ws, answer)
                 finally:
                     current_unit.reset(token)
                 with self.journal.changing() as state:

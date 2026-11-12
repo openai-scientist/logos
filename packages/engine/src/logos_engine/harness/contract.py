@@ -108,6 +108,10 @@ class Workspace:
     def history(self, name: str) -> list[int]:
         return list(range(1, len(self._versions.get(name, [])) + 1))
 
+    def unit_of(self, name: str, version: int) -> str | None:
+        """The scheduled unit that put this version of ``name``; ``None`` when no unit did."""
+        return self._units.get(name, {}).get(str(version))
+
     def versions(self, name: str) -> list[Any]:
         """Every version of ``name``, oldest first."""
         return list(self._versions.get(name, []))

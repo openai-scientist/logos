@@ -244,6 +244,7 @@ class ActionPipeline:
         self._content_limit = content_limit
         self._entries: list[DecisionEntry] = journal.state.entries if journal else []
         self._inbox: list[InboxItem] = journal.state.inbox if journal else []
+        self._issued = journal.state.inbox_issued if journal else 0
         self._owners: dict[int, object] = {}  # entry index to the ``entry_owner`` that made it
 
     @property
@@ -658,10 +659,14 @@ class ActionPipeline:
             self._journal.save()
 
     def _next_id(self) -> str:
-        # an answered question leaves the inbox, so the next id counts past the highest one
-        numbers = [len(self._inbox)]
+        # an answered question leaves the inbox, so the count is kept, never read back from it;
+        # the items in the inbox still count for a state saved before the count was kept
+        numbers = [self._issued, len(self._inbox)]
         numbers += [int(n) for i in self._inbox if (n := i.id.rpartition("-")[2]).isdigit()]
-        return f"{self._stage_key}-inbox-{max(numbers) + 1}"
+        self._issued = max(numbers) + 1
+        if self._journal is not None:
+            self._journal.state.inbox_issued = self._issued
+        return f"{self._stage_key}-inbox-{self._issued}"
 
     def _publish(self, item: InboxItem) -> None:
         self._inbox.append(item)
