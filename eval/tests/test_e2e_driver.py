@@ -528,7 +528,7 @@ def test_e2e_margin_question_is_answered_no_value_in_mind_not_an_empty_typed_ans
 def _pinned(words: str) -> dict[str, Any]:
     return {
         "kind": "question",
-        "prompt": f"{words}.\nWhy: it matters.",
+        "prompt": f"Decision: {words}.\nWhy: it matters.",
         "options": [{"option_id": "approve"}, {"option_id": "reject"}, {"option_id": "other"}],
         "default_option_id": "approve",
     }
