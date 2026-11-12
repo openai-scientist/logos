@@ -827,8 +827,8 @@ async def test_a_hypothesis_whose_only_quote_contradicts_it_is_not_a_replication
 
 
 async def test_a_scan_of_the_exploration_rows_reaches_the_set_with_its_trace(tmp_path, monkeypatch):
-    """Code reads the exploration rows in the prelude and writes the pair that clears the rate as
-    the first hypothesis, with origin data, before the agent proposes."""
+    """Code reads the exploration rows in the prelude and, once the agent has proposed, writes the
+    pair that clears the rate and no proposal claims as a hypothesis with origin data."""
     with_exploration = assessed_snapshot()
     with_exploration["split"]["fractions"] = {
         "exploration": 0.3,
@@ -864,14 +864,16 @@ async def test_a_scan_of_the_exploration_rows_reaches_the_set_with_its_trace(tmp
         files = uploaded(h)
         (args,) = asked
         assert args["rows"]["parts"] == ["exploration"]
-        first = HypothesisSet.model_validate(files["hypothesis_set.json"][1]).hypotheses[0]
-        assert first.origin.value == "data" and first.basis.value == "data"
+        stored = HypothesisSet.model_validate(files["hypothesis_set.json"][1]).hypotheses
+        assert stored[0].origin.value != "data"  # the agent proposed first
+        (first,) = [h for h in stored if h.origin.value == "data"]
+        assert first.basis.value == "data"
         assert (first.exposure, first.outcome) == (["ConvertedCompYearly"], ["JobSat"])
         assert (first.exploration.rank, first.exploration.rows) == (1, 900)
         assert first.exploration.pairs_tested == len(args["exposures"])
         assert first.prior_effect_range is None
         published = HypothesesArtifact.model_validate(files["hypotheses.json"][1])
-        assert published.hypotheses[0].origin == "data"
+        assert [h.origin for h in published.hypotheses].count("data") == 1
 
 
 async def test_a_hypothesis_keeps_the_range_of_the_quote_that_supports_it(tmp_path, monkeypatch):

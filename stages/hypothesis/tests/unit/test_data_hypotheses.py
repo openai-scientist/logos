@@ -10,7 +10,7 @@ from logos_contract.handoff_dataset import Timeline
 from logos_engine.harness import Actor, Workspace, bound_workspace
 
 from logos_hypothesis import snapshot_view
-from logos_hypothesis.engine import _hypotheses_by_code
+from logos_hypothesis.engine import CONTRACT
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, contribution_type
 from logos_hypothesis.evidence.rivals import distinguish
 from logos_hypothesis.exploration import RECORD_TOOL, RECORDED, data_call, data_tools, statement
@@ -75,10 +75,36 @@ def record(ws: Workspace) -> dict[str, Any]:
         return tool.run(_Ctx(), tool.args())  # type: ignore[arg-type]
 
 
+def proposed(ws: Workspace, origin: str = "model", pair: str = "elsewhere") -> None:
+    """Adds a hypothesis of the given origin on the given pair to the stored ones."""
+    ws.put(
+        "hypotheses",
+        [*(ws.get("hypotheses") or []), {"id": "H9", "origin": origin, "pair_key": pair}],
+        Actor.agent,
+    )
+
+
+def test_the_scan_waits_for_the_agent_and_then_fills_only_the_pairs_still_free():
+    claimed, free, outcome = columns()
+    ws = scanned(_test(claimed, outcome, 1, 0.01), _test(free, outcome, 2, 0.02))
+    assert data_call(ws) is None  # nothing proposed yet
+    coded = scanned(_test(claimed, outcome, 1, 0.01))
+    proposed(coded, origin="student")
+    assert data_call(coded) is None  # a hypothesis code wrote is not the agent's proposal
+    alone = scanned(_test(claimed, outcome, 1, 0.01))
+    record(alone)
+    (on_claimed,) = alone.get("hypotheses")
+    proposed(ws, pair=on_claimed["pair_key"])
+    assert data_call(ws)[0] == RECORD_TOOL
+    assert len(record(ws)["ids"]) == 1
+    written = [h for h in ws.get("hypotheses") if h["origin"] == DATA]
+    assert [h["variables"]["exposure"] for h in written] == [[free]]
+    assert ws.get(RECORDED)["already_claimed"] == [on_claimed["pair_key"]]
+
+
 def test_a_pair_that_clears_the_rate_becomes_a_hypothesis_with_its_trace():
     exposure, _, outcome = columns()
     ws = scanned(_test(exposure, outcome, 1, 0.01, negative=True))
-    assert data_call(ws)[0] == RECORD_TOOL
     assert record(ws) == {"ids": ["H1"]}
     (h,) = ws.get("hypotheses")
     assert (h["origin"], h["basis"]) == (DATA, HypothesisBasis.data.value)
@@ -116,8 +142,9 @@ def test_no_estimate_of_the_exploration_rows_enters_a_hypothesis():
 def test_a_pair_over_the_rate_gives_no_call_and_the_log_keeps_it():
     exposure, _, outcome = columns()
     ws = scanned(_test(exposure, outcome, 1, 0.5))
+    proposed(ws)
     assert data_call(ws) is None
-    assert ws.get("hypotheses") is None
+    assert [h["origin"] for h in ws.get("hypotheses")] == ["model"]
     assert len(ws.get(EXPLORATION_SCANS)[0]["tests"]) == 1
 
 
@@ -130,6 +157,7 @@ def test_the_best_ranks_are_kept_up_to_the_cap_and_the_call_runs_once():
     )
     assert HypothesisSettings().exploration_max_hypotheses == 2
     assert record(ws) == {"ids": ["H1", "H2"]}
+    proposed(ws)
     assert data_call(ws) is None
     assert ws.get(RECORDED)["ids"] == ["H1", "H2"]
 
@@ -243,7 +271,9 @@ def test_the_student_claim_is_stored_before_the_scan_hypotheses():
         },
         Actor.user,
     )
-    assert _hypotheses_by_code(ws)[0] == "record_student_claim"
+    items = {item.key: item for item in CONTRACT}
+    assert items["hypotheses"].by_code(ws)[0] == "record_student_claim"
+    assert items["selected_set"].by_code(ws) is None  # the scan waits for the agent's proposal
 
 
 def _rival(kind: str, columns: list[str]) -> dict[str, Any]:
