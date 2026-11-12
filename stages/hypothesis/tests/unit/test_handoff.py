@@ -474,6 +474,25 @@ def test_an_entry_carries_the_prior_art_counted_from_its_cards_and_appraisals():
     assert "prior_art_summary" not in other.model_dump(mode="json")
 
 
+def test_the_prior_art_counts_no_study_whose_effect_the_support_check_judged_no():
+    ws = with_hypotheses(workspace())
+    judged = [
+        {
+            "card_id": c["card_id"],
+            "checked": True,
+            "effects": [
+                {"effect": n, "verdict": "no", "reason": "x"}
+                for n in range(1, len(c["effects"]) + 1)
+            ],
+        }
+        for c in ws.get("cards")
+    ]
+    ws.put("quote_support", judged, Actor.code)
+    result = build_hypothesis_set(selected(ws, ["H1", "H2"], "H2"))
+    assert result is not None
+    assert result.hypotheses[0].prior_art_summary is None
+
+
 def test_an_entry_of_the_set_keeps_the_id_of_the_stored_hypothesis():
     ws = with_hypotheses(workspace())
     stored = ws.get("hypotheses")
