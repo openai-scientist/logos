@@ -84,8 +84,6 @@ _FROM_CARDS = {
 }
 _SHOWN_PROBLEMS = 6
 _PRIOR_ART_PAPERS = 8
-#: The dictionary role of a column that may stand in for a confounder.
-_COVARIATE = "covariate"
 
 PRIOR_ART_SYSTEM = f"""\
 You check one hypothesis for prior art. The task gives the hypothesis, its exposure and outcome,
@@ -108,8 +106,8 @@ class Confounder(BaseModel):
     card_ids: list[str] = Field(default_factory=list)
     column: str | None = Field(
         default=None,
-        description="A covariate column of the dataset dictionary that measures this confounder, "
-        "when no card of the cell reports it.",
+        description="A column of the dataset dictionary outside the claim, not a key, a filter or "
+        "an outcome, that measures this confounder, when no card of the cell reports it.",
     )
 
 
@@ -590,7 +588,7 @@ def _confounder_problems(
     dictionary: dict[str, dict[str, Any]],
 ) -> list[str]:
     """Why a confounder does not stand: it cites cards of the cell of its hypothesis (any stored
-    card off the map), or it names a covariate column of the dictionary."""
+    card off the map), or it names a column of the dictionary that ``rivals.adjustable`` accepts."""
     name, cited, column = confounder["name"], confounder["card_ids"], confounder.get("column")
     if missing := [i for i in cited if i not in cards]:
         return [f"confounder {name!r} must cite existing cards; not found: {missing}"]
@@ -599,13 +597,16 @@ def _confounder_problems(
             f"confounder {name!r} cites cards not in the cell {cell.exposure} x {cell.outcome}: "
             f"{outside}"
         ]
-    claim = (*h["variables"]["exposure"], *h["variables"]["outcome"])
-    if column and (dictionary.get(column, {}).get("role") != _COVARIATE or column in claim):
-        return [f"confounder {name!r} names {column!r}, which is not a covariate of this claim"]
+    if column and not rivals.adjustable(column, h, dictionary):
+        return [
+            f"confounder {name!r} names {column!r}, which is no third variable of this claim: "
+            "name a column of the dictionary outside the claim that is not a key, a filter or an "
+            "outcome"
+        ]
     if not cited and not column:
         return [
-            f"confounder {name!r} must cite existing cards of its cell or name a covariate column "
-            "of the dictionary"
+            f"confounder {name!r} must cite existing cards of its cell or name a column of the "
+            "dictionary outside the claim that is not a key, a filter or an outcome"
         ]
     return []
 
@@ -618,8 +619,8 @@ def rival_confounders(
     dictionary: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """The rivals of kind confounder that code wrote for ``h`` and that stand as a named confounder
-    would: one of their columns is a covariate of the dictionary outside the claim, or their cards
-    are stored cards of the cell. The check of the confounders reads them too, so the selection
+    would: one of their columns passes ``rivals.adjustable``, or their cards are stored cards of
+    the cell. The check of the confounders reads them too, so the selection
     never says one is missing beside a rival that names a third variable."""
     record = (ws.get(rivals.RIVALS) or {}).get(h.get("id")) or {}
 

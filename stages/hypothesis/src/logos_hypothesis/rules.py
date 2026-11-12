@@ -177,12 +177,14 @@ ENGINE = (
     ),
     Rule(
         "names at least one confounder. Each one cites cards of its cell (off the map, stored "
-        "cards) or names a covariate column of the dictionary in column; code refuses any other",
+        "cards) or names in column a column of the dictionary outside the claim that is not a "
+        "key, a filter or an outcome; code refuses any other",
         "hypotheses:_confounder_problems",
     ),
     Rule(
-        "A rival of kind confounder that names a covariate column outside the claim or cards of "
-        "its cell, as a confounder must, counts as a confounder its hypothesis names.",
+        "A rival of kind confounder that names a column of the dictionary outside the claim that "
+        "is not a key, a filter or an outcome, or cards of its cell, as a confounder must, counts "
+        "as a confounder its hypothesis names.",
         "hypotheses:rival_confounders",
     ),
     Rule(

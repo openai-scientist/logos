@@ -108,6 +108,15 @@ def _timeline(confirmed: dict[str, str]) -> Timeline:
 
 NONE = Timeline(tiers=["unordered"])
 ORDERED = _timeline({"OrgSize": "early", "Age": "middle", "JobSat": "late"})
+#: The dictionary roles of the columns the rivals name: a dataset stage marks most columns other.
+ROLES = {
+    "Age": {"role": "other"},
+    "OrgSize": {"role": "exposure"},
+    "JobSat": {"role": "outcome"},
+    "ResponseId": {"role": "key"},
+    "Country": {"role": "filter"},
+    "CompTotal": {"role": "outcome"},
+}
 
 
 @pytest.mark.parametrize(
@@ -115,6 +124,11 @@ ORDERED = _timeline({"OrgSize": "early", "Age": "middle", "JobSat": "late"})
     [
         ("confounder", ["Age"], NONE, True),
         ("confounder", [], NONE, False),
+        # a key, a filter or another outcome is no third variable to adjust for
+        ("confounder", ["ResponseId"], NONE, False),
+        ("confounder", ["Country"], NONE, False),
+        ("confounder", ["CompTotal"], NONE, False),
+        ("direct_effect", ["ResponseId"], NONE, False),
         ("direct_effect", ["OrgSize"], NONE, False),
         ("reverse_order", ["OrgSize", "JobSat"], NONE, False),
         ("reverse_order", ["OrgSize", "JobSat"], ORDERED, True),
@@ -127,13 +141,13 @@ ORDERED = _timeline({"OrgSize": "early", "Age": "middle", "JobSat": "late"})
 )
 def test_code_decides_whether_the_table_tells_a_rival_apart(kind, columns, timeline, told):
     rival = {"kind": kind, "statement": "s", "columns": columns, "card_ids": []}
-    found, note = rivals.distinguish(rival, _h(), timeline)
+    found, note = rivals.distinguish(rival, _h(), timeline, ROLES)
     assert found is told and note
 
 
 def test_the_line_with_no_column_says_it_cannot_be_measured():
     rival = {"kind": "confounder", "statement": "s", "columns": [], "card_ids": []}
-    assert rivals.distinguish(rival, _h(), NONE) == (
+    assert rivals.distinguish(rival, _h(), NONE, ROLES) == (
         False,
         "cannot be measured: no column holds it; only a sensitivity analysis bounds it",
     )
