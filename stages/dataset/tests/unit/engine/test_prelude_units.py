@@ -1,36 +1,125 @@
 """The prelude as units of the harness scheduler: which jobs run side by side, what each waits for,
-and that the objects it leaves are those of the prelude that runs one job after the other."""
+when the card about the words read as missing is put to the researcher, and that the objects it
+leaves are those of the prelude that runs one job after the other."""
 
 from __future__ import annotations
 
 import asyncio
+import io
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
+import pandas as pd
 import pytest
+from logos_engine.context import Answer
 from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.harness.schedule import Scheduler, chain
 
-from logos_dataset import prelude, tables
+from logos_dataset import confirmations, prelude, screen, tables, words
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.prelude import PRELUDE_UNITS
+from logos_dataset.prelude import PRELUDE, PRELUDE_UNITS
 from logos_dataset.settings import DatasetSettings
 from tests import support
 from tests.fakes import case_params
+from tests.fixtures import pair
 from tests.support import StubCtx, prepared
 
 PAUSE = 0.15  # how long each timed job holds its slot, so that jobs that run together overlap
 
 
-def _run_units(concurrency: int) -> Callable[[Any, Any], None]:
-    """A prelude step that runs the stage's units on the scheduler, as the harness does."""
+def _fresh(folder: Path, primary: bytes | None = None, away: bool = False) -> tuple[StubCtx, Any]:
+    """A run before its prelude, on the small survey file or on ``primary``."""
+    folder.mkdir(parents=True, exist_ok=True)
+    own = support.input_file(folder, "in-primary", "survey_2025.csv", primary or pair.primary_csv())
+    params = {
+        **case_params(
+            "How does the work setting relate to job satisfaction?",
+            kind="explain",
+            intent="Understand what drives developer satisfaction",
+        ),
+        "dataset": {"original_filename": "survey_2025.csv", "name": "Survey 2025"},
+    }
+    ctx = StubCtx(DatasetSettings(split_effect_size=0.5), params, [own])
+    if away:
+        from logos_contract.runs import InteractionMode
 
-    def run(ctx: Any, ws: Any) -> None:
+        ctx.request.interaction_mode = InteractionMode.auto
+    return ctx, Workspace(ctx)  # type: ignore[arg-type]
+
+
+def _units(ctx: Any, ws: Any, concurrency: int = 2) -> None:
+    """The stage's units on the scheduler, as the harness runs them, then the screening joined."""
+    with bound_workspace(ws):
         asyncio.run(Scheduler(ctx, ws, concurrency).run(chain(PRELUDE_UNITS)))
+        screen.settle(ctx, ws)
 
-    return run
+
+def _run_units(ctx: Any, ws: Any) -> None:
+    """One prelude step that runs the stage's units, for ``support.prepared``."""
+    asyncio.run(Scheduler(ctx, ws, 2).run(chain(PRELUDE_UNITS)))
+
+
+def _plain(ctx: Any, ws: Any) -> None:
+    with bound_workspace(ws):
+        for step in PRELUDE:
+            step(ctx, ws)
+        screen.settle(ctx, ws)
+
+
+def _with_words() -> bytes:
+    """The small survey file with two text columns that hold the word ``None`` in many rows: it may
+    be an answer there, so the researcher is asked what it means."""
+    frame = pd.read_csv(io.BytesIO(pair.primary_csv()))
+    rows = range(len(frame))
+    frame["Pets"] = ["None" if i % 3 == 0 else ("cat" if i % 2 else "dog") for i in rows]
+    frame["Diet"] = ["None" if i % 4 == 0 else ("meat" if i % 2 else "veg") for i in rows]
+    return frame.to_csv(index=False).encode()
+
+
+class Paused(Exception):
+    """The run stopped while a card was open."""
+
+
+class StoredAsker:
+    """The engine's ``ask``: a question is matched with the stored answer at its position and text,
+    so a rerun gets the answer back without a second gate. ``script`` says what each gate that
+    opens does: ``answer`` (keep all) or ``pause`` (the run stops with the card open)."""
+
+    def __init__(self, script: list[str] | None = None, wait: float = 0.0) -> None:
+        self.script = list(script or [])
+        self.wait = wait
+        self.entries: list[dict[str, Any]] = []
+        self.position = 0
+        self.calls: list[str] = []
+        self.gates: list[str] = []
+        self.at_gate: Callable[[], None] | None = None
+        self.answered_at: float | None = None
+
+    def rerun(self) -> None:
+        self.position = 0  # a rerun of the step counts its questions from the start
+
+    def __call__(self, question, options, recommended, why, *, header="", counted=True, **_):
+        n, self.position = self.position, self.position + 1
+        self.calls.append(question)
+        if n >= len(self.entries) or self.entries[n]["question"] != question:
+            self.entries[n:] = [{"question": question, "answer": None}]
+        entry = self.entries[n]
+        if entry["answer"] is None:
+            self.gates.append(question)
+            if self.at_gate is not None:
+                self.at_gate()
+            time.sleep(self.wait)  # the researcher reads the card
+            if (self.script.pop(0) if self.script else "answer") == "pause":
+                raise Paused
+            label = next(o.label for o in options if o.id == confirmations.KEEP_ALL)
+            entry["answer"] = Answer(
+                option_id=confirmations.KEEP_ALL, label=label, text="", by="researcher"
+            )
+            self.answered_at = time.monotonic()
+        return entry["answer"]
 
 
 class Timed:
@@ -83,25 +172,26 @@ class Timed:
             best = max(best, now)
         return best
 
-
-def _after_prelude(tmp_path, monkeypatch, concurrency: int) -> tuple[Timed, StubCtx, Workspace]:
-    timed = Timed(monkeypatch)
-    # the intent job is one of the units: they run alone
-    monkeypatch.setattr(support, "PRELUDE", [_run_units(concurrency)])
-    ctx, ws = prepared(tmp_path, fresh=True)
-    return timed, ctx, ws
+    def finished(self) -> set[str]:
+        with self._lock:
+            return set(self.seen)
 
 
-def test_the_split_is_drawn_beside_the_quality_and_the_card_waits_for_every_answer(
+def test_the_split_runs_beside_the_numeric_oddities_and_the_card_waits_for_every_answer(
     tmp_path, monkeypatch
 ):
-    timed, ctx, _ = _after_prelude(tmp_path, monkeypatch, 2)
-    assert timed.overlap("quality:primary", "split")
+    timed = Timed(monkeypatch)
+    ctx, ws = _fresh(tmp_path)
+    _units(ctx, ws, 2)
+    # the quality answer comes alone first: the question needs nothing else
+    assert not timed.overlap("quality:primary", "split")
+    assert timed.overlap("split", "missingness:primary")
     assert timed.most_at_once() <= 2  # the stage's concurrency
     card_started = timed.seen["card"][0]
     for before in ("quality:primary", "split", "missingness:primary", "text_variants:primary"):
         assert timed.seen[before][1] <= card_started, before
-    # every job spans once, as a unit of the prelude
+    # every job spans once, as a unit of the prelude; the card to the researcher does not, because
+    # the time it stands open is the researcher's
     spans = [p for t, p, _ in ctx.emitted if t == "dataset.span" and p["kind"] == "prelude"]
     assert sorted(s["name"] for s in spans) == sorted(
         [
@@ -115,21 +205,26 @@ def test_the_split_is_drawn_beside_the_quality_and_the_card_waits_for_every_answ
             "documents",
             "harmonisation",
             "screening",
+            "apply",
         ]
     )
     assert prelude._HELD == {}  # the tables are let go when the prelude ends
 
 
 def test_with_one_slot_the_jobs_run_one_after_the_other(tmp_path, monkeypatch):
-    timed, _, _ = _after_prelude(tmp_path, monkeypatch, 1)
+    timed = Timed(monkeypatch)
+    ctx, ws = _fresh(tmp_path)
+    _units(ctx, ws, 1)
     assert timed.most_at_once() == 1
     assert not timed.overlap("quality:primary", "split")
+    assert not timed.overlap("split", "missingness:primary")
 
 
 @pytest.mark.parametrize("local", [False, True])
 def test_the_units_leave_the_objects_the_plain_prelude_leaves(tmp_path, monkeypatch, local):
     plain_ctx, plain_ws = prepared(tmp_path, fresh=True, local=local)
-    monkeypatch.setattr(support, "PRELUDE", [_run_units(2)])
+    monkeypatch.setattr(support, "PRELUDE", [_run_units])
+
     units_ctx, units_ws = prepared(tmp_path, fresh=True, local=local)
 
     def objects(ws):
@@ -147,3 +242,120 @@ def test_a_run_that_came_without_data_reads_nothing(tmp_path):
     assert ws.get("sources") == []
     assert ws.get("data_card") is None and ws.get("profile") is None
     assert prelude._HELD == {}
+
+
+# -- the card about the words read as missing --
+
+
+def test_the_card_is_put_when_the_quality_answer_is_in_and_the_other_jobs_go_on(
+    tmp_path, monkeypatch
+):
+    timed = Timed(monkeypatch)
+    ctx, ws = _fresh(tmp_path, _with_words())
+    ctx.ask = asker = StoredAsker(wait=1.0)
+    seen_at_gate: list[set[str]] = []
+    asker.at_gate = lambda: seen_at_gate.append(timed.finished())
+    _units(ctx, ws, 2)
+    (at_gate,) = seen_at_gate
+    # the card opened with the quality answer in and nothing else of the reading done
+    assert "quality:primary" in at_gate
+    assert not {"split", "card", "missingness:primary", "text_variants:primary"} & at_gate
+    # while it stood open the other jobs ran: the card of the data was written before the answer
+    assert timed.seen["card"][1] < asker.answered_at
+    assert timed.most_at_once() <= 2  # the open card holds no room of the machine
+    (card,) = asker.gates
+    assert "Pets" in card and "Diet" in card
+    # the answer was written at the end of the prelude, as the question would have written it
+    assert words.open_words(ws) == []
+    kept = confirmations.recorded(ws)
+    assert len(kept["answers"]) == 2 and len(kept["asked"]) == 2
+    confirmations.settle(ctx, ws)
+    assert len(asker.calls) == 1  # nothing is left to ask
+    assert prelude._HELD == {}
+
+
+def test_with_one_slot_the_card_is_put_after_the_reading_as_it_was(tmp_path, monkeypatch):
+    timed = Timed(monkeypatch)
+    ctx, ws = _fresh(tmp_path, _with_words())
+    ctx.ask = asker = StoredAsker()
+    seen_at_gate: list[set[str]] = []
+    asker.at_gate = lambda: seen_at_gate.append(timed.finished())
+    _units(ctx, ws, 1)
+    (at_gate,) = seen_at_gate
+    assert {"quality:primary", "split", "card"} <= at_gate
+    assert words.open_words(ws) == []
+
+
+def test_a_table_with_no_word_to_confirm_is_asked_nothing(tmp_path):
+    ctx, ws = _fresh(tmp_path)
+    ctx.ask = asker = StoredAsker()
+    _units(ctx, ws, 2)
+    assert asker.calls == []
+
+
+def test_a_researcher_who_is_away_is_asked_nothing_and_the_words_are_closed(tmp_path):
+    ctx, ws = _fresh(tmp_path, _with_words(), away=True)
+    ctx.ask = asker = StoredAsker()
+    _units(ctx, ws, 2)
+    assert asker.calls == [] and words.open_words(ws) == []
+
+
+def test_the_units_leave_the_objects_of_the_plain_prelude_with_the_card_answered(tmp_path):
+    plain_ctx, plain_ws = _fresh(tmp_path / "plain", _with_words())
+    plain_ctx.ask = StoredAsker()
+    _plain(plain_ctx, plain_ws)
+    confirmations.settle(plain_ctx, plain_ws)
+
+    units_ctx, units_ws = _fresh(tmp_path / "units", _with_words())
+    units_ctx.ask = StoredAsker()
+    _units(units_ctx, units_ws, 2)
+
+    for name in ("anomalies", "findings", "confirmations", "data_card", "dictionary"):
+        assert to_jsonable(units_ws.get(name)) == to_jsonable(plain_ws.get(name)), name
+
+
+# -- a run that stops with the card open --
+
+
+def test_a_run_that_stops_at_the_open_card_asks_it_again_once_and_never_twice(
+    tmp_path, monkeypatch
+):
+    """The step reruns from its start. The card comes back with the same words in the same place;
+    the answer stored for it is given again with no new gate; what it confirms is written once."""
+    ctx, ws = _fresh(tmp_path, _with_words())
+    ctx.ask = asker = StoredAsker(["pause", "answer"])
+
+    # run 1: the card is open and the run stops: nothing is written for it
+    with pytest.raises(Paused):
+        _units(ctx, ws, 2)
+    assert confirmations.recorded(ws) == {"answers": [], "asked": []}
+
+    # run 2: the same card, a gate again (no answer was stored); it is answered, and the write of
+    # the answer fails (the run stops after the answer, before it is written)
+    asker.rerun()
+    real_apply = confirmations.apply_early
+
+    def stops(*_args):
+        raise Paused
+
+    monkeypatch.setattr(confirmations, "apply_early", stops)
+    with pytest.raises(Paused):
+        _units(ctx, ws, 2)
+    assert confirmations.recorded(ws) == {"answers": [], "asked": []}
+
+    # run 3: the stored answer is given again with no gate, and it is written
+    monkeypatch.setattr(confirmations, "apply_early", real_apply)
+    asker.rerun()
+    _units(ctx, ws, 2)
+
+    assert len(asker.calls) == 3 and len(set(asker.calls)) == 1  # the same question each time
+    assert len(asker.gates) == 2  # run 3 opened none
+    kept = confirmations.recorded(ws)
+    assert len(kept["answers"]) == 2 and len(kept["asked"]) == 2
+    assert words.open_words(ws) == []
+
+    # a rerun after the answer was written asks nothing
+    asker.rerun()
+    _units(ctx, ws, 2)
+    assert len(asker.calls) == 3
+    assert len(confirmations.recorded(ws)["answers"]) == 2

@@ -6,6 +6,7 @@ reuses it and a run on another file asks again."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -32,13 +33,13 @@ def _sha(ws: Workspace) -> str:
     return next((s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY), "")
 
 
-def pending(ws: Workspace) -> list[dict[str, Any]]:
-    """Every suggestion still waiting for the researcher's yes: kind, column, the answer a yes
-    gives and the line the card shows."""
-    found: list[dict[str, Any]] = []
-    for anomaly, columns in words.open_words(ws):
+def word_items(found: list[tuple[dict[str, Any], list[str]]]) -> list[dict[str, Any]]:
+    """The suggestions for words read as missing: each word with its columns that have no answer
+    (``words.open_words``)."""
+    items: list[dict[str, Any]] = []
+    for anomaly, columns in found:
         word = anomaly["levels"][0]
-        found += [
+        items += [
             {
                 "kind": "na_word",
                 "column": c,
@@ -47,6 +48,13 @@ def pending(ws: Workspace) -> list[dict[str, Any]]:
             }
             for c in columns
         ]
+    return items
+
+
+def pending(ws: Workspace) -> list[dict[str, Any]]:
+    """Every suggestion still waiting for the researcher's yes: kind, column, the answer a yes
+    gives and the line the card shows."""
+    found: list[dict[str, Any]] = word_items(words.open_words(ws))
     for row in dictionary_of(ws):
         meaning = (row.get("meaning") or "").strip()
         if (
@@ -199,9 +207,20 @@ def _ask_card(
     ctx: Any, ws: Workspace, card: list[tuple[str, list[dict[str, Any]]]], now: str
 ) -> None:
     left = [m for _, members in card for m in members]
+    _mark_asked(ws, left)
+    _finish_card(ws, left, _put_card(ctx, card), now)
+
+
+def _mark_asked(ws: Workspace, items: list[dict[str, Any]]) -> None:
     held = recorded(ws)
-    put(ws, OBJECT, {**held, "asked": [*held["asked"], *(_key(i) for i in left)]}, Actor.code)
-    answer = ctx.ask(
+    put(ws, OBJECT, {**held, "asked": [*held["asked"], *(_key(i) for i in items)]}, Actor.code)
+
+
+def _put_card(ctx: Any, card: list[tuple[str, list[dict[str, Any]]]]) -> Any:
+    """Put one card to the researcher and return the answer. It writes nothing: a run that stops
+    while the card is open or after its answer asks the same card again and gets the stored answer,
+    never a second question."""
+    return ctx.ask(
         "Keep these readings of your data? Each one only confirms what the stage suggests:\n"
         + "\n".join(f"- {line}" for line, _ in card),
         [
@@ -221,10 +240,54 @@ def _ask_card(
         header=HEADER,
         counted=False,  # code asks the cards, not the agent, so they spend none of its questions
     )
+
+
+def _finish_card(ws: Workspace, left: list[dict[str, Any]], answer: Any, now: str) -> None:
     if answer.option_id == KEEP_ALL and answer.by == "researcher":
         for item in left:
             _apply(ws, item)
         _record(ws, left, now, earlier=False)
+
+
+@dataclass
+class Early:
+    """The cards put to the researcher before the stage's reading is done, and the answers an
+    earlier run gave to other suggestions. Nothing of it is in the workspace until ``apply_early``:
+    asking only waits for a person, and applying writes."""
+
+    now: str
+    reused: list[dict[str, Any]] = field(default_factory=list)
+    cards: list[tuple[list[tuple[str, list[dict[str, Any]]]], Any]] = field(default_factory=list)
+
+
+def ask_early(ctx: Any, ws: Workspace, items: list[dict[str, Any]]) -> Early:
+    """Put the cards for ``items`` (suggestions from the first answers of the table: no card waits
+    for the rest of the reading), as ``settle`` does for every suggestion that waits. It reads the
+    workspace but never writes it, and it waits for no derived object, so it can stand open while
+    the reading goes on."""
+    early = Early(datetime.now(UTC).date().isoformat())
+    prior = _prior(ctx, ws)
+    early.reused = [r for i in items if (r := _reusable(i, prior.get(_key(i)))) is not None]
+    skipped = {_key(i) for i in early.reused} | set(recorded(ws)["asked"])
+    left = [i for i in items if _key(i) not in skipped]
+    if len(left) >= GROUP_MIN:
+        early.cards = [(card, _put_card(ctx, card)) for card in _cards(left)]
+    return early
+
+
+def apply_early(ws: Workspace, early: Early) -> None:
+    """Write what ``ask_early`` gathered: the reused answers, then each card as it was answered."""
+    if not early.reused and not early.cards:
+        return
+    wait_for_derived((screen.DERIVED,))  # an answer applied here changes what a screening reads
+    for item in early.reused:
+        _apply(ws, item)
+    if early.reused:
+        _record(ws, early.reused, early.now, earlier=True)
+    for card, answer in early.cards:
+        left = [m for _, members in card for m in members]
+        _mark_asked(ws, left)
+        _finish_card(ws, left, answer, early.now)
 
 
 def snapshot(ws: Workspace) -> list[Confirmation]:

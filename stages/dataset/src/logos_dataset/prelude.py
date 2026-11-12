@@ -25,13 +25,14 @@ from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace, policy_for
 from logos_engine.harness.schedule import Unit
 from logos_tables.harmonise import is_numeric, level_set
+from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.numeric_anomalies import NEAR_COPY_ROWS
 from logos_tables.profiling import profile, repeat_gaps, repeated_units
 from logos_tables.quality import suppress_counts
 from logos_tables.reading import Loaded
 from pydantic import ValidationError
 
-from logos_dataset import documents, local, progress, screen, tables
+from logos_dataset import confirmations, documents, local, progress, screen, tables
 from logos_dataset.anomalies import (
     column_anomalies,
     duplicate_anomalies,
@@ -45,7 +46,7 @@ from logos_dataset.derived import digest
 from logos_dataset.reading import read_dataset
 from logos_dataset.sensitive import code_marks
 from logos_dataset.words import leave_open_words
-from logos_dataset.workspace import LIMIT_FIELDS, PRIMARY, put, put_anomalies
+from logos_dataset.workspace import LIMIT_FIELDS, PRIMARY, anomalies_of, put, put_anomalies
 
 NORMALISATION = "straight quotes, plain spaces, single spacing, no edge whitespace"
 #: Why the anomalies of measurement were not looked for in some numeric columns.
@@ -223,6 +224,10 @@ class _Held:
     optional: dict[str, tuple[dict[str, Any], str | None]] = field(default_factory=dict)
     split: Split | None = None
     screening: TableCall | None = None
+    #: The anomalies of the words read as missing, which the first answer of the table gives
+    tokens: list[dict[str, Any]] = field(default_factory=list)
+    #: The cards put to the researcher beside the rest of the reading, until they are applied
+    early: confirmations.Early | None = None
 
 
 #: The held state of each run whose prelude is running, by run id. The jobs of the prelude run on
@@ -277,6 +282,11 @@ def _step_survey(ctx: RunContext, ws: Workspace, held: _Held) -> None:
             for column, report in answers[1]["keys"].items()
         ]
     put(ws, "profile", quality, Actor.code)
+    if PRIMARY in held.surveyed:
+        # the words read as missing come from the quality answer alone: the researcher can be
+        # asked about them before the rest of the reading is done
+        held.tokens = token_anomalies(held.surveyed[PRIMARY][0].get("token_words", []))
+        put(ws, "anomalies", held.tokens, Actor.code)
     entries = [
         {"source_id": sid, "rows": r.info.rows, "columns": r.info.columns}
         for sid, r in held.done.items()
@@ -316,6 +326,25 @@ def _step_card(ctx: RunContext, ws: Workspace, held: _Held) -> None:
     _primary(
         ctx, ws, held.planned[0][0], read, answers, surveyed[0], withheld, held.split or read.split
     )
+
+
+def _step_ask(ctx: RunContext, ws: Workspace, held: _Held) -> None:
+    """Put the card about the words read as missing as soon as the quality answer is in, while the
+    other jobs go on. It only asks: ``_step_apply`` writes the answer once the card they feed is
+    written. A researcher who is away is asked nothing: ``_primary`` closes the words."""
+    if PRIMARY not in held.done or policy_for(ws.ctx.request).presence is Presence.away:
+        return
+    items = confirmations.word_items(
+        [(a, a["open_columns"]) for a in held.tokens if a["open_columns"]]
+    )
+    if items:
+        held.early = confirmations.ask_early(ctx, ws, items)
+
+
+def _step_apply(ctx: RunContext, ws: Workspace, held: _Held) -> None:
+    """Write the answers of the card asked beside the reading."""
+    if held.early is not None:
+        confirmations.apply_early(ws, held.early)
 
 
 def _step_harmonisation(ctx: RunContext, ws: Workspace, held: _Held) -> None:
@@ -557,7 +586,11 @@ def _primary(
     oddities += duplicate_anomalies(
         surveyed["quality"], ctx.settings.duplicate_share_max, ctx.settings.min_cell
     )
-    oddities += token_anomalies(surveyed.get("token_words", []))
+    # the words read as missing were recorded when the quality answer came; the card about them
+    # may be open now, so they are kept as they stand and not made again
+    oddities += [a for a in anomalies_of(ws) if a["kind"] == TOKEN_ANOMALY] or token_anomalies(
+        surveyed.get("token_words", [])
+    )
     gaps = [
         *loaded.gaps,
         *repeat_gaps(read.variables),
@@ -730,11 +763,18 @@ def _job(step: Callable[[RunContext, Workspace, _Held], None]) -> Callable[[Any,
     return run
 
 
-def _last(ctx: RunContext, ws: Workspace) -> None:
-    """The last job: the screening starts beside what follows, and the tables are let go."""
+def _screening(ctx: RunContext, ws: Workspace) -> None:
+    """The screening starts beside what follows."""
     held = _held(ctx)
     if held.planned:
         _step_screening(ctx, ws, held)
+
+
+def _applied(ctx: RunContext, ws: Workspace) -> None:
+    """The last job: the answer of the card is written and the tables are let go."""
+    held = _held(ctx)
+    if held.planned:
+        _step_apply(ctx, ws, held)
     _HELD.pop(str(ctx.run_id), None)
 
 
@@ -745,6 +785,7 @@ def _unit(
     reads: tuple[str, ...] = (),
     writes: tuple[str, ...] = (),
     feeds_question: bool = False,
+    asks: bool = False,
 ) -> Unit:
     return Unit(
         "prelude",
@@ -754,6 +795,8 @@ def _unit(
         writes=frozenset(writes),
         after=after,
         feeds_question=feeds_question,
+        slot="gate" if asks else None,
+        asks=asks,
     )
 
 
@@ -772,10 +815,15 @@ _CARD_OBJECTS = (
     screen.SKIPPED_CHECKS,
 )
 
-#: The prelude as units of the harness scheduler. After the sources are read, the quality, the
-#: split, the numeric oddities and the text variants are independent: they run side by side up to
-#: the stage's ``concurrency``. The card waits for all four, the documents for the card, and the
-#: screening starts last. With ``concurrency`` 1 the units run in this order, one at a time.
+#: The prelude as units of the harness scheduler. The quality answer comes first, because the first
+#: question needs it alone: the card about the words read as missing is put to the researcher the
+#: moment it is in (``ask``, which holds no room of the machine while a person answers). After it
+#: the split, the numeric oddities, the text variants and the validation pairs are independent and
+#: run side by side up to the stage's ``concurrency``. The card waits for the first three, the
+#: documents for the card, the screening starts when the documents are written, and the answer of
+#: the researcher is written last (``apply``): the screening writes the same findings, so it is
+#: written once the screening is under way, never beside it. With ``concurrency`` 1 the units run in
+#: this order, one at a time, and the question comes after the reading, as it did before.
 PRELUDE_UNITS = [
     _unit("prelude_intent", prelude_intent, writes=("intent", "limits")),
     _unit("read", _begin, writes=("sources", "columns", "identifiers")),
@@ -784,14 +832,14 @@ PRELUDE_UNITS = [
         _job(_step_survey),
         after=("read",),
         reads=("sources",),
-        writes=("profile", "table_model"),
+        writes=("profile", "table_model", "anomalies"),
     ),
-    _unit("split", _job(_step_split), after=("read",)),
+    _unit("split", _job(_step_split), after=("survey",)),
     *(
         _unit(
             op,
             _job(lambda ctx, ws, held, op=op: _step_optional(ctx, ws, held, op)),
-            after=("read",),
+            after=("survey",),
             reads=("sources",),
         )
         for op in _OPTIONAL_OPS
@@ -809,14 +857,20 @@ PRELUDE_UNITS = [
         after=("card",),
         reads=("data_card",),
         writes=("data_card", documents.DOCUMENTS),
-        feeds_question=True,
     ),
     _unit(
         "harmonisation",
         _job(_step_harmonisation),
-        after=("read",),
+        after=("survey",),
         reads=("sources",),
         writes=("harmonisation",),
     ),
-    _unit("screening", _last, after=("documents", "harmonisation")),
+    _unit("screening", _screening, after=("documents", "harmonisation")),
+    _unit("ask", _job(_step_ask), after=("survey",), feeds_question=True, asks=True),
+    _unit(
+        "apply",
+        _applied,
+        after=("ask", "card", "screening"),
+        writes=("anomalies", "findings", confirmations.OBJECT),
+    ),
 ]
