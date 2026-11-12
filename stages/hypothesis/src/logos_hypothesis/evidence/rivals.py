@@ -199,13 +199,37 @@ def entry_problems(entry: EntryAnswer, columns: set[str], cards: set[str]) -> li
 
 #: The kinds whose columns code adjusts for on the exploration rows.
 ADJUSTED = (RivalKind.confounder.value, RivalKind.direct_effect.value)
+#: Dictionary roles a column to adjust for never has: an identifier, a row filter, an outcome.
+NOT_ADJUSTABLE_ROLES = frozenset({"key", "filter", "outcome"})
 #: What a rival's note says when its check on the exploration rows was logged but gave no answer.
 UNREAD = "; the check on the exploration rows could not be read"
 
 
-def distinguish(rival: dict[str, Any], h: dict[str, Any], timeline: Timeline) -> tuple[bool, str]:
+def adjustable(column: str, h: dict[str, Any], dictionary: dict[str, dict[str, Any]]) -> bool:
+    """Whether ``column`` can stand as a third variable of hypothesis ``h``: a column of the
+    dataset dictionary outside the claim, whose role is not a key, a filter or an outcome. A named
+    confounder, a confounder rival and the columns code adjusts for all read this one rule."""
+    claim = {*h["variables"]["exposure"], *h["variables"]["outcome"]}
+    row = dictionary.get(column)
+    return row is not None and column not in claim and row.get("role") not in NOT_ADJUSTABLE_ROLES
+
+
+def adjusted_columns(
+    rival: dict[str, Any], h: dict[str, Any], dictionary: dict[str, dict[str, Any]]
+) -> list[str]:
+    """The columns of ``rival`` that code adjusts for when it tells the rival from ``h``."""
+    return [c for c in rival.get("columns") or [] if adjustable(c, h, dictionary)]
+
+
+def distinguish(
+    rival: dict[str, Any],
+    h: dict[str, Any],
+    timeline: Timeline,
+    dictionary: dict[str, dict[str, Any]],
+) -> tuple[bool, str]:
     """Whether the table can tell ``rival`` from hypothesis ``h``, and why in one line. Code
-    decides from the kind, the columns the rival names and the confirmed time order."""
+    decides from the kind, the columns the rival names, their dictionary roles and the confirmed
+    time order."""
     exposure, outcome = h["variables"]["exposure"], h["variables"]["outcome"]
     own = {*exposure, *outcome}
     others = [c for c in rival.get("columns") or [] if c not in own]
@@ -219,9 +243,12 @@ def distinguish(rival: dict[str, Any], h: dict[str, Any], timeline: Timeline) ->
         return False, "rests on stored cards only; no column of the table holds it"
     ordered = all(timeline.precedes(e, o) for e in exposure for o in outcome)
     if kind in ADJUSTED:
-        if others:
-            return True, f"adjusting for {', '.join(others)} tells it apart"
-        return False, "names no column beside the exposure and the outcome to adjust for"
+        if adjust := adjusted_columns(rival, h, dictionary):
+            return True, f"adjusting for {', '.join(adjust)} tells it apart"
+        return False, (
+            "names no column beside the exposure and the outcome to adjust for (a key, a filter "
+            "or an outcome is none)"
+        )
     if kind == RivalKind.reverse_order.value:
         if ordered:
             return True, "a confirmed time order puts the exposure before the outcome"

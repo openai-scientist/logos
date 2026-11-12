@@ -109,10 +109,11 @@ def _told(
 ) -> dict[str, Any]:
     """``rival`` with code's word on whether the table tells it apart, after the check on the
     exploration rows when one applies."""
-    told, note = rivals.distinguish(rival, h, timeline)
+    dictionary = snapshot_view.dictionary(ws.get("snapshot") or {})
+    told, note = rivals.distinguish(rival, h, timeline, dictionary)
     found = {**rival, "distinguishable": told, "distinguishing_note": note}
     exposure, outcome = h["variables"]["exposure"], h["variables"]["outcome"]
-    adjust = [c for c in rival["columns"] if c not in {*exposure, *outcome}]
+    adjust = rivals.adjusted_columns(rival, h, dictionary)
     if not told or rival["kind"] not in rivals.ADJUSTED:
         return found
     if len(exposure) == len(outcome) == 1:
@@ -212,9 +213,10 @@ def inquiry_of(ws: Workspace, h: dict[str, Any], family: int) -> Inquiry:
     record = (ws.get(rivals.RIVALS) or {}).get(h["id"])
     if record is None:
         timeline = Timeline.of_snapshot(ws.get("snapshot") or {})
+        dictionary = snapshot_view.dictionary(ws.get("snapshot") or {})
         found = []
         for rival in rivals.by_code(h):
-            told, note = rivals.distinguish(rival, h, timeline)
+            told, note = rivals.distinguish(rival, h, timeline, dictionary)
             found.append({**rival, "distinguishable": told, "distinguishing_note": note})
         record = {"rivals": found}
     return Inquiry(

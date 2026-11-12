@@ -6,10 +6,13 @@ from typing import Any
 
 import pytest
 from logos_contract.handoff import ContributionType, HypothesisBasis, Origin
+from logos_contract.handoff_dataset import Timeline
 from logos_engine.harness import Actor, Workspace, bound_workspace
 
+from logos_hypothesis import snapshot_view
 from logos_hypothesis.engine import _hypotheses_by_code
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, contribution_type
+from logos_hypothesis.evidence.rivals import distinguish
 from logos_hypothesis.exploration import RECORD_TOOL, RECORDED, data_call, data_tools
 from logos_hypothesis.handoff import _entry
 from logos_hypothesis.hypotheses import (
@@ -293,3 +296,35 @@ def test_a_confounder_rival_on_a_column_of_the_claim_is_no_named_confounder():
         assert "name at least one confounder" in _line_with_rivals(
             ws, h, [*base, _rival("confounder", [column])]
         )
+
+
+NONE_ORDER = Timeline(tiers=["unordered"])
+
+
+def _with_role(ws: Workspace, column: str, role: str) -> None:
+    snapshot = ws.get("snapshot")
+    rows = [
+        {**row, "role": role} if row["column"] == column else row for row in snapshot["dictionary"]
+    ]
+    ws.put("snapshot", {**snapshot, "dictionary": rows}, Actor.code)
+
+
+@pytest.mark.parametrize(
+    ("role", "named"),
+    [("other", True), ("covariate", True), ("key", False), ("filter", False), ("outcome", False)],
+)
+def test_the_rival_and_the_confounder_check_read_one_rule_of_the_column_role(role, named):
+    # a dataset stage marks most columns "other": a confounder rival on such a column is told
+    # apart by adjusting for it, so the same column stands as a named confounder; a key, a
+    # filter or an outcome is neither
+    exposure, age, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01))
+    record(ws)
+    _with_role(ws, age, role)
+    (h,) = ws.get("hypotheses")
+    rival = _rival("confounder", [age])
+    told, _ = distinguish(rival, h, NONE_ORDER, snapshot_view.dictionary(ws.get("snapshot")))
+    base = [_rival("reverse_order", [exposure, outcome]), _rival("confounder", [])]
+    line = _line_with_rivals(ws, h, [*base, rival])
+    assert told is named
+    assert ("name at least one confounder" not in line) is named
