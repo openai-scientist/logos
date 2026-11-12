@@ -11,7 +11,10 @@ run came with."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -237,6 +240,22 @@ class _Held:
     tokens: list[dict[str, Any]] = field(default_factory=list)
     #: The cards put to the researcher beside the rest of the reading, until they are applied
     early: confirmations.Early | None = None
+    #: How many jobs of the run work now (a job that waits for the researcher works), and when the
+    #: last one ended: a run that works keeps its tables whatever other runs begin
+    busy: int = 0
+    touched: float = field(default_factory=time.monotonic)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    @contextmanager
+    def working(self) -> Iterator[None]:
+        with self._lock:
+            self.busy += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self.busy -= 1
+                self.touched = time.monotonic()
 
 
 #: The held state of each run whose prelude is running, by run id. The jobs of the prelude run on
@@ -766,6 +785,21 @@ PRELUDE = [prelude_intent, prelude_sources]
 
 #: Runs whose held state is kept at once; a run that ended in an error leaves its state behind.
 _KEPT_RUNS = 4
+#: Seconds a run does no work before its held state may be let go for the limit of runs.
+_IDLE_S = 30.0
+
+
+def _let_go_of_idle_runs(keep: str) -> None:
+    """Let the oldest runs that do no work go until ``_KEPT_RUNS`` remain: a run that works or
+    waits for the researcher is never one of them, nor the run ``keep`` that begins now."""
+    now = time.monotonic()
+    idle = [
+        run
+        for run, held in list(_HELD.items())
+        if run != keep and held.busy == 0 and now - held.touched >= _IDLE_S
+    ]
+    for stale in idle[: max(0, len(_HELD) - _KEPT_RUNS)]:
+        del _HELD[stale]
 
 
 def _begin(ctx: RunContext, ws: Workspace) -> None:
@@ -773,12 +807,12 @@ def _begin(ctx: RunContext, ws: Workspace) -> None:
     planned = _plan(ctx)
     held = _Held(planned)
     _HELD[str(ctx.run_id)] = held
-    for stale in list(_HELD)[:-_KEPT_RUNS]:
-        del _HELD[stale]
+    _let_go_of_idle_runs(str(ctx.run_id))
     if not planned:
         put(ws, "sources", [], Actor.code)
         return
-    _step_read(ctx, ws, held)
+    with held.working():
+        _step_read(ctx, ws, held)
 
 
 def _job(step: Callable[[RunContext, Workspace, _Held], None]) -> Callable[[Any, Any], None]:
@@ -787,7 +821,8 @@ def _job(step: Callable[[RunContext, Workspace, _Held], None]) -> Callable[[Any,
     def run(ctx: RunContext, ws: Workspace) -> None:
         held = _held(ctx)
         if held.planned:
-            step(ctx, ws, held)
+            with held.working():
+                step(ctx, ws, held)
 
     return run
 
@@ -796,14 +831,16 @@ def _screening(ctx: RunContext, ws: Workspace) -> None:
     """The screening starts beside what follows."""
     held = _held(ctx)
     if held.planned:
-        _step_screening(ctx, ws, held)
+        with held.working():
+            _step_screening(ctx, ws, held)
 
 
 def _applied(ctx: RunContext, ws: Workspace) -> None:
     """The last job: the answer of the card is written and the tables are let go."""
     held = _held(ctx)
     if held.planned:
-        _step_apply(ctx, ws, held)
+        with held.working():
+            _step_apply(ctx, ws, held)
     _HELD.pop(str(ctx.run_id), None)
 
 
@@ -908,6 +945,6 @@ PRELUDE_UNITS = [
         "apply",
         _applied,
         after=("ask", "population", "card", "screening"),
-        writes=("anomalies", "findings", confirmations.OBJECT),
+        writes=("anomalies", "findings", "dictionary", confirmations.OBJECT),
     ),
 ]

@@ -366,6 +366,57 @@ def test_a_run_that_stops_at_the_open_card_asks_it_again_once_and_never_twice(
     assert len(confirmations.recorded(ws)["answers"]) == 2
 
 
+# -- the tables of a run that is waiting for the researcher --
+
+
+def test_a_run_waiting_for_the_researcher_keeps_its_tables_when_other_runs_begin(
+    tmp_path, monkeypatch
+):
+    """Four more runs begin while the first one's card is open: the tables of the first are not
+    let go, so its prelude ends when the card is answered. Runs that wait for nobody are let go."""
+    monkeypatch.setattr(prelude, "_HELD", {})
+    monkeypatch.setattr(prelude, "_IDLE_S", 0.0)  # every run that does no work is let go at once
+    ctx, ws = _fresh(tmp_path / "first", _with_words())
+    ctx.ask = asker = StoredAsker()
+    others: list[str] = []
+
+    def other_runs_begin() -> None:
+        for i in range(4):
+            other_ctx, other_ws = _fresh(tmp_path / f"other{i}")
+            with bound_workspace(other_ws):
+                prelude._begin(other_ctx, other_ws)
+            others.append(str(other_ctx.run_id))
+
+    asker.at_gate = other_runs_begin
+    _units(ctx, ws, 2)
+    assert words.open_words(ws) == [] and ws.get("data_card") is not None
+    assert prelude._HELD.keys() <= set(others)  # the first run dropped its own tables at its end
+    assert str(ctx.run_id) not in prelude._HELD
+    # control: the runs that did no work are the ones the limit let go
+    assert others[0] not in prelude._HELD and len(prelude._HELD) == 3
+
+
+def test_a_run_that_does_work_is_never_let_go_for_the_limit_of_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(prelude, "_HELD", {})
+    monkeypatch.setattr(prelude, "_IDLE_S", 0.0)
+    ctx, ws = _fresh(tmp_path / "first")
+    with bound_workspace(ws):
+        prelude._begin(ctx, ws)
+    held = prelude._held(ctx)
+    with held.working():
+        for i in range(5):
+            other_ctx, other_ws = _fresh(tmp_path / f"other{i}")
+            with bound_workspace(other_ws):
+                prelude._begin(other_ctx, other_ws)
+        assert prelude._held(ctx) is held
+    # nothing runs now: the next run to begin lets the oldest go
+    other_ctx, other_ws = _fresh(tmp_path / "last")
+    with bound_workspace(other_ws):
+        prelude._begin(other_ctx, other_ws)
+    with pytest.raises(Exception, match="before the job that reads"):
+        prelude._held(ctx)
+
+
 # -- the card has every suggestion the reading gives --
 
 
