@@ -39,6 +39,7 @@ from .review import (
 )
 from .schedule import Unit, chain
 from .stage_review import ask_stage_review, asks_at_the_end
+from .timing import span
 
 WORK = "work"
 REVIEW = "review"
@@ -427,15 +428,16 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             journal.save()
         if state.review is not None:
             ctx.write("review.json", state.review)
-        _write_records(ctx, state)
         name, _ = h.handoff
-        handoff = _body(h.build_handoff(ws))
-        ctx.write(name, handoff)
-        for out_name, _, build in h.outputs:
-            built = build(ws)
-            if built is not None:
-                ctx.write(out_name, _body(built))
-        await _publish_findings(ctx, h, state, handoff)
+        with span(ctx, "handoff", name):
+            _write_records(ctx, state)
+            handoff = _body(h.build_handoff(ws))
+            ctx.write(name, handoff)
+            for out_name, _, build in h.outputs:
+                built = build(ws)
+                if built is not None:
+                    ctx.write(out_name, _body(built))
+            await _publish_findings(ctx, h, state, handoff)
         failed = ws.get(REVIEWERS_FAILED)
         # a review a limit cut short, or a reviewer that gave no answer, is an incomplete review
         complete = None if state.review is None else not (state.review.get("stopped") or failed)

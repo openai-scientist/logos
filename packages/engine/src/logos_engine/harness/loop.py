@@ -890,8 +890,9 @@ async def settled_refresh(
     """``refresh`` once the deferred work is done, so the contract never reads what is still due.
     Without units at once the derived objects the checks need are computed first; with them, an
     item whose derived object is still being computed is not judged yet."""
-    await _settle(ctx, spec, ws)
-    return refresh(ctx, spec, ws, status, limited, await _unjudged(spec))
+    with span(ctx, "check", "contract"):
+        await _settle(ctx, spec, ws)
+        return refresh(ctx, spec, ws, status, limited, await _unjudged(spec))
 
 
 async def _unjudged(spec: "HarnessSpec") -> dict[str, str]:
