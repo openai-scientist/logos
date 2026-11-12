@@ -143,6 +143,18 @@ def test_a_quote_differing_only_in_case_and_space_still_matches():
     assert card_problems(card, ABSTRACT, EXPOSURES, OUTCOMES) == []
 
 
+def test_a_field_value_number_missing_from_its_quote_names_the_number():
+    card = _card(sample_size=Quoted(value="1,300 developers", quote="We surveyed 1,234 developers"))
+    assert card_problems(card, ABSTRACT, EXPOSURES, OUTCOMES) == [
+        "sample_size value number 1300 is not in its quote; write it as the quote does"
+    ]
+
+
+def test_a_field_value_whose_numbers_are_in_its_quote_is_no_problem():
+    card = _card(sample_size=Quoted(value="1,234 developers", quote="We surveyed 1,234 developers"))
+    assert card_problems(card, ABSTRACT, EXPOSURES, OUTCOMES) == []
+
+
 def test_an_effect_quote_not_in_the_abstract_is_a_problem():
     card = _card(effects=[_effect(quote="odds ratio 3.0 for satisfaction")])
     [problem] = card_problems(card, ABSTRACT, EXPOSURES, OUTCOMES)

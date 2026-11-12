@@ -48,6 +48,8 @@ add what it does not say. Answer by calling finish.
 Rules, all checked by code:
 - population, setting, design and sample_size each have a value and a quote. Give both, or leave
   both empty (null) when the abstract does not report it.
+- Each number in such a value is in its quote, written as the quote writes it: "Sixty nurses"
+  stays in words, and two numbers of the quote are not added up into one.
 - A quote is copied from the abstract word for word. Do not paraphrase, join two passages or
   change a number.
 - effects lists each reported result of an exposure on an outcome. exposure is a key of a concept
@@ -159,6 +161,13 @@ def card_problems(
             problems.append(f"{name} has a quote but no value; fill both or leave both empty")
         elif quote and not _found(quote, source):
             problems.append(f"{name} quote {quote[:80]!r} is not in the abstract word for word")
+        elif quote:
+            tokens = numbers_in(quote)
+            problems += [
+                f"{name} value number {number:g} is not in its quote; write it as the quote does"
+                for number in numbers_in(value)
+                if not _in_quote(number, tokens)
+            ]
     for i, effect in enumerate(card.effects, start=1):
         for role, key, allowed in (
             ("exposure", effect.exposure, exposures),
