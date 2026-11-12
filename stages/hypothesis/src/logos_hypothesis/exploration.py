@@ -38,7 +38,6 @@ from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.falsification import falsification, sesoi_suggestion
 from logos_hypothesis.hypotheses import (
     DATA,
-    DIRECTION_WORDS,
     EXPLORATION_SCANS,
     _cell,
     _column_risks,
@@ -315,12 +314,45 @@ def _answered(ws: Workspace) -> dict[str, Any] | None:
     return next((s for s in scans if "tests" in s and s.get("purpose") != RIVAL_CHECK), None)
 
 
+def _named(protocol: Protocol | None, key: str, column: str) -> str:
+    """The label of the concept ``key`` with its column, in running text; the column alone when
+    no concept of the protocol has that key."""
+    concepts = [*protocol.exposures, *protocol.outcomes] if protocol else []
+    label = next((c.label for c in concepts if c.key == key), None)
+    if label is None:
+        return column
+    if label[:1].isupper() and label[1:2].islower():  # "Job satisfaction", not "AI use"
+        label = label[0].lower() + label[1:]
+    return f"{label} ({column})"
+
+
+def statement(
+    protocol: Protocol | None,
+    exposure: tuple[str, str],
+    outcome: tuple[str, str],
+    prediction: str,
+) -> str:
+    """The sentence of a hypothesis from the scan, in the shape an agent writes: the population of
+    the protocol, the concepts by their labels and the predicted direction. ``exposure`` and
+    ``outcome`` are each a concept key and its column. Where it comes from lives in its basis and
+    origin, not in the sentence."""
+    population = protocol.peco.population.strip() if protocol else ""
+    among = f"Among {population}, " if population else ""
+    x, y = _named(protocol, *exposure), _named(protocol, *outcome)
+    if prediction == "!= 0":
+        text = f"{y} differs across the levels of {x}."
+    else:
+        more = "higher" if prediction == "> 0" else "lower"
+        text = f"greater {x} goes with {more} {y}."
+    return among + text if among else text[0].upper() + text[1:]
+
+
 def data_hypothesis(ws: Workspace, scan: dict[str, Any], test: dict[str, Any]) -> dict[str, Any]:
     """The hypothesis from one pair of a scan. Code writes every field. The direction is the only
     thing it takes from the rows: no estimate enters it, so the prior effect range and the smallest
     effect of interest stay empty. What the literature says of the pair is its contribution type,
-    a label that never drops it. It cites no card and names no confounder, so those checks fail
-    and stay as known gaps."""
+    a label that never drops it. It cites no card, which stays a known gap; its confounders are
+    the measured columns of its confounder rivals, once code writes them."""
     exposure, outcome, prediction = test["exposure"], test["outcome"], direction(test)
     raw = ws.get("protocol")
     protocol = Protocol.model_validate(raw) if raw else None
@@ -336,9 +368,8 @@ def data_hypothesis(ws: Workspace, scan: dict[str, Any], test: dict[str, Any]) -
         "id": f"H{len(_hypotheses(ws)) + 1}",
         "origin": DATA,
         "basis": HypothesisBasis.data.value,
-        "statement": (
-            f"From the exploration rows of the table: exposure {exposure}, outcome {outcome}; "
-            f"{DIRECTION_WORDS[prediction]}. Rows the scan did not read must confirm it."
+        "statement": statement(
+            protocol, (exposure_key, exposure), (outcome_key, outcome), prediction
         ),
         "claim_type": "association",
         "exposure": exposure_key,

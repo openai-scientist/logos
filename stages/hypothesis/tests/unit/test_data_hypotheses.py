@@ -13,7 +13,7 @@ from logos_hypothesis import snapshot_view
 from logos_hypothesis.engine import _hypotheses_by_code
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, contribution_type
 from logos_hypothesis.evidence.rivals import distinguish
-from logos_hypothesis.exploration import RECORD_TOOL, RECORDED, data_call, data_tools
+from logos_hypothesis.exploration import RECORD_TOOL, RECORDED, data_call, data_tools, statement
 from logos_hypothesis.handoff import _entry
 from logos_hypothesis.hypotheses import (
     DATA,
@@ -23,6 +23,7 @@ from logos_hypothesis.hypotheses import (
     check_hypotheses,
     trace_problems,
 )
+from logos_hypothesis.inquiry import confounders_from_rivals
 from logos_hypothesis.settings import HypothesisSettings
 from tests.unit.test_student_claim import workspace
 
@@ -83,7 +84,11 @@ def test_a_pair_that_clears_the_rate_becomes_a_hypothesis_with_its_trace():
     assert (h["origin"], h["basis"]) == (DATA, HypothesisBasis.data.value)
     assert h["prediction"] == "< 0"
     assert h["variables"]["exposure"] == [exposure]
-    assert "From the exploration rows" in h["statement"]
+    # the sentence has the shape an agent writes: population, concept labels, direction
+    peco = ws.get("protocol")["peco"]
+    assert h["statement"].startswith(f"Among {peco['population'].strip()}, greater ")
+    assert f"({exposure})" in h["statement"] and "lower" in h["statement"]
+    assert f"({outcome})." in h["statement"] and "exploration" not in h["statement"]
     assert h["exploration"] == {
         "scan_id": "scan-1",
         "op": "exposure_scan",
@@ -335,3 +340,39 @@ def test_the_rival_and_the_confounder_check_read_one_rule_of_the_column_role(rol
     line = _line_with_rivals(ws, h, [*base, rival])
     assert told is named
     assert ("name at least one confounder" not in line) is named
+
+
+def test_the_sentence_names_the_columns_and_says_differs_for_a_pair_with_no_direction():
+    assert statement(None, ("remote", "RemoteWork"), ("sat", "JobSat"), "!= 0") == (
+        "JobSat differs across the levels of RemoteWork."
+    )
+    assert statement(None, ("x", "Age"), ("sat", "JobSat"), "> 0") == (
+        "Greater Age goes with higher JobSat."
+    )
+
+
+def test_a_data_hypothesis_names_the_measured_columns_of_its_confounder_rivals():
+    exposure, _, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01))
+    record(ws)
+    (h,) = ws.get("hypotheses")
+    assert h["confounders"] == []
+    rival = {"kind": "confounder", "columns": ["Age", outcome, "NoSuchColumn"]}
+    records = {"H1": {"rivals": [rival, {"kind": "reverse_order", "columns": ["RemoteWork"]}]}}
+    confounders_from_rivals(ws, records, ["H1"])
+    (h,) = ws.get("hypotheses")
+    assert [c["column"] for c in h["confounders"]] == ["Age"]  # in the claim or unknown: left out
+    # positive control: a hypothesis an agent wrote keeps its own confounders, none added
+    ws.put("hypotheses", [{**h, "origin": "literature", "confounders": []}], Actor.code)
+    confounders_from_rivals(ws, records, ["H1"])
+    assert ws.get("hypotheses")[0]["confounders"] == []
+
+
+def test_a_pair_of_labels_becomes_a_hypothesis_that_its_outcome_differs_across_levels():
+    _, _, outcome = columns()
+    labels = {**_test("RemoteWork", outcome, 1, 0.01), "estimate": None, "se": None, "levels": 3}
+    ws = scanned(labels)
+    assert record(ws) == {"ids": ["H1"]}
+    (h,) = ws.get("hypotheses")
+    assert h["prediction"] == "!= 0"
+    assert "differs across the levels of" in h["statement"] and "(RemoteWork)" in h["statement"]

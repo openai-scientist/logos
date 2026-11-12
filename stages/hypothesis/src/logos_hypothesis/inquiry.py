@@ -18,7 +18,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
-from logos_contract.handoff import Inquiry, Rival
+from logos_contract.handoff import Inquiry, Rival, RivalKind
 from logos_contract.handoff_dataset import Timeline
 from logos_engine import Finish
 from logos_engine.agent import Trace, run_call_blocking
@@ -30,7 +30,7 @@ from logos_hypothesis.evidence import rivals
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, prediction_is_shared
 from logos_hypothesis.evidence.models import GapType
 from logos_hypothesis.framing import frame, nonce_for
-from logos_hypothesis.hypotheses import DATA, _cell, _hypotheses, stakes_of
+from logos_hypothesis.hypotheses import DATA, _cell, _hypotheses, known_gaps, stakes_of
 
 #: The most dictionary columns and cards the model reads.
 _COLUMNS, _CARDS = 200, 40
@@ -182,7 +182,34 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
             "findings": failed,
         }
         ws.put(rivals.RIVALS, records, Actor.agent)
+    confounders_from_rivals(ws, records, ids)
     return ids
+
+
+def confounders_from_rivals(ws: Workspace, records: dict[str, Any], ids: list[str]) -> None:
+    """A hypothesis code wrote from the scan names no confounder of its own: it takes the columns
+    of its confounder rivals that the rule of a named confounder admits (a dictionary column
+    outside the claim whose role is covariate or other), so the hypothesis and its rivals agree."""
+    dictionary = snapshot_view.dictionary(ws.get("snapshot") or {})
+    found = _hypotheses(ws)
+    updated = []
+    for h in found:
+        if h["id"] in ids and h.get("origin") == DATA and not h.get("confounders"):
+            columns = dict.fromkeys(
+                c
+                for r in records[h["id"]]["rivals"]
+                if r.get("kind") == RivalKind.confounder
+                for c in r.get("columns") or []
+                if rivals.adjustable(c, h, dictionary)
+            )
+            named = [
+                {"name": c, "card_ids": [], "column": c, "source": "dictionary"} for c in columns
+            ]
+            h = {**h, "confounders": named} if named else h
+        updated.append(h)
+    if updated != found:
+        ws.put("hypotheses", updated, Actor.code)
+        known_gaps(ws)
 
 
 def before_item(ctx: RunContext, ws: Workspace, keys: Sequence[str]) -> None:
