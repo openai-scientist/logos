@@ -127,3 +127,47 @@ def test_an_option_that_says_nothing_is_a_problem_the_frame_names():
         recommended="skip",
     )
     assert any("Even" in p for p in problems(bare))
+
+
+def _as_before_the_frame(ctx, words: str) -> tuple[list[tuple[str, str]], str]:
+    (question,) = [q for q in ctx.questions if words in q["text"]][:1]
+    return [(o.label, o.description) for o in question["options"]], question["recommended"]
+
+
+def test_with_the_checks_off_each_question_keeps_the_words_and_order_it_had_before_the_frame(
+    tmp_path,
+):
+    ctx, ws = world.world(tmp_path, settings={"question_checks": False})
+    world.fill(ctx, ws, until="lock")
+    call(ctx, ws, "record_student_forecasts")
+    expected = {
+        TOOLS["record_prior_knowledge"]: (
+            ["No, I have not looked at the data", "Skip: the plan will say this was not recorded"],
+            "reject",
+        ),
+        TOOLS["record_premortem"]: (
+            ["No reason comes to mind", "Skip: the plan will carry no reasons"],
+            "reject",
+        ),
+        TOOLS["record_student_forecasts"]: (
+            ["Skip: I give no forecast", "No lean either way (0.5)"],
+            "skip",
+        ),
+        TOOLS["set_decision_rule"]: (
+            [
+                "I have no value in mind: use the one the agent proposes",
+                "I have a value, but I cannot give it as one number",
+            ],
+            "reject",
+        ),
+    }
+    for words, (labels, recommended) in expected.items():
+        options, suggested = _as_before_the_frame(ctx, words)
+        assert [label for label, _ in options] == labels, words
+        assert all(not description for _, description in options), words
+        assert suggested == recommended
+    options, suggested = _as_before_the_frame(ctx, TOOLS["ask_comparison"])
+    labels = [label for label, _ in options]
+    assert labels[-1] == "I don't know: use the agent's proposal" and suggested == "unknown"
+    assert all("compared with" in label for label in labels[:-1]) and len(labels) > 1
+    assert all(not description for _, description in options)

@@ -90,7 +90,11 @@ def _record(ctx: RunContext, args: StudentForecastArgs) -> dict[str, Any]:
     for h in hypotheses_of(ws):
         try:
             answer = ask_researcher(
-                ctx, f"{KEY}:{h['id']}", lambda ws, h=h: _ask(h["id"], h["statement"]), (KEY,)
+                ctx,
+                f"{KEY}:{h['id']}",
+                lambda ws, h=h: _ask(h["id"], h["statement"]),
+                (KEY,),
+                suggestion_last=False,
             )
         except QuestionRefused as exc:
             return refuse(str(exc))
