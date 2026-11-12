@@ -3,9 +3,10 @@ the ids and the scope and proves every quote and every number against the abstra
 
 from __future__ import annotations
 
+import asyncio
 import re
 import unicodedata
-from collections.abc import Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
@@ -21,11 +22,14 @@ from logos_engine.quotes import normalise_quote
 from pydantic import BaseModel, ConfigDict, Field
 
 from logos_hypothesis.framing import RULE, frame, nonce_for
+from logos_hypothesis.names import ENGINE_KEY
 
-from .models import Card, Effect, Protocol, Quoted, Record, Screening
-from .support import check_cards_support
+from .models import Card, Effect, Protocol, Quoted, QuoteSupport, Record, Screening
+from .support import check_card, store_support
 
 EXTRACT = ActionType(name="hypothesis.extract_cards", group=ActionGroup.object_drafting)
+#: The activity event of the extraction's progress: one each time the calls of a card end.
+CARD_PROGRESS = f"{ENGINE_KEY}.cards_progress"
 
 #: The Quoted fields of a card, in the order the problems are listed.
 _QUOTED_FIELDS = ("population", "setting", "design", "sample_size")
@@ -326,18 +330,17 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
         wanted = [r for r in included if r not in have]
     exposures, outcomes = _concepts(protocol)
     columns = _exposure_columns(protocol)
-    new: dict[str, Card] = {}
-    failed: list[dict[str, str]] = []
-    for record_id in wanted:
+
+    async def fill(record_id: str) -> Card | str:
+        """The card of the record, or the reason it has none."""
         record = records.get(record_id)
         if record is None:
-            failed.append({"record_id": record_id, "reason": "the record is not stored"})
-            continue
+            return "the record is not stored"
         card_id = f"card-{record_id}"
 
-        def check(draft: CardDraft, trace: Any, _id: str = card_id, _rec: Record = record):
-            card = _build(_id, _rec.record_id, draft)
-            return card_problems(card, _rec.abstract, exposures, outcomes, columns)
+        def check(draft: CardDraft, trace: Any) -> list[str]:
+            card = _build(card_id, record_id, draft)
+            return card_problems(card, record.abstract, exposures, outcomes, columns)
 
         result = await run_call(
             ctx,
@@ -347,17 +350,60 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
             task=_card_task(record, protocol, nonce_for(ctx, f"extract-{record_id}")),
             finish=Finish(CardDraft, check),
         )
-        if result.output is None:
-            failed.append({"record_id": record_id, "reason": result.reason})
-            continue
-        new[record_id] = _build(card_id, record_id, result.output)
+        return result.reason if result.output is None else _build(card_id, record_id, result.output)
+
+    filled, stop = await _each(ctx, "extract", wanted, fill)
+    # read in the order of ``wanted``, so the stored cards do not depend on which call ends first
+    new = {r: card for r in wanted if isinstance(card := filled.get(r), Card)}
+    failed = [
+        {"record_id": r, "reason": why} for r in wanted if isinstance(why := filled.get(r), str)
+    ]
     # A card of a record that is no longer included (a retraction) is dropped with the rest.
     kept = [c for c in cards if c.record_id not in new and c.record_id in included_set]
     if new or len(kept) != len([c for c in cards if c.record_id not in new]):
         ws.put("cards", [c.model_dump(mode="json") for c in (*kept, *new.values())], Actor.agent)
-    if new:
-        await check_cards_support(ctx, ws, list(new.values()), protocol)
+    if stop is not None:  # the cards filled before a stop are kept
+        raise stop
+
+    async def support(record_id: str) -> QuoteSupport | None:
+        return await check_card(ctx, new[record_id], protocol)
+
+    checked, stop = await _each(ctx, "support", list(new), support)
+    store_support(ws, [result for r in new if (result := checked.get(r)) is not None])
+    if stop is not None:
+        raise stop
     return {"extracted": [c.card_id for c in new.values()], "failed": failed}
+
+
+async def _each(
+    ctx: Any, step: str, record_ids: list[str], call: Callable[[str], Awaitable[Any]]
+) -> tuple[dict[str, Any], BaseException | None]:
+    """Run ``call`` for each record at the same time, up to ``card_concurrency`` calls, and emit
+    the progress of ``step`` each time one ends. Returns the results of the calls that ended, by
+    record id, and what stopped the others (a spent budget, a cancelled run), if anything: the
+    caller keeps what ended before it raises the stop."""
+    gate = asyncio.Semaphore(ctx.settings.card_concurrency)
+    ended: dict[str, Any] = {}
+
+    async def job(record_id: str) -> None:
+        async with gate:
+            result = await call(record_id)
+        ended[record_id] = result
+        ctx.emit(
+            CARD_PROGRESS,
+            {"step": step, "done": len(ended), "total": len(record_ids), "record_id": record_id},
+            summary=f"cards {step}: {len(ended)} of {len(record_ids)}",
+        )
+
+    jobs = [asyncio.ensure_future(job(record_id)) for record_id in record_ids]
+    try:
+        await asyncio.gather(*jobs)
+    except BaseException as exc:  # noqa: BLE001 - returned to the caller, who raises it
+        for pending in jobs:
+            pending.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        return ended, exc
+    return ended, None
 
 
 def card_tools() -> list[HarnessTool]:

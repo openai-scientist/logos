@@ -378,7 +378,8 @@ def test_a_round_after_the_first_is_refused_once_the_stage_spent_its_search_shar
     ws, literature, call = _setup([empty] * 3, protocol, spent=450)
     assert "error" not in call(queries=["q one"])
     refused = call(queries=["q two"])
-    assert "more than 40% of its tokens" in refused["error"] and "cannot_repair" in refused["error"]
+    assert "more than 40% of its tokens" in refused["error"]
+    assert "gap of the review" in refused["error"]
     assert len(literature.calls) == 1
     _, literature, call = _setup([empty] * 3, protocol, spent=350)
     assert "error" not in call(queries=["q one"]) and "error" not in call(queries=["q two"])
@@ -459,10 +460,10 @@ async def test_a_stopping_rule_a_search_limit_keeps_unmet_ends_as_a_gap_with_no_
     max_rounds: int, spent: int, limit: str
 ) -> None:
     item, pipeline, journal = await _repair_stopping(max_rounds, spent)
-    assert item.state is ItemState.red and limit in item.reason
+    # no round can run, so no repair can meet the rule: it opens no task and the stage records it
+    assert item.state is ItemState.not_applicable and limit in item.reason
     assert not [i for i in pipeline.inbox() if i.kind is InboxKind.needs_you]
-    assert journal.state.limited == {"stopping": limit}
-    assert pipeline.entries()[-1].actor is Actor.code and limit in pipeline.entries()[-1].reason
+    assert journal.state.attempts == {} and pipeline.entries() == []
 
 
 async def test_a_stopping_rule_with_a_round_still_free_goes_to_the_researcher() -> None:

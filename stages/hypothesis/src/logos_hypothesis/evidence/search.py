@@ -497,15 +497,15 @@ def _run_search(
         cap = ctx.settings.max_search_rounds
         if round_number > cap:
             return {
-                "error": f"the search has run its limit of {cap} rounds; the stopping item stays "
-                "a gap of the review, so call cannot_repair on it"
+                "error": f"the search has run its limit of {cap} rounds; code records the "
+                "stopping item as a gap of the review, so go on with the records you have"
             }
         share = ctx.settings.search_budget_share
         if round_number > 1 and over_search_budget(ctx, share):
             return {
                 "error": f"the stage has spent more than {share:.0%} of its tokens, so no further "
-                "search round starts: the steps after the search need the rest. The stopping item "
-                "stays a gap of the review, so call cannot_repair on it"
+                "search round starts: the steps after the search need the rest. Code records the "
+                "stopping item as a gap of the review, so go on with the records you have"
             }
         report = await literature(ctx).search(
             list(asked),

@@ -292,3 +292,26 @@ def protocol_tools() -> list[HarnessTool]:
         mutates=True,
     )
     return [HarnessTool(write, DRAFT_PROTOCOL.name), HarnessTool(lock, ACCEPT_PROTOCOL)]
+
+
+#: The workspace object of the selection; it exists only once the select action ran, that is
+#: once the researcher approved it (or its level let it run without a question).
+SELECTED_SET = "selected_set"
+#: The refusal of a protocol edit after the selection, with what to do instead.
+FROZEN = (
+    "the researcher approved the selection of hypotheses, so the protocol it rests on is frozen: "
+    "a new version or a new lock would leave the screening, the cards and the evidence map that "
+    "the set relies on stale. Leave an unmet review item as a gap of the review (call "
+    "cannot_repair on it); to study a column that is in no concept, propose a hypothesis with "
+    "basis question or theory, which needs no cell of the map"
+)
+
+
+def frozen_after_selection(action: ActionType, args: dict[str, Any]) -> str | None:
+    """Refuse a new protocol version and a new lock once a selection is stored. A protocol edit
+    can change the eligibility criteria, which screens every record again and drops the cards of
+    records it no longer includes, and can rename the cells that the selection's not-studied
+    targets name: either way the approved set would rest on evidence that is gone."""
+    if action.name not in (DRAFT_PROTOCOL.name, ACCEPT_PROTOCOL):
+        return None
+    return FROZEN if current_workspace().get(SELECTED_SET) is not None else None

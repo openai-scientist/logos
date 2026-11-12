@@ -265,3 +265,18 @@ async def test_appraisal_shows_the_quotes_of_a_card_framed():
     shown = json.dumps(ctx.llm.sent[0][-1])
     assert shown.count("<<outside:") == 1 and shown.count("<<end:") == 1
     assert "[marker removed]" in shown
+
+
+async def test_code_removes_the_appraisal_of_a_card_that_is_gone_with_no_model_call():
+    from logos_hypothesis.evidence.appraisal import appraise_call
+
+    ctx = _Ctx([])
+    ws = _workspace(ctx, n=1)
+    ws.put("appraisals", [_appraisal("card-r1"), _appraisal("card-r8")], Actor.agent)
+    assert appraise_call(ws) is not None
+    result = await _run_tool(ctx, ws)
+    assert result == {"appraised": [], "failed": []}
+    assert ctx.llm.calls == 0
+    assert [a["card_id"] for a in ws.get("appraisals")] == ["card-r1"]
+    assert check_appraisal(ws).ok
+    assert appraise_call(ws) is None

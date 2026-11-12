@@ -112,6 +112,16 @@ ENGINE = (
         "evidence.search:build_prisma",
     ),
     Rule("the stopping rule reads only the screened records", "evidence.search:check_stopping"),
+    Rule(
+        "Past either limit code records a rule still unmet as a gap of the review and gives no "
+        "task to repair it",
+        "engine:_stopping",
+    ),
+    Rule(
+        "Once the researcher approved a selection of hypotheses, code refuses write_protocol and "
+        "lock_protocol",
+        "evidence.protocol:frozen_after_selection",
+    ),
     Rule("Do not ask to screen a record left out", "evidence.screening:_screen"),
     Rule(
         "Each quote is copied from the abstract and each number is in its quote.",
@@ -169,6 +179,11 @@ ENGINE = (
         "names at least one confounder. Each one cites cards of its cell (off the map, stored "
         "cards) or names a covariate column of the dictionary in column; code refuses any other",
         "hypotheses:_confounder_problems",
+    ),
+    Rule(
+        "A rival of kind confounder that names a covariate column outside the claim or cards of "
+        "its cell, as a confounder must, counts as a confounder its hypothesis names.",
+        "hypotheses:rival_confounders",
     ),
     Rule(
         'A claim_type "causal" is an effect under stated assumptions',

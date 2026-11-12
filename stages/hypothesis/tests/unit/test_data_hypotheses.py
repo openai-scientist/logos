@@ -236,3 +236,60 @@ def test_the_student_claim_is_stored_before_the_scan_hypotheses():
         Actor.user,
     )
     assert _hypotheses_by_code(ws)[0] == "record_student_claim"
+
+
+def _rival(kind: str, columns: list[str]) -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "statement": "A rival explanation.",
+        "columns": columns,
+        "card_ids": [],
+        "distinguishable": bool(columns),
+    }
+
+
+def _with_covariate(ws: Workspace, column: str) -> None:
+    snapshot = ws.get("snapshot")
+    rows = [
+        {**row, "role": "covariate"} if row["column"] == column else row
+        for row in snapshot["dictionary"]
+    ]
+    ws.put("snapshot", {**snapshot, "dictionary": rows}, Actor.code)
+
+
+def _line_with_rivals(ws: Workspace, h: dict[str, Any], given: list[dict[str, Any]]) -> str:
+    ws.put("rivals", {h["id"]: {"rivals": given, "surprise": []}}, Actor.code)
+    with bound_workspace(ws):
+        return _chosen_line(h, False, 200)
+
+
+def test_the_question_does_not_call_a_confounder_missing_beside_a_rival_that_names_one():
+    exposure, age, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01))
+    record(ws)
+    _with_covariate(ws, age)
+    (h,) = ws.get("hypotheses")
+    assert not h["confounders"]
+    missing = "name at least one confounder"
+    # the line no column measures names no confounder: the check still asks for one
+    base = [_rival("reverse_order", [exposure, outcome]), _rival("confounder", [])]
+    assert missing in _line_with_rivals(ws, h, base)
+    # a confounder rival on a covariate column outside the claim is a named confounder
+    line = _line_with_rivals(ws, h, [*base, _rival("confounder", [age])])
+    assert missing not in line
+    assert "Rivals:" in line and f"confounder ({age};" in line
+
+
+def test_a_confounder_rival_on_a_column_of_the_claim_is_no_named_confounder():
+    exposure, age, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01))
+    record(ws)
+    # even marked as a covariate, a column of the claim is no third variable
+    for covariate in (age, exposure, outcome):
+        _with_covariate(ws, covariate)
+    (h,) = ws.get("hypotheses")
+    base = [_rival("reverse_order", [exposure, outcome]), _rival("confounder", [])]
+    for column in (exposure, outcome):
+        assert "name at least one confounder" in _line_with_rivals(
+            ws, h, [*base, _rival("confounder", [column])]
+        )
