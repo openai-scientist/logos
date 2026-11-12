@@ -183,7 +183,7 @@ class DatasetSettings(BaseModel):
     # share of the rows a check reads that may fail before its rule needs correcting or confirming
     check_fail_share_max: float = Field(0.2, gt=0, le=1)
     retry_base_delay: float = Field(2.0, ge=0)  # model client backoff base, seconds
-    describe_batch: int = Field(40, ge=1)  # variables described per model call
+    describe_batch: int = Field(30, ge=1)  # variables described per model call
     describe_parallel: int = Field(6, ge=1)  # describe calls that wait for the model side by side
     # research questions proposed per call; the question gate holds 2–4 options (these + rewrite)
     max_questions: int = Field(3, ge=1, le=3)
@@ -205,6 +205,16 @@ class DatasetSettings(BaseModel):
     discover_passes: int = Field(2, ge=1)  # searches per reason in one run
     # largest public file offered as open and imported without an upload
     discover_max_bytes: int = Field(200_000_000, ge=1)
+
+    # the harness settings the stage runs with: the screening, the questions and the reads of one
+    # turn run beside each other; the stage ends its repairs at its time limit; code puts right an
+    # argument that differs from an allowed value only in case; a tool answer names the items it
+    # changed; a task after one that ran out starts from what that one left
+    concurrency: int = Field(2, ge=1, le=8)
+    enforce_budgets: bool = True
+    normalize_arguments: bool = True
+    push_progress: bool = True
+    continue_tasks: bool = True
 
     @model_validator(mode="after")
     def _parts_fit(self) -> Self:

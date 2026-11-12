@@ -376,3 +376,14 @@ def test_the_answer_passes_the_output_firewall(screening_args):
         "missing_pattern",
         "co_missing",
     }
+
+
+def test_little_statistic_keeps_the_values_it_had_before_its_index_grids_were_built_once():
+    from logos_tables.screening.completeness import little_statistic
+
+    rng = np.random.default_rng(7)
+    x = rng.normal(size=(400, 6))
+    x[rng.random((400, 6)) < 0.15] = np.nan
+    statistic, df, p, patterns = little_statistic(x)
+    # the numbers the code gave before the grids were cached: the output is bit for bit the same
+    assert (statistic, df, p, patterns) == (115.11299724831592, 120, 0.6089731650463178, 33)

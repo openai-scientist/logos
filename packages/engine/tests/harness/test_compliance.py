@@ -141,6 +141,23 @@ def test_the_experiment_design_stage_leaves_exactly_the_violations_named_above(m
     assert EXD_OPEN[0].startswith(rules[0]) and EXD_OPEN[1].startswith("checkpoint headers: 21")
 
 
+def test_the_dataset_stage_declares_what_the_harness_runs_and_starts_no_pool_of_its_own(
+    monkeypatch,
+):
+    spec = _spec("dataset", monkeypatch)
+    assert spec is not None
+    # a derived object the harness computes, a budget it enforces, a fan-out it runs
+    assert {d.name for d in spec.derives} >= {"description", "screening"}
+    assert spec.budgets is not None and spec.budgets.stage_s and spec.budgets.call_s
+    assert all(c.timeout_s for c in spec.calls if c.name in ("describe", "draft_map"))
+    own = []
+    for path in sorted((ROOT / "stages" / "dataset" / "src").rglob("*.py")):
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if re.search(r"ThreadPoolExecutor|asyncio\.Semaphore|asyncio\.gather", text):
+            own.append(path.name)
+    assert own == []
+
+
 def oversight_violations() -> list[str]:
     """What the oversight service does outside the harness, from its source."""
     found = []

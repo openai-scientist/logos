@@ -160,6 +160,17 @@ def test_one_stage_of_a_run_that_spans_several_starts_at_its_own_first_event():
     assert summarize(events).first_question_s == 30
 
 
+def test_the_stage_ends_when_it_completes_not_when_the_researcher_accepts_it():
+    events = [
+        _event("run.step_changed", 0, "lifecycle"),
+        _event("x.span", 10, kind="call", name="a", ms=10_000),
+        _event("stage.status_changed", 10, "platform", status="COMPLETED"),
+        _event("stage.status_changed", 16, "platform", status="ACCEPTED"),
+    ]
+    timing = summarize(events)
+    assert timing.wall_s == 10 and timing.blind_s == 0
+
+
 def test_events_come_in_any_order():
     events = [
         _gate_close(24, "g1"),
@@ -227,9 +238,22 @@ async def test_every_prelude_step_leaves_a_span_named_by_its_function():
         ctx, TOY_SPEC_PRELUDE_ONLY, ws, pipeline, Journal(ctx, HarnessState(), persist=False)
     )
     spans = [e for e in ctx.events if e["type"] == "toy.span"]
-    assert [(s["kind"], s["name"], s["result"]) for s in spans] == [
+    assert [(s["kind"], s["name"], s["result"]) for s in spans if s["kind"] == "prelude"] == [
         ("prelude", "_hello_from_code", "accepted")
     ]
+
+
+async def test_every_check_of_the_contract_leaves_a_span():
+    """The check of the contract between two pieces of work is the stage's time too."""
+    ctx = ToyCtx([])
+    ws = Workspace(ctx)
+    policy = PermissionPolicy(presets={"toy": Preset.autopilot}, presence=Presence.present)
+    pipeline = ActionPipeline(ctx, ws, policy, "toy", [], lambda: None, None)
+    await work(
+        ctx, TOY_SPEC_PRELUDE_ONLY, ws, pipeline, Journal(ctx, HarnessState(), persist=False)
+    )
+    spans = [e for e in ctx.events if e["type"] == "toy.span" and e["kind"] == "check"]
+    assert spans and {s["name"] for s in spans} == {"contract"}
 
 
 @pytest.mark.parametrize("fails", [False, True])

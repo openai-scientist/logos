@@ -25,7 +25,7 @@ from logos_engine.harness import (
 )
 from logos_engine.harness.derive import Derivations, Derive, bound_derivations
 from logos_engine.harness.journal import HarnessState, Journal
-from logos_engine.harness.loop import NOT_JUDGED, _wrapped
+from logos_engine.harness.loop import NOT_JUDGED, _builtins, _call, _wrapped
 from logos_engine.harness.spec import to_engine_spec
 from logos_engine.spec import SpecError
 
@@ -242,6 +242,29 @@ async def test_the_repair_loop_derives_what_its_items_need_one_at_a_time_or_at_o
     assert ws.get("card") == {"greeting": "Hello world"}
 
 
+async def test_the_repair_loop_keeps_waiting_for_a_model_derived_object_past_the_call_limit():
+    """A reader of a derived object a model computes waits at most the call limit at a time;
+    the repair loop waits again while it still runs instead of ending with its item unjudged."""
+    ctx = ToyCtx(GOOD_REPLIES, budget=2_000)
+    ctx.settings = _settings(2)
+    ws = Workspace(ctx)
+    ws.put("greeting", {"text": "Hello world"}, Actor.code)
+
+    def slow(ctx_, ws_):
+        time.sleep(0.5)
+        return _card(ctx_, ws_)
+
+    spec = replace(
+        DERIVED_TOY,
+        derives=[Derive("card", ("greeting",), slow, slot="model")],
+        budgets=Budgets(call_s=0.1),
+    )
+    policy = PermissionPolicy(presets={"toy": Preset.co_work}, presence=Presence.present)
+    pipeline = ActionPipeline(ctx, ws, policy, "toy", [], lambda: None)
+    status = await work(ctx, spec, ws, pipeline)
+    assert status["card"].state is ItemState.green, status["card"].reason
+
+
 async def test_an_item_whose_derived_object_is_being_computed_is_not_judged_met():
     from logos_engine.harness.loop import settled_refresh
 
@@ -341,3 +364,56 @@ async def test_every_computation_emits_a_derive_span():
     (span,) = [p for t, p in ctx.emitted if t == "toy.span"]
     assert span["kind"] == "derive" and span["name"] == "card" and span["result"] == "accepted"
     assert span["ms"] >= 0
+
+
+async def test_a_look_of_the_agent_waits_for_the_derived_objects_the_stage_names_for_looks():
+    ctx = ToyCtx(GOOD_REPLIES)
+    ws = Workspace(ctx)
+    release = threading.Event()
+
+    def slow(ctx_, ws_):
+        release.wait(timeout=5)
+        return {"ready": True}
+
+    d = _derivations(ctx, ws, [Derive("card", ("recipe",), slow)], background=True)
+    named = replace(TOY, look_needs=("card",))
+    plain = {t.name: t for t in _builtins(TOY, ws, [])}
+    held = {t.name: t for t in _builtins(named, ws, [])}
+    with bound_workspace(ws), bound_derivations(d):
+        d.start()
+        ws.put("recipe", {"steps": 1}, Actor.code)
+        await asyncio.sleep(0.01)
+        # a stage that names nothing is not held: the look answers while the object computes
+        free = await asyncio.wait_for(_call(plain["read_object"], ctx, {"name": "card"}), 1)
+        assert "error" in free  # not computed yet: there is no such object
+        waiting = asyncio.ensure_future(_call(held["read_object"], ctx, {"name": "card"}))
+        status = asyncio.ensure_future(_call(held["contract_status"], ctx, None))
+        await asyncio.sleep(0.1)
+        assert not waiting.done() and not status.done()
+        release.set()
+        assert '"ready": true' in (await waiting)["value"]
+        await status
+        await d.close()
+
+
+@pytest.mark.parametrize("background", [False, True])
+async def test_a_derived_object_never_makes_itself_due_by_what_it_writes_into_its_own_reads(
+    background,
+):
+    ctx = FakeCtx()
+    ws = Workspace(ctx)
+    ws.put("recipe", {"steps": 1}, Actor.code)
+
+    def screen(ctx_, ws_):
+        ws_.put("notes", ["a gap"], Actor.code)  # an object the computation reads and writes
+        return {"found": 1}
+
+    d = _derivations(ctx, ws, [Derive("screening", ("recipe", "notes"), screen)], background)
+    d.start()
+    await asyncio.wait_for(d.settle_all(), 5)  # a derived object that wakes itself never ends
+    assert d.runs["screening"] == 1 and not d.due("screening")
+    ws.put("notes", ["a gap of a tool"], Actor.code)  # another writer still makes it due
+    assert d.due("screening")
+    await asyncio.wait_for(d.settle_all(), 5)  # a derived object that wakes itself never ends
+    assert d.runs["screening"] == 2
+    await d.close()
