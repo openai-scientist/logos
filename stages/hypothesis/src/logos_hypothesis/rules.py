@@ -215,6 +215,11 @@ ENGINE = (
         "column_logic:refusals",
     ),
     Rule(
+        "proposed again, such a claim is retained, not testable with current evidence, and "
+        "select_set refuses it",
+        "hypotheses:_set_problems",
+    ),
+    Rule(
         "are sent back once; proposed again they are kept and the researcher sees the risk",
         "hypotheses:_column_risks",
     ),

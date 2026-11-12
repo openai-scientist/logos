@@ -121,6 +121,10 @@ class Hypothesis(_Open):
     basis: HypothesisBasis | None = Field(default=None, exclude_if=lambda value: value is None)
     map_label: MapLabel | None = Field(default=None, exclude_if=lambda value: value is None)
     mechanism: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Set when the claim goes above what the dataset stage says its pair can carry: the stage
+    # keeps the hypothesis, retained but not testable with current evidence, and no selection
+    # holds it. The text says why.
+    not_testable: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ExplorationScan(ContractModel):

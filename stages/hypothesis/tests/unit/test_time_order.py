@@ -326,6 +326,30 @@ def test_a_risk_sent_back_names_the_side_and_no_count_of_the_dataset_stage(ceili
     assert "812" not in refusal and "fewer than" not in refusal
 
 
+@pytest.mark.parametrize(
+    ("ceiling", "claim"), [("descriptive", "association"), ("association", "causal")]
+)
+def test_a_claim_above_its_ceiling_proposed_again_is_retained_as_not_testable(ceiling, claim):
+    ws = _Workspace()
+    ws.objects["snapshot"] = {"pair_fitness": [_pair(ceiling, reason=COUNTED)]}
+    first = {**_stored(), "claim_type": claim}
+    assert "no selection can hold" in (_column_risks(ws, first, user=False) or "")  # type: ignore[arg-type]
+    assert "not_testable" not in first
+    again = {**_stored(), "claim_type": claim}
+    assert _column_risks(ws, again, user=False) is None  # type: ignore[arg-type]
+    assert COUNTED in again["not_testable"]
+
+
+def test_a_risk_below_the_ceiling_proposed_again_is_kept_with_the_risk_not_retained():
+    ws = _Workspace()
+    ws.objects["snapshot"] = {"data_checks": [{"kind": LEAKAGE_FLAG, "columns": ["remote"]}]}
+    refusal = _column_risks(ws, _stored(), user=False)  # type: ignore[arg-type]
+    assert refusal is not None and "risk shown to the researcher" in refusal
+    again = _stored()
+    assert _column_risks(ws, again, user=False) is None  # type: ignore[arg-type]
+    assert again["risks"] and "not_testable" not in again
+
+
 def test_a_model_reads_no_risk_of_a_stored_hypothesis_and_the_skeptic_neither():
     stored = {"id": "H1", "evidence_trail": [], "risks": [COUNTED]}
     assert COUNTED in json.dumps(stored)  # positive control: the matcher finds it when present

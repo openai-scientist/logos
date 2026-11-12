@@ -298,8 +298,10 @@ gaps.
     measures the same thing (a change regressed on its own start, regression to the mean), a pair
     the dataset stage says can only be described, and a causal claim on a pair whose time order
     is settled and that the dataset stage holds at an association, are sent back once; proposed
-    again they are kept and the researcher sees the risk. What is sent back names the sides that
-    hold a pair and no count of the table; you do not read the risks written on a stored
+    again they are kept and the researcher sees the risk. The last two go above the ceiling of
+    the pair: proposed again, such a claim is retained, not testable with current evidence, and
+    select_set refuses it; code lists it as dropped with that reason. What is sent back names the
+    sides that hold a pair and no count of the table; you do not read the risks written on a stored
     hypothesis. A cell is not testable when the dataset
     stage says every column pair in it can only be described. What the dataset stage measured
     and you do not read (a pair it limits or never assessed, a floor or ceiling, a rare event, a
