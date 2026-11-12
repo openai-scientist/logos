@@ -456,15 +456,19 @@ def snapshot_bytes() -> bytes:
     return json.dumps(assessed_snapshot()).encode()
 
 
-async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedReview]:
-    model = ScriptedReview()
+async def start(
+    tmp_path: Path, settings: dict[str, Any] | None = None, model: ScriptedReview | None = None
+) -> tuple[EngineHarness, ScriptedReview]:
+    """The harness of a run; ``settings`` are added to the fixture's and ``model`` stands in for
+    the scripted one."""
+    model = model or ScriptedReview()
     kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
     h = EngineHarness(
         build_spec(kit),
         tmp_path / "runs",
         client_factory=lambda role, _config, _usage, _settings: model,
         # The fixture search finds a handful of papers, fewer than the deployed floor.
-        settings={"literature_inter_query_delay_sec": 0, "min_screened": 1},
+        settings={"literature_inter_query_delay_sec": 0, "min_screened": 1, **(settings or {})},
     )
     return await h.start(), model
 
@@ -1237,3 +1241,72 @@ async def test_positive_control_before_the_approval_with_budget_left_the_protoco
             if e.payload["outcome"] == "refused"
             and e.payload["action"] in (DRAFT_PROTOCOL.name, ACCEPT_PROTOCOL)
         ]
+
+
+# -- the switches of the model roles --------------------------------------------------------------
+
+#: Each setting that turns off a model role, with the name its calls are counted under: the
+#: independent review, the quote-support judge (a card's effects and a hypothesis's claim), the
+#: concept judge and the repair agent.
+ROLE_SWITCHES = [
+    ("review_enabled", "skeptic"),
+    ("check_quote_support", "quote_support"),
+    ("check_concept_match", "concept_judge"),
+    ("repair_enabled", "agent"),
+]
+ROLES = {role for _, role in ROLE_SWITCHES}
+
+
+class RoleCountingReview(ScriptedReview):
+    """The scripted model, counting the calls of each role of ``ROLES``. A judge or the reviewer
+    is known by the opening words of its prompt; a call that offers a tool of the stage beside
+    finish is the agent's."""
+
+    PROMPTS = {
+        "skeptic": "an independent reviewer",
+        "quote_support": "You check whether quotes support claims",
+        "concept_judge": "You check whether a study measured the concepts",
+    }
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.roles: Counter[str] = Counter()
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kw: Any):
+        system = messages[0]["content"]
+        named = [role for role, words in self.PROMPTS.items() if words in system]
+        if not named and {t.get("function", t)["name"] for t in tools} - {"finish"}:
+            named = ["agent"]
+        self.roles.update(named)
+        return super().complete(messages, tools, **kw)
+
+
+@pytest.mark.parametrize(("setting", "role"), ROLE_SWITCHES, ids=[s for s, _ in ROLE_SWITCHES])
+async def test_a_run_with_one_model_role_switched_off_still_ends_with_artifacts_that_validate(
+    tmp_path, setting, role
+):
+    """A setting that turns off a model role leaves a run that ends and publishes the artifacts
+    the contract models accept. The role makes no call and no other role is lost with it; a review
+    that did not run says so in the gaps."""
+    model = RoleCountingReview()
+    h, _ = await start(tmp_path, {setting: False}, model)
+    async with h:
+        run = await h.create("auto", inputs=create_inputs(h))
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        files = uploaded(h)
+    ran = {r for r in ROLES if model.roles[r]}
+    # Without the agent nothing stores a card or a hypothesis, so no judge or reviewer has work.
+    assert ran == (set() if role == "agent" else ROLES - {role})
+    meta, hypotheses = files["hypotheses.json"]
+    published = HypothesesArtifact.model_validate(hypotheses)
+    EvidenceArtifact.model_validate(files["evidence.json"][1])
+    LiteratureBase.model_validate(files["literature_base.json"][1])
+    StageStory.model_validate(files["story.json"][1])
+    gaps = meta.metadata["gaps"]
+    assert any("switched off" in g for g in gaps) == (role == "skeptic")
+    if role == "agent":
+        assert published.hypotheses == [] and gaps
+        assert "hypothesis_set.json" not in files
+    else:
+        assert HypothesisSet.model_validate(files["hypothesis_set.json"][1]).hypotheses
