@@ -8,6 +8,7 @@ import hashlib
 import json
 
 import numpy as np
+import pytest
 from logos_tables.numeric_anomalies import NEAR_COPY_R
 
 from logos_eval.bracket import (
@@ -240,6 +241,7 @@ def test_the_scorer_merges_files_counts_an_analysis_once_and_prints_every_bar(tm
     assert OUTCOME_RELATIVE in text and MOSTLY_UNLABELLED in text
 
 
+@pytest.mark.slow
 def test_a_small_run_saves_lines_that_score_and_goes_on_after_a_stop(tmp_path):
     out = tmp_path / "bench.jsonl"
     args = ["run", "--out", str(out), "--tables", "2", "--rows", "1500", "--scenarios", CLEAN]

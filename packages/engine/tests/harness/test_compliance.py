@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,18 @@ STAGES = {
 #: removes its line here.
 DATASET_OPEN_CALLS: dict[str, int] = {}
 DATASET_TOOLS_WITHOUT_RULES = 0
+OVERSIGHT = ROOT / "services" / "oversight" / "src" / "logos_oversight"
+DISCOVERY = ROOT / "packages" / "discovery" / "src" / "logos_discovery"
+#: What the oversight service still does outside the harness, each with its reason. A fix removes
+#: its line; a new violation fails the test.
+OVERSIGHT_OPEN = [
+    "agent loop outside the harness: agent.py: 1 (the PI is one agent with its own tools and "
+    "guards, run on the engine's run_agent; it is not a stage)",
+    "tools without rule records: the PI's tools state no HarnessRule; their guards enforce in "
+    "code and answer the agent with an observation",
+]
+#: The same for the discovery pipeline: nothing is open.
+DISCOVERY_OPEN: list[str] = []
 
 
 def _spec(name: str, monkeypatch) -> HarnessSpec | None:
@@ -124,6 +137,82 @@ def test_the_dataset_stage_declares_what_the_harness_runs_and_starts_no_pool_of_
     assert own == []
 
 
+def oversight_violations() -> list[str]:
+    """What the oversight service does outside the harness, from its source."""
+    found = []
+    text = {p.name: p.read_text(encoding="utf-8") for p in sorted(OVERSIGHT.glob("*.py"))}
+    own = [n for n, t in text.items() if re.search(r"^class (Rule|ToolRule)\b", t, re.MULTILINE)]
+    if own:
+        found.append(f"own rule concept: {own}")
+    sites = _call_sites(OVERSIGHT)
+    calls = {
+        name: len(re.findall(r"\brun_(?:call|call_blocking)\(", text[name]))
+        for name in sites
+        if re.search(r"\brun_(?:call|call_blocking)\(", text[name])
+    }
+    if calls:
+        found.append(f"model calls outside `calls`: {calls}")
+    agents = {
+        name: len(re.findall(r"\brun_(?:agent|agent_blocking)\(", text[name])) for name in sites
+    }
+    agents = {name: count for name, count in agents.items() if count}
+    if agents:
+        found.append(
+            f"agent loop outside the harness: {', '.join(f'{n}: {c}' for n, c in agents.items())} "
+            "(the PI is one agent with its own tools and guards, run on the engine's run_agent; "
+            "it is not a stage)"
+        )
+    if not any("ToolRule" in t or "HarnessRule" in t for n, t in text.items() if n == "tools.py"):
+        found.append(
+            "tools without rule records: the PI's tools state no HarnessRule; their guards "
+            "enforce in code and answer the agent with an observation"
+        )
+    if "def budgets_of" not in text["harness.py"]:
+        found.append("budgets: none declared")
+    if "emit_span" not in text["agent.py"]:
+        found.append("spans: the agent loop emits none")
+    return found
+
+
+def discovery_violations() -> list[str]:
+    """What the discovery pipeline does outside the harness, from its source."""
+    pipeline = (DISCOVERY / "pipeline.py").read_text(encoding="utf-8")
+    found = []
+    if sites := len(CALL_SITE.findall(pipeline)):
+        found.append(f"model calls outside `calls`: {sites}")
+    if "call_blocking(" not in pipeline:
+        found.append("no declared call is made")
+    for fan_out in re.findall(r"ThreadPoolExecutor\(", pipeline):
+        if "emit_span(" not in pipeline:
+            found.append(f"a parallel request with no span ({fan_out})")
+    prompts = (DISCOVERY / "prompts.py").read_text(encoding="utf-8")
+    if "CallSpec(" not in prompts or "HarnessRule(" not in prompts:
+        found.append("calls without rule records")
+    return found
+
+
+def test_the_oversight_service_leaves_exactly_the_violations_named_above():
+    assert oversight_violations() == OVERSIGHT_OPEN
+
+
+def test_the_discovery_pipeline_leaves_no_violation():
+    assert discovery_violations() == DISCOVERY_OPEN == []
+
+
+def test_the_oversight_ratchet_sees_a_violation_when_there_is_one(tmp_path, monkeypatch):
+    """The scan finds an own rule class and a one-shot model call when one is put in the source."""
+    import shutil
+
+    folder = tmp_path / "logos_oversight"
+    shutil.copytree(OVERSIGHT, folder, ignore=shutil.ignore_patterns("__pycache__", "prompts"))
+    with (folder / "notes.py").open("a", encoding="utf-8") as handle:
+        handle.write("\n\nclass Rule:\n    pass\n\n\nasync def x(ctx):\n    run_call(ctx)\n")
+    monkeypatch.setattr(sys.modules[__name__], "OVERSIGHT", folder)
+    found = oversight_violations()
+    assert any(v.startswith("own rule concept") for v in found)
+    assert any(v.startswith("model calls outside `calls`") for v in found)
+
+
 def _rule_concepts() -> list[str]:
     found = []
     for path in sorted(ROOT.glob("**/src/**/*.py")):
@@ -147,20 +236,12 @@ def test_the_report_of_every_component_that_calls_a_model(monkeypatch, capsys):
         lines.append(f"- {name}: model calls outside harness `calls`: {sum(sites.values())}")
     writing = _call_sites(ROOT / "stages" / "writing" / "src")
     lines.append(f"- writing (the team's, no HarnessSpec): model calls: {sum(writing.values())}")
-    oversight = ROOT / "services" / "oversight" / "src" / "logos_oversight"
-    uses_tool_rule = any(
-        "ToolRule" in p.read_text(encoding="utf-8") for p in oversight.glob("*.py")
-    )
-    outside = sum(_call_sites(oversight).values())
-    lines.append(
-        f"- oversight (PiHarness): model calls outside `calls`: {outside}; tools declare "
-        f"ToolRule: {uses_tool_rule}; own rule concept: {(oversight / 'rules.py').exists()}"
-    )
-    discovery = ROOT / "packages" / "discovery" / "src" / "logos_discovery" / "pipeline.py"
-    lines.append(
-        f"- discovery (pipeline.py): model calls outside `calls`: "
-        f"{len(CALL_SITE.findall(discovery.read_text(encoding='utf-8')))}"
-    )
+    lines += [f"- oversight (PiHarness): {v}" for v in oversight_violations()] or [
+        "- oversight (PiHarness): none"
+    ]
+    lines += [f"- discovery (pipeline.py): {v}" for v in discovery_violations()] or [
+        "- discovery (pipeline.py): none"
+    ]
     lines.append("- concepts called a rule: " + "; ".join(_rule_concepts()))
     with capsys.disabled():
         print("\n" + "\n".join(lines))

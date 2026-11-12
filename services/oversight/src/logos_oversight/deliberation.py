@@ -269,8 +269,9 @@ async def deliberate(
         raise DeliberationError("internal_error", "the consultation has no folder")
     logs = DirectoryLogStore(session.folder)
     session.facts = await load_facts(req, session.ws)
+    events = ConsultationHost(session.folder)
     session.harness = PiHarness(
-        ConsultationHost(session.folder),
+        events,
         session.facts,
         reviewer_host=consultation_host(lead, session.meter, logs),
     )
@@ -301,6 +302,7 @@ async def deliberate(
             max_steps=steps,
             token_cap=TOKEN_CAP,
             logs=logs,
+            events=events,
         )
     except AgentLimit as exc:
         raise DeliberationError(exc.code, str(exc)) from exc

@@ -404,6 +404,7 @@ def test_the_chosen_set_is_the_longest_prefix_whose_every_member_keeps_its_power
 # -- a small run -------------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_a_small_run_saves_lines_that_score_and_goes_on_after_a_stop(tmp_path: Path, capsys):
     out = tmp_path / "smoke.jsonl"
     common = ["run", "--out", str(out), "--rows", "2500"]

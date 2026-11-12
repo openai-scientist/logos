@@ -7,6 +7,7 @@ the share whose e-value, divided by the family of the reserve rows, reaches 1 / 
 effect must earn the tier, so the check can fail."""
 
 import numpy as np
+import pytest
 
 from logos_execution.data.results import program_result
 from logos_execution.redesign import family_size, try_variant
@@ -59,6 +60,7 @@ def test_the_family_counts_the_candidates_and_the_redesigns_in_advance():
     assert family_size(ExecutionSettings(redesigns_on_reserve=2), prior_reserve_tests=3) == 10
 
 
+@pytest.mark.slow
 def test_a_redesign_chosen_after_looking_is_rarely_a_candidate_under_the_null():
     tiered = rejected = 0
     for seed in range(SIMULATIONS):

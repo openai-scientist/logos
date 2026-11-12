@@ -384,6 +384,7 @@ def assert_no_estimate_saved(runs: Path) -> None:
         assert not found & ESTIMATE_KEYS, (path.name, found & ESTIMATE_KEYS)
 
 
+@pytest.mark.slow
 async def test_the_unseal_asks_the_present_researcher_at_every_preset(tmp_path):
     for preset in ("co_work", "milestones", "autopilot"):
         asked: list[str] = []
