@@ -198,16 +198,22 @@ def _request_strings(node: Any) -> set[str]:
 
 
 def check_answers(answers: list[dict[str, Any]], ask: TableAsk, names: TableNames) -> None:
-    """``check_answer`` for each of ``answers``."""
+    """``check_answer`` for each of ``answers``; the strings of the request are read once."""
+    asked = _asked(ask)
     for answer in answers:
-        check_answer(answer, ask, names)
+        _check(answer, asked, names)
 
 
 def check_answer(answer: dict[str, Any], ask: TableAsk, names: TableNames) -> None:
     """Every number of ``answer`` finite and not negative (``_unsigned`` names the exceptions);
     every string and key a column, a level label, a digest, a word of the operations or a string
     of the request. ``FirewallError`` when one rule breaks."""
-    _check(answer, _request_strings(ask.model_dump(mode="json")), names)
+    _check(answer, _asked(ask), names)
+
+
+def _asked(ask: TableAsk) -> set[str]:
+    """The strings of the request ``ask``: the same for every answer of one batch."""
+    return _request_strings(ask.model_dump(mode="json"))
 
 
 def _check(answer: dict[str, Any], asked: set[str], names: TableNames) -> None:
@@ -313,9 +319,10 @@ def screened(
     """``answers`` with each answer that breaks a rule replaced by an error answer that names no
     cell, so the caller treats it as a call that failed and nothing of it reaches a model."""
     out = []
+    asked = _asked(ask)
     for answer in answers:
         try:
-            check_answer(answer, ask, names)
+            _check(answer, asked, names)
         except FirewallError:
             answer = {"error": WITHHELD}
         out.append(answer)

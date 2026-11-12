@@ -161,3 +161,93 @@ def test_write_atomic_gives_up_on_a_persistent_permission_error(tmp_path, monkey
     with pytest.raises(PermissionError):
         module.write_atomic(tmp_path / "a.json", b"{}")
     assert not list(tmp_path.glob(".tmp-*"))
+
+
+def _events_by_full_parse(path, after, limit):
+    """The plain reading of events.jsonl: validate every line, keep those above ``after``."""
+    from logos_contract import EventEnvelope
+
+    found = []
+    for line in (path / "events.jsonl").read_bytes().splitlines():
+        try:
+            event = EventEnvelope.model_validate_json(line)
+        except ValueError:
+            continue
+        if event.source_seq > after:
+            found.append(event)
+            if len(found) >= limit:
+                break
+    return found
+
+
+def _messy_log(tmp_path):
+    """A log with every kind of line a crash or a hand edit can leave: a line torn in the middle,
+    an empty line, a line whose keys are in another order, a line that names a sequence but is
+    not a valid event, a repeated sequence, and a torn last line without a newline."""
+    from logos_contract import EventClass
+
+    store = _store(tmp_path)
+    for n in range(6):
+        store.append_event(
+            "x.note", klass=EventClass.activity, step_key="a", actor="agent", summary=f"e{n}"
+        )
+    lines = (store.path / "events.jsonl").read_bytes().splitlines()
+    reordered = json.loads(lines[4])
+    reordered = {"type": reordered.pop("type"), **reordered}
+    messy = [
+        lines[0],
+        lines[1][:30],
+        lines[1],
+        b"",
+        lines[2],
+        b'{"source_seq": 9, "type": "not.an.event"}',
+        json.dumps(reordered).encode(),
+        lines[3],
+        lines[5],
+        lines[2],
+        lines[4][:40],
+    ]
+    (store.path / "events.jsonl").write_bytes(b"\n".join(messy))
+    return store
+
+
+def _wire(events):
+    return [e.model_dump(mode="json", by_alias=True) for e in events]
+
+
+def test_events_match_a_full_parse_for_every_cursor_and_limit(tmp_path):
+    store = _messy_log(tmp_path)
+    for after in range(10):
+        for limit in range(1, 12):
+            expected = _wire(_events_by_full_parse(store.path, after, limit))
+            assert _wire(RunStore(store.path, STEPS).events(after, limit)) == expected
+            for prior_after in range(10):
+                for prior_limit in (1, 2, 5, 100):
+                    reader = RunStore(store.path, STEPS)
+                    reader.events(prior_after, prior_limit)
+                    assert _wire(reader.events(after, limit)) == expected, (prior_after, after)
+
+
+def test_events_read_while_the_log_grows_match_a_full_parse(tmp_path):
+    from logos_contract import EventClass
+
+    store = _store(tmp_path)
+    cursor, delivered = 0, []
+    for n in range(25):
+        store.append_event(
+            "x.note", klass=EventClass.activity, step_key="a", actor="agent", summary=f"e{n}"
+        )
+        if n == 10:  # a half-written line appears, then the line is completed
+            with open(store.path / "events.jsonl", "ab") as handle:
+                handle.write(b'{"source_seq": 99')
+            assert _wire(store.events(cursor, 3)) == _wire(
+                _events_by_full_parse(store.path, cursor, 3)
+            )
+            with open(store.path / "events.jsonl", "ab") as handle:
+                handle.write(b"}\n")
+        batch = store.events(cursor, 3)
+        assert _wire(batch) == _wire(_events_by_full_parse(store.path, cursor, 3))
+        delivered += batch
+        cursor = batch[-1].source_seq if batch else cursor
+    assert [e.source_seq for e in delivered] == list(range(1, 26))
+    assert RunStore(store.path, STEPS).last_seq == store.last_seq == 25

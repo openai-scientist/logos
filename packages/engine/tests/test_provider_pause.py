@@ -7,6 +7,7 @@ from logos_engine import EngineSpec, Step, StepError, StepResult, runner
 from logos_engine.provider import ProviderUnavailable
 from logos_engine.runner import MAX_PROVIDER_PAUSES, PROVIDER_WAITS
 from logos_engine.testing import EngineHarness
+from logos_engine.testing.backoff import Backoff
 from logos_engine.testing.harness import keys
 
 
@@ -35,13 +36,14 @@ def _spec(*runs):
 
 async def _paused_times(h, run_id, n):
     """Until the run is paused for the n-th time by the provider."""
+    pause = Backoff()
     async with asyncio.timeout(5):
         while True:
             state = await h.state(run_id)
             seen = [e for e in await h.events(run_id) if e["type"] == "pp.provider_unavailable"]
             if state["phase"] == "paused" and len(seen) == n:
                 return
-            await asyncio.sleep(0.01)
+            await pause()
 
 
 def _down(calls):

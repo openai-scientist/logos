@@ -539,10 +539,15 @@ def split_sentences(text: str) -> list[str]:
     return out
 
 
+#: The ending a stem drops, and a doubled last consonant it keeps once ("fitted" -> "fit").
+STEM_SUFFIX = re.compile(r"(ions?|ing|ed|es|s)$")
+DOUBLED_END = re.compile(r"([b-df-hj-np-tv-z])\1$")
+
+
 def stem(word: str) -> str:
     """A crude stem, enough to match "fitted" with "fit" and "selection" with "selected"."""
-    word = re.sub(r"(ions?|ing|ed|es|s)$", "", word)
-    return re.sub(r"([b-df-hj-np-tv-z])\1$", r"\1", word)
+    word = STEM_SUFFIX.sub("", word)
+    return DOUBLED_END.sub(r"\1", word)
 
 
 def stems(text: str) -> set[str]:

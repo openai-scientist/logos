@@ -9,7 +9,10 @@ CSV: one text column per released column and no missing cell."""
 
 from __future__ import annotations
 
+import json
 import math
+import threading
+from collections import OrderedDict
 from functools import lru_cache
 from typing import Any
 
@@ -215,7 +218,42 @@ def _calibrated(rho: float, first: tuple | None, second: tuple | None) -> float:
     return (low + high) / 2
 
 
+#: Latent correlations by the released correlation, margins and floor they come from. A power
+#: diagnosis draws many twins of one answer; the calibration search runs once for it.
+_LATENT: OrderedDict[tuple[str, int], np.ndarray] = OrderedDict()
+_LATENT_KEPT = 64
+_LATENT_LOCK = threading.Lock()
+
+
 def _latent_correlation(answer: Answer, min_cell: int) -> np.ndarray:
+    """``_latent_of`` for ``answer``, computed once per distinct released correlation, margins
+    and floor; a copy, so a caller cannot change what the next draw reads."""
+    names = list(answer["correlation"]["columns"])
+    try:
+        key = (
+            json.dumps(
+                [answer["correlation"], [answer["columns"][name] for name in names]],
+                sort_keys=True,
+                allow_nan=True,
+            ),
+            min_cell,
+        )
+    except TypeError:  # a value JSON cannot write: no memory, compute it
+        return _latent_of(answer, min_cell)
+    with _LATENT_LOCK:
+        found = _LATENT.get(key)
+        if found is not None:
+            _LATENT.move_to_end(key)
+            return found.copy()
+    found = _latent_of(answer, min_cell)
+    with _LATENT_LOCK:
+        _LATENT[key] = found
+        while len(_LATENT) > _LATENT_KEPT:
+            _LATENT.popitem(last=False)
+    return found.copy()
+
+
+def _latent_of(answer: Answer, min_cell: int) -> np.ndarray:
     """The correlation of the latent normals that gives the released rank correlations: a missing
     entry is 0, the matrix is made symmetric, then repaired to the nearest positive definite one
     by eigenvalue clipping and rescaled to a unit diagonal.

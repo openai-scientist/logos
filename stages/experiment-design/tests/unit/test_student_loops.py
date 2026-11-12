@@ -91,6 +91,7 @@ def test_a_typed_probability_is_kept_in_the_lock_next_to_the_model_forecast(tmp_
     assert items.check_lock(ws).ok
 
 
+@pytest.mark.slow
 def test_the_even_option_records_one_half_and_skip_records_nothing(tmp_path):
     ctx, ws = student_ready(tmp_path)
     ctx.reply = ("researcher", "even", "")

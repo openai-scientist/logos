@@ -42,6 +42,7 @@ def planted() -> list[list[dict]]:
     return [read(PLANTED_SEED0 + i, null=False) for i in range(4)]
 
 
+@pytest.mark.slow
 def test_a_null_table_gives_no_supported_claim_on_most_seeds():
     tables = [read(NULL_SEED0 + i, null=True) for i in range(6)]
     with_false = sum(any(r["verdict"] == SUPPORTED for r in records) for records in tables)

@@ -21,6 +21,7 @@ from logos_engine.harness import (
 )
 from logos_engine.harness.review import review_before, reviewed_record
 from logos_engine.testing import EngineHarness
+from logos_engine.testing.backoff import Backoff
 
 from .toy_engine import (
     PINNED_REPLIES,
@@ -63,9 +64,10 @@ def _spec(log: list[str], *, reviewed: bool = True, raises: Exception | None = N
 
 
 async def _gate(h, run_id):
+    pause = Backoff()
     async with asyncio.timeout(5):
         while not (gate := (await h.state(run_id))["open_gate"]):
-            await asyncio.sleep(0.01)
+            await pause()
     return gate
 
 

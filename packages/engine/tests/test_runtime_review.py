@@ -13,6 +13,7 @@ from logos_engine.context import PriorRun
 from logos_engine.runner import set_phase
 from logos_engine.store import RunRecord, RunStore, StepManifest, open_prior
 from logos_engine.testing import EngineHarness, SampleHooks
+from logos_engine.testing.backoff import Backoff
 from logos_engine.testing.harness import keys
 
 KEYS = ["s1", "s2", "s3", "s4"]
@@ -27,9 +28,10 @@ async def _gate_open_after_a_restart(make):
 
 
 async def _until_write_runs(hooks):
+    pause = Backoff()
     async with asyncio.timeout(5):
         while hooks.calls["write"] < 1:
-            await asyncio.sleep(0.01)
+            await pause()
 
 
 # -- a run stuck with nothing running it ------------------------------------------------------

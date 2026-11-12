@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import threading
+import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -391,6 +392,8 @@ class RunContext:
         self._ask_close: Callable[[], None] | None = None
         self._answer_log: AnswerLog | None = None
         self._ask_lock = asyncio.Lock()  # one question at a time: a run has one open gate
+        #: Seconds this process's questions waited for an answer: the stage clock leaves them out.
+        self.gate_wait_s = 0.0
         self._asked = 0
         self._keys: dict[str, int] = {}
         self._keys_lock = threading.Lock()
@@ -938,9 +941,13 @@ class RunContext:
                 self._write_asked(entries)
             entry = entries[n]
             if entry["answer"] is None:
-                answer = await self._settle_ask(
-                    question, options, recommended, why, fresh, sealed, header
-                )
+                asked_at = time.monotonic()
+                try:
+                    answer = await self._settle_ask(
+                        question, options, recommended, why, fresh, sealed, header
+                    )
+                finally:
+                    self.gate_wait_s += time.monotonic() - asked_at
                 entry["answer"] = answer.model_dump()
                 self._write_asked(entries)
                 if answer.by == "researcher" and self._ask_close is not None:
@@ -1037,7 +1044,10 @@ class RunContext:
         self._asked = count
 
     def save_agent_state(self, agent: str, state: dict[str, Any]) -> None:
-        write_atomic(self._agent_state_path(agent), encode(state))
+        # Saved after every change of a step's state and read back only by ``load_step_state``:
+        # compact JSON, which the C encoder writes; an indented dump runs the Python one, 2x slower.
+        data = json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        write_atomic(self._agent_state_path(agent), data.encode("utf-8"))
 
     def load_step_state(self, name: str) -> dict[str, Any] | None:
         """What a step saved (``save_agent_state``) before it asked: a rerun after a pause starts

@@ -159,8 +159,15 @@ class Prepared:
         return self.labels == EXPLORATION
 
 
-def prepare_table(frame: pd.DataFrame, rows: list[dict[str, Any]], name: str) -> Prepared:
-    setup = _setup(frame, rows, name)
+def prepare_table(
+    frame: pd.DataFrame,
+    rows: list[dict[str, Any]],
+    name: str,
+    seen: dict[str, list[dict[str, Any]]] | None = None,
+) -> Prepared:
+    """The table read with ``rows``; ``seen`` keeps the answers of the asks of ``frame`` across the
+    dictionaries of one table (``gate_run._host_answers``)."""
+    setup = _setup(frame, rows, name, seen)
     ws, hypotheses, programs, digest = setup
     limits = limits_of(ws)
     return Prepared(
@@ -360,6 +367,7 @@ def run_tables(
         for first, null in ((first_seed, False), (first_seed + NULL_OFFSET, True)):
             seed = first + i
             frames: dict[str, tuple[pd.DataFrame, dict[str, Any]]] = {}
+            seen: dict[str, dict[str, list[dict[str, Any]]]] = {}  # answers by variant and ask
             for world in worlds:
                 arms = tuple(a for a in ARMS if (seed, null, world, a) not in done)
                 if not arms:
@@ -370,11 +378,14 @@ def run_tables(
                 frame, truth = frames[spec.variant]
                 clean = timing_dictionary(frame, spec.exposures, spec.outcomes, spec.before)
                 name = f"{SEED_PREFIX}:{seed}:{null}"
-                table = prepare_table(frame, spec.read(clean, seed), name)
+                table = prepare_table(
+                    frame, spec.read(clean, seed), name, seen.setdefault(spec.variant, {})
+                )
                 for line in run_arms(table, name, truth, cap, arms):
                     yield {"seed": seed, "null": null, "world": world, **line}
                 del table
             frames.clear()
+            seen.clear()
             gc.collect()
 
 
