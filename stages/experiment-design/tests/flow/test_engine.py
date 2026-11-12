@@ -218,10 +218,22 @@ def last_states(h: EngineHarness) -> dict[str, str]:
     }
 
 
-async def test_a_present_researcher_locks_a_plan_with_all_items_green(tmp_path):
-    h, model = await start(tmp_path)
-    async with h:
-        state, asked = await drive(h, PRESENT)
+@pytest.fixture(scope="module")
+def present_run(tmp_path_factory) -> tuple[EngineHarness, dict[str, Any], int]:
+    """One run of a present researcher on the default world, its last state and its question
+    count. The run is deterministic, and the tests that use it only read it."""
+
+    async def run() -> tuple[EngineHarness, dict[str, Any], int]:
+        h, _ = await start(tmp_path_factory.mktemp("present"))
+        async with h:
+            state, asked = await drive(h, PRESENT)
+        return h, state, asked
+
+    return asyncio.run(run())
+
+
+def test_a_present_researcher_locks_a_plan_with_all_items_green(present_run):
+    h, state, asked = present_run
     assert state["phase"] == "published", state
     # one question of each of the three hypotheses (whom to compare), the
     # estimands, the margin of the three hypotheses (the computed convention of two, the
@@ -433,11 +445,9 @@ async def test_the_twin_is_outcome_blind_and_the_releases_are_logged(tmp_path):
     assert all(r["job_id"] == log[3]["job_id"] for r in log[3:])
 
 
-async def test_two_renders_of_the_locked_plan_are_identical_across_runs(tmp_path):
-    first, _ = await start(tmp_path / "a")
+async def test_two_renders_of_the_locked_plan_are_identical_across_runs(tmp_path, present_run):
+    first = present_run[0]
     second, _ = await start(tmp_path / "b")
-    async with first:
-        await drive(first, PRESENT)
     async with second:
         await drive(second, PRESENT)
     a, b = uploaded(first), uploaded(second)
