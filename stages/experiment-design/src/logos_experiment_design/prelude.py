@@ -39,6 +39,10 @@ _HYPOTHESIS_FIELDS = (
     "falsification",
     "origin",
 )
+#: What the hypothesis stage adds to an entry when it has it: ``inquiry`` (the rivals, each a named
+#: alternative explanation, and the stakes) and ``exploration`` (the scan trace of an
+#: exploration-derived hypothesis). Kept as given when present, left out when absent.
+_HYPOTHESIS_WHEN_PRESENT = ("inquiry", "exploration")
 
 
 def _read[M: (DatasetSnapshot, HypothesisSet)](
@@ -75,6 +79,7 @@ def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
         "id": hid,
         **{field: entry[field] for field in _HYPOTHESIS_FIELDS},
         "contribution_type": entry["contribution_type"],
+        **{field: entry[field] for field in _HYPOTHESIS_WHEN_PRESENT if entry.get(field)},
         # absent when no card covers the claim
         **({"prior_art_summary": found} if (found := entry.get("prior_art_summary")) else {}),
     }
