@@ -226,7 +226,8 @@ gaps.
   studied, read from what its column means. A side that differs from the one a cell's cards call
   good marks the cell as direction unclear; it never flips the cards. A cell whose appraised
   cards are all high risk is never read as a replication, and code sets a certainty ceiling for
-  each cell that the selection question shows. Counts, gaps and
+  each cell that the selection question shows. An effect whose quote the support check judged
+  "no" places no study in a cell; the card keeps it. Counts, gaps and
   testability come from code, never from your text.
 - Gaps: after the map, code ranks the gaps, one for each exposure and outcome column pair (what
   the table can answer first, and a pair it cannot

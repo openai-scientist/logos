@@ -664,6 +664,28 @@ def literature_summary(
 # -- harness: tool and contract check -------------------------------------------------------------
 
 
+def placed_effects(cards: list[Card], support: list[dict[str, Any]] | None) -> list[Card]:
+    """``cards`` without the effects whose quote the support check judged ``no``: a quote that
+    says nothing of the claim or contradicts it places no study in a cell. The card keeps its
+    effects; a card left with none is unplaced. A partial verdict and an unchecked effect stay."""
+    refuted = {
+        (s["card_id"], e["effect"])
+        for s in support or []
+        for e in s.get("effects") or []
+        if e["verdict"] == "no"
+    }
+    return [
+        c.model_copy(
+            update={
+                "effects": [
+                    e for n, e in enumerate(c.effects, start=1) if (c.card_id, n) not in refuted
+                ]
+            }
+        )
+        for c in cards
+    ]
+
+
 def _from_workspace(ws: Workspace) -> EvidenceMap | str:
     protocol, cards, appraisals = ws.get("protocol"), ws.get("cards"), ws.get("appraisals")
     missing = [
@@ -673,7 +695,7 @@ def _from_workspace(ws: Workspace) -> EvidenceMap | str:
     ]
     if missing:
         return "Cannot build the map: " + ", ".join(missing) + " not stored yet."
-    card_models = [Card.model_validate(c) for c in cards]
+    card_models = placed_effects([Card.model_validate(c) for c in cards], ws.get("quote_support"))
     # A check sees no settings, so the build stores the share it used.
     share = (ws.get("map_rules") or {}).get(
         "conflict_minority_share", HypothesisSettings().conflict_minority_share
