@@ -44,6 +44,41 @@ def test_a_put_from_a_worker_thread_saves_a_change_of_the_loop_whole_or_not_at_a
     assert ctx.saved[-1]["versions"]["table"] == [{"rows": 1}]
 
 
+def _two_writers_of_one_card() -> Any:
+    ws = Workspace(FakeCtx())  # type: ignore[arg-type]
+    ws.put("card", {"gaps": [], "split": None}, Actor.code)
+    gate = threading.Barrier(2)
+
+    def add_split() -> None:
+        gate.wait()
+        ws.update("card", lambda card: {**card, "split": "drawn"}, Actor.code)
+
+    def add_gap() -> None:
+        gate.wait()
+        ws.update("card", lambda card: {**card, "gaps": [*card["gaps"], "one"]}, Actor.code)
+
+    threads = [threading.Thread(target=add_split), threading.Thread(target=add_gap)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=2)
+    return ws.get("card")
+
+
+def test_an_update_never_loses_a_put_that_another_thread_makes_beside_it():
+    """Two writers of one object, one of them a change of one field: whichever comes first, the
+    other's field is still there afterwards. A get followed by a put loses one of them."""
+    for _ in range(40):
+        assert _two_writers_of_one_card() == {"gaps": ["one"], "split": "drawn"}
+
+
+def test_an_update_of_an_object_that_was_never_put_changes_none():
+    ws = Workspace(FakeCtx())  # type: ignore[arg-type]
+    seen: list[Any] = []
+    ws.update("card", lambda card: seen.append(card) or {"gaps": []}, Actor.code)
+    assert seen == [None] and ws.get("card") == {"gaps": []}
+
+
 class _Args(BaseModel):
     text: str
 

@@ -97,6 +97,12 @@ class Workspace:
             watcher(name)
         return version
 
+    def update(self, name: str, change: Callable[[Any | None], Any], actor: Actor) -> int:
+        """Put ``change(current value)`` as the next version, with no other put between the read
+        and the write: two writers that each change one field of an object both keep theirs."""
+        with self._lock:
+            return self.put(name, change(self.get(name)), actor)
+
     def put_mark(self) -> int:
         """A point in the order of puts; ``written_since`` names what was put after it."""
         return len(self._put_log)
