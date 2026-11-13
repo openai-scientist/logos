@@ -523,11 +523,17 @@ def reads_outcome_jointly(
     return not same_answer(answer, OPS[call.op](shuffled, call.args))
 
 
+#: The answers of a call the gate did not compute: the seal's refusal, the tier's refusal before
+#: the unseal (it is checked first), and a scramble that could not be made.
+_GATE_REFUSALS = (NOT_BLIND, REFUSED_BEFORE_UNSEAL, SCRAMBLE_IMPOSSIBLE)
+
+
 def check_sealed(answers: list[dict[str, Any]], ask: TableAsk) -> None:
-    """``FirewallError`` when an answer to a call the seal refuses is anything but the refusal:
-    the runner checks again, apart from the computation, that nothing else left."""
+    """``FirewallError`` when an answer to a call the seal refuses is anything but a refusal of
+    the gate: the runner checks again, apart from the computation, that nothing else left."""
+    refusals = [{"error": text} for text in _GATE_REFUSALS]
     for answer, refused in zip(answers, blind_refused(ask), strict=False):
-        if refused and answer != {"error": NOT_BLIND}:
+        if refused and answer not in refusals:
             raise FirewallError("a call that is not outcome-blind answered while sealed")
 
 

@@ -26,6 +26,7 @@ from logos_tables.firewall import (
     same_answer,
 )
 from logos_tables.ops import OPS, OUTCOME_BLIND
+from logos_tables.tiers import REFUSED_BEFORE_UNSEAL
 
 OUT = ["y"]
 SHA = "cd" * 32
@@ -262,3 +263,18 @@ def test_the_runner_check_refuses_an_answer_the_seal_should_have_refused():
     # the refusal itself passes, and so does the same answer when nothing is sealed
     check_sealed([{"error": NOT_BLIND}], sealed_ask(icc))
     check_sealed(leaked, TableAsk(filename="t.csv", calls=[icc]))
+
+
+def test_a_call_the_tier_refuses_while_sealed_passes_the_runner_check():
+    """A sealed call that is not outcome-blind and that its information tier refuses as well
+    answers the tier's refusal; the runner's check takes any refusal of the gate, not only the
+    seal's."""
+    args = {"columns": [], "related": ["y", "x"], "min_cell": 5, "max_levels": 5}
+    joint = TableCall(op="relations", args=args)
+    ask = sealed_ask(joint, outcome="y", exposure="x")
+    answers = answer_gated(table(), ask)
+    assert answers == [{"error": REFUSED_BEFORE_UNSEAL}]
+    check_sealed(answers, ask)
+    # positive control: an answer that is no refusal still fails the check
+    with pytest.raises(FirewallError):
+        check_sealed([OPS["relations"](table(), args)], ask)

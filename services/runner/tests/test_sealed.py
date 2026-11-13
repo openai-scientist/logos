@@ -13,6 +13,7 @@ from logos_contract.jobs import TableAsk, TableCall
 from logos_tables import firewall as table_firewall
 from logos_tables.firewall import JOINT_READ, NOT_BLIND
 from logos_tables.harmonise import numbers_of
+from logos_tables.tiers import REFUSED_BEFORE_UNSEAL
 
 from logos_runner.firewall import FirewallError, check
 from logos_runner.table import table
@@ -79,3 +80,14 @@ def test_the_firewall_refuses_an_answer_the_seal_should_have_refused(written):
         check(result, job, names)
     # positive control: the same answer passes once the results are unsealed
     assert check(result, opened, names) == result
+
+
+def test_a_job_with_a_call_the_tier_refuses_while_sealed_still_answers(written):
+    path, sha256 = written
+    args = {"columns": [], "related": ["y", "group"], "min_cell": 5, "max_levels": 5}
+    joint = TableCall(op="relations", args=args)
+    job = request(sha256, MARGINALS, joint, outcome="y", exposure="group")
+    result, names = table(job, path)
+    assert result.table[1] == {"error": REFUSED_BEFORE_UNSEAL}
+    assert check(result, job, names) == result  # the refusal does not fail the job
+    assert "marginals" in result.table[0]
