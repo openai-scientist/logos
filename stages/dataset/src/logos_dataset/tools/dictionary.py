@@ -35,7 +35,7 @@ from logos_engine.harness.tool_rules import (
 from logos_tables.checks import compile_dictionary
 from pydantic import BaseModel, Field
 
-from logos_dataset import derived, describe, documents, kinds, progress
+from logos_dataset import confirmations, derived, describe, documents, kinds, progress
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
@@ -262,6 +262,9 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
         put(ws, "check_waivers", [*(ws.get("check_waivers") or []), *entries], Actor.agent)
     # code judges each kind the model named and applies the limits of those that fit
     kinds.store(ctx, ws, {n: log.kinds[n] for n in names if n in log.kinds})
+    if log.orders:  # a proposal: the researcher is asked it when it would move a ceiling
+        held_orders = ws.get(confirmations.ORDER_PROPOSALS) or {}
+        put(ws, confirmations.ORDER_PROPOSALS, {**held_orders, **log.orders}, Actor.agent)
     derived.refresh_order_candidates(ctx, ws)
     # the draft of the question map is written once, here: when the last columns are described
     from logos_dataset import mapping  # a late import: mapping reads the tools of the question
