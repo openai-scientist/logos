@@ -678,10 +678,11 @@ change record, labelled `before_unseal`, goes into the deviation log. After the 
 `handoff.all_results` holds the amended result under the main program's id, so verdict, flags,
 grade and records read it; `judging.locked_plan` adds to the verdict its `amendment` and
 `locked_plan`, the locked result with the verdict the same Holm family gives it, reported as a
-sensitivity analysis that no flag or grade reads. The replicator computes both again. The workspace object `investigation` holds the checks and findings;
-`request_unseal` closes it with a SHA-256 over them before it asks the Platform, and so does a
-spent `investigation_max_checks`; a closed investigation refuses more work and never holds the
-run back.
+sensitivity analysis that no flag or grade reads. The replicator computes both again. The
+workspace object `investigation` holds the checks and findings; `request_unseal` closes it with
+a SHA-256 over them before it asks the Platform. A spent `investigation_max_checks` refuses only
+a new check: findings and amendments for the checks that ran are still taken until the unseal
+closes the report. A closed investigation refuses more work and never holds the run back.
 
 **The Engineer's tools.** `request_unseal` (action `execution.unseal`) opens the results once the
 items `lock`, `rehearsal`, `confirmatory` and `robustness` are green: the Platform refuses an

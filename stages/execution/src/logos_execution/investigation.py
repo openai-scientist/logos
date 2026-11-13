@@ -17,9 +17,10 @@ the plan's if-then tree (``rung:<signal>``), and code classifies it:
 - ``limitation``: any other finding. It is a gap of the run.
 
 The agent never changes the plan and never runs a confirmatory analysis. The report closes with a
-hash when the results are unsealed or when the checks the settings allow are spent; it holds the
-answers of blind checks only, so no estimate. The investigation never blocks the run: a closed
-report refuses further checks and the unseal goes on with what was investigated."""
+hash when the results are unsealed; it holds the answers of blind checks only, so no estimate. The
+investigation never blocks the run: once the checks the settings allow are spent no new check runs,
+while findings for the checks that ran are still recorded, and the unseal goes on with what was
+investigated."""
 
 from __future__ import annotations
 

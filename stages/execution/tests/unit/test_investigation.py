@@ -237,15 +237,28 @@ def test_the_unseal_closes_the_report_with_a_hash_before_any_result(sealed, monk
     assert "before the unseal" in investigate(ctx, ws)["error"]
 
 
-def test_a_spent_budget_closes_the_investigation_and_the_unseal_goes_on(w):
+def test_a_spent_budget_refuses_new_checks_and_keeps_the_findings_open_until_the_unseal(w):
     ctx, ws = world.prepared(w, settings={"investigation_max_checks": 1})
     assert "answer" in investigate(ctx, ws)
     refused = investigate(ctx, ws, "balance")
     assert "are spent" in refused["error"] and "request_unseal" in refused["error"]
-    assert investigation.report(ws)["closed"]["ended_by"] == "budget"
+    assert not investigation.closed(ws)
+    # a finding for the check that ran is still recorded, and so is its amendment
+    assert finding(ctx, ws, "positivity")["ok"]
+    amended = world.call(
+        ctx,
+        ws,
+        "propose_amendment",
+        finding_id="F1",
+        change="drop_covariate",
+        column="age",
+        reason="Age does not belong in the adjustment.",
+    )
+    assert amended["class"] == investigation.AMENDMENT
     opened = world.call(ctx, ws, "request_unseal")
     assert opened["ok"] and opened["verdicts"]
-    assert investigation.report(ws)["closed"]["ended_by"] == "budget"  # closed once
+    shut = investigation.report(ws)
+    assert shut["closed"]["ended_by"] == "unseal" and len(shut["findings"]) == 1
 
 
 def test_a_run_that_ended_before_the_unseal_investigates_nothing_and_keeps_its_minimal_results(w):

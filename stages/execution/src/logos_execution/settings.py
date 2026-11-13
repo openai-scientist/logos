@@ -32,8 +32,8 @@ class ExecutionSettings(BaseModel):
     # redesigns of a main analysis that a run may test on the reserve rows; the e-Bonferroni family
     # of the reserve rows counts them in advance (a starting value until calibration)
     redesigns_on_reserve: int = Field(1, ge=0)
-    # blind checks the Engineer may run on the confirmation rows before the unseal; once spent,
-    # the investigation closes with what it found and the unseal goes on
+    # blind checks the Engineer may run on the confirmation rows before the unseal; once spent, no
+    # new check runs, the findings of the checks that ran are still recorded and the unseal goes on
     investigation_max_checks: int = Field(12, ge=0)
     # how long a blind check of a table held on the researcher's machine may wait for its runner
     table_job_timeout_seconds: int = Field(1800, ge=1)

@@ -98,17 +98,18 @@ def _budget(call: _Call) -> str | None:
     allowed = limits_of(call.ws).investigation_max_checks
     if len(investigation.report(call.ws)["checks"]) >= allowed:
         return (
-            f"the {allowed} checks the settings allow are spent; the investigation is closed "
-            "with what it found; call request_unseal"
+            f"the {allowed} checks the settings allow are spent; record the findings of the "
+            "checks that ran, then call request_unseal"
         )
     return None
 
 
 BUDGET = ToolRule(
-    "The checks the settings allow (investigation_max_checks) are not spent; once they are, the "
-    "investigation closes.",
+    "The checks the settings allow (investigation_max_checks) are not spent; once they are, no "
+    "new check runs, and the findings of the checks that ran are still recorded until "
+    "request_unseal.",
     _budget,
-    "call request_unseal",
+    "record the findings of the checks that ran, then call request_unseal",
 )
 INVESTIGATE_RULES = (
     OPEN,
@@ -125,8 +126,6 @@ INVESTIGATE_RULES = (
 def _investigate(ctx: RunContext, args: InvestigateArgs) -> dict[str, Any]:
     ws = current_workspace()
     if found := violations(INVESTIGATE_RULES, _Call(ctx, ws, args)):
-        if any(rule is BUDGET for rule, _ in found):
-            investigation.close(ws, "budget")
         return observation(found)
     try:
         entry = investigation.run_check(
