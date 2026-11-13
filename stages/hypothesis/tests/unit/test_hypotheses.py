@@ -468,6 +468,22 @@ def test_the_check_is_green_for_two_distinct_backed_hypotheses():
     assert check_hypotheses(ws).ok
 
 
+def test_the_check_asks_for_a_testable_hypothesis_when_every_one_is_retained():
+    ws = workspace()
+    propose(ws)
+    second(ws)
+    assert check_hypotheses(ws).ok  # positive control: the same pool with testable claims
+    found = copy.deepcopy(ws.get("hypotheses"))
+    for h in found:
+        h["not_testable"] = "the pair can only be described"
+    ws.put("hypotheses", found, Actor.code)
+    result = check_hypotheses(ws)
+    assert not result.ok and f"every hypothesis is {NOT_TESTABLE}" in result.reason
+    found[1].pop("not_testable")
+    ws.put("hypotheses", found, Actor.code)
+    assert check_hypotheses(ws).ok
+
+
 def test_the_check_fails_on_a_repeated_pair_key():
     ws = workspace()
     propose(ws)

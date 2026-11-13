@@ -711,11 +711,18 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
 
 def check_hypotheses(ws: Workspace) -> CheckResult:
     """At least two hypotheses, on as many distinct exposure-outcome pairs as the floor asks,
-    each backed, with distinct claims."""
+    each backed, with distinct claims, and at least one a selection can hold."""
     found = _hypotheses(ws)
     if len(found) < (least := _min_set(ws)):
         return CheckResult(False, f"{len(found)} hypotheses; propose at least {least}")
     problems: list[str] = []
+    if not _selectable(ws):
+        problems.append(
+            f"every hypothesis is {NOT_TESTABLE} ({[h['id'] for h in found]}); propose at least "
+            "one a selection can hold: another column of an exposure or outcome concept, or a "
+            "pair the dataset stage does not hold at describe-only. Call cannot_repair only when "
+            "no such column pair is left in the dictionary"
+        )
     pairs = {_pair(h) for h in found}
     if len(pairs) < (floor := _pool_floor(ws)):
         problems.append(

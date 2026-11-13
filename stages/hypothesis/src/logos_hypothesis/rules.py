@@ -124,6 +124,10 @@ ENGINE = (
     ),
     Rule("Do not ask to screen a record left out", "evidence.screening:_screen"),
     Rule(
+        "The pool holds at least one hypothesis a selection can hold",
+        "hypotheses:check_hypotheses",
+    ),
+    Rule(
         "Each quote is copied from the abstract and each number is in its quote.",
         "evidence.cards:card_problems",
     ),

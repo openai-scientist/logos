@@ -301,7 +301,10 @@ gaps.
     is settled and that the dataset stage holds at an association, are sent back once; proposed
     again they are kept and the researcher sees the risk. The last two go above the ceiling of
     the pair: proposed again, such a claim is retained, not testable with current evidence, and
-    select_set refuses it; code lists it as dropped with that reason. What is sent back names the
+    select_set refuses it; code lists it as dropped with that reason. The pool holds at least one
+    hypothesis a selection can hold: when every one is retained, propose on another column of an
+    exposure or outcome concept, or on a pair the dataset stage does not hold at describe-only,
+    before you call cannot_repair. What is sent back names the
     sides that hold a pair and no count of the table; you do not read the risks written on a stored
     hypothesis. A cell is not testable when the dataset
     stage says every column pair in it can only be described. What the dataset stage measured
