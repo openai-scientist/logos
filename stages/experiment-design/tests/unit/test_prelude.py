@@ -1,9 +1,11 @@
 import copy
 
 import pytest
+from logos_contract.handoff import HypothesisSet
 from logos_engine import StepError
 
 from logos_experiment_design import names
+from logos_experiment_design.prelude import _hypothesis
 from logos_experiment_design.workspace import limits_of
 from tests.support import world
 
@@ -32,6 +34,35 @@ def test_a_hypothesis_with_an_id_keeps_it_and_one_without_is_numbered_by_positio
     _, ws = world.world(tmp_path, hypothesis_set=body)
     assert [h["id"] for h in ws.get("hypotheses")] == ["H1", "H2", "H4"]
     assert set(ws.get("families")) == {"H1", "H2", "H4"}
+
+
+def _entry() -> dict:
+    body = world.set_dict()
+    return HypothesisSet.model_validate(body).hypotheses[0].model_dump(mode="json")
+
+
+def test_a_hypothesis_keeps_its_inquiry_and_exploration_trace_when_the_entry_has_them():
+    inquiry = {
+        "rivals": [
+            {
+                "kind": "confounder",
+                "columns": ["Age"],
+                "statement": "Age may influence both.",
+                "distinguishable": True,
+                "distinguishing_note": "adjusting for Age tells it apart",
+            }
+        ],
+        "stakes": {"confirmation_rows": 2400, "mde": 0.05},
+    }
+    exploration = {"op": "exposure_scan", "part": "exploration", "scan_id": "scan-1", "rows": 900}
+    kept = _hypothesis(1, {**_entry(), "inquiry": inquiry, "exploration": exploration})
+    assert kept["inquiry"] == inquiry and kept["exploration"] == exploration
+
+
+def test_a_hypothesis_without_an_inquiry_or_trace_gets_neither_key():
+    kept = _hypothesis(1, {**_entry(), "inquiry": None, "exploration": {}})
+    assert "inquiry" not in kept and "exploration" not in kept
+    assert "inquiry" not in _hypothesis(1, _entry())
 
 
 def test_the_families_follow_the_measurement_level_of_the_outcome(tmp_path):
