@@ -4,16 +4,26 @@ result is opened, and a budget that ends the investigation without holding the r
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 
+import numpy as np
 import pytest
+from logos_contract import AnalysisPlan
 from logos_contract.actions import FLOORS, ActionGroup, Level
+from logos_runner.firewall import check as runner_check
+from logos_runner.table import table as runner_table
+from logos_tables import firewall as table_firewall
 from logos_tables.blind_review import OUTCOME_JOINT
+from logos_tables.firewall import JOINT_READ, blind_call
+from logos_tables.harmonise import numbers_of
+from logos_tables.relations import Rows
 
 from logos_execution import engine, investigation
 from logos_execution.data.tables import part_rows
 from logos_execution.tools.investigation import AMEND, INVESTIGATE, RECORD_FINDING
+from logos_execution.workspace import plan_of
 from tests.support import world
 
 #: Keys that carry a result of the confirmatory analysis.
@@ -243,3 +253,141 @@ def test_a_run_that_ended_before_the_unseal_investigates_nothing_and_keeps_its_m
     assert ws.get("blind_end")
     assert "ended before the unseal" in investigate(ctx, ws)["error"]
     assert ws.get("table_one")  # the groups described for the writing stage
+
+
+# -- the seal covers every column an outcome is computed from ----------------------------------
+
+
+def derived(w):
+    """The plan of the world with each outcome computed from other columns, in every program: the
+    log of ``y`` for H1, the mean of a scale of the items ``z`` and ``age`` for H2."""
+    changes = {
+        "y": {
+            "outcome": ["log_y"],
+            "transforms": [{"kind": "log", "variables": ["y"], "into": "log_y"}],
+        },
+        "z": {
+            "outcome": ["score"],
+            "transforms": [{"kind": "scale_mean", "variables": ["z", "age"], "into": "score"}],
+        },
+    }
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "experiment_id" in node and node.get("outcome") in (["y"], ["z"]):
+                node |= changes[node["outcome"][0]]
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    body = copy.deepcopy(w.plan)
+    walk(body)
+    return AnalysisPlan.model_validate(body)
+
+
+def smd(frame, column):
+    arms = frame.groupby("group")[column]
+    means, spreads = arms.mean(), arms.var(ddof=1)
+    return abs(float(means["b"] - means["a"])) / float(np.sqrt((spreads["a"] + spreads["b"]) / 2))
+
+
+def test_the_seal_covers_every_column_an_outcome_is_computed_from(w):
+    plan = derived(w)
+    sealed_columns = investigation.sealed_outcomes(plan)
+    assert {"log_y", "y", "score", "z", "age", "w"} <= set(sealed_columns)
+    rows = w.frame[part_rows(w.labels, "confirmation")]
+    args = {"exposure": "group", "covariates": ["site", "y"], "min_cell": 5}
+    closed = blind_call(rows, "balance", {**args, "outcomes": sealed_columns}, sealed_columns)
+    assert closed == {"error": OUTCOME_JOINT}
+    # positive control: sealing only the derived name lets the balance of its source out
+    named = blind_call(rows, "balance", {**args, "outcomes": ["log_y"]}, ["log_y"])
+    assert named["balance"]["covariates"]["y"]["smd"] == pytest.approx(smd(rows, "y"), abs=0.02)
+
+
+def test_the_guard_shuffles_the_source_of_a_derived_outcome(w, monkeypatch):
+    plan = derived(w)
+    sealed_columns = investigation.sealed_outcomes(plan)
+    rows = w.frame[part_rows(w.labels, "confirmation")]
+    means = rows.groupby("group")["y"].mean()
+    gap = abs(float(means["b"] - means["a"]))
+
+    def group_gap(frame, _args):
+        found = frame.groupby("group")["y"].mean()
+        return {"marginals": {"y": {"mean": abs(float(found["b"] - found["a"]))}}}
+
+    monkeypatch.setitem(table_firewall.OPS, "marginals", group_gap)
+    args = {"columns": ["age"], "min_cell": 5}
+    withheld = blind_call(rows, "marginals", {**args, "outcomes": sealed_columns}, sealed_columns)
+    assert withheld == {"error": JOINT_READ}
+    # positive control: a guard that shuffles only the derived name lets the gap out
+    leaked = blind_call(rows, "marginals", {**args, "outcomes": ["log_y"]}, ["log_y"])
+    assert leaked["marginals"]["y"]["mean"] == pytest.approx(gap)
+
+
+def test_a_finding_names_a_check_of_its_own_hypothesis(sealed):
+    ctx, ws = sealed
+    investigate(ctx, ws, "positivity", hid="H1")
+    refused = world.call(
+        ctx,
+        ws,
+        "record_finding",
+        hypothesis_id="H2",
+        check_id="C1",
+        refers_to="positivity",
+        observation="The arms overlap poorly.",
+    )
+    assert "C1 is a check of H1" in refused["error"]
+    assert investigation.report(ws)["findings"] == []
+
+
+# -- a table held on the researcher's machine is read through the runner -----------------------
+
+
+def runner_ctx(w, ctx, monkeypatch):
+    """``ctx`` with a runner that answers table jobs over the world's file, through the runner's
+    own firewall; the requests it got."""
+    sent = []
+
+    def run_job_blocking(request, *, timeout_seconds, fresh=False):
+        sent.append(request)
+        result, columns = runner_table(request, w.folder / "so.csv")
+        return runner_check(result, request, columns)
+
+    monkeypatch.setattr(ctx, "run_job_blocking", run_job_blocking, raising=False)
+    ctx.params = {"dataset": {"dataset_version_id": "00000000-0000-0000-0000-000000000001"}}
+    return sent
+
+
+def test_a_check_of_a_local_table_runs_on_the_runner_under_the_seal(w, monkeypatch):
+    ctx, ws = world.prepared(w, with_primary=False)
+    sent = runner_ctx(w, ctx, monkeypatch)
+    entry = investigation.run_check(ctx, ws, "H1", "marginals")
+    (request,) = sent
+    assert request.kind == "table" and not request.table.unsealed
+    assert request.table.blind_outcomes == investigation.sealed_outcomes(plan_of(ws))
+    assert request.table.calls[0].args["rows"]["parts"] == ["confirmation"]
+    confirmation = w.frame[part_rows(w.labels, "confirmation")]
+    assert entry["answer"]["marginals"]["y"]["n"] == int(confirmation["y"].notna().sum())
+    assert "rows" not in entry["args"] and "outcomes" not in entry["args"]
+
+
+def test_the_runner_guard_withholds_a_joint_read_of_a_local_table(w, monkeypatch):
+    ctx, ws = world.prepared(w, with_primary=False)
+    runner_ctx(w, ctx, monkeypatch)
+    rows = w.frame[part_rows(w.labels, "confirmation")]
+    means = rows.groupby("group")["y"].mean()
+
+    def group_gap(frame, args):
+        kept = table_firewall._part_rows(frame, Rows.model_validate(args["rows"]))
+        y = numbers_of(kept["y"])
+        found = y.groupby(kept["group"]).mean()
+        return {"marginals": {"y": {"mean": abs(float(found["b"] - found["a"]))}}}
+
+    monkeypatch.setitem(table_firewall.OPS, "marginals", group_gap)
+    assert investigation.run_check(ctx, ws, "H1", "marginals")["answer"] == {"error": JOINT_READ}
+    # positive control: with the guard off the runner lets the gap out
+    monkeypatch.setattr(table_firewall, "reads_outcome_jointly", lambda *_: False)
+    leaked = investigation.run_check(ctx, ws, "H1", "marginals")["answer"]
+    assert leaked["marginals"]["y"]["mean"] == pytest.approx(abs(means["b"] - means["a"]))

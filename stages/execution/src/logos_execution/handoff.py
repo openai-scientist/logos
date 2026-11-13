@@ -98,7 +98,8 @@ def _results(ws: Workspace, *, locked: bool) -> dict[str, dict[str, Any]]:
     found = dict(mapping(ws, "results"))
     for entry_id in [k for k in found if k.endswith(programs.AMENDED)]:
         amended = found.pop(entry_id)
-        if not locked:
+        # an amended result with no estimate never stands in for the locked one
+        if not locked and amended.get("estimate") is not None:
             found[amended["experiment_id"]] = amended
     for entry in mapping(ws, "replication").values():
         if entry.get("result"):

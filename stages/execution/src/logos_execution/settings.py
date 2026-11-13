@@ -35,3 +35,5 @@ class ExecutionSettings(BaseModel):
     # blind checks the Engineer may run on the confirmation rows before the unseal; once spent,
     # the investigation closes with what it found and the unseal goes on
     investigation_max_checks: int = Field(12, ge=0)
+    # how long a blind check of a table held on the researcher's machine may wait for its runner
+    table_job_timeout_seconds: int = Field(1800, ge=1)

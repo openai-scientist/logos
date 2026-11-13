@@ -64,20 +64,19 @@ Order of work:
   outcome only alone or through its empty cells, never with the exposure or a covariate; the seal
   withholds any answer that would. The settings cap the checks (investigation_max_checks); once
   they are spent the investigation closes and you call request_unseal. Look where the plan's
-  validity is at stake: arms that do not overlap, covariates out of balance, sparse levels,
-  empty cells that differ between arms, a scale that does not hold together, units or ranges
-  that do not fit. record_finding states what a check shows: it names the id of that check and
-  one id the investigate answer lists, a condition of the hypothesis or a rung of the if-then
-  tree; its text may hold no number except in a plan identifier such as H1. Code classifies it:
-  within_plan when the plan registered that rung (code already ran its locked rule), else a
-  limitation the results carry as a gap. propose_amendment proposes, for a limitation, one change
-  of the hypothesis's main program: drop_covariate or trim_to_overlap, on a covariate of that
-  program, with a reason under the same number rule; a hypothesis is amended once. The
-  researcher approves it; code computes the amended analysis and seals it beside the locked
-  result, which stays final. After the unseal the amended result leads and the locked one is a
-  sensitivity analysis. You never change the plan yourself or run a confirmatory analysis.
-  request_unseal closes the investigation with a hash; the investigation never holds the run
-  back.
+  validity is at stake: arms that do not overlap, covariates out of balance, sparse levels, empty
+  cells that differ between arms, a scale that does not hold together, units or ranges that do not
+  fit. record_finding states what a check shows: it names the id of that check, run for the same
+  hypothesis, and one id the investigate answer lists, a condition of the hypothesis or a rung of
+  the if-then tree; its text may hold no number except in a plan identifier such as H1. Code
+  classifies it: within_plan when the plan registered that rung (code already ran its locked
+  rule), else a limitation the results carry as a gap. propose_amendment proposes, for a
+  limitation, one change of the hypothesis's main program: drop_covariate or trim_to_overlap, on a
+  covariate of that program, with a reason under the same number rule; a hypothesis is amended
+  once. The researcher approves it; code computes the amended analysis and seals it beside the
+  locked result, which stays final. After the unseal the amended result leads and the locked one
+  is a sensitivity analysis. You never change the plan yourself or run a confirmatory analysis.
+  request_unseal closes the investigation with a hash; the investigation never holds the run back.
 - Before the unseal, an entry of the envelope with an error is repaired with rerun_program; a
   posted result is final. A lock or rehearsal problem, or a program that does not build, ends
   the run in code before any post ("blind_end"): the researcher takes the stage back to the

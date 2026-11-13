@@ -654,10 +654,14 @@ validation not computed, with the reason recorded.
 blind review does (`investigation.py`, `tools/investigation.py`). `investigate` (engine action
 `execution.investigate`) runs one outcome-blind check of `logos_tables.blind_review` through
 `logos_tables.firewall.blind_call`: `marginals`, `balance`, `positivity`, `sparsity`,
-`missing_by`, `reliability` or `collinearity`, with every outcome of the sealed analysis (each
-program's outcome and each negative control's variable) declared, so an outcome is read only
-alone or through its empty cells. `record_finding` (`execution.record_finding`) names the check
-and one condition of the hypothesis (`positivity`, `measurement:<column>`, or an entry the plan
+`missing_by`, `reliability` or `collinearity`, with every outcome of the sealed analysis declared
+(`sealed_outcomes`: each program's outcome with every column a transform computes it from, such
+as the source of a log or the items of a scale, and each negative control's variable), so an
+outcome is read only alone or through its empty cells, and the guard shuffles each of them. When
+the Platform did not send the primary file (a table on the researcher's machine), the check is a
+runner table job on the confirmation rows whose `TableAsk.blind_outcomes` names the same columns,
+so the runner's seal and guard apply. `record_finding` (`execution.record_finding`) names a check of the
+same hypothesis and one condition of the hypothesis (`positivity`, `measurement:<column>`, or an entry the plan
 declares such as `outcome_requirements:1`) or a rung of the if-then tree (`rung:<signal>`); code
 classifies it `within_plan` when the rung is registered (its locked rule already ran on the dry
 runs, and the finding carries what it did) and `limitation` otherwise, which becomes a gap.
@@ -668,7 +672,8 @@ where a numeric covariate lies inside the range every exposure arm covers on the
 rows; code reads only the exposure and the covariate). Code computes the amended program with
 the same rows, seed and merges and posts it as a second confirmatory entry, `<id>-amended`, whose
 result carries the amendment; the locked result stays final, and neither enters the workspace,
-which keeps both receipts. A hypothesis is amended once; a computation that fails is a gap. The
+which keeps both receipts. A hypothesis is amended once; a computation that fails, or a result with no estimate, is a
+gap, nothing is posted and the locked result stays the primary one. The
 change record, labelled `before_unseal`, goes into the deviation log. After the unseal
 `handoff.all_results` holds the amended result under the main program's id, so verdict, flags,
 grade and records read it; `judging.locked_plan` adds to the verdict its `amendment` and
@@ -804,7 +809,8 @@ is 1, `contradicted`, `trivial` and `equivalent` are 0, and `inconclusive`, `not
 hypothesis with no verdict are listed as not scored. Settings (`ExecutionSettings`): `min_cell`, `permutation_k`,
 `drift_tolerance`, `differential_missing_flag`, the missing-data sensitivity knobs
 (`missing_data_sensitivity_at`, `sensitivity_imputations`, `sensitivity_deltas`) and the
-`explore_*` limits (`explore_max_failed_share` among them) and `investigation_max_checks`.
+`explore_*` limits (`explore_max_failed_share` among them), `investigation_max_checks` and
+`table_job_timeout_seconds`.
 
 ## The runner (`services/runner`)
 

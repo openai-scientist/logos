@@ -28,25 +28,32 @@ import json
 from collections.abc import Callable
 from typing import Any
 
+from logos_contract import JobRequest
 from logos_contract.artifacts import IndexedExperiment, RowFilter
 from logos_contract.handoff import AnalysisPlan
+from logos_contract.jobs import TableAsk, TableCall
 from logos_engine import EnvelopeRefused, RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_engine.publish import PlatformClosed, PlatformError
 from logos_tables.firewall import blind_call
 from logos_tables.harmonise import is_numeric, numbers_of
+from logos_tables.relations import Rows
 
 from logos_execution import branches, names, programs
+from logos_execution.data import tables
 from logos_execution.data.tables import part_rows
 from logos_execution.workspace import (
+    DataUnavailable,
     held,
     hypothesis_of,
+    input_path,
     limits_of,
     listing,
     mapping,
     now,
     plan_of,
     put,
+    snapshot_of,
 )
 
 KEY = "investigation"
@@ -87,13 +94,32 @@ def closed(ws: Workspace) -> bool:
     return report(ws)["closed"] is not None
 
 
+def computed_from(program: dict[str, Any], names: list[str]) -> list[str]:
+    """``names`` and every column a transform of ``program`` computes them from, followed through
+    each step: the source of a log or a z-score, each item of a scale, the column a collapse or a
+    binarization reads. A transform without ``into`` changes its variables in place."""
+    found = dict.fromkeys(str(n) for n in names)
+    transforms = list(program.get("transforms") or [])
+    grown = True
+    while grown:
+        grown = False
+        for transform in transforms:
+            sources = [str(v) for v in transform.get("variables") or []]
+            targets = [str(transform["into"])] if transform.get("into") else sources
+            if any(t in found for t in targets) and any(s not in found for s in sources):
+                found |= dict.fromkeys(sources)
+                grown = True
+    return list(found)
+
+
 def sealed_outcomes(plan: AnalysisPlan) -> list[str]:
-    """Every outcome whose relation with an exposure the envelope holds: the outcome of each
-    program of the plan and the variable of each negative control."""
+    """Every column whose relation with an exposure the envelope holds: the outcome of each
+    program of the plan with every column it is computed from, and the variable of each negative
+    control. A blind check declares them all, and the guard shuffles each of them."""
     found: dict[str, None] = {}
     for slot in programs.slots(plan, sensitivity=True):
-        for name in (slot.program or {}).get("outcome") or []:
-            found[str(name)] = None
+        program = slot.program or {}
+        found |= dict.fromkeys(computed_from(program, list(program.get("outcome") or [])))
         if slot.variable:
             found[slot.variable] = None
     return list(found)
@@ -154,7 +180,13 @@ def check_args(
     program = _main(plan, hid)
     exposure = (program.get("exposure") or [""])[0]
     covariates = list(program.get("covariates") or [])
-    variables = [*program.get("outcome", []), *program.get("exposure", []), *covariates]
+    derived = {str(t["into"]) for t in program.get("transforms") or [] if t.get("into")}
+    outcome = computed_from(program, list(program.get("outcome") or []))
+    variables = [
+        *[n for n in outcome if n not in derived],
+        *program.get("exposure", []),
+        *covariates,
+    ]
     base = {"outcomes": sealed_outcomes(plan), "min_cell": min_cell}
     if check in ("marginals", "sparsity"):
         found = {**base, "columns": columns or variables}
@@ -188,30 +220,85 @@ def run_check(
     items: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run one blind check on the confirmation rows and keep it in the report. Its answer passes
-    the seal: an answer that reads an outcome with another column is withheld."""
-    plan, found, limits = plan_of(ws), held(ctx, ws), limits_of(ws)
-    rows = found.primary[part_rows(found.labels, names.CONFIRMATION)]
-    args = check_args(
-        plan,
-        hid,
-        check,
-        columns,
-        items,
-        limits.min_cell,
-        lambda name: name in rows.columns and is_numeric(rows[name]),
-    )
-    answer = blind_call(rows, check, args, args["outcomes"])
+    the seal: an answer that reads an outcome with another column is withheld. A table the
+    Platform sent is read here; a table held on the researcher's machine is read by its runner,
+    asked with the sealed outcomes so that the runner's guard applies the same seal.
+    ``DataUnavailable`` when neither can answer."""
+    plan, limits = plan_of(ws), limits_of(ws)
+    if _sent(ctx, ws):
+        found = held(ctx, ws)
+        rows = found.primary[part_rows(found.labels, names.CONFIRMATION)]
+        args = check_args(
+            plan,
+            hid,
+            check,
+            columns,
+            items,
+            limits.min_cell,
+            lambda name: name in rows.columns and is_numeric(rows[name]),
+        )
+        answer = blind_call(rows, check, args, args["outcomes"])
+    else:
+        numeric = {
+            str(d.get("column")) for d in snapshot_of(ws).dictionary if d.get("type") == "numeric"
+        }
+        args = check_args(plan, hid, check, columns, items, limits.min_cell, numeric.__contains__)
+        answer = _runner_answer(ctx, ws, check, args)
     done = report(ws)
     entry = {
         "id": f"C{len(done['checks']) + 1}",
         "hypothesis_id": hid,
         "check": check,
-        "args": {k: v for k, v in args.items() if k != "outcomes"},
+        "args": {k: v for k, v in args.items() if k not in ("outcomes", "rows")},
         "answer": answer,
         "at": now(),
     }
     put(ws, KEY, {**done, "checks": [*done["checks"], entry]})
     return entry
+
+
+def _sent(ctx: RunContext, ws: Workspace) -> bool:
+    """Whether the Platform sent the primary file, so that the engine reads it itself."""
+    try:
+        input_path(ctx, ws, str(tables.primary_source(snapshot_of(ws)).get("id")))
+    except (DataUnavailable, ValueError):
+        return False
+    return True
+
+
+def _runner_answer(
+    ctx: RunContext, ws: Workspace, check: str, args: dict[str, Any]
+) -> dict[str, Any]:
+    """The answer of one blind check from the runner next to the data: a table job on the
+    confirmation rows, sealed by the outcomes the check declares and never unsealed."""
+    snapshot = snapshot_of(ws)
+    source = tables.primary_source(snapshot)
+    dataset = dict(ctx.params.get("dataset") or {})
+    version = dataset.get("dataset_version_id") or source.get("dataset_version_id")
+    if not version:
+        raise DataUnavailable("the run names no dataset version, so no runner can be asked")
+    rows = Rows(
+        seed_sha256=str(source["sha256"]),
+        fractions=snapshot.split["fractions"],
+        unit_column=tables.split_unit(snapshot),
+        outcomes=list(snapshot.split.get("outcomes") or []),
+        parts=[names.CONFIRMATION],
+    )
+    ask = TableAsk(
+        filename=str(source.get("filename") or "dataset"),
+        recipe=tables.cleaning_recipe(snapshot),
+        calls=[TableCall(op=check, args={**args, "rows": rows.model_dump(mode="json")})],
+        blind_outcomes=list(args["outcomes"]),
+    )
+    request = JobRequest(
+        kind="table", dataset_version_id=str(version), snapshot_sha256=rows.seed_sha256, table=ask
+    )
+    result = ctx.run_job_blocking(request, timeout_seconds=limits_of(ws).table_job_timeout_seconds)
+    if result.status != "done" or not result.table:
+        raise DataUnavailable(
+            f"the runner job ended {result.status}: {result.error or 'no answer'}"
+        )
+    return result.table[0]
 
 
 def classify(plan: AnalysisPlan, refers_to: str) -> tuple[str, str]:
@@ -323,9 +410,14 @@ def amend(
     }
     posted: dict[str, Any]
     try:
-        posted = programs.post_amended(
-            ctx, ws, programs.compute_amended(ctx, ws, program, amendment)
-        )
+        result = programs.compute_amended(ctx, ws, program, amendment)
+        if result.get("estimate") is None:
+            # a result with no estimate never stands in for the locked one: nothing is posted
+            posted = {
+                "error": f"the amended analysis did not compute: {result.get('not_computed')}"
+            }
+        else:
+            posted = programs.post_amended(ctx, ws, result)
     except PlatformClosed:
         raise
     except (EnvelopeRefused, PlatformError) as error:

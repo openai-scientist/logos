@@ -159,9 +159,15 @@ class FindingArgs(BaseModel):
 
 
 def _check_id(call: _Call) -> str | None:
-    checks = {c["id"] for c in investigation.report(call.ws)["checks"]}
-    if call.args.check_id not in checks:
+    checks = {c["id"]: c["hypothesis_id"] for c in investigation.report(call.ws)["checks"]}
+    owner = checks.get(call.args.check_id)
+    if owner is None:
         return f"{call.args.check_id} is not a check of this investigation; run investigate"
+    if owner != call.args.hypothesis_id:
+        return (
+            f"{call.args.check_id} is a check of {owner}, not of {call.args.hypothesis_id}; "
+            f"run investigate for {call.args.hypothesis_id}"
+        )
     return None
 
 
@@ -187,7 +193,11 @@ def _said(call: _Call) -> str | None:
 FINDING_RULES = (
     OPEN,
     HYPOTHESIS,
-    ToolRule("The check id is a check of this investigation.", _check_id, "run investigate"),
+    ToolRule(
+        "The check id is a check this investigation ran for the same hypothesis.",
+        _check_id,
+        "run investigate for the hypothesis",
+    ),
     ToolRule(
         "refers_to is a condition of the hypothesis or a rung of the plan, by an id the "
         "investigate answer lists.",
