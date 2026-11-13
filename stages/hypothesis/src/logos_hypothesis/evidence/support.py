@@ -36,7 +36,10 @@ SYSTEM = (
     f"""\
 You check whether quotes support claims. Each item of the task has a claim that an evidence card
 makes about a study and a quote copied from that study's abstract. Judge only from the quote;
-never add what it does not say. Answer by calling finish with one judgment per item.
+never add what it does not say. An item may also give the study's own words for the exposure and
+the outcome, which code found in the same abstract: when the quote reports the result without
+naming one side, read that side from those words; they never add a direction, a population or a
+number. Answer by calling finish with one judgment per item.
 
 Rules, all checked by code:
 - The judgments have exactly the ids of the task: each once, none missing, none extra.
@@ -63,6 +66,8 @@ class Item:
     id: str
     claim: str
     quote: str
+    #: The study's own words for the exposure and the outcome, found in the same abstract.
+    sides: str = ""
 
 
 class _Judgment(BaseModel):
@@ -99,7 +104,12 @@ async def judge(
     nonce = nonce_for(ctx, name)
     task = {
         "items": [
-            {"id": item.id, "claim": item.claim, "quote": frame(item.quote, nonce)}
+            {
+                "id": item.id,
+                "claim": item.claim,
+                "quote": frame(item.quote, nonce),
+                **({"study_words": frame(item.sides, nonce)} if item.sides else {}),
+            }
             for item in items
         ]
     }
@@ -146,7 +156,12 @@ async def check_card(ctx: Any, card: Card, protocol: Protocol) -> QuoteSupport |
     if not ctx.settings.check_quote_support:
         return _gap(card, "the quote-support check is turned off")
     items = [
-        Item(str(i), claim_text(i - 1, card, protocol), effect.quote)
+        Item(
+            str(i),
+            claim_text(i - 1, card, protocol),
+            effect.quote,
+            f"exposure: {effect.exposure_text}; outcome: {effect.outcome_text}",
+        )
         for i, effect in enumerate(card.effects, start=1)
     ]
     try:

@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Awaitable, Callable
-from typing import Any, TypeVar
+from collections.abc import Callable
+from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Finish, Tool, run_call
@@ -53,31 +53,13 @@ from .models import (
     Screening,
     ScreeningDecision,
 )
+from .search import beating as _beating
 from .search import build_prisma, over_search_budget
 
 SCREEN = ActionType(name="hypothesis.screen", group=ActionGroup.content_judgment)
 #: The activity event of the screening's progress: one each time a batch of records is stored, and
 #: at least every ``progress_seconds`` while the abstracts are looked up or a batch is out.
 SCREEN_PROGRESS = f"{ENGINE_KEY}.screen_progress"
-
-T = TypeVar("T")
-
-
-async def _beating(ctx: Any, work: Awaitable[T], beat: Callable[[], None]) -> T:
-    """Await ``work``, calling ``beat`` every ``progress_seconds`` while it runs: one lookup or
-    one batch can take minutes, and the researcher hears how far the screening is meanwhile. A
-    cancelled wait cancels ``work``."""
-    task = asyncio.ensure_future(work)
-    try:
-        while True:
-            done, _ = await asyncio.wait({task}, timeout=ctx.settings.progress_seconds)
-            if done:
-                return task.result()
-            beat()
-    finally:
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
 
 
 #: The reasons a screener may give. Code alone excludes a retracted record.

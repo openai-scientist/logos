@@ -413,6 +413,7 @@ def test_a_good_hypothesis_has_no_problems():
         ("card_ids", ["c1", "c4"], "not in the cell remote x satisfaction"),
         ("variables.covariates", ["Salary"], "not in the dataset dictionary"),
         ("variables.exposure", [], "columns of the exposure and of the outcome"),
+        ("variables.exposure", ["OrgSize"], "['OrgSize'] are not columns of the concept remote"),
         ("confounders", [], "at least one confounder"),
         ("confounders", [{"name": "age", "card_ids": []}], "must cite existing cards"),
         ("confounders", [{"name": "age", "card_ids": ["c9"]}], "not found: ['c9']"),
@@ -1712,6 +1713,21 @@ def _columns(exposure: str, outcome: str = "JobSat", covariates: list[str] | Non
     return {"exposure": [exposure], "outcome": [outcome], "covariates": covariates or []}
 
 
+def _listed(ws: Workspace, exposure: str, outcome: str = "JobSat") -> Workspace:
+    """``ws`` with the concepts the proposals use listing ``exposure`` and ``outcome``, so a test
+    of another rule reaches that rule."""
+    protocol = copy.deepcopy(ws.get("protocol"))
+    for side, key, column in (
+        ("exposures", "remote", exposure),
+        ("outcomes", "satisfaction", outcome),
+    ):
+        for concept in protocol[side]:
+            if concept["key"] == key and column not in concept["columns"]:
+                concept["columns"].append(column)
+    ws.put("protocol", protocol, Actor.code)
+    return ws
+
+
 @pytest.mark.parametrize(
     ("variables", "reason"),
     [
@@ -1728,7 +1744,7 @@ def test_an_exposure_that_cannot_be_a_cause_is_refused_and_a_good_one_is_not(var
 
 
 def test_a_flagged_exposure_is_sent_back_once_then_kept_with_its_risk():
-    ws = workspace(LOGIC_SNAPSHOT)
+    ws = _listed(workspace(LOGIC_SNAPSHOT), "SatCopy")
     first = propose(ws, variables=_columns("SatCopy"))
     assert "possible leakage" in first["error"] and ws.get("hypotheses") is None
     assert "id" in propose(ws, variables=_columns("SatCopy"))
@@ -1739,7 +1755,7 @@ def test_a_flagged_exposure_is_sent_back_once_then_kept_with_its_risk():
 
 
 def test_a_researcher_added_hypothesis_on_a_flagged_column_is_not_sent_back():
-    ws = workspace(LOGIC_SNAPSHOT)
+    ws = _listed(workspace(LOGIC_SNAPSHOT), "SatCopy")
     added = record_hypothesis(ws, args(variables=_columns("SatCopy")), Actor.user)
     assert "id" in added and ws.get("hypotheses")[0]["risks"]
 
@@ -1784,7 +1800,7 @@ def test_an_outcome_only_the_question_names_in_no_concept_stays_quiet():
 
 
 def test_a_change_score_on_its_own_baseline_is_sent_back_once_and_the_question_names_the_risk():
-    ws = workspace(CHANGE_SNAPSHOT)
+    ws = _listed(workspace(CHANGE_SNAPSHOT), "baseline_sbp", "sbp_change_mmhg")
     same = _columns("baseline_sbp", "sbp_change_mmhg")
     assert "regression to the mean" in propose(ws, variables=same)["error"]
     assert "id" in propose(ws, variables=same)
@@ -1794,7 +1810,7 @@ def test_a_change_score_on_its_own_baseline_is_sent_back_once_and_the_question_n
 
 
 def test_a_baseline_of_another_measure_is_not_flagged_as_regression_to_the_mean():
-    ws = workspace(CHANGE_SNAPSHOT)
+    ws = _listed(workspace(CHANGE_SNAPSHOT), "baseline_weight_kg", "sbp_change_mmhg")
     assert "id" in propose(ws, variables=_columns("baseline_weight_kg", "sbp_change_mmhg"))
     assert ws.get("hypotheses")[0]["risks"] == []
 

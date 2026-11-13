@@ -3,10 +3,11 @@ records found, and the PRISMA flow counted from them."""
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, TypeVar
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
@@ -31,8 +32,31 @@ from logos_hypothesis.literature.models import (
     normalise_doi,
     title_key,
 )
+from logos_hypothesis.names import ENGINE_KEY
 
 SEARCH = ActionType(name="hypothesis.search", group=ActionGroup.read_compute)
+#: The activity event of a search round: one when it starts, then at least every
+#: ``progress_seconds`` while the sources answer.
+SEARCH_PROGRESS = f"{ENGINE_KEY}.search_progress"
+
+T = TypeVar("T")
+
+
+async def beating(ctx: Any, work: Awaitable[T], beat: Callable[[], None]) -> T:
+    """Await ``work``, calling ``beat`` every ``progress_seconds`` while it runs: one search round,
+    one lookup or one batch can take minutes, and the researcher hears that the work goes on. A
+    cancelled wait cancels ``work``."""
+    task = asyncio.ensure_future(work)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=ctx.settings.progress_seconds)
+            if done:
+                return task.result()
+            beat()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 class RunSearchArgs(BaseModel):
@@ -507,12 +531,24 @@ def _run_search(
                 "search round starts: the steps after the search need the rest. Code records the "
                 "stopping item as a gap of the review, so go on with the records you have"
             }
-        report = await literature(ctx).search(
+        sources = sorted({s for named in asked.values() for s in named})
+
+        def searching() -> None:
+            ctx.emit(
+                SEARCH_PROGRESS,
+                {"round": round_number, "queries": len(asked), "sources": sources},
+                summary=f"search round {round_number}: {len(asked)} queries sent to "
+                f"{', '.join(sources)}, waiting for the answers",
+            )
+
+        searching()
+        search = literature(ctx).search(
             list(asked),
             limit=ctx.settings.literature_max_results_per_query,
             year_min=protocol["year_min"],
             sources=asked,
         )
+        report = await beating(ctx, search, searching)
         today = datetime.now(UTC).date().isoformat()
         limit = ctx.settings.literature_max_results_per_query
         added = _new_records(report.papers, records, round_number)

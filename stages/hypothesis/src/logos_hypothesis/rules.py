@@ -128,6 +128,10 @@ ENGINE = (
         "hypotheses:check_hypotheses",
     ),
     Rule(
+        "A claim's exposure and outcome columns are columns of its two concepts",
+        "hypotheses:_outside_concept",
+    ),
+    Rule(
         "Each quote is copied from the abstract and each number is in its quote.",
         "evidence.cards:card_problems",
     ),
