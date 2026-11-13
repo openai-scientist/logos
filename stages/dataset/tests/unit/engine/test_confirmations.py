@@ -209,3 +209,58 @@ def test_more_cards_than_the_agent_may_ask_are_all_asked_and_leave_its_questions
     confirmations.settle(ctx, ws)
     assert len(ctx.ask.cards) == 4 and ctx.ask.spent == 0
     assert len(confirmations.recorded(ws)["answers"]) == 13
+
+
+def _order_of_card_and_wait(ctx, monkeypatch, option):
+    """What happens in which order when ``settle`` runs: the card put to the researcher and the
+    wait for the screening that an applied answer needs."""
+    order: list[str] = []
+    asker = Asker(option)
+
+    def ask(*args, **kwargs):
+        order.append("card")
+        return asker(*args, **kwargs)
+
+    ctx.ask = ask
+    monkeypatch.setattr(confirmations, "wait_for_derived", lambda names: order.append("wait"))
+    return order
+
+
+def test_the_card_is_put_before_the_wait_for_the_screening_not_after(first, monkeypatch):
+    ctx, ws = first
+    order = _order_of_card_and_wait(ctx, monkeypatch, confirmations.KEEP_ALL)
+    confirmations.settle(ctx, ws)
+    # a person reads the card while the screening goes on; only writing the answer waits for it,
+    # because a write makes the screening compute again
+    assert order == ["card", "wait"]
+    assert _key_confirmed(ws)
+
+
+def test_a_card_whose_answer_writes_nothing_waits_for_no_screening(first, monkeypatch):
+    ctx, ws = first
+    order = _order_of_card_and_wait(ctx, monkeypatch, confirmations.ONE_BY_ONE)
+    confirmations.settle(ctx, ws)
+    assert order == ["card"]
+    assert not _key_confirmed(ws)
+
+
+class _Paused(Exception):
+    """The run stopped while the card was open."""
+
+
+def test_a_run_that_stops_at_the_open_card_asks_the_same_card_once_when_it_goes_on(first):
+    ctx, ws = first
+
+    def stop(*_args, **_kwargs):
+        raise _Paused
+
+    ctx.ask = stop
+    with pytest.raises(_Paused):
+        confirmations.settle(ctx, ws)
+    assert confirmations.recorded(ws)["asked"] == []  # asking wrote nothing: the card is still due
+    ctx.ask = Asker(confirmations.KEEP_ALL)
+    confirmations.settle(ctx, ws)
+    (card,) = ctx.ask.cards
+    assert "ResponseId" in card["question"] and _key_confirmed(ws)
+    confirmations.settle(ctx, ws)
+    assert len(ctx.ask.cards) == 1  # never twice
