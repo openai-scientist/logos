@@ -55,6 +55,7 @@ from logos_dataset.card import build_card, split_of
 from logos_dataset.case import objective_of, read_case
 from logos_dataset.data.sources import Location, Origin, Role, SourceInfo, file_sha256
 from logos_dataset.derived import digest
+from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.reading import read_dataset
 from logos_dataset.sensitive import code_marks
 from logos_dataset.words import leave_open_words
@@ -342,9 +343,11 @@ def _step_split(ctx: RunContext, ws: Workspace, held: _Held) -> None:
     held.split = split_of(loaded, read.variables, ctx.settings, read.info.rows)
 
 
-def _step_card(ctx: RunContext, ws: Workspace, held: _Held) -> None:
+def _step_card(ctx: RunContext, ws: Workspace, held: _Held, split_later: bool = False) -> None:
     """The data card draft, the first dictionary, the empty recipe and the anomalies of the
-    primary, from the answers the jobs before it gave."""
+    primary, from the answers the jobs before it gave. With ``split_later`` the card is written
+    without waiting for the split of the rows: nothing the description of the columns reads is in
+    it, and ``_step_card_split`` puts it into the card once the split is drawn."""
     read = held.done.get(PRIMARY)
     if read is None:
         return
@@ -352,8 +355,26 @@ def _step_card(ctx: RunContext, ws: Workspace, held: _Held) -> None:
     answers = [surveyed[2], *(held.optional[op][0] for op in _OPTIONAL_OPS)]
     withheld = [gap for op in _OPTIONAL_OPS if (gap := held.optional[op][1])]
     _primary(
-        ctx, ws, held.planned[0][0], read, answers, surveyed[0], withheld, held.split or read.split
+        ctx,
+        ws,
+        held.planned[0][0],
+        read,
+        answers,
+        surveyed[0],
+        withheld,
+        read.split if split_later else held.split or read.split,
+        draw_split=not split_later,
     )
+
+
+def _step_card_split(ctx: RunContext, ws: Workspace, held: _Held) -> None:
+    """Put the split of the rows into the card written without it. A source that arrived with its
+    split has it in the card already. The card is changed in one step, so a description of the
+    columns that writes it at the same time keeps what both wrote."""
+    split = held.split
+    if held.done.get(PRIMARY) is None or split is None:
+        return
+    ws.update("data_card", lambda card: to_jsonable({**card, "split": split}), Actor.code)
 
 
 def _step_ask(ctx: RunContext, ws: Workspace, held: _Held) -> None:
@@ -421,9 +442,10 @@ def read_sources(
     for op in _OPTIONAL_OPS:
         _step_optional(ctx, ws, held, op)
     _step_split(ctx, ws, held)
-    _step_card(ctx, ws, held)
+    _step_card(ctx, ws, held, split_later=True)
     _step_harmonisation(ctx, ws, held)
     _step_documents(ctx, ws, held)
+    _step_card_split(ctx, ws, held)
     _step_screening(ctx, ws, held)
 
 
@@ -621,9 +643,11 @@ def _primary(
     surveyed: dict[str, Any],
     withheld: list[str],
     split: Split | None,
+    draw_split: bool = True,
 ) -> None:
     """The data card draft, the first dictionary, the empty recipe and the anomalies. ``split`` is
-    the one already drawn for the table; without it the card draws it."""
+    the one already drawn for the table; without it the card draws it, unless ``draw_split`` is
+    false and the split joins the card later (``_step_card_split``)."""
     hashed, missing, variants = answers
     loaded = _loaded(planned, read)
     params = ctx.params
@@ -658,6 +682,7 @@ def _primary(
         imported_away=(
             planned.origin == "public" and policy_for(ws.ctx.request).presence is Presence.away
         ),
+        draw_split=draw_split,
     )
     card.access.append(
         AccessRecord(actor="code", what="data checks and missingness patterns", rows="all")
@@ -885,8 +910,10 @@ _CARD_OBJECTS = (
 #: question needs it alone: the card about the words read as missing is put to the researcher the
 #: moment it is in (``ask``, which holds no room of the machine while a person answers). After it
 #: the split, the numeric oddities, the text variants and the validation pairs are independent and
-#: run side by side up to the stage's ``concurrency``. The card waits for the first three, the
-#: documents for the card, the screening starts when the documents are written, and the answer of
+#: run side by side up to the stage's ``concurrency``. The card waits for the answers of the
+#: table but not for the split (the description of the columns reads nothing of it), the documents
+#: for the card, the split joins the card (``card_split``) when it is drawn and the documents are
+#: written, the screening starts after that, and the answer of
 #: the researcher is written last (``apply``): the screening writes the same findings, so it is
 #: written once the screening is under way, never beside it. With ``concurrency`` 1 the units run in
 #: this order, one at a time, and the question comes after the reading, as it did before.
@@ -912,8 +939,8 @@ PRELUDE_UNITS = [
     ),
     _unit(
         "card",
-        _job(_step_card),
-        after=("survey", "split", *_OPTIONAL_OPS),
+        _job(lambda ctx, ws, held: _step_card(ctx, ws, held, split_later=True)),
+        after=("survey", *_OPTIONAL_OPS),
         reads=("intent", "limits", "sources", "columns"),
         writes=_CARD_OBJECTS,
     ),
@@ -924,6 +951,15 @@ PRELUDE_UNITS = [
         reads=("data_card",),
         writes=("data_card", documents.DOCUMENTS),
     ),
+    # declared after the documents, which write the card too: it puts the split into the card once
+    # both are done, and the screening, which reads the card, starts after it
+    _unit(
+        "card_split",
+        _job(_step_card_split),
+        after=("card", "split"),
+        reads=("data_card",),
+        writes=("data_card",),
+    ),
     _unit(
         "harmonisation",
         _job(_step_harmonisation),
@@ -931,7 +967,7 @@ PRELUDE_UNITS = [
         reads=("sources",),
         writes=("harmonisation",),
     ),
-    _unit("screening", _screening, after=("documents", "harmonisation")),
+    _unit("screening", _screening, after=("documents", "card_split", "harmonisation")),
     _unit("ask", _job(_step_ask), after=("survey",), feeds_question=True, asks=True),
     _unit(
         "population",

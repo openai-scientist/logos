@@ -63,11 +63,13 @@ def build_card(
     split: Split | None = None,
     disclosure: Disclosure | None = None,
     imported_away: bool = False,
+    draw_split: bool = True,
 ) -> DataCard:
     """Validate the card with the contract model; raises ``ValidationError`` when it is wrong.
 
     ``split`` is the ready split of the table; without it the card splits ``n_rows`` rows, by the
-    unit column when a column of the table repeats a unit.
+    unit column when a column of the table repeats a unit, unless ``draw_split`` is false: the
+    card is then built with no split, which a later job puts into it.
     ``disclosure`` is the level a local runner applied; a Platform file has none."""
     dataset = params.get("dataset") or {}
     source = loaded.source
@@ -85,7 +87,7 @@ def build_card(
         source=source,
         variables=variables,
         access=[AccessRecord(actor="code", what="univariate profile of every column", rows="all")],
-        split=split or split_of(loaded, variables, settings, n_rows),
+        split=split or (split_of(loaded, variables, settings, n_rows) if draw_split else None),
         caveats=[
             SCALE_EXTREMES_CAVEAT,
             *([IMPORTED_AWAY_CAVEAT] if imported_away else []),
