@@ -481,12 +481,17 @@ _NOT_SCREENED = frozenset(
         "gap_search",
     }
 )
-#: The tools that read nothing the screening writes, and the description of the columns, which
-#: runs beside the screening of the prelude. A tool that defers work leaves the next screening to
+#: The tools that read and write nothing the screening writes (its findings, anomalies, skipped
+#: checks and gaps of the data card, and the checks, profile, recipe and plan requirements that the
+#: search for rules between columns changes), and the description of the columns, which runs
+#: beside the screening of the prelude. A tool that defers work leaves the next screening to
 #: whoever reads it. Every other tool waits for the screening.
 _NOT_WAITING = frozenset(
     {
         "describe_columns",
+        "confirm_key_meaning",
+        "set_source_attributes",
+        "confirm_source_attributes",
         "set_survey_design",
         "group_labels",
         "encode_order",
