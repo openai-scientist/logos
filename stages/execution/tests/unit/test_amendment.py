@@ -10,6 +10,7 @@ import pytest
 
 from logos_execution import handoff, investigation
 from logos_execution.data.tables import part_rows
+from logos_execution.report.assessment import execution_status
 from tests.support import world
 
 ESTIMATE_KEYS = {"value", "ci_low", "ci_high", "p_value", "estimate", "coefficient"}
@@ -102,6 +103,9 @@ def test_after_the_unseal_the_amended_result_leads_and_the_locked_one_is_a_sensi
     assert locked["estimate"] == first["estimate"]
     verdicts = {"supported", "contradicted", "inconclusive", "trivial", "equivalent"}
     assert locked["verdict"] in verdicts
+    # the amended program is a deviation code made, in the run status of its result layers
+    status = execution_status("H1-main", results["H1-main"], ws.get("deviations"), [])
+    assert status["state"] == "deviated" and "drop_covariate of age" in status["reason"]
     # both posted results are computed again and match their receipts
     replicated = {e["entry_id"]: e["equal"] for e in ws.get("replicator")["entries"]}
     assert replicated["H1-main"] and replicated["H1-main-amended"]

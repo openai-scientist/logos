@@ -31,7 +31,7 @@ from typing import Any
 from logos_contract.artifacts import IndexedExperiment, RowFilter
 from logos_contract.handoff import AnalysisPlan
 from logos_engine import EnvelopeRefused, RunContext
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 from logos_engine.publish import PlatformClosed, PlatformError
 from logos_tables.firewall import blind_call
 from logos_tables.harmonise import is_numeric, numbers_of
@@ -342,6 +342,8 @@ def amend(
         "finding": finding_id,
         "approved_by": "user",
         "at": now(),
+        # code computed the change, so the run status of the program reads it as deviated
+        "actor": Actor.code.value,
         "amendment": amendment,
         **{k: v for k, v in posted.items() if k in ("result_sha256", "received_at", "error")},
     }
