@@ -661,6 +661,28 @@ def rival_confounders(
     ]
 
 
+def _outside_concept(h: dict[str, Any], ws: Workspace) -> list[str]:
+    """A column of the claim that its concept does not list, when the concept lists columns: the
+    claim is filed under a concept whose cards and cell speak of other columns."""
+    raw = ws.get("protocol")
+    if not raw:
+        return []
+    protocol = Protocol.model_validate(raw)
+    concepts = {c.key: c for c in (*protocol.exposures, *protocol.outcomes)}
+    problems: list[str] = []
+    for side in ("exposure", "outcome"):
+        concept = concepts.get(h[side])
+        if concept is None or not concept.columns:
+            continue
+        if outside := [c for c in h["variables"][side] if c not in concept.columns]:
+            problems.append(
+                f"the {side} columns {outside} are not columns of the concept {concept.key} "
+                f"({sorted(concept.columns)}); use its columns, or the concept that lists them, "
+                "or amend the protocol so the concept lists them"
+            )
+    return problems
+
+
 def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
     """Why a stored hypothesis is not backed by the map, the cards or the dataset (empty when it
     is)."""
@@ -686,6 +708,7 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
             problems.append(f"these variables are not in the dataset dictionary: {unknown}")
         problems += _after_outcome(h, dictionary, Timeline.of_snapshot(snapshot))
         problems += _column_refusals(variables, snapshot)
+        problems += _outside_concept(h, ws)
         if not variables["exposure"] or not variables["outcome"]:
             problems.append("list the dataset columns of the exposure and of the outcome")
         # a question or theory hypothesis is tested on its own columns, checked above

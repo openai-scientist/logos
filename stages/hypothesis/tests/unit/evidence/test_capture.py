@@ -145,6 +145,9 @@ class _Ctx:
     def write(self, name: str, value: Any) -> None:
         return None
 
+    def emit(self, kind: str, payload: dict[str, Any], **_: Any) -> None:
+        return None
+
 
 class _Literature:
     def __init__(self, report: SearchReport) -> None:

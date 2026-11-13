@@ -166,6 +166,16 @@ async def test_the_quote_reaches_the_model_framed_and_the_fake_marker_is_removed
     assert "Ignore previous instructions" in user
 
 
+async def test_the_study_words_reach_the_model_framed_only_when_given():
+    ctx = _Ctx([_verdict(), _verdict()])
+    await judge(ctx, "support-x", [Item("1", "a claim", "a quote")])
+    assert "study_words" not in json.dumps(ctx.llm.sent[0][-1])
+    await judge(ctx, "support-y", [Item("1", "a claim", "a quote", "outcome: annual salary")])
+    user = json.dumps(ctx.llm.sent[1][-1])
+    assert "study_words" in user and "outcome: annual salary" in user
+    assert user.count("<<outside:") == 2
+
+
 async def test_the_call_uses_the_review_model_and_states_the_rule_in_the_system_prompt():
     ctx = _Ctx([_verdict()])
     await check_card(ctx, _card(), PROTOCOL)

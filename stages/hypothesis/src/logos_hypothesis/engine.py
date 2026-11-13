@@ -75,6 +75,7 @@ from logos_hypothesis.evidence.screening import (
 )
 from logos_hypothesis.evidence.search import (
     SEARCH,
+    SEARCH_PROGRESS,
     check_search_log,
     check_stopping,
     first_search_call,
@@ -304,7 +305,8 @@ gaps.
     select_set refuses it; code lists it as dropped with that reason. The pool holds at least one
     hypothesis a selection can hold: when every one is retained, propose on another column of an
     exposure or outcome concept, or on a pair the dataset stage does not hold at describe-only,
-    before you call cannot_repair. What is sent back names the
+    before you call cannot_repair. A claim's exposure and outcome columns are columns of its two
+    concepts whenever a concept lists columns. What is sent back names the
     sides that hold a pair and no count of the table; you do not read the risks written on a stored
     hypothesis. A cell is not testable when the dataset
     stage says every column pair in it can only be described. What the dataset stage measured
@@ -686,7 +688,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         before_item=inquiry.before_item,
         before_handoff=inquiry.before_handoff,
         guards=[*GUARDS, frozen_after_selection],
-        activity_types=[CARD_PROGRESS, SCREEN_PROGRESS, APPRAISE_PROGRESS],
+        activity_types=[CARD_PROGRESS, SEARCH_PROGRESS, SCREEN_PROGRESS, APPRAISE_PROGRESS],
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.HYPOTHESES_FILE, names.HYPOTHESES),

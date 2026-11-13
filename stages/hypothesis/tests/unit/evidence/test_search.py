@@ -18,9 +18,10 @@ from logos_engine.harness import (
 from logos_engine.harness.journal import HarnessState, Journal
 from logos_engine.testing import ProbeCtx, tool_reply
 
-from logos_hypothesis.engine import CONTRACT, OUTCOMES
+from logos_hypothesis.engine import CONTRACT, OUTCOMES, build_spec
 from logos_hypothesis.evidence.models import ExclusionReason, Prisma
 from logos_hypothesis.evidence.search import (
+    SEARCH_PROGRESS,
     build_prisma,
     check_prisma,
     check_search_log,
@@ -44,13 +45,19 @@ PROTOCOL = {
 
 
 class Ctx:
-    def __init__(self, spent: int = 0) -> None:
-        self.settings = HypothesisSettings(literature_max_results_per_query=7)
+    def __init__(self, spent: int = 0, progress_seconds: float = 20.0) -> None:
+        self.settings = HypothesisSettings(
+            literature_max_results_per_query=7, progress_seconds=progress_seconds
+        )
         self.writes: dict[str, Any] = {}
+        self.events: list[tuple[str, dict[str, Any]]] = []
         self.budget = TokenBudget(1000, name="stage", used=spent)
 
     def write(self, name: str, value: Any) -> None:
         self.writes[name] = value
+
+    def emit(self, kind: str, payload: dict[str, Any], **_: Any) -> None:
+        self.events.append((kind, payload))
 
 
 class FakeLiterature:
@@ -71,12 +78,18 @@ def _paper(title: str, doi: str = "") -> Paper:
     return Paper(paper_id="", title=title, doi=doi, abstract="abstract", year=2020)
 
 
-def _setup(reports: list[SearchReport], protocol: dict[str, Any] | None = PROTOCOL, spent: int = 0):
-    ctx = Ctx(spent)
+def _setup(
+    reports: list[SearchReport],
+    protocol: dict[str, Any] | None = PROTOCOL,
+    spent: int = 0,
+    ctx: Ctx | None = None,
+    literature: FakeLiterature | None = None,
+):
+    ctx = ctx or Ctx(spent)
     ws = Workspace(ctx)  # type: ignore[arg-type]
     if protocol is not None:
         ws.put("protocol", protocol, Actor.agent)
-    literature = FakeLiterature(reports)
+    literature = literature or FakeLiterature(reports)
     tool = search_tools(lambda _ctx: literature)[0].tool
 
     def call(**args: Any) -> dict[str, Any]:
@@ -84,6 +97,29 @@ def _setup(reports: list[SearchReport], protocol: dict[str, Any] | None = PROTOC
             return asyncio.run(tool.run(ctx, tool.args(**args)))
 
     return ws, literature, call
+
+
+class SlowLiterature(FakeLiterature):
+    async def search(self, queries: list[str], **kwargs: Any) -> SearchReport:
+        await asyncio.sleep(0.3)  # the sources answer slowly
+        return await super().search(queries, **kwargs)
+
+
+def test_a_slow_search_round_still_reports_that_it_goes_on() -> None:
+    report = SearchReport(papers=[_paper("Alpha study")], per_query={"q one": {"openalex": 1}})
+    fast = Ctx()
+    _, _, call = _setup([report], ctx=fast)
+    call(queries=["q one"])
+    # positive control: a quick round reports its start once
+    assert [k for k, _ in fast.events] == [SEARCH_PROGRESS]
+    slow = Ctx(progress_seconds=0.05)
+    _, _, call = _setup([report], ctx=slow, literature=SlowLiterature([report]))
+    assert call(queries=["q one"])["new_records"] == 1
+    beats = [p for kind, p in slow.events if kind == SEARCH_PROGRESS]
+    assert len(beats) >= 3 and all(
+        p == {"round": 1, "queries": 1, "sources": ["openalex"]} for p in beats
+    )
+    assert SEARCH_PROGRESS in build_spec().activity_types
 
 
 def test_two_rounds_dedup_across_rounds_and_count_prisma() -> None:

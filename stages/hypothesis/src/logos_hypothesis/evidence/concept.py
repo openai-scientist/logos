@@ -39,8 +39,9 @@ SYSTEM = (
 You check whether a study measured the concepts a review files it under. Each item of the task
 names an exposure concept and an outcome concept of the review, the study's own words for the
 exposure and the outcome of one result, and the quote of that result from the study's abstract.
-Judge only from these; never add what they do not say. Answer by calling finish with one judgment
-per item.
+Judge only from these; never add what they do not say. Code found the study's own words in the
+same abstract, so when the quote reports the result without naming one side, that side is the
+study's words for it. Answer by calling finish with one judgment per item.
 
 Rules, all checked by code:
 - The judgments have exactly the ids of the task: each once, none missing, none extra.
@@ -52,10 +53,10 @@ Rules, all checked by code:
   arrangement, years of Python for years of programming).
 - different: the exposure or the outcome the quote reports is another construct than its concept:
   a group of people (gender, an occupation), a mediator or a moderator, a neighbouring variable
-  that is related but not the same, or something the quote does not report at all. A measure
-  broader than its concept is different (years of work in general for years of programming), and
-  so is another attribute of the same domain (working conditions or a work unit for work
-  arrangement).
+  that is related but not the same, or a result neither the quote nor the study's words report.
+  A measure broader than its concept is different (years of work in general for years of
+  programming), and so is another attribute of the same domain (working conditions or a work
+  unit for work arrangement).
 - reason is one short sentence of at most {MAX_REASON} characters that names what decided the
   verdict.
 
