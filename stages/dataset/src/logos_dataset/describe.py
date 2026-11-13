@@ -405,6 +405,7 @@ class Log:
         self.answered: set[str] = set()  # the variables a valid item of a reply covered
         self.refused_units: set[str] = set()  # a unit was sent and refused: no unit is no answer
         self.kinds: dict[str, str] = {}  # the kind the model named for a variable, by name
+        self.orders: dict[str, list[str]] = {}  # the order the model proposed, lowest first
 
     def merge(self, other: Log) -> None:
         """Add what ``other`` recorded after what this log holds, as if its calls had run next."""
@@ -417,6 +418,7 @@ class Log:
         self.answered |= other.answered
         self.refused_units |= other.refused_units
         self.kinds.update(other.kinds)
+        self.orders.update(other.orders)
 
 
 class BatchAnswer(BaseModel):
@@ -609,6 +611,7 @@ def record_batch(result: Any, data: dict[str, Any], names: list[str], log: Log) 
             log.time_axes[item["name"]] = item["time_axis"]
         if item.get("semantic_type") in KIND_NAMES:
             log.kinds[item["name"]] = item["semantic_type"]
+    log.orders.update(proposed)
     for name, order in proposed.items():
         log.gaps.append(
             f"describe: {name}: a model read the values as ordered ({', '.join(order)}); the "
