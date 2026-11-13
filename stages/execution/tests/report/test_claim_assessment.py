@@ -7,7 +7,7 @@ from logos_contract.artifacts import EvidenceRecord
 from logos_contract.handoff import AnalysisPlan
 
 from logos_execution import judging
-from logos_execution.report.assessment import assess, execution_status
+from logos_execution.report.assessment import assess, execution_status, with_layers
 from logos_execution.report.judge import judge
 from logos_execution.report.records import WIRE_VERDICT, evidence_records
 from tests.report import support as s
@@ -111,19 +111,32 @@ def test_the_run_status_of_a_program():
     }
 
 
+def by_code(what, why="why"):
+    return {"what": what, "why": why, "actor": "code"}
+
+
 def test_a_released_result_that_does_not_match_its_receipt_is_a_failed_control():
-    dropped = {"what": "result of H1-main", "why": "the released result does not match"}
+    dropped = by_code("result of H1-main", "the released result does not match")
     assert execution_status("H1-main", None, [dropped], [])["state"] == "control_failed"
     # positive control: the deviation of another program leaves this one as it is
-    other = {"what": "result of H1-main-x", "why": "the released result does not match"}
+    other = by_code("result of H1-main-x", "the released result does not match")
     assert execution_status("H1-main", None, [other], [])["state"] == "not_computed"
 
 
 def test_a_deviation_that_names_a_computed_program_marks_it_deviated():
-    rerun = {"what": "rerun of H1-main", "why": "rerun after a technical failure"}
+    rerun = by_code("rerun of H1-main", "rerun after a technical failure")
     result = s.result("H1-main", "H1", s.SUPPORTED)
     assert execution_status("H1-main", result, [rerun], [])["state"] == "deviated"
     assert execution_status("H2-main", result, [rerun], [])["state"] == "computed"
+
+
+@pytest.mark.parametrize("what", ["result of H1-main", "rerun of H1-main", "H1-main: rows dropped"])
+def test_a_deviation_the_agent_wrote_changes_no_layer(what):
+    result = s.result("H1-main", "H1", s.SUPPORTED)
+    for entry in ({"what": what, "why": "why", "actor": "agent"}, {"what": what, "why": "why"}):
+        assert execution_status("H1-main", result, [entry], [])["state"] == "computed"
+    # positive control: the same words recorded by code change the status
+    assert execution_status("H1-main", result, [by_code(what)], [])["state"] != "computed"
 
 
 # -- through the judging ------------------------------------------------------------------------
@@ -159,8 +172,8 @@ def assessed(monkeypatch, plan, results, deviations=()):
     monkeypatch.setattr(judging.handoff, "all_results", lambda _ws: results)
     monkeypatch.setattr(judging, "put", lambda _ws, name, value: ws.update({name: value}))
     judging.judge_results(ws)
-    judging.assess_claims(ws)
-    return {v["experiment_id"]: v for v in ws["verdicts"]}, ws
+    layered = with_layers(plan, ws["verdicts"], results, ws["deviations"], [])
+    return {v["experiment_id"]: v for v in layered}, ws
 
 
 def mains(fork):
@@ -243,3 +256,19 @@ def test_the_wire_records_carry_the_layers_and_not_tested_copies_layer_one(monke
     # the fields round-trip through the wire model
     again = EvidenceRecord.model_validate(main.model_dump(mode="json"))
     assert again.assessment == main.assessment
+
+
+def test_the_timing_note_reads_as_advice_in_the_report(monkeypatch):
+    from logos_execution.report.render import results_md
+    from tests.report import scenario
+
+    judged, _ = assessed(monkeypatch, timing_plan(), mains(s.INCONCLUSIVE))
+    withheld = judged["H1-main"]
+    assert withheld["gate"] == "primary"
+    parts = scenario.parts()
+    verdicts = [withheld if v["experiment_id"] == "H1-main" else v for v in parts["verdicts"]]
+    bundle, p = scenario.bundle(verdicts=verdicts)
+    text = results_md(bundle, p["plan"])
+    line = next(x for x in text.splitlines() if x.startswith("- Next step:"))
+    assert "The table alone would say to write the paper, but the timing of tenure is not " in line
+    assert ".." not in line and withheld["next_step"] not in line and "next step was" not in line

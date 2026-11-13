@@ -9,7 +9,7 @@ from logos_contract.actions import CATALOGUE
 from logos_contract.artifacts import RowFilter
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import HarnessTool, current_workspace
+from logos_engine.harness import Actor, HarnessTool, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_execution import handoff, names, programs
@@ -115,7 +115,7 @@ def _deviate(ctx: RunContext, args: DeviateArgs) -> dict[str, Any]:
     for text in (args.what, args.why):
         if reason := number_refusal(ws, text):
             return refuse(reason)
-    programs.deviate(ws, args.what.strip(), args.why.strip())
+    programs.deviate(ws, args.what.strip(), args.why.strip(), actor=Actor.agent)
     return {"ok": True}
 
 

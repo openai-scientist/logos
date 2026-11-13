@@ -14,7 +14,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_contract.artifacts import AssessmentCode
+from logos_contract.handoff import AnalysisPlan
 from logos_contract.jobs import NotComputed
+from logos_engine.harness import Actor
 
 from logos_execution.report.bundle import RESULT_NOT_USED, deviation_type, names_id
 from logos_execution.report.flags import FLAGS
@@ -33,6 +35,8 @@ _CONDITIONS = frozenset(typing.get_args(AssessmentCode)) - {
     "deviated",
 }
 _STANDS = ("computed", "deviated")
+#: The ``actor`` of a deviation that code recorded.
+CODE = Actor.code.value
 
 
 def _not_computed_code(result: Mapping[str, Any] | None) -> str:
@@ -55,10 +59,15 @@ def execution_status(
     The first that holds: the run ended before the unseal (``blind_end``); a deviation says the
     released result did not match the receipt of its post (``control_failed``); the result has no
     estimate (``not_computed`` with its code); a deviation of the log names the program by its id
-    (``deviated``); else ``computed``."""
+    (``deviated``); else ``computed``. Only a deviation code wrote (``actor`` is ``code``) counts:
+    the words of the agent change no layer."""
     if blind_end:
         return {"state": "blind_end", "code": None, "reason": "; ".join(blind_end)}
-    named = [d for d in deviations if names_id(str(d.get("what") or ""), experiment_id)]
+    named = [
+        d
+        for d in deviations
+        if d.get("actor") == CODE and names_id(str(d.get("what") or ""), experiment_id)
+    ]
     dropped = [d for d in named if deviation_type(str(d.get("what") or "")) == RESULT_NOT_USED]
     if dropped:
         return {"state": "control_failed", "code": None, "reason": str(dropped[0].get("why"))}
@@ -162,3 +171,36 @@ def assess(
 
 def _assessment(value: str, codes: list[str], reason: str) -> dict[str, Any]:
     return {"value": value, "codes": codes, "reason": reason, "rule_id": RULE_ID}
+
+
+def with_layers(
+    plan: AnalysisPlan,
+    verdicts: Sequence[Mapping[str, Any]],
+    results: Mapping[str, Mapping[str, Any]],
+    deviations: Sequence[Mapping[str, Any]],
+    blind_end: Sequence[str],
+) -> list[dict[str, Any]]:
+    """Copies of ``verdicts`` with layer 1 on each (main program, fork, validation) and layer 3 on
+    each main verdict, read from its flags, its timing condition and its freshness label. The
+    workspace keeps no layer: the records and the bundle compute them from what it holds when
+    they are built, so a run that a stop cut and a run that went straight give the same layers,
+    and the layers agree with the deviation log they are published with."""
+    mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
+    found: list[dict[str, Any]] = []
+    for verdict in verdicts:
+        experiment_id = verdict["experiment_id"]
+        status = execution_status(experiment_id, results.get(experiment_id), deviations, blind_end)
+        layered = {**verdict, "execution_status": status}
+        if experiment_id in mains:
+            reason = verdict.get("timing_withheld_reason")
+            layered["assessment"] = assess(
+                status,
+                verdict["verdict"],
+                flags=verdict.get("flags") or [],
+                broken={"timing": reason} if reason else None,
+                not_fresh=bool((verdict.get("not_fresh") or {}).get("earlier_runs")),
+                # the locked plan holds no list of rival explanations, so none can be open
+                rivals=None,
+            )
+        found.append(layered)
+    return found

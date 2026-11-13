@@ -24,6 +24,7 @@ from logos_execution import names, programs, screening, table_one
 from logos_execution.data import tables
 from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.redesign import KIND as REDESIGN_KIND
+from logos_execution.report.assessment import with_layers
 from logos_execution.report.bundle import build_bundle as assemble_bundle
 from logos_execution.report.figures import figure_data
 from logos_execution.report.grade import grade
@@ -217,6 +218,18 @@ def unconfirmed_of(ws: Workspace) -> tuple[list[Unconfirmed], dict[str, dict[str
     return found, grades
 
 
+def layered_verdicts(ws: Workspace) -> list[dict[str, Any]]:
+    """The verdicts with the run status of each program and the assessment of each claim, as the
+    workspace holds them now (see ``report.assessment.with_layers``)."""
+    return with_layers(
+        plan_of(ws),
+        listing(ws, "verdicts"),
+        all_results(ws),
+        listing(ws, "deviations"),
+        ws.get("blind_end") or [],
+    )
+
+
 def build_bundle(ws: Workspace) -> EvidenceBundle:
     plan, snapshot, lock = plan_of(ws), snapshot_of(ws), lock_of(ws)
     posted, dry_runs = all_results(ws), mapping(ws, "dry_runs")
@@ -229,7 +242,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         plan=plan,
         snapshot=snapshot,
         lock=lock,
-        verdicts=listing(ws, "verdicts"),
+        verdicts=layered_verdicts(ws),
         results=results,
         grades=mapping(ws, "grades"),
         evalues=mapping(ws, "evalues"),
@@ -277,7 +290,7 @@ def build_records(ws: Workspace) -> dict[str, Any]:
     built = evidence_records(
         ws.ctx.run_id,
         plan,
-        listing(ws, "verdicts"),
+        layered_verdicts(ws),
         all_results(ws),
         {**mapping(ws, "grades"), **candidate_grades, **failed_grades},
         lock,

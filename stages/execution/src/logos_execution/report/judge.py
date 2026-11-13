@@ -698,7 +698,7 @@ def withhold_for_timing(
     the verdict, its row and its statement stay as the locked table gave them; the claim
     assessment reads ``timing_withheld_reason`` (which names the columns) as ``invalid:timing``.
     ``timing_withheld`` holds the strongest word the claim can carry. The next step becomes the
-    step of the table row of that word, and ``next_step_note`` keeps the step it replaces and the
+    step of the table row of that word, and ``next_step_note`` keeps the step of the table and the
     reason. Flags are computed before and read the verdict as it is. Returns whether the
     condition broke."""
     word = timing_withheld(plan, verdict, forks)
@@ -720,12 +720,17 @@ def withhold_for_timing(
     table = _hypotheses(plan)[hid].get("interpretation") or []
     row = next((r for r in table if r["verdict"] == word), {})
     step = row.get("next_step", "collect_more_data")
+    index = verdict.get("row")
+    planned_step = (table[index] if index is not None else {}).get("next_step")
+    # the wording of the other notes, which the report reads as "gives <step>; ... changes it to
+    # <step>: <reason>" and ends with its own full stop
+    because = reason[0].lower() + reason[1:].rstrip(".")
     verdict.update(
         timing_withheld=word,
         timing_withheld_reason=reason,
         next_step_note=(
-            f"the next step was {verdict.get('next_step')}; the unconfirmed timing changes it to "
-            f"{step}: {reason}"
+            f"the table of the hypothesis gives {planned_step or verdict.get('next_step')}; the "
+            f"unconfirmed timing changes it to {step}: {because}"
         ),
         next_step=step,
     )

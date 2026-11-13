@@ -16,7 +16,7 @@ from logos_analysis.sensitivity import confounding_block
 from logos_contract.artifacts import AnalysisFamily
 from logos_contract.envelope import UnsealResult
 from logos_engine import RunContext
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 
 from logos_execution import branches, handoff, names, programs
 from logos_execution.data.controls import control_problem
@@ -24,7 +24,6 @@ from logos_execution.data.missingness import limitation_of
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
-from logos_execution.report.assessment import assess, execution_status
 from logos_execution.report.certainty_words import cell_key
 from logos_execution.report.claims import (
     assumption_notes,
@@ -106,6 +105,7 @@ def store_results(ws: Workspace, released: UnsealResult) -> None:
                 ws,
                 f"result of {entry.entry_id}",
                 "the released result does not match the receipt of the post, so it was not used",
+                actor=Actor.code,
             )
     put(
         ws,
@@ -528,35 +528,6 @@ def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "grades", grades)
 
 
-def assess_claims(ws: Workspace) -> None:
-    """Layer 1 on every verdict (main program, fork, validation), then layer 3 on every main
-    verdict, from what is saved: the results, the deviation log, the verdicts with their flags,
-    their timing condition and their freshness label. It writes only ``execution_status`` and
-    ``assessment``, so it can run again after any step that changes what it reads."""
-    plan = plan_of(ws)
-    results = handoff.all_results(ws)
-    deviations, ended = listing(ws, "deviations"), ws.get("blind_end") or []
-    mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
-    verdicts = listing(ws, "verdicts")
-    for verdict in verdicts:
-        experiment_id = verdict["experiment_id"]
-        status = execution_status(experiment_id, results.get(experiment_id), deviations, ended)
-        verdict["execution_status"] = status
-        if experiment_id not in mains:
-            continue
-        reason = verdict.get("timing_withheld_reason")
-        verdict["assessment"] = assess(
-            status,
-            verdict["verdict"],
-            flags=verdict.get("flags") or [],
-            broken={"timing": reason} if reason else None,
-            not_fresh=bool((verdict.get("not_fresh") or {}).get("earlier_runs")),
-            # the locked plan holds no list of rival explanations, so none can be open
-            rivals=None,
-        )
-    put(ws, "verdicts", verdicts)
-
-
 def derive(ctx: RunContext, ws: Workspace) -> None:
     """Everything that follows from the released results, in order. A step whose last object is
     saved is not run again, so a run that a stop cut in the middle finishes only what is missing.
@@ -568,7 +539,6 @@ def derive(ctx: RunContext, ws: Workspace) -> None:
         branches.record_separation_merges(ws, handoff.all_results(ws))
         judge_results(ws, exposure_contrasts(ctx, ws))
     label_not_fresh(ctx, ws)
-    assess_claims(ws)
     if ws.get("replicator") is None:
         rerun(ctx, ws)
     screen_exposures(ctx, ws)
