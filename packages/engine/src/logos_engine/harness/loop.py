@@ -555,12 +555,15 @@ def _builtins(
                 return {"error": "; ".join(e["msg"] for e in exc.errors())}
         if spec.settle is not None:
             run_settle(spec.settle, ctx, ws)
-        if not args.names:
-            return read_one(args.name, args.offset)
-        if args.name:
-            return {"error": "give name or names, not both"}
+        # no object name holds a comma, so "a, b" names two; name and names are read together
+        given = list(
+            dict.fromkeys(part.strip() for n in [args.name, *args.names] for part in n.split(","))
+        )
+        given = [n for n in given if n]
+        if len(given) <= 1 and not args.names:
+            return read_one(given[0] if given else args.name, args.offset)
         # several objects in one call: each from its start, so a long one says it is cut
-        return {"objects": [read_one(n, 0) for n in dict.fromkeys(args.names)]}
+        return {"objects": [read_one(n, 0) for n in given]}
 
     def contract_status(ctx: Any, args: _NoArgs) -> list[dict[str, str]]:
         if spec.settle is not None:
