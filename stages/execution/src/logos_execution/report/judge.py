@@ -661,8 +661,9 @@ def _timing_columns_moving(
 def timing_withheld(
     plan: AnalysisPlan, verdict: Mapping[str, Any], forks: Sequence[Mapping[str, Any]]
 ) -> str | None:
-    """The word that replaces the main verdict when the planned set and a set that moves columns of
-    unconfirmed timing give different verdicts; None when the verdict stands.
+    """The strongest word the claim of the main verdict can carry when the planned set and a set
+    that moves columns of unconfirmed timing give different verdicts; None when the timing
+    condition holds.
 
     ``supported`` is withheld when the fork that adds the unconfirmed columns
     (``timing_unconfirmed`` in the plan) reaches another verdict. The word is the weaker of the
@@ -692,11 +693,14 @@ def timing_withheld(
 def withhold_for_timing(
     plan: AnalysisPlan, verdict: dict[str, Any], forks: Sequence[Mapping[str, Any]]
 ) -> bool:
-    """Replace a ``supported`` or ``equivalent`` main verdict in place when ``timing_withheld`` says
-    so. The planned word stays as ``planned_verdict``; ``timing_withheld_reason`` names the columns;
-    the statement is that reason, and the row and the next step are those of the table for the new
-    word. Flags are computed before and keep the planned verdict. Returns whether the verdict
-    changed."""
+    """Record on a ``supported`` or ``equivalent`` main verdict that its timing condition does not
+    hold, when ``timing_withheld`` says so. The timing of a column is a validity condition, so
+    the verdict, its row and its statement stay as the locked table gave them; the claim
+    assessment reads ``timing_withheld_reason`` (which names the columns) as ``invalid:timing``.
+    ``timing_withheld`` holds the strongest word the claim can carry. The next step becomes the
+    step of the table row of that word, and ``next_step_note`` keeps the step of the table and the
+    reason. Flags are computed before and read the verdict as it is. Returns whether the
+    condition broke."""
     word = timing_withheld(plan, verdict, forks)
     if word is None:
         return False
@@ -710,21 +714,25 @@ def withhold_for_timing(
     columns = ", ".join(names)
     reason = (
         f"The timing of {columns} is not confirmed; the comparison set that moves it into or out "
-        f"of the planned set reaches another verdict, so the planned verdict {planned} is withheld "
-        f"as {word}."
+        f"of the planned set reaches another verdict, so the planned verdict {planned} stands and "
+        f"its claim is withheld as {word}."
     )
     table = _hypotheses(plan)[hid].get("interpretation") or []
-    index = next((i for i, row in enumerate(table) if row["verdict"] == word), None)
-    row = table[index] if index is not None else {}
-    verdict.pop("next_step_note", None)
+    row = next((r for r in table if r["verdict"] == word), {})
+    step = row.get("next_step", "collect_more_data")
+    index = verdict.get("row")
+    planned_step = (table[index] if index is not None else {}).get("next_step")
+    # the wording of the other notes, which the report reads as "gives <step>; ... changes it to
+    # <step>: <reason>" and ends with its own full stop
+    because = reason[0].lower() + reason[1:].rstrip(".")
     verdict.update(
-        planned_verdict=verdict["verdict"],
-        verdict=word,
+        timing_withheld=word,
         timing_withheld_reason=reason,
-        statement=reason,
-        unresolved=[],
-        next_step=row.get("next_step", "collect_more_data"),
-        row=index,
+        next_step_note=(
+            f"the table of the hypothesis gives {planned_step or verdict.get('next_step')}; the "
+            f"unconfirmed timing changes it to {step}: {because}"
+        ),
+        next_step=step,
     )
     return True
 

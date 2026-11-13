@@ -13,7 +13,7 @@ from typing import Any
 
 from logos_contract.artifacts import IndexedExperiment, Transform
 from logos_contract.handoff import AnalysisPlan, BranchSignal
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 
 from logos_execution.workspace import hypothesis_of as plan_hypothesis
 from logos_execution.workspace import listing, mapping, now, plan_of, put
@@ -90,7 +90,8 @@ def _record(
 
 
 def _deviate(ws: Workspace, what: str, why: str) -> None:
-    put(ws, "deviations", [*listing(ws, "deviations"), {"what": what, "why": why, "at": now()}])
+    entry = {"what": what, "why": why, "at": now(), "actor": Actor.code.value}
+    put(ws, "deviations", [*listing(ws, "deviations"), entry])
 
 
 def power_at_rows(power: float, planned_n: int, rows: int, alpha: float) -> float:

@@ -16,7 +16,7 @@ from logos_analysis.sensitivity import confounding_block
 from logos_contract.artifacts import AnalysisFamily
 from logos_contract.envelope import UnsealResult
 from logos_engine import RunContext
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 
 from logos_execution import branches, handoff, names, programs
 from logos_execution.data.controls import control_problem
@@ -105,6 +105,7 @@ def store_results(ws: Workspace, released: UnsealResult) -> None:
                 ws,
                 f"result of {entry.entry_id}",
                 "the released result does not match the receipt of the post, so it was not used",
+                actor=Actor.code,
             )
     put(
         ws,
@@ -270,9 +271,7 @@ def _timing_fork_disagrees(
     )
     if not found or found["verdict"] == "not_computed":
         return False
-    return not same_margin_claim(
-        found["verdict"], verdict.get("planned_verdict", verdict["verdict"])
-    )
+    return not same_margin_claim(found["verdict"], verdict["verdict"])
 
 
 def _assumed(plan: Any, verdict: dict[str, Any], forks: Sequence[dict[str, Any]]) -> list[str]:

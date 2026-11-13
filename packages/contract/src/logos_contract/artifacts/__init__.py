@@ -46,6 +46,11 @@ from .evidence import (
 )
 from .execution import (
     EXECUTION_RESULTS,
+    AssessmentCode,
+    AssessmentValue,
+    ClaimAssessment,
+    ExecutionState,
+    ExecutionStatus,
     Flag,
     Verdict,
 )
@@ -165,6 +170,11 @@ __all__ = [
     "claim_id",
     "claim_scope",
     "Suggestion",
+    "AssessmentCode",
+    "AssessmentValue",
+    "ClaimAssessment",
+    "ExecutionState",
+    "ExecutionStatus",
     "Flag",
     "Verdict",
     "HYPOTHESIS_EVIDENCE",

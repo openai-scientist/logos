@@ -55,11 +55,13 @@ reference: a change that removes a limit removes its entry here too.
   nothing. For each column whose timing stays unconfirmed (answered `unknown`, no researcher
   answered, or ranked below the limit of the question), code keeps the default, adds a comparison
   fork that moves only that column into or out of the planned set, and the plan states that its
-  timing is not confirmed (`tools/timing.py`). In execution, a `supported` or `equivalent` main
-  verdict is withheld when that fork reaches another verdict; `planned_verdict` keeps the planned
-  word and the reason names the columns. The fork itself can adjust for a mediator or a collider,
-  so a real effect can be withheld when the researcher leaves the timing unconfirmed.
-- **Owner.** `experiment-design` (the question and the forks); `execution` (the withheld verdict).
+  timing is not confirmed (`tools/timing.py`). In execution, the claim of a `supported` or
+  `equivalent` main verdict is withheld when that fork reaches another verdict: the verdict stays
+  the word of the locked table, the claim assessment is `invalid` with the code `timing`,
+  `timing_withheld` names the strongest word the claim can carry and its reason names the
+  columns. The fork itself can adjust for a mediator or a collider, so the claim of a real effect
+  can be withheld when the researcher leaves the timing unconfirmed.
+- **Owner.** `experiment-design` (the question and the forks); `execution` (the withheld claim).
 
 ### The negative control
 

@@ -74,7 +74,10 @@ Order of work:
   order. Code then judges, validates and reruns. A flag never changes a verdict; it lowers the
   grade. A causal claim whose identification is fragile (its robustness value is not larger than
   the partial R2 bound of the strongest measured covariate) loses one grade point; an association
-  or prediction claim loses none. Do not argue with a verdict: report it.
+  or prediction claim loses none. Do not argue with a verdict: report it. Code also assesses each
+  claim as supported, unsupported, inconclusive or invalid, from the run status of its program,
+  its verdict, the timing of its covariates, its flags and the freshness of its rows; nothing you
+  write changes a run status, a verdict or an assessment.
 - Right after the unseal, code screens the table without a choice of yours. It fits each outcome of
   the plan on every other column of the exploration rows that is a number or has two values (not
   an identifier, not an outcome, not a column the dictionary places after the outcome), with the

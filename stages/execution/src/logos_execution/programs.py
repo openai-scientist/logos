@@ -14,7 +14,7 @@ from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
 from logos_contract.envelope import EnvelopeEntry, result_sha256
 from logos_contract.handoff import AnalysisPlan
 from logos_engine import EnvelopeRefused, RunContext
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 from logos_engine.publish import PlatformClosed, PlatformError
 
 from logos_execution import branches, names, run_record
@@ -459,5 +459,8 @@ def receipts(ws: Workspace) -> dict[str, dict[str, Any]]:
     return {k: v for k, v in mapping(ws, "envelope").items() if "result_sha256" in v}
 
 
-def deviate(ws: Workspace, what: str, why: str) -> None:
-    put(ws, "deviations", [*listing(ws, "deviations"), {"what": what, "why": why, "at": now()}])
+def deviate(ws: Workspace, what: str, why: str, *, actor: Actor) -> None:
+    """Add a deviation to the log; ``actor`` says who wrote it. Only an entry code wrote can change
+    the run status of a program."""
+    entry = {"what": what, "why": why, "at": now(), "actor": actor.value}
+    put(ws, "deviations", [*listing(ws, "deviations"), entry])
