@@ -36,6 +36,7 @@ from logos_tables.checks import compile_dictionary
 from pydantic import BaseModel, Field
 
 from logos_dataset import derived, describe, documents, kinds, progress
+from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
     OWNED_RULE,
@@ -249,7 +250,12 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
     card["gaps"] = list(dict.fromkeys([*kept, *log.gaps]))
     if log.answered and describe.ACCESS not in card["access"]:  # a kept part is model text too
         card["access"].append(describe.ACCESS)
-    put(ws, "data_card", card, Actor.agent)
+    # the split may join the card while the model answered: keep it, whichever came last
+    ws.update(
+        "data_card",
+        lambda held: to_jsonable({**card, "split": (held or {}).get("split", card.get("split"))}),
+        Actor.agent,
+    )
     put(ws, "dictionary", list(rows.values()), Actor.agent)
     if no_unit:  # the prompt asks for no unit where the values have none
         entries = [{"kind": "no_unit", "columns": [n], "reason": NO_UNIT_REASON} for n in no_unit]

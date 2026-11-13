@@ -193,7 +193,9 @@ def test_the_split_runs_beside_the_numeric_oddities_and_the_card_waits_for_every
     assert timed.overlap("split", "missingness:primary")
     assert timed.most_at_once() <= 2  # the stage's concurrency
     card_started = timed.seen["card"][0]
-    for before in ("quality:primary", "split", "missingness:primary", "text_variants:primary"):
+    # the card waits for the answers of the table but not for the split: nothing the description
+    # of the columns reads is in the split, which joins the card in a job of its own
+    for before in ("quality:primary", "missingness:primary", "text_variants:primary"):
         assert timed.seen[before][1] <= card_started, before
     # every job spans once, as a unit of the prelude; the card to the researcher does not, because
     # the time it stands open is the researcher's
@@ -208,6 +210,7 @@ def test_the_split_runs_beside_the_numeric_oddities_and_the_card_waits_for_every
             "text_variants",
             "card",
             "documents",
+            "card_split",
             "harmonisation",
             "screening",
             "apply",

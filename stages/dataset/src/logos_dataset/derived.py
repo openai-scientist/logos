@@ -23,6 +23,7 @@ from logos_contract.handoff_dataset import (
 )
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
+from logos_engine.harness.derive import current_derivations
 from logos_tables.checks import CROSS_KINDS, DataCheck, compile_dictionary, level_text
 from logos_tables.quality import names_small, suppress_counts
 from logos_tables.recipe import KEEP_WORD, RecipeStep, kept_words
@@ -1011,8 +1012,14 @@ def refresh_split_and_findings(ctx: RunContext, ws: Workspace, defer: bool = Fal
     """Decide the split again and screen the cleaned table again; the reason when the table could
     not answer for the split. The findings of the last screening read a table or a question that
     no longer stands, so they are replaced whatever happens to the split. With ``defer`` the
-    screening waits for the next reader (``screen.settle``), so two calls in a row screen once."""
-    refresh_cross_rules(ctx, ws)  # the rules that touch the columns of the question
+    screening waits for the next reader (``screen.settle``), so two calls in a row screen once.
+
+    The rules between the columns of the question are searched here too, unless the stage computes
+    derived objects in the background: the derived screening searches them first
+    (``mapping.SCREENING``), so the tool that changed the question does not wait for the table."""
+    derivations = current_derivations()
+    if not (defer and derivations is not None and derivations.background):
+        refresh_cross_rules(ctx, ws)  # the rules that touch the columns of the question
     try:
         return refresh_split(ctx, ws)
     finally:
