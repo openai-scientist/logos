@@ -24,9 +24,9 @@ from __future__ import annotations
 from importlib import metadata
 
 from logos_engine import EngineSpec
-from logos_engine.harness import HarnessSpec, Workspace, no_fix, to_engine_spec
+from logos_engine.harness import Budgets, HarnessSpec, Workspace, no_fix, to_engine_spec
 
-from logos_execution import handoff, judging, names, prelude, story
+from logos_execution import handoff, investigation, judging, names, prelude, story
 from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
@@ -35,6 +35,8 @@ from logos_execution.report import result_package
 from logos_execution.review import OBJECT, SKEPTIC
 from logos_execution.settings import ExecutionSettings
 from logos_execution.tools import ACTIONS, engineer_tools
+from logos_execution.tools.interpret import CALL as INTERPRET_CALL
+from logos_execution.workspace import AGENT_VIEWS
 
 ENGINE_KEY = names.ENGINE_KEY
 
@@ -49,12 +51,33 @@ The objects are "snapshot", "plan", "lock", "files", "lock_check", "rehearsal", 
 "dry_runs" (how each program runs: row counts, variable kinds, missing share per exposure arm,
 never an estimate or a diagnostic), "branches" (the if-then branches that fired), "drift"
 (programs whose rows differ from the plan by more than the tolerance),
-"envelope" (one receipt per posted program, or an error), "deviations", and after the unseal
+"envelope" (one receipt per posted program, or an error), "deviations", "investigation" (the
+blind checks and the findings before the unseal), and after the unseal
 "unseal", "results", "verdicts", "flags", "grades", "evalues", "replication", "replicator",
 "screen", "ledger", "candidates", "redesigns", "post_hoc" and "interpretation". Read with
 read_object only what the item at hand needs; contract_status tells what is missing.
 
 Order of work:
+- Before the unseal, investigate the data blind, as a blind review does. investigate runs one
+  check on the confirmation rows for a hypothesis: marginals, balance, positivity, sparsity,
+  missing_by, reliability (the items of a scale, at least two) or collinearity. A check reads an
+  outcome only alone or through its empty cells, never with the exposure or a covariate; the seal
+  withholds any answer that would. The settings cap the checks (investigation_max_checks); once
+  they are spent no new check runs: record the findings of the checks that ran, then call
+  request_unseal. Look where the plan's validity is at stake: arms that do not overlap, covariates
+  out of balance, sparse levels, empty cells that differ between arms, a scale that does not hold
+  together, units or ranges that do not fit. record_finding states what a check shows: it names
+  the id of that check, run for the same hypothesis, and one id the investigate answer lists, a
+  condition of the hypothesis or a rung of the if-then tree; its text may hold no number except in
+  a plan identifier such as H1. Code classifies it: within_plan when the plan registered that rung
+  (code already ran its locked rule), else a limitation the results carry as a gap.
+  propose_amendment proposes, for a limitation, one change of the hypothesis's main program:
+  drop_covariate or trim_to_overlap, on a covariate of that program, with a reason under the same
+  number rule; a hypothesis is amended once. The researcher approves it; code computes the amended
+  analysis and seals it beside the locked result, which stays final. After the unseal the amended
+  result leads and the locked one is a sensitivity analysis. You never change the plan yourself or
+  run a confirmatory analysis. request_unseal closes the investigation with a hash; the
+  investigation never holds the run back.
 - Before the unseal, an entry of the envelope with an error is repaired with rerun_program; a
   posted result is final. A lock or rehearsal problem, or a program that does not build, ends
   the run in code before any post ("blind_end"): the researcher takes the stage back to the
@@ -72,7 +95,10 @@ Order of work:
   order. Code then judges, validates and reruns. A flag never changes a verdict; it lowers the
   grade. A causal claim whose identification is fragile (its robustness value is not larger than
   the partial R2 bound of the strongest measured covariate) loses one grade point; an association
-  or prediction claim loses none. Do not argue with a verdict: report it.
+  or prediction claim loses none. Do not argue with a verdict: report it. Code also assesses each
+  claim as supported, unsupported, inconclusive or invalid, from the run status of its program,
+  its verdict, the timing of its covariates, its flags and the freshness of its rows; nothing you
+  write changes a run status, a verdict or an assessment.
 - Right after the unseal, code screens the table without a choice of yours. It fits each outcome of
   the plan on every other column of the exploration rows that is a number or has two values (not
   an identifier, not an outcome, not a column the dictionary places after the outcome), with the
@@ -151,7 +177,18 @@ def _version() -> str:
 
 
 def _gaps(ws: Workspace) -> list[str]:
-    return [*prelude.blind_gaps(ws), *result_package.package_gaps(ws)]
+    return [
+        *prelude.blind_gaps(ws),
+        *investigation.gaps(ws),
+        *result_package.package_gaps(ws),
+    ]
+
+
+#: The time limits of the stage in seconds. The baseline of the runs before the harness upgrade is
+#: 420 to 590 s of active time for a whole stage; the limits hold only when the run's
+#: ``enforce_budgets`` setting is on, and the owner sets their values once the baseline is measured
+#: on the harness spans.
+BUDGETS = Budgets(stage_s=900, call_s=120, task_s=180)
 
 
 def build_spec() -> EngineSpec:
@@ -163,6 +200,10 @@ def build_spec() -> EngineSpec:
         prelude=PRELUDE,
         recover=judging.finish_derivation,
         tools=engineer_tools(),
+        calls=(INTERPRET_CALL,),
+        budgets=BUDGETS,
+        agent_views=AGENT_VIEWS,
+        views_only=True,
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         guards=GUARDS,

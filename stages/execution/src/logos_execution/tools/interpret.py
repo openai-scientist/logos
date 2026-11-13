@@ -16,16 +16,26 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection
+from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.story import MARK
-from logos_engine import Finish, Tool, run_call
-from logos_engine.agent import Trace
+from logos_engine import Finish, Tool
 from logos_engine.context import RunContext
-from logos_engine.framing import RULE, frame, nonce_for
-from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
-from pydantic import BaseModel, Field
+from logos_engine.framing import frame, nonce_for
+from logos_engine.harness import (
+    Actor,
+    CallSpec,
+    CheckResult,
+    HarnessRule,
+    HarnessTool,
+    Workspace,
+    current_workspace,
+)
+from logos_engine.harness.calls import call, system_of
+from logos_engine.harness.rules import violations
+from pydantic import BaseModel, Field, ValidationError
 
 from logos_execution import programs
 from logos_execution.report.claims import held_claim_of
@@ -48,36 +58,110 @@ CAUSAL = "causal"
 #: The most records of one hypothesis the task lists, so that the task stays small.
 MAX_RECORDS = 60
 
-SYSTEM_PROMPT = f"""\
+PROSE = """\
 You read the main results of a locked study after they were opened. For each hypothesis of the
 task you name the competing explanations of its result and the test that tells each from the
 others. The task gives, for each hypothesis, its statement, its claim type (the claim the locked
 plan lets the text state: the researcher's claim, or a lower one when the plan's ceiling holds it
 down), the verdict and the grade that code decided, the facts you may quote, and the records you
 may cite. The researcher may also have named reasons for a result opposite to the prediction: the
-task lists them as items.
+task lists them as items. Answer by calling finish with readings (one for each hypothesis of the
+task) and premortem (one entry for each item of the task, or an empty list when the task has no
+items)."""
 
-Rules, all checked by code:
-- Answer by calling finish with readings (one for each hypothesis of the task) and premortem (one
-  entry for each item of the task, or an empty list when the task has no items).
-- A reading has the hypothesis_id as the task gives it and exactly six explanations, one for each
-  of these kinds: {", ".join(KINDS)}.
-- An explanation has a statement (how this explanation alone could produce the result) and a test
-  (an analysis or a check of the data that would tell this explanation from the other five). Each
-  is plain text of at most {MAX_CHARS} characters and is not empty.
-- An explanation has refs: one or more ids of the records of its own hypothesis in the task (a
-  result, a fork, a flag, a limit or a card), written exactly as given. Cite no other id.
-- Write no number. A digit may stand only inside a mark {{{{key}}}} whose key is one of the facts of
-  that hypothesis in the task, or inside an id from the task. Never type a value yourself.
-- When the claim type of a hypothesis is not causal, use no word that states a cause: cause,
-  drive, determine, produce, trigger, influence, affect, impact, increase, decrease, reduce, raise,
-  improve, because, due to, responsible for, lead to, result in. Say what goes along with what.
-- A premortem entry has item_id (an id of the task), status and refs. The status is matched when a
-  result of the run bears out the reason (cite that result in refs), not_matched when the results
-  do not bear it out, and not_testable when the data cannot test it. Give each item once. Add no
-  other item.
+#: The kinds of rule an answer can break: each problem of the check names the rule it breaks, so
+#: the rules the model reads and the check code runs are one list (``RULES``).
+READINGS, EXPLANATIONS, TEXT, NUMBER, WORDS, REFS, ITEMS = (
+    "readings",
+    "explanations",
+    "text",
+    "number",
+    "words",
+    "refs",
+    "items",
+)
+Found = tuple[str, str]  # (the kind of rule an answer breaks, what is wrong)
 
-{RULE}"""
+
+@dataclass(frozen=True)
+class Reading:
+    """What the rules check: the answer with the task it answers."""
+
+    answer: _Answer
+    hypotheses: list[dict[str, Any]]
+    records: dict[str, dict[str, dict[str, str]]]
+    facts: dict[str, dict[str, Any]]
+    items: list[dict[str, Any]]
+
+
+def _kind_check(kind: str):
+    def check(subject: Reading) -> str | None:
+        found = [text for rule, text in _found(subject) if rule == kind]
+        return "; ".join(found) or None
+
+    check.__qualname__ = f"_kind_check.{kind}"
+    return check
+
+
+RULES = (
+    HarnessRule(
+        "Give one reading for each hypothesis of the task, with the hypothesis_id as the task "
+        "gives it.",
+        _kind_check(READINGS),
+        "give one reading for each hypothesis of the task",
+    ),
+    HarnessRule(
+        f"A reading has exactly six explanations, one for each of these kinds: {', '.join(KINDS)}.",
+        _kind_check(EXPLANATIONS),
+        "give exactly one explanation of each kind",
+    ),
+    HarnessRule(
+        "An explanation has a statement (how this explanation alone could produce the result) "
+        "and a test (an analysis or a check of the data that would tell this explanation from "
+        f"the other five). Each is plain text of at most {MAX_CHARS} characters and is not empty.",
+        _kind_check(TEXT),
+        "write a short plain statement and a short test",
+    ),
+    HarnessRule(
+        "An explanation has refs: one or more ids of the records of its own hypothesis in the "
+        "task (a result, a fork, a flag, a limit or a card), written exactly as given. Cite no "
+        "other id.",
+        _kind_check(REFS),
+        "cite only ids of the records of that hypothesis",
+    ),
+    HarnessRule(
+        "Write no number. A digit may stand only inside a mark {{key}} whose key is one of the "
+        "facts of that hypothesis in the task, or inside an id from the task. Never type a value "
+        "yourself.",
+        _kind_check(NUMBER),
+        "quote a fact with its mark and type no digit",
+    ),
+    HarnessRule(
+        "When the claim type of a hypothesis is not causal, use no word that states a cause: "
+        "cause, drive, determine, produce, trigger, influence, affect, impact, increase, "
+        "decrease, reduce, raise, improve, because, due to, responsible for, lead to, result in. "
+        "Say what goes along with what.",
+        _kind_check(WORDS),
+        "say what goes along with what",
+    ),
+    HarnessRule(
+        "A premortem entry has item_id (an id of the task), status and refs. The status is "
+        "matched when a result of the run bears out the reason (cite that result in refs), "
+        "not_matched when the results do not bear it out, and not_testable when the data cannot "
+        "test it. Give each item once. Add no other item.",
+        _kind_check(ITEMS),
+        "give each item once; cite a result of the run for a matched item",
+    ),
+)
+#: The call that writes the interpretation. A call that gives no answer that passes leaves the
+#: object with no reading and a finding that says why; a provider outage reaches the runner.
+CALL = CallSpec(
+    "interpretation",
+    RULES,
+    "the object holds no reading and a finding says why",
+    optional=False,
+)
+SYSTEM_PROMPT = system_of(CALL, PROSE)
 
 
 class _Explanation(BaseModel):
@@ -196,26 +280,88 @@ def task_of(ws: Workspace, nonce: str) -> dict[str, Any]:
 # -- the check -----------------------------------------------------------------------------------
 
 
-def _text_problems(
+def _text_found(
     where: str, text: str, ids: Collection[str], keys: Collection[str], causal: bool
-) -> list[str]:
-    problems: list[str] = []
+) -> list[Found]:
+    found: list[Found] = []
     if not text.strip():
-        problems.append(f"{where} is empty")
+        found.append((TEXT, f"{where} is empty"))
     if len(text) > MAX_CHARS:
-        problems.append(f"{where} has more than {MAX_CHARS} characters")
+        found.append((TEXT, f"{where} has more than {MAX_CHARS} characters"))
     if unknown := sorted({k for k in MARK.findall(text) if k not in keys}):
-        problems.append(f"{where} quotes facts that are not in the task: {', '.join(unknown)}")
+        found.append(
+            (NUMBER, f"{where} quotes facts that are not in the task: {', '.join(unknown)}")
+        )
     bare = MARK.sub(" ", text)
     for known in sorted(ids, key=len, reverse=True):
         bare = bare.replace(known, " ")
     if any(c.isdigit() for c in bare):
-        problems.append(f"{where} holds a number outside a mark; numbers come from the facts")
-    if not causal and (found := CAUSAL_WORDS.search(text)):
-        problems.append(
-            f"{where} uses '{found.group(0)}', which states a cause; the claim is not causal"
+        found.append(
+            (NUMBER, f"{where} holds a number outside a mark; numbers come from the facts")
         )
-    return problems
+    if not causal and (word := CAUSAL_WORDS.search(text)):
+        found.append(
+            (
+                WORDS,
+                f"{where} uses '{word.group(0)}', which states a cause; the claim is not causal",
+            )
+        )
+    return found
+
+
+def _found(subject: Reading) -> list[Found]:
+    """What is wrong with an answer, each problem with the kind of rule it breaks, in the words
+    the model reads when it is sent back."""
+    answer, hypotheses, records = subject.answer, subject.hypotheses, subject.records
+    found: list[Found] = []
+    wanted = [h["id"] for h in hypotheses]
+    given = [r.hypothesis_id for r in answer.readings]
+    if sorted(given) != sorted(wanted):
+        found.append(
+            (READINGS, f"give one reading for each of {', '.join(wanted)}; you gave {given}")
+        )
+    claim = {h["id"]: h["claim_type"] for h in hypotheses}
+    every = {i for own in records.values() for i in own}
+    every |= set(wanted) | {item["id"] for item in subject.items}
+    for reading in answer.readings:
+        hid = reading.hypothesis_id
+        if hid not in claim:
+            continue
+        kinds = [e.kind for e in reading.explanations]
+        if sorted(kinds) != sorted(KINDS):
+            found.append(
+                (
+                    EXPLANATIONS,
+                    f"{hid}: give exactly one explanation of each kind: {', '.join(KINDS)}",
+                )
+            )
+        for e in reading.explanations:
+            where = f"{hid} {e.kind}"
+            for part, text in (("statement", e.statement), ("test", e.test)):
+                found += _text_found(
+                    f"{where} {part}", text, every, subject.facts.get(hid, {}), claim[hid] == CAUSAL
+                )
+            if not e.refs:
+                found.append((REFS, f"{where} cites no record"))
+            if stray := sorted(set(e.refs) - set(records.get(hid, {}))):
+                found.append(
+                    (REFS, f"{where} cites ids that are not records of {hid}: {', '.join(stray)}")
+                )
+    wanted_items = [item["id"] for item in subject.items]
+    if sorted(m.item_id for m in answer.premortem) != sorted(wanted_items):
+        found.append((ITEMS, f"give one premortem entry for each of {wanted_items}"))
+    results = {i for own in records.values() for i, r in own.items() if r["kind"] in (RESULT, FORK)}
+    for mark in answer.premortem:
+        if stray := sorted(set(mark.refs) - results):
+            found.append(
+                (
+                    ITEMS,
+                    f"{mark.item_id} cites ids that are not results of the run: {', '.join(stray)}",
+                )
+            )
+        if mark.status == "matched" and not mark.refs:
+            found.append((ITEMS, f"{mark.item_id} is matched but cites no result"))
+    return found
 
 
 def answer_problems(
@@ -226,52 +372,21 @@ def answer_problems(
     items: list[dict[str, Any]],
 ) -> list[str]:
     """What is wrong with ``answer``, in the words the model reads when it is sent back."""
-    problems: list[str] = []
-    wanted = [h["id"] for h in hypotheses]
-    given = [r.hypothesis_id for r in answer.readings]
-    if sorted(given) != sorted(wanted):
-        problems.append(f"give one reading for each of {', '.join(wanted)}; you gave {given}")
-    claim = {h["id"]: h["claim_type"] for h in hypotheses}
-    every = {i for own in records.values() for i in own}
-    every |= set(wanted) | {item["id"] for item in items}
-    for reading in answer.readings:
-        hid = reading.hypothesis_id
-        if hid not in claim:
-            continue
-        kinds = [e.kind for e in reading.explanations]
-        if sorted(kinds) != sorted(KINDS):
-            problems.append(f"{hid}: give exactly one explanation of each kind: {', '.join(KINDS)}")
-        for e in reading.explanations:
-            where = f"{hid} {e.kind}"
-            for part, text in (("statement", e.statement), ("test", e.test)):
-                problems += _text_problems(
-                    f"{where} {part}", text, every, facts.get(hid, {}), claim[hid] == CAUSAL
-                )
-            if not e.refs:
-                problems.append(f"{where} cites no record")
-            if stray := sorted(set(e.refs) - set(records.get(hid, {}))):
-                problems.append(
-                    f"{where} cites ids that are not records of {hid}: {', '.join(stray)}"
-                )
-    wanted_items = [item["id"] for item in items]
-    if sorted(m.item_id for m in answer.premortem) != sorted(wanted_items):
-        problems.append(f"give one premortem entry for each of {wanted_items}")
-    results = {i for own in records.values() for i, r in own.items() if r["kind"] in (RESULT, FORK)}
-    for mark in answer.premortem:
-        if stray := sorted(set(mark.refs) - results):
-            problems.append(
-                f"{mark.item_id} cites ids that are not results of the run: {', '.join(stray)}"
-            )
-        if mark.status == "matched" and not mark.refs:
-            problems.append(f"{mark.item_id} is matched but cites no result")
-    return problems
+    return [text for _, text in _found(Reading(answer, hypotheses, records, facts, items))]
+
+
+def _reading_of(ws: Workspace, answer: _Answer) -> Reading:
+    return Reading(
+        answer,
+        [h for h, _ in held_mains(ws)],
+        records_of(ws),
+        facts_of(ws),
+        list(plan_of(ws).premortem),
+    )
 
 
 def _problems(ws: Workspace, answer: _Answer) -> list[str]:
-    hypotheses = [h for h, _ in held_mains(ws)]
-    return answer_problems(
-        answer, hypotheses, records_of(ws), facts_of(ws), list(plan_of(ws).premortem)
-    )
+    return [text for _, text in _found(_reading_of(ws, answer))]
 
 
 # -- the call ------------------------------------------------------------------------------------
@@ -304,20 +419,40 @@ async def interpret(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
         stored = _stored(ws, None, ["no main result has a verdict to interpret"])
     else:
 
-        def check(answer: _Answer, trace: Trace) -> list[str]:
-            return [] if trace.final else _problems(ws, answer)
+        def validate(args: dict[str, Any], trace: Any) -> tuple[_Answer | None, list[str]]:
+            """The rules check each try but the last: the last try is kept and its problems become
+            the findings."""
+            try:
+                answer = _Answer.model_validate(args)
+            except ValidationError as exc:
+                return None, [
+                    f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg']}"
+                    for e in exc.errors(
+                        include_url=False, include_context=False, include_input=False
+                    )
+                ]
+            if trace.final:
+                return answer, []
+            broken = violations(RULES, _reading_of(ws, answer))
+            return (
+                (None, [f"{text} ({rule.fix})" for rule, text in broken])
+                if broken
+                else (answer, [])
+            )
 
-        result = await run_call(
+        result = await call(
             ctx,
-            "interpretation",
+            CALL,
+            system=PROSE,
+            whole=True,
             role="stage",
-            system=SYSTEM_PROMPT,
             task=json.dumps(task_of(ws, nonce_for(ctx, "interpretation")), ensure_ascii=False),
-            finish=Finish(_Answer, check),
+            finish=Finish(_Answer, lambda answer, trace: [], validate=validate),
             repairs=1,
         )
-        if result.output is None:
-            stored = _stored(ws, None, [f"the model gave no interpretation: {result.reason}"])
+        if result is None or result.output is None:
+            why = result.reason if result is not None else "the call ran out of time"
+            stored = _stored(ws, None, [f"the model gave no interpretation: {why}"])
         else:
             stored = _stored(ws, result.output, _problems(ws, result.output))
     put(ws, KEY, stored, Actor.agent)

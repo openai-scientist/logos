@@ -163,7 +163,24 @@ Frontend impact: none. | Frontend impact: <what the frontend can notice>
   result before the agent acts, posts it to the Platform's envelope and keeps only its receipt:
   no estimate is in the workspace before `request_unseal`. Every verdict, flag, grade and next
   step comes from code (`report/judge.py`, `report/grade.py`) and the plan's locked
-  interpretation table. The agent explores only after the unseal; a subgroup finding is a
+  interpretation table. A result has three layers, all from code and none from a model: the run
+  status of each program (`computed`, `not_computed:<code>`, `blind_end`, `deviated`,
+  `control_failed`), the verdict of each test, read only from the estimate, the locked decision
+  rule and Holm, and the assessment of each claim (`supported`, `unsupported`, `inconclusive`,
+  `invalid` with sub-codes) from the locked rule table in `report/assessment.py`. A program that
+  did not compute has no verdict (the wire's `not_tested` copies its status) and its claim is
+  never `unsupported`. No layer writes an earlier one: a flag, a validity condition (such as an
+  unconfirmed timing) or a freshness label acts only on the grade and the assessment, never on
+  the verdict. Before the unseal the agent may investigate blind: it runs only outcome-blind ops
+  on the confirmation rows (`investigation.py`, through `logos_tables.firewall.blind_call`),
+  never reads an outcome with another column, never changes the plan and never runs a
+  confirmatory analysis. Each finding names a condition of its hypothesis or a rung of the
+  if-then tree, and code classifies it: `within_plan` (a registered rung), `amendment` (the
+  researcher approved it; a change record labelled `before_unseal`) or `limitation` (a gap). Code
+  computes an amended main program again and seals it in the envelope as a second result beside
+  the locked one, which stays final; after the unseal the amended result leads and the locked one
+  is reported as a sensitivity analysis. The report closes with a hash before the unseal and
+  never holds the run back. The agent explores only after the unseal; a subgroup finding is a
   candidate only above its permutation noise bar, and its tier comes from code (reserve rows,
   then the validation source). A post hoc analysis is labelled and never judged.
 - **writing**: a model never types a result: every number is a ledger mark (`{{key}}`) that code
@@ -178,6 +195,11 @@ Frontend impact: none. | Frontend impact: <what the frontend can notice>
 - Every computation over a table is a call of `logos_tables.ops`; a local file is reached only
   through a runner `table` job. An op that writes new keys or words into its answer adds them to
   `TABLE_WORDS` in `logos_runner/firewall.py`.
+- Every op sets its `outcome_blind` flag (`OUTCOME_BLIND` in `logos_tables/ops.py`). A flagged op
+  takes the sealed `outcomes` and reads each only alone or through its empty cells. While a lock's
+  results are sealed (`TableAsk.blind_outcomes`), only a flagged op that declares every outcome
+  answers on rows other than the exploration part, and the firewall withholds an answer that
+  changes when an outcome's values are shuffled among its rows.
 - The firewall is the last check before a result leaves the runner: a result that breaks a rule
   is not sent. Code never runs without isolation; a host without Docker answers
   `sandbox_unavailable`.

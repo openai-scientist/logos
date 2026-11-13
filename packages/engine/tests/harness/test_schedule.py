@@ -237,3 +237,35 @@ def test_a_save_of_the_state_never_writes_over_a_newer_one_made_by_a_put():
     saving.join()
     putting.join()
     assert "recipe" in host.saved[-1]["versions"]  # the last save holds the put
+
+
+async def test_a_unit_that_asks_holds_no_room_of_the_machine_and_emits_no_span():
+    """The answer of a person is slow and uses no CPU: with two slots, the two other units still run
+    together while a question stands open."""
+    rec = Recorder()
+    ctx = FakeCtx()
+    units = [
+        rec.unit("ask", 0.3, slot="gate", asks=True),
+        rec.unit("one", 0.1),
+        rec.unit("two", 0.1),
+    ]
+    scheduler = Scheduler(ctx, None, 2)
+    await scheduler.run(units)
+    assert scheduler.started[0] == "ask"
+    assert rec.overlap("ask", "one") and rec.overlap("ask", "two") and rec.overlap("one", "two")
+    assert {p["name"] for t, p in ctx.emitted if t == "toy.span"} == {"one", "two"}
+
+
+async def test_two_units_that_ask_never_stand_open_together():
+    rec = Recorder()
+    units = [
+        rec.unit("first", 0.05, slot="gate", asks=True),
+        rec.unit("second", 0.05, slot="gate", asks=True),
+    ]
+    await Scheduler(FakeCtx(), None, 4).run(units)
+    assert not rec.overlap("first", "second")
+
+
+def test_a_unit_that_asks_must_take_the_gate_slot():
+    with pytest.raises(ValueError, match="gate"):
+        Unit("prelude", "x", lambda c, w: None, asks=True)

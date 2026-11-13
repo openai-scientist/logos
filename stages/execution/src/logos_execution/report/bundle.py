@@ -31,7 +31,8 @@ def _next_step(primary: Mapping[str, Any] | None) -> tuple[NextStepKind | None, 
 
 #: The type of a deviation that code recorded, by the start of its ``what``. A deviation that the
 #: agent reported has the type ``reported``: code cannot classify its words.
-_DEVIATION_TYPES = (("result of ", "result_not_used"), ("rerun of ", "technical_rerun"))
+RESULT_NOT_USED = "result_not_used"
+_DEVIATION_TYPES = (("result of ", RESULT_NOT_USED), ("rerun of ", "technical_rerun"))
 _DEVIATION_EFFECT = {
     "result_not_used": "the released result was left out, so the program is judged not computed",
     "technical_rerun": "the program was computed again from the locked plan; the rerun's result "
@@ -56,6 +57,17 @@ def _plan_wording(plan: AnalysisPlan) -> dict[str, tuple[str, str]]:
     return found
 
 
+def deviation_type(what: str) -> str:
+    """The type of a deviation by the start of its ``what``; ``reported`` for any other."""
+    return next((t for start, t in _DEVIATION_TYPES if what.startswith(start)), "reported")
+
+
+def names_id(what: str, plan_id: str) -> bool:
+    """Whether the ``what`` of a deviation names ``plan_id`` as a whole id, not as a part of a
+    longer one."""
+    return re.search(rf"(?<![\w-]){re.escape(plan_id)}(?![\w-])", what) is not None
+
+
 def _describe_deviation(
     entry: Mapping[str, Any],
     wording: Mapping[str, tuple[str, str]],
@@ -70,8 +82,8 @@ def _describe_deviation(
     if not what:
         described.setdefault("type", str(entry.get("kind") or "reported"))
         return described
-    kind = next((t for start, t in _DEVIATION_TYPES if what.startswith(start)), "reported")
-    named = [i for i in wording if re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", what)]
+    kind = deviation_type(what)
+    named = [i for i in wording if names_id(what, i)]
     touched = sorted({wording[i][0] for i in named})
     described["type"] = kind
     described["original"] = (

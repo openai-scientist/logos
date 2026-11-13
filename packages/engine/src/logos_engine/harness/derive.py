@@ -18,6 +18,9 @@ waits at most ``Budgets.call_s`` for an object computed with a model (``slot="mo
 long as it takes for one computed from the table; past that it goes on with the old version, and
 ``ready`` names that object as stale, so a check reads "not judged yet", never "met".
 
+A version a computation puts into an object it also reads is its output: it does not make the
+object due again.
+
 Every computation emits one span of kind ``derive``: ``accepted`` when it wrote its value,
 ``cancelled`` when its inputs changed under it, ``error`` when it failed.
 """
@@ -108,12 +111,22 @@ class Derivations:
         self.runs: Counter[str] = Counter()
 
     @property
+    def loop(self) -> asyncio.AbstractEventLoop | None:
+        """The event loop the step runs on; ``None`` before ``start``."""
+        return self._loop
+
+    @property
     def names(self) -> list[str]:
         return list(self._by_name)
 
     def input_key(self, name: str) -> str:
         d = self._by_name[name]
-        versions = [(r, len(self._ws.history(r))) for r in d.reads]
+        own = f"derive:{d.name}"
+        # a version the computation itself put is its output, not an input: it never makes it due
+        versions = [
+            (r, sum(1 for v in self._ws.history(r) if self._ws.unit_of(r, v) != own))
+            for r in d.reads
+        ]
         extra = d.key(self._ws) if d.key is not None else None
         return json_digest([self._version, d.name, versions, extra])
 
@@ -124,6 +137,10 @@ class Derivations:
     def failed(self) -> set[str]:
         """The optional objects whose computation failed for their current inputs."""
         return {n for n, key in self._failed.items() if key == self.input_key(n)}
+
+    def running(self) -> set[str]:
+        """The objects whose computation has started and not ended."""
+        return {n for n, t in self._tasks.items() if not t.done()}
 
     def pending(self) -> set[str]:
         """The objects that are being computed or are due, in the background mode; none
@@ -156,8 +173,9 @@ class Derivations:
     def _on_put(self, written: str) -> None:
         if not self.background or self._loop is None:
             return
+        unit = current_unit.get()
         for d in self._by_name.values():
-            if written in d.reads:
+            if written in d.reads and unit != f"derive:{d.name}":
                 self._loop.call_soon_threadsafe(self._kick, d.name)
 
     def _kick(self, name: str) -> None:
@@ -231,6 +249,30 @@ class Derivations:
             if name in self._failed and self._failed[name] == self.input_key(name):
                 stale.append(name)
         return stale
+
+    async def first_ready(self, names: Collection[str]) -> None:
+        """Wait until one of the named objects is computed, or until the wait of a model-computed
+        one runs out; at once when one is computed already or none is being computed. The others
+        may still run: whoever called judges again with what is done and comes back for the rest.
+        The failure of an object that is not optional is raised, as ``ready`` raises it."""
+        running = []
+        for name in dict.fromkeys(n for n in names if n in self._by_name):
+            if self.background:
+                self._kick(name)
+            task = self._tasks.get(name)
+            if task is None or task.done():
+                if task is not None and not task.cancelled() and task.exception() is not None:
+                    raise task.exception()  # type: ignore[misc]
+                return  # this one is computed (or, outside the background, computed by its reader)
+            running.append((name, task))
+        limits = [self._wait_s(name) for name, _ in running]
+        timeout = None if None in limits else max(limits)  # type: ignore[type-var]
+        done, _ = await asyncio.wait(
+            [task for _, task in running], timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+        )
+        for task in done:
+            if not task.cancelled() and task.exception() is not None:
+                raise task.exception()  # type: ignore[misc]
 
     async def settle_all(self) -> list[str]:
         """``ready`` for every derived object."""

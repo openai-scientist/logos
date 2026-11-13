@@ -308,6 +308,10 @@ class StubCtx:
         #: The jobs the prelude sent for the variance inflation factors.
         self.collinearity: list[JobRequest] = []
         self.asked: list[str] = []
+        #: The topic label of each question asked, in the order asked.
+        self.headers: list[str] = []
+        #: Every part of each question asked, in the order asked.
+        self.questions: list[dict[str, Any]] = []
         #: The questions the run did not wait for: ``(question, options, default, reason)``.
         self.assumed: list[tuple[str, list[str], str, str]] = []
         #: The questions asked with the agent's recommendation kept sealed.
@@ -325,8 +329,20 @@ class StubCtx:
         *,
         counted: bool = True,
         sealed: bool = False,
+        header: str = "",
     ) -> Answer:
         self.asked.append(question)
+        self.headers.append(header)
+        self.questions.append(
+            {
+                "text": question,
+                "options": list(options),
+                "recommended": recommended,
+                "why": why,
+                "sealed": sealed,
+                "header": header,
+            }
+        )
         if sealed:
             self.sealed.append(question)
         by, option_id, text, *rest = self.reply

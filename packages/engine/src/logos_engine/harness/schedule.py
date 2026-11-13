@@ -9,7 +9,9 @@ for it. ``Scheduler.run`` starts every unit that is ready at once:
 - no earlier unit that has not ended writes an object this unit reads or writes, or reads an
   object this unit writes: two units that write one object never overlap, and the declared order
   decides which goes first, so a journal of puts replays in the same order;
-- its slot has room, and fewer than ``concurrency`` units run.
+- its slot has room, and fewer than ``concurrency`` units run. A unit that ``asks`` waits for a
+  person, not for the machine: it does not count toward ``concurrency`` and it takes the ``gate``
+  slot, so one question is open at a time while the other units go on.
 
 With ``concurrency`` 1 the units run one at a time in the order they are declared: the order of
 the old prelude. Above 1, the units a question waits for go first (``feeds_question``, and every
@@ -19,7 +21,8 @@ only once every unit declared before it that is running has ended too, so how lo
 never changes which unit starts next (the mode of the tests).
 
 Every unit emits one span (``timing.emit_span``) with the milliseconds it ran and the milliseconds
-it waited for its slot after it was ready (``queued_ms``).
+it waited for its slot after it was ready (``queued_ms``). A unit that asks emits none: the time a
+question stands open is the researcher's, and the question has its own span.
 
 Compared with open-source designs (read in their sources):
 
@@ -66,12 +69,16 @@ class Unit:
     feeds_question: bool = False
     #: The contract item the unit serves, for its span.
     item: str | None = None
+    #: The unit puts a question to the researcher and waits for the answer (slot ``gate``).
+    asks: bool = False
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
             raise ValueError(f"unit {self.key!r}: kind {self.kind!r} is not one of {KINDS}")
         if self.slot is not None and self.slot not in SLOTS:
             raise ValueError(f"unit {self.key!r}: slot {self.slot!r} is not one of {list(SLOTS)}")
+        if self.asks and self.slot != "gate":
+            raise ValueError(f"unit {self.key!r}: a unit that asks takes the 'gate' slot")
 
 
 def chain(steps: Sequence[Callable[[Any, Any], Any] | Unit], kind: str = "prelude") -> list[Unit]:
@@ -171,7 +178,9 @@ class Scheduler:
             )
 
         def has_room(unit: Unit) -> bool:
-            if len(running) >= self.concurrency:
+            # a unit that waits for the researcher holds no room of the machine
+            working = sum(1 for r in running.values() if not r.unit.asks)
+            if not unit.asks and working >= self.concurrency:
                 return False
             if unit.slot is None:
                 return True
@@ -238,7 +247,7 @@ class Scheduler:
             raise
         finally:
             current_unit.reset(token)
-            if self.spans:
+            if self.spans and not unit.asks:
                 emit_span(
                     self.ctx,
                     unit.kind,

@@ -29,7 +29,13 @@
         "screening",
         "cross_rules",
         "exposure_scan",
-        "lead_scan"
+        "lead_scan",
+        "marginals",
+        "balance",
+        "positivity",
+        "sparsity",
+        "missing_by",
+        "reliability"
       ],
       "title": "Op",
       "type": "string"

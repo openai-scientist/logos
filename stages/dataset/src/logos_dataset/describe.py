@@ -15,7 +15,7 @@ from logos_contract.artifacts import AccessRecord
 from logos_contract.artifacts.dataset import Measure
 from logos_engine import Finish
 from logos_engine.framing import frame, nonce_for
-from logos_engine.harness.calls import CallSpec, call_blocking
+from logos_engine.harness.calls import CallSpec, FanOut, call_blocking, fan_out_blocking
 from logos_engine.harness.tool_rules import ToolRule, violations
 from pydantic import BaseModel, Field
 
@@ -325,11 +325,20 @@ def check_dataset(item: dict[str, Any]) -> list[str]:
 
 #: The two calls that describe the card: a batch of variables, and the dataset as a whole. A call
 #: that gives no valid answer leaves the fields as code read them and records the gap.
-CALL = CallSpec("describe", RULES, "the variables keep what code read and the card records a gap")
+#: A batch of columns that takes longer than 80 seconds is a gateway that hangs (a batch of
+#: ``describe_batch`` columns answers in 40 to 70 seconds when six wait side by side; a gateway
+#: that hangs gives up only at 120): the call is cut, its columns get a gap, and the stage goes on.
+CALL = CallSpec(
+    "describe",
+    RULES,
+    "the variables keep what code read and the card records a gap",
+    timeout_s=80,
+)
 DATASET_CALL = CallSpec(
     "describe-dataset",
     DATASET_RULES,
     "the dataset keeps no unit of observation or description and the card records a gap",
+    timeout_s=45,
 )
 
 
@@ -396,6 +405,7 @@ class Log:
         self.answered: set[str] = set()  # the variables a valid item of a reply covered
         self.refused_units: set[str] = set()  # a unit was sent and refused: no unit is no answer
         self.kinds: dict[str, str] = {}  # the kind the model named for a variable, by name
+        self.orders: dict[str, list[str]] = {}  # the order the model proposed, lowest first
 
     def merge(self, other: Log) -> None:
         """Add what ``other`` recorded after what this log holds, as if its calls had run next."""
@@ -408,6 +418,7 @@ class Log:
         self.answered |= other.answered
         self.refused_units |= other.refused_units
         self.kinds.update(other.kinds)
+        self.orders.update(other.orders)
 
 
 class BatchAnswer(BaseModel):
@@ -478,14 +489,11 @@ def _batch_check(by_name: dict[str, dict[str, Any]], allowed: set[str], repair: 
     return validate
 
 
-def describe_batch(
-    ctx: Any,
-    client: Any,
-    data: dict[str, Any],
-    names: list[str],
-    notes: str,
-    log: Log,
-) -> None:
+def batch_request(
+    ctx: Any, client: Any, data: dict[str, Any], names: list[str], notes: str
+) -> dict[str, Any]:
+    """The arguments of the call that describes ``names`` (all but the system prompt, which is
+    the same for every batch): what a model reads is only the columns of the batch."""
     template = load("describe")
     by_name = {v["name"]: v for v in data["variables"]}
     label = f"describe {names[0]}..{names[-1]}"
@@ -500,23 +508,73 @@ def describe_batch(
         notes=notes or "none",
         variables=frame(prompt_json(views), nonce),
     )
-    result = call_blocking(
-        ctx,
-        CALL,
-        whole=True,
-        role="stage",
-        system=template["system"],
-        task=user,
-        finish=Finish(
+    return {
+        "whole": True,
+        "role": "stage",
+        "task": user,
+        "finish": Finish(
             BatchAnswer,
             lambda output, trace: [],
             validate=_batch_check(by_name, set(names), template["repair"]),
             parameters=VARIABLES_SCHEMA,
         ),
-        repairs=REPAIRS,
-        finish_name=SUBMIT,
-        llm=client,
+        "repairs": REPAIRS,
+        "finish_name": SUBMIT,
+        "llm": client,
+    }
+
+
+def system_prompt() -> str:
+    return load("describe")["system"]
+
+
+def describe_batch(
+    ctx: Any,
+    client: Any,
+    data: dict[str, Any],
+    names: list[str],
+    notes: str,
+    log: Log,
+) -> None:
+    result = call_blocking(
+        ctx,
+        CALL,
+        system=system_prompt(),
+        **batch_request(ctx, client, data, names, notes),
     )
+    record_batch(result, data, names, log)
+
+
+def describe_batches(
+    ctx: Any,
+    client: Any,
+    data: dict[str, Any],
+    batches: list[list[str]],
+    notes: str,
+    logs: list[Log],
+) -> None:
+    """Describe every batch: the calls wait for the model ``describe_parallel`` at a time, and the
+    answers go into ``data`` and each batch's log in the order of the batches."""
+
+    def request(names: list[str]) -> dict[str, Any]:
+        ctx.checkpoint()
+        return batch_request(ctx, client, data, names, notes)
+
+    answers = fan_out_blocking(
+        ctx,
+        FanOut(CALL, request, concurrency="describe_parallel"),
+        batches,
+        system=system_prompt(),
+    )
+    for names, answer, log in zip(batches, answers, logs, strict=True):
+        record_batch(answer, data, names, log)
+
+
+def record_batch(result: Any, data: dict[str, Any], names: list[str], log: Log) -> None:
+    """What a model answered for the batch ``names``: the fields it gave go into ``data`` and the
+    ``log``; an answer that did not pass is a gap."""
+    by_name = {v["name"]: v for v in data["variables"]}
+    label = f"describe {names[0]}..{names[-1]}"
     if result is None:  # the call ran out of time
         log.gaps.append(f"describe: variables {names[0]}..{names[-1]} not described")
         return
@@ -553,6 +611,7 @@ def describe_batch(
             log.time_axes[item["name"]] = item["time_axis"]
         if item.get("semantic_type") in KIND_NAMES:
             log.kinds[item["name"]] = item["semantic_type"]
+    log.orders.update(proposed)
     for name, order in proposed.items():
         log.gaps.append(
             f"describe: {name}: a model read the values as ordered ({', '.join(order)}); the "

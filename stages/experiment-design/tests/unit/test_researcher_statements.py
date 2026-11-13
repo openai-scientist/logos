@@ -39,7 +39,7 @@ def _pipeline(ctx: _Ctx, ws) -> ActionPipeline:
     return ActionPipeline(ctx, ws, policy, "experiment_design", [], lambda: None)  # type: ignore[arg-type]
 
 
-def test_the_tool_that_writes_as_the_researcher_puts_the_question_itself_and_asks_once():
+def test_the_tool_that_writes_as_the_researcher_puts_the_question_itself_and_asks_once(fresh):
     policy = PermissionPolicy(
         presets={"experiment_design": Preset.milestones}, presence=Presence.present
     )
@@ -54,8 +54,12 @@ def test_the_tool_that_writes_as_the_researcher_puts_the_question_itself_and_ask
     # the pipeline asks nothing for it, because the tool's own question is the one that records
     # the reply; a rule of the pipeline here would put the same question twice
     assert effective_level(ACTIONS[PRIOR], policy, "experiment_design") is Level.auto
-    (tool,) = [ht.tool for ht in design_tools() if ht.action == PRIOR]
-    assert "ctx.ask(" in inspect.getsource(tool.run)
+    # the tool puts its question itself, once, and the reply it records is the researcher's
+    ctx, ws = fresh
+    ctx.reply = ("researcher", "approve", "")
+    assert world.call(ctx, ws, "record_prior_knowledge")["ok"] is True
+    assert len(ctx.asked) == 1 and "already looked at this dataset" in ctx.asked[0]
+    assert ws.get("prior_knowledge") is not None
 
 
 async def test_the_student_sees_one_question_and_the_reply_is_the_researchers(fresh):

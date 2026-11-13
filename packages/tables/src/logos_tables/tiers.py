@@ -109,6 +109,27 @@ def _unit_icc(args: dict[str, Any]) -> list[list[str]]:
     return [[_name(args["column"])]]
 
 
+def _each(args: dict[str, Any]) -> list[list[str]]:
+    """Each column of ``columns`` read alone: its own distribution or its own levels."""
+    return [[str(c)] for c in args.get("columns", [])]
+
+
+def _arms(args: dict[str, Any]) -> list[list[str]]:
+    """The exposure read with each covariate: their balance or their overlap."""
+    exposure = str(args["exposure"])
+    return [[exposure, str(c)] for c in args.get("covariates", [])]
+
+
+def _missing_by(args: dict[str, Any]) -> list[list[str]]:
+    """The exposure and the grouping columns; the columns of ``columns`` are read only through
+    their empty cells."""
+    return [[str(args["exposure"]), *map(str, args.get("by", []))]]
+
+
+def _items(args: dict[str, Any]) -> list[list[str]]:
+    return [list(map(str, args.get("items", [])))]
+
+
 def _relation_filters(args: dict[str, Any]) -> list[str]:
     return [f["variable"] for key in ("population", "complete_within") for f in args.get(key, [])]
 
@@ -171,6 +192,12 @@ OP_READS: dict[str, Reads] = {
     "cross_rules": _cross_rules,
     "exposure_scan": _exposure_scan,
     "lead_scan": _lead_scan,
+    "marginals": _each,
+    "balance": _arms,
+    "positivity": _arms,
+    "sparsity": _each,
+    "missing_by": _missing_by,
+    "reliability": _items,
 }
 
 

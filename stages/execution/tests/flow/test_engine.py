@@ -525,6 +525,27 @@ def _estimate_texts(envelope: dict[str, Any]) -> set[str]:
     return texts
 
 
+def _holds_number(text: str, number: str) -> bool:
+    """Whether ``text`` holds ``number`` as a whole numeral. A numeral that only contains its
+    digits does not count: not ``00.109`` of a timestamp, not ``0.1093`` of another number."""
+    return re.search(rf"(?<![\d.]){re.escape(number)}(?!\.?\d)", text) is not None
+
+
+def test_the_estimate_matcher_takes_whole_numerals_only():
+    estimate = "0.109"
+    planted = '{\\"value\\": 0.109}'
+    others = [
+        "started 2026-11-13T03:06:00.109Z",
+        "ratio 0.1093 and 10.109 and 0.109.5",
+        "estimate_0.1090 span 0.1091",
+    ]
+    for text in others:
+        assert not _holds_number(text, estimate), text
+    # the same matcher finds the estimate where it is, in each form a message can carry it
+    for text in (planted, "value 0.109.", "(0.109)", '"0.109"', "-0.109", "r=0.109, n=40"):
+        assert _holds_number(text, estimate), text
+
+
 def _has_key(text: str, key: str) -> bool:
     """Whether ``text`` holds ``key`` as a JSON key, however many times the JSON was encoded
     into a string (each level adds a backslash before the quotes)."""
@@ -557,13 +578,13 @@ async def test_nothing_the_model_sees_before_the_unseal_holds_an_estimate(tmp_pa
             turns = sum(m["role"] == "assistant" for m in messages)
             (before if turns <= 2 else after).append(seen)
     # the same check finds the estimates once the Engineer reads the opened results
-    assert any(n in seen for seen in after for n in numbers)
+    assert any(_holds_number(seen, n) for seen in after for n in numbers)
     # and the key pattern of the check below matches the encoding the opened results arrive in
     assert any(_has_key(seen, k) for seen in after for k in ("ci_low", "p_value", "estimate"))
     assert len(before) == 3 and "lock_check" in before[-1] and "rehearsal" in before[-1]
     for seen in before:
         assert not any(_has_key(seen, k) for k in ("ci_low", "ci_high", "p_value", "estimate"))
-        assert not [n for n in numbers if n in seen]
+        assert not [n for n in numbers if _holds_number(seen, n)]
 
 
 class Cut:
@@ -645,3 +666,97 @@ async def test_a_run_stopped_inside_the_unseal_finishes_the_derivation_on_resume
             assert {v["hypothesis_id"] for v in bundle.verdicts} >= {"H1", "H2"}
     finally:
         cut.release.set()
+
+
+async def test_a_stage_past_its_enforced_time_limit_ends_with_a_gap_and_does_not_fail(
+    tmp_path, monkeypatch
+):
+    """With ``enforce_budgets`` on and no active time left, no repair task starts: the items the
+    prelude left red stay as gaps and the run still publishes. The control above is the same run
+    without the limit: every item green."""
+    from logos_engine.harness import Budgets
+    from logos_engine.harness.loop import LIMIT_GAP, TIME_LIMIT
+
+    from logos_execution import engine
+
+    monkeypatch.setattr(engine, "BUDGETS", Budgets(stage_s=0))
+    made = world.build(tmp_path / "world")
+    model = ScriptedModel()
+    h = EngineHarness(
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        settings={**world.FAST, "enforce_budgets": True},
+    )
+    async with await h.start():
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+        gaps = uploaded(h)["evidence_bundle.json"][0].metadata["gaps"]
+        states = last_states(h)
+    assert states["confirmatory"] == "green" and states["unseal"] == "red"  # the prelude ran
+    assert (
+        sum(1 for g in gaps if TIME_LIMIT.format(seconds=0) in g and g.endswith(LIMIT_GAP)) >= 1
+    ), gaps
+    assert not model.tasks  # no repair task ever started
+
+
+async def test_every_tool_call_of_the_engineer_reports_its_milliseconds(tmp_path):
+    """The loop emits ``execution.agent.tool`` for each tool call, with its name and the time it
+    took, so ``timing.summarize`` can read the time of a tool."""
+    h, _, made = await start(tmp_path)
+    async with h:
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+        tools = h.platform.of_type("execution.agent.tool")
+    named = {e.payload["tool"] for e in tools}
+    assert {"request_unseal", "explore", "propose_candidate"} <= named  # positive control
+    assert all(isinstance(e.payload["ms"], int) and e.payload["ms"] >= 0 for e in tools)
+
+
+async def test_a_blind_investigation_before_the_unseal_shows_the_model_no_estimate(tmp_path):
+    investigate = [
+        ("investigate", {"hypothesis_id": "H1", "check": check})
+        for check in ("marginals", "balance", "positivity", "missing_by", "sparsity")
+    ]
+    finding = {
+        "hypothesis_id": "H1",
+        "check_id": "C2",
+        "refers_to": "positivity",
+        "observation": "The arms differ in age.",
+    }
+    script = {
+        **SCRIPT,
+        "unseal": [
+            [
+                turn(*investigate),
+                turn(("record_finding", finding)),
+                turn(("read_object", {"name": "investigation"})),
+                turn(("request_unseal", {})),
+                turn(("read_object", {"name": "results"})),
+            ]
+        ],
+    }
+    h, model, made = await start(tmp_path, ScriptedModel(script))
+    async with h:
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+        numbers = _estimate_texts(h.platform.envelope)
+        gaps = uploaded(h)["evidence_bundle.json"][0].metadata["gaps"]
+    assert numbers
+    before, after = [], []
+    for seen in model.seen:
+        messages = json.loads(seen)
+        if "Repair contract item unseal" in messages[1]["content"]:
+            turns = sum(m["role"] == "assistant" for m in messages)
+            (before if turns <= 4 else after).append(seen)
+    # the checks reached the model, and the same matchers find the estimates once it opened them
+    assert any('marginals\\"' in seen and 'balance\\"' in seen for seen in before)
+    assert any(_holds_number(seen, n) for seen in after for n in numbers)
+    for seen in before:
+        assert not any(_has_key(seen, k) for k in ("ci_low", "ci_high", "p_value", "estimate"))
+        assert not [n for n in numbers if _holds_number(seen, n)]
+    # the finding is a limitation the results carry, and the report was closed with a hash
+    assert any("limitation found before the unseal (F1, H1, positivity)" in g for g in gaps), gaps
+    reports = sorted((tmp_path / "runs").rglob("investigation.v*.json"))
+    closed = [json.loads(p.read_text(encoding="utf-8"))["closed"] for p in reports]
+    assert any(c and c["ended_by"] == "unseal" and len(c["sha256"]) == 64 for c in closed)

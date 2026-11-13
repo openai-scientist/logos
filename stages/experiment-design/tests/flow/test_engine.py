@@ -688,3 +688,20 @@ async def test_a_run_that_never_calls_the_tier_tools_ends_with_the_lock_open_and
         a for a in actions if a["action"].endswith("lock_plan") and a["outcome"] == "refused"
     ]
     assert refused and "lock_covariates" in refused[0]["reason"], actions
+
+
+@pytest.mark.slow
+async def test_a_run_with_the_question_checks_off_gives_the_same_plan(tmp_path, present_run):
+    model = ScriptedModel()
+    h = EngineHarness(
+        world_spec(),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        settings={**world.FAST, "question_checks": False},
+    )
+    h.platform.job_handler = world.host(world.make_frame())
+    async with h:
+        state, asked = await drive(h, PRESENT)
+    assert state["phase"] == "published" and asked == 10
+    first, again = uploaded(present_run[0]), uploaded(h)
+    assert again["exp_plan.md"][1] == first["exp_plan.md"][1]

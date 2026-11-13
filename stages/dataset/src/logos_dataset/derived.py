@@ -23,6 +23,7 @@ from logos_contract.handoff_dataset import (
 )
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
+from logos_engine.harness.derive import current_derivations
 from logos_tables.checks import CROSS_KINDS, DataCheck, compile_dictionary, level_text
 from logos_tables.quality import names_small, suppress_counts
 from logos_tables.recipe import KEEP_WORD, RecipeStep, kept_words
@@ -1011,8 +1012,14 @@ def refresh_split_and_findings(ctx: RunContext, ws: Workspace, defer: bool = Fal
     """Decide the split again and screen the cleaned table again; the reason when the table could
     not answer for the split. The findings of the last screening read a table or a question that
     no longer stands, so they are replaced whatever happens to the split. With ``defer`` the
-    screening waits for the next reader (``screen.settle``), so two calls in a row screen once."""
-    refresh_cross_rules(ctx, ws)  # the rules that touch the columns of the question
+    screening waits for the next reader (``screen.settle``), so two calls in a row screen once.
+
+    The rules between the columns of the question are searched here too, unless the stage computes
+    derived objects in the background: the derived screening searches them first
+    (``mapping.SCREENING``), so the tool that changed the question does not wait for the table."""
+    derivations = current_derivations()
+    if not (defer and derivations is not None and derivations.background):
+        refresh_cross_rules(ctx, ws)  # the rules that touch the columns of the question
     try:
         return refresh_split(ctx, ws)
     finally:
@@ -1079,31 +1086,37 @@ def timeline_of(ws: Workspace) -> Timeline | None:
 
 def pair_fitness_of(ws: Workspace) -> list[PairFitness]:
     """How far each exposure and outcome pair of the question map can carry a claim."""
+    return pair_fitness(pair_facts(ws), limits_of(ws))
+
+
+def pair_facts(ws: Workspace) -> PairFacts:
+    """What the dimensions of a pair read, from the workspace; a column whose order the researcher
+    confirmed is in ``ordered``."""
+    from logos_dataset import confirmations  # it reads this module
+
     counted = ws.get("pair_complete") or {}
-    return pair_fitness(
-        PairFacts(
-            question_map=[
-                {
-                    "kind": r["kind"],
-                    "coverage": r["coverage"],
-                    "coverage_by": r.get("coverage_by"),
-                    "column": r.get("column"),
-                }
-                for r in question_rows(ws)
-            ],
-            variables={v["name"]: v for v in cleaned_card(ws).get("variables", [])},
-            complete={(e, o): n for e, o, n in counted.get("pairs", [])},
-            level_counts=counted.get("level_counts", {}),
-            n_rows=counted.get("rows"),
-            confirmation_share=((ws.get("split") or {}).get("fractions") or {}).get("confirmation"),
-            findings=[Finding.model_validate(f) for f in findings_of(ws)],
-            attributes=ws.get("source_attributes") or {},
-            repeated=ws.get("repeated_units") or [],
-            time_columns=repeated_of(None, dictionary_of(ws))["time_columns"],
-            analysis_unit=analysis_unit(ws),
-            skipped_checks=screen.skipped_for_pairs(ws),
-        ),
-        limits_of(ws),
+    return PairFacts(
+        question_map=[
+            {
+                "kind": r["kind"],
+                "coverage": r["coverage"],
+                "coverage_by": r.get("coverage_by"),
+                "column": r.get("column"),
+            }
+            for r in question_rows(ws)
+        ],
+        variables={v["name"]: v for v in cleaned_card(ws).get("variables", [])},
+        complete={(e, o): n for e, o, n in counted.get("pairs", [])},
+        level_counts=counted.get("level_counts", {}),
+        n_rows=counted.get("rows"),
+        confirmation_share=((ws.get("split") or {}).get("fractions") or {}).get("confirmation"),
+        findings=[Finding.model_validate(f) for f in findings_of(ws)],
+        attributes=ws.get("source_attributes") or {},
+        repeated=ws.get("repeated_units") or [],
+        time_columns=repeated_of(None, dictionary_of(ws))["time_columns"],
+        analysis_unit=analysis_unit(ws),
+        skipped_checks=screen.skipped_for_pairs(ws),
+        ordered=confirmations.confirmed_orders(ws),
     )
 
 

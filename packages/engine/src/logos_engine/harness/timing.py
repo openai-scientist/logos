@@ -12,7 +12,8 @@ run saved before spans existed has a baseline.
 
 - ``first_question_s``: seconds from the first event to the first gate that opens.
 - ``waits``: for each answer, the seconds until the next gate opens (``until="question"``) or, after
-  the last one, until the run ends (``until="end"``).
+  the last one, until the run ends (``until="end"``). A stage ends at its ``COMPLETED`` status:
+  the wait for the researcher to accept it is not its time.
 - ``active_s``: the wall time minus the time a gate stood open while no work ran. The researcher's
   thinking time is not the stage's time; work that runs while a gate is open stays in.
 - ``blind_s``: seconds of ``active_s`` that no work interval covers, the time nothing explains.
@@ -223,6 +224,14 @@ def _work(event: Mapping[str, Any]) -> tuple[str, float] | None:
     return LEGACY_KIND.get(ending, ending), ms / 1000
 
 
+STAGE_STATUS = "stage.status_changed"
+COMPLETED = "COMPLETED"
+
+
+def _status(event: Mapping[str, Any]) -> str:
+    return str((event.get("payload") or {}).get("status") or "")
+
+
 def summarize(events: Iterable[Mapping[str, Any]], stage: str | None = None) -> Timing:
     """The timing of one stage run from its events, in any order. The events of a run that spans
     several stages are read for one of them with ``stage`` (the ``stage_key`` of its events); the
@@ -235,6 +244,10 @@ def summarize(events: Iterable[Mapping[str, Any]], stage: str | None = None) -> 
     if not rows:
         return Timing()
     rows.sort(key=lambda r: r[1])
+    # the stage ends when it completes: the wait for the researcher to accept it is not its time
+    done = [at for e, at in rows if e.get("type") == STAGE_STATUS and _status(e) == COMPLETED]
+    if done:
+        rows = [r for r in rows if r[1] <= done[0]]
     start, end = rows[0][1], rows[-1][1]
     timing = Timing(wall_s=end - start)
 

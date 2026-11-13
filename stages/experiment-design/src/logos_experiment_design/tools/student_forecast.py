@@ -14,10 +14,10 @@ from typing import Any
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, current_workspace, frame
+from logos_engine.harness import Actor, Ask, HarnessTool, QuestionRefused, current_workspace, frame
 from pydantic import BaseModel
 
-from logos_experiment_design.tools.common import refuse
+from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.forecast import MAX_PROBABILITY, MIN_PROBABILITY
 from logos_experiment_design.workspace import hypotheses_of, put
 
@@ -60,20 +60,44 @@ def probability_of(text: str) -> float | None:
     return value if MIN_PROBABILITY <= value <= MAX_PROBABILITY else None
 
 
+def _ask(hid: str, statement: str) -> Ask:
+    return Ask(
+        header="Forecast",
+        text=question_words(hid, statement),
+        options=(
+            AskOption(
+                id=SKIP,
+                label="Skip: I give no forecast",
+                description="The plan keeps only the forecast of the model for this hypothesis.",
+            ),
+            AskOption(
+                id=EVEN,
+                label=f"No lean either way ({EVEN_PROBABILITY})",
+                description=f"Your forecast is recorded as {EVEN_PROBABILITY}.",
+            ),
+        ),
+        recommended=SKIP,
+        why=WHY,
+    )
+
+
 def _record(ctx: RunContext, args: StudentForecastArgs) -> dict[str, Any]:
     ws = current_workspace()
     if ws.get(KEY) is not None:
         return refuse("the student forecasts are recorded already")
-    options = [
-        AskOption(id=SKIP, label="Skip: I give no forecast"),
-        AskOption(id=EVEN, label=f"No lean either way ({EVEN_PROBABILITY})"),
-    ]
     given: dict[str, float] = {}
     unread: list[str] = []
     for h in hypotheses_of(ws):
-        # The lock waits for these questions, so the limit on an agent's own questions never
-        # applies.
-        answer = ctx.ask(question_words(h["id"], h["statement"]), options, SKIP, WHY, counted=False)
+        try:
+            answer = ask_researcher(
+                ctx,
+                f"{KEY}:{h['id']}",
+                lambda ws, h=h: _ask(h["id"], h["statement"]),
+                (KEY,),
+                suggestion_last=False,
+            )
+        except QuestionRefused as exc:
+            return refuse(str(exc))
         if answer.by != "researcher":
             continue
         if answer.option_id == EVEN:

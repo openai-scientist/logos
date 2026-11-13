@@ -25,7 +25,9 @@ the candidates or the data suggestions.
 
 from __future__ import annotations
 
+import dataclasses
 from importlib import metadata
+from typing import Any
 
 from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
@@ -35,9 +37,12 @@ from logos_engine.harness import (
     ContractItem,
     ContractOutcome,
     HarnessSpec,
+    HarnessTool,
     agent_fix,
+    bound_workspace,
     to_engine_spec,
 )
+from logos_engine.harness.derive import Derive
 
 from logos_dataset import (
     consequences,
@@ -60,10 +65,12 @@ from logos_dataset import (
 )
 from logos_dataset.checkpoints import CHECKPOINTS, STAGE_REVIEW_HEADER
 from logos_dataset.guards import GUARDS
-from logos_dataset.prelude import PRELUDE
+from logos_dataset.items import dictionary_call
+from logos_dataset.prelude import PRELUDE_UNITS
 from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, dataset_tools
+from logos_dataset.tools.dictionary import DescribeArgs, _describe_columns
 from logos_dataset.tools.fitness import accepted_at_the_end, end_of_stage_lines
 from logos_dataset.tools.public import SHOWN
 from logos_dataset.words import leave_open_words
@@ -439,6 +446,71 @@ _OUTCOME_OF = {
     "data_checks": "validity",
     "cleaning_recipe": "validity",
 }
+
+
+def _describe(ctx: Any, ws: Any) -> None:
+    """The first description of the columns, which the contract item of the dictionary used to ask
+    for by code: one model call per batch, then the draft of the question map. It runs in the
+    background while the researcher is asked what code already knows."""
+    if ws.get(documents.DOCUMENTS) is None or dictionary_call(ws) is None:
+        return  # the documents are the last object the prelude writes: the card is whole then
+    with bound_workspace(ws):
+        _describe_columns(ctx, DescribeArgs())
+
+
+#: The description of the columns: a derived object, so no question waits for the model and no
+#: item or tool that reads the dictionary or the card goes on before it is written.
+DESCRIPTION = Derive(
+    "description", ("table_model", "profile", documents.DOCUMENTS), _describe, slot="model"
+)
+
+#: The items whose check reads nothing the screening writes (its findings, anomalies, skipped
+#: checks and gaps of the data card): the others wait for it.
+_NOT_SCREENED = frozenset(
+    {
+        "sources",
+        "table_model",
+        "profile_quality",
+        "dictionary",
+        "question_map",
+        "split",
+        "method_notes",
+        "label_groups",
+        "order_encodings",
+        "harmonisation",
+        "gap_search",
+    }
+)
+#: The tools that read and write nothing the screening writes (its findings, anomalies, skipped
+#: checks and gaps of the data card, and the checks, profile, recipe and plan requirements that the
+#: search for rules between columns changes), and the description of the columns, which runs
+#: beside the screening of the prelude. A tool that defers work leaves the next screening to
+#: whoever reads it. Every other tool waits for the screening.
+_NOT_WAITING = frozenset(
+    {
+        "describe_columns",
+        "confirm_key_meaning",
+        "set_source_attributes",
+        "confirm_source_attributes",
+        "set_survey_design",
+        "group_labels",
+        "encode_order",
+        "set_provenance",
+        "read_sample",
+        "propose_join",
+        "harmonise_pair",
+        "propose_variant",
+        "ask_population",
+        "quote_method",
+        "confirm_sensitive",
+        "read_document",
+    }
+)
+_SCREENING = (mapping.SCREENING.name,)
+_DESCRIPTION = (DESCRIPTION.name,)
+#: What waits for the description of the columns: everything that reads the dictionary or the data
+#: card it writes. Only the contract items about the sources and their profile do not.
+_NOT_DESCRIBED = frozenset({"sources", "table_model", "profile_quality"})
 CONTRACT = [
     ContractItem("sources", "sources", items.check_sources, label="the data sources"),
     *(
@@ -453,10 +525,31 @@ CONTRACT = [
             outcome=_OUTCOME_OF.get(key, ""),
             plain_gap=_PLAIN_GAP.get(key),
             draft=_DRAFTS.get(key),
+            needs=(
+                *(() if key in _NOT_DESCRIBED else _DESCRIPTION),
+                *(() if key in _NOT_SCREENED else _SCREENING),
+            ),
         )
         for key, covers, check in _ON_SOURCES
     ),
 ]
+
+
+def _tools() -> list[HarnessTool]:
+    """The tools of the stage; each waits for the description of the columns and, unless it never
+    reads it, for the screening. The description of the columns waits for neither."""
+    return [
+        ht
+        if ht.tool.name == "describe_columns"
+        else dataclasses.replace(
+            ht,
+            needs=(
+                *_DESCRIPTION,
+                *(() if ht.defers or ht.tool.name in _NOT_WAITING else _SCREENING),
+            ),
+        )
+        for ht in dataset_tools()
+    ]
 
 
 def _version() -> str:
@@ -487,8 +580,10 @@ def harness_spec() -> HarnessSpec:
         version=_version(),
         contract=CONTRACT,
         outcomes=OUTCOMES,
-        prelude=PRELUDE,
-        tools=dataset_tools(),
+        prelude=PRELUDE_UNITS,
+        tools=_tools(),
+        derives=[DESCRIPTION, mapping.SCREENING],
+        look_needs=(*_DESCRIPTION, *_SCREENING),
         settle=mapping.settle,
         before_item=mapping.before_item,
         before_handoff=consequences.phrase,

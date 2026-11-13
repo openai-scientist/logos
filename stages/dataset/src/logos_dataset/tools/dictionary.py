@@ -9,7 +9,6 @@ meaning turns that mark into ``researcher``."""
 from __future__ import annotations
 
 import copy
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -36,7 +35,8 @@ from logos_engine.harness.tool_rules import (
 from logos_tables.checks import compile_dictionary
 from pydantic import BaseModel, Field
 
-from logos_dataset import derived, describe, documents, kinds, progress
+from logos_dataset import confirmations, derived, describe, documents, kinds, progress
+from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
     OWNED_RULE,
@@ -208,21 +208,11 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
     batches = [names[start : start + size] for start in range(0, len(names), size)]
     logs = [describe.Log() for _ in batches]
 
-    def read(position: int) -> None:
-        ctx.checkpoint()
-        describe.describe_batch(ctx, client, card, batches[position], notes, logs[position])
-
-    # a batch shows the model only its own columns and changes only them, so the batches can wait
-    # for the model side by side; their records are joined in the order of the file, as when one
-    # follows the other
-    threads = min(ctx.settings.describe_parallel, len(batches))
+    # a batch shows the model only its own columns and changes only them, so the batches wait for
+    # the model side by side (``describe_parallel`` at once); what each answered goes into the card
+    # in the order of the file, as when one follows the other
     with progress.reporting(ctx, progress.DESCRIBING):
-        if threads > 1:
-            with ThreadPoolExecutor(max_workers=threads) as pool:
-                list(pool.map(read, range(len(batches))))
-        else:
-            for position in range(len(batches)):
-                read(position)
+        describe.describe_batches(ctx, client, card, batches, notes, logs)
     for part in logs:
         log.merge(part)
     if not card.get("unit_of_observation"):
@@ -260,13 +250,21 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
     card["gaps"] = list(dict.fromkeys([*kept, *log.gaps]))
     if log.answered and describe.ACCESS not in card["access"]:  # a kept part is model text too
         card["access"].append(describe.ACCESS)
-    put(ws, "data_card", card, Actor.agent)
+    # the split may join the card while the model answered: keep it, whichever came last
+    ws.update(
+        "data_card",
+        lambda held: to_jsonable({**card, "split": (held or {}).get("split", card.get("split"))}),
+        Actor.agent,
+    )
     put(ws, "dictionary", list(rows.values()), Actor.agent)
     if no_unit:  # the prompt asks for no unit where the values have none
         entries = [{"kind": "no_unit", "columns": [n], "reason": NO_UNIT_REASON} for n in no_unit]
         put(ws, "check_waivers", [*(ws.get("check_waivers") or []), *entries], Actor.agent)
     # code judges each kind the model named and applies the limits of those that fit
     kinds.store(ctx, ws, {n: log.kinds[n] for n in names if n in log.kinds})
+    if log.orders:  # a proposal: the researcher is asked it when it would move a ceiling
+        held_orders = ws.get(confirmations.ORDER_PROPOSALS) or {}
+        put(ws, confirmations.ORDER_PROPOSALS, {**held_orders, **log.orders}, Actor.agent)
     derived.refresh_order_candidates(ctx, ws)
     # the draft of the question map is written once, here: when the last columns are described
     from logos_dataset import mapping  # a late import: mapping reads the tools of the question

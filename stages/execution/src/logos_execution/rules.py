@@ -61,6 +61,10 @@ ENGINE = (
     ),
     Rule("Do not argue with a verdict: report it.", "content"),
     Rule(
+        "nothing you write changes a run status, a verdict or an assessment.",
+        "report.assessment:assess",
+    ),
+    Rule(
         "the streak rule below does not end the exploration before every hypothesis has a scan.",
         "exploration:stop_reason",
     ),
@@ -990,6 +994,10 @@ BOUNDARIES = (
     Boundary("replicator_report", "derive", "report.package:replicator_report"),
     Boundary("replicator_report", "check", "items:check_replicator"),
     Boundary("verdicts.claim_ceiling", "derive", "report.claims:ceiling_of"),
+    # The run status of a program reads its result and the deviation log; the assessment of a
+    # claim reads the status, the verdict, the timing condition, the flags and the freshness label.
+    Boundary("verdicts.execution_status", "derive", "report.assessment:execution_status"),
+    Boundary("verdicts.assessment", "derive", "report.assessment:assess"),
     Boundary("robustness.data_doubt_fork", "derive", "data.doubts:fork_body"),
     Boundary("envelope_log", "derive", "workspace:log_event"),
     Boundary("next_step", "derive", "report.bundle:_next_step"),

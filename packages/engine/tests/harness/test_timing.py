@@ -12,6 +12,7 @@ from logos_engine.harness import ActionPipeline, Workspace, work
 from logos_engine.harness.journal import HarnessState, Journal
 from logos_engine.harness.spec import to_engine_spec
 from logos_engine.harness.timing import emit_span, span, summarize
+from logos_engine.testing import EngineHarness, FakeLLMFactory
 
 from .test_outcomes import ALONE, UnitArgs, _ctx, _nothing, tool_reply
 from .toy_engine import TOY, TOY_SPEC_PRELUDE_ONLY, ScriptedLLM, ToyCtx
@@ -160,6 +161,17 @@ def test_one_stage_of_a_run_that_spans_several_starts_at_its_own_first_event():
     assert summarize(events).first_question_s == 30
 
 
+def test_the_stage_ends_when_it_completes_not_when_the_researcher_accepts_it():
+    events = [
+        _event("run.step_changed", 0, "lifecycle"),
+        _event("x.span", 10, kind="call", name="a", ms=10_000),
+        _event("stage.status_changed", 10, "platform", status="COMPLETED"),
+        _event("stage.status_changed", 16, "platform", status="ACCEPTED"),
+    ]
+    timing = summarize(events)
+    assert timing.wall_s == 10 and timing.blind_s == 0
+
+
 def test_events_come_in_any_order():
     events = [
         _gate_close(24, "g1"),
@@ -227,9 +239,22 @@ async def test_every_prelude_step_leaves_a_span_named_by_its_function():
         ctx, TOY_SPEC_PRELUDE_ONLY, ws, pipeline, Journal(ctx, HarnessState(), persist=False)
     )
     spans = [e for e in ctx.events if e["type"] == "toy.span"]
-    assert [(s["kind"], s["name"], s["result"]) for s in spans] == [
+    assert [(s["kind"], s["name"], s["result"]) for s in spans if s["kind"] == "prelude"] == [
         ("prelude", "_hello_from_code", "accepted")
     ]
+
+
+async def test_every_check_of_the_contract_leaves_a_span():
+    """The check of the contract between two pieces of work is the stage's time too."""
+    ctx = ToyCtx([])
+    ws = Workspace(ctx)
+    policy = PermissionPolicy(presets={"toy": Preset.autopilot}, presence=Presence.present)
+    pipeline = ActionPipeline(ctx, ws, policy, "toy", [], lambda: None, None)
+    await work(
+        ctx, TOY_SPEC_PRELUDE_ONLY, ws, pipeline, Journal(ctx, HarnessState(), persist=False)
+    )
+    spans = [e for e in ctx.events if e["type"] == "toy.span" and e["kind"] == "check"]
+    assert spans and {s["name"] for s in spans} == {"contract"}
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -266,3 +291,19 @@ def _raises(ctx: Any, args: Any) -> Any:
 
 def test_a_stage_declares_its_span_event():
     assert f"{TOY.engine_key}.span" in to_engine_spec(TOY).activity_types
+
+
+async def test_the_start_of_a_stage_leaves_a_span_before_its_first_work(tmp_path):
+    """The seconds from the start of the run to its first step (the inputs fetched and checked) are
+    the stage's time too: they come first among the spans of the run."""
+    async with EngineHarness(
+        to_engine_spec(TOY_SPEC_PRELUDE_ONLY), tmp_path, client_factory=FakeLLMFactory()
+    ) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "published")
+        spans = [e.payload for e in h.platform.of_type("toy.span")]
+    assert [(s["kind"], s["name"]) for s in spans[:2]] == [
+        ("start", "stage_start"),
+        ("prelude", "_hello_from_code"),
+    ]
+    assert [s["name"] for s in spans].count("stage_start") == 1

@@ -15,14 +15,17 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 import pandas as pd
-from logos_contract.jobs import TableAsk
+from logos_contract.jobs import TableAsk, TableCall
 
 from logos_tables.blind import FLAG
+from logos_tables.blind_review import OUTCOME_JOINT
 from logos_tables.harmonise import normalise_text
 from logos_tables.masks import MISSING_TOKENS, TOKEN_ANOMALY
 from logos_tables.ops import (
     OPS,
+    OUTCOME_BLIND,
     answer_calls,
     cleaned,
     exposure_scan,
@@ -30,7 +33,7 @@ from logos_tables.ops import (
     table_one,
 )
 from logos_tables.recipe import RecipeError
-from logos_tables.relations import TOO_FEW_ROWS, UNKNOWN_COLUMN
+from logos_tables.relations import TOO_FEW_ROWS, UNKNOWN_COLUMN, Rows, _part_rows
 from logos_tables.scramble import SCRAMBLE_IMPOSSIBLE, scrambled_for
 from logos_tables.tiers import (
     OUTCOME_BEFORE_UNSEAL,
@@ -41,9 +44,33 @@ from logos_tables.tiers import (
 DEFAULT_MIN_CELL = 5
 # ``screening`` and ``cross_rules`` name levels too, each at least ``min_cell`` rows; the other
 # operations not listed need no label
-_LEVEL_OPS = ("missingness", "relations", "table_one", "screening", "cross_rules")
+_LEVEL_OPS = (
+    "missingness",
+    "relations",
+    "table_one",
+    "screening",
+    "cross_rules",
+    "marginals",
+    "balance",
+    "positivity",
+    "missing_by",
+)
 #: What a cloud answer says in place of an answer the firewall stopped. It names no cell.
 WITHHELD = "the answer was withheld because it broke a rule of the output firewall"
+#: What a call answers while the results are sealed when its operation is not outcome-blind or
+#: does not declare every outcome of the sealed analysis.
+NOT_BLIND = (
+    "not_outcome_blind: while the results are sealed, only an outcome-blind check that declares "
+    "every outcome of the analysis reads rows other than the exploration part"
+)
+#: What a call answers while the results are sealed when its answer reads an outcome with another
+#: column: it changed when the outcome's present values were shuffled among its rows.
+JOINT_READ = (
+    "outcome_read_jointly: the answer changed when the values of an outcome were shuffled among "
+    "its rows, so it reads the outcome together with another column; it was withheld"
+)
+#: The seed of the shuffle the blind guard compares an answer with.
+GUARD_SEED = 20261113
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 #: The keys and words that the operations of ``logos_tables.ops`` write into an answer on their
@@ -56,7 +83,8 @@ _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 #: ``collinearity.py``, ``unit_icc.py``, ``dominance.py``, ``screening/`` (its check ids,
 #: categories, severities, statistic names and reasons), ``tiers.py`` (the reason a call is
 #: refused before unseal),
-#: ``table_one`` (its group words) and their fixed values (the
+#: ``table_one`` (its group words), ``blind_review.py`` (the checks of a blind review) and their
+#: fixed values (the
 #: ``pass`` and ``fail`` status, a kind, a reason, the ``numeric`` and ``categorical`` kinds, the
 #: ``spearman`` method).
 TABLE_WORDS = frozenset(
@@ -113,6 +141,9 @@ TABLE_WORDS = frozenset(
         "not_greater", "date_order", "sum_equals", "not_asked", "conditional_levels",
         "conditional_max", "limits",
         "lead_scan", "target", "noise_bar", "permutations", "level", "no_target_variation",
+        "marginals", "balance", "smd", "arms", "covariates", "imbalanced", "threshold",
+        "empty_cells", "thin_cells", "sparsity", "missing_by", "spread", "reliability", "alpha",
+        "alpha_if_dropped", "items",
     }
 )  # fmt: skip
 # "fewer than <n> non-missing rows" is a reason of ``profile_quality``.
@@ -131,8 +162,18 @@ _RECIPE_REPR = (
 )
 _RECIPE_PLAIN = re.compile(r"^check (.+) is not on column (.+)$", re.S)
 # The two fixed error texts of ``relations.py`` and the text of a call refused before unseal.
+# The texts of a blind review: an outcome named where it would be read jointly, a call that is not
+# outcome-blind while sealed, and an answer the blind guard withheld.
 _RELATIONS_ERRORS = frozenset(
-    {UNKNOWN_COLUMN, TOO_FEW_ROWS, REFUSED_BEFORE_UNSEAL, SCRAMBLE_IMPOSSIBLE}
+    {
+        UNKNOWN_COLUMN,
+        TOO_FEW_ROWS,
+        REFUSED_BEFORE_UNSEAL,
+        SCRAMBLE_IMPOSSIBLE,
+        OUTCOME_JOINT,
+        NOT_BLIND,
+        JOINT_READ,
+    }
 )
 
 
@@ -352,14 +393,164 @@ def answer_screened(frame: pd.DataFrame, ask: TableAsk) -> list[dict[str, Any]]:
 def answer_gated(frame: pd.DataFrame, ask: TableAsk) -> list[dict[str, Any]]:
     """One answer per call of ``ask`` over ``frame`` (missing cells already missing). A call whose
     information tier is not allowed at this point of the run (``logos_tables.tiers``) is not
-    computed: it answers the refusal, in its place in the order."""
+    computed: it answers the refusal, in its place in the order. While the results are sealed
+    (``TableAsk.blind_outcomes``) a call on sealed rows that is not outcome-blind answers
+    ``NOT_BLIND``, and an answer the blind guard finds reading an outcome jointly answers
+    ``JOINT_READ``."""
     read = scrambled_for(frame, ask)
     if read is None:
         return [{"error": SCRAMBLE_IMPOSSIBLE} for _ in ask.calls]
     refused = refused_before_unseal(ask, scrambled=ask.scramble_exposure)
-    allowed = [c for c, no in zip(ask.calls, refused, strict=True) if not no]
-    computed = iter(answer_calls(read, allowed, ask.recipe) if allowed else [])
-    return [{"error": REFUSED_BEFORE_UNSEAL} if no else next(computed) for no in refused]
+    blind = blind_refused(ask)
+    allowed = [c for c, no, b in zip(ask.calls, refused, blind, strict=True) if not (no or b)]
+    answers: list[dict[str, Any]] = []
+    if allowed:
+        try:
+            read = read if ask.recipe is None else cleaned(read, ask.recipe)
+        except RecipeError as exc:
+            answers = [{"error": f"the recipe cannot be applied ({exc})"} for _ in allowed]
+        else:
+            answers = answer_calls(read, allowed)
+            if sealed(ask):
+                answers = [
+                    {"error": JOINT_READ}
+                    if on_sealed_rows(call)
+                    and reads_outcome_jointly(read, call, answer, ask.blind_outcomes)
+                    else answer
+                    for call, answer in zip(allowed, answers, strict=True)
+                ]
+    computed = iter(answers)
+    return [
+        {"error": REFUSED_BEFORE_UNSEAL} if no else {"error": NOT_BLIND} if b else next(computed)
+        for no, b in zip(refused, blind, strict=True)
+    ]
+
+
+# -- the blind guard: what a sealed run may compute on rows other than the exploration part ---
+
+
+def sealed(ask: TableAsk) -> bool:
+    """Whether ``ask`` is made while the results of a locked analysis are sealed."""
+    return bool(ask.blind_outcomes) and not ask.unsealed
+
+
+def on_sealed_rows(call: TableCall) -> bool:
+    """Whether ``call`` reads rows other than the exploration part: every row when it names no
+    part, or a named part that is not the exploration part."""
+    rows = call.args.get("rows")
+    parts = rows.get("parts") if isinstance(rows, dict) else None
+    return not parts or any(part != "exploration" for part in parts)
+
+
+def declares_outcomes(op: str, args: dict[str, Any], outcomes: list[str]) -> bool:
+    """Whether operation ``op`` is outcome-blind and its ``args`` declare every one of
+    ``outcomes``, so that it keeps each of them out of a joint read."""
+    declared = args.get("outcomes")
+    named = {str(o) for o in declared} if isinstance(declared, list) else set()
+    return OUTCOME_BLIND.get(op, False) and set(outcomes) <= named
+
+
+def blind_refused(ask: TableAsk) -> list[bool]:
+    """For each call of ``ask``, whether the seal refuses it: the results are sealed, the call
+    reads sealed rows, and its operation is not outcome-blind or does not declare every outcome."""
+    if not sealed(ask):
+        return [False] * len(ask.calls)
+    return [
+        on_sealed_rows(c) and not declares_outcomes(c.op, c.args, ask.blind_outcomes)
+        for c in ask.calls
+    ]
+
+
+def outcome_shuffled(
+    frame: pd.DataFrame, outcomes: list[str], within: np.ndarray | None, seed: int = GUARD_SEED
+) -> pd.DataFrame:
+    """``frame`` with the present values of each outcome shuffled among the rows where it is
+    present, separately inside and outside the rows ``within`` marks (all rows when None). The
+    empty cells stay where they are, so each outcome keeps its distribution on the rows a call
+    reads and its empty cells, and loses every relation with the other columns."""
+    rng = np.random.default_rng(seed)
+    groups = [np.ones(len(frame), bool)] if within is None else [within, ~within]
+    out = frame.copy()
+    for name in outcomes:
+        if name not in out.columns:
+            continue
+        values = out[name].to_numpy(dtype=object, copy=True)
+        present = out[name].notna().to_numpy()
+        for group in groups:
+            rows = np.flatnonzero(group & present)
+            values[rows] = values[rows[rng.permutation(len(rows))]]
+        out[name] = pd.Series(values, index=out.index).astype(frame[name].dtype)
+    return out
+
+
+def _within(frame: pd.DataFrame, call: TableCall) -> np.ndarray | None:
+    """The rows ``call`` reads when it names parts of the split, as a mask over ``frame``."""
+    rows = call.args.get("rows")
+    if not isinstance(rows, dict):
+        return None
+    try:
+        kept = _part_rows(frame, Rows.model_validate(rows)).index
+    except ValueError:  # the answer is an error already; the shuffle needs no part
+        return None
+    return frame.index.isin(kept)
+
+
+def same_answer(left: Any, right: Any) -> bool:
+    """Whether two answers are the same, numbers up to the rounding of a sum taken in another
+    order."""
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(same_answer(left[k], right[k]) for k in left)
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(map(same_answer, left, right))
+    if isinstance(left, bool) or isinstance(right, bool):
+        return left == right
+    if isinstance(left, int | float) and isinstance(right, int | float):
+        if math.isnan(left) or math.isnan(right):
+            return math.isnan(left) and math.isnan(right)
+        return math.isclose(left, right, rel_tol=1e-9, abs_tol=1e-12)
+    return left == right
+
+
+def reads_outcome_jointly(
+    frame: pd.DataFrame, call: TableCall, answer: dict[str, Any], outcomes: list[str]
+) -> bool:
+    """Whether ``answer`` (of ``call`` over ``frame``) reads an outcome together with another
+    column: the same call over ``frame`` with the outcomes' values shuffled among their rows gives
+    another answer. An error answer reads nothing."""
+    if set(answer) == {"error"}:
+        return False
+    shuffled = outcome_shuffled(frame, outcomes, _within(frame, call))
+    return not same_answer(answer, OPS[call.op](shuffled, call.args))
+
+
+#: The answers of a call the gate did not compute: the seal's refusal, the tier's refusal before
+#: the unseal (it is checked first), and a scramble that could not be made.
+_GATE_REFUSALS = (NOT_BLIND, REFUSED_BEFORE_UNSEAL, SCRAMBLE_IMPOSSIBLE)
+
+
+def check_sealed(answers: list[dict[str, Any]], ask: TableAsk) -> None:
+    """``FirewallError`` when an answer to a call the seal refuses is anything but a refusal of
+    the gate: the runner checks again, apart from the computation, that nothing else left."""
+    refusals = [{"error": text} for text in _GATE_REFUSALS]
+    for answer, refused in zip(answers, blind_refused(ask), strict=False):
+        if refused and answer not in refusals:
+            raise FirewallError("a call that is not outcome-blind answered while sealed")
+
+
+def blind_call(
+    frame: pd.DataFrame, op: str, args: dict[str, Any], outcomes: list[str]
+) -> dict[str, Any]:
+    """The answer of operation ``op`` over ``frame`` (sealed rows a stage holds) while the results
+    of an analysis of ``outcomes`` are sealed: ``NOT_BLIND`` when the operation is not
+    outcome-blind or does not declare every outcome, ``JOINT_READ`` when the blind guard finds the
+    answer reading an outcome with another column, otherwise the answer under the rules of
+    ``screened_call``."""
+    if not declares_outcomes(op, args, outcomes):
+        return {"error": NOT_BLIND}
+    answer = OPS[op](frame, args)
+    if reads_outcome_jointly(frame, TableCall(op=op, args=args), answer, outcomes):
+        return {"error": JOINT_READ}
+    return _screened(frame, op, args, answer)
 
 
 # The operations a stage calls directly on a frame it holds. A table job cannot ask for them:
@@ -377,12 +568,18 @@ def screened_call(frame: pd.DataFrame, op: str, args: dict[str, Any]) -> dict[st
     allowed, level labels only for the operations that name levels, at the floor ``min_cell`` of
     ``args`` or ``DEFAULT_MIN_CELL``, whichever is larger. An answer that breaks a rule is
     replaced by an error answer that names no cell; a clean answer comes back unchanged."""
+    return _screened(frame, op, args, (_UNLISTED.get(op) or OPS[op])(frame, args))
+
+
+def _screened(
+    frame: pd.DataFrame, op: str, args: dict[str, Any], answer: dict[str, Any]
+) -> dict[str, Any]:
+    """``answer`` of ``op`` when it passes the rules of ``screened_call``, else ``WITHHELD``."""
     found = args.get("min_cell")
     floor = found if isinstance(found, int) and not isinstance(found, bool) else 0
     min_cell = max(DEFAULT_MIN_CELL, floor)
     levels = level_labels(frame, min_cell) if op in _LEVEL_OPS else set()
     names = TableNames(frozenset(str(c) for c in frame.columns), frozenset(levels))
-    answer = (_UNLISTED.get(op) or OPS[op])(frame, args)
     try:
         _check(answer, _request_strings(args), names)
     except FirewallError:

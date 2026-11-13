@@ -488,9 +488,9 @@ def replayed_verdicts(
 ) -> list[dict[str, Any]]:
     """The main verdicts as the stage writes them: the judge on the saved plan and results, then
     the next step changed by the flags of the bundle and by a requirement of an earlier stage
-    that failed, read from the saved snapshot, then a ``supported`` or ``equivalent`` verdict
-    withheld when a fork of unconfirmed timing, judged again from the saved robustness results,
-    reaches another verdict."""
+    that failed, read from the saved snapshot, then the claim of a ``supported`` or
+    ``equivalent`` verdict withheld (the verdict stays) when a fork of unconfirmed timing, judged
+    again from the saved robustness results, reaches another verdict."""
     from logos_execution.report.claims import failed_musts
     from logos_execution.report.judge import (
         fork_verdict,

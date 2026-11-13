@@ -20,9 +20,10 @@ from typing import Any
 
 from logos_contract.handoff_dataset import Finding, SensitivityRequest
 from logos_engine.harness import Actor, Workspace
+from logos_engine.harness.loop import wait_for_derived
 from logos_tables.recipe import RecipeStep
 
-from logos_dataset import derived
+from logos_dataset import derived, screen
 from logos_dataset.data.kind_library import BY_NAME, Kind, limits_of_kind
 from logos_dataset.data.recipe import REGISTRY
 from logos_dataset.workspace import (
@@ -182,17 +183,30 @@ def _wanted_steps(ws: Workspace) -> list[RecipeStep]:
 
 def settle(ctx: Any, ws: Workspace) -> None:
     """Put the recipe in line with the applied changes: add the step of each, and take out the
-    step of a change that was undone or of a column that became an exposure or an outcome."""
+    step of a change that was undone or of a column that became an exposure or an outcome. It waits
+    for the screening only when the recipe has to change: the steps and the checks they run write
+    what a screening writes, and a screening that finds the recipe as it read it is left alone."""
     if ws.get("cleaning_recipe") is None and not any(
         r.get("fix") == "applied" for r in records(ws).values()
     ):
         return
+    if _recipe_change(ws) is None:
+        return
+    wait_for_derived((screen.DERIVED,))
+    if (change := _recipe_change(ws)) is not None:  # the wait may have let the recipe move
+        derived.store_recipe(ctx, ws, change)
+
+
+def _recipe_change(ws: Workspace) -> list[RecipeStep] | None:
+    """The steps the recipe should hold, or None when it already holds the steps the applied changes
+    call for."""
     steps = derived.recipe_steps(ws)
     others = [s for s in steps if not str(s.check_id or "").startswith(CHECK_PREFIX)]
     ours = [s for s in steps if str(s.check_id or "").startswith(CHECK_PREFIX)]
     wanted = _wanted_steps(ws)
-    if [s.model_dump() for s in ours] != [s.model_dump() for s in wanted]:
-        derived.store_recipe(ctx, ws, [*others, *wanted])
+    if [s.model_dump() for s in ours] == [s.model_dump() for s in wanted]:
+        return None
+    return [*others, *wanted]
 
 
 def undo(ctx: Any, ws: Workspace, column: str) -> None:

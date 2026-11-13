@@ -21,6 +21,14 @@ from pydantic import BaseModel, Field
 
 from logos_tables.association import association_scan
 from logos_tables.blind import leakage_flags
+from logos_tables.blind_review import (
+    balance,
+    marginals,
+    missing_by,
+    positivity,
+    reliability,
+    sparsity,
+)
 from logos_tables.checks import DataCheck, order_candidates, run_check
 from logos_tables.collinearity import collinearity
 from logos_tables.covariate_screen import covariate_screen
@@ -744,6 +752,34 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "cross_rules": _cross_rules,
     "exposure_scan": exploration_scan,
     "lead_scan": lead_scan,
+    "marginals": marginals,
+    "balance": balance,
+    "positivity": positivity,
+    "sparsity": sparsity,
+    "missing_by": missing_by,
+    "reliability": reliability,
+}
+
+#: Whether each operation is outcome-blind: given the outcomes of a sealed analysis in its
+#: ``outcomes`` argument, it reads an outcome only alone or through its empty cells, never with
+#: another column, so its answer stays the same when the present values of an outcome are shuffled
+#: among its rows. While the results are sealed only these answer on the confirmation rows
+#: (``logos_tables.firewall``). The others read whole rows (a hash, a repeated row), several
+#: columns that may hold an outcome (a relation, a rule between columns) or the outcome by unit.
+OUTCOME_BLIND: dict[str, bool] = {
+    **dict.fromkeys(OPS, False),
+    **dict.fromkeys(
+        (
+            "marginals",
+            "balance",
+            "positivity",
+            "sparsity",
+            "missing_by",
+            "reliability",
+            "collinearity",
+        ),
+        True,
+    ),
 }
 
 

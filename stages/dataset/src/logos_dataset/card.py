@@ -41,6 +41,18 @@ SCALE_EXTREMES_CAVEAT = "min and max of scale variables are single values of one
 _COLUMNS = "# | Name | Label | Type | Measure | Role | Values | Missing | Valid | Flags"
 
 
+def split_of(
+    loaded: Loaded, variables: list[Variable], settings: DatasetSettings, n_rows: int
+) -> Split:
+    """The split of the table of ``loaded``: by the unit column when a column of the table repeats
+    a unit, and with the copies of a row kept together. It reads the table and the file's hash only,
+    so it can be drawn while the answers the rest of the card waits for are computed."""
+    unit = coarsest_unit(repeated_units(variables))
+    units = loaded.frame[unit] if unit is not None and unit in loaded.frame.columns else None
+    rows = loaded.frame if len(loaded.frame) == n_rows else None  # a table not read has no copies
+    return make_split(loaded.source.sha256, n_rows, settings, units, rows)
+
+
 def build_card(
     loaded: Loaded,
     variables: list[Variable],
@@ -51,11 +63,13 @@ def build_card(
     split: Split | None = None,
     disclosure: Disclosure | None = None,
     imported_away: bool = False,
+    draw_split: bool = True,
 ) -> DataCard:
     """Validate the card with the contract model; raises ``ValidationError`` when it is wrong.
 
     ``split`` is the ready split of the table; without it the card splits ``n_rows`` rows, by the
-    unit column when a column of the table repeats a unit.
+    unit column when a column of the table repeats a unit, unless ``draw_split`` is false: the
+    card is then built with no split, which a later job puts into it.
     ``disclosure`` is the level a local runner applied; a Platform file has none."""
     dataset = params.get("dataset") or {}
     source = loaded.source
@@ -64,9 +78,6 @@ def build_card(
     read = {k: dataset[k] for k in CONNECTION_FACTS if dataset.get(k)}
     if read:
         source = source.model_copy(update=read)
-    unit = coarsest_unit(repeated_units(variables))
-    units = loaded.frame[unit] if unit is not None and unit in loaded.frame.columns else None
-    rows = loaded.frame if len(loaded.frame) == n_rows else None  # a table not read has no copies
     return DataCard(
         title=dataset.get("name") or PurePosixPath(source.filename).stem,
         description=dataset.get("description") or None,
@@ -76,7 +87,7 @@ def build_card(
         source=source,
         variables=variables,
         access=[AccessRecord(actor="code", what="univariate profile of every column", rows="all")],
-        split=split or make_split(source.sha256, n_rows, settings, units, rows),
+        split=split or (split_of(loaded, variables, settings, n_rows) if draw_split else None),
         caveats=[
             SCALE_EXTREMES_CAVEAT,
             *([IMPORTED_AWAY_CAVEAT] if imported_away else []),

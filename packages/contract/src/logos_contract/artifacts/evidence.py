@@ -10,7 +10,7 @@ from pydantic import Field
 from logos_contract.base import EVIDENCE_RECORDS, ContractModel
 from logos_contract.jobs import DiagnosticResult, NegativeControl
 
-from .execution import Flag, Verdict
+from .execution import ClaimAssessment, ExecutionStatus, Flag, Verdict
 from .experiment_design import AnalysisFamily
 
 __all__ = [
@@ -168,6 +168,11 @@ class EvidenceRecord(ContractModel):
     spec_sha256: str
     snapshot_sha256: str
     runner_version: str | None = None
+    # Layer 1 of a main program, fork or validation record (see ``artifacts.execution``); none on
+    # a candidate's record and on a record of an earlier version
+    execution_status: ExecutionStatus | None = None
+    # Layer 3 of the claim of a main program's record; none on any other record
+    assessment: ClaimAssessment | None = None
 
 
 class Attempt(ContractModel):

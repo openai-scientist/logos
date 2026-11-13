@@ -14,11 +14,19 @@ from typing import Any
 from logos_contract.actions import ActionGroup, ActionType, Presence
 from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, frame
+from logos_engine.harness import (
+    Actor,
+    Ask,
+    HarnessTool,
+    QuestionRefused,
+    Workspace,
+    current_workspace,
+    frame,
+)
 from logos_engine.harness.permissions import policy_for
 from pydantic import BaseModel
 
-from logos_experiment_design.tools.common import refuse
+from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.decision import ACCEPT, DECLINE
 from logos_experiment_design.workspace import put
 
@@ -66,6 +74,29 @@ def _store(
     return {"ok": True, "status": status, "reasons": len(stored)}
 
 
+def _ask() -> Ask:
+    """The suggestion, to skip, comes first; a reply typed in the researcher's own words is a
+    list of reasons."""
+    return Ask(
+        header="Pre-mortem",
+        text=QUESTION,
+        options=(
+            AskOption(
+                id=DECLINE,
+                label="Skip: the plan will carry no reasons",
+                description="The plan states no reason of yours; the results are read without one.",
+            ),
+            AskOption(
+                id=ACCEPT,
+                label="No reason comes to mind",
+                description="The plan records that you were asked and named no reason.",
+            ),
+        ),
+        recommended=DECLINE,
+        why=WHY,
+    )
+
+
 def _record(ctx: RunContext, args: PremortemArgs) -> dict[str, Any]:
     ws = current_workspace()
     if ws.get(KEY) is not None:
@@ -74,12 +105,10 @@ def _record(ctx: RunContext, args: PremortemArgs) -> dict[str, Any]:
         # nobody is there to answer: go on with no reason and record that it was assumed
         ctx.assume(ASKED, [], "", "the researcher is away")
         return _store(ws, "not_recorded", [], "the researcher is away", Actor.code)
-    options = [
-        AskOption(id=ACCEPT, label="No reason comes to mind"),
-        AskOption(id=DECLINE, label="Skip: the plan will carry no reasons"),
-    ]
-    # The lock waits for this question, so the limit on an agent's own questions never applies.
-    answer = ctx.ask(QUESTION, options, DECLINE, WHY, counted=False)
+    try:
+        answer = ask_researcher(ctx, KEY, lambda ws: _ask(), (KEY,))
+    except QuestionRefused as exc:
+        return refuse(str(exc))
     if answer.by != "researcher":
         return _store(ws, "not_recorded", [], "no researcher answered the question", Actor.code)
     if answer.option_id == ACCEPT:

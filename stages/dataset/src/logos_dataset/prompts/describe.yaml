@@ -12,7 +12,10 @@ system: |
     out when the values have no unit.
   - measure and order: see the hard rules below.
   - role: input, target or none.
-  - semantic_type: the kind of the values, from the list in the hard rules below.
+  - semantic_type: the kind of the values, from the list in the hard rules below. Text labels
+    that have an order, such as age bands or pay brackets, are the kind ordered_labels, sent with
+    measure ordinal and order (the labels lowest first). The order stays a proposal: the
+    researcher confirms it.
   - time_axis: could any exposure have changed this variable? before: fixed, or earlier than any
     exposure can act; concurrent: an exposure may have changed it; after: later than, or derived
     from, an outcome; unknown: you cannot tell. It stays a proposal until the researcher confirms

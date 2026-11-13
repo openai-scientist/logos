@@ -12,6 +12,7 @@ from tests.support import (
     call,
     meanings,
     one_row,
+    per_batch,
     prepared,
     stated,
     with_row,
@@ -416,7 +417,7 @@ def test_descriptions_kept_from_a_stopped_call_record_the_models_access(state, m
                 log.answered.add(v["name"])
 
     monkeypatch.setattr(mapping, "draft", lambda c, w: None)  # the map draft is a model call
-    monkeypatch.setattr(describe, "describe_batch", kept_only)
+    monkeypatch.setattr(describe, "describe_batches", per_batch(kept_only))
     monkeypatch.setattr(dictionary_tools, "with_lead_feedback", lambda notes, ctx: notes)
     ctx.llm = lambda role: None
     card = ws.get("data_card")
@@ -451,7 +452,7 @@ def test_a_column_described_now_loses_its_old_describe_gap(state, monkeypatch):
                 log.answered.add(v["name"])
 
     monkeypatch.setattr(mapping, "draft", lambda c, w: None)  # the map draft is a model call
-    monkeypatch.setattr(describe, "describe_batch", answered)
+    monkeypatch.setattr(describe, "describe_batches", per_batch(answered))
     monkeypatch.setattr(dictionary_tools, "with_lead_feedback", lambda notes, ctx: notes)
     ctx.llm = lambda role: None
     card = ws.get("data_card")

@@ -29,7 +29,15 @@ from typing import Any
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, frame
+from logos_engine.harness import (
+    Actor,
+    Ask,
+    HarnessTool,
+    QuestionRefused,
+    Workspace,
+    current_workspace,
+    frame,
+)
 from pydantic import BaseModel
 
 from logos_experiment_design import covariates
@@ -56,7 +64,7 @@ from logos_experiment_design.timing import (
     unscreened_columns,
     untested_columns,
 )
-from logos_experiment_design.tools.common import refuse
+from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.dag import _variables_of_claim, limitations
 from logos_experiment_design.tools.decision import DECLINE
 from logos_experiment_design.workspace import (
@@ -231,8 +239,13 @@ OPTIONS = [
     AskOption(
         id=ANSWER,
         label=f"I answer column by column: each column with {BEFORE}, {CHANGED} or {UNKNOWN}",
+        description="Each column you name gets your word; a column you leave out reads unknown.",
     ),
-    AskOption(id=DECLINE, label="I don't know any of them"),
+    AskOption(
+        id=DECLINE,
+        label="I don't know any of them",
+        description="Every column reads unknown and the code default stays for each.",
+    ),
 ]
 
 
@@ -262,14 +275,15 @@ def _ask(
         # The lock waits for this question, so the limit on an agent's own questions never applies.
         # sealed: the recommendation (I don't know any, as in an auto run) stays hidden; each
         # label is compared afterwards with the agent's mark, the code default for the column
-        answer = ctx.ask(
-            question_words(ws, listed, refusal),
-            OPTIONS,
-            DECLINE,
-            WHY,
-            counted=False,
+        ask = Ask(
+            header="Timing",
+            text=question_words(ws, listed, refusal),
+            options=tuple(OPTIONS),
+            recommended=DECLINE,
+            why=WHY,
             sealed=True,
         )
+        answer = ask_researcher(ctx, "timing", lambda _, ask=ask: ask, ("timing",))
         if answer.by != "researcher":
             return answer.by, {}, "", ""
         if answer.option_id != ANSWER:
@@ -450,7 +464,10 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
             others += 1
         listed.append(item)
     asked = [item.column for item in listed]
-    by, words, text, refusal = _ask(ctx, ws, listed) if listed else ("agent", {}, "", "")
+    try:
+        by, words, text, refusal = _ask(ctx, ws, listed) if listed else ("agent", {}, "", "")
+    except QuestionRefused as exc:
+        return refuse(str(exc))
     unread = f"the answer could not be read ({refusal})" if refusal else ""
     not_known = text or unread or "the researcher did not know"
     for item in orders:

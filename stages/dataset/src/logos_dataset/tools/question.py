@@ -567,7 +567,16 @@ def set_population(ws: Any) -> None:
 
 def record_population(ctx: RunContext, ws: Any, answer: dict[str, Any]) -> None:
     """Store the answer to who the question is about and put it in the map, with the roles and the
-    split that follow from the map."""
+    split that follow from the map. Before a map exists the answer is only stored: the map takes it
+    when it is stored (``set_population``)."""
+    if not question_rows(ws):
+        put(
+            ws,
+            population.ANSWER,
+            answer,
+            Actor.user if answer["by"] == "researcher" else Actor.code,
+        )
+        return
     given_before = _roles_of_map(
         [(r["kind"], r["column"]) for r in question_rows(ws) if r.get("column")]
     )
