@@ -12,7 +12,6 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.evidence import CERTAINTY
 from logos_contract.handoff import ContributionType
-from logos_contract.handoff_dataset import DESCRIPTIVE
 from logos_engine import Tool
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
@@ -103,20 +102,10 @@ def _testable(
     outcome_columns = next(c.columns for c in protocol.outcomes if c.key == outcome)
     if not exposure_columns or not outcome_columns:
         return False
+    # a pair the dataset stage can only describe stays testable: its claim is held at a
+    # description, by the risk written on its hypothesis and by the ceiling the next stages read
     known = {row.get("column") for row in snapshot.get("dictionary", [])}
-    if _only_described(snapshot, exposure_columns, outcome_columns):
-        return False
     return {*exposure_columns, *outcome_columns} <= known
-
-
-def _only_described(snapshot: dict, exposures: list[str], outcomes: list[str]) -> bool:
-    """Whether the dataset stage says every column pair of a cell can only be described. A pair it
-    wrote no row for is not known, so it does not count as described."""
-    ceilings = {
-        (pair.get("exposure"), pair.get("outcome")): pair.get("claim_ceiling")
-        for pair in snapshot.get("pair_fitness") or []
-    }
-    return all(ceilings.get((e, o)) == DESCRIPTIVE for e in exposures for o in outcomes)
 
 
 def _conflicting(directions: dict[str, int], minority_share: float) -> bool:

@@ -329,15 +329,18 @@ def test_a_risk_sent_back_names_the_side_and_no_count_of_the_dataset_stage(ceili
 @pytest.mark.parametrize(
     ("ceiling", "claim"), [("descriptive", "association"), ("association", "causal")]
 )
-def test_a_claim_above_its_ceiling_proposed_again_is_retained_as_not_testable(ceiling, claim):
+def test_a_claim_above_its_ceiling_proposed_again_is_kept_with_its_ceiling_as_a_risk(
+    ceiling, claim
+):
     ws = _Workspace()
     ws.objects["snapshot"] = {"pair_fitness": [_pair(ceiling, reason=COUNTED)]}
     first = {**_stored(), "claim_type": claim}
-    assert "no selection can hold" in (_column_risks(ws, first, user=False) or "")  # type: ignore[arg-type]
-    assert "not_testable" not in first
+    sent = _column_risks(ws, first, user=False)  # type: ignore[arg-type]
+    assert sent is not None and "held at what the pair can carry" in sent
     again = {**_stored(), "claim_type": claim}
     assert _column_risks(ws, again, user=False) is None  # type: ignore[arg-type]
-    assert COUNTED in again["not_testable"]
+    assert "not_testable" not in again  # a selection may hold it
+    assert any(COUNTED in risk for risk in again["risks"])  # the researcher reads the ceiling
 
 
 def test_a_risk_below_the_ceiling_proposed_again_is_kept_with_the_risk_not_retained():
