@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections import Counter
 
@@ -117,3 +118,51 @@ async def test_the_first_question_opens_while_the_columns_are_still_being_descri
     assert header == "Confirm"
     # the description began and had not ended when the card was put to the researcher
     assert slow.began and not slow.ended
+
+
+async def test_the_outcome_question_opens_while_the_screening_is_still_computing(
+    tmp_path, monkeypatch
+):
+    from logos_dataset import screen
+
+    release, done = threading.Event(), threading.Event()
+    start_screening = screen.start_background
+
+    def held(ws, compute):
+        """The screening of the prelude, held until the test lets it go."""
+
+        def slow():
+            release.wait(60)
+            try:
+                return compute()
+            finally:
+                done.set()
+
+        start_screening(ws, slow)
+
+    monkeypatch.setattr(screen, "start_background", held)
+    h, _ = await start(tmp_path)
+    headers: list[str] = []
+    try:
+        async with h:
+            run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
+            for _ in range(600):
+                state = await h.state(run)
+                assert state["phase"] not in ("published", "failed", "cancelled"), state
+                if state["phase"] == "awaiting_researcher":
+                    gate = state["open_gate"]
+                    headers.append(gate["header"])
+                    if gate["header"] == "Outcome":
+                        break
+                    answered = await h.answer(
+                        run, gate["gate_id"], action="answer", option_id=gate["default_option_id"]
+                    )
+                    assert answered.status_code == 200, answered.text
+                await asyncio.sleep(0.02)
+            else:
+                raise AssertionError(f"no Outcome question while the screening ran: {headers}")
+            # the question reads the map and the dictionary, not the findings: it did not wait
+            assert not done.is_set()
+            assert headers == ["Audience", "Outcome"]
+    finally:
+        release.set()
