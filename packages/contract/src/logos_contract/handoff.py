@@ -52,16 +52,19 @@ class Origin(StrEnum):
     user = "user"
     #: The claim the student stated before the review, as the first hypothesis.
     student = "student"
+    #: A model proposed the claim and cites no card: no study stands behind it.
+    model = "model"
 
 
 class HypothesisBasis(StrEnum):
     """Why a hypothesis may be tested: it sits on a gap the researcher chose, it reads an exposure
-    or an outcome the question or the researcher named, or it states a mechanism and a test that
-    would refute it."""
+    or an outcome the question or the researcher named, it states a mechanism and a test that
+    would refute it, or an outcome relation of the exploration rows suggested it."""
 
     gap = "gap"
     question = "question"
     theory = "theory"
+    data = "data"
 
 
 class MapLabel(StrEnum):
@@ -104,6 +107,12 @@ def content_hash(obj: ContractModel) -> str:
         data.pop("sensitive_columns")
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _without(retired: frozenset[str], data: Any) -> Any:
+    """``data`` without the fields retired from its model, so an object saved before they went
+    still reads."""
+    return {k: v for k, v in data.items() if k not in retired} if isinstance(data, dict) else data
 
 
 class HandoffObject(ContractModel):
@@ -181,8 +190,92 @@ class LiteratureBase(HandoffObject):
     evidence_cards: list[dict[str, Any]] = Field(default_factory=list)
     appraisals: list[dict[str, Any]] = Field(default_factory=list)
     evidence_map: dict[str, Any] = Field(default_factory=dict)
-    pooled_priors: list[dict[str, Any]] = Field(default_factory=list)
     bibtex: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired(cls, data: Any) -> Any:
+        return _without(frozenset({"pooled_priors"}), data)
+
+
+class ExplorationTrace(ContractModel):
+    """How an outcome relation of the exploration rows led to a hypothesis, written by code. Only
+    the exploration rows can stand here: confirmation rows never inform a hypothesis."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    scan_id: str = Field(min_length=1)
+    op: str = Field(min_length=1)  # the table operation that read the rows
+    args_digest: str = Field(min_length=1)  # SHA-256 of the arguments of that operation
+    part: Literal["exploration"] = "exploration"
+    rows: int = Field(ge=1)
+    pairs_tested: int = Field(ge=1)  # every pair the scan read, kept or not
+    rank: int = Field(ge=1)  # the place of this pair among them
+
+
+class RivalKind(StrEnum):
+    """The closed list of explanations that compete with a hypothesis."""
+
+    direct_effect = "direct_effect"
+    confounder = "confounder"
+    reverse_order = "reverse_order"
+    selection = "selection"
+    measurement_error = "measurement_error"
+    mediator = "mediator"
+
+
+class Rival(ContractModel):
+    """One explanation that would produce the same pattern, checked by code against the
+    dictionary and the stored cards. Hypothesis does not conclude which rival is right."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    kind: RivalKind
+    statement: str = Field(min_length=1)
+    #: Dictionary columns the rival names; empty only for the line that says it cannot be measured.
+    columns: list[str] = Field(default_factory=list)
+    #: Stored cards the rival rests on.
+    card_ids: list[str] = Field(default_factory=list)
+    #: Whether the table can tell this rival from the hypothesis; set by code.
+    distinguishable: bool = False
+    #: Why the table can or cannot tell them apart, one line.
+    distinguishing_note: str = ""
+    #: The exploration scan that ran the telling-apart check, if one ran.
+    scan_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class StakesScenario(ContractModel):
+    """What the confirmation test would show under one scenario, and what it would change."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    name: str = Field(min_length=1)
+    changes_understanding: bool
+    note: str = ""
+
+
+class Stakes(ContractModel):
+    """What a confirmation test of this hypothesis can show and what that would change, computed
+    by code from the confirmation row count and the corrected threshold."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    #: Smallest effect the confirmation rows can detect at the worst corrected level.
+    mde: float | None = None
+    mde_scale: str = ""
+    confirmation_rows: int | None = Field(default=None, ge=0)
+    #: Chance that the result changes nothing; ranks hypotheses, never blocks one.
+    p_no_change: float | None = Field(default=None, ge=0, le=1)
+    scenarios: list[StakesScenario] = Field(default_factory=list)
+    sign_error_note: str = ""
+    magnitude_error_note: str = ""
+
+
+class Inquiry(ContractModel):
+    """Why the question is worth asking, written for the next stage: the rival explanations, the
+    stakes and what the work must add to what is known."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    rivals: list[Rival] = Field(default_factory=list)
+    stakes: Stakes | None = None
+    contribution_objective: str = ""
+    evidence_requirements: list[str] = Field(default_factory=list)
 
 
 class HypothesisEntry(ContractModel):
@@ -191,6 +284,9 @@ class HypothesisEntry(ContractModel):
     id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     statement: str
     claim_key: str
+    # The columns the hypothesis reads, ``exposure|outcome``. Left out when unset, so a set saved
+    # without it keeps the hash its lock pinned.
+    pair_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
     claim_type: str
     primary: bool = False
     draft_estimand: dict[str, Any] = Field(default_factory=dict)
@@ -211,7 +307,6 @@ class HypothesisEntry(ContractModel):
     contribution_type: ContributionType
     origin: Origin
     evidence_trail: list[dict[str, Any]] = Field(default_factory=list)
-    draft_power: dict[str, Any] | None = None
     #: What the prior work of the claim's cell looked like, counted by code from its cards and
     #: appraisals: ``studies``, ``population_differs`` (studies whose population is not the
     #: review's), ``measures`` and ``designs``. Left out when no card covers the claim, so a set
@@ -225,6 +320,25 @@ class HypothesisEntry(ContractModel):
     map_label: MapLabel | None = Field(default=None, exclude_if=lambda value: value is None)
     #: The mechanism a theory hypothesis states, in one sentence.
     mechanism: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: Left out when unset, so a hypothesis that no exploration informed keeps its hash.
+    exploration: ExplorationTrace | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    #: Left out when unset, so a hypothesis saved before the field existed keeps its hash.
+    inquiry: Inquiry | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired(cls, data: Any) -> Any:
+        return _without(frozenset({"draft_power"}), data)
+
+    @model_validator(mode="after")
+    def _data_basis_has_a_trace(self) -> Self:
+        if (self.basis == HypothesisBasis.data) != (self.exploration is not None):
+            raise ValueError("a hypothesis has basis data exactly when it has an exploration trace")
+        if self.exploration is not None and self.origin != Origin.data:
+            raise ValueError("a hypothesis with an exploration trace has origin data")
+        return self
 
 
 class HypothesisSet(HandoffObject):
@@ -240,7 +354,9 @@ class HypothesisSet(HandoffObject):
     def validate_set(self) -> Self:
         if not self.hypotheses:
             raise ValueError("a hypothesis set needs at least one hypothesis")
-        keys = [item.claim_key for item in self.hypotheses]
+        # Two columns of one concept share a claim key and are two claims, so the columns decide;
+        # a set saved before ``pair_key`` has only the claim key.
+        keys = [item.pair_key or item.claim_key for item in self.hypotheses]
         if len(set(keys)) != len(keys):
             raise ValueError("claim keys must be distinct")
         ids = [item.id for item in self.hypotheses if item.id is not None]

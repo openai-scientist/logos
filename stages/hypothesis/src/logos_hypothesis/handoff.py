@@ -12,6 +12,7 @@ from logos_contract.artifacts.hypothesis import (
     Construct,
     EvidenceArtifact,
     EvidenceCard,
+    ExplorationScan,
     Falsify,
     HypothesesArtifact,
     Hypothesis,
@@ -19,6 +20,7 @@ from logos_contract.artifacts.hypothesis import (
 )
 from logos_contract.handoff import (
     DatasetSnapshot,
+    ExplorationTrace,
     HypothesisEntry,
     HypothesisSet,
     LiteratureBase,
@@ -28,16 +30,25 @@ from logos_contract.handoff import (
 from logos_engine.harness import Workspace
 
 from logos_hypothesis import exposure_listing
-from logos_hypothesis.evidence.evidence_map import literature_summary
+from logos_hypothesis.evidence.concept import CONCEPT_MATCH
+from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
 from logos_hypothesis.evidence.models import Card, EvidenceMap, Protocol, Record
 from logos_hypothesis.evidence.screening import agreement_restrictions
-from logos_hypothesis.evidence.search import RATE_LIMIT, build_prisma, failed_sources
+from logos_hypothesis.evidence.search import (
+    RATE_LIMIT,
+    build_prisma,
+    failed_sources,
+    unsent_sources,
+)
 from logos_hypothesis.hypotheses import (
+    EXPLORATION_SCANS,
     EXPOSURE_LISTING,
     check_selected_set,
+    falling_is_good,
     handover_selection,
     map_label,
 )
+from logos_hypothesis.inquiry import inquiry_of
 
 LITERATURE_BASE_ID = "literature-base"
 HYPOTHESIS_SET_ID = "hypothesis-set"
@@ -47,17 +58,19 @@ _QUOTED = ("population", "setting", "design", "sample_size")
 _DATA_FIELDS = ("population", "setting", "sample_size")
 
 
+def _handed_over(ws: Workspace) -> dict[str, Any] | None:
+    """The selection every hand-off publishes: the valid selection, or else the best set the stage
+    holds (see ``handover_selection``); ``None`` with no hypothesis."""
+    return ws.get("selected_set") if check_selected_set(ws).ok else handover_selection(ws)
+
+
 def _selected(ws: Workspace) -> list[dict[str, Any]]:
-    """The selected hypotheses in the order of the selection; all proposed ones before a
-    selection exists."""
-    found = ws.get("hypotheses") or []
-    selection = ws.get("selected_set")
-    if selection:
-        by_id = {h["id"]: h for h in found}
-        chosen = [by_id[i] for i in selection["ids"] if i in by_id]
-        if chosen:
-            return chosen
-    return found
+    """The hypotheses of the hand-off in the order of its selection."""
+    selection = _handed_over(ws)
+    if selection is None:
+        return []
+    by_id = {h["id"]: h for h in ws.get("hypotheses") or []}
+    return [by_id[i] for i in selection["ids"] if i in by_id]
 
 
 def cards_with_support(ws: Workspace) -> list[dict[str, Any]]:
@@ -122,7 +135,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> 
         claim_type=h["claim_type"],
         confounders=[c["name"] for c in h["confounders"]],
         constructs=[Construct(**c) for c in h["constructs"]],
-        origin="student" if h["origin"] == "student" else "literature",
+        origin=h["origin"],
         new_reason=RESEARCHER_REASON if by_researcher else None,
         basis=h.get("basis"),
         map_label=map_label(ws, h),
@@ -135,7 +148,28 @@ def build_hypotheses(ws: Workspace) -> HypothesesArtifact:
     so the review it did (literature base, evidence) is kept; the open contract items are the
     run's gaps."""
     protocol = _protocol(ws)
-    return HypothesesArtifact(hypotheses=[_hypothesis(ws, h, protocol) for h in _selected(ws)])
+    return HypothesesArtifact(
+        hypotheses=[_hypothesis(ws, h, protocol) for h in _selected(ws)],
+        exploration_scans=_scans_read(ws),
+    )
+
+
+def _scans_read(ws: Workspace) -> list[ExplorationScan]:
+    """Each scan of the exploration rows that was answered: what it read and how many pairs it
+    tested, with no estimate. The Platform keeps them in the project record."""
+    digest = ((ws.get("snapshot") or {}).get("split") or {}).get("mask_digest")
+    return [
+        ExplorationScan(
+            scan_id=scan["scan_id"],
+            op=scan["op"],
+            args_digest=scan["args_digest"],
+            rows_digest=digest,
+            rows=scan["rows"],
+            pairs_tested=scan["pairs_tested"],
+        )
+        for scan in ws.get(EXPLORATION_SCANS) or []
+        if scan.get("status") == "answered"
+    ]
 
 
 # -- evidence.json ----------------------------------------------------------------------------
@@ -222,20 +256,29 @@ def review_restrictions(ws: Workspace) -> list[str]:
         hits[entry["source"]] = hits.get(entry["source"], 0) + entry["hits"]
         queries[entry["source"]] = queries.get(entry["source"], 0) + 1
     failed = failed_sources(log)
-    limited = failed_sources(log, rate_limited=True)
+    external = failed_sources(log, rate_limited=True)
+    unsent = unsent_sources(log)
+    limited = {s: len(external.get(s, [])) - len(unsent.get(s, [])) for s in hits}
     searched = [
         f"{source} returned {hits[source]} records for {queries[source]} queries"
         + (f", {len(failed[source])} of them failed" if source in failed else "")
         + (
-            f" (the source answered HTTP {RATE_LIMIT}, a rate limit, for {len(limited[source])} "
+            f" (the source answered HTTP {RATE_LIMIT}, a rate limit, for {limited[source]} "
             "of them: an external gap of the search, so fewer sources answered)"
-            if source in limited
+            if limited[source]
+            else ""
+        )
+        + (
+            f" ({len(unsent[source])} of them were never sent, because the client had stopped "
+            "asking this source after its rate limits)"
+            if source in unsent
             else ""
         )
         for source in sorted(hits)
     ]
     protocol = _protocol(ws)
     unsearched = sorted(set(protocol.sources) - set(hits)) if protocol else []
+    unnamed = sorted(set(hits) - set(protocol.sources)) if protocol else []
     scopes = [c.get("scope", "abstract") for c in ws.get("cards") or []]
     restrictions = [
         "Rapid review: the methods of a systematic review were restricted to fit the time and "
@@ -248,6 +291,8 @@ def review_restrictions(ws: Workspace) -> list[str]:
         restrictions.append(
             "Named in the protocol but not searched: " + ", ".join(unsearched) + "."
         )
+    if unnamed:
+        restrictions.append("Searched but not named in the protocol: " + ", ".join(unnamed) + ".")
     restrictions.extend(agreement_restrictions(ws))
     return [*restrictions, *exposure_listing.record_lines(ws.get(EXPOSURE_LISTING) or [])]
 
@@ -287,6 +332,15 @@ def build_literature_base(ws: Workspace) -> LiteratureBase:
 # -- hypothesis_set.json ----------------------------------------------------------------------
 
 
+def _placed(ws: Workspace, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The cards as the evidence map counts them: without the effects judged unsupported or about
+    another construct."""
+    found = placed_effects(
+        [Card.model_validate(c) for c in cards], ws.get("quote_support"), ws.get(CONCEPT_MATCH)
+    )
+    return [c.model_dump(mode="json") for c in found]
+
+
 def prior_art_summary(
     cards: list[dict[str, Any]], appraisals: list[dict[str, Any]], exposure: str, outcome: str
 ) -> dict[str, Any] | None:
@@ -320,13 +374,16 @@ def _entry(
     primary: str,
     cards: list[dict[str, Any]],
     appraisals: list[dict[str, Any]],
+    family: int = 1,
 ) -> HypothesisEntry:
     variables = h["variables"]
     columns = [*variables["exposure"], *variables["outcome"], *variables["covariates"]]
+    cited = [c for c in cards if c["card_id"] in h["card_ids"]]
     return HypothesisEntry(
         id=h["id"],
         statement=h["statement"],
         claim_key=h["claim_key"],
+        pair_key=h.get("pair_key"),
         claim_type=h["claim_type"],
         primary=h["id"] == primary,
         draft_estimand=h["draft_estimand"],
@@ -338,22 +395,33 @@ def _entry(
         constructs=[c["concept"] for c in h["constructs"]],
         confounders=h["confounders"],
         prior_effect_range=h["prior_effect_range"],
-        literature_summary=literature_summary(cards, h["exposure"], h["outcome"], h["prediction"]),
+        sesoi_suggestion=h.get("sesoi_suggestion"),
+        literature_summary=(
+            literature_summary(
+                cited, h["exposure"], h["outcome"], h["prediction"], falling_is_good(ws, h)
+            )
+            if cited
+            else None
+        ),
         falsification=h["falsify"]["text"],
         contribution_type=h["contribution_type"],
         origin=Origin(h["origin"]),
         evidence_trail=h["evidence_trail"],
-        prior_art_summary=prior_art_summary(cards, appraisals, h["exposure"], h["outcome"]),
+        prior_art_summary=prior_art_summary(
+            _placed(ws, cards), appraisals, h["exposure"], h["outcome"]
+        ),
         basis=h.get("basis"),
         map_label=map_label(ws, h),
         mechanism=h.get("mechanism"),
+        exploration=ExplorationTrace(**h["exploration"]) if h.get("exploration") else None,
+        inquiry=inquiry_of(ws, h, family),
     )
 
 
 def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
-    """The selected set; when no valid selection exists, the best set the stage holds (see
-    ``handover_selection``), its failed checks recorded as gaps; ``None`` with no hypothesis."""
-    selection = ws.get("selected_set") if check_selected_set(ws).ok else handover_selection(ws)
+    """The set of ``_handed_over``, its failed checks recorded as gaps; ``None`` with no
+    hypothesis."""
+    selection = _handed_over(ws)
     if selection is None:
         return None
     by_id = {h["id"]: h for h in ws.get("hypotheses") or []}
@@ -364,7 +432,14 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
         version=1,
         pinned={**_pinned(ws), base.id: content_hash(base)},
         hypotheses=[
-            _entry(ws, by_id[i], selection["primary"], ws.get("cards") or [], appraisals)
+            _entry(
+                ws,
+                by_id[i],
+                selection["primary"],
+                ws.get("cards") or [],
+                appraisals,
+                len(selection["ids"]),
+            )
             for i in selection["ids"]
         ],
         not_studied=list(selection.get("not_studied") or []),

@@ -1,10 +1,18 @@
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from logos_engine.harness import Actor, Workspace, bound_workspace
 from pydantic import ValidationError
 
-from logos_hypothesis.evidence.protocol import check_protocol, protocol_tools
+from logos_hypothesis.evidence.protocol import (
+    PROTOCOL_DRAFT,
+    WriteProtocolArgs,
+    check_protocol,
+    draft_first_protocol,
+    protocol_call,
+    protocol_tools,
+)
 from logos_hypothesis.settings import HypothesisSettings
 
 SNAPSHOT = {"dictionary": [{"column": "AIUsage"}, {"column": "JobSat"}]}
@@ -49,6 +57,62 @@ class Run:
         tool = self.tools[name]
         with bound_workspace(self.ws):
             return tool.run(self.ctx, tool.args(**args))
+
+
+def test_the_drafted_protocol_is_written_then_locked_and_an_amendment_is_left_to_the_agent() -> (
+    None
+):
+    run = Run()
+    assert protocol_call(run.ws) is None  # control: no call before the model has answered
+    run.ws.put(PROTOCOL_DRAFT, _args(), Actor.agent)
+    name, args = protocol_call(run.ws)
+    assert name == "write_protocol" and args.question == _args()["question"]
+    assert run.call("write_protocol", **_args())["ok"]
+    assert protocol_call(run.ws)[0] == "lock_protocol"
+    assert run.call("lock_protocol")["ok"]
+    assert protocol_call(run.ws) is None
+    assert run.call("write_protocol", **_args())["version"] == 2
+    assert protocol_call(run.ws) is None
+
+
+def _answered(monkeypatch: pytest.MonkeyPatch, output: Any) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+
+    def fake(_ctx: Any, name: str, **kw: Any) -> Any:
+        calls.append({"name": name, **kw})
+        return SimpleNamespace(output=output)
+
+    monkeypatch.setattr("logos_hypothesis.evidence.protocol.run_call_blocking", fake)
+    return calls
+
+
+def test_one_call_stores_the_draft_and_a_resumed_run_makes_no_second(monkeypatch) -> None:
+    run = Run()
+    calls = _answered(monkeypatch, WriteProtocolArgs.model_validate(_args()))
+    draft_first_protocol(run.ctx, run.ws, "the rules")  # type: ignore[arg-type]
+    assert run.ws.get(PROTOCOL_DRAFT)["question"] == _args()["question"]
+    assert calls[0]["system"] == "the rules"
+    assert calls[0]["task"]["snapshot"]["dictionary"]  # the table it may name columns from
+    draft_first_protocol(run.ctx, run.ws, "the rules")  # type: ignore[arg-type]
+    assert len(calls) == 1
+
+
+def test_a_call_without_an_answer_leaves_no_draft_for_the_agent_task(monkeypatch) -> None:
+    run = Run()
+    _answered(monkeypatch, None)
+    draft_first_protocol(run.ctx, run.ws, "the rules")  # type: ignore[arg-type]
+    assert run.ws.get(PROTOCOL_DRAFT) is None
+    assert protocol_call(run.ws) is None
+
+
+def test_a_failed_model_call_leaves_the_item_to_its_agent_task(monkeypatch) -> None:
+    def fails(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("the gateway is down")
+
+    monkeypatch.setattr("logos_hypothesis.evidence.protocol.run_call_blocking", fails)
+    run = Run()
+    draft_first_protocol(run.ctx, run.ws, "the rules")  # type: ignore[arg-type]
+    assert run.ws.get(PROTOCOL_DRAFT) is None
 
 
 def test_versions_increase_and_lock_keeps_the_version() -> None:
@@ -101,7 +165,7 @@ def test_columns_without_a_dataset_are_refused() -> None:
 
 
 def test_the_search_strings_are_composed_from_the_concepts_in_a_fixed_order() -> None:
-    run = Run()
+    run = Run({"dictionary": [*SNAPSHOT["dictionary"], {"column": "Pay"}]})
     args = _args(
         exposures=[
             {"key": "ai_use", "label": "AI use", "columns": ["AIUsage"], "terms": ["copilot"]}
@@ -113,7 +177,7 @@ def test_the_search_strings_are_composed_from_the_concepts_in_a_fixed_order() ->
                 "columns": ["JobSat"],
                 "terms": ["morale"],
             },
-            {"key": "pay", "label": "Pay", "columns": ["JobSat"]},
+            {"key": "pay", "label": "Pay", "columns": ["Pay"]},
         ],
     )
     expected = [
@@ -181,6 +245,24 @@ def test_repeated_concept_key_across_exposures_and_outcomes_is_refused() -> None
     assert "ai_use" in run.call("write_protocol", **bad)["error"]
 
 
+def test_a_column_in_two_concepts_is_refused_and_named() -> None:
+    two = [
+        {"key": "ai_use", "label": "AI use", "columns": ["AIUsage"]},
+        {"key": "ai_trust", "label": "AI trust", "columns": ["AIUsage"]},
+    ]
+    error = Run().call("write_protocol", **_args(exposures=two))["error"]
+    assert "AIUsage" in error and "at most one concept" in error
+
+
+def test_a_column_that_is_both_an_exposure_and_an_outcome_is_refused() -> None:
+    both = [{"key": "job_sat", "label": "Job satisfaction", "columns": ["AIUsage"]}]
+    assert "AIUsage" in Run().call("write_protocol", **_args(outcomes=both))["error"]
+
+
+def test_positive_control_each_column_in_one_concept_is_accepted() -> None:
+    assert Run().call("write_protocol", **_args())["version"] == 1
+
+
 def test_source_outside_the_enabled_literature_sources_is_refused() -> None:
     run = Run()
     result = run.call("write_protocol", **_args(sources=["scopus"]))
@@ -208,6 +290,36 @@ def test_an_amendment_after_screening_without_a_reason_is_refused(reason: str) -
     result = run.call("write_protocol", **_args(inclusion=["any study"], amendment_reason=reason))
     assert "amendment_reason" in result["error"]
     assert run.ws.get("protocol")["version"] == 1
+
+
+@pytest.mark.parametrize(
+    ("exposures", "named"),
+    [
+        ([{"key": "ai", "label": "AI use", "columns": ["AIUsage"]}], "ai_use is gone"),
+        ([{"key": "ai_use", "label": "AI use", "columns": []}], "ai_use lost the columns AIUsage"),
+    ],
+)
+def test_an_amendment_that_renames_a_concept_or_drops_its_column_is_refused(
+    exposures: list[dict[str, Any]], named: str
+) -> None:
+    run = Run()
+    run.call("write_protocol", **_args())
+    run.ws.put("screening", [{"record_id": "p-1"}], Actor.agent)
+    result = run.call("write_protocol", **_args(exposures=exposures, amendment_reason="a round"))
+    assert named in result["error"]
+    assert run.ws.get("protocol")["version"] == 1
+
+
+def test_positive_control_an_amendment_that_adds_a_term_and_a_concept_is_accepted() -> None:
+    run = Run()
+    run.call("write_protocol", **_args())
+    run.ws.put("screening", [{"record_id": "p-1"}], Actor.agent)
+    more = [
+        {"key": "ai_use", "label": "AI use", "terms": ["AI assistant"], "columns": ["AIUsage"]},
+        {"key": "remote", "label": "Remote work"},
+    ]
+    result = run.call("write_protocol", **_args(exposures=more, amendment_reason="a round"))
+    assert result["version"] == 2
 
 
 def test_the_first_version_needs_no_reason() -> None:

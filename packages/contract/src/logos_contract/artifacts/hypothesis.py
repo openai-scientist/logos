@@ -22,6 +22,7 @@ __all__ = [
     "Quantity",
     "Construct",
     "Falsify",
+    "ExplorationScan",
     "Hypothesis",
     "NoveltyLog",
     "HypothesisVariables",
@@ -109,7 +110,7 @@ class Hypothesis(_Open):
     claim_type: Literal["association", "causal", "prediction"] = "association"
     confounders: list[str] = Field(default_factory=list)  # variables of the card
     constructs: list[Construct] = Field(default_factory=list)
-    origin: Literal["literature", "data", "student"] = "literature"
+    origin: Literal["literature", "data", "student", "user", "model"] = "literature"
     pattern_ids: list[str] = Field(default_factory=list)  # Pattern.pattern_id values, origin "data"
     # why a claim already tested as not supported or trivial is proposed again
     new_reason: str | None = None
@@ -120,11 +121,33 @@ class Hypothesis(_Open):
     basis: HypothesisBasis | None = Field(default=None, exclude_if=lambda value: value is None)
     map_label: MapLabel | None = Field(default=None, exclude_if=lambda value: value is None)
     mechanism: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Set when the claim goes above what the dataset stage says its pair can carry: the stage
+    # keeps the hypothesis, retained but not testable with current evidence, and no selection
+    # holds it. The text says why.
+    not_testable: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class ExplorationScan(ContractModel):
+    """One scan of the exploration rows that the stage ran: which operation, on which rows, with
+    which arguments (by digest), and how many pairs it tested. It holds no estimate. The project
+    record keeps it so a later run counts the scan among the tests tried on the same rows."""
+
+    scan_id: str = Field(min_length=1)
+    op: str = Field(min_length=1)
+    args_digest: str = Field(min_length=1)  # SHA-256 of the arguments of the operation
+    #: The split digest of the rows the scan read; None when the snapshot names none.
+    rows_digest: str | None = None
+    rows: int = Field(ge=0)
+    pairs_tested: int = Field(ge=0)
 
 
 class HypothesesArtifact(_Open):
     #: Empty when the stage ended without a hypothesis; the artifact's gaps then say why.
     hypotheses: list[Hypothesis]
+    #: The scans of the exploration rows the stage read; left out when there were none.
+    exploration_scans: list[ExplorationScan] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     # directions that need a public dataset outside the run, for a later run
     next_run_directions: list[NextRunDirection] = Field(default_factory=list)
 

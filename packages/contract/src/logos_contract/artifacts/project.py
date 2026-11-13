@@ -6,9 +6,9 @@ record, and the stage reads it through the read-only tools ``project_brief`` and
 interval or a p value, and it holds a verdict word or a grade only for a record made on another
 dataset snapshot than the one of the viewing run."""
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from logos_contract.base import PROJECT_VIEWS, ContractModel
 
@@ -84,8 +84,19 @@ class TriedCount(ContractModel):
     snapshot_sha256: str
     rows: str | None = None
     procedure: str
+    #: The tests tried: a screen of 46 pairs counts 46, a scan for subgroups counts 1.
     count: int = Field(ge=1)
+    #: The procedures run: each screen or scan counts 1, however many tests it held, and a
+    #: deterministic repeat of one counts once. A ledger without it counts a procedure per test.
+    procedures: int = Field(ge=1)
     run_ids: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _procedures_default_to_the_tests(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "procedures" not in data and "count" in data:
+            return {**data, "procedures": data["count"]}
+        return data
 
 
 class ProjectViews(ContractModel):

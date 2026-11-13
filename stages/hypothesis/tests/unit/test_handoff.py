@@ -59,7 +59,12 @@ SNAPSHOT = {
     "id": "snap",
     "version": 1,
     "fitness": "fit",
-    "dictionary": [{"column": c} for c in ("RemoteWork", "JobSat", "Pay", "Age")],
+    "dictionary": [
+        {"column": "RemoteWork"},
+        {"column": "JobSat"},
+        {"column": "Pay"},
+        {"column": "Age", "role": "covariate"},
+    ],
 }
 
 
@@ -86,6 +91,7 @@ def _effect(outcome: str, direction: str) -> Effect:
         measure="correlation",
         direction=direction,
         quote="were related",
+        exposure_column="RemoteWork",
     )
 
 
@@ -144,7 +150,6 @@ def workspace(snapshot: dict | None = SNAPSHOT) -> Workspace:
     put("appraisals", [a.model_dump(mode="json") for a in APPRAISALS], Actor.code)
     evidence_map = build_map(PROTOCOL, CARDS, APPRAISALS, snapshot)
     put("evidence_map", evidence_map.model_dump(mode="json"), Actor.code)
-    put("pooled_priors", [], Actor.code)
     return ws
 
 
@@ -163,7 +168,6 @@ def args(**over: Any) -> ProposeArgs:
             "summary_measure": "mean difference",
         },
         "prediction": "> 0",
-        "falsify": {"text": "a difference below zero", "zone": [None, 0.0], "unit": "points"},
         "confounders": [{"name": "age", "card_ids": ["card-p-1"]}],
         "constructs": [{"concept": "work setting", "variable": "RemoteWork", "fit": "direct"}],
     }
@@ -179,6 +183,7 @@ def with_hypotheses(ws: Workspace) -> Workspace:
         card_ids=[],
         prediction="!= 0",
         variables={"exposure": ["RemoteWork"], "outcome": ["Pay"], "covariates": []},
+        confounders=[{"name": "age", "column": "Age"}],
         constructs=[],
     )
     assert "id" in record_hypothesis(ws, other, Actor.user), "the cell must be testable"
@@ -204,19 +209,30 @@ def test_the_primary_artifact_maps_field_by_field_and_validates():
         "Outcome: job satisfaction. Summary measure: mean difference."
     )
     assert first.variables is not None and first.variables.covariates == ["Age"]
-    assert first.falsify.zone == [None, 0.0] and first.falsify.unit == "points"
+    assert first.falsify.zone == [None, 0.0]
+    assert first.falsify.unit == "the unit of the effect set at design"
     assert first.evidence_refs == ["card-p-1", "card-p-2"]
     assert first.confounders == ["age"]
     assert [(c.concept, c.variable, c.fit) for c in first.constructs] == [
         ("work setting", "RemoteWork", "direct")
     ]
     assert (first.origin, first.new_reason) == ("literature", None)
-    assert (other.origin, other.new_reason) == ("literature", "proposed by the researcher")
+    assert (other.origin, other.new_reason) == ("user", "proposed by the researcher")
 
 
 def test_the_selection_decides_which_hypotheses_are_published_and_in_which_order():
     ws = selected(with_hypotheses(workspace()), ["H2", "H1"], "H1")
     assert [h.id for h in build_hypotheses(ws).hypotheses] == ["H2", "H1"]
+
+
+def test_both_hand_offs_publish_the_same_set_when_the_selection_is_not_valid():
+    ws = selected(with_hypotheses(workspace()), ["H2", "gone"], "gone")
+    assert not check_selected_set(ws).ok  # the selection names an id that does not exist
+    hypothesis_set = build_hypothesis_set(ws)
+    assert hypothesis_set is not None
+    published = [h.id for h in hypothesis_set.hypotheses]
+    assert [h.id for h in build_hypotheses(ws).hypotheses] == published
+    assert "gone" not in published
 
 
 def test_every_proposed_hypothesis_is_published_before_a_selection():
@@ -298,7 +314,6 @@ def test_the_published_map_states_that_the_review_is_restricted_and_which_source
     assert "openalex returned 4 records for 1 queries" in text
     assert "arxiv returned 0 records for 1 queries, 1 of them failed" in text
     assert base.prisma_flow["identified_by_source"] == {"openalex": 4, "arxiv": 0}
-    assert base.pooled_priors == []
 
 
 def test_the_restrictions_name_a_protocol_source_that_was_never_searched():
@@ -307,6 +322,35 @@ def test_the_restrictions_name_a_protocol_source_that_was_never_searched():
     ws.put("protocol", protocol.model_dump(mode="json"), Actor.code)
     text = " ".join(build_literature_base(ws).evidence_map["restrictions"])
     assert "not searched: semantic_scholar" in text
+
+
+def test_the_restrictions_name_a_searched_source_the_protocol_does_not():
+    ws = workspace()  # the protocol names openalex only; the log holds openalex
+    text = " ".join(build_literature_base(ws).evidence_map["restrictions"])
+    assert "not named in the protocol" not in text  # positive control: no line when both agree
+    entry = SearchEntry(round=1, query="q", source="arxiv", date="2026-01-01", hits=1)
+    ws.put("search_log", [*ws.get("search_log"), entry.model_dump(mode="json")], Actor.code)
+    text = " ".join(build_literature_base(ws).evidence_map["restrictions"])
+    assert "Searched but not named in the protocol: arxiv" in text
+
+
+def test_a_rate_limit_answered_and_a_query_never_sent_are_counted_apart():
+    ws = workspace()
+    errors = {
+        "a": "'a': semantic_scholar: HTTP 429 (rate limited); circuit breaker opened",
+        "b": "'b': semantic_scholar: circuit breaker open",
+        "c": "'c': semantic_scholar: circuit breaker open",
+    }
+    log = [
+        SearchEntry(
+            round=1, query=q, source="semantic_scholar", date="2026-01-01", hits=0, error=e
+        ).model_dump(mode="json")
+        for q, e in errors.items()
+    ]
+    ws.put("search_log", log, Actor.code)
+    text = " ".join(build_literature_base(ws).evidence_map["restrictions"])
+    assert "answered HTTP 429, a rate limit, for 1 of them" in text
+    assert "2 of them were never sent" in text
 
 
 def test_a_review_without_a_map_still_states_its_restrictions():
@@ -353,10 +397,13 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     first, other = result.hypotheses
     assert (first.primary, other.primary) == (False, True)
     assert first.claim_key == "remote|satisfaction|>0"
+    assert first.pair_key == "remotework|jobsat"
     assert first.variables == ["RemoteWork", "JobSat", "Age"]
     assert first.exposure == ["RemoteWork"] and first.outcome == ["JobSat"]
     assert first.covariates == ["Age"] and first.prediction == "> 0"
-    assert first.constructs == ["work setting"] and first.falsification == "a difference below zero"
+    assert first.constructs == ["work setting"]
+    assert "RemoteWork" in first.falsification and "JobSat" in first.falsification
+    assert first.sesoi_suggestion["value"] is None and first.sesoi_suggestion["limitation"]
     assert (
         first.contribution_type.value == "conflict_resolution"
         and first.origin.value == "literature"
@@ -368,6 +415,46 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     base = build_literature_base(ws)
     assert result.pinned == {"snap": content_hash(DatasetSnapshot.model_validate(SNAPSHOT)),
                              base.id: content_hash(base)}  # fmt: skip
+
+
+def _record_cited_and_uncited(ws: Workspace) -> None:
+    assert "id" in record_hypothesis(ws, args(card_ids=["card-p-1"]))
+    other = args(
+        statement="Remote developers earn more.",
+        outcome="pay",
+        card_ids=[],
+        prediction="!= 0",
+        variables={"exposure": ["RemoteWork"], "outcome": ["Pay"], "covariates": []},
+        confounders=[{"name": "age", "column": "Age"}],
+        constructs=[],
+    )
+    assert "id" in record_hypothesis(ws, other, Actor.user)
+
+
+def test_the_literature_summary_rests_on_the_cards_the_hypothesis_cites():
+    ws = workspace()
+    _record_cited_and_uncited(ws)
+    result = build_hypothesis_set(ws)
+    assert result is not None
+    cited, uncited = result.hypotheses
+    assert cited.literature_summary is not None
+    # card-p-2 reports the same pair and is not cited, so it is not counted
+    assert cited.literature_summary["card_ids"] == ["card-p-1"]
+    assert cited.literature_summary["counts"]["negative"] == 0
+    assert uncited.literature_summary is None
+
+
+def test_the_literature_summary_reads_the_prediction_the_way_the_cell_of_the_hypothesis_does():
+    ws = workspace()
+    _record_cited_and_uncited(ws)
+    share = "share_in_planned_direction"
+    before = build_hypothesis_set(ws).hypotheses[0].literature_summary
+    assert before[share] == 1.0  # control: where a rise is good, a predicted rise agrees
+    evidence_map = ws.get("evidence_map")
+    for cell in evidence_map["cells"]:
+        cell["falling_is_good"] = True
+    ws.put("evidence_map", evidence_map, Actor.code)
+    assert build_hypothesis_set(ws).hypotheses[0].literature_summary[share] == 0.0
 
 
 def test_an_entry_carries_the_prior_art_counted_from_its_cards_and_appraisals():
@@ -385,6 +472,25 @@ def test_an_entry_carries_the_prior_art_counted_from_its_cards_and_appraisals():
     }
     assert other.prior_art_summary is None
     assert "prior_art_summary" not in other.model_dump(mode="json")
+
+
+def test_the_prior_art_counts_no_study_whose_effect_the_support_check_judged_no():
+    ws = with_hypotheses(workspace())
+    judged = [
+        {
+            "card_id": c["card_id"],
+            "checked": True,
+            "effects": [
+                {"effect": n, "verdict": "no", "reason": "x"}
+                for n in range(1, len(c["effects"]) + 1)
+            ],
+        }
+        for c in ws.get("cards")
+    ]
+    ws.put("quote_support", judged, Actor.code)
+    result = build_hypothesis_set(selected(ws, ["H1", "H2"], "H2"))
+    assert result is not None
+    assert result.hypotheses[0].prior_art_summary is None
 
 
 def test_an_entry_of_the_set_keeps_the_id_of_the_stored_hypothesis():

@@ -647,6 +647,37 @@ def test_the_firewall_refuses_a_negative_or_a_foreign_entry_in_an_exposure_scan_
         check(fake(unnamed), one_call_request(), NAMES_SCAN)
 
 
+def _scan_ask(sha256: str, *parts: str) -> TableAsk:
+    rows = {
+        "seed_sha256": sha256,
+        "fractions": {"exploration": 0.5, "confirmation": 0.5},
+        "parts": list(parts),
+    }
+    args = {"outcomes": ["y"], "exposures": ["age"], "min_rows": 3, "min_cell": 1, "rows": rows}
+    return TableAsk(filename=FILENAME, calls=[TableCall(op="exposure_scan", args=args)])
+
+
+def test_a_table_job_scans_the_exploration_rows_before_unseal_past_the_firewall(dataset):
+    path, sha256, _ = dataset
+    request = make_request(sha256, _scan_ask(sha256, "exploration"))
+    result, names = table(request, path)
+    (found,) = result.table
+    assert set(found["exposure_scan"]) == {"tests", "skipped", "n_rows"}
+    assert 0 < found["exposure_scan"]["n_rows"] < len(read_dataset(path, FILENAME, 10**9).frame)
+    assert [t["exposure"] for t in found["exposure_scan"]["tests"]] == ["age"]
+    assert check(result, request, names) == result
+
+
+def test_a_table_job_refuses_a_scan_of_the_confirmation_rows_even_after_unseal(dataset):
+    path, sha256, _ = dataset
+    ask = _scan_ask(sha256, "confirmation")
+    result, _ = table(make_request(sha256, ask), path)
+    assert result.table == [{"error": REFUSED_BEFORE_UNSEAL}]
+    unsealed = ask.model_copy(update={"unsealed": True})
+    result, _ = table(make_request(sha256, unsealed), path)
+    assert result.table == [{"exposure_scan": {"reason": "exploration_rows_only"}}]
+
+
 def test_before_unseal_a_call_reading_the_outcome_with_the_exposure_is_refused(dataset):
     path, sha256, _ = dataset
     leakage = TableCall(op="leakage", args={"outcome": "y", "threshold": 0.5})

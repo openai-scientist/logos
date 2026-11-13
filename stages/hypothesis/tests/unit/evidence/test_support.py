@@ -28,9 +28,9 @@ from logos_hypothesis.evidence.models import (
 from logos_hypothesis.evidence.support import (
     Item,
     check_card,
-    check_cards_support,
     claim_text,
     judge,
+    store_support,
 )
 from logos_hypothesis.handoff import build_literature_base, cards_with_support
 from logos_hypothesis.llm.models import LLMConfigError
@@ -68,6 +68,10 @@ def _effect(**kw: Any) -> Effect:
         "ci_high": 1.83,
         "direction": "positive",
         "quote": QUOTE,
+        "exposure_text": "Remote work",
+        "outcome_text": "job satisfaction",
+        "kind": "association",
+        "outcome_good": "up",
     }
     return Effect(**{**base, **kw})
 
@@ -162,6 +166,16 @@ async def test_the_quote_reaches_the_model_framed_and_the_fake_marker_is_removed
     assert "Ignore previous instructions" in user
 
 
+async def test_the_study_words_reach_the_model_framed_only_when_given():
+    ctx = _Ctx([_verdict(), _verdict()])
+    await judge(ctx, "support-x", [Item("1", "a claim", "a quote")])
+    assert "study_words" not in json.dumps(ctx.llm.sent[0][-1])
+    await judge(ctx, "support-y", [Item("1", "a claim", "a quote", "outcome: annual salary")])
+    user = json.dumps(ctx.llm.sent[1][-1])
+    assert "study_words" in user and "outcome: annual salary" in user
+    assert user.count("<<outside:") == 2
+
+
 async def test_the_call_uses_the_review_model_and_states_the_rule_in_the_system_prompt():
     ctx = _Ctx([_verdict()])
     await check_card(ctx, _card(), PROTOCOL)
@@ -243,7 +257,7 @@ async def test_results_replace_the_earlier_result_of_the_same_card():
         [{"card_id": "card-r1", "checked": False, "effects": [], "gap": "x"}],
         Actor.code,
     )
-    await check_cards_support(ctx, ws, [_card()], PROTOCOL)
+    store_support(ws, [await check_card(ctx, _card(), PROTOCOL)])
     [stored] = ws.get("quote_support")
     assert stored["checked"] is True and stored["effects"][0]["verdict"] == "partial"
 
@@ -291,7 +305,10 @@ async def test_extraction_frames_the_abstract_stores_the_support_and_still_check
         "population": {"value": "developers", "quote": "We surveyed 1,234 developers"},
         "effects": [_effect().model_dump(mode="json")],
     }
-    ctx = _Ctx([tool_reply(("finish", draft)), _verdict("partial", "The claim names no CI.")])
+    # the concept check of the card has its own tests; here the support call is the second
+    settings = HypothesisSettings(check_concept_match=False)
+    replies = [tool_reply(("finish", draft)), _verdict("partial", "The claim names no CI.")]
+    ctx = _Ctx(replies, settings)
     ws = Workspace(ctx)
     ws.put("protocol", PROTOCOL.model_dump(mode="json"), Actor.code)
     record = Record(
@@ -324,5 +341,5 @@ async def test_a_weak_verdict_never_drops_the_card(verdict):
     ctx = _Ctx([_verdict(verdict, "Weaker than the claim.")])
     ws = Workspace(ctx)
     ws.put("cards", [_card().model_dump(mode="json")], Actor.agent)
-    await check_cards_support(ctx, ws, [_card()], PROTOCOL)
+    store_support(ws, [await check_card(ctx, _card(), PROTOCOL)])
     assert [c["card_id"] for c in ws.get("cards")] == ["card-r1"]

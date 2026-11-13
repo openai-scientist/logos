@@ -11,8 +11,10 @@ from logos_engine.harness import Actor, Workspace, bound_workspace
 from logos_engine.host import claim
 from logos_engine.testing import tool_reply
 
+from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.appraisal import (
     APPRAISE,
+    APPRAISE_PROGRESS,
     appraisal_tools,
     check_appraisal,
 )
@@ -70,6 +72,7 @@ class _Ctx:
         self.usage = UsageMeter(budget=self.budget)
         self.settings = HypothesisSettings(screening_batch=batch)
         self.writes: dict[str, Any] = {}
+        self.events: list[tuple[str, dict[str, Any]]] = []
         self._keys: dict[str, int] = {}
         self._lock = threading.Lock()
 
@@ -92,8 +95,8 @@ class _Ctx:
     def write(self, name: str, value: Any) -> None:
         self.writes[name] = value
 
-    def emit(self, *_: Any, **__: Any) -> None:
-        return None
+    def emit(self, kind: str, payload: dict[str, Any], **_: Any) -> None:
+        self.events.append((kind, payload))
 
 
 def _workspace(ctx: _Ctx, n: int = 3) -> Workspace:
@@ -125,6 +128,10 @@ async def test_appraisal_calls_once_per_batch_and_stores_every_appraisal():
     assert [a["card_id"] for a in ws.get("appraisals")] == ["card-r1", "card-r2", "card-r3"]
     assert all(a["label"] == "rapid appraisal" for a in ws.get("appraisals"))
     assert check_appraisal(ws).ok
+    # each batch that ends tells the researcher how far the appraisal is
+    progress = [p for kind, p in ctx.events if kind == APPRAISE_PROGRESS]
+    assert [(p["done"], p["total"]) for p in progress] == [(2, 3), (3, 3)]
+    assert APPRAISE_PROGRESS in build_spec().activity_types
 
 
 async def test_appraisal_shows_the_protocol_population_to_the_model():
@@ -265,3 +272,51 @@ async def test_appraisal_shows_the_quotes_of_a_card_framed():
     shown = json.dumps(ctx.llm.sent[0][-1])
     assert shown.count("<<outside:") == 1 and shown.count("<<end:") == 1
     assert "[marker removed]" in shown
+
+
+async def test_code_removes_the_appraisal_of_a_card_that_is_gone_with_no_model_call():
+    from logos_hypothesis.evidence.appraisal import appraise_call
+
+    ctx = _Ctx([])
+    ws = _workspace(ctx, n=1)
+    ws.put("appraisals", [_appraisal("card-r1"), _appraisal("card-r8")], Actor.agent)
+    assert appraise_call(ws) is not None
+    result = await _run_tool(ctx, ws)
+    assert result == {"appraised": [], "failed": []}
+    assert ctx.llm.calls == 0
+    assert [a["card_id"] for a in ws.get("appraisals")] == ["card-r1"]
+    assert check_appraisal(ws).ok
+    assert appraise_call(ws) is None
+
+
+async def test_a_review_with_no_record_included_stores_empty_cards_and_builds_the_map(
+    monkeypatch,
+):
+    from logos_engine.harness import CheckResult
+
+    from logos_hypothesis import engine
+    from logos_hypothesis.evidence.appraisal import appraise_call
+    from logos_hypothesis.evidence.cards import card_tools
+    from logos_hypothesis.evidence.evidence_map import build_map_call
+
+    ctx = _Ctx([])
+    ws = Workspace(ctx)  # type: ignore[arg-type]
+    ws.put("protocol", PROTOCOL.model_dump(mode="json"), Actor.agent)
+    ws.put("search_log", [{"round": 1, "query": "remote work", "source": "openalex"}], Actor.agent)
+    ws.put("screening", [], Actor.agent)
+    # positive control: while the search can still run a round, code stores nothing
+    monkeypatch.setattr(engine, "_stopping", lambda _ws: CheckResult(False, "a round is free"))
+    assert engine._cards_by_code(ws) is None
+    ended = CheckResult(False, "no round can run", not_applicable=True)
+    monkeypatch.setattr(engine, "_stopping", lambda _ws: ended)
+    name, args = engine._cards_by_code(ws)
+    tool = card_tools()[0].tool
+    with bound_workspace(ws):
+        await tool.run(ctx, args)
+    assert ws.get("cards") == [] and ctx.llm.calls == 0
+    assert engine._cards_by_code(ws) is None
+    assert appraise_call(ws) is not None
+    await _run_tool(ctx, ws)
+    assert ws.get("appraisals") == [] and check_appraisal(ws).ok
+    assert appraise_call(ws) is None
+    assert build_map_call(ws) is not None

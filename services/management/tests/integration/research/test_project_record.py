@@ -7,7 +7,13 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
-from logos_contract import EvidenceRecord, EvidenceRecords, Inputs, Intent
+from logos_contract import (
+    HYPOTHESIS_HYPOTHESES,
+    EvidenceRecord,
+    EvidenceRecords,
+    Inputs,
+    Intent,
+)
 from logos_contract.artifacts import PROJECT_VIEWS, ProjectViews
 from logos_contract.handoff import (
     HANDOFF_SCHEMAS,
@@ -602,3 +608,78 @@ async def test_a_closed_run_with_no_verdict_and_no_candidate_proposes_nothing(wo
 
     assert views is not None and next_research_lines(views) == []
     assert not [r for r in await records_of(db, first) if r.kind == "proposal"]
+
+
+async def hypothesis_stage(harness, db, run, scans):
+    """A completed hypothesis stage run whose primary artifact lists ``scans``."""
+    stage = StageRun(
+        research_run_id=run.id,
+        stage_key="hypothesis",
+        engine_key="hypothesis",
+        status="COMPLETED",
+        finished_at=datetime.now(UTC),
+    )
+    db.add(stage)
+    await db.flush()
+    body = {"hypotheses": [], "exploration_scans": scans}
+    await publish_json(harness, db, run, stage, HYPOTHESIS_HYPOTHESES, body)
+    return stage
+
+
+def a_scan(digest: str, pairs: int = 12, rows_digest: str = LOCK_SPLIT) -> dict:
+    return {
+        "scan_id": "scan-1",
+        "op": "exposure_scan",
+        "args_digest": digest,
+        "rows_digest": rows_digest,
+        "rows": 300,
+        "pairs_tested": pairs,
+    }
+
+
+async def scan_records(db):
+    return [
+        r
+        for r in await records_of(db)
+        if r.kind == "test" and r.payload.get("test_kind") == "exposure_scan"
+    ]
+
+
+async def test_a_hypothesis_scan_enters_the_project_record_once_however_often_it_is_read(world):
+    harness, db, first, _second, _ = world
+    stage = await hypothesis_stage(harness, db, first, [a_scan("a" * 64)])
+    await sync_run_status(db, first, stage=stage)
+    await backfill_project(db, harness.app.state, first.project_id)
+    await db.flush()
+    (found,) = await scan_records(db)
+    assert found.payload["count"] == 12 and found.rows == LOCK_SPLIT
+    assert found.snapshot_sha256 == FIRST_SNAPSHOT and found.payload["stage_key"] == "hypothesis"
+
+    # the same scan again, in a second stage run: a deterministic repeat, one procedure
+    again = await hypothesis_stage(harness, db, first, [a_scan("a" * 64)])
+    await sync_run_status(db, first, stage=again)
+    await backfill_project(db, harness.app.state, first.project_id)
+    await db.flush()
+    assert len(await scan_records(db)) == 1
+    # positive control: a scan with other arguments is another procedure
+    other = await hypothesis_stage(harness, db, first, [a_scan("b" * 64, pairs=5)])
+    await sync_run_status(db, first, stage=other)
+    await backfill_project(db, harness.app.state, first.project_id)
+    await db.flush()
+    assert sorted(r.payload["count"] for r in await scan_records(db)) == [5, 12]
+
+
+async def test_the_scan_and_a_screen_are_counted_together_in_two_units_in_every_run(world):
+    harness, db, first, _second, _ = world
+    await seal(db, first, FIRST_SNAPSHOT)
+    stage = await hypothesis_stage(harness, db, first, [a_scan("a" * 64)])
+    await sync_run_status(db, first, stage=stage)
+    execution = await execution_stage(harness, db, first, screen_tests=46, lock=LOCK_SPLIT)
+    await sync_run_status(db, first, stage=execution)
+    await backfill_project(db, harness.app.state, first.project_id)
+    await db.flush()
+
+    views = await build_project_views(db, harness.app.state, first)
+    (screens,) = [t for t in views.tried if t.procedure == "exposure_scan"]
+    assert (screens.rows, screens.count, screens.procedures) == (LOCK_SPLIT, 58, 2)
+    assert "58 exposure_scan tests in 2 procedures" in views.brief

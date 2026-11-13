@@ -18,9 +18,10 @@ from logos_engine.harness import (
 from logos_engine.harness.journal import HarnessState, Journal
 from logos_engine.testing import ProbeCtx, tool_reply
 
-from logos_hypothesis.engine import CONTRACT, OUTCOMES
+from logos_hypothesis.engine import CONTRACT, OUTCOMES, build_spec
 from logos_hypothesis.evidence.models import ExclusionReason, Prisma
 from logos_hypothesis.evidence.search import (
+    SEARCH_PROGRESS,
     build_prisma,
     check_prisma,
     check_search_log,
@@ -29,21 +30,34 @@ from logos_hypothesis.evidence.search import (
     refuse_early_give_up,
     search_limit,
     search_tools,
+    unsent_sources,
 )
 from logos_hypothesis.literature.models import Paper, SearchReport, SourceStats
 from logos_hypothesis.settings import HypothesisSettings
 
-PROTOCOL = {"version": 1, "locked": True, "year_min": 2010, "search_strings": ["q one", "q two"]}
+PROTOCOL = {
+    "version": 1,
+    "locked": True,
+    "year_min": 2010,
+    "search_strings": ["q one", "q two"],
+    "sources": ["openalex"],
+}
 
 
 class Ctx:
-    def __init__(self, spent: int = 0) -> None:
-        self.settings = HypothesisSettings(literature_max_results_per_query=7)
+    def __init__(self, spent: int = 0, progress_seconds: float = 20.0) -> None:
+        self.settings = HypothesisSettings(
+            literature_max_results_per_query=7, progress_seconds=progress_seconds
+        )
         self.writes: dict[str, Any] = {}
+        self.events: list[tuple[str, dict[str, Any]]] = []
         self.budget = TokenBudget(1000, name="stage", used=spent)
 
     def write(self, name: str, value: Any) -> None:
         self.writes[name] = value
+
+    def emit(self, kind: str, payload: dict[str, Any], **_: Any) -> None:
+        self.events.append((kind, payload))
 
 
 class FakeLiterature:
@@ -51,8 +65,12 @@ class FakeLiterature:
         self.reports = reports
         self.calls: list[dict[str, Any]] = []
 
-    async def search(self, queries: list[str], *, limit: int, year_min: int = 0) -> SearchReport:
-        self.calls.append({"queries": queries, "limit": limit, "year_min": year_min})
+    async def search(
+        self, queries: list[str], *, limit: int, year_min: int = 0, sources: Any = None
+    ) -> SearchReport:
+        self.calls.append(
+            {"queries": queries, "limit": limit, "year_min": year_min, "sources": sources}
+        )
         return self.reports[len(self.calls) - 1]
 
 
@@ -60,12 +78,18 @@ def _paper(title: str, doi: str = "") -> Paper:
     return Paper(paper_id="", title=title, doi=doi, abstract="abstract", year=2020)
 
 
-def _setup(reports: list[SearchReport], protocol: dict[str, Any] | None = PROTOCOL, spent: int = 0):
-    ctx = Ctx(spent)
+def _setup(
+    reports: list[SearchReport],
+    protocol: dict[str, Any] | None = PROTOCOL,
+    spent: int = 0,
+    ctx: Ctx | None = None,
+    literature: FakeLiterature | None = None,
+):
+    ctx = ctx or Ctx(spent)
     ws = Workspace(ctx)  # type: ignore[arg-type]
     if protocol is not None:
         ws.put("protocol", protocol, Actor.agent)
-    literature = FakeLiterature(reports)
+    literature = literature or FakeLiterature(reports)
     tool = search_tools(lambda _ctx: literature)[0].tool
 
     def call(**args: Any) -> dict[str, Any]:
@@ -73,6 +97,29 @@ def _setup(reports: list[SearchReport], protocol: dict[str, Any] | None = PROTOC
             return asyncio.run(tool.run(ctx, tool.args(**args)))
 
     return ws, literature, call
+
+
+class SlowLiterature(FakeLiterature):
+    async def search(self, queries: list[str], **kwargs: Any) -> SearchReport:
+        await asyncio.sleep(0.3)  # the sources answer slowly
+        return await super().search(queries, **kwargs)
+
+
+def test_a_slow_search_round_still_reports_that_it_goes_on() -> None:
+    report = SearchReport(papers=[_paper("Alpha study")], per_query={"q one": {"openalex": 1}})
+    fast = Ctx()
+    _, _, call = _setup([report], ctx=fast)
+    call(queries=["q one"])
+    # positive control: a quick round reports its start once
+    assert [k for k, _ in fast.events] == [SEARCH_PROGRESS]
+    slow = Ctx(progress_seconds=0.05)
+    _, _, call = _setup([report], ctx=slow, literature=SlowLiterature([report]))
+    assert call(queries=["q one"])["new_records"] == 1
+    beats = [p for kind, p in slow.events if kind == SEARCH_PROGRESS]
+    assert len(beats) >= 3 and all(
+        p == {"round": 1, "queries": 1, "sources": ["openalex"]} for p in beats
+    )
+    assert SEARCH_PROGRESS in build_spec().activity_types
 
 
 def test_two_rounds_dedup_across_rounds_and_count_prisma() -> None:
@@ -102,7 +149,12 @@ def test_two_rounds_dedup_across_rounds_and_count_prisma() -> None:
     assert second["round"] == 2
     assert second["new_records"] == 1
 
-    assert literature.calls[0] == {"queries": ["q one"], "limit": 7, "year_min": 2010}
+    assert literature.calls[0] == {
+        "queries": ["q one"],
+        "limit": 7,
+        "year_min": 2010,
+        "sources": {"q one": ["openalex"]},
+    }
     log = ws.get("search_log")
     assert {e["limit"] for e in log} == {7}
     assert [(e["round"], e["query"], e["source"], e["hits"]) for e in log] == [
@@ -362,7 +414,8 @@ def test_a_round_after_the_first_is_refused_once_the_stage_spent_its_search_shar
     ws, literature, call = _setup([empty] * 3, protocol, spent=450)
     assert "error" not in call(queries=["q one"])
     refused = call(queries=["q two"])
-    assert "more than 40% of its tokens" in refused["error"] and "cannot_repair" in refused["error"]
+    assert "more than 40% of its tokens" in refused["error"]
+    assert "gap of the review" in refused["error"]
     assert len(literature.calls) == 1
     _, literature, call = _setup([empty] * 3, protocol, spent=350)
     assert "error" not in call(queries=["q one"]) and "error" not in call(queries=["q two"])
@@ -443,10 +496,10 @@ async def test_a_stopping_rule_a_search_limit_keeps_unmet_ends_as_a_gap_with_no_
     max_rounds: int, spent: int, limit: str
 ) -> None:
     item, pipeline, journal = await _repair_stopping(max_rounds, spent)
-    assert item.state is ItemState.red and limit in item.reason
+    # no round can run, so no repair can meet the rule: it opens no task and the stage records it
+    assert item.state is ItemState.not_applicable and limit in item.reason
     assert not [i for i in pipeline.inbox() if i.kind is InboxKind.needs_you]
-    assert journal.state.limited == {"stopping": limit}
-    assert pipeline.entries()[-1].actor is Actor.code and limit in pipeline.entries()[-1].reason
+    assert journal.state.attempts == {} and pipeline.entries() == []
 
 
 async def test_a_stopping_rule_with_a_round_still_free_goes_to_the_researcher() -> None:
@@ -522,12 +575,40 @@ def test_a_source_that_failed_makes_the_search_log_red_and_a_clean_rerun_clears_
     clean = SearchReport(
         papers=[_paper("Alpha study")], per_query={"q one": {"openalex": 1, "arxiv": 2}}
     )
-    ws, _, call = _setup([_failed_arxiv(), clean])
+    ws, _, call = _setup([_failed_arxiv(), clean], {**PROTOCOL, "sources": ["openalex", "arxiv"]})
     call(queries=["q one"])
     got = check_search_log(ws)
     assert got.ok is False and "arxiv failed for 1 query" in got.reason
     call(queries=["q one"])
     assert check_search_log(ws).ok
+
+
+def test_a_round_asks_only_the_sources_the_protocol_names() -> None:
+    report = SearchReport(per_query={"q one": {"openalex": 0}})
+    _, literature, call = _setup([report], {**PROTOCOL, "sources": ["openalex"]})
+    call(queries=["q one"])
+    assert literature.calls[0]["sources"] == {"q one": ["openalex"]}
+
+
+def test_a_rerun_asks_only_the_source_that_failed() -> None:
+    clean = SearchReport(per_query={"q one": {"arxiv": 2}})
+    _, literature, call = _setup(
+        [_failed_arxiv(), clean], {**PROTOCOL, "sources": ["openalex", "arxiv"]}
+    )
+    call(queries=["q one"])
+    # positive control: the first round asks both sources
+    assert literature.calls[0]["sources"] == {"q one": ["openalex", "arxiv"]}
+    call(queries=["q one"])
+    assert literature.calls[1]["sources"] == {"q one": ["arxiv"]}
+
+
+def test_a_source_the_protocol_adds_later_is_asked_for_a_string_that_ran_before() -> None:
+    report = SearchReport(per_query={"q one": {"openalex": 0}})
+    ws, literature, call = _setup([report, report], {**PROTOCOL, "sources": ["openalex"]})
+    call(queries=["q one"])
+    ws.put("protocol", {**PROTOCOL, "sources": ["openalex", "arxiv"]}, Actor.agent)
+    call(queries=["q one"])
+    assert literature.calls[1]["sources"] == {"q one": ["arxiv"]}
 
 
 def test_a_round_whose_queries_all_ran_before_is_refused_and_a_new_string_is_not() -> None:
@@ -557,7 +638,8 @@ def _rate_limited() -> SearchReport:
 
 
 def test_a_source_that_answers_429_is_an_external_gap_and_not_an_item_to_repair() -> None:
-    ws, literature, call = _setup([_rate_limited()])
+    named = {**PROTOCOL, "sources": ["openalex", "semantic_scholar"]}
+    ws, literature, call = _setup([_rate_limited()], named)
     call(queries=["q one"])
     assert check_search_log(ws).ok
     assert failed_sources(ws.get("search_log"), rate_limited=True) == {
@@ -566,6 +648,25 @@ def test_a_source_that_answers_429_is_an_external_gap_and_not_an_item_to_repair(
     assert failed_sources(ws.get("search_log"), rate_limited=False) == {}
     assert "error" in call(queries=["q one"])  # asking the limited source again is refused
     assert len(literature.calls) == 1
+
+
+def test_a_query_the_client_never_sent_is_told_apart_from_a_rate_limit_answered() -> None:
+    def entry(query: str, error: str) -> dict[str, Any]:
+        return {"source": "semantic_scholar", "query": query, "error": error}
+
+    log = [
+        entry(
+            "answered",
+            "'answered': semantic_scholar: HTTP 429 (rate limited); circuit breaker opened",
+        ),
+        entry("never sent", "'never sent': semantic_scholar: circuit breaker open"),
+    ]
+    assert unsent_sources(log) == {"semantic_scholar": ["never sent"]}
+    # both stay external: neither is a failure code asks an agent to repair
+    assert failed_sources(log, rate_limited=True) == {
+        "semantic_scholar": ["answered", "never sent"]
+    }
+    assert failed_sources(log, rate_limited=False) == {}
 
 
 def test_a_true_zero_without_an_error_keeps_the_search_log_green() -> None:

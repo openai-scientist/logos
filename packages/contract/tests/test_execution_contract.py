@@ -380,6 +380,13 @@ def test_a_card_discloses_only_for_a_local_file():
     assert DataCard.model_validate(CARD | dict(disclosure="strict")).disclosure == "strict"
 
 
+def test_pair_key_writes_names_as_the_claim_key_does_and_has_no_direction():
+    from logos_contract.artifacts import claim_key, pair_key
+
+    assert pair_key(["B  x", "a"], ["Y"]) == "a+b x|y"
+    assert claim_key(["B  x", "a"], ["Y"], "> 0").startswith(pair_key(["B  x", "a"], ["Y"]) + "|")
+
+
 def test_claim_key_sorts_lowercases_and_normalises_the_direction():
     from logos_contract.artifacts import claim_key
 

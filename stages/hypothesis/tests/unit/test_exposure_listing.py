@@ -50,10 +50,15 @@ NEAR_COPY = {
 }
 
 
+# a split with an exploration part: the dataset stage judged leakage
+JUDGED_SPLIT = {"fractions": {"exploration": 0.3, "confirmation": 0.7}}
+
+
 def listing(rows=ROWS, **extra: Any) -> dict[str, dict[str, str]]:
     snapshot = {
         "dictionary": rows,
         "timeline": TIMELINE,
+        "split": JUDGED_SPLIT,
         "findings": [NEAR_COPY],
         "data_checks": [{"kind": "leakage_flag", "columns": ["final_course_mark"]}],
         **extra,
@@ -111,7 +116,11 @@ def wide_workspace(candidates: int = 12):
         {"column": "student_id", "role": "key"},
         *({"column": f"extra_{i:02d}", "role": "covariate"} for i in range(candidates)),
     ]
-    ws.put("snapshot", {"id": "snap", "version": 1, "dictionary": rows}, Actor.code)
+    ws.put(
+        "snapshot",
+        {"id": "snap", "version": 1, "dictionary": rows, "split": JUDGED_SPLIT},
+        Actor.code,
+    )
     ws.put(
         "hypotheses",
         [

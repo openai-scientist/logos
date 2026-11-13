@@ -1,5 +1,6 @@
 """Screening: eligibility decisions, the second and third screener, kappa and the contract check."""
 
+import asyncio
 import json
 import threading
 import time
@@ -13,6 +14,7 @@ from logos_engine.harness import Actor, Workspace, bound_workspace
 from logos_engine.host import claim
 from logos_engine.testing import tool_reply
 
+from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.models import (
     Concept,
     ExclusionReason,
@@ -24,6 +26,7 @@ from logos_hypothesis.evidence.models import (
 )
 from logos_hypothesis.evidence.screening import (
     SCREEN,
+    SCREEN_PROGRESS,
     ScreenArgs,
     _Answer,
     _Decision,
@@ -65,6 +68,7 @@ class Ctx:
         self.usage = UsageMeter(budget=self.budget)
         self.settings = HypothesisSettings(**settings)
         self.writes: dict[str, Any] = {}
+        self.events: list[tuple[str, dict[str, Any]]] = []
         self._keys: dict[str, int] = {}
         self._lock = threading.Lock()
 
@@ -87,8 +91,8 @@ class Ctx:
     def write(self, name: str, value: Any) -> None:
         self.writes[name] = value
 
-    def emit(self, *args: Any, **kwargs: Any) -> None:
-        return None
+    def emit(self, kind: str, payload: dict[str, Any], **_: Any) -> None:
+        self.events.append((kind, payload))
 
 
 def answer(*decisions: tuple[str, bool, float, str | None]) -> Reply:
@@ -308,6 +312,10 @@ async def test_the_batch_size_splits_the_first_screener_calls():
     await run(ctx, ws)
     assert ctx.llms["stage"].calls == 2
     assert [r["record_id"] for r in ctx.llms["stage"].tasks[0]["records"]] == ["r1", "r2"]
+    # each stored batch tells the researcher how far the screening is
+    progress = [p for kind, p in ctx.events if kind == SCREEN_PROGRESS]
+    assert [(p["done"], p["total"]) for p in progress] == [(2, 3), (3, 3)]
+    assert SCREEN_PROGRESS in build_spec().activity_types
 
 
 async def test_the_task_shows_the_protocol_and_the_fixed_reasons_and_the_system_names_the_rules():
@@ -913,3 +921,41 @@ async def test_screening_batches_run_at_once_up_to_the_concurrency_setting():
         assert got["screened"] == 16
         assert llm.most_in_flight == concurrency
         assert [s["record_id"] for s in ws.get("screening")] == [f"r{n}" for n in range(16)]
+
+
+async def test_a_slow_batch_still_reports_how_far_the_screening_is():
+    ctx = Ctx(
+        [answer(("r1", True, 0.9, None))], [answer(("r1", True, 0.9, None))], progress_seconds=0.05
+    )
+    ask = ctx.llms["stage"].complete
+
+    def slow(*args: Any, **kwargs: Any) -> Reply:
+        time.sleep(0.4)  # a screener call that takes long
+        return ask(*args, **kwargs)
+
+    ctx.llms["stage"].complete = slow  # type: ignore[method-assign]
+    ws = workspace(ctx, [record("r1")])
+    await run(ctx, ws)
+    progress = [(p["done"], p["running"]) for kind, p in ctx.events if kind == SCREEN_PROGRESS]
+    # while the batch is out: nothing done, one running; then the stored batch
+    assert progress[0] == (0, 1) and progress[-1] == (1, 0)
+
+
+class SlowLiterature(FakeLiterature):
+    async def lookup(self, dois: list[str]) -> SearchReport:
+        await asyncio.sleep(0.3)  # the other sources answer slowly, or one DOI after another
+        return await super().lookup(dois)
+
+
+async def test_a_slow_lookup_of_abstracts_still_reports_how_far_the_screening_is():
+    ctx = Ctx(
+        [answer(("r1", True, 0.9, None))], [answer(("r1", True, 0.9, None))], progress_seconds=0.05
+    )
+    ws = workspace(ctx, [record("r1", abstract="", doi="10.1/abc")])
+    lit = SlowLiterature([Paper(paper_id="", title="T", doi="10.1/abc", abstract="Found text.")])
+    await run(ctx, ws, literature=lit)
+    looking = [p for kind, p in ctx.events if kind == SCREEN_PROGRESS and "looking_up" in p]
+    # one at the start and more while the lookup runs, far apart from the batch progress
+    assert len(looking) >= 3 and all(p["looking_up"] == 1 for p in looking)
+    progress = [p for kind, p in ctx.events if kind == SCREEN_PROGRESS]
+    assert progress[-1]["done"] == 1 and "looking_up" not in progress[-1]

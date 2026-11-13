@@ -24,10 +24,6 @@ _GAP_LIMITS = {
         Validity.internal,
         "map cells rest on studies a quick appraisal of the abstract judged at high risk of bias",
     ),
-    GapType.abstract_only: (
-        Validity.internal,
-        "map cells rest on abstracts only, with no full text read",
-    ),
     GapType.not_in_this_population: (
         Validity.external,
         "map cells hold studies of another population than the one this review asks about",

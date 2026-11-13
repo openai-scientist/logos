@@ -43,6 +43,10 @@ def _effect(quote: str, value: float | None, measure: str = "mean difference") -
         value=value,
         direction="negative",
         quote=quote,
+        exposure_text="hour of sleep",
+        outcome_text="depression score",
+        kind="association",
+        outcome_good="down",
     )
 
 

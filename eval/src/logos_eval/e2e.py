@@ -280,7 +280,8 @@ def decide(
     prompt = gate.get("prompt") or ""
     for kind, (words, reason) in DISSENT.items():
         pinned = SELECT_SET if kind == "select" else LOCK_PLAN
-        asked = prompt.startswith(words) or f"Allow {pinned}" in prompt
+        # the engine opens a decision with "Decision: ", so the words may follow that label
+        asked = words in prompt.split("\n", 1)[0] or f"Allow {pinned}" in prompt
         if dissent and kind in dissent and asked and "other" in options:
             dissent.discard(kind)
             return {"action": "answer", "option_id": "other", "text": reason}, (

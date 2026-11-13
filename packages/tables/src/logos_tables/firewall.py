@@ -553,8 +553,8 @@ def blind_call(
     return _screened(frame, op, args, answer)
 
 
-# The operations a stage calls directly on a frame it holds. ``TableOp`` in the contract lists
-# only the first kind, so a runner cannot be asked for the others.
+# The operations a stage calls directly on a frame it holds. A table job cannot ask for them:
+# its ``exposure_scan`` is the one in ``OPS``, which reads only the exploration rows.
 _UNLISTED = {
     "exposure_scan": exposure_scan,
     "impute_sensitivity": impute_sensitivity,

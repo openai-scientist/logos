@@ -63,11 +63,20 @@ class HypothesisSettings(BaseModel):
     max_screened_per_round: int = Field(200, ge=1)
     #: Screening calls (a batch with its second and third screener) that run at the same time.
     screening_concurrency: int = Field(4, ge=1)
+    #: While screening batches are out, the stage reports how far it is at least this often, in
+    #: seconds: one batch runs two or three screeners in a row and can take minutes.
+    progress_seconds: float = Field(30, gt=0)
+    #: Cards filled at the same time: each is one call that fills it from its abstract, then the
+    #: call that checks its quotes. The stage reports its progress after each card.
+    card_concurrency: int = Field(4, ge=1)
     #: One call of the review model per card asks whether each effect quote supports what the
     #: card says; the answer is a known risk beside the card, never a reason to drop it.
     check_quote_support: bool = True
-    #: A cell of the evidence map is conflicting when the cards of the less common direction
-    #: (positive or negative) are at least this share of its cards.
+    #: One call of the review model per card asks whether each effect measures the concepts its
+    #: card files it under; an effect judged about another construct is placed in no cell.
+    check_concept_match: bool = True
+    #: A cell of the evidence map is conflicting when, on one exposure column, the cards of the
+    #: less common direction are at least this share of the cards that are positive or negative.
     conflict_minority_share: float = Field(0.2, ge=0, le=0.5)
 
     # -- hypotheses
@@ -76,3 +85,15 @@ class HypothesisSettings(BaseModel):
     #: testable pairs, and never below one hypothesis. An unmet floor is a gap, never a failed
     #: run: the stage hands over its best set and records the failed checks.
     hypotheses_min: int = Field(4, ge=2)
+
+    # -- exploration of the rows the dataset stage set aside for it
+    #: False discovery rate over all the tests of a scan.
+    exploration_fdr: float = Field(0.05, gt=0, lt=1)
+    #: Complete rows a test of the scan needs; a test with fewer is skipped and counted.
+    exploration_min_rows: int = Field(30, ge=3)
+    #: Rows each arm of a two-valued exposure needs.
+    exploration_min_cell: int = Field(5, ge=1)
+    #: The most hypotheses code writes from a scan, best rank first.
+    exploration_max_hypotheses: int = Field(2, ge=0)
+    #: How long a runner may take to answer the scan.
+    exploration_job_timeout_seconds: int = Field(600, ge=1)

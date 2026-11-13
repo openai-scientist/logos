@@ -43,6 +43,7 @@ from .evidence import (
     claim_id,
     claim_key,
     claim_scope,
+    pair_key,
 )
 from .execution import (
     EXECUTION_RESULTS,
@@ -75,6 +76,7 @@ from .hypothesis import (
     Construct,
     EvidenceArtifact,
     EvidenceCard,
+    ExplorationScan,
     Falsify,
     HypothesesArtifact,
     Hypothesis,
@@ -167,6 +169,7 @@ __all__ = [
     "Grade",
     "NextStep",
     "claim_key",
+    "pair_key",
     "claim_id",
     "claim_scope",
     "Suggestion",
@@ -180,6 +183,7 @@ __all__ = [
     "HYPOTHESIS_EVIDENCE",
     "HYPOTHESIS_HYPOTHESES",
     "EvidenceCard",
+    "ExplorationScan",
     "Construct",
     "Hypothesis",
     "NoveltyLog",

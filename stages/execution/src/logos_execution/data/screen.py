@@ -365,9 +365,11 @@ def attenuation(
 
 
 def level_of(fdr: float, prior_scans: int) -> float:
-    """The false discovery level of this screen. Each scan that earlier runs made on the same
-    snapshot and rows is one more family tried on the same null, so the level is shared among
-    them (Bonferroni), as the noise bar of the subgroup scan is (``bar_quantile``)."""
+    """The false discovery level of this screen. Each procedure (a screen or a scan, however many
+    tests it held) that the project already tried on the same snapshot and rows divides the level,
+    as the noise bar of the subgroup scan is divided (``bar_quantile``). This is a conservative
+    bar, a heuristic that lowers false findings; it does not keep the false discovery rate of the
+    project, because which procedures were tried can depend on earlier results."""
     return fdr / (1 + max(prior_scans, 0))
 
 

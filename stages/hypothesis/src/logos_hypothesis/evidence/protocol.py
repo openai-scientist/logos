@@ -10,10 +10,12 @@ new sources or search strings keep the screening done so far."""
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import Tool
+from logos_engine import Finish, RunInterrupted, Tool, run_call_blocking
+from logos_engine.agent import Trace
 from logos_engine.context import RunContext
 from logos_engine.harness import (
     Actor,
@@ -24,10 +26,15 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel, Field
 
+from logos_hypothesis import snapshot_view
 from logos_hypothesis.evidence.models import Concept, Peco, Protocol
+
+logger = logging.getLogger(__name__)
 
 DRAFT_PROTOCOL = ActionType(name="hypothesis.draft_protocol", group=ActionGroup.object_drafting)
 ACCEPT_PROTOCOL = "hypothesis.accept_protocol"
+#: What the one call for the first protocol answered, before the action pipeline writes it.
+PROTOCOL_DRAFT = "protocol_draft"
 
 
 def names_cell(query: str, exposure: Concept, outcome: Concept) -> bool:
@@ -121,8 +128,17 @@ class NoArgs(BaseModel):
     pass
 
 
-def _snapshot_columns(snapshot: dict[str, Any]) -> set[str]:
-    return {str(row["column"]) for row in snapshot.get("dictionary") or [] if "column" in row}
+def _lost_concepts(previous: dict[str, Any], concepts: list[Concept]) -> list[str]:
+    """The concepts of the earlier version that the new one drops, or whose columns it removes."""
+    now = {c.key: set(c.columns) for c in concepts}
+    lost = []
+    for old in [*previous.get("exposures", []), *previous.get("outcomes", [])]:
+        key, columns = old["key"], old.get("columns") or []
+        if key not in now:
+            lost.append(f"{key} is gone")
+        elif missing := [c for c in columns if c not in now[key]]:
+            lost.append(f"{key} lost the columns {', '.join(missing)}")
+    return lost
 
 
 def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | None:
@@ -140,11 +156,26 @@ def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | N
             "protocol changes (what the screening showed and what the change fixes)"
         )
     concepts = [*args.exposures, *args.outcomes]
+    previous = ws.get("protocol")
+    if previous is not None and ws.get("screening"):
+        lost = _lost_concepts(previous, concepts)
+        if lost:
+            return (
+                "an amendment keeps every concept of the earlier version with its key and its "
+                "columns, because the screening, the cards and the map rest on them; add terms or "
+                "a new concept instead. Dropped or changed: " + "; ".join(lost)
+            )
     keys = [c.key for c in concepts]
     repeated = sorted({k for k in keys if keys.count(k) > 1})
     if repeated:
         return "concept keys must be unique across exposures and outcomes; repeated: " + ", ".join(
             repeated
+        )
+    columns = [column for c in concepts for column in dict.fromkeys(c.columns)]
+    if twice := sorted({column for column in columns if columns.count(column) > 1}):
+        return (
+            "a column belongs to at most one concept, so that a gap reads one pair of columns; "
+            "these are in several: " + ", ".join(twice)
         )
     snapshot = ws.get("snapshot")
     if snapshot is None:
@@ -155,7 +186,7 @@ def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | N
                 + ", ".join(with_columns)
             )
     else:
-        known = _snapshot_columns(snapshot)
+        known = set(snapshot_view.dictionary(snapshot))
         unknown = sorted({col for c in concepts for col in c.columns if col not in known})
         if unknown:
             return "these columns are not in the dataset dictionary: " + ", ".join(unknown)
@@ -163,6 +194,60 @@ def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | N
     bad = sorted({s for s in args.sources if s not in allowed})
     if bad:
         return f"these sources are not enabled: {', '.join(bad)}; use: {', '.join(sorted(allowed))}"
+    return None
+
+
+def draft_first_protocol(ctx: RunContext, ws: Workspace, system: str) -> None:
+    """One model call for the first version of the protocol, stored as a draft for
+    ``protocol_call`` to write. It changes nothing once a draft or a protocol exists, so a resumed
+    run makes no second call. A call that fails or is refused leaves no draft, and the protocol
+    item gets its agent task."""
+    if ws.get(PROTOCOL_DRAFT) is not None or ws.get("protocol") is not None:
+        return
+
+    def check(answer: WriteProtocolArgs, trace: Trace) -> list[str]:
+        reason = _refusal(ws, ctx, answer)
+        return [reason] if reason else []
+
+    snapshot = ws.get("snapshot")
+    task = {
+        "instruction": "Write the first version of the review protocol. Call finish with the "
+        "arguments of write_protocol, and leave amendment_reason empty.",
+        "question": ws.get("question"),
+        "student_claim": ws.get("student_claim"),
+        "snapshot": snapshot_view.agent_view(ws, snapshot) if snapshot is not None else None,
+        "sources": list(ctx.settings.literature_sources),
+    }
+    try:
+        result = run_call_blocking(
+            ctx,
+            "draft-protocol",
+            role="stage",
+            system=system,
+            task=task,
+            finish=Finish(WriteProtocolArgs, check),
+            repairs=1,
+        )
+    except RunInterrupted:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the protocol item stays red and its agent task follows
+        logger.warning("the one call for the protocol failed: %r", exc)
+        return
+    if result.output is not None:
+        ws.put(PROTOCOL_DRAFT, result.output.model_dump(mode="json"), Actor.agent)
+
+
+def protocol_call(ws: Workspace) -> tuple[str, BaseModel] | None:
+    """The next call of the first protocol, once the one model call has answered: write what it
+    answered, then lock that version. A later version is an amendment, which an agent locks."""
+    draft = ws.get(PROTOCOL_DRAFT)
+    protocol = ws.get("protocol")
+    if draft is None:
+        return None
+    if protocol is None:
+        return "write_protocol", WriteProtocolArgs.model_validate(draft)
+    if protocol["version"] == 1 and not protocol.get("locked"):
+        return "lock_protocol", NoArgs()
     return None
 
 
@@ -229,3 +314,26 @@ def protocol_tools() -> list[HarnessTool]:
         mutates=True,
     )
     return [HarnessTool(write, DRAFT_PROTOCOL.name), HarnessTool(lock, ACCEPT_PROTOCOL)]
+
+
+#: The workspace object of the selection; it exists only once the select action ran, that is
+#: once the researcher approved it (or its level let it run without a question).
+SELECTED_SET = "selected_set"
+#: The refusal of a protocol edit after the selection, with what to do instead.
+FROZEN = (
+    "the researcher approved the selection of hypotheses, so the protocol it rests on is frozen: "
+    "a new version or a new lock would leave the screening, the cards and the evidence map that "
+    "the set relies on stale. Leave an unmet review item as a gap of the review (call "
+    "cannot_repair on it); to study a column that is in no concept, propose a hypothesis with "
+    "basis question or theory, which needs no cell of the map"
+)
+
+
+def frozen_after_selection(action: ActionType, args: dict[str, Any]) -> str | None:
+    """Refuse a new protocol version and a new lock once a selection is stored. A protocol edit
+    can change the eligibility criteria, which screens every record again and drops the cards of
+    records it no longer includes, and can rename the cells that the selection's not-studied
+    targets name: either way the approved set would rest on evidence that is gone."""
+    if action.name not in (DRAFT_PROTOCOL.name, ACCEPT_PROTOCOL):
+        return None
+    return FROZEN if current_workspace().get(SELECTED_SET) is not None else None

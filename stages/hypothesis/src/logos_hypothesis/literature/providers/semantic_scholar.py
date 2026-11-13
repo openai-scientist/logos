@@ -102,27 +102,6 @@ class SemanticScholarProvider:
         body = await self._get(f"{PAPER_URL}/DOI:{quote(doi, safe='')}", {"fields": FIELDS})
         return self._parse_items([body]) if isinstance(body, dict) else []
 
-    async def lookup_id(self, paper_id: str) -> list[Paper]:
-        """The paper with this Semantic Scholar id: one paper, or none when there is no record."""
-        body = await self._get(f"{PAPER_URL}/{paper_id}", {"fields": FIELDS})
-        return self._parse_items([body]) if isinstance(body, dict) else []
-
-    async def references(self, ref: str, *, limit: int) -> list[Paper]:
-        """The papers ``ref`` cites. ``ref`` is a Semantic Scholar id or ``DOI:<doi>``."""
-        return await self._linked(ref, "references", "citedPaper", limit)
-
-    async def citations(self, ref: str, *, limit: int) -> list[Paper]:
-        """The first page of the papers that cite ``ref``."""
-        return await self._linked(ref, "citations", "citingPaper", limit)
-
-    async def _linked(self, ref: str, edge: str, key: str, limit: int) -> list[Paper]:
-        params = {"fields": FIELDS, "limit": str(min(limit, MAX_PER_REQUEST))}
-        body = await self._get(f"{PAPER_URL}/{ref}/{edge}", params)
-        rows = body.get("data", []) if isinstance(body, dict) else []
-        return self._parse_items(
-            [r.get(key) for r in rows if isinstance(r, dict) and isinstance(r.get(key), dict)]
-        )
-
 
 def parse_paper(item: dict[str, Any]) -> Paper:
     external = item.get("externalIds") or {}

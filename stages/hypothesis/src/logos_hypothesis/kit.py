@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +12,7 @@ from logos_engine import RunContext, StepError
 
 from logos_hypothesis.dataset_inputs import INVALID_PARAMS, DatasetContext, read_dataset
 from logos_hypothesis.literature.models import LiteraturePort
-from logos_hypothesis.literature.search import build_literature
+from logos_hypothesis.literature.search import MultiSourceSearch, build_literature
 from logos_hypothesis.settings import HypothesisSettings
 
 MAX_DOMAINS = 6
@@ -29,9 +29,23 @@ def literature_from_integrations(ctx: RunContext, settings: HypothesisSettings) 
 
 @dataclass
 class Kit:
-    """Process-wide: the seam a test replaces."""
+    """Process-wide: the seam a test replaces, and the open search of each run."""
 
     literature: LiteratureFactory = literature_from_integrations
+    _open: dict[str, LiteraturePort] = field(default_factory=dict, repr=False)
+
+    def literature_of(self, ctx: RunContext) -> LiteraturePort:
+        """The one search of a run: a breaker keeps its count from one round to the next."""
+        found = self._open.get(ctx.run_id)
+        if found is None:
+            found = self._open[ctx.run_id] = self.literature(ctx, ctx.settings)
+        return found
+
+    async def close_literature(self, run_id: str) -> None:
+        """Forget the search of a run and close its client; the next call opens a new one."""
+        found = self._open.pop(run_id, None)
+        if isinstance(found, MultiSourceSearch):
+            await found.aclose()
 
 
 @dataclass(frozen=True)

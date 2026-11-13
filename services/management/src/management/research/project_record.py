@@ -5,19 +5,22 @@ Code appends a record at the end of each stage run (any status) and at each deci
 with a `dedupe_key`, so writing it again adds nothing. A record holds ids, words and references:
 the writers copy named fields and never an estimate, an interval or a p value."""
 
+import hashlib
 import logging
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from logos_contract import EVIDENCE_RECORDS, EvidenceRecords
+from logos_contract import EVIDENCE_RECORDS, HYPOTHESIS_HYPOTHESES, EvidenceRecords
 from logos_contract import note_refusal as contract_note_refusal
+from logos_contract.artifacts import HypothesesArtifact
 from logos_contract.handoff import HANDOFF_SCHEMAS, EvidenceBundle
 from pydantic import ValidationError
 from sqlalchemy import select
 
 from management.research.jobs.models import ResearchSeal
+from management.research.jobs.scan_rules import SCANNING_ENGINES
 from management.research.models import (
     PiNote,
     ProjectRecord,
@@ -167,6 +170,39 @@ async def _seal_rows(db, run: ResearchRun) -> tuple[str | None, str | None]:
     return seal.snapshot_sha256, seal.split_mask_sha256
 
 
+async def _record_scans(db, app_state, run: ResearchRun, stage: StageRun) -> None:
+    """One `test` record for each scan of the exploration rows that the stage's primary artifact
+    lists: its operation, the rows and the pairs it tested, never an estimate. A scan that a run
+    repeats with the same arguments on the same rows is one procedure, so it is written once for
+    the project."""
+    snapshot = snapshot_of(run)
+    if snapshot is None:
+        return
+    try:
+        artifact = HypothesesArtifact.model_validate_json(
+            await _body(app_state, await _latest(db, stage, HYPOTHESIS_HYPOTHESES)) or b""
+        )
+    except (OSError, ValueError, ValidationError):
+        return
+    for scan in artifact.exploration_scans:
+        if scan.pairs_tested < 1:
+            continue
+        fact = f"{run.project_id}:{snapshot}:{scan.rows_digest}:{scan.op}:{scan.args_digest}"
+        await _add(
+            db,
+            _record(
+                run,
+                "test",
+                {"stage_key": stage.stage_key, "test_kind": scan.op, "count": scan.pairs_tested},
+                stage_run_id=stage.id,
+                snapshot_sha256=snapshot,
+                rows=scan.rows_digest,
+                observed_at=stage.finished_at,
+                dedupe_key=f"scan-read:{hashlib.sha256(fact.encode()).hexdigest()}",
+            ),
+        )
+
+
 async def record_stage_tests(db, app_state, run: ResearchRun, stage: StageRun) -> None:
     """The tests, the assumptions and the review findings of a stage run that has published.
 
@@ -209,6 +245,8 @@ async def record_stage_tests(db, app_state, run: ResearchRun, stage: StageRun) -
                 dedupe_key=f"finding:{stage.id}:{review.round}:{finding.finding_id}",
             ),
         )
+    if stage.engine_key in SCANNING_ENGINES:
+        await _record_scans(db, app_state, run, stage)
     if stage.engine_key not in TESTING_ENGINES:
         return
     try:

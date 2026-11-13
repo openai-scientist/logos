@@ -129,6 +129,17 @@ def _calls() -> list[TableCall]:
             "min_cell": 5,
             "min_rows": 5,
         },
+        "exposure_scan": {
+            "outcomes": ["pay"],
+            "exposures": ["years"],
+            "min_rows": 3,
+            "min_cell": 1,
+            "rows": {
+                "seed_sha256": "ab" * 32,
+                "fractions": {"exploration": 0.5, "confirmation": 0.5},
+                "parts": ["exploration"],
+            },
+        },
         "lead_scan": {
             "target": {"name": "years", "kind": "numeric"},
             "candidates": [

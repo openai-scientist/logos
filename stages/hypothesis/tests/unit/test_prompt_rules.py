@@ -6,7 +6,7 @@ import pytest
 
 from logos_hypothesis import rules
 from logos_hypothesis.engine import SYSTEM_PROMPT
-from logos_hypothesis.evidence import appraisal, cards, screening, support
+from logos_hypothesis.evidence import appraisal, cards, concept, screening, support
 from logos_hypothesis.gap_choice import ANATOMY_SYSTEM
 from logos_hypothesis.hypotheses import PRIOR_ART_SYSTEM
 
@@ -16,6 +16,7 @@ CASES = [
     ("appraisal", appraisal.SYSTEM, rules.APPRAISAL),
     ("screening", screening.FIRST_SYSTEM, rules.SCREENING),
     ("quote support", support.SYSTEM, rules.SUPPORT),
+    ("concept match", concept.SYSTEM, rules.CONCEPT),
     ("prior art", PRIOR_ART_SYSTEM, rules.PRIOR_ART),
     ("gap anatomy", ANATOMY_SYSTEM, rules.GAP_ANATOMY),
 ]

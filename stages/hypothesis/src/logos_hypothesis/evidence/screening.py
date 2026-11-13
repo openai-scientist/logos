@@ -41,6 +41,7 @@ from pydantic import BaseModel, Field
 
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort
+from logos_hypothesis.names import ENGINE_KEY
 
 from .models import (
     ExclusionReason,
@@ -52,9 +53,14 @@ from .models import (
     Screening,
     ScreeningDecision,
 )
+from .search import beating as _beating
 from .search import build_prisma, over_search_budget
 
 SCREEN = ActionType(name="hypothesis.screen", group=ActionGroup.content_judgment)
+#: The activity event of the screening's progress: one each time a batch of records is stored, and
+#: at least every ``progress_seconds`` while the abstracts are looked up or a batch is out.
+SCREEN_PROGRESS = f"{ENGINE_KEY}.screen_progress"
+
 
 #: The reasons a screener may give. Code alone excludes a retracted record.
 REASONS = [reason.value for reason in ExclusionReason if reason is not ExclusionReason.retracted]
@@ -400,7 +406,17 @@ async def _screen(
     blank = [r for r in live if not r.abstract.strip() and r.doi]
     found: dict[str, str] = {}
     if blank:
-        report = await literature(ctx).lookup([r.doi for r in blank])
+
+        def looking_up() -> None:
+            ctx.emit(
+                SCREEN_PROGRESS,
+                {"done": 0, "total": len(todo), "running": 0, "looking_up": len(blank)},
+                summary=f"screening: looking up the abstracts of {len(blank)} records by DOI",
+            )
+
+        looking_up()
+        lookup = literature(ctx).lookup([r.doi for r in blank])
+        report = await _beating(ctx, lookup, looking_up)
         found = _abstracts_by_doi(blank, report.papers)
     if found:
         todo = [
@@ -541,20 +557,38 @@ async def _screen(
     gate = asyncio.Semaphore(ctx.settings.screening_concurrency)
     failures: list[str] = []
     over_budget = False
+    running = 0
+
+    def progress() -> None:
+        ctx.emit(
+            SCREEN_PROGRESS,
+            {"done": len(added), "total": len(todo), "running": running},
+            summary=f"screening: {len(added)} of {len(todo)} records, {running} batches running",
+        )
 
     async def worker(stem: str, n: int, batch: list[Record]) -> None:
-        nonlocal over_budget
+        nonlocal over_budget, running
         async with gate:
             if failures or over_budget:
                 return
             if over_search_budget(ctx, share):
                 over_budget = True
                 return
-            failure = await screen_batch(stem, n, batch)
+            running += 1
+            try:
+                failure = await screen_batch(stem, n, batch)
+            finally:
+                running -= 1
             if failure:
                 failures.append(failure)
                 return
             store(batch)
+            progress()
+
+    def beat() -> None:
+        # one batch is two or three screeners in a row
+        if running:
+            progress()
 
     jobs = [
         asyncio.ensure_future(worker(stem, n, batch))
@@ -562,7 +596,7 @@ async def _screen(
         for n, batch in enumerate(_batches(group, size), start=1)
     ]
     try:
-        await asyncio.gather(*jobs)
+        await _beating(ctx, asyncio.gather(*jobs), beat)
     except BaseException:
         for job in jobs:
             job.cancel()

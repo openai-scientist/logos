@@ -31,6 +31,35 @@ def test_every_stored_candidate_is_shown_whether_or_not_it_will_be_selected():
     assert [c["card_id"] for c in shown["evidence_cards"]] == ["c1", "c2"]
 
 
+def test_a_hypothesis_that_cites_no_card_is_read_against_the_cards_of_its_cell():
+    candidates = [
+        {
+            "id": "H1",
+            "exposure": "work",
+            "outcome": "pay",
+            "evidence_trail": [{"card_ids": []}],
+        },
+        {
+            "id": "H2",
+            "exposure": "age",
+            "outcome": "pay",
+            "evidence_trail": [{"card_ids": ["z"]}],
+        },
+    ]
+    cells = [
+        {"exposure": "work", "outcome": "pay", "card_ids": ["a"]},
+        {"exposure": "size", "outcome": "pay", "card_ids": ["other"]},
+    ]
+    stored = {
+        "hypotheses": candidates,
+        "evidence_map": {"cells": cells},
+        "cards": [{"card_id": "a"}, {"card_id": "other"}, {"card_id": "z"}],
+    }
+    shown = review.reviewed(SimpleNamespace(get=stored.get))
+    # the cited card comes first, and the card of a cell no candidate is on stays out (control)
+    assert [c["card_id"] for c in shown["evidence_cards"]] == ["z", "a"]
+
+
 def test_no_stored_candidate_means_nothing_to_review():
     assert review.reviewed(_ws(None, [])) is None
     assert review.reviewed(_ws([], [])) is None

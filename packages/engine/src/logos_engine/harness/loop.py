@@ -137,6 +137,8 @@ _EARLIER_RULE = (
 )
 
 _workspace: ContextVar[Workspace | None] = ContextVar("harness_workspace", default=None)
+#: Who makes the tool call now: the agent, except in a call the loop makes by code.
+_caller: ContextVar[Actor] = ContextVar("harness_caller", default=Actor.agent)
 
 
 def current_workspace() -> Workspace:
@@ -336,7 +338,7 @@ def _wrapped(
             outcome = await pipeline.submit(
                 action,
                 plain,
-                Actor.agent,
+                _caller.get(),
                 do,
                 hint,
                 text=text,
@@ -567,12 +569,15 @@ def _builtins(
         wait_for_derived(spec.look_needs)
         if spec.settle is not None:
             run_settle(spec.settle, ctx, ws)
-        if not args.names:
-            return read_one(args.name, args.offset)
-        if args.name:
-            return {"error": "give name or names, not both"}
+        # no object name holds a comma, so "a, b" names two; name and names are read together
+        given = list(
+            dict.fromkeys(part.strip() for n in [args.name, *args.names] for part in n.split(","))
+        )
+        given = [n for n in given if n]
+        if len(given) <= 1 and not args.names:
+            return read_one(given[0] if given else args.name, args.offset)
         # several objects in one call: each from its start, so a long one says it is cut
-        return {"objects": [read_one(n, 0) for n in dict.fromkeys(args.names)]}
+        return {"objects": [read_one(n, 0) for n in given]}
 
     def contract_status(ctx: Any, args: _NoArgs) -> list[dict[str, str]]:
         wait_for_derived(spec.look_needs)
@@ -1661,6 +1666,7 @@ async def _call_by_code(
     before = len(pipeline.entries())
     owner = object()
     owning = entry_owner.set(owner)
+    caller = _caller.set(Actor.code)  # the entry names code as the one who made the call
     try:
         with span(ctx, "by_code", name, item=item.key) as timer:
             try:
@@ -1673,6 +1679,7 @@ async def _call_by_code(
                 return []
     finally:
         entry_owner.reset(owning)
+        _caller.reset(caller)
     return sorted(
         {e.action for e in pipeline.entries_of(owner, before) if e.outcome is Outcome.queued}
     )

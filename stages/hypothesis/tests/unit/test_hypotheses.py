@@ -4,6 +4,8 @@ import copy
 import json
 import random
 import threading
+from dataclasses import replace
+from itertools import permutations
 from typing import Any
 
 import pytest
@@ -16,12 +18,15 @@ from logos_engine.context import Answer
 from logos_engine.harness import ActionPipeline, Actor, Outcome, Workspace, bound_workspace
 from logos_engine.harness.actions import DecisionEntry
 from logos_engine.harness.checkpoint import render
+from logos_engine.harness.contract import CheckResult
 from logos_engine.harness.journal import HarnessState, Journal
 from logos_engine.host import claim
 from logos_engine.testing import tool_reply
 
+from logos_hypothesis import engine
 from logos_hypothesis.checkpoints import CHECKPOINTS
-from logos_hypothesis.evidence.claim_support import direction_against
+from logos_hypothesis.engine import CONTRACT
+from logos_hypothesis.evidence.claim_support import all_refuted, direction_against
 from logos_hypothesis.evidence.evidence_map import build_map
 from logos_hypothesis.evidence.models import (
     Appraisal,
@@ -42,14 +47,18 @@ from logos_hypothesis.hypotheses import (
     PriorArtArgs,
     ProposeArgs,
     SelectArgs,
+    _select_set,
     breadth_gaps,
     check_hypotheses,
     check_selected_set,
     hypothesis_problems,
     hypothesis_tools,
+    outcome_gaps,
     record_hypothesis,
     select_guard,
+    selection_call,
     selection_gaps,
+    unread_outcomes,
     with_pairs,
 )
 from logos_hypothesis.literature.models import Paper, SearchReport, make_paper_id
@@ -78,12 +87,34 @@ SNAPSHOT = {
     "version": 1,
     "dictionary": [{"column": c} for c in ("RemoteWork", "OrgSize", "JobSat", "Age")],
     "question_map": [],
+    # a split with an exploration part: the dataset stage judged leakage
+    "split": {"fractions": {"exploration": 0.3, "confirmation": 0.7}},
 }
+
+
+def _assessed(*columns: str) -> list[dict[str, Any]]:
+    """A row of the dataset stage with nothing to report, for every ordered pair of the columns."""
+    sides = ("timing", "measurement", "sample_strength", "missing", "positivity", "cluster")
+    return [
+        {
+            "exposure": exposure,
+            "outcome": outcome,
+            "claim_ceiling": "association",
+            "generalisation": {"status": "ok", "reason": ""},
+            **{side: {"status": "ok", "reason": ""} for side in sides},
+        }
+        for exposure, outcome in permutations(columns, 2)
+    ]
 
 
 def _effect(exposure: str, outcome: str, direction: str) -> Effect:
     return Effect(
-        exposure=exposure, outcome=outcome, measure="correlation", direction=direction, quote="r"
+        exposure=exposure,
+        outcome=outcome,
+        measure="correlation",
+        direction=direction,
+        quote="r",
+        exposure_column={"remote": "RemoteWork", "size": "OrgSize"}.get(exposure, exposure),
     )
 
 
@@ -189,11 +220,15 @@ def args(**over: Any) -> ProposeArgs:
             "summary_measure": "mean difference",
         },
         "prediction": "> 0",
-        "falsify": {"text": "a difference below zero", "zone": [None, 0.0], "unit": "points"},
-        "confounders": [{"name": "age", "card_ids": ["c1"]}],
         "constructs": [{"concept": "work setting", "variable": "RemoteWork", "fit": "direct"}],
     }
-    return ProposeArgs.model_validate({**base, **over})
+    merged = {**base, **over}
+    cited = merged["card_ids"]
+    merged.setdefault(
+        "confounders",
+        [{"name": "age", "card_ids": cited[:1]} if cited else {"name": "age", "column": "Age"}],
+    )
+    return ProposeArgs.model_validate(merged)
 
 
 def propose(ws: Workspace, **over: Any) -> dict[str, Any]:
@@ -260,6 +295,18 @@ def test_a_second_hypothesis_with_the_same_claim_is_refused():
     assert len(ws.get("hypotheses")) == 1
 
 
+def test_the_falsification_is_written_by_code_and_a_model_cannot_supply_it():
+    assert "falsify" not in ProposeArgs.model_fields
+    ws = workspace()
+    propose(ws, falsify={"text": "words of the model", "zone": [1.0, 2.0], "unit": "x"})
+    made = ws.get("hypotheses")[0]
+    assert "words of the model" not in made["falsify"]["text"]
+    assert "RemoteWork" in made["falsify"]["text"] and "JobSat" in made["falsify"]["text"]
+    assert made["falsify"]["zone"] == [None, 0.0]
+    assert made["sesoi_suggestion"]["value"] is None
+    assert "no cited card" in made["sesoi_suggestion"]["limitation"]
+
+
 def test_a_refused_proposal_stores_nothing_and_says_why():
     ws = workspace()
     refused = propose(ws, exposure="size", outcome="hours")
@@ -270,6 +317,68 @@ def test_a_refused_proposal_stores_nothing_and_says_why():
 
 def test_a_cell_outside_the_map_is_refused():
     assert "has no cell" in propose(workspace(), exposure="age")["error"]
+
+
+def test_a_gap_hypothesis_without_a_card_is_refused_and_one_with_a_card_is_stored():
+    ws = workspace()
+    refused = propose(ws, card_ids=[])
+    assert "basis gap" in refused["error"] and "at least one card" in refused["error"]
+    assert ws.get("hypotheses") is None
+    assert "id" in propose(ws)
+
+
+#: The snapshot whose question names the exposure, so a hypothesis with basis question can stand on
+#: no card, and whose dictionary says which column is a covariate.
+ROLES = {
+    **SNAPSHOT,
+    "dictionary": [
+        {"column": "RemoteWork", "role": "exposure"},
+        {"column": "OrgSize", "role": "exposure"},
+        {"column": "JobSat", "role": "outcome"},
+        {"column": "Age", "role": "covariate"},
+    ],
+    "question_map": [{"column": "RemoteWork", "kind": "exposure"}],
+}
+
+
+def test_a_claim_that_cites_no_effect_keeps_the_label_of_its_cell():
+    ws = workspace(ROLES)
+    empty = record_hypothesis(ws, args(basis="question", card_ids=[]), verdicts=[])
+    assert "id" in empty
+    assert ws.get("hypotheses")[0]["contribution_type"] == ContributionType.conflict_resolution
+    assert not all_refuted({"judged": True, "verdicts": []})
+    assert all_refuted({"judged": True, "verdicts": [{"verdict": "no"}]})
+
+
+def test_a_confounder_cites_a_card_of_its_own_cell():
+    ws = workspace(ROLES)
+    outside = propose(ws, confounders=[{"name": "age", "card_ids": ["c4"]}])
+    assert "not in the cell remote x satisfaction" in outside["error"]
+    assert ws.get("hypotheses") is None
+    assert "id" in propose(ws, confounders=[{"name": "age", "card_ids": ["c2"]}])
+    assert ws.get("hypotheses")[0]["confounders"] == [
+        {"name": "age", "card_ids": ["c2"], "source": "cards"}
+    ]
+
+
+def test_a_confounder_may_come_from_a_covariate_column_and_says_so():
+    ws = workspace(ROLES)
+    stored = propose(ws, confounders=[{"name": "age", "column": "Age"}])
+    assert "id" in stored
+    assert ws.get("hypotheses")[0]["confounders"] == [
+        {"name": "age", "card_ids": [], "column": "Age", "source": "dictionary"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("column", "expected"),
+    [("OrgSize", "not a covariate"), ("Salary", "not a covariate"), ("", "must cite")],
+)
+def test_a_confounder_column_must_be_a_covariate_of_the_dictionary(column, expected):
+    ws = workspace(ROLES)
+    refused = propose(ws, confounders=[{"name": "age", "column": column}])
+    assert expected in refused["error"]
+    assert ws.get("hypotheses") is None
 
 
 def test_a_proposal_before_the_map_is_built_is_refused():
@@ -303,11 +412,10 @@ def test_a_good_hypothesis_has_no_problems():
         ("card_ids", ["c1", "c4"], "not in the cell remote x satisfaction"),
         ("variables.covariates", ["Salary"], "not in the dataset dictionary"),
         ("variables.exposure", [], "columns of the exposure and of the outcome"),
+        ("variables.exposure", ["OrgSize"], "['OrgSize'] are not columns of the concept remote"),
         ("confounders", [], "at least one confounder"),
         ("confounders", [{"name": "age", "card_ids": []}], "must cite existing cards"),
         ("confounders", [{"name": "age", "card_ids": ["c9"]}], "not found: ['c9']"),
-        ("falsify.text", "  ", "falsification text is empty"),
-        ("falsify.zone", [0.0], "zone must have two values"),
         ("draft_estimand.summary_measure", "", "empty fields: ['summary_measure']"),
     ],
 )
@@ -328,12 +436,6 @@ def test_a_causal_claim_with_a_confounder_is_stored():
     ws = workspace()
     assert "id" in propose(ws, claim_type="causal")
     assert ws.get("hypotheses")[0]["claim_type"] == "causal"
-
-
-def test_an_empty_falsification_unit_is_a_problem():
-    ws = workspace()
-    problems = hypothesis_problems(changed(good(ws), "falsify.unit", " "), ws)
-    assert any("falsification unit is empty" in p for p in problems), problems
 
 
 def test_a_cell_the_dataset_cannot_test_is_a_problem():
@@ -366,12 +468,12 @@ def test_the_check_is_green_for_two_distinct_backed_hypotheses():
     assert check_hypotheses(ws).ok
 
 
-def test_the_check_fails_on_a_repeated_claim_key():
+def test_the_check_fails_on_a_repeated_pair_key():
     ws = workspace()
     propose(ws)
     second(ws)
     found = copy.deepcopy(ws.get("hypotheses"))
-    found[1]["claim_key"] = found[0]["claim_key"]
+    found[1]["pair_key"] = found[0]["pair_key"]
     ws.put("hypotheses", found, Actor.user)
     result = check_hypotheses(ws)
     assert not result.ok and "not distinct" in result.reason
@@ -432,7 +534,9 @@ def test_select_set_stores_the_ids_and_the_primary():
 def three_hypotheses() -> Workspace:
     ws = two_hypotheses()
     found = copy.deepcopy(ws.get("hypotheses"))
-    found.append({**copy.deepcopy(found[1]), "id": "H3", "claim_key": "another claim"})
+    found.append(
+        {**copy.deepcopy(found[1]), "id": "H3", "claim_key": "another claim", "pair_key": "a|b"}
+    )
     ws.put("hypotheses", found, Actor.user)
     return ws
 
@@ -526,7 +630,7 @@ def test_a_selection_below_its_floor_is_completed_by_code_not_refused():
 def test_select_set_refuses_two_hypotheses_with_one_claim():
     ws = two_hypotheses()
     found = copy.deepcopy(ws.get("hypotheses"))
-    found[1]["claim_key"] = found[0]["claim_key"]
+    found[1]["pair_key"] = found[0]["pair_key"]
     ws.put("hypotheses", found, Actor.user)
     assert "distinct claims" in select(ws, ["H1", "H2"], "H1")["error"]
 
@@ -732,7 +836,14 @@ WIDE_PROTOCOL = PROTOCOL.model_copy(
 )
 WIDE_SNAPSHOT = {
     **SNAPSHOT,
-    "dictionary": [{"column": c} for c in ("RemoteWork", "OrgSize", "Age", "JobSat", "Pay")],
+    "dictionary": [
+        {"column": "RemoteWork"},
+        {"column": "OrgSize", "role": "covariate"},
+        {"column": "Age", "role": "covariate"},
+        {"column": "JobSat"},
+        {"column": "Pay"},
+    ],
+    "pair_fitness": _assessed("RemoteWork", "OrgSize", "Age", "JobSat", "Pay"),
 }
 COLUMNS = {"remote": "RemoteWork", "size": "OrgSize", "age": "Age", "satisfaction": "JobSat"}
 COLUMNS["pay"] = "Pay"
@@ -761,11 +872,14 @@ def propose_pair(ws: Workspace, exposure: str, outcome: str, prediction: str = "
         ws,
         args(
             statement=f"{exposure} relates to {outcome} ({prediction}).",
+            basis="theory",
+            mechanism=f"{exposure} changes {outcome}.",
             exposure=exposure,
             outcome=outcome,
             card_ids=[],
             prediction=prediction,
             variables=variables,
+            confounders=[{"name": "other", "column": "OrgSize" if exposure == "age" else "Age"}],
             constructs=[],
         ),
     )
@@ -789,11 +903,12 @@ def test_a_pool_of_two_is_red_when_the_dictionary_offers_more_and_names_the_floo
     assert "cannot_repair" in result.reason
 
 
-def test_two_claims_on_one_pair_count_as_one_pair():
+def test_a_second_claim_on_one_pair_adds_nothing_to_the_floor():
     ws = wide_workspace(wanted=2)
     propose_pair(ws, "remote", "satisfaction", "> 0")
-    propose_pair(ws, "remote", "satisfaction", "< 0")
-    assert "1 distinct exposure-outcome pairs" in check_hypotheses(ws).reason
+    with pytest.raises(AssertionError, match="already makes the claim"):
+        propose_pair(ws, "remote", "satisfaction", "< 0")
+    assert "propose at least 2" in check_hypotheses(ws).reason
 
 
 def test_a_pool_of_the_floor_is_green():
@@ -810,6 +925,164 @@ def test_the_floor_comes_from_the_run_setting():
     assert check_hypotheses(ws).ok
     ws.put("limits", {"hypotheses_min": 3}, Actor.code)
     assert "at least 3" in check_hypotheses(ws).reason
+
+
+SHARED_PROTOCOL = PROTOCOL.model_copy(
+    update={
+        "exposures": [
+            Concept(key="work", label="Work", columns=["RemoteWork", "OrgSize", "Tenure"]),
+            Concept(key="ids", label="Identifiers", columns=["EmployeeId"]),
+        ],
+        "outcomes": [Concept(key="satisfaction", label="Satisfaction", columns=["JobSat"])],
+    }
+)
+SHARED_SNAPSHOT = {
+    **SNAPSHOT,
+    "dictionary": [
+        {"column": "RemoteWork", "role": "exposure"},
+        {"column": "OrgSize", "role": "exposure"},
+        {"column": "Tenure", "role": "exposure"},
+        {"column": "EmployeeId", "role": "key"},
+        {"column": "JobSat", "role": "outcome"},
+        {"column": "Age", "role": "covariate"},
+    ],
+}
+
+
+def bundle_of_columns(wanted: int) -> Workspace:
+    """A cell whose exposure concept lists three columns, and a cell whose only column is a key."""
+    ws = Workspace(_Ctx())  # type: ignore[arg-type]
+    ws.put("protocol", SHARED_PROTOCOL.model_dump(mode="json"), Actor.code)
+    ws.put("snapshot", SHARED_SNAPSHOT, Actor.code)
+    evidence_map = build_map(SHARED_PROTOCOL, [], [], SHARED_SNAPSHOT)
+    ws.put("evidence_map", evidence_map.model_dump(mode="json"), Actor.code)
+    ws.put("limits", {"hypotheses_min": wanted}, Actor.code)
+    return ws
+
+
+def _column_args(column: str, **over: Any) -> ProposeArgs:
+    return args(
+        basis="theory",
+        mechanism="It changes satisfaction.",
+        exposure="work",
+        card_ids=[],
+        variables={"exposure": [column], "outcome": ["JobSat"], "covariates": []},
+        constructs=[],
+        **over,
+    )
+
+
+def propose_column(ws: Workspace, column: str) -> None:
+    made = record_hypothesis(ws, _column_args(column))
+    assert "id" in made, made
+
+
+def _no_key(snapshot: dict) -> list[dict]:
+    return [{**r, "role": "exposure"} if r["role"] == "key" else r for r in snapshot["dictionary"]]
+
+
+def test_every_column_pair_of_a_cell_counts_toward_the_floor():
+    ws = bundle_of_columns(wanted=3)
+    propose_column(ws, "RemoteWork")
+    propose_column(ws, "OrgSize")
+    assert "at least 3" in check_hypotheses(ws).reason  # control: two pairs of the three are short
+    propose_column(ws, "Tenure")
+    assert check_hypotheses(ws).ok
+    stored = ws.get("hypotheses")
+    assert len({h["claim_key"] for h in stored}) == 1
+    assert {h["pair_key"] for h in stored} == {
+        "remotework|jobsat",
+        "orgsize|jobsat",
+        "tenure|jobsat",
+    }
+
+
+def test_a_second_claim_on_the_same_columns_is_refused_whichever_way_it_predicts():
+    ws = bundle_of_columns(wanted=2)
+    propose_column(ws, "RemoteWork")
+    refused = record_hypothesis(ws, _column_args("RemoteWork", prediction="< 0"))
+    assert "already makes the claim" in refused["error"]
+    # control: the same prediction on another column of the concept is a new claim
+    assert "id" in record_hypothesis(ws, _column_args("OrgSize", prediction="< 0"))
+
+
+def test_a_risk_is_sent_back_once_for_each_pair_of_columns(monkeypatch):
+    monkeypatch.setattr(
+        "logos_hypothesis.hypotheses.column_logic.risks", lambda *_: [("a_kind", "a risk")]
+    )
+    ws = bundle_of_columns(wanted=2)
+    assert "a risk" in record_hypothesis(ws, _column_args("RemoteWork"))["error"]
+    # another column of the concept shares the claim key and still hears of its own risk
+    assert "a risk" in record_hypothesis(ws, _column_args("OrgSize"))["error"]
+    # control: the same pair proposed again is kept with the risk shown to the researcher
+    assert "id" in record_hypothesis(ws, _column_args("RemoteWork"))
+
+
+def test_a_cell_whose_only_columns_the_guards_refuse_offers_nothing_to_the_floor():
+    ws = bundle_of_columns(wanted=4)
+    for column in ("RemoteWork", "OrgSize", "Tenure"):
+        propose_column(ws, column)
+    # the three columns of the first cell reach the floor; the key column of the second adds none
+    assert check_hypotheses(ws).ok
+    # the control: the same floor when the second cell's column can be proposed on stays red
+    keyed = bundle_of_columns(wanted=4)
+    keyed.put("snapshot", {**SHARED_SNAPSHOT, "dictionary": _no_key(SHARED_SNAPSHOT)}, Actor.code)
+    for column in ("RemoteWork", "OrgSize", "Tenure"):
+        propose_column(keyed, column)
+    assert "at least 4" in check_hypotheses(keyed).reason
+
+
+def test_code_makes_the_selection_when_the_pool_holds_no_more_pairs_than_the_floor():
+    ws = wide_workspace(wanted=4)
+    for pair in PAIRS[:4]:
+        propose_pair(ws, *pair)
+    found = ws.get("hypotheses")
+    found[1]["origin"] = "student"
+    ws.put("hypotheses", found, Actor.code)
+    name, made = selection_call(ws)
+    assert (name, made.ids, made.primary) == ("select_set", ["H1", "H2", "H3", "H4"], "H2")
+    with bound_workspace(ws):
+        assert _select_set(None, made)["ok"]  # type: ignore[arg-type]
+    assert check_selected_set(ws).ok
+    assert selection_call(ws) is None  # a selection exists
+
+
+def test_the_agent_selects_when_the_pool_holds_more_pairs_than_the_floor():
+    ws = wide_workspace(wanted=3)
+    for pair in PAIRS[:4]:
+        propose_pair(ws, *pair)
+    assert selection_call(ws) is None
+
+
+def test_code_does_not_select_for_a_pool_that_is_still_short_or_after_the_researcher_wrote():
+    short = wide_workspace(wanted=4)
+    for pair in PAIRS[:2]:
+        propose_pair(short, *pair)
+    assert selection_call(short) is None
+    journal = Journal(_Ctx(), HarnessState(), persist=False)  # type: ignore[arg-type]
+    ws = wide_workspace(journal=journal)
+    for pair in PAIRS[:4]:
+        propose_pair(ws, *pair)
+    assert selection_call(ws) is not None  # positive control: no words yet
+    _refused_with_words(journal, "Keep only the first two.")
+    assert selection_call(ws) is None
+
+
+def test_the_selected_set_item_lets_code_make_the_selection_once_the_review_is_settled(
+    monkeypatch,
+):
+    ws = wide_workspace()
+    for pair in PAIRS[:4]:
+        propose_pair(ws, *pair)
+    expected = selection_call(ws)
+    assert expected is not None
+    settled = [
+        replace(i, check=lambda _ws: CheckResult(ok=True)) if i.outcome == engine.REVIEW else i
+        for i in CONTRACT
+    ]
+    monkeypatch.setattr(engine, "CONTRACT", settled)
+    item = next(i for i in settled if i.key == "selected_set")
+    assert item.by_code(ws) == expected
 
 
 def test_a_narrow_dictionary_caps_the_floor():
@@ -939,8 +1212,10 @@ def _four_pairs() -> Workspace:
             **copy.deepcopy(found[0]),
             "id": f"H{number}",
             "claim_key": f"{exposure}->{outcome}",
+            "pair_key": f"{exposure}|{outcome}",
             "exposure": exposure,
             "outcome": outcome,
+            "variables": {**found[0]["variables"], "exposure": [exposure]},
         }
         found.append(extra)
     ws.put("hypotheses", found, Actor.user)
@@ -1215,16 +1490,20 @@ BEDTIME_CARD = Card(
 )
 
 
-def bundle_workspace() -> Workspace:
-    """A cell that holds one card about bedtime; the hypothesis below is about commuting."""
+def bundle_workspace(column: str = "commute_minutes") -> Workspace:
+    """A cell that holds one card on the given exposure column; the hypothesis below is about
+    commuting."""
     ws = Workspace(_Ctx())  # type: ignore[arg-type]
     appraisal = Appraisal(
         card_id="b1", design=Design.cohort, risk_of_bias="low", population_match=True, reason="x"
     )
+    named = BEDTIME_CARD.model_copy(
+        update={"effects": [BEDTIME_CARD.effects[0].model_copy(update={"exposure_column": column})]}
+    )
     ws.put("protocol", BUNDLE.model_dump(mode="json"), Actor.code)
     ws.put("snapshot", BUNDLE_SNAPSHOT, Actor.code)
-    ws.put("cards", [BEDTIME_CARD.model_dump(mode="json")], Actor.code)
-    cells = build_map(BUNDLE, [BEDTIME_CARD], [appraisal], BUNDLE_SNAPSHOT)
+    ws.put("cards", [named.model_dump(mode="json")], Actor.code)
+    cells = build_map(BUNDLE, [named], [appraisal], BUNDLE_SNAPSHOT)
     ws.put("evidence_map", cells.model_dump(mode="json"), Actor.code)
     return ws
 
@@ -1257,11 +1536,14 @@ async def propose_tool(ws: Workspace, ctx: _Ctx, proposal: ProposeArgs) -> dict[
         return await tool.run(ctx, proposal)
 
 
-def test_a_card_on_another_exposure_of_the_bundle_still_gives_a_replication_without_the_check():
-    """The cell alone cannot tell commuting from bedtime: this is the label the check replaces."""
-    ws = bundle_workspace()
+def test_a_card_on_another_column_of_the_concept_gives_no_replication():
+    ws = bundle_workspace("bedtime_hour")
     assert "id" in record_hypothesis(ws, commute_args())
-    assert ws.get("hypotheses")[0]["contribution_type"] == "replication"
+    assert ws.get("hypotheses")[0]["contribution_type"] != "replication"
+    # positive control: a card on the column of the hypothesis does give one
+    same = bundle_workspace("commute_minutes")
+    assert "id" in record_hypothesis(same, commute_args())
+    assert same.get("hypotheses")[0]["contribution_type"] == "replication"
 
 
 async def test_a_cited_quote_that_the_claim_check_answers_no_gives_no_replication_and_no_range():
@@ -1288,6 +1570,15 @@ async def test_a_supporting_quote_keeps_the_label_and_the_range():
         "high": 0.21,
         "card_ids": ["b1"],
     }
+
+
+async def test_a_supporting_quote_sets_the_threshold_of_the_falsification():
+    ws = bundle_workspace()
+    assert "id" in await propose_tool(ws, _Ctx([judged("supports")]), commute_args())
+    h = ws.get("hypotheses")[0]
+    assert h["sesoi_suggestion"]["value"] == 0.1 and h["sesoi_suggestion"]["card_ids"] == ["b1"]
+    assert h["falsify"]["zone"] == [-0.1, None] and h["falsify"]["unit"] == "correlation"
+    assert "commute_minutes" in h["falsify"]["text"] and "-0.1" in h["falsify"]["text"]
 
 
 async def test_a_partial_quote_keeps_the_label_but_gives_no_range():
@@ -1323,12 +1614,12 @@ async def test_a_refused_proposal_costs_no_model_call():
     assert "confounder" in refused["error"] and ctx.llm.calls == 0
 
 
-async def test_a_hypothesis_that_cites_no_card_in_a_cell_with_cards_is_search_limited():
+async def test_a_gap_hypothesis_that_cites_no_card_is_refused_before_any_model_call():
     ws = bundle_workspace()
-    assert "id" in await propose_tool(
-        ws, _Ctx(), commute_args().model_copy(update={"card_ids": []})
-    )
-    assert ws.get("hypotheses")[0]["contribution_type"] == "search_limited"
+    ctx = _Ctx()
+    refused = await propose_tool(ws, ctx, commute_args().model_copy(update={"card_ids": []}))
+    assert "at least one card" in refused["error"] and ctx.llm.calls == 0
+    assert ws.get("hypotheses") is None
 
 
 @pytest.mark.parametrize(
@@ -1390,6 +1681,21 @@ def _columns(exposure: str, outcome: str = "JobSat", covariates: list[str] | Non
     return {"exposure": [exposure], "outcome": [outcome], "covariates": covariates or []}
 
 
+def _listed(ws: Workspace, exposure: str, outcome: str = "JobSat") -> Workspace:
+    """``ws`` with the concepts the proposals use listing ``exposure`` and ``outcome``, so a test
+    of another rule reaches that rule."""
+    protocol = copy.deepcopy(ws.get("protocol"))
+    for side, key, column in (
+        ("exposures", "remote", exposure),
+        ("outcomes", "satisfaction", outcome),
+    ):
+        for concept in protocol[side]:
+            if concept["key"] == key and column not in concept["columns"]:
+                concept["columns"].append(column)
+    ws.put("protocol", protocol, Actor.code)
+    return ws
+
+
 @pytest.mark.parametrize(
     ("variables", "reason"),
     [
@@ -1406,7 +1712,7 @@ def test_an_exposure_that_cannot_be_a_cause_is_refused_and_a_good_one_is_not(var
 
 
 def test_a_flagged_exposure_is_sent_back_once_then_kept_with_its_risk():
-    ws = workspace(LOGIC_SNAPSHOT)
+    ws = _listed(workspace(LOGIC_SNAPSHOT), "SatCopy")
     first = propose(ws, variables=_columns("SatCopy"))
     assert "possible leakage" in first["error"] and ws.get("hypotheses") is None
     assert "id" in propose(ws, variables=_columns("SatCopy"))
@@ -1417,7 +1723,7 @@ def test_a_flagged_exposure_is_sent_back_once_then_kept_with_its_risk():
 
 
 def test_a_researcher_added_hypothesis_on_a_flagged_column_is_not_sent_back():
-    ws = workspace(LOGIC_SNAPSHOT)
+    ws = _listed(workspace(LOGIC_SNAPSHOT), "SatCopy")
     added = record_hypothesis(ws, args(variables=_columns("SatCopy")), Actor.user)
     assert "id" in added and ws.get("hypotheses")[0]["risks"]
 
@@ -1434,11 +1740,35 @@ CHANGE_SNAPSHOT = {
             "label": "Change in systolic blood pressure over follow-up",
         },
     ],
+    "pair_fitness": _assessed("baseline_sbp", "baseline_weight_kg", "sbp_change_mmhg"),
 }
 
 
+def _outcome_map(**row: Any) -> dict:
+    return {**SNAPSHOT, "question_map": [{"kind": "outcome", "requirement": "pay", **row}]}
+
+
+def test_an_approved_outcome_in_no_concept_is_named_not_dropped_in_silence():
+    ws = workspace(_outcome_map(column="Salary", defined_outcome=True))
+    good(ws)
+    second(ws)
+    ids = {"ids": ["H1", "H2"], "primary": "H1"}
+    with bound_workspace(ws):
+        assert [need["columns"] for need in unread_outcomes(ws, ["H1", "H2"])] == [["Salary"]]
+        refusal = select_guard(_select_action(), ids)
+    assert refusal and "basis question whose outcome column is Salary" in refusal
+    ws.put("selected_set", ids, Actor.agent)
+    assert any("Salary" in gap for gap in outcome_gaps(ws))
+
+
+def test_an_outcome_only_the_question_names_in_no_concept_stays_quiet():
+    ws = workspace(_outcome_map(column="Salary"))
+    good(ws)
+    assert unread_outcomes(ws, ["H1"]) == []  # the column of the approved case above
+
+
 def test_a_change_score_on_its_own_baseline_is_sent_back_once_and_the_question_names_the_risk():
-    ws = workspace(CHANGE_SNAPSHOT)
+    ws = _listed(workspace(CHANGE_SNAPSHOT), "baseline_sbp", "sbp_change_mmhg")
     same = _columns("baseline_sbp", "sbp_change_mmhg")
     assert "regression to the mean" in propose(ws, variables=same)["error"]
     assert "id" in propose(ws, variables=same)
@@ -1448,7 +1778,7 @@ def test_a_change_score_on_its_own_baseline_is_sent_back_once_and_the_question_n
 
 
 def test_a_baseline_of_another_measure_is_not_flagged_as_regression_to_the_mean():
-    ws = workspace(CHANGE_SNAPSHOT)
+    ws = _listed(workspace(CHANGE_SNAPSHOT), "baseline_weight_kg", "sbp_change_mmhg")
     assert "id" in propose(ws, variables=_columns("baseline_weight_kg", "sbp_change_mmhg"))
     assert ws.get("hypotheses")[0]["risks"] == []
 
@@ -1470,9 +1800,9 @@ def test_a_change_regressed_on_its_baseline_slopes_below_zero_with_no_effect():
     assert slope == pytest.approx(-64 / 208, abs=0.03)
 
 
-def test_the_selection_line_shows_the_certainty_floor_and_the_high_risk_count_of_the_cell():
+def test_the_selection_line_shows_the_certainty_ceiling_and_the_high_risk_count_of_the_cell():
     ws = workspace()
     assert "id" in good(ws)
     text = _describe(ws, SelectArgs(ids=["H1"], primary="H1"))
-    assert "Cell: certainty floor very low" in text
-    assert "inconsistency" in text and "0 of 2 appraised cards high risk" in text
+    assert "Cell: certainty at most very low" in text
+    assert "opposite directions" in text and "0 of 2 appraised cards high risk" in text
