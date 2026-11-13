@@ -24,7 +24,7 @@ from logos_engine.harness.loop import wait_for_derived
 from logos_engine.harness.permissions import policy_for
 
 from logos_dataset import derived, orders, screen, words
-from logos_dataset.data.pair_fitness import pair_fitness
+from logos_dataset.data.pair_fitness import pair_fitness, pairs_of
 from logos_dataset.workspace import (
     PRIMARY,
     dictionary_of,
@@ -337,17 +337,21 @@ def _order_answers(ws: Workspace) -> dict[str, dict[str, Any]]:
 
 def confirmed_orders(ws: Workspace) -> dict[str, list[str]]:
     """The labels of each column lowest first in an order the researcher confirmed: a coding they
-    confirmed, or the answer to the question about the order. A column they said is not ordered
-    has none."""
-    found = {
+    confirmed, or the answer to the question about the order. The answer they gave last wins, and
+    a column they said is not ordered has none."""
+    coded = {
         column: [x["label"] for x in entry["labels"]]
         for column, entry in orders.encodings(ws).items()
         if entry["status"] == "confirmed"
     }
-    for column, answer in _order_answers(ws).items():
-        if answer["status"] == "confirmed":
+    found = dict(coded)  # a coding confirmed with no record of the answer still counts
+    for a in recorded(ws)["answers"]:  # in the order they were given
+        column, answer = a["column"], a["answer"]
+        if a["kind"] == "order_coding" and column in coded:
+            found[column] = coded[column]
+        elif a["kind"] == ORDER_KIND and answer["status"] == "confirmed":
             found[column] = list(answer["labels"])
-        else:
+        elif a["kind"] == ORDER_KIND:
             found.pop(column, None)
     return found
 
@@ -356,41 +360,50 @@ def _ceilings(facts: Any, limits: Any) -> dict[tuple[str, str], str]:
     return {(p.exposure, p.outcome): p.claim_ceiling for p in pair_fitness(facts, limits)}
 
 
+def _moving(
+    ws: Workspace, columns: list[str], proposals: dict[str, list[str]]
+) -> list[dict[str, Any]]:
+    """The ``columns`` whose proposed order changes the ceiling of a pair, as ``orders_due`` says,
+    on the facts of the workspace as they stand; none before a split is drawn."""
+    facts, limits = derived.pair_facts(ws), limits_of(ws)
+    if facts.confirmation_share is None:
+        return []
+    now, found = _ceilings(facts, limits), []
+    for column in columns:
+        ordered = {**facts.ordered, column: proposals[column]}
+        read = _ceilings(replace(facts, ordered=ordered), limits)
+        if any(read[pair] != now[pair] for pair in read):
+            named = [f"{e} and {o}" for e, o in pairs_of(facts.question_map) if column in (e, o)]
+            found.append({"column": column, "labels": proposals[column], "pairs": named})
+    return found
+
+
 def orders_due(ws: Workspace) -> list[dict[str, Any]]:
     """The columns of the question whose proposed order nobody settled and would change the claim
-    ceiling of a pair: ``column``, ``labels`` and the ``pairs`` that move, each with its ceiling
-    as unordered labels (``before``) and as ordered levels (``after``). Code counts the pair both
-    ways. A column whose order moves no ceiling is left alone, and so is a pair before its
-    screening ran, because a copy of one column by another may hold the ceiling down either way."""
+    ceiling of a pair: ``column``, ``labels`` and the ``pairs`` of the question that name it
+    (``exposure and outcome``). Code counts each pair both ways, and only after the screening is
+    done: a copy of one column by another holds the ceiling down either way, so the screening can
+    only take a column off the list, never put one on it. The wait therefore comes only when a
+    column is due before it, and the question is judged again after it: a replay then puts the
+    same question."""
     proposals = proposed_orders(ws)
     settled = set(_order_answers(ws)) | set(confirmed_orders(ws))
     settled |= {k.partition(":")[2] for k in recorded(ws)["asked"] if k.startswith(ORDER_KIND)}
     open_columns = [c for c in question_columns(ws) if c in proposals and c not in settled]
-    if not open_columns:
+    if not open_columns or not _moving(ws, open_columns, proposals):
         return []
-    facts, limits = derived.pair_facts(ws), limits_of(ws)
-    if facts.skipped_checks is None or facts.confirmation_share is None:
+    wait_for_derived((screen.DERIVED,))
+    if screen.skipped_for_pairs(ws) is None:  # the screening has not run
         return []
-    now, due = _ceilings(facts, limits), []
-    for column in open_columns:
-        ordered = {**facts.ordered, column: proposals[column]}
-        read = _ceilings(replace(facts, ordered=ordered), limits)
-        if moved := [pair for pair in read if read[pair] != now[pair]]:
-            pairs = [{"pair": pair, "before": now[pair], "after": read[pair]} for pair in moved]
-            due.append({"column": column, "labels": proposals[column], "pairs": pairs})
-    return due
+    return _moving(ws, open_columns, proposals)
 
 
 def _order_question(item: dict[str, Any]) -> str:
-    moved = "; ".join(
-        f"{p['pair'][0]} and {p['pair'][1]}: {p['before']} as unordered labels, {p['after']} as "
-        "ordered levels"
-        for p in item["pairs"]
-    )
     return (
-        f"Do the labels of {item['column']} have an order? The order decides how far a claim "
-        f"about it can go ({moved}). A model proposes, lowest first: {' < '.join(item['labels'])}. "
-        "To give another order, type the labels lowest first, separated by semicolons."
+        f"Do the labels of {item['column']} have an order? Read as ordered levels, a pair may "
+        f"carry a stronger claim than as unordered labels ({'; '.join(item['pairs'])}). A model "
+        f"proposes, lowest first: {' < '.join(item['labels'])}. To give another order, type the "
+        "labels lowest first, separated by semicolons."
     )
 
 
