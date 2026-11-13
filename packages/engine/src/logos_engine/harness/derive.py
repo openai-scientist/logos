@@ -250,6 +250,30 @@ class Derivations:
                 stale.append(name)
         return stale
 
+    async def first_ready(self, names: Collection[str]) -> None:
+        """Wait until one of the named objects is computed, or until the wait of a model-computed
+        one runs out; at once when one is computed already or none is being computed. The others
+        may still run: whoever called judges again with what is done and comes back for the rest.
+        The failure of an object that is not optional is raised, as ``ready`` raises it."""
+        running = []
+        for name in dict.fromkeys(n for n in names if n in self._by_name):
+            if self.background:
+                self._kick(name)
+            task = self._tasks.get(name)
+            if task is None or task.done():
+                if task is not None and not task.cancelled() and task.exception() is not None:
+                    raise task.exception()  # type: ignore[misc]
+                return  # this one is computed (or, outside the background, computed by its reader)
+            running.append((name, task))
+        limits = [self._wait_s(name) for name, _ in running]
+        timeout = None if None in limits else max(limits)  # type: ignore[type-var]
+        done, _ = await asyncio.wait(
+            [task for _, task in running], timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+        )
+        for task in done:
+            if not task.cancelled() and task.exception() is not None:
+                raise task.exception()  # type: ignore[misc]
+
     async def settle_all(self) -> list[str]:
         """``ready`` for every derived object."""
         return await self.ready(self.names)
