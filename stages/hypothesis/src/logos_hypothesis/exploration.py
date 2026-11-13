@@ -41,6 +41,7 @@ from logos_hypothesis.hypotheses import (
     _WRITTEN_BY_CODE,
     DATA,
     EXPLORATION_SCANS,
+    SELECT_SET,
     _cell,
     _column_risks,
     _distinct_key,
@@ -425,6 +426,17 @@ def data_call(ws: Workspace) -> tuple[str, BaseModel] | None:
         return None
     scan = _answered(ws)
     return (RECORD_TOOL, _NoArgs()) if scan is not None and candidates(scan) else None
+
+
+def select_after_data(action: ActionType, args: dict[str, Any]) -> str | None:
+    """A selection while the scan's hypotheses still wait to be stored is refused: it would ask the
+    researcher about a set that leaves out pairs code is about to store."""
+    if action.name != SELECT_SET or data_call(current_workspace()) is None:
+        return None
+    return (
+        "code has not yet stored the hypotheses from the exploration scan; select the set after "
+        "they are stored"
+    )
 
 
 def _record(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:

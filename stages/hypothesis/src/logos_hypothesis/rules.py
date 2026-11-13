@@ -261,6 +261,10 @@ ENGINE = (
         "hypotheses:unread_outcomes",
     ),
     Rule(
+        "A selection made before code has stored them is refused",
+        "exploration:select_after_data",
+    ),
+    Rule(
         "hold no more pairs than hypotheses_min, every one stays and code makes the selection",
         "hypotheses:selection_call",
     ),

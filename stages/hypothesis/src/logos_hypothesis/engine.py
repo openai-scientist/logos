@@ -84,7 +84,7 @@ from logos_hypothesis.evidence.search import (
     search_limit,
     search_tools,
 )
-from logos_hypothesis.exploration import exploration_scan, scan_gaps
+from logos_hypothesis.exploration import exploration_scan, scan_gaps, select_after_data
 from logos_hypothesis.gap_choice import (
     RECORD_GAPS,
     SELECT_GAPS,
@@ -324,7 +324,7 @@ gaps.
   each pair that clears the false discovery rate and no hypothesis claims yet as a hypothesis with
   basis data and origin data; you do not write, change or drop one. You cannot give basis data
   yourself. The object "exploration_scans" shows the rank and direction of each such pair, never
-  its size.
+  its size. A selection made before code has stored them is refused.
   Code sets the id, the claim key, the falsification, the contribution type, the smallest effect
   of interest and the prior effect range. A cell
   groups several columns: cite only cards whose effect is about your own exposure and outcome
@@ -696,7 +696,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         gaps=_stage_gaps,
         before_item=inquiry.before_item,
         before_handoff=inquiry.before_handoff,
-        guards=[*GUARDS, frozen_after_selection],
+        guards=[*GUARDS, frozen_after_selection, select_after_data],
         activity_types=[CARD_PROGRESS, SEARCH_PROGRESS, SCREEN_PROGRESS, APPRAISE_PROGRESS],
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,

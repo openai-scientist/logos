@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.handoff import ContributionType, HypothesisBasis, Origin
 from logos_contract.handoff_dataset import Timeline
 from logos_engine.harness import Actor, Workspace, bound_workspace
@@ -15,11 +16,20 @@ from logos_hypothesis import engine, snapshot_view
 from logos_hypothesis.engine import CONTRACT
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, contribution_type
 from logos_hypothesis.evidence.rivals import distinguish
-from logos_hypothesis.exploration import RECORD_TOOL, RECORDED, data_call, data_tools, statement
+from logos_hypothesis.exploration import (
+    RECORD_TOOL,
+    RECORDED,
+    data_call,
+    data_tools,
+    select_after_data,
+    statement,
+)
 from logos_hypothesis.handoff import _entry
 from logos_hypothesis.hypotheses import (
     DATA,
     EXPLORATION_SCANS,
+    PROPOSE,
+    SELECT_SET,
     _cell,
     _chosen_line,
     check_hypotheses,
@@ -102,6 +112,19 @@ def test_the_scan_waits_for_the_agent_and_then_fills_only_the_pairs_still_free()
     written = [h for h in ws.get("hypotheses") if h["origin"] == DATA]
     assert [h["variables"]["exposure"] for h in written] == [[free]]
     assert ws.get(RECORDED)["already_claimed"] == [on_claimed["pair_key"]]
+
+
+def test_a_selection_waits_until_code_has_stored_the_hypotheses_of_the_scan():
+    exposure, _, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01))
+    proposed(ws)
+    select = ActionType(name=SELECT_SET, group=ActionGroup.object_drafting)
+    with bound_workspace(ws):
+        assert "not yet stored" in select_after_data(select, {"ids": ["H9"]})
+        assert select_after_data(PROPOSE, {}) is None
+    record(ws)
+    with bound_workspace(ws):
+        assert select_after_data(select, {"ids": ["H9"]}) is None
 
 
 def test_code_chooses_nothing_for_the_set_while_the_literature_review_can_still_change(
