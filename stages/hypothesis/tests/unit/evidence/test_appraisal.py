@@ -287,3 +287,36 @@ async def test_code_removes_the_appraisal_of_a_card_that_is_gone_with_no_model_c
     assert [a["card_id"] for a in ws.get("appraisals")] == ["card-r1"]
     assert check_appraisal(ws).ok
     assert appraise_call(ws) is None
+
+
+async def test_a_review_with_no_record_included_stores_empty_cards_and_builds_the_map(
+    monkeypatch,
+):
+    from logos_engine.harness import CheckResult
+
+    from logos_hypothesis import engine
+    from logos_hypothesis.evidence.appraisal import appraise_call
+    from logos_hypothesis.evidence.cards import card_tools
+    from logos_hypothesis.evidence.evidence_map import build_map_call
+
+    ctx = _Ctx([])
+    ws = Workspace(ctx)  # type: ignore[arg-type]
+    ws.put("protocol", PROTOCOL.model_dump(mode="json"), Actor.agent)
+    ws.put("search_log", [{"round": 1, "query": "remote work", "source": "openalex"}], Actor.agent)
+    ws.put("screening", [], Actor.agent)
+    # positive control: while the search can still run a round, code stores nothing
+    monkeypatch.setattr(engine, "_stopping", lambda _ws: CheckResult(False, "a round is free"))
+    assert engine._cards_by_code(ws) is None
+    ended = CheckResult(False, "no round can run", not_applicable=True)
+    monkeypatch.setattr(engine, "_stopping", lambda _ws: ended)
+    name, args = engine._cards_by_code(ws)
+    tool = card_tools()[0].tool
+    with bound_workspace(ws):
+        await tool.run(ctx, args)
+    assert ws.get("cards") == [] and ctx.llm.calls == 0
+    assert engine._cards_by_code(ws) is None
+    assert appraise_call(ws) is not None
+    await _run_tool(ctx, ws)
+    assert ws.get("appraisals") == [] and check_appraisal(ws).ok
+    assert appraise_call(ws) is None
+    assert build_map_call(ws) is not None

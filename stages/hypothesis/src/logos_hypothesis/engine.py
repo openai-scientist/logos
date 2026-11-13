@@ -47,6 +47,7 @@ from logos_hypothesis.evidence.appraisal import (
 from logos_hypothesis.evidence.cards import (
     CARD_PROGRESS,
     EXTRACT,
+    ExtractArgs,
     card_tools,
     check_cards,
     extract_call,
@@ -480,6 +481,18 @@ def _stopping(ws: Workspace) -> CheckResult:
     return CheckResult(False, f"{named}; {STOPPING_GAP}", not_applicable=True)
 
 
+def _cards_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
+    """The extraction of the included records; once the search has ended with none included, the
+    same call stores the cards empty, so the map can show that no study fills a cell instead of
+    the stage waiting for cards that cannot come."""
+    if (call := extract_call(ws)) is not None:
+        return call
+    if ws.get("cards") is not None or ws.get("protocol") is None or not ws.get("search_log"):
+        return None
+    ended = _stopping(ws)
+    return ("extract_cards", ExtractArgs()) if (ended.ok or ended.not_applicable) else None
+
+
 def _stopping_gaps(ws: Workspace) -> list[str]:
     """The stopping rule a limit left unmet, as a gap of the stage."""
     result = _stopping(ws)
@@ -576,7 +589,7 @@ CONTRACT = [
         "cards",
         "cards",
         check_cards,
-        by_code=extract_call,
+        by_code=_cards_by_code,
         label="the evidence cards",
         outcome=REVIEW,
     ),

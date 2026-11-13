@@ -370,7 +370,9 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
     ]
     # A card of a record that is no longer included (a retraction) is dropped with the rest.
     kept = [c for c in cards if c.record_id not in new and c.record_id in included_set]
-    if new or len(kept) != len([c for c in cards if c.record_id not in new]):
+    # With no record included, the cards are stored empty: the map then shows cells no study fills.
+    first = ws.get("cards") is None and not wanted
+    if new or first or len(kept) != len([c for c in cards if c.record_id not in new]):
         ws.put("cards", [c.model_dump(mode="json") for c in (*kept, *new.values())], Actor.agent)
     if stop is not None:  # the cards filled before a stop are kept
         raise stop
