@@ -13,6 +13,7 @@ import inspect
 import json
 import logging
 import re
+import time
 from typing import Any
 
 from logos_contract import (
@@ -49,6 +50,7 @@ from .context import (
     StepError,
     UsageMeter,
 )
+from .harness.timing import emit_span
 from .provider import ServiceUnavailable
 from .publish import PlatformClient, PlatformClosed, PlatformError, media_type
 from .redact import scrub
@@ -142,6 +144,8 @@ class Runner:
         self.control = control
         self.wake = wake
         self._primary = spec.primary_artifact  # the run's own, once its settings end it early
+        #: When the run began to drive its steps; cleared once the stage start is spanned.
+        self._began: float | None = None
         request = store.request
         settings = spec.parse_settings(request.settings)
         self.usage = usage if usage is not None else UsageMeter(store.record.usage)
@@ -300,6 +304,7 @@ class Runner:
 
     async def _drive(self) -> None:
         store, spec = self.store, self.spec
+        self._began = time.monotonic()
         self.control.check()
         self.ctx.bind_uploader(
             self._upload_for_step, asyncio.get_running_loop(), self._deliver_during_step
@@ -426,6 +431,10 @@ class Runner:
                 "run.step_changed", payload={"from": previous}, phase=step.phase, step_key=step.key
             )
         ctx.begin(step.key)
+        if self._began is not None:
+            # the time from the start of the run to its first step: the inputs fetched and checked
+            emit_span(ctx, "start", "stage_start", round((time.monotonic() - self._began) * 1000))
+            self._began = None
         result = None
         for attempt in (1, 2):
             try:

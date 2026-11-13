@@ -867,7 +867,8 @@ async def test_the_first_question_comes_before_any_agent_task(tmp_path):
             await _tick()
         else:
             pytest.fail("no question came")
-        # code described the columns and a model drafted the map: no agent has worked yet
+        # code asks who the question is about from the labels of the columns, before the columns
+        # are described and before any map: no agent has worked yet
         assert state["open_gate"]["header"] == "Audience"
-        assert (model.structured["describe"], model.structured["map"]) == (1, 1)
+        assert model.structured["map"] == 0
         assert model.repair_tasks == 0

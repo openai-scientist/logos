@@ -62,8 +62,7 @@ class _SlowDescription:
 
 
 async def _first_question_and_description(tmp_path, monkeypatch, concurrency: int):
-    from logos_dataset import confirmations
-
+    from logos_dataset import confirmations, population
     from logos_dataset.items import dictionary_call
 
     shown = {"sent": False}
@@ -85,6 +84,9 @@ async def _first_question_and_description(tmp_path, monkeypatch, concurrency: in
         ]
 
     monkeypatch.setattr(confirmations, "pending", two_words)
+    # this test is about the confirmation card: no question for who the question is about comes
+    # before it
+    monkeypatch.setattr(population, "question_of", lambda ws: None)
     h, model = await start(tmp_path)
     slow = _SlowDescription(model, 1.0)
     h = type(h)(
