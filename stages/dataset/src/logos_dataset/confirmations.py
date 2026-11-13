@@ -191,32 +191,12 @@ def settle(ctx: Any, ws: Workspace) -> None:
     """Reuse the answers an earlier run gave on the same file for the same suggestion; then, when
     at least ``GROUP_MIN`` suggestions not asked before still wait, ask them on cards of at most
     ``MAX_LINES`` lines. Keeping them all applies every answer of the card; one by one leaves each
-    to the tool that asks it alone."""
+    to the tool that asks it alone. The cards are put to the researcher first, and only writing
+    the answers waits for the screening, so a person reads while it computes."""
     items = pending(ws)
     if not items:
         return
-    wait_for_derived((screen.DERIVED,))  # an answer applied here changes what a screening reads
-    now = datetime.now(UTC).date().isoformat()
-    prior = _prior(ctx, ws)
-    reused = [r for i in items if (r := _reusable(i, prior.get(_key(i)))) is not None]
-    for item in reused:
-        _apply(ws, item)
-    if reused:
-        _record(ws, reused, now, earlier=True)
-    asked = set(recorded(ws)["asked"])
-    left = [i for i in pending(ws) if _key(i) not in asked]
-    if len(left) < GROUP_MIN:
-        return
-    for card in _cards(left):
-        _ask_card(ctx, ws, card, now)
-
-
-def _ask_card(
-    ctx: Any, ws: Workspace, card: list[tuple[str, list[dict[str, Any]]]], now: str
-) -> None:
-    left = [m for _, members in card for m in members]
-    _mark_asked(ws, left)
-    _finish_card(ws, left, _put_card(ctx, card), now)
+    apply_early(ws, ask_early(ctx, ws, items))
 
 
 def _mark_asked(ws: Workspace, items: list[dict[str, Any]]) -> None:
@@ -287,7 +267,11 @@ def apply_early(ws: Workspace, early: Early) -> None:
     """Write what ``ask_early`` gathered: the reused answers, then each card as it was answered."""
     if not early.reused and not early.cards:
         return
-    wait_for_derived((screen.DERIVED,))  # an answer applied here changes what a screening reads
+    kept = any(a.option_id == KEEP_ALL and a.by == "researcher" for _, a in early.cards)
+    if early.reused or kept:
+        # an answer applied here changes what a screening reads; a card left to its own question
+        # writes only that it was asked, which no screening reads
+        wait_for_derived((screen.DERIVED,))
     for item in early.reused:
         _apply(ws, item)
     if early.reused:

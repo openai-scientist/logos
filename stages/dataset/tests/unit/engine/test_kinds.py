@@ -9,7 +9,7 @@ import io
 import pandas as pd
 import pytest
 
-from logos_dataset import derived, describe, handoff, items, kinds, mapping
+from logos_dataset import derived, describe, handoff, items, kinds, mapping, screen
 from logos_dataset.data.kind_library import BY_NAME
 from logos_dataset.tools import dataset_tools, dictionary
 from logos_dataset.tools.kinds import RULES
@@ -170,3 +170,35 @@ def test_a_kind_outside_the_list_is_refused_by_the_rule_the_prompt_prints():
     assert describe.field_errors(v, {"name": "Age", "semantic_type": "age_years"}) == {}
     rule = dict(describe.FIELD_RULES)["semantic_type"]
     assert "age_years" in rule.text and rule in describe.CALL.rules
+
+
+def _waits(ws, monkeypatch) -> list[tuple[str, ...]]:
+    """The calls that wait for the screening, each with the recipe steps stored at that moment."""
+    waited: list = []
+    monkeypatch.setattr(
+        kinds,
+        "wait_for_derived",
+        lambda names: waited.append((tuple(names), len(derived.recipe_steps(ws)))),
+    )
+    return waited
+
+
+def test_a_settle_with_no_step_to_change_does_not_wait_for_the_screening(state, monkeypatch):
+    ctx, ws = state
+    assert ws.get("cleaning_recipe") is not None  # a recipe stands, so settle has work to look at
+    waited = _waits(ws, monkeypatch)
+    kinds.settle(ctx, ws)
+    # the screening reads the recipe, so only a write to it needs the screening to be done
+    assert waited == []
+
+
+def test_a_settle_that_changes_the_recipe_waits_for_the_screening_before_it_writes(
+    state, monkeypatch
+):
+    ctx, ws = state
+    waited = _waits(ws, monkeypatch)
+    kinds.store(ctx, ws, {"Age": "age_years"})
+    assert waited == [((screen.DERIVED,), 0)]  # one wait, with the step not yet stored
+    assert len(_steps(ws)) == 1
+    kinds.settle(ctx, ws)  # the step stands: nothing left to write, so nothing to wait for
+    assert len(waited) == 1

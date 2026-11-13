@@ -417,3 +417,42 @@ async def test_a_derived_object_never_makes_itself_due_by_what_it_writes_into_it
     await asyncio.wait_for(d.settle_all(), 5)  # a derived object that wakes itself never ends
     assert d.runs["screening"] == 2
     await d.close()
+
+
+async def test_waiting_for_the_first_of_two_objects_returns_when_one_ends_and_the_other_runs_on():
+    ctx = FakeCtx()
+    ws = Workspace(ctx)
+    ws.put("recipe", {"steps": 1}, Actor.code)
+    release = threading.Event()
+
+    def slow(ctx, ws):
+        release.wait(timeout=5)
+        return {"slow": 1}
+
+    d = _derivations(
+        ctx,
+        ws,
+        [Derive("slow", ("recipe",), slow), Derive("fast", ("recipe",), lambda c, w: {"fast": 1})],
+        background=True,
+    )
+    d.start()
+    try:
+        # the contrast: waiting for both is waiting for the slow one
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(d.ready(["slow", "fast"]), 0.3)
+        await asyncio.wait_for(d.first_ready(["slow", "fast"]), 3)
+        assert ws.get("fast") == {"fast": 1} and ws.get("slow") is None
+        assert d.running() == {"slow"}
+    finally:
+        release.set()
+        await d.close()
+
+
+async def test_waiting_for_the_first_object_returns_at_once_when_none_is_computing():
+    ctx = FakeCtx()
+    ws = Workspace(ctx)
+    ws.put("recipe", {"steps": 1}, Actor.code)
+    d = _derivations(ctx, ws, [Derive("one", ("recipe",), lambda c, w: {"one": 1})], False)
+    d.start()
+    await asyncio.wait_for(d.first_ready(["one"]), 1)  # not in the background: nothing runs
+    await d.close()
