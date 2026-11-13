@@ -171,7 +171,16 @@ Frontend impact: none. | Frontend impact: <what the frontend can notice>
   did not compute has no verdict (the wire's `not_tested` copies its status) and its claim is
   never `unsupported`. No layer writes an earlier one: a flag, a validity condition (such as an
   unconfirmed timing) or a freshness label acts only on the grade and the assessment, never on
-  the verdict. The agent explores only after the unseal; a subgroup finding is a
+  the verdict. Before the unseal the agent may investigate blind: it runs only outcome-blind ops
+  on the confirmation rows (`investigation.py`, through `logos_tables.firewall.blind_call`),
+  never reads an outcome with another column, never changes the plan and never runs a
+  confirmatory analysis. Each finding names a condition of its hypothesis or a rung of the
+  if-then tree, and code classifies it: `within_plan` (a registered rung), `amendment` (the
+  researcher approved it; a change record labelled `before_unseal`) or `limitation` (a gap). Code
+  computes an amended main program again and seals it in the envelope as a second result beside
+  the locked one, which stays final; after the unseal the amended result leads and the locked one
+  is reported as a sensitivity analysis. The report closes with a hash before the unseal and
+  never holds the run back. The agent explores only after the unseal; a subgroup finding is a
   candidate only above its permutation noise bar, and its tier comes from code (reserve rows,
   then the validation source). A post hoc analysis is labelled and never judged.
 - **writing**: a model never types a result: every number is a ledger mark (`{{key}}`) that code

@@ -650,6 +650,34 @@ validation not computed, with the reason recorded.
    the SESOI, or an imputation that failed, is a limitation that costs a grade point. The
    complete-case estimate stays the program's result.
 
+**The blind investigation.** Before the unseal the Engineer may look at the confirmation rows as a
+blind review does (`investigation.py`, `tools/investigation.py`). `investigate` (engine action
+`execution.investigate`) runs one outcome-blind check of `logos_tables.blind_review` through
+`logos_tables.firewall.blind_call`: `marginals`, `balance`, `positivity`, `sparsity`,
+`missing_by`, `reliability` or `collinearity`, with every outcome of the sealed analysis (each
+program's outcome and each negative control's variable) declared, so an outcome is read only
+alone or through its empty cells. `record_finding` (`execution.record_finding`) names the check
+and one condition of the hypothesis (`positivity`, `measurement:<column>`, or an entry the plan
+declares such as `outcome_requirements:1`) or a rung of the if-then tree (`rung:<signal>`); code
+classifies it `within_plan` when the rung is registered (its locked rule already ran on the dry
+runs, and the finding carries what it did) and `limitation` otherwise, which becomes a gap.
+`propose_amendment` (`execution.amend`, pinned: the researcher approves at every preset) turns a
+limitation into an `amendment`: one change of the hypothesis's main program, `drop_covariate`
+(the covariate leaves the adjustment) or `trim_to_overlap` (a population filter keeps the rows
+where a numeric covariate lies inside the range every exposure arm covers on the confirmation
+rows; code reads only the exposure and the covariate). Code computes the amended program with
+the same rows, seed and merges and posts it as a second confirmatory entry, `<id>-amended`, whose
+result carries the amendment; the locked result stays final, and neither enters the workspace,
+which keeps both receipts. A hypothesis is amended once; a computation that fails is a gap. The
+change record, labelled `before_unseal`, goes into the deviation log. After the unseal
+`handoff.all_results` holds the amended result under the main program's id, so verdict, flags,
+grade and records read it; `judging.locked_plan` adds to the verdict its `amendment` and
+`locked_plan`, the locked result with the verdict the same Holm family gives it, reported as a
+sensitivity analysis that no flag or grade reads. The replicator computes both again. The workspace object `investigation` holds the checks and findings;
+`request_unseal` closes it with a SHA-256 over them before it asks the Platform, and so does a
+spent `investigation_max_checks`; a closed investigation refuses more work and never holds the
+run back.
+
 **The Engineer's tools.** `request_unseal` (action `execution.unseal`) opens the results once the
 items `lock`, `rehearsal`, `confirmatory` and `robustness` are green: the Platform refuses an
 unseal for an unknown lock (`LOCK_UNKNOWN`), with a main program missing (`ENTRIES_MISSING`) or
@@ -776,7 +804,7 @@ is 1, `contradicted`, `trivial` and `equivalent` are 0, and `inconclusive`, `not
 hypothesis with no verdict are listed as not scored. Settings (`ExecutionSettings`): `min_cell`, `permutation_k`,
 `drift_tolerance`, `differential_missing_flag`, the missing-data sensitivity knobs
 (`missing_data_sensitivity_at`, `sensitivity_imputations`, `sensitivity_deltas`) and the
-`explore_*` limits (`explore_max_failed_share` among them).
+`explore_*` limits (`explore_max_failed_share` among them) and `investigation_max_checks`.
 
 ## The runner (`services/runner`)
 

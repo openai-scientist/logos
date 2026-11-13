@@ -711,3 +711,52 @@ async def test_every_tool_call_of_the_engineer_reports_its_milliseconds(tmp_path
     named = {e.payload["tool"] for e in tools}
     assert {"request_unseal", "explore", "propose_candidate"} <= named  # positive control
     assert all(isinstance(e.payload["ms"], int) and e.payload["ms"] >= 0 for e in tools)
+
+
+async def test_a_blind_investigation_before_the_unseal_shows_the_model_no_estimate(tmp_path):
+    investigate = [
+        ("investigate", {"hypothesis_id": "H1", "check": check})
+        for check in ("marginals", "balance", "positivity", "missing_by", "sparsity")
+    ]
+    finding = {
+        "hypothesis_id": "H1",
+        "check_id": "C2",
+        "refers_to": "positivity",
+        "observation": "The arms differ in age.",
+    }
+    script = {
+        **SCRIPT,
+        "unseal": [
+            [
+                turn(*investigate),
+                turn(("record_finding", finding)),
+                turn(("read_object", {"name": "investigation"})),
+                turn(("request_unseal", {})),
+                turn(("read_object", {"name": "results"})),
+            ]
+        ],
+    }
+    h, model, made = await start(tmp_path, ScriptedModel(script))
+    async with h:
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+        numbers = _estimate_texts(h.platform.envelope)
+        gaps = uploaded(h)["evidence_bundle.json"][0].metadata["gaps"]
+    assert numbers
+    before, after = [], []
+    for seen in model.seen:
+        messages = json.loads(seen)
+        if "Repair contract item unseal" in messages[1]["content"]:
+            turns = sum(m["role"] == "assistant" for m in messages)
+            (before if turns <= 4 else after).append(seen)
+    # the checks reached the model, and the same matchers find the estimates once it opened them
+    assert any('marginals\\"' in seen and 'balance\\"' in seen for seen in before)
+    assert any(_holds_number(seen, n) for seen in after for n in numbers)
+    for seen in before:
+        assert not any(_has_key(seen, k) for k in ("ci_low", "ci_high", "p_value", "estimate"))
+        assert not [n for n in numbers if _holds_number(seen, n)]
+    # the finding is a limitation the results carry, and the report was closed with a hash
+    assert any("limitation found before the unseal (F1, H1, positivity)" in g for g in gaps), gaps
+    reports = sorted((tmp_path / "runs").rglob("investigation.v*.json"))
+    closed = [json.loads(p.read_text(encoding="utf-8"))["closed"] for p in reports]
+    assert any(c and c["ended_by"] == "unseal" and len(c["sha256"]) == 64 for c in closed)

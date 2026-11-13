@@ -26,7 +26,7 @@ from importlib import metadata
 from logos_engine import EngineSpec
 from logos_engine.harness import Budgets, HarnessSpec, Workspace, no_fix, to_engine_spec
 
-from logos_execution import handoff, judging, names, prelude, story
+from logos_execution import handoff, investigation, judging, names, prelude, story
 from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
@@ -51,12 +51,33 @@ The objects are "snapshot", "plan", "lock", "files", "lock_check", "rehearsal", 
 "dry_runs" (how each program runs: row counts, variable kinds, missing share per exposure arm,
 never an estimate or a diagnostic), "branches" (the if-then branches that fired), "drift"
 (programs whose rows differ from the plan by more than the tolerance),
-"envelope" (one receipt per posted program, or an error), "deviations", and after the unseal
+"envelope" (one receipt per posted program, or an error), "deviations", "investigation" (the
+blind checks and the findings before the unseal), and after the unseal
 "unseal", "results", "verdicts", "flags", "grades", "evalues", "replication", "replicator",
 "screen", "ledger", "candidates", "redesigns", "post_hoc" and "interpretation". Read with
 read_object only what the item at hand needs; contract_status tells what is missing.
 
 Order of work:
+- Before the unseal, investigate the data blind, as a blind review does. investigate runs one
+  check on the confirmation rows for a hypothesis: marginals, balance, positivity, sparsity,
+  missing_by, reliability (the items of a scale, at least two) or collinearity. A check reads an
+  outcome only alone or through its empty cells, never with the exposure or a covariate; the seal
+  withholds any answer that would. The settings cap the checks (investigation_max_checks); once
+  they are spent the investigation closes and you call request_unseal. Look where the plan's
+  validity is at stake: arms that do not overlap, covariates out of balance, sparse levels,
+  empty cells that differ between arms, a scale that does not hold together, units or ranges
+  that do not fit. record_finding states what a check shows: it names the id of that check and
+  one id the investigate answer lists, a condition of the hypothesis or a rung of the if-then
+  tree; its text may hold no number except in a plan identifier such as H1. Code classifies it:
+  within_plan when the plan registered that rung (code already ran its locked rule), else a
+  limitation the results carry as a gap. propose_amendment proposes, for a limitation, one change
+  of the hypothesis's main program: drop_covariate or trim_to_overlap, on a covariate of that
+  program, with a reason under the same number rule; a hypothesis is amended once. The
+  researcher approves it; code computes the amended analysis and seals it beside the locked
+  result, which stays final. After the unseal the amended result leads and the locked one is a
+  sensitivity analysis. You never change the plan yourself or run a confirmatory analysis.
+  request_unseal closes the investigation with a hash; the investigation never holds the run
+  back.
 - Before the unseal, an entry of the envelope with an error is repaired with rerun_program; a
   posted result is final. A lock or rehearsal problem, or a program that does not build, ends
   the run in code before any post ("blind_end"): the researcher takes the stage back to the
@@ -154,7 +175,11 @@ def _version() -> str:
 
 
 def _gaps(ws: Workspace) -> list[str]:
-    return [*prelude.blind_gaps(ws), *result_package.package_gaps(ws)]
+    return [
+        *prelude.blind_gaps(ws),
+        *investigation.gaps(ws),
+        *result_package.package_gaps(ws),
+    ]
 
 
 #: The time limits of the stage in seconds. The baseline of the runs before the harness upgrade is

@@ -12,7 +12,7 @@ from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspac
 from logos_engine.harness.loop import peek
 from pydantic import BaseModel, Field
 
-from logos_execution import items, judging, programs
+from logos_execution import investigation, items, judging, programs
 from logos_execution.tools.common import refuse
 from logos_execution.workspace import lock_of, mapping, plan_of, put, sealed
 
@@ -46,6 +46,7 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
     if sealed(ws):
         if reason := unseal_refusal(ws):
             return refuse(reason)
+        investigation.close(ws, "unseal")  # written before any result is opened
         lock = lock_of(ws)
         request = UnsealRequest(
             lock_id=lock.id,

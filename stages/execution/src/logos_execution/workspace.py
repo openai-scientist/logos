@@ -6,7 +6,8 @@ Code writes: ``snapshot``, ``plan``, ``lock`` (the inputs as JSON), ``files``, `
 only), ``envelope_log``, ``run_record`` (the start, the runs, their attempts and the environment),
 and after the unseal ``unseal``, ``results``, ``verdicts``, ``flags``,
 ``grades``, ``evalues``, ``replication``, ``replicator`` and ``screen``. The tools write
-``ledger``, ``candidates``, ``post_hoc`` and ``deviations``. Every value is JSON-able. No data row
+``ledger``, ``candidates``, ``post_hoc``, ``deviations`` and, before the unseal, ``investigation``
+(the blind checks and the findings, closed with a hash). Every value is JSON-able. No data row
 is ever in one: a frame lives in the cache below, outside the workspace, and the result of a
 confirmatory or robustness program is posted to the Platform and kept in the workspace only after
 the unseal.
@@ -112,6 +113,7 @@ AGENT_VIEWS = {
             "deviations",
             "redesigns",
             "interpretation",
+            "investigation",
             "table_one",
             "blind_end",
             "blind_fallback",

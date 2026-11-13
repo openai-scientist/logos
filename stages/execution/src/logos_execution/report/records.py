@@ -277,7 +277,12 @@ def evidence_records(
         kind = "main" if main else result.get("kind")
         if kind not in _KINDS_RECORDED:
             continue
-        program = programs.get(experiment_id) or hypothesis["program"]
+        # a main program amended before the unseal claims the population of its amendment
+        program = (
+            (result.get("amendment") or {}).get("program")
+            or programs.get(experiment_id)
+            or hypothesis["program"]
+        )
         rule = hypothesis["decision_rule"]
         diagnostics, dropped = _diagnostics(result)
         deviations = list(dropped)

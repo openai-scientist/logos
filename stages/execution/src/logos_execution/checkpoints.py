@@ -15,6 +15,38 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "check on the validation source. After this the agent may explore.",
         risk="Once the results are open, you cannot go back to not having seen them.",
     ),
+    "execution.investigate": Checkpoint(
+        idea=(
+            "A blind review looks at the data before the results are opened, without splitting "
+            "the outcome by the groups being compared (ICH E9, section 7.1)."
+        ),
+        decides="Run one blind check of the data before the results are opened.",
+        why="A problem with the data, such as groups that do not overlap or a scale that does "
+        "not hold together, is best seen while no result can bend the reading.",
+        if_approved="Code runs the check on the confirmation rows. It reads the outcome only on "
+        "its own, never by group, and keeps the answer in the investigation report.",
+        risk="A check shows facts about the data only; it says nothing about the result.",
+        header="Investigate",
+    ),
+    "execution.record_finding": Checkpoint(
+        decides="Record what a blind check shows.",
+        why="A finding names the condition of the plan it bears on, so it can be traced.",
+        if_approved="Code files the finding: within the plan when the plan registered a rule for "
+        "it, otherwise a limitation that the results will carry.",
+        risk="A limitation stays with the results; it does not change them.",
+        header="Finding",
+    ),
+    "execution.amend": Checkpoint(
+        decides="Approve a change of the plan before the results are opened.",
+        why="A blind check found a problem the plan has no rule for.",
+        if_approved="Code computes the analysis again under the change and seals it beside the "
+        "result of the locked plan, which stays as it is. Once the results are opened the "
+        "changed analysis is the main result and the locked one is shown as a sensitivity "
+        "analysis; the change is recorded as made before the results were opened.",
+        risk="A change of a locked plan weakens it, even before the results are seen. Refuse it "
+        "and the problem stays a limitation.",
+        header="Amendment",
+    ),
     "execution.rerun": Checkpoint(
         decides="Compute again an analysis that failed before the results were opened.",
         why="A program that failed has no result, and the plan expects one.",
