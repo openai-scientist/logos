@@ -41,7 +41,6 @@ from logos_hypothesis.hypotheses import (
     CHECK_PRIOR_ART,
     DICTIONARY_COLUMNS,
     GUARDS,
-    NOT_TESTABLE,
     PROPOSE,
     SELECT_SET,
     Dropped,
@@ -469,22 +468,6 @@ def test_the_check_is_green_for_two_distinct_backed_hypotheses():
     assert check_hypotheses(ws).ok
 
 
-def test_the_check_asks_for_a_testable_hypothesis_when_every_one_is_retained():
-    ws = workspace()
-    propose(ws)
-    second(ws)
-    assert check_hypotheses(ws).ok  # positive control: the same pool with testable claims
-    found = copy.deepcopy(ws.get("hypotheses"))
-    for h in found:
-        h["not_testable"] = "the pair can only be described"
-    ws.put("hypotheses", found, Actor.code)
-    result = check_hypotheses(ws)
-    assert not result.ok and f"every hypothesis is {NOT_TESTABLE}" in result.reason
-    found[1].pop("not_testable")
-    ws.put("hypotheses", found, Actor.code)
-    assert check_hypotheses(ws).ok
-
-
 def test_the_check_fails_on_a_repeated_pair_key():
     ws = workspace()
     propose(ws)
@@ -622,21 +605,6 @@ def test_select_set_keeps_the_reason_of_a_dropped_hypothesis_and_refuses_a_stray
     assert "do not exist or are selected" in stray["error"]
     assert select(ws, ["H1", "H2"], "H1", reason)["ok"]
     assert ws.get("selected_set")["dropped"] == reason
-
-
-def test_a_retained_hypothesis_is_never_selected_and_code_lists_it_as_dropped_with_why():
-    ws = three_hypotheses()
-    # positive control: an ordinary hypothesis left out without a reason is refused
-    assert "neither selected nor dropped" in select(ws, ["H1", "H2"], "H1")["error"]
-    found = copy.deepcopy(ws.get("hypotheses"))
-    found[2]["not_testable"] = "the pair can only be described"
-    ws.put("hypotheses", found, Actor.code)
-    assert NOT_TESTABLE in select(ws, ["H1", "H2", "H3"], "H1")["error"]
-    assert select(ws, ["H1", "H2"], "H1")["ok"]
-    dropped = ws.get("selected_set")["dropped"]
-    assert dropped == [{"id": "H3", "reason": f"{NOT_TESTABLE}: the pair can only be described"}]
-    assert check_selected_set(ws).ok
-    assert any(gap.startswith(f"H3 is {NOT_TESTABLE}") for gap in selection_gaps(ws))
 
 
 @pytest.mark.parametrize(

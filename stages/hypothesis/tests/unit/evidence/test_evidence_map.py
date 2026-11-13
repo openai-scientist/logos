@@ -167,16 +167,14 @@ def _with_ceilings(*rows: tuple[str, str, str]) -> dict:
     return {**snapshot(), "pair_fitness": pairs}
 
 
-def test_a_cell_the_dataset_stage_can_only_describe_is_not_testable():
+def test_a_cell_the_dataset_stage_can_only_describe_stays_testable():
     rows = _with_ceilings(("RemoteWork", "JobSat", "descriptive"))
     described = build_map(PROTOCOL, CARDS, APPRAISALS, rows)
-    assert cell_of(described, "remote", "satisfaction").testable is False
-    # a pair the dataset stage wrote no row for is not known, so its cell stays testable
-    assert cell_of(described, "size", "satisfaction").testable is True
-    # positive control: the same pair at an association stays testable
-    rows = _with_ceilings(("RemoteWork", "JobSat", "association"))
-    held = build_map(PROTOCOL, CARDS, APPRAISALS, rows)
-    assert cell_of(held, "remote", "satisfaction").testable is True
+    # its claim is held at a description later, so the cell is not taken off the map
+    assert cell_of(described, "remote", "satisfaction").testable is True
+    # positive control: a cell whose columns are not in the dictionary is not testable
+    missing = build_map(PROTOCOL, CARDS, APPRAISALS, snapshot(columns=("RemoteWork",)))
+    assert cell_of(missing, "remote", "satisfaction").testable is False
 
 
 # -- contribution type ----------------------------------------------------------------------------

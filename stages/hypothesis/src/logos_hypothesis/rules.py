@@ -124,10 +124,6 @@ ENGINE = (
     ),
     Rule("Do not ask to screen a record left out", "evidence.screening:_screen"),
     Rule(
-        "The pool holds at least one hypothesis a selection can hold",
-        "hypotheses:check_hypotheses",
-    ),
-    Rule(
         "A claim's exposure and outcome columns are columns of its two concepts",
         "hypotheses:_outside_concept",
     ),
@@ -227,9 +223,8 @@ ENGINE = (
         "column_logic:refusals",
     ),
     Rule(
-        "proposed again, such a claim is retained, not testable with current evidence, and "
-        "select_set refuses it",
-        "hypotheses:_set_problems",
+        "proposed again, such a claim is kept and a selection may hold it",
+        "hypotheses:_column_risks",
     ),
     Rule(
         "are sent back once; proposed again they are kept and the researcher sees the risk",
@@ -238,11 +233,6 @@ ENGINE = (
     Rule(
         "written on the hypothesis as a risk for the researcher and is not sent back",
         "hypotheses:_column_risks",
-    ),
-    Rule(
-        "A cell is not testable when the dataset stage says every column pair in it can only be "
-        "described",
-        "evidence.evidence_map:_only_described",
     ),
     Rule(
         "An amendment keeps every concept of the earlier version with its key and its columns; "

@@ -302,15 +302,11 @@ gaps.
     the dataset stage says can only be described, and a causal claim on a pair whose time order
     is settled and that the dataset stage holds at an association, are sent back once; proposed
     again they are kept and the researcher sees the risk. The last two go above the ceiling of
-    the pair: proposed again, such a claim is retained, not testable with current evidence, and
-    select_set refuses it; code lists it as dropped with that reason. The pool holds at least one
-    hypothesis a selection can hold: when every one is retained, propose on another column of an
-    exposure or outcome concept, or on a pair the dataset stage does not hold at describe-only,
-    before you call cannot_repair. A claim's exposure and outcome columns are columns of its two
-    concepts whenever a concept lists columns. What is sent back names the
-    sides that hold a pair and no count of the table; you do not read the risks written on a stored
-    hypothesis. A cell is not testable when the dataset
-    stage says every column pair in it can only be described. What the dataset stage measured
+    the pair: proposed again, such a claim is kept and a selection may hold it; the next stages
+    hold its claim at the ceiling, a description or an association. A claim's exposure and
+    outcome columns are columns of its two concepts whenever a concept lists columns. What is
+    sent back names the sides that hold a pair and no count of the table; you do not read the
+    risks written on a stored hypothesis. What the dataset stage measured
     and you do not read (a pair it limits or never assessed, a floor or ceiling, a rare event, a
     break of unit or scale on a column you name) is written on the hypothesis as a risk for the
     researcher and is not sent back.
