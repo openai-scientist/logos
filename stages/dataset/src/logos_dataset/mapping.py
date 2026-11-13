@@ -229,9 +229,14 @@ def _screen(ctx: RunContext, ws: Workspace) -> None:
     the recipe left due. While the first description of the columns is still to come nothing is
     recorded, so the description and the screening never write the data card together; the
     screening of the prelude computes beside the description and the description writes the
-    dictionary, which makes this derived object due again."""
+    dictionary, which makes this derived object due again.
+
+    The rules between the columns of the question come first: a tool that changed the question or
+    the outcome left them to this object while the stage computes in the background, and the
+    screening reads the checks they add. A search for the same inputs asks the table nothing."""
     if dictionary_call(ws) is not None:
         return  # the description of the columns is to come and writes the card: it makes this due
+    derived.refresh_cross_rules(ctx, ws)
     screen.settle(ctx, ws)
 
 
