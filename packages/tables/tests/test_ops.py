@@ -145,6 +145,33 @@ def _calls() -> list[TableCall]:
             "permutations": 20,
             "seed": 3,
         },
+        "marginals": {"columns": ["sat", "setting", "pay"], "outcomes": ["sat"], "min_cell": 5},
+        "balance": {
+            "exposure": "setting",
+            "covariates": ["pay", "years"],
+            "outcomes": ["sat"],
+            "min_cell": 5,
+        },
+        "positivity": {
+            "exposure": "setting",
+            "covariates": ["pay", "years"],
+            "outcomes": ["sat"],
+            "min_cell": 5,
+        },
+        "sparsity": {
+            "columns": ["sat", "setting"],
+            "below": 10,
+            "outcomes": ["sat"],
+            "min_cell": 5,
+        },
+        "missing_by": {
+            "exposure": "setting",
+            "columns": ["sat", "pay"],
+            "by": ["years"],
+            "outcomes": ["sat"],
+            "min_cell": 5,
+        },
+        "reliability": {"items": ["years", "exp"], "outcomes": ["sat"], "min_cell": 5},
     }
     assert set(args) == set(OPS)  # every operation is exercised
     return [TableCall(op=op, args=a) for op, a in args.items()]

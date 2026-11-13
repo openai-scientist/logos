@@ -811,6 +811,14 @@ against R reference values (`packages/analysis/tests/fixtures/*_reference.json`)
 from the request, a column name, a level label that at least `min_cell` rows hold, a digest, a word
 of the table operations or the fixed error form, so free text cannot carry a cell out. A result that
 breaks a rule is not sent; the job fails technically.
+While a lock's results are sealed (`TableAsk.blind_outcomes`), a call on rows other than the
+exploration part answers only when its op is outcome-blind (`OUTCOME_BLIND` in
+`logos_tables/ops.py`) and declares every sealed outcome; any other answers `not_outcome_blind`,
+and the runner's firewall refuses a result in which such a call answered anything else. The blind
+guard (`logos_tables.firewall.reads_outcome_jointly`) computes each answer again with every sealed
+outcome's present values shuffled among its rows and withholds one that changes
+(`outcome_read_jointly`): an answer that keeps an outcome's distribution and empty cells and no
+relation with another column cannot change.
 
 **Survey design.** The data card may record a survey design (`SurveyDesign`: a weight column, a
 cluster column, strata columns). The profiler only flags possible weight, cluster and strata

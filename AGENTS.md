@@ -186,6 +186,11 @@ Frontend impact: none. | Frontend impact: <what the frontend can notice>
 - Every computation over a table is a call of `logos_tables.ops`; a local file is reached only
   through a runner `table` job. An op that writes new keys or words into its answer adds them to
   `TABLE_WORDS` in `logos_runner/firewall.py`.
+- Every op sets its `outcome_blind` flag (`OUTCOME_BLIND` in `logos_tables/ops.py`). A flagged op
+  takes the sealed `outcomes` and reads each only alone or through its empty cells. While a lock's
+  results are sealed (`TableAsk.blind_outcomes`), only a flagged op that declares every outcome
+  answers on rows other than the exploration part, and the firewall withholds an answer that
+  changes when an outcome's values are shuffled among its rows.
 - The firewall is the last check before a result leaves the runner: a result that breaks a rule
   is not sent. Code never runs without isolation; a host without Docker answers
   `sandbox_unavailable`.
