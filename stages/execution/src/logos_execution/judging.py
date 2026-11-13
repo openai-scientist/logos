@@ -13,12 +13,12 @@ import pandas as pd
 from logos_analysis.program import prepare
 from logos_analysis.registry import Analysis
 from logos_analysis.sensitivity import confounding_block
-from logos_contract.artifacts import AnalysisFamily
+from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
 from logos_contract.envelope import UnsealResult
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 
-from logos_execution import branches, handoff, names, programs
+from logos_execution import branches, handoff, investigation, names, programs
 from logos_execution.data.controls import control_problem
 from logos_execution.data.missingness import limitation_of
 from logos_execution.data.results import program_result
@@ -321,6 +321,8 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
     plan = plan_of(ws)
     results = handoff.all_results(ws)
     verdicts = judge(plan, results)
+    if any(r.get("amendment") for r in results.values()):
+        locked_plan(plan, verdicts, results, handoff.locked_results(ws))
     gates = {v["hypothesis_id"]: v["gate"] for v in verdicts}
     adjustment = {v["hypothesis_id"]: main_adjustment(v) for v in verdicts}
     forks = [
@@ -471,6 +473,38 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
     put(ws, "evalues", evalues)
 
 
+def locked_plan(
+    plan: Any,
+    verdicts: list[dict[str, Any]],
+    results: dict[str, dict[str, Any]],
+    locked: dict[str, dict[str, Any]],
+) -> None:
+    """Mark the verdict of each main program amended before the unseal with its amendment, and
+    add the result of the locked plan as a sensitivity analysis: its estimate and the verdict the
+    same Holm family gives it with the locked results. No flag, grade or next step reads it."""
+    amended = {
+        eid: result["amendment"]
+        for eid, result in results.items()
+        if result.get("amendment") and eid in locked
+    }
+    if not amended:
+        return
+    before = {v["experiment_id"]: v for v in judge(plan, locked)}
+    for verdict in verdicts:
+        amendment = amended.get(verdict["experiment_id"])
+        if amendment is None:
+            continue
+        verdict["amendment"] = {k: v for k, v in amendment.items() if k != "program"}
+        then = before[verdict["experiment_id"]]
+        verdict["locked_plan"] = {
+            "role": "sensitivity",
+            "experiment_id": verdict["experiment_id"],
+            "verdict": then["verdict"],
+            "p_adjusted": then["p_adjusted"],
+            "estimate": locked[verdict["experiment_id"]].get("estimate"),
+        }
+
+
 def rerun(ctx: RunContext, ws: Workspace) -> None:
     """Compute every program that has a receipt again and compare its hash with the receipt's."""
     plan, reruns = plan_of(ws), {}
@@ -486,6 +520,13 @@ def rerun(ctx: RunContext, ws: Workspace) -> None:
             # other program that fails now has no result now and is not equal.
             if posted.get(slot.entry_id, {}).get("estimate", 0) is None:
                 reruns[slot.entry_id] = programs.failed_twice(slot, programs.failure_reason(error))
+    for record in investigation.amendments(ws):
+        amendment = record["amendment"]
+        program = IndexedExperiment.model_validate(amendment["program"])
+        try:
+            reruns[amendment["entry_id"]] = programs.compute_amended(ctx, ws, program, amendment)
+        except Exception:  # noqa: BLE001 - an amended program that cannot be computed again
+            continue
     put(ws, "replicator", replicator_report(handoff.package_of(ws), reruns))
 
 

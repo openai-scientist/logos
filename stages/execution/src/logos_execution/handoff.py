@@ -83,8 +83,24 @@ def package_of(ws: Workspace) -> dict[str, Any]:
 
 
 def all_results(ws: Workspace) -> dict[str, dict[str, Any]]:
-    """The unsealed results and the results of the external validations."""
+    """The unsealed results and the results of the external validations. A main program amended
+    before the unseal is held by its amended result, under its own id."""
+    return _results(ws, locked=False)
+
+
+def locked_results(ws: Workspace) -> dict[str, dict[str, Any]]:
+    """``all_results`` with the result of the locked plan for an amended main program, which the
+    judging reports as a sensitivity analysis."""
+    return _results(ws, locked=True)
+
+
+def _results(ws: Workspace, *, locked: bool) -> dict[str, dict[str, Any]]:
     found = dict(mapping(ws, "results"))
+    for entry_id in [k for k in found if k.endswith(programs.AMENDED)]:
+        amended = found.pop(entry_id)
+        # an amended result with no estimate never stands in for the locked one
+        if not locked and amended.get("estimate") is not None:
+            found[amended["experiment_id"]] = amended
     for entry in mapping(ws, "replication").values():
         if entry.get("result"):
             found[entry["result"]["experiment_id"]] = entry["result"]

@@ -156,6 +156,28 @@ def _sensitivity_lines(verdict: dict[str, Any], item: dict[str, Any]) -> list[st
     ]
 
 
+_CHANGE_WORDS = {
+    "drop_covariate": "the covariate {column} was taken out of the adjustment",
+    "trim_to_overlap": "the rows were kept where {column} lies inside the range of every "
+    "exposure arm",
+}
+
+
+def _amendment_lines(verdict: dict[str, Any]) -> list[str]:
+    """The sentence that says the main program was amended before the unseal and how the locked
+    plan reads as a sensitivity analysis; none for a program run as locked."""
+    amendment, locked = verdict.get("amendment"), verdict.get("locked_plan")
+    if not amendment or not locked:
+        return []
+    change = _CHANGE_WORDS[amendment["change"]].format(column=amendment["column"])
+    return [
+        "",
+        f"Amended before the unseal (finding {amendment['finding']}, approved by the "
+        f"researcher): {change}. The first row follows the amended plan; the locked plan's "
+        f"result is a sensitivity analysis, and its verdict is {locked['verdict']}.",
+    ]
+
+
 def _realised_power_lines(verdict: dict[str, Any]) -> list[str]:
     """The power the plan diagnosed beside the power of the standard error the run got, both at
     the SESOI; none when the verdict has no realised power."""
@@ -314,10 +336,12 @@ def _hypothesis_lines(
         *_layer_lines(verdict),
         "",
     ]
-    lines += _table(
-        _ESTIMATE_HEADER,
-        [_estimate_row(verdict["experiment_id"], result.get("estimate"), verdict["p_adjusted"])],
-    )
+    rows = [_estimate_row(verdict["experiment_id"], result.get("estimate"), verdict["p_adjusted"])]
+    if locked := verdict.get("locked_plan"):
+        label = f"{locked['experiment_id']} (locked plan, sensitivity)"
+        rows.append(_estimate_row(label, locked.get("estimate"), locked.get("p_adjusted")))
+    lines += _table(_ESTIMATE_HEADER, rows)
+    lines += _amendment_lines(verdict)
     lines += comparisons or []
     lines += _sensitivity_lines(verdict, item)
     lines += _realised_power_lines(verdict)

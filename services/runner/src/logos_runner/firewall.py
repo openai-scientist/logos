@@ -10,7 +10,13 @@ import re
 
 from logos_contract import JobRequest, JobResult
 from logos_contract.artifacts import Variable
-from logos_tables.firewall import TABLE_WORDS, FirewallError, TableNames, check_answers
+from logos_tables.firewall import (
+    TABLE_WORDS,
+    FirewallError,
+    TableNames,
+    check_answers,
+    check_sealed,
+)
 from pydantic import ValidationError
 
 from logos_runner import __version__
@@ -79,8 +85,11 @@ def _check_values(v: Variable, min_cell: int) -> None:
 
 
 def _check_table(result: JobResult, request: JobRequest, names: TableNames) -> None:
-    """One answer per call, each inside the rules of ``logos_tables.firewall``."""
+    """One answer per call, each inside the rules of ``logos_tables.firewall``. While the results
+    of the request's analysis are sealed, a call that is not outcome-blind must answer the
+    refusal, whatever the computation gave."""
     calls = request.table.calls
     if result.status == "done" and (result.table is None or len(result.table) != len(calls)):
         raise FirewallError("the table answers do not match the calls of the request")
+    check_sealed(result.table or [], request.table)
     check_answers(result.table or [], request.table, names)

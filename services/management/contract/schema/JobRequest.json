@@ -229,6 +229,14 @@
     "TableAsk": {
       "description": "Calls over one table, computed where the table is; one answer per call, in order.",
       "properties": {
+        "blind_outcomes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Blind Outcomes",
+          "type": "array"
+        },
         "calls": {
           "items": {
             "$ref": "#/$defs/TableCall"
@@ -341,7 +349,13 @@
             "dominance",
             "screening",
             "cross_rules",
-            "lead_scan"
+            "lead_scan",
+            "marginals",
+            "balance",
+            "positivity",
+            "sparsity",
+            "missing_by",
+            "reliability"
           ],
           "title": "Op",
           "type": "string"

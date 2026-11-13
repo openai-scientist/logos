@@ -7,7 +7,7 @@ holds only the receipt."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
@@ -43,6 +43,8 @@ MAIN, FORK, NEGATIVE_CONTROL, SENSITIVITY = "main", "fork", "negative_control", 
 FREEDMAN_LANE = "freedman_lane"
 DATA_DOUBT = doubts.DATA_DOUBT
 CONFIRMATORY, ROBUSTNESS = "confirmatory", "robustness"
+#: The suffix of the envelope entry that holds a main program computed again under an amendment.
+AMENDED = "-amended"
 
 
 class NotDerived(Exception):
@@ -355,6 +357,43 @@ def post(ctx: RunContext, ws: Workspace, slot: Slot, result: dict[str, Any]) -> 
         "result_sha256": entry.result_sha256,
         "received_at": receipt.received_at,
     }
+
+
+def amended_entry(entry_id: str) -> str:
+    return entry_id + AMENDED
+
+
+def compute_amended(
+    ctx: RunContext, ws: Workspace, program: IndexedExperiment, amendment: dict[str, Any]
+) -> dict[str, Any]:
+    """The result of a main program under the amendment the researcher approved: the same rows,
+    seed, card and merges as the locked main program, with ``amendment`` (which carries the
+    amended program) in the result, so its hash covers what changed."""
+    plan = plan_of(ws)
+    slot = slot_of(plan, program.experiment_id)
+    assert slot is not None and slot.kind == MAIN
+    card = card_for(ctx, ws, slot.hypothesis_id, [])
+    found = held(ctx, ws)
+    result = program_result(
+        branches.merged(ws, slot.entry_id, program),
+        card,
+        found.primary,
+        part_rows(found.labels, names.CONFIRMATION),
+        seed_of(ws, slot),
+        limits_of(ws).permutation_k,
+        kind=MAIN,
+        merge_rare_below=branches.separation_rows(plan),
+    )
+    result.pop("seconds")
+    return {**result, "amendment": amendment}
+
+
+def post_amended(ctx: RunContext, ws: Workspace, result: dict[str, Any]) -> dict[str, Any]:
+    """Seal the amended result as a second confirmatory entry beside the locked one, which stays
+    final; the receipt that stays in the workspace."""
+    slot = slot_of(plan_of(ws), result["experiment_id"])
+    assert slot is not None
+    return post(ctx, ws, replace(slot, entry_id=amended_entry(slot.entry_id)), result)
 
 
 def failed_twice(slot: Slot, reason: str) -> dict[str, Any]:
