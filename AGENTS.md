@@ -125,9 +125,17 @@ Hooks and permissions hold these. The text says why they matter.
 - **The prompt says the goal, the agent's role and the boundaries.** It does not restate the
   validators, because rules live in the tool schemas. Each stage prompt uses this same shape.
   *A 5,312-word prompt is a checklist, not a frame.*
-- **The cheapest thing that works.** Plain code first, then one model call, then an agent. A role
-  stays only if it beats one agent plus code (`N-SOLO`). *Extra agents cost more and showed no
-  gain where they were measured.*
+- **Each job goes to whoever does it well.**
+  - **Code** does what code does well: computing, counting, checking against the data, ids,
+    hashes, seals, and the fields it can fill.
+  - **The model** does what needs reasoning or inference: what a column means, whether its levels
+    are ordered, how the rows were sampled, which design fits a question.
+  - **The researcher** is asked to confirm when the model is not sure.
+  - The model works by calling tools to look, read and compute, not by guessing. The harness gives
+    it those tools. It does not guess for the model with code rules.
+
+  A role stays only if it beats one agent plus code (`N-SOLO`). *Code rules that imitate reasoning
+  break on the user's own tables; a model that guesses without tools is wrong in ways nobody sees.*
 - **A run ends; it does not stop.** A limit ends a stage on its best output and records the gap.
   Questions never block: use `ctx.assume`. *A novice who walks away still gets a result that
   says what is missing.*
