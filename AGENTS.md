@@ -265,8 +265,8 @@ Logos v1 is parked on tag `logos-v1-parked`.
     answers `sandbox_unavailable`.
 - **Analysis registry.** Every family is tested against R reference values (`docs/testing.md`).
   A change of how `logos_analysis/frame.py` encodes a table raises the families' `version`. The
-  independent recompute (`eval/recompute/recompute.py`) changes in its own commit. *That keeps S5
-  honest.*
+  independent recompute (`packages/recompute/src/logos_recompute/core.py`) changes in its own
+  commit. *That keeps S5 honest.*
 - **Platform** (`services/management`). Run its commands from `services/management`.
   - Alembic owns the schema, and startup creates no tables.
   - Respect the import layers in `pyproject.toml`.
@@ -359,7 +359,7 @@ projects are:
   `logos-writing`;
 - `logos-runner`;
 - the shared packages: `logos-contract`, `logos-engine`, `logos-tables`, `logos-discovery`,
-  `logos-analysis`;
+  `logos-analysis`, `logos-recompute`;
 - `logos-eval`.
 
 | Command | When |
