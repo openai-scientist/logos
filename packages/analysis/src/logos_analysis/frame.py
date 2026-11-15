@@ -109,6 +109,14 @@ def _texts(series: pd.Series) -> pd.Series:
     def cell(x: object) -> object:
         return np.nan if pd.isna(x) else str(x).strip()
 
+    cells = series.to_numpy(dtype=object)
+    present = ~pd.isna(cells)
+    found = cells[present]
+    if all(isinstance(x, str) for x in found):
+        # a column of text: the missing cells found at once, then a plain strip per cell
+        out = np.full(len(cells), np.nan, dtype=object)
+        out[present] = [str(x).strip() for x in found]
+        return pd.Series(out, index=series.index, name=series.name, dtype=object)
     return series.map(cell).astype(object)
 
 

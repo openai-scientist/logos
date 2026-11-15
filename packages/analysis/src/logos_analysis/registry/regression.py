@@ -328,6 +328,12 @@ def _few_clusters(groups: np.ndarray | None) -> list[DiagnosticResult]:
 
 
 def _ols(analysis: Analysis):
+    if "ols" not in analysis.fits:
+        analysis.fits["ols"] = _fit_ols(analysis)
+    return analysis.fits["ols"]
+
+
+def _fit_ols(analysis: Analysis):
     design = _design(analysis)
     outcome = _outcome(analysis)
     if not _is_numeric(outcome):
@@ -388,6 +394,12 @@ def linear_regression(analysis: Analysis) -> Estimate:
 
 
 def _logit(analysis: Analysis):
+    if "logit" not in analysis.fits:
+        analysis.fits["logit"] = _fit_logit(analysis)
+    return analysis.fits["logit"]
+
+
+def _fit_logit(analysis: Analysis):
     design = _design(analysis)
     event = _event(analysis, _outcome(analysis))
     exog = np.column_stack([np.ones(len(design.x)), design.x.to_numpy()])
