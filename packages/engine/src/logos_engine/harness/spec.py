@@ -90,9 +90,9 @@ class HarnessSettings(BaseModel):
     enforce_budgets: bool = False
     #: Whether code puts right an argument that differs from exactly one allowed value only in
     #: case or spaces, instead of refusing the call.
-    normalize_arguments: bool = False
+    normalize_arguments: bool = True
     #: Whether the answer of a tool call carries the contract items the call changed.
-    push_progress: bool = False
+    push_progress: bool = True
     #: Whether the task after one that ended on its turns, its time or for want of progress
     #: starts from what that task left (what it wrote, the calls refused, its last words, the
     #: items still red) instead of from the beginning.
