@@ -97,6 +97,37 @@ def test_that_tool_does_not_wait_for_the_screening_but_still_for_the_description
     assert engine.DESCRIPTION.name in needs  # it reads the dictionary the description writes
 
 
+#: Tools that still wait, measured on one call that reaches their work: each reads or writes what
+#: the screening writes, so none of them can leave its wait.
+MUST_WAIT = {
+    "set_dictionary_row": lambda ws: {
+        "rows": [{"column": _numeric(ws), "min": 0, "rule_source": "file"}]
+    },
+    "accept_fitness": lambda ws: {},
+}
+
+
+def _numeric(ws) -> str:
+    return next(
+        r["column"]
+        for r in ws.get("dictionary")
+        if r.get("type") == "numeric" and r.get("role") != "key"
+    )
+
+
+@pytest.mark.parametrize("name", sorted(MUST_WAIT))
+def test_a_tool_that_reads_the_findings_or_the_checks_keeps_its_wait(stage, name):
+    ctx, ws = stage
+    if name == "accept_fitness":  # a verdict needs the source attributes first
+        held = next(t for t in dataset_tools() if t.tool.name == "set_source_attributes")
+        attributes = FREE["set_source_attributes"](ws)
+        with bound_workspace(ws), as_researcher():
+            held.tool.run(ctx, held.tool.args(**attributes))  # type: ignore[operator]
+    touched = _run_tool(ctx, ws, name, MUST_WAIT[name](ws))
+    assert touched, f"{name} touches nothing the screening writes: it could leave its wait"
+    assert SCREENING in {ht.tool.name: ht.needs for ht in engine._tools()}[name]
+
+
 def test_the_check_finds_what_a_tool_that_must_wait_touches(stage):
     """Positive control: a tool that reads the checks is caught by the same matcher and waits."""
     ctx, ws = stage
