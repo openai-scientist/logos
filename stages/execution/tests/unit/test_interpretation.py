@@ -172,8 +172,42 @@ def test_a_cause_word_is_refused_only_when_the_claim_is_not_causal(done):
         reading = next(r for r in raw["readings"] if r["hypothesis_id"] == hid)
         reading["explanations"][0]["statement"] = "Remote work could lower the score."
         reading["explanations"][1]["statement"] = "Remote work could affect the score."
-        found = [p for p in problems_of(ws, raw) if "states a cause" in p]
+        found = [p for p in problems_of(ws, raw) if "may state a cause" in p]
         assert bool(found) is refused, (hid, found)
+
+
+def _limit_answer(ws) -> dict:
+    """A valid answer whose selection story of a non-causal hypothesis states a limit with
+    "because"."""
+    raw = good_answer(ws)
+    other = next(h["id"] for h, _ in mains(ws) if h["claim_type"] != "causal")
+    reading = next(r for r in raw["readings"] if r["hypothesis_id"] == other)
+    selection = next(e for e in reading["explanations"] if e["kind"] == "selection")
+    selection["statement"] = (
+        "We cannot tell who is behind the gap, because the sample chose itself."
+    )
+    return raw
+
+
+async def test_a_limit_stated_with_because_is_kept_and_marked_for_review(done):
+    _, ws = done
+    limit = _limit_answer(ws)
+    model, result, stored = await run(ws, limit, limit)
+    assert len(model.llm.sent) == 2  # pointed out once, then the model's word is kept
+    assert "because" in str(model.llm.sent[1]) and "states a limit" in str(model.llm.sent[1])
+    assert result["ok"] and stored["readings"] and stored["premortem"]
+    assert [f for f in stored["findings"] if f.startswith("wording to review")]
+    statements = [e["statement"] for r in stored["readings"] for e in r["explanations"]]
+    assert any("because the sample chose itself" in s for s in statements)
+
+
+async def test_a_word_to_review_does_not_hide_a_problem_that_keeps_the_answer_out(done):
+    _, ws = done
+    bad = _limit_answer(ws)
+    bad["readings"][0]["explanations"][0]["refs"] = ["H9-main"]
+    _, result, stored = await run(ws, bad, bad)
+    assert not result["ok"] and stored["readings"] == []
+    assert any("H9-main" in f for f in stored["findings"])
 
 
 def test_each_item_of_the_researcher_is_marked_once_and_matched_needs_a_result(done):
