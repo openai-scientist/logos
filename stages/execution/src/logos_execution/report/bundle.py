@@ -154,6 +154,26 @@ def method_version_deviations(plan: AnalysisPlan) -> list[dict[str, Any]]:
     return found
 
 
+def _second_path_gaps(results: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One gap for each main result whose second computation did not agree or did not run."""
+    return [
+        {
+            "kind": "second_path_gap",
+            "hypothesis_id": r["hypothesis_id"],
+            "experiment_id": r["experiment_id"],
+            "status": r["second_path"]["status"],
+            "reason": r["second_path"].get("reason"),
+        }
+        for r in results.values()
+        if r.get("kind") == "main"
+        and (r.get("second_path") or {}).get("status")
+        in (
+            "differs",
+            "unproven",
+        )
+    ]
+
+
 def _robustness(
     verdicts: Sequence[Mapping[str, Any]],
     results: Mapping[str, Mapping[str, Any]],
@@ -310,7 +330,10 @@ def build_bundle(
             if (found := (dry_runs.get(eid) or {}).get("missingness"))
         ]
         + ([] if screen is None else [{"kind": "exposure_screen", **screen}]),
-        robustness=_robustness(verdicts, results, main_ids, evalues, dry_runs, post_hoc),
+        robustness=[
+            *_robustness(verdicts, results, main_ids, evalues, dry_runs, post_hoc),
+            *_second_path_gaps(results),
+        ],
         deviation_log=deviations,
         tried_ledger=[dict(entry) for entry in tried_ledger],
         candidates=list(candidates),

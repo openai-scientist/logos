@@ -4,7 +4,8 @@
 every confirmatory estimate of a locked plan from the raw file and compares it with the published
 evidence bundle. The package imports no other `logos_*` package (import-linter enforces it) and
 shares no code with the pipeline. It reads pandas, numpy, statsmodels, scipy and the standard
-library; the command puts the package's folder on the path, so it needs no install.
+library; the command puts the package's folder on the path, so it needs no install. The
+Execution stage runs the same package on each main estimate before the post.
 
 ```text
 uv run --with statsmodels --with pandas --with scipy python eval/recompute/recompute.py \

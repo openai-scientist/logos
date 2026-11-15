@@ -42,6 +42,7 @@ from logos_execution.report.grade import (
     imprecision_reason,
     inconsistency_reason,
     lose_not_fresh_point,
+    second_path_reason,
 )
 from logos_execution.report.judge import (
     ADJUSTMENT_DEPENDENT,
@@ -308,6 +309,7 @@ def _weaknesses(
             verdict.get("identification"), (hypothesis_of(plan, hid) or {}).get("claim_type", "")
         )
     )
+    found.append(second_path_reason(results.get(verdict["experiment_id"])))
     return [reason for reason in found if reason]
 
 

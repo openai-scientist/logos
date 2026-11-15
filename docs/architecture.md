@@ -635,6 +635,13 @@ validation not computed, with the reason recorded.
    confirmation part, with a permutation p-value, and posts each result to the Platform
    (`CALLBACK_ENVELOPE`, `EnvelopeEntry`). The workspace keeps only the receipt and the result's
    sha256. Nothing is posted when the lock check or the rehearsal fails.
+   Each main result also carries `second_path` (`second_path.py`): `logos_recompute` rebuilds the
+   analysed rows from the raw file the Platform sent and fits the model its own way, and its
+   numbers are compared with the first path's before the post. The status is `equal`, `differs` or
+   `unproven` (a family the package does not cover, a file that was not sent, a program run with
+   merged levels); the envelope holds the compared values and the receipt only the status. A
+   `differs` costs the result a grade point and is a `second_path_gap` of the bundle; an
+   `unproven` is a gap only; the verdict never reads either.
    When the table repeats a unit (an id column with several rows), the linear and logistic
    regression families cluster their standard errors by that unit (CR1, and for the linear model a
    t reference on the units less one). A result with fewer than 30 units carries a bad

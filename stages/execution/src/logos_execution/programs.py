@@ -23,6 +23,7 @@ from logos_execution.data.controls import control_problem, negative_control_prog
 from logos_execution.data.missingness import sensitivity_result
 from logos_execution.data.results import freedman_lane_body, program_result
 from logos_execution.data.tables import part_rows
+from logos_execution.second_path import UNPROVEN, second_path
 from logos_execution.workspace import (
     DataUnavailable,
     base_seed,
@@ -298,6 +299,7 @@ def no_estimate(slot: Slot, **body: Any) -> dict[str, Any]:
 def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
     """The result of the slot's program on the confirmation part, without its run time."""
     program, card = resolve(ctx, ws, slot)
+    planned = program
     # the merge the sparse branch chose for this program (an extra analysis runs the main program)
     extra = slot.kind in (SENSITIVITY, FREEDMAN_LANE, DATA_DOUBT)
     program = branches.merged(
@@ -321,6 +323,17 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
         merge_rare_below=branches.separation_rows(plan_of(ws)),
     )
     result.pop("seconds")
+    if slot.kind == MAIN:
+        # the second computation of the estimate, on the same rows, before the result is posted
+        result["second_path"] = (
+            second_path(ctx, ws, slot.program, result)
+            if program == planned
+            else {
+                "status": UNPROVEN,
+                "reason": "the program ran with levels merged by the sparse branch, which the "
+                "second path lacks",
+            }
+        )
     return result
 
 
@@ -356,6 +369,8 @@ def post(ctx: RunContext, ws: Workspace, slot: Slot, result: dict[str, Any]) -> 
         "job_id": entry.job_id,
         "result_sha256": entry.result_sha256,
         "received_at": receipt.received_at,
+        # only the status: the numbers of the second path stay in the envelope until the unseal
+        **({"second_path": result["second_path"]["status"]} if "second_path" in result else {}),
     }
 
 

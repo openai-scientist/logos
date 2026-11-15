@@ -325,6 +325,10 @@ def evidence_records(
                 grade_reasons=list(grade["reasons"]),
                 execution_status=verdict.get("execution_status"),
                 assessment=verdict.get("assessment") if kind == "main" else None,
+                second_path=(result.get("second_path") or {}).get("status") if main else None,
+                second_path_reason=(result.get("second_path") or {}).get("reason")
+                if main
+                else None,
                 **_estimate_fields(result.get("estimate")),
                 **common,
             )
