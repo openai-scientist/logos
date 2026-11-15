@@ -120,14 +120,44 @@ Hooks and permissions hold these. The text says why they matter.
   it saw and when. Code fills every field it can compute, and the tool schema carries the rules
   (enums and defaults generated from the registry and the state). Feedback is immediate, specific
   and says how to fix the problem. Do not refuse late or vaguely, and do not make the agent retype
-  what code knows. *A live run spent 36% of its tool calls on refusals and produced no lock; an
-  editor guard that gave clear feedback raised SWE-agent from 10.3% to 18.0%.*
+  what code knows. *A live run spent 36% of its tool calls on refusals and produced no lock; in
+  SWE-agent, a linter that gave clear feedback on each edit raised the resolve rate from 15.0% to
+  18.0%.*
 - **The prompt says the goal, the agent's role and the boundaries.** It does not restate the
   validators, because rules live in the tool schemas. Each stage prompt uses this same shape.
   *A 5,312-word prompt is a checklist, not a frame.*
-- **The cheapest thing that works.** Plain code first, then one model call, then an agent. A role
-  stays only if it beats one agent plus code (`N-SOLO`). *Extra agents cost more and showed no
-  gain where they were measured.*
+- **Each job goes to whoever does it well.**
+  - **Code** does what code does well: computing, counting, checking against the data, ids,
+    hashes, seals, and the fields it can fill.
+  - **The model** does what needs reasoning or inference: what a column means, whether its levels
+    are ordered, how the rows were sampled, which design fits a question.
+  - **The researcher** is asked to confirm when the model is not sure.
+  - The model works by calling tools to look, read and compute, not by guessing. The harness gives
+    it those tools. It does not guess for the model with code rules.
+
+  A role stays only if it beats one agent plus code (`N-SOLO`). *Code rules that imitate reasoning
+  break on the user's own tables; a model that guesses without tools is wrong in ways nobody sees.*
+- **Code must earn each point it decides.** A decision belongs to the model, with tools, and to the
+  researcher when the model is not sure, unless code is needed for at least one of these reasons:
+  - **C1. Numbers and computation.** Counts, statistics, power and ceilings counted from the data.
+  - **C2. An information boundary that cannot be undone.** Seal, envelope, firewall, views.
+  - **C3. Checking a claim against its source.** A quote is in the abstract; an id is in the
+    snapshot; an order is a permutation of the levels.
+  - **C4. Bookkeeping and state.** Ids, hashes, versions, the access ledger.
+  - **C5. A researcher's act.** The lock, the final claim, a cut of a value.
+
+  None of these is a reason on its own:
+  - "code is faster or cheaper";
+  - "the rule caught the case we saw";
+  - "the rule errs on the safe side".
+
+  A wrong label is still wrong for the novice. Code serves the agent best as ground truth from the
+  environment and as a guardrail at the point of action, not as a rule that decides for it. Every
+  reviewer asks of each new code decision which of C1–C5 it meets.
+
+  *SWE-agent (arXiv 2405.15793): its linter raised the resolve rate from 15.0% to 18.0%, and a
+  concise search from 12.0% to 18.0%. Asking the human on underspecified tasks raised it by up to
+  74% (Ambig-SWE, arXiv 2502.13069).*
 - **A run ends; it does not stop.** A limit ends a stage on its best output and records the gap.
   Questions never block: use `ctx.assume`. *A novice who walks away still gets a result that
   says what is missing.*
