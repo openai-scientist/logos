@@ -22,6 +22,7 @@ from statsmodels.genmod.families import Binomial
 from statsmodels.stats.proportion import confint_proportions_2indep
 
 SCRIPT = Path(__file__).resolve().parents[1] / "recompute" / "recompute.py"
+CORE = Path(__file__).resolve().parents[2] / "packages/recompute/src/logos_recompute/core.py"
 _spec = importlib.util.spec_from_file_location("recompute_under_test", SCRIPT)
 assert _spec is not None and _spec.loader is not None
 recompute = importlib.util.module_from_spec(_spec)
@@ -677,7 +678,7 @@ def test_the_report_holds_no_row_and_no_cell(tmp_path, world):
 
 
 def test_the_script_imports_nothing_from_logos():
-    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    tree = ast.parse(CORE.read_text(encoding="utf-8"))
     imported = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):

@@ -25,6 +25,7 @@ members = [
     "logos-experiment-design",
     "logos-hypothesis",
     "logos-oversight",
+    "logos-recompute",
     "logos-runner",
     "logos-tables",
     "logos-workspace",
@@ -1723,6 +1724,37 @@ dev = [
     { name = "jsonschema", specifier = ">=4" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=0.24,<2" },
+    { name = "ruff", specifier = ">=0.5" },
+]
+
+[[package]]
+name = "logos-recompute"
+version = "0.1.0"
+source = { editable = "packages/recompute" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "scipy" },
+    { name = "statsmodels" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy", specifier = ">=2" },
+    { name = "pandas", specifier = ">=2.2" },
+    { name = "scipy", specifier = "==1.18.1" },
+    { name = "statsmodels", specifier = ">=0.14" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.5" },
 ]
 

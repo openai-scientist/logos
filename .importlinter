@@ -12,6 +12,7 @@ root_packages =
     logos_engine
     logos_tables
     logos_analysis
+    logos_recompute
 
 [importlinter:contract:projects-independent]
 name = Services and stages never import each other (they talk over HTTP)
@@ -75,3 +76,20 @@ forbidden_modules =
     logos_dataset
     logos_oversight
     logos_engine
+
+[importlinter:contract:recompute-is-independent]
+name = The recompute package imports no other package of the workspace, so it shares no code with the pipeline
+type = forbidden
+source_modules =
+    logos_recompute
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_dataset
+    logos_writing
+    logos_oversight
+    logos_contract
+    logos_engine
+    logos_tables
+    logos_analysis
