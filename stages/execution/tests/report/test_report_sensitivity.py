@@ -28,14 +28,14 @@ def sensitivity_of(hypothesis_id, compared=MAINS, **over):
     ]
 
 
-def test_a_causal_confirmatory_result_carries_its_evalue_and_a_claim_that_is_not_causal_says_why():
+def test_a_confirmatory_result_carries_its_evalue_and_a_result_with_none_recorded_says_why():
     [h1] = sensitivity_of("H1")
     assert h1["status"] == "computed" and h1["comparison_id"] == "H1-main"
     assert h1["measure"] == "smd" and h1["evalue_point"] > 1 and h1["evalue_limit"] > 1
     assert "reason" not in h1
     [h3] = sensitivity_of("H3")
     assert h3["status"] == "not_computed"
-    assert "not causal" in h3["reason"] and "evalue_point" not in h3
+    assert "no E-value was recorded" in h3["reason"] and "evalue_point" not in h3
     # H2 is exploratory, so it has no entry.
     assert sensitivity_of("H2") == []
 
@@ -128,9 +128,8 @@ def test_the_package_evalue_of_each_main_result_is_the_calculators_value(done):
     assert h1.status == "computed" and h1.comparison_id == "H1-main"
     assert h1.evalue_point == pytest.approx(want.point, rel=1e-6)
     assert h1.evalue_limit == pytest.approx(want.limit, rel=1e-6)
-    # H2 is a claim of association: no number, and the reason says so.
-    assert found["H2"].status == "not_computed" and "not causal" in found["H2"].reason
-    assert found["H2"].evalue_point is None
+    # H2 is a claim of association: it has an E-value too.
+    assert found["H2"].status == "computed" and found["H2"].evalue_point > 1
     assert check_result_package(package) == []
 
 

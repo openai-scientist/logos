@@ -1,8 +1,9 @@
 import math
 
 import pytest
+from logos_contract.artifacts import AnalysisFamily
 
-from logos_execution.report.evalue import Contrast, confounding_evalue
+from logos_execution.report.evalue import EVALUE_FAMILIES, Contrast, confounding_evalue
 from logos_execution.report.grade import grade
 from tests.report import support as s
 
@@ -150,10 +151,30 @@ def test_a_log_odds_ratio_of_a_numeric_exposure_is_taken_for_one_standard_deviat
     assert got["point"] == pytest.approx(risk_ratio + math.sqrt(risk_ratio * (risk_ratio - 1)))
 
 
-def test_no_evalue_for_a_claim_that_is_not_causal_or_has_no_estimate():
+def test_an_association_claim_has_the_same_evalue_as_a_causal_one():
     est = s.estimate(0.5, 0.3, 0.7, 0.01)
-    assert confounding_evalue(est, 2.0, claim_type="association", contrast=SD_X) is None
+    association = confounding_evalue(est, 2.0, claim_type="association", contrast=SD_X)
+    assert association == confounding_evalue(est, 2.0, claim_type="causal", contrast=SD_X)
+    assert association["point"] > 1
+
+
+def test_no_evalue_for_a_result_with_no_estimate_and_a_gap_for_a_prediction():
     assert confounding_evalue(None, 2.0, contrast=SD_X) is None
+    est = s.estimate(0.5, 0.3, 0.7, 0.01)
+    gap = confounding_evalue(est, 2.0, claim_type="prediction", contrast=SD_X)
+    assert set(gap) == {"gap"} and "prediction" in gap["gap"]
+
+
+@pytest.mark.parametrize("family", list(AnalysisFamily))
+def test_every_family_has_an_evalue_or_a_gap_that_names_it(family):
+    metric = "log_odds_ratio" if family == AnalysisFamily.logistic_regression else None
+    est = s.estimate(0.5, 0.3, 0.7, 0.01, **({"metric": metric} if metric else {}))
+    contrast = Contrast("one standard deviation of x", 2.0, event_rate=0.4)
+    got = confounding_evalue(est, 2.0, claim_type="association", contrast=contrast, family=family)
+    if family in EVALUE_FAMILIES:
+        assert got["point"] > 1
+    else:
+        assert set(got) == {"gap"} and family.value in got["gap"]
 
 
 @pytest.mark.parametrize(

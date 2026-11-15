@@ -133,11 +133,11 @@ def test_a_prediction_claim_stays_not_computed_with_its_reason(monkeypatch):
     assert "prediction claim" in block["benchmark_evalue"]["reason"]
 
 
-def test_the_confounding_evalue_of_an_association_claim_is_unchanged(monkeypatch):
+def test_the_confounding_evalue_of_an_association_claim_needs_its_contrast(monkeypatch):
     with_contrast = judged(monkeypatch, SEALED, {"H2": CONTRAST["H1"]}, h2=SEALED)
     without = judged(monkeypatch, SEALED, None, h2=SEALED)
-    assert with_contrast["evalues"]["H2"] is None
-    assert with_contrast["evalues"] == without["evalues"]
+    assert with_contrast["evalues"]["H2"]["point"] > 1
+    assert "contrast" in without["evalues"]["H2"]["gap"]
 
 
 def test_the_contrast_is_needed_for_the_benchmark_but_not_for_the_robustness_value(monkeypatch):
