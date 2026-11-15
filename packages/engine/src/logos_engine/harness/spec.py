@@ -489,6 +489,11 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             content_limit=ctx.settings.content_limit,
             policy_chosen=ctx.request.permission_policy is not None,
             reword=_reworder(h, ctx),
+            internal_names=[
+                *(t.tool.name for t in h.tools),
+                *(item.key for item in h.contract),
+                *h.actions,
+            ],
         )
         result = StepResult()
         try:
