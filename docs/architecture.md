@@ -643,7 +643,9 @@ validation not computed, with the reason recorded.
    `differs` costs the result a grade point and is a `second_path_gap` of the bundle. An
    `unproven` is also a gap, and the claim of that result is not confirmed: its assessment is
    `inconclusive` with the code `not_computed` and the reason `computed once: <why>`, and the
-   student report lists it under "Computed once". The verdict never reads either status.
+   student report lists it under "Computed once". A main result with an estimate that carries no
+   second computation at all counts as `unproven`, and the amended result of a main program
+   (`compute_amended`) has its own second computation. The verdict never reads either status.
    When the table repeats a unit (an id column with several rows), the linear and logistic
    regression families cluster their standard errors by that unit (CR1, and for the linear model a
    t reference on the units less one). A result with fewer than 30 units carries a bad

@@ -29,7 +29,7 @@ from logos_execution.workspace import (
 
 EQUAL, DIFFERS, UNPROVEN = "equal", "differs", "unproven"
 _STATUS = {MATCH: EQUAL, MISMATCH: DIFFERS}
-_KEPT = 2  # runs whose second computation is held in memory at once
+_KEPT = 1  # runs whose raw table is held in memory at once
 _lock = threading.Lock()
 _held: OrderedDict[tuple[str, str], Recomputation | str] = OrderedDict()
 
@@ -64,7 +64,8 @@ def _recomputation(ctx, ws) -> Recomputation:
                 lock_of(ws).model_dump(mode="json"),
             )
         except DataUnavailable as error:
-            found = f"the second computation had no file to read: {error}"
+            # a download that failed may succeed for the next main: nothing is kept for it
+            raise Unproven(f"the second computation had no file to read: {error}") from None
         except Unproven as error:
             found = str(error)
         except Exception as error:  # noqa: BLE001 - a file the second path cannot read is unproven

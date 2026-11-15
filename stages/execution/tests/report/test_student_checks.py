@@ -39,7 +39,12 @@ def test_each_result_has_one_line_for_each_of_the_three_checks():
 def test_the_second_computation_line_states_the_status_and_the_two_numbers():
     bundle, parts = scenario.bundle()
     plan = parts["plan"]
-    assert line_of(bundle, plan, "Second computation").endswith("not run for this result.")
+    stored = copy.deepcopy(bundle.confirmatory_results)
+    for result in stored:
+        result.pop("second_path", None)
+    assert line_of(
+        bundle.model_copy(update={"confirmatory_results": stored}), plan, "Second computation"
+    ).endswith("not run for this result.")
     fields = [
         {"field": "value", "published": 0.5, "recomputed": 0.5, "status": "match"},
         {"field": "p_value", "published": 0.01, "recomputed": 0.02, "status": "mismatch"},

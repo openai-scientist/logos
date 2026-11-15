@@ -228,11 +228,39 @@ def test_a_main_result_whose_second_computation_did_not_run_is_not_a_supported_c
     assert main["assessment"]["reason"] == "computed once: no file was sent"
     # positive control: the same planted result with an equal second computation stays supported
     twice = mains(None)
-    twice["H1-main"]["second_path"] = {"status": "equal", "fields": []}
     stands, _ = assessed(monkeypatch, plan, twice)
+    assert twice["H1-main"]["second_path"]["status"] == "equal"
     assert stands["H1-main"]["verdict"] == "supported"
     assert stands["H1-main"]["assessment"]["value"] == "supported"
     assert stands["H1-main"]["assessment"]["codes"] == []
+
+
+def test_a_main_result_with_an_estimate_and_no_second_computation_counts_as_computed_once(
+    monkeypatch,
+):
+    plan = AnalysisPlan.model_validate(s.plan_json())
+    stored = mains(None)
+    stored["H1-main"].pop("second_path")
+    main = assessed(monkeypatch, plan, stored)[0]["H1-main"]
+    assert main["verdict"] == "supported"
+    assert (main["assessment"]["value"], main["assessment"]["codes"]) == (
+        "inconclusive",
+        ["not_computed"],
+    )
+    assert main["assessment"]["reason"] == (
+        "computed once: the second computation did not run for this result"
+    )
+    # a result with no estimate keeps the row of a program that did not compute
+    assert assessed(monkeypatch, plan, stored)[0]["H2-main"]["assessment"]["reason"].startswith(
+        "no estimate"
+    )
+    # the bundle names the gap of such a result
+    from logos_execution.report.bundle import _second_path_gaps
+
+    assert [(g["experiment_id"], g["status"]) for g in _second_path_gaps(stored)] == [
+        ("H1-main", "unproven")
+    ]
+    assert _second_path_gaps(mains(None)) == []
 
 
 def test_a_flag_never_changes_the_verdict(monkeypatch):

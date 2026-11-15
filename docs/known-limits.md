@@ -82,7 +82,8 @@ reference: a change that removes a limit removes its entry here too.
 
 - **What you notice.** A main result with the label `equal` was computed twice, and both
   computations fit the model with statsmodels. A defect of statsmodels would give the same wrong
-  number twice, and the second computation would not see it.
+  number twice, and the second computation would not see it. A table that goes through the runner
+  is computed once for now: the second path needs the file, which the runner does not send.
 - **Why it holds.** The second computation (`packages/recompute`) is independent of the first in
   its own code: it imports no other package of the workspace, rebuilds the rows from the raw file
   and fits the model itself. It still calls the same fitting library for the fit.

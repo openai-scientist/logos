@@ -18,7 +18,12 @@ from logos_contract.handoff import AnalysisPlan
 from logos_contract.jobs import NotComputed
 from logos_engine.harness import Actor
 
-from logos_execution.report.bundle import RESULT_NOT_USED, deviation_type, names_id
+from logos_execution.report.bundle import (
+    RESULT_NOT_USED,
+    SECOND_PATH_NOT_RUN,
+    deviation_type,
+    names_id,
+)
 from logos_execution.report.flags import FLAGS
 
 #: The id of the rule table below; a change of the table is a new id.
@@ -98,17 +103,21 @@ _VERDICT_READING = {
 
 
 def second_path_unproven(result: Mapping[str, Any] | None) -> str | None:
-    """The reason the second computation of a main result did not run, None when it ran (``equal``
-    or ``differs``) or the result carries none."""
-    found = (result or {}).get("second_path") or {}
-    if found.get("status") != "unproven":
+    """The reason the second computation of a main result with an estimate did not run; None when
+    it ran (``equal`` or ``differs``) or the result has no estimate. A result that carries no
+    second computation at all counts as one that did not run: the claim is never confirmed on
+    the strength of a path that nobody checked."""
+    if result is None or result.get("estimate") is None:
         return None
-    return str(found.get("reason") or "the second computation did not run")
+    found = result.get("second_path") or {}
+    if found.get("status") in ("equal", "differs"):
+        return None
+    return str(found.get("reason") or SECOND_PATH_NOT_RUN)
 
 
 def computed_once(result: Mapping[str, Any] | None) -> bool:
     """Whether a main result has an estimate that only one computation produced."""
-    return (result or {}).get("estimate") is not None and second_path_unproven(result) is not None
+    return second_path_unproven(result) is not None
 
 
 def assess(

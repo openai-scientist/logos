@@ -324,17 +324,27 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
     )
     result.pop("seconds")
     if slot.kind == MAIN:
-        # the second computation of the estimate, on the same rows, before the result is posted
-        result["second_path"] = (
-            second_path(ctx, ws, slot.program, result)
-            if program == planned
-            else {
-                "status": UNPROVEN,
-                "reason": "the program ran with levels merged by the sparse branch, which the "
-                "second path lacks",
-            }
-        )
+        result["second_path"] = second_path_of(ctx, ws, slot.program, program == planned, result)
     return result
+
+
+def second_path_of(
+    ctx: RunContext,
+    ws: Workspace,
+    program: dict[str, Any],
+    as_planned: bool,
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    """The second computation of the estimate of a main program, on the same rows, before the
+    result is posted. ``as_planned`` is False when the program ran with levels merged by the
+    sparse branch, which the second computation does not apply."""
+    if as_planned:
+        return second_path(ctx, ws, program, result)
+    return {
+        "status": UNPROVEN,
+        "reason": "the program ran with levels merged by the sparse branch, which the second path "
+        "lacks",
+    }
 
 
 def post(ctx: RunContext, ws: Workspace, slot: Slot, result: dict[str, Any]) -> dict[str, Any]:
@@ -389,8 +399,9 @@ def compute_amended(
     assert slot is not None and slot.kind == MAIN
     card = card_for(ctx, ws, slot.hypothesis_id, [])
     found = held(ctx, ws)
+    merged = branches.merged(ws, slot.entry_id, program)
     result = program_result(
-        branches.merged(ws, slot.entry_id, program),
+        merged,
         card,
         found.primary,
         part_rows(found.labels, names.CONFIRMATION),
@@ -400,6 +411,11 @@ def compute_amended(
         merge_rare_below=branches.separation_rows(plan),
     )
     result.pop("seconds")
+    # the amended main is a confirmatory estimate too: it has its second computation, on its own
+    # program
+    result["second_path"] = second_path_of(
+        ctx, ws, program.model_dump(mode="json"), merged == program, result
+    )
     return {**result, "amendment": amendment}
 
 

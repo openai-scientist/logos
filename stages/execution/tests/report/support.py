@@ -76,6 +76,9 @@ def result(
         "outcome_sd": 2.0,
         "n_used": 1000,
         "seconds": 1.0,
+        # a main result is posted with its second computation; a test that wants a result
+        # without one says so with ``second_path=None``
+        **({"second_path": {"status": "equal", "fields": []}} if kind == "main" else {}),
     }
     return {**body, **over}
 

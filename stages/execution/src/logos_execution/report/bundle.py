@@ -192,24 +192,33 @@ def _control_gaps(
     return found
 
 
+#: The reason of a main result that carries no second computation at all (an amended result, a
+#: result stored before the second computation existed).
+SECOND_PATH_NOT_RUN = "the second computation did not run for this result"
+
+
 def _second_path_gaps(results: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """One gap for each main result whose second computation did not agree or did not run."""
-    return [
-        {
-            "kind": "second_path_gap",
-            "hypothesis_id": r["hypothesis_id"],
-            "experiment_id": r["experiment_id"],
-            "status": r["second_path"]["status"],
-            "reason": r["second_path"].get("reason"),
-        }
-        for r in results.values()
-        if r.get("kind") == "main"
-        and (r.get("second_path") or {}).get("status")
-        in (
-            "differs",
-            "unproven",
-        )
-    ]
+    """One gap for each main result whose second computation did not agree or did not run,
+    including a result with an estimate that carries no second computation."""
+    found = []
+    for r in results.values():
+        if r.get("kind") != "main":
+            continue
+        second = r.get("second_path") or {}
+        status = second.get("status")
+        if status is None and r.get("estimate") is not None:
+            status, second = "unproven", {"reason": SECOND_PATH_NOT_RUN}
+        if status in ("differs", "unproven"):
+            found.append(
+                {
+                    "kind": "second_path_gap",
+                    "hypothesis_id": r["hypothesis_id"],
+                    "experiment_id": r["experiment_id"],
+                    "status": status,
+                    "reason": second.get("reason"),
+                }
+            )
+    return found
 
 
 def _robustness(
