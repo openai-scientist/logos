@@ -97,6 +97,20 @@ _VERDICT_READING = {
 }
 
 
+def second_path_unproven(result: Mapping[str, Any] | None) -> str | None:
+    """The reason the second computation of a main result did not run, None when it ran (``equal``
+    or ``differs``) or the result carries none."""
+    found = (result or {}).get("second_path") or {}
+    if found.get("status") != "unproven":
+        return None
+    return str(found.get("reason") or "the second computation did not run")
+
+
+def computed_once(result: Mapping[str, Any] | None) -> bool:
+    """Whether a main result has an estimate that only one computation produced."""
+    return (result or {}).get("estimate") is not None and second_path_unproven(result) is not None
+
+
 def assess(
     status: Mapping[str, Any],
     verdict: str,
@@ -105,26 +119,31 @@ def assess(
     broken: Mapping[str, str] | None = None,
     not_fresh: bool = False,
     rivals: Mapping[str, bool] | None = None,
+    unproven: str | None = None,
 ) -> dict[str, Any]:
     """Layer 3 of the claim of one main program, as ``ClaimAssessment`` holds it.
 
     ``status`` is layer 1 of the program and ``verdict`` its layer 2 word (the judge's words).
     ``broken`` maps each validity condition that does not hold to its reason; ``not_fresh`` says
     that earlier runs on the same rows saw the claim; ``rivals`` maps each rival explanation the
-    plan names to whether a test tells it apart (None when the plan names none).
+    plan names to whether a test tells it apart (None when the plan names none); ``unproven`` is
+    the reason the second computation of the estimate did not run (None when it ran).
 
     The rule table, read top-down, the first row that holds:
 
     1. Layer 1 is ``blind_end`` or ``control_failed``: ``invalid`` with that code.
     2. A validity condition does not hold: ``invalid`` with the condition's code.
     3. Layer 1 is ``not_computed``: ``inconclusive:not_computed``, never ``unsupported``.
-    4. Layer 2 is ``supported``: ``supported``; each flag that lowers the grade adds its code,
+    4. The second computation did not run: ``inconclusive:not_computed`` with the reason
+       ``computed once: <why>``; a number that two independent paths have not both produced is not
+       confirmed, whatever the verdict says.
+    5. Layer 2 is ``supported``: ``supported``; each flag that lowers the grade adds its code,
        ``not_fresh`` adds ``not_fresh`` (the claim adds no confirmatory evidence), and rivals of
        which none has a telling test add ``rivals_open`` (the claim stays at association).
-    5. Layer 2 is ``contradicted`` or ``equivalent``: ``unsupported``.
-    6. Layer 2 is ``trivial`` or ``inconclusive``: ``inconclusive`` with that word as its code.
+    6. Layer 2 is ``contradicted`` or ``equivalent``: ``unsupported``.
+    7. Layer 2 is ``trivial`` or ``inconclusive``: ``inconclusive`` with that word as its code.
 
-    A ``deviated`` program whose claim reaches rows 4 to 6 also carries ``deviated``."""
+    A ``deviated`` program whose claim reaches rows 5 to 7 also carries ``deviated``."""
     state = status["state"]
     if state in ("blind_end", "control_failed"):
         return _assessment("invalid", [state], f"{state}: {status.get('reason')}")
@@ -141,6 +160,8 @@ def assess(
         )
     if state not in _STANDS:
         raise ValueError(f"{state} is not a run status")
+    if unproven is not None:
+        return _assessment("inconclusive", ["not_computed"], f"computed once: {unproven}")
     if verdict == "supported":
         value, codes = "supported", grade_flags(flags)
         parts = ["the verdict is supported"]
@@ -201,6 +222,7 @@ def with_layers(
                 not_fresh=bool((verdict.get("not_fresh") or {}).get("earlier_runs")),
                 # the locked plan holds no list of rival explanations, so none can be open
                 rivals=None,
+                unproven=second_path_unproven(results.get(experiment_id)),
             )
         found.append(layered)
     return found

@@ -14,6 +14,7 @@ from logos_contract.artifacts import StoryDecision
 from logos_contract.artifacts.evidence import CERTAINTY, CERTAINTY_OF_GRADE
 from logos_contract.handoff import AnalysisPlan, EvidenceBundle
 
+from logos_execution.report.assessment import computed_once
 from logos_execution.report.bundle import METHOD_VERSION
 from logos_execution.report.claims import held_claim_of
 from logos_execution.report.contribution import contribution
@@ -99,14 +100,18 @@ def _how_certainty_is_computed() -> str:
     )
 
 
-def summary_rows(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[list[Any]]:
-    """One row per hypothesis, in the order of the verdicts, with the cells of ``_HEADER``."""
+def summary_rows(bundle: EvidenceBundle, plan: AnalysisPlan, once: bool = False) -> list[list[Any]]:
+    """One row per hypothesis, in the order of the verdicts, with the cells of ``_HEADER``. The
+    rows of the results that one computation alone produced (``once``) are kept apart from the
+    others: a number that two independent paths did not both produce is not listed as confirmed."""
     items = {h["id"]: h for h in plan.hypotheses}
     mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
     results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
     rows: list[list[Any]] = []
     for verdict in bundle.verdicts:
         if verdict["experiment_id"] not in mains:
+            continue
+        if computed_once(results.get(verdict["experiment_id"])) != once:
             continue
         hid = verdict["hypothesis_id"]
         item = items.get(hid) or {}
@@ -142,7 +147,25 @@ def summary_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
     for entry in bundle.deviation_log:
         if entry.get("kind") == METHOD_VERSION:
             lines += [f"Method changed after the lock: {entry['reason']}", ""]
-    return lines
+    return lines + once_lines(bundle, plan)
+
+
+def once_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
+    """The results that one computation alone produced, under their own heading. Their second
+    computation did not run (the line of each in the checks says why), so none is listed with the
+    results above."""
+    rows = summary_rows(bundle, plan, once=True)
+    if not rows:
+        return []
+    return [
+        "## Computed once",
+        "",
+        "These results were computed by one path only: the second computation did not run, so "
+        "none of them is a confirmed result.",
+        "",
+        *_table(_HEADER, rows),
+        "",
+    ]
 
 
 def _second_path_sentence(result: Mapping[str, Any] | None) -> str:

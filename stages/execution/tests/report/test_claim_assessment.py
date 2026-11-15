@@ -48,6 +48,19 @@ def test_a_program_that_did_not_compute_is_inconclusive_and_never_unsupported(ve
     assert "separation" in found["reason"]
 
 
+@pytest.mark.parametrize("verdict", ["supported", "contradicted", "inconclusive"])
+def test_a_result_computed_once_is_inconclusive_whatever_the_verdict(verdict):
+    why = "the family kruskal is not covered by the second computation"
+    found = assess(COMPUTED, verdict, unproven=why)
+    assert (found["value"], found["codes"]) == ("inconclusive", ["not_computed"])
+    assert found["reason"] == f"computed once: {why}"
+    # a broken validity condition and a program that did not compute keep their own rows
+    assert assess(COMPUTED, verdict, unproven=why, broken={"timing": TIMING})["value"] == "invalid"
+    assert (
+        "no estimate" in assess(status("not_computed", "levels"), verdict, unproven=why)["reason"]
+    )
+
+
 def test_a_supported_verdict_with_every_condition_holding_is_a_supported_claim():
     found = assess(COMPUTED, "supported")
     assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/1")
@@ -200,6 +213,26 @@ def test_the_timing_fork_keeps_the_plan_verdict_and_assesses_the_claim_invalid(m
     agreeing, _ = assessed(monkeypatch, timing_plan(), mains(s.SUPPORTED))
     assert agreeing["H1-main"]["assessment"]["value"] == "supported"
     assert "timing_withheld" not in agreeing["H1-main"]
+
+
+def test_a_main_result_whose_second_computation_did_not_run_is_not_a_supported_claim(monkeypatch):
+    plan = AnalysisPlan.model_validate(s.plan_json())
+    once = mains(None)
+    once["H1-main"]["second_path"] = {"status": "unproven", "reason": "no file was sent"}
+    verdicts, _ = assessed(monkeypatch, plan, once)
+    main = verdicts["H1-main"]
+    # the verdict is the one of the estimate; only the assessment reads the second computation
+    assert main["verdict"] == "supported"
+    assert main["assessment"]["value"] == "inconclusive"
+    assert main["assessment"]["codes"] == ["not_computed"]
+    assert main["assessment"]["reason"] == "computed once: no file was sent"
+    # positive control: the same planted result with an equal second computation stays supported
+    twice = mains(None)
+    twice["H1-main"]["second_path"] = {"status": "equal", "fields": []}
+    stands, _ = assessed(monkeypatch, plan, twice)
+    assert stands["H1-main"]["verdict"] == "supported"
+    assert stands["H1-main"]["assessment"]["value"] == "supported"
+    assert stands["H1-main"]["assessment"]["codes"] == []
 
 
 def test_a_flag_never_changes_the_verdict(monkeypatch):

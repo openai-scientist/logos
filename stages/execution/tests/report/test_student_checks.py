@@ -82,3 +82,31 @@ def test_a_line_adds_no_reading_of_its_numbers():
         assert reading not in lines
     # the matcher finds a word that is present
     assert "robust" in (lines + " robust")
+
+
+def summary_of(text: str) -> str:
+    return (
+        text.split("## Summary of findings", 1)[1]
+        .split("## Computed once", 1)[0]
+        .split("## Checks on each result", 1)[0]
+    )
+
+
+def test_a_result_computed_once_is_listed_under_its_own_heading_not_with_the_confirmed():
+    bundle, parts = scenario.bundle()
+    plan = parts["plan"]
+    first = bundle.confirmatory_results[0]
+    once = copy.deepcopy(bundle.confirmatory_results)
+    for result in once:
+        if result["experiment_id"] == first["experiment_id"]:
+            result["second_path"] = {"status": "unproven", "reason": "no file was sent"}
+    text = student_report_md(bundle.model_copy(update={"confirmatory_results": once}), plan, [])
+    hid = first["hypothesis_id"]
+    heading = text.split("## Computed once", 1)[1].split("## Checks on each result", 1)[0]
+    assert f"| {hid} |" in heading and "none of them is a confirmed result" in heading
+    assert f"| {hid} |" not in summary_of(text)
+    other = next(r["hypothesis_id"] for r in once if r["hypothesis_id"] != hid)
+    assert f"| {other} |" in summary_of(text) and f"| {other} |" not in heading
+    # positive control: with the second computation equal, nothing is computed once
+    equal = student_report_md(with_second_path(bundle, {"status": "equal", "fields": []}), plan, [])
+    assert "## Computed once" not in equal and f"| {hid} |" in summary_of(equal)

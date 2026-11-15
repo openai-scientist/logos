@@ -7,8 +7,8 @@ reference: a change that removes a limit removes its entry here too.
 ## Contents
 
 1. [Science](#science): unmeasured confounding, the timing of an adjustment column, the negative
-   control, records from before the split digest, two dataset screens that read the outcome on
-   every row, screening time on a wide survey table
+   control, the two computations of an estimate, records from before the split digest, two
+   dataset screens that read the outcome on every row, screening time on a wide survey table
 2. [Writing](#writing): `equivalent` and `trivial` verdicts, raw markup and an empty reference list
 3. [Questions to the researcher](#questions-to-the-researcher): an agent note hidden for its code
    words
@@ -77,6 +77,21 @@ reference: a change that removes a limit removes its entry here too.
   with the exposure at the plan's alpha raises `negative_control_associated`: the grade loses a
   point and the next step becomes `revise_plan`.
 - **Owner.** `experiment-design` (the choice and its checks); `execution` (the flag).
+
+### The two computations of an estimate
+
+- **What you notice.** A main result with the label `equal` was computed twice, and both
+  computations fit the model with statsmodels. A defect of statsmodels would give the same wrong
+  number twice, and the second computation would not see it.
+- **Why it holds.** The second computation (`packages/recompute`) is independent of the first in
+  its own code: it imports no other package of the workspace, rebuilds the rows from the raw file
+  and fits the model itself. It still calls the same fitting library for the fit.
+- **What code does.** Nothing separates the library. The two paths share no project code
+  (import-linter enforces it), and the reference tests of the registry compare the first path with
+  R values. A result whose second computation did not run (`unproven`) is not confirmed: its claim
+  assessment is `inconclusive` with the code `not_computed`, and the student report lists it under
+  "Computed once".
+- **Owner.** `execution` (the second computation of each main estimate); `analysis` (the first).
 
 ### Records from before the split digest
 

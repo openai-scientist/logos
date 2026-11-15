@@ -640,8 +640,10 @@ validation not computed, with the reason recorded.
    numbers are compared with the first path's before the post. The status is `equal`, `differs` or
    `unproven` (a family the package does not cover, a file that was not sent, a program run with
    merged levels); the envelope holds the compared values and the receipt only the status. A
-   `differs` costs the result a grade point and is a `second_path_gap` of the bundle; an
-   `unproven` is a gap only; the verdict never reads either.
+   `differs` costs the result a grade point and is a `second_path_gap` of the bundle. An
+   `unproven` is also a gap, and the claim of that result is not confirmed: its assessment is
+   `inconclusive` with the code `not_computed` and the reason `computed once: <why>`, and the
+   student report lists it under "Computed once". The verdict never reads either status.
    When the table repeats a unit (an id column with several rows), the linear and logistic
    regression families cluster their standard errors by that unit (CR1, and for the linear model a
    t reference on the units less one). A result with fewer than 30 units carries a bad
