@@ -1076,49 +1076,69 @@ def _findings(plan: dict[str, Any], entries: list[dict[str, Any]]) -> list[str]:
     return found
 
 
+class Recomputation:
+    """The raw file read, cleaned and split once; ``program`` then recomputes one program of the
+    plan against a published result. ``checks`` holds the input checks (the file, its rows and the
+    split). ``Unproven`` when no program can be tried."""
+
+    def __init__(self, csv: Path, snapshot: dict, plan: dict, lock: dict) -> None:
+        self.plan = plan
+        self.checks: list[dict[str, Any]] = []
+        source = _primary_source(snapshot)
+        stated_sha = source.get("sha256")
+        self.checks.append(_check("file_sha256", stated_sha, file_sha256(csv)))
+        raw = read_table(csv)
+        self.checks.append(_check("file_rows", source.get("rows"), len(raw)))
+        recipe = snapshot.get("cleaning_recipe") or {}
+        self.table = clean(
+            raw, recipe, [c for c in snapshot.get("data_checks") or [] if "origin" in c]
+        )
+        if "rows" in recipe:
+            self.checks.append(_check("rows_after_cleaning", recipe["rows"], len(self.table)))
+        fractions = (snapshot.get("split") or {}).get("fractions")
+        if not fractions:
+            raise Unproven("the snapshot states no split fractions")
+        self.labels = part_labels(
+            len(self.table),
+            str(stated_sha),
+            fractions,
+            _units_of(self.table, _snapshot_unit(snapshot.get("split") or {})),
+            self.table,
+            (snapshot.get("split") or {}).get("outcomes") or (),
+        )
+        digest = labels_digest(self.labels)
+        self.checks.append(_check("split_digest", lock.get("split_digest"), digest))
+        parts = (snapshot.get("split") or {}).get("parts") or {}
+        for part, code in (
+            ("confirmation", CONFIRMATION),
+            ("exploration", EXPLORATION),
+            ("reserve", RESERVE),
+        ):
+            if part in parts:
+                self.checks.append(
+                    _check(f"rows_in_{part}", parts[part], int((self.labels == code).sum()))
+                )
+        self.releases: dict[str, Release | Unproven] = {}
+        self.measures = {d["column"]: d.get("measure") for d in snapshot.get("dictionary") or []}
+
+    def program(self, program: dict[str, Any], record: dict[str, Any] | None) -> dict[str, Any]:
+        return recompute_program(
+            program, record, self.plan, self.table, self.labels, self.releases, self.measures
+        )
+
+    def failed_checks(self) -> list[str]:
+        """The names of the input checks that found another value than the object states. A check
+        whose object states nothing to compare is not among them."""
+        return [c["name"] for c in self.checks if c["status"] == MISMATCH]
+
+
 def run(csv: Path, snapshot: dict, plan: dict, lock: dict, bundle: dict) -> dict[str, Any]:
     """The report of one recomputation. Raises ``Unproven`` only when no program can be tried."""
-    checks: list[dict[str, Any]] = []
-    source = _primary_source(snapshot)
-    stated_sha = source.get("sha256")
-    checks.append(_check("file_sha256", stated_sha, file_sha256(csv)))
-    raw = read_table(csv)
-    checks.append(_check("file_rows", source.get("rows"), len(raw)))
-    recipe = snapshot.get("cleaning_recipe") or {}
-    table = clean(raw, recipe, [c for c in snapshot.get("data_checks") or [] if "origin" in c])
-    if "rows" in recipe:
-        checks.append(_check("rows_after_cleaning", recipe["rows"], len(table)))
-    fractions = (snapshot.get("split") or {}).get("fractions")
-    if not fractions:
-        raise Unproven("the snapshot states no split fractions")
-    labels = part_labels(
-        len(table),
-        str(stated_sha),
-        fractions,
-        _units_of(table, _snapshot_unit(snapshot.get("split") or {})),
-        table,
-        (snapshot.get("split") or {}).get("outcomes") or (),
-    )
-    checks.append(_check("split_digest", lock.get("split_digest"), labels_digest(labels)))
-    parts = (snapshot.get("split") or {}).get("parts") or {}
-    for part, code in (
-        ("confirmation", CONFIRMATION),
-        ("exploration", EXPLORATION),
-        ("reserve", RESERVE),
-    ):
-        if part in parts:
-            checks.append(_check(f"rows_in_{part}", parts[part], int((labels == code).sum())))
-
+    recomputation = Recomputation(csv, snapshot, plan, lock)
+    checks = recomputation.checks
     records = {r.get("experiment_id"): r for r in bundle.get("confirmatory_results") or []}
     programs = [h["program"] for h in plan.get("hypotheses") or []]
-    releases: dict[str, Release | Unproven] = {}
-    measures = {d["column"]: d.get("measure") for d in snapshot.get("dictionary") or []}
-    entries = [
-        recompute_program(
-            p, records.get(p["experiment_id"]), plan, table, labels, releases, measures
-        )
-        for p in programs
-    ]
+    entries = [recomputation.program(p, records.get(p["experiment_id"])) for p in programs]
     planned = {p["experiment_id"] for p in programs}
     entries += [
         {
