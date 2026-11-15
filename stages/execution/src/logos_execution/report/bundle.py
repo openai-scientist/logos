@@ -154,6 +154,44 @@ def method_version_deviations(plan: AnalysisPlan) -> list[dict[str, Any]]:
     return found
 
 
+def _control_gaps(
+    plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """One gap for each negative control the plan names that has no estimate: the control was not
+    derived (no result), or its program was not computed. The grade does not read it: a result
+    without a control is graded as one the plan never gave a control."""
+    found = []
+    for hypothesis in plan.hypotheses:
+        hid = hypothesis["id"]
+        named = ((plan.robustness.get(hid) or {}).get("negative_control") or {}).get("variable")
+        if not named:
+            continue
+        control = next(
+            (
+                r
+                for r in results.values()
+                if r.get("kind") == "negative_control" and r["hypothesis_id"] == hid
+            ),
+            None,
+        )
+        if control is None:
+            why = "the control program was not derived or not run"
+        elif control.get("estimate") is None:
+            why = str(control.get("not_computed") or "the control program gave no estimate")
+        else:
+            continue
+        found.append(
+            {
+                "kind": "negative_control_gap",
+                "hypothesis_id": hid,
+                "experiment_id": f"{hid}-negative-control",
+                "variable": named,
+                "reason": why,
+            }
+        )
+    return found
+
+
 def _second_path_gaps(results: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
     """One gap for each main result whose second computation did not agree or did not run."""
     return [
@@ -332,6 +370,7 @@ def build_bundle(
         + ([] if screen is None else [{"kind": "exposure_screen", **screen}]),
         robustness=[
             *_robustness(verdicts, results, main_ids, evalues, dry_runs, post_hoc),
+            *_control_gaps(plan, results),
             *_second_path_gaps(results),
         ],
         deviation_log=deviations,
