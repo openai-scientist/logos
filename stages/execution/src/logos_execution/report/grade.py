@@ -141,6 +141,19 @@ def inconsistency_reason(forks: Sequence[str]) -> str | None:
     )
 
 
+def second_path_reason(result: Mapping[str, Any] | None) -> str | None:
+    """The reason of the grade point that a main result loses when its second computation gave
+    another number than the first; None for a result whose two paths agree or whose second path
+    did not run (that is a gap in the bundle, not a weakness of the result)."""
+    found = (result or {}).get("second_path") or {}
+    if found.get("status") != "differs":
+        return None
+    return (
+        "the two computations differ: the estimate was computed a second time from the raw file "
+        f"by a separate implementation and {found.get('reason') or 'the numbers differ'}"
+    )
+
+
 def grade(
     verdict: str,
     flags: Sequence[str],

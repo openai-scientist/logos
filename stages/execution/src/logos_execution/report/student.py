@@ -14,11 +14,12 @@ from logos_contract.artifacts import StoryDecision
 from logos_contract.artifacts.evidence import CERTAINTY, CERTAINTY_OF_GRADE
 from logos_contract.handoff import AnalysisPlan, EvidenceBundle
 
+from logos_execution.report.assessment import computed_once
 from logos_execution.report.bundle import METHOD_VERSION
 from logos_execution.report.claims import held_claim_of
 from logos_execution.report.contribution import contribution
 from logos_execution.report.grade import _GRADES
-from logos_execution.report.render import _PLAIN_VERDICT, ASSOCIATION_NOTE, _table, fmt
+from logos_execution.report.render import _PLAIN_VERDICT, ASSOCIATION_NOTE, _table, fmt, fmt_p
 
 NOT_AVAILABLE = "not available"
 _ODDS_METRIC = "log_odds_ratio"
@@ -99,14 +100,18 @@ def _how_certainty_is_computed() -> str:
     )
 
 
-def summary_rows(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[list[Any]]:
-    """One row per hypothesis, in the order of the verdicts, with the cells of ``_HEADER``."""
+def summary_rows(bundle: EvidenceBundle, plan: AnalysisPlan, once: bool = False) -> list[list[Any]]:
+    """One row per hypothesis, in the order of the verdicts, with the cells of ``_HEADER``. The
+    rows of the results that one computation alone produced (``once``) are kept apart from the
+    others: a number that two independent paths did not both produce is not listed as confirmed."""
     items = {h["id"]: h for h in plan.hypotheses}
     mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
     results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
     rows: list[list[Any]] = []
     for verdict in bundle.verdicts:
         if verdict["experiment_id"] not in mains:
+            continue
+        if computed_once(results.get(verdict["experiment_id"])) != once:
             continue
         hid = verdict["hypothesis_id"]
         item = items.get(hid) or {}
@@ -142,6 +147,95 @@ def summary_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
     for entry in bundle.deviation_log:
         if entry.get("kind") == METHOD_VERSION:
             lines += [f"Method changed after the lock: {entry['reason']}", ""]
+    return lines + once_lines(bundle, plan)
+
+
+def once_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
+    """The results that one computation alone produced, under their own heading. Their second
+    computation did not run (the line of each in the checks says why), so none is listed with the
+    results above."""
+    rows = summary_rows(bundle, plan, once=True)
+    if not rows:
+        return []
+    return [
+        "## Computed once",
+        "",
+        "These results were computed by one path only: the second computation did not run, so "
+        "none of them is a confirmed result.",
+        "",
+        *_table(_HEADER, rows),
+        "",
+    ]
+
+
+def _second_path_sentence(result: Mapping[str, Any] | None) -> str:
+    found = (result or {}).get("second_path") or {}
+    status = found.get("status")
+    fields = found.get("fields") or []
+    if status == "equal":
+        return f"equal on all {len(fields)} compared fields of the estimate."
+    if status == "differs":
+        apart = "; ".join(
+            f"{f['field']}: first computation {fmt(f['published'])}, "
+            f"second computation {fmt(f['recomputed'])}"
+            for f in fields
+            if f["status"] != "match"
+        )
+        return f"differs ({apart})."
+    if status == "unproven":
+        return f"not run ({fmt(found.get('reason'))})."
+    return "not run for this result."
+
+
+def _control_sentence(bundle: EvidenceBundle, hid: str) -> str:
+    for entry in bundle.robustness:
+        if entry.get("hypothesis_id") != hid:
+            continue
+        if entry.get("kind") == "negative_control_gap":
+            return f"not computed ({fmt(entry.get('reason'))})."
+        if entry.get("kind") == "negative_control" and entry.get("estimate") is not None:
+            flagged = "yes" if entry.get("associated") else "no"
+            return (
+                f"p value {fmt_p(entry['p'])}; flagged as associated with the exposure: {flagged}."
+            )
+    return "the plan names no negative control."
+
+
+def _evalue_sentence(bundle: EvidenceBundle, hid: str) -> str:
+    for entry in bundle.robustness:
+        if entry.get("hypothesis_id") != hid:
+            continue
+        if entry.get("kind") == "confounding_evalue_gap":
+            return f"not computed ({fmt(entry.get('reason'))})."
+        if entry.get("kind") == "confounding_evalue":
+            return (
+                f"{fmt(entry['point'])} for the estimate and {fmt(entry['interval'])} for the "
+                f"interval limit nearest zero; contrast: {fmt(entry.get('contrast'))}."
+            )
+    return "not computed for this result."
+
+
+def check_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
+    """For each confirmatory result, one line for each of three checks: the second computation of
+    the estimate, the negative control and the E-value. A line states the numbers and the states
+    code recorded and says nothing more; what they mean for the researcher is for the agent to
+    explain."""
+    mains = {h["program"]["experiment_id"]: h for h in plan.hypotheses}
+    results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
+    lines = ["## Checks on each result", ""]
+    for verdict in bundle.verdicts:
+        item = mains.get(verdict["experiment_id"])
+        if item is None:
+            continue
+        hid = verdict["hypothesis_id"]
+        lines += [
+            f"**{hid}**",
+            "",
+            f"- Second computation: {_second_path_sentence(results.get(verdict['experiment_id']))}",
+            f"- Negative control: {_control_sentence(bundle, hid)}",
+            f"- E-value for unmeasured confounding: {_evalue_sentence(bundle, hid)}",
+            "",
+        ]
     return lines
 
 
@@ -200,5 +294,6 @@ def student_report_md(
         "",
     ]
     out += summary_lines(bundle, plan)
+    out += check_lines(bundle, plan)
     out += timeline_lines(decisions)
     return "\n".join(out).rstrip("\n") + "\n"

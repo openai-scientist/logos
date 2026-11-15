@@ -173,6 +173,11 @@ class EvidenceRecord(ContractModel):
     execution_status: ExecutionStatus | None = None
     # Layer 3 of the claim of a main program's record; none on any other record
     assessment: ClaimAssessment | None = None
+    # Whether the independent second computation of the estimate from the raw file agreed with
+    # the first (equal), gave another number (differs) or could not be run (unproven, with the
+    # reason); none on any record but a main program's, and on a record of an earlier version
+    second_path: Literal["equal", "differs", "unproven"] | None = None
+    second_path_reason: str | None = None
 
 
 class Attempt(ContractModel):

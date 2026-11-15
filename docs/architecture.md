@@ -566,7 +566,7 @@ at a time; each item is a check on the workspace (`items.py`):
 | `adjustment` | every causal claim has a diagram; the adjustment set is measured and blocks every backdoor path (d-separation) |
 | `programs` | every hypothesis has a registry family that fits its outcome, with its fallbacks and plan filters |
 | `decision_rules` | SESOI with source, direction, and a label that agrees with the diagnosed power (see the margin order below) |
-| `robustness` | forks that compute, a negative control, an E-value for a causal claim, a complete-case note; code adds two comparison forks to every hypothesis whose family adjusts (`adjustment.py`): `no_adjustment` and `wide_adjustment` (every column of the dictionary that may adjust, except a near copy of an outcome), which show how the estimate moves and are never the verdict; `confirm_timing` records whether the researcher, the file or a codebook confirmed which columns came first; every column of the wide set whose timing nobody confirmed is asked, and code adds a third fork, `timing_unconfirmed_set` (the planned set plus those columns): when its verdict differs from a `supported` main verdict, execution withholds `supported`, gives the fork's word and names the columns (`timing_withheld_reason`) |
+| `robustness` | forks that compute, a negative control, an E-value for each linear, logistic or mean-difference claim (a gap naming the family for any other), a complete-case note; code adds two comparison forks to every hypothesis whose family adjusts (`adjustment.py`): `no_adjustment` and `wide_adjustment` (every column of the dictionary that may adjust, except a near copy of an outcome), which show how the estimate moves and are never the verdict; `confirm_timing` records whether the researcher, the file or a codebook confirmed which columns came first; every column of the wide set whose timing nobody confirmed is asked, and code adds a third fork, `timing_unconfirmed_set` (the planned set plus those columns): when its verdict differs from a `supported` main verdict, execution withholds `supported`, gives the fork's word and names the columns (`timing_withheld_reason`) |
 | `design_diagnosis` | planted-effect recovery, permutation false-positive rate, power, bias, coverage and a golden output, on a twin, at alpha divided by the number of hypotheses of the family (the level of the worst Holm step); a heavy-tailed exposure or outcome needs a log transform or a recorded tail choice |
 | `external_validation` | each hypothesis maps its variables to the validation columns; a harmonisation with no pair and no recorded absence leaves the item open as a gap and does not hold the lock |
 | `forecasts` | one model forecast per hypothesis (`record_forecasts`): the probability, from 0.01 to 0.99, that its verdict is `supported`, with a one-line reason; it asks the student nothing and the lock keeps it (`Lock.forecasts`); no verdict, grade, gate or next step reads it |
@@ -635,6 +635,17 @@ validation not computed, with the reason recorded.
    confirmation part, with a permutation p-value, and posts each result to the Platform
    (`CALLBACK_ENVELOPE`, `EnvelopeEntry`). The workspace keeps only the receipt and the result's
    sha256. Nothing is posted when the lock check or the rehearsal fails.
+   Each main result also carries `second_path` (`second_path.py`): `logos_recompute` rebuilds the
+   analysed rows from the raw file the Platform sent and fits the model its own way, and its
+   numbers are compared with the first path's before the post. The status is `equal`, `differs` or
+   `unproven` (a family the package does not cover, a file that was not sent, a program run with
+   merged levels); the envelope holds the compared values and the receipt only the status. A
+   `differs` costs the result a grade point and is a `second_path_gap` of the bundle. An
+   `unproven` is also a gap, and the claim of that result is not confirmed: its assessment is
+   `inconclusive` with the code `not_computed` and the reason `computed once: <why>`, and the
+   student report lists it under "Computed once". A main result with an estimate that carries no
+   second computation at all counts as `unproven`, and the amended result of a main program
+   (`compute_amended`) has its own second computation. The verdict never reads either status.
    When the table repeats a unit (an id column with several rows), the linear and logistic
    regression families cluster their standard errors by that unit (CR1, and for the linear model a
    t reference on the units less one). A result with fewer than 30 units carries a bad

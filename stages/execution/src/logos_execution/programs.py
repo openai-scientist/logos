@@ -23,6 +23,7 @@ from logos_execution.data.controls import control_problem, negative_control_prog
 from logos_execution.data.missingness import sensitivity_result
 from logos_execution.data.results import freedman_lane_body, program_result
 from logos_execution.data.tables import part_rows
+from logos_execution.second_path import UNPROVEN, second_path
 from logos_execution.workspace import (
     DataUnavailable,
     base_seed,
@@ -298,6 +299,7 @@ def no_estimate(slot: Slot, **body: Any) -> dict[str, Any]:
 def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
     """The result of the slot's program on the confirmation part, without its run time."""
     program, card = resolve(ctx, ws, slot)
+    planned = program
     # the merge the sparse branch chose for this program (an extra analysis runs the main program)
     extra = slot.kind in (SENSITIVITY, FREEDMAN_LANE, DATA_DOUBT)
     program = branches.merged(
@@ -321,7 +323,28 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
         merge_rare_below=branches.separation_rows(plan_of(ws)),
     )
     result.pop("seconds")
+    if slot.kind == MAIN:
+        result["second_path"] = second_path_of(ctx, ws, slot.program, program == planned, result)
     return result
+
+
+def second_path_of(
+    ctx: RunContext,
+    ws: Workspace,
+    program: dict[str, Any],
+    as_planned: bool,
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    """The second computation of the estimate of a main program, on the same rows, before the
+    result is posted. ``as_planned`` is False when the program ran with levels merged by the
+    sparse branch, which the second computation does not apply."""
+    if as_planned:
+        return second_path(ctx, ws, program, result)
+    return {
+        "status": UNPROVEN,
+        "reason": "the program ran with levels merged by the sparse branch, which the second path "
+        "lacks",
+    }
 
 
 def post(ctx: RunContext, ws: Workspace, slot: Slot, result: dict[str, Any]) -> dict[str, Any]:
@@ -356,6 +379,8 @@ def post(ctx: RunContext, ws: Workspace, slot: Slot, result: dict[str, Any]) -> 
         "job_id": entry.job_id,
         "result_sha256": entry.result_sha256,
         "received_at": receipt.received_at,
+        # only the status: the numbers of the second path stay in the envelope until the unseal
+        **({"second_path": result["second_path"]["status"]} if "second_path" in result else {}),
     }
 
 
@@ -374,8 +399,9 @@ def compute_amended(
     assert slot is not None and slot.kind == MAIN
     card = card_for(ctx, ws, slot.hypothesis_id, [])
     found = held(ctx, ws)
+    merged = branches.merged(ws, slot.entry_id, program)
     result = program_result(
-        branches.merged(ws, slot.entry_id, program),
+        merged,
         card,
         found.primary,
         part_rows(found.labels, names.CONFIRMATION),
@@ -385,6 +411,11 @@ def compute_amended(
         merge_rare_below=branches.separation_rows(plan),
     )
     result.pop("seconds")
+    # the amended main is a confirmatory estimate too: it has its second computation, on its own
+    # program
+    result["second_path"] = second_path_of(
+        ctx, ws, program.model_dump(mode="json"), merged == program, result
+    )
     return {**result, "amendment": amendment}
 
 

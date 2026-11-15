@@ -62,7 +62,7 @@ def test_request_unseal_writes_the_unseal_the_results_and_everything_judged(unse
         "H2",
     }
     assert set(ws.get("grades")) >= {"H1-main", "H2-main"}
-    assert ws.get("evalues")["H1"]["point"] > 1 and ws.get("evalues")["H2"] is None
+    assert ws.get("evalues")["H1"]["point"] > 1 and ws.get("evalues")["H2"]["point"] > 1
     assert ws.get("replicator")["all_equal"] is True
     assert ws.get("replication")["H1"]["result"]["kind"] == "validation"
     assert [e["kind"] for e in ws.get("envelope_log")].count("unseal") == 1

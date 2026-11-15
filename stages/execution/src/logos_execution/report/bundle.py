@@ -154,6 +154,73 @@ def method_version_deviations(plan: AnalysisPlan) -> list[dict[str, Any]]:
     return found
 
 
+def _control_gaps(
+    plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """One gap for each negative control the plan names that has no estimate: the control was not
+    derived (no result), or its program was not computed. The grade does not read it: a result
+    without a control is graded as one the plan never gave a control."""
+    found = []
+    for hypothesis in plan.hypotheses:
+        hid = hypothesis["id"]
+        named = ((plan.robustness.get(hid) or {}).get("negative_control") or {}).get("variable")
+        if not named:
+            continue
+        control = next(
+            (
+                r
+                for r in results.values()
+                if r.get("kind") == "negative_control" and r["hypothesis_id"] == hid
+            ),
+            None,
+        )
+        if control is None:
+            why = "the control program was not derived or not run"
+        elif control.get("estimate") is None:
+            why = str(control.get("not_computed") or "the control program gave no estimate")
+        else:
+            continue
+        found.append(
+            {
+                "kind": "negative_control_gap",
+                "hypothesis_id": hid,
+                "experiment_id": f"{hid}-negative-control",
+                "variable": named,
+                "reason": why,
+            }
+        )
+    return found
+
+
+#: The reason of a main result that carries no second computation at all (an amended result, a
+#: result stored before the second computation existed).
+SECOND_PATH_NOT_RUN = "the second computation did not run for this result"
+
+
+def _second_path_gaps(results: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One gap for each main result whose second computation did not agree or did not run,
+    including a result with an estimate that carries no second computation."""
+    found = []
+    for r in results.values():
+        if r.get("kind") != "main":
+            continue
+        second = r.get("second_path") or {}
+        status = second.get("status")
+        if status is None and r.get("estimate") is not None:
+            status, second = "unproven", {"reason": SECOND_PATH_NOT_RUN}
+        if status in ("differs", "unproven"):
+            found.append(
+                {
+                    "kind": "second_path_gap",
+                    "hypothesis_id": r["hypothesis_id"],
+                    "experiment_id": r["experiment_id"],
+                    "status": status,
+                    "reason": second.get("reason"),
+                }
+            )
+    return found
+
+
 def _robustness(
     verdicts: Sequence[Mapping[str, Any]],
     results: Mapping[str, Mapping[str, Any]],
@@ -310,7 +377,11 @@ def build_bundle(
             if (found := (dry_runs.get(eid) or {}).get("missingness"))
         ]
         + ([] if screen is None else [{"kind": "exposure_screen", **screen}]),
-        robustness=_robustness(verdicts, results, main_ids, evalues, dry_runs, post_hoc),
+        robustness=[
+            *_robustness(verdicts, results, main_ids, evalues, dry_runs, post_hoc),
+            *_control_gaps(plan, results),
+            *_second_path_gaps(results),
+        ],
         deviation_log=deviations,
         tried_ledger=[dict(entry) for entry in tried_ledger],
         candidates=list(candidates),

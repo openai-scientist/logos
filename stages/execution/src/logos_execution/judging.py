@@ -42,6 +42,7 @@ from logos_execution.report.grade import (
     imprecision_reason,
     inconsistency_reason,
     lose_not_fresh_point,
+    second_path_reason,
 )
 from logos_execution.report.judge import (
     ADJUSTMENT_DEPENDENT,
@@ -210,15 +211,12 @@ def _contrast(analysis: Analysis) -> Contrast | None:
 
 
 def exposure_contrasts(ctx: RunContext, ws: Workspace) -> dict[str, Contrast | None]:
-    """For each hypothesis with a causal claim, or an association claim whose program adjusts for
-    covariates, the contrast of its main program (None when the rows cannot be rebuilt). The
-    E-value and the sensitivity block are stated on this contrast."""
+    """For each hypothesis whose claim is not a prediction, the contrast of its main program (None
+    when the rows cannot be rebuilt). The E-value and the sensitivity block are stated on this
+    contrast."""
     plan, found = plan_of(ws), {}
     for hypothesis in plan.hypotheses:
-        adjusted = hypothesis["claim_type"] == "association" and hypothesis["program"].get(
-            "covariates"
-        )
-        if hypothesis["claim_type"] != "causal" and not adjusted:
+        if hypothesis["claim_type"] == "prediction":
             continue
         slot = programs.slot_of(plan, hypothesis["program"]["experiment_id"])
         found[hypothesis["id"]] = None
@@ -311,6 +309,7 @@ def _weaknesses(
             verdict.get("identification"), (hypothesis_of(plan, hid) or {}).get("claim_type", "")
         )
     )
+    found.append(second_path_reason(results.get(verdict["experiment_id"])))
     return [reason for reason in found if reason]
 
 
@@ -466,6 +465,7 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
             result.get("outcome_sd"),
             hypothesis["claim_type"],
             (contrasts or {}).get(hypothesis["id"]),
+            hypothesis["program"].get("family"),
         )
     put(ws, "verdicts", [*verdicts, *forks, *validations])
     put(ws, "flags", raised)
