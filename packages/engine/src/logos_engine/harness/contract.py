@@ -22,6 +22,20 @@ if TYPE_CHECKING:
 current_unit: ContextVar[str | None] = ContextVar("harness_unit", default=None)
 
 
+def _as_reloaded(value: Any) -> Any:
+    """``value`` as a later step reads it back from its saved file: the keys of every mapping in
+    the store's order, a tuple as a list, and no part shared with the caller's object. A plan
+    hashed in the step that put an object and in the step that reloads it is then the same plan;
+    without this, a list built in the order of a mapping's keys changed between the two. A value
+    that is not JSON (a test's object) is kept as it is."""
+    if not isinstance(value, dict | list | tuple):
+        return value
+    try:
+        return json.loads(json.dumps(value, sort_keys=True))
+    except (TypeError, ValueError):
+        return value
+
+
 class Actor(StrEnum):
     user = "user"
     agent = "agent"
@@ -82,6 +96,7 @@ class Workspace:
     def put(self, name: str, value: Any, actor: Actor) -> int:
         with self._lock:
             versions = self._versions.setdefault(name, [])
+            value = _as_reloaded(value)
             versions.append(value)
             version = len(versions)
             self._put_log.append(name)
