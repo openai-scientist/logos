@@ -736,9 +736,8 @@ async def test_candidates_are_reviewed_before_the_question_and_a_blocking_findin
         )  # the final review step does not read the same version again
 
 
-async def test_a_pool_below_the_suggestion_is_green_with_a_gap_and_the_agent_is_asked_for_no_more(
-    tmp_path, monkeypatch
-):
+def _two_proposals(monkeypatch) -> None:
+    """A review with three testable cells in which the agent proposes on two of them."""
     wide = {
         **PROTOCOL,
         "outcomes": [
@@ -777,18 +776,44 @@ async def test_a_pool_below_the_suggestion_is_green_with_a_gap_and_the_agent_is_
         "selected_set",
         [[("select_set", {"ids": ["H1", "H2"], "primary": "H1", "not_studied": left})]],
     )
+
+
+async def test_a_pool_on_every_chosen_gap_is_green_and_the_agent_is_asked_for_no_more(
+    tmp_path, monkeypatch
+):
+    # hypotheses_min suggests four pairs; the two chosen gaps hold one each, and nothing asks the
+    # agent to invent a pair to reach the suggestion
+    _two_proposals(monkeypatch)
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h, ["G1", "G2"])
+        files = uploaded(h)
+        assert files["hypotheses.json"][0].metadata["gaps"] == []
+        assert last_states(h)["hypotheses"] == "green"
+        selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
+        assert len(selected.hypotheses) == 2
+
+
+async def test_a_gap_the_researcher_chose_and_no_hypothesis_holds_is_a_named_gap_of_the_stage(
+    tmp_path, monkeypatch
+):
+    # the same review with a third gap chosen: the agent proposes on two and leaves the third
+    # with a reason of its own, which used to keep the item green
+    _two_proposals(monkeypatch)
     h, _ = await start(tmp_path)
     async with h:
         await run_light(h, ["G1", "G2", "G3"])
         files = uploaded(h)
         gaps = files["hypotheses.json"][0].metadata["gaps"]
-        assert gaps == [
-            "fewer pairs than suggested: the hypotheses cover 2 distinct exposure-outcome pairs "
-            "and hypotheses_min suggests 4 (the dictionary offers 3)"
-        ]
-        assert last_states(h)["hypotheses"] == "green"
+        assert any(
+            g.startswith("hypotheses: no hypothesis sits on the chosen gaps RemoteWork x Country")
+            for g in gaps
+        ), gaps
+        assert last_states(h)["hypotheses"] == "needs_you"
+        # the run ends on its best output: the set is still published, with what it leaves out
         selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
         assert len(selected.hypotheses) == 2
+        assert any(n["target"] == "Remote work x Country of work" for n in selected.not_studied)
 
 
 async def test_a_selection_must_account_for_every_testable_column_before_it_is_published(

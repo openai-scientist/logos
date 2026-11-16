@@ -91,7 +91,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "claim you stated and an outcome you approved always have their own gap.",
         risk="A gap that looks open only because the search was narrow can lead to a study that "
         "repeats known work.",
-        otherwise="Take the top-ranked gap, and the run records that you did not confirm it.",
+        otherwise="Take every gap your question asks about, or the top-ranked gap when it names "
+        "none, and the run records that you did not confirm it.",
     ),
     "hypothesis.record_gaps": Checkpoint(
         decides="Store the gaps you chose and explain each one.",

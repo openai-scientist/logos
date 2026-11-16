@@ -24,6 +24,7 @@ from logos_hypothesis.evidence.models import (
 )
 from logos_hypothesis.gap_choice import (
     CHOOSE,
+    QUESTION,
     SELECT_GAPS,
     TOP,
     _decide,
@@ -36,6 +37,7 @@ from logos_hypothesis.hypotheses import (
     check_hypotheses,
     map_label,
     record_hypothesis,
+    unanswered_gaps,
 )
 
 CARD = "card-p-0123456789ab"
@@ -424,6 +426,73 @@ async def test_an_away_researcher_an_auto_answer_and_three_wrong_answers_take_th
     assert len(ctx.asked) == 3
 
 
+# -- the gaps the question asks about -----------------------------------------------------------
+
+
+def asking_about(ws: Workspace, exposures: list[str], outcomes: list[str]) -> Workspace:
+    rows = [{"kind": "exposure", "column": c} for c in exposures]
+    rows += [{"kind": "outcome", "column": c} for c in outcomes]
+    ws.put("snapshot", {**ws.get("snapshot"), "question_map": rows}, Actor.code)
+    return ws
+
+
+class _Recording(_Asking):
+    async def ask_async(self, text, options, recommended, why, *, counted=True):
+        self.recommended = recommended
+        self.options = [o.id for o in options]
+        self.asked.append(text)
+        return self.answers.pop(0)
+
+
+async def test_every_gap_the_question_asks_about_is_recommended_and_taken_when_nobody_answers():
+    # the live runs took the top gap alone and left three of the four cells of the question out
+    ws = asking_about(on_pairs(), ["OrgSize", "Staff"], ["JobSat"])
+    found = gaps.candidates(ws)
+    asked = gap_choice._question_gaps(ws, found["ranked"])
+    assert asked == ["G1", "G2"]
+    auto = _Recording([Answer(option_id=QUESTION, label="q", text="", by="agent")])
+    assert await _decide(auto, found, None, asked) == (["G1", "G2"], False, "code")  # type: ignore[arg-type]
+    assert auto.recommended == QUESTION and auto.options == [CHOOSE, TOP, QUESTION]
+    assert "Your question asks about 2 of them: G1, G2" in auto.asked[0]
+    away = _Asking([], Presence.away)
+    assert await _decide(away, found, None, asked) == (["G1", "G2"], False, "code")  # type: ignore[arg-type]
+    mine = _Recording([researcher(QUESTION)])
+    assert await _decide(mine, found, None, asked) == (["G1", "G2"], True, "researcher")  # type: ignore[arg-type]
+    # the researcher can still take the top gap alone
+    top = _Recording([researcher(TOP)])
+    assert await _decide(top, found, None, asked) == (["G1"], True, "researcher")  # type: ignore[arg-type]
+
+
+def test_only_the_pairs_the_question_names_are_its_gaps():
+    ws = asking_about(on_pairs(), ["Staff"], ["JobSat"])
+    assert gap_choice._question_gaps(ws, gaps.candidates(ws)["ranked"]) == ["G2"]
+    # without a question map no gap is the question's, and the top gap stays the default
+    plain = on_pairs()
+    assert gap_choice._question_gaps(plain, gaps.candidates(plain)["ranked"]) == []
+
+
+def test_a_cell_left_out_by_a_choice_nobody_confirmed_does_not_say_the_researcher_left_it():
+    ws = workspace()
+    ws.put("hypotheses", [], Actor.code)
+    ws.put(
+        gaps.SELECTED,
+        {
+            "ids": ["G1"],
+            "cells": [{"exposure": "size", "outcome": "satisfaction"}],
+            "confirmed": False,
+            "by": "code",
+        },
+        Actor.code,
+    )
+    entries, _ = coverage.resolve(ws, [], [])
+    cells = [e for e in entries if " x " in e["target"]]
+    assert cells and all(e["reason"] == coverage.NOBODY_CHOSE for e in cells)
+    # positive control: the same choice confirmed by the researcher is theirs
+    chosen(ws, ("size", "satisfaction"))
+    entries, _ = coverage.resolve(ws, [], [])
+    assert all(e["reason"] == coverage.NOT_CHOSEN for e in entries if " x " in e["target"])
+
+
 # -- the item -----------------------------------------------------------------------------------
 
 
@@ -602,6 +671,50 @@ def test_the_pool_floor_counts_only_the_chosen_cells():
     assert "propose at least 2" in check_hypotheses(ws).reason
     chosen(ws, ("size", "satisfaction"))
     assert check_hypotheses(ws).ok
+
+
+def test_a_chosen_gap_without_a_hypothesis_keeps_the_item_red_and_is_named():
+    ws = workspace()
+    ws.put("limits", {"hypotheses_min": 2}, Actor.code)
+    with bound_workspace(ws):
+        record_hypothesis(ws, proposal("size", "OrgSize"))
+    chosen(ws, ("size", "satisfaction"), ("remote", "satisfaction"))
+    result = check_hypotheses(ws)
+    assert not result.ok
+    assert "no hypothesis sits on the chosen gaps remote x satisfaction" in result.reason
+    # the cell holds no card, so the hypothesis on it rests on a mechanism
+    remote = ProposeArgs.model_validate(
+        {
+            **proposal("remote", "RemoteWork").model_dump(),
+            "basis": "theory",
+            "mechanism": "Remote work removes the commute, which raises satisfaction.",
+            "confounders": [{"name": "Size shapes both.", "card_ids": [], "column": "OrgSize"}],
+        }
+    )
+    with bound_workspace(ws):
+        assert record_hypothesis(ws, remote)["id"] == "H2"
+    assert check_hypotheses(ws).ok
+
+
+def test_a_chosen_column_pair_counts_by_its_columns():
+    ws = on_pairs()
+    ws.put(
+        gaps.SELECTED,
+        {
+            "ids": ["G1", "G2"],
+            "cells": [
+                {**cell, "exposure_column": column, "outcome_column": "JobSat"}
+                for column in ("OrgSize", "Staff")
+                for cell in [{"exposure": "size", "outcome": "satisfaction"}]
+            ],
+            "confirmed": True,
+            "by": "researcher",
+        },
+        Actor.user,
+    )
+    with bound_workspace(ws):
+        record_hypothesis(ws, proposal("size", "OrgSize"))
+    assert unanswered_gaps(ws) == ["Staff x JobSat"]
 
 
 def test_a_cell_the_researcher_left_out_needs_no_not_studied_entry_and_gets_one_from_code():

@@ -1,8 +1,8 @@
 """The choice of gaps before any hypothesis is proposed. Code ranks the gaps of the evidence map and
 asks the researcher to pick one to three; for each chosen gap code writes four sentences and a model
-two checked ones. The question never blocks: an away researcher and an auto run take the top gap
-and record that nobody confirmed it. A failed check of the sentences is retried once, then kept as
-a finding."""
+two checked ones. The question never blocks: an away researcher and an auto run take the gaps the
+question asks about (the top gap when it names none) and record that nobody confirmed them. A
+failed check of the sentences is retried once, then kept as a finding."""
 
 from __future__ import annotations
 
@@ -30,11 +30,13 @@ from logos_hypothesis.student_claim import _cell_keys
 SELECT_GAPS = ActionType(name="hypothesis.select_gaps", group=ActionGroup.pinned)
 RECORD_GAPS = ActionType(name="hypothesis.record_gaps", group=ActionGroup.read_compute)
 TOOL = "record_gap_choice"
-CHOOSE, TOP = "choose", "top"
+CHOOSE, TOP, QUESTION = "choose", "top", "question"
 _OPTIONS = [
     AskOption(id=CHOOSE, label="Work on the gaps I name (send their ids)"),
     AskOption(id=TOP, label="Work on the top-ranked gap"),
 ]
+#: Offered, and recommended, when the question names column pairs that are gaps.
+_ASKED = AskOption(id=QUESTION, label="Work on every gap my question asks about")
 _WHY = (
     "The gaps are ranked by code. The hypotheses are proposed only for the gaps you choose; the "
     "run never waits for a choice."
@@ -85,10 +87,14 @@ class _Anatomy(BaseModel):
 
 
 def question(
-    found: dict[str, Any], refusal: str = "", own: dict[str, list[str]] | None = None
+    found: dict[str, Any],
+    refusal: str = "",
+    own: dict[str, list[str]] | None = None,
+    asked: list[str] | None = None,
 ) -> str:
     """The question in the frame of a decision. Every line comes from stored fields by code.
-    ``own`` holds, for each outcome the researcher approved, the gaps on it, best first."""
+    ``own`` holds, for each outcome the researcher approved, the gaps on it, best first;
+    ``asked`` the gaps on a column pair the question names."""
     ranked = found["ranked"]
     lines = [gaps.line(g) for g in ranked[:_SHOWN]]
     if (more := len(ranked) - _SHOWN) > 0:
@@ -99,6 +105,12 @@ def question(
         + "\n".join(lines)
         + f"\nTo choose, send one to {gaps.MAX_PICKS} ids, for example G1 and G2."
     )
+    if asked:
+        content += (
+            f"\nYour question asks about {len(asked)} of them: {', '.join(asked)}. Choose "
+            f'"{_ASKED.label}" to propose a hypothesis on each, so no part of the question is '
+            "left out without a reason."
+        )
     if pairs := [f"{column} -> {ids[0]}" for column, ids in (own or {}).items() if ids]:
         content += (
             f"\nAn outcome you approved always has its own gap: {', '.join(pairs)}. A gap you "
@@ -144,6 +156,19 @@ def _outcome_gaps(ws: Workspace, ranked: list[dict[str, Any]]) -> dict[str, list
     }
 
 
+def _question_gaps(ws: Workspace, ranked: list[dict[str, Any]]) -> list[str]:
+    """The ids of the ranked gaps whose exposure column and outcome column the question map of
+    the snapshot names as an exposure and an outcome of the question, best first. Empty when the
+    question names no such pair or a gap holds no columns (a run without a dataset)."""
+    named = hypotheses.question_columns(ws)
+    return [
+        g["id"]
+        for g in ranked
+        if g.get("exposure_column") in named["exposure"]
+        and g.get("outcome_column") in named["outcome"]
+    ]
+
+
 def _selection(
     ranked: list[dict[str, Any]],
     picked: list[str],
@@ -173,37 +198,48 @@ def _selection(
 
 
 async def _decide(
-    ctx: RunContext, found: dict[str, Any], own: dict[str, list[str]] | None = None
+    ctx: RunContext,
+    found: dict[str, Any],
+    own: dict[str, list[str]] | None = None,
+    asked: list[str] | None = None,
 ) -> tuple[list[str], bool, str]:
-    """The ids picked, whether the researcher confirmed them, and who decided."""
+    """The ids picked, whether the researcher confirmed them, and who decided. When the question
+    names column pairs that are gaps (``asked``), the recommended choice is all of them: the
+    question is the researcher's, and the top gap alone would leave the rest of it unanswered.
+    Otherwise it is the top gap."""
     ranked = found["ranked"]
     top = ranked[0]["id"]
+    options = [*_OPTIONS, _ASKED] if asked else list(_OPTIONS)
+    recommended = QUESTION if asked else TOP
+    default = list(asked) if asked else [top]
     if policy_for(ctx.request).presence is Presence.away:
         ctx.assume(
             "Which gaps does the researcher choose?",
-            [o.label for o in _OPTIONS],
-            _OPTIONS[1].label,
+            [o.label for o in options],
+            next(o.label for o in options if o.id == recommended),
             "the researcher is away",
         )
-        return [top], False, "code"
+        return default, False, "code"
     refusal = ""
     for _ in range(MAX_REFUSALS + 1):
         answer = await ctx.ask_async(
-            question(found, refusal, own), _OPTIONS, TOP, _WHY, counted=False
+            question(found, refusal, own, asked), options, recommended, _WHY, counted=False
         )
         if answer.by != "researcher":
-            return [top], False, "code"  # an auto run applies the recommended option
+            return default, False, "code"  # an auto run applies the recommended option
         if answer.option_id == TOP:
             return [top], True, "researcher"
+        if answer.option_id == QUESTION and asked:
+            return list(asked), True, "researcher"
         if answer.option_id != CHOOSE:
-            refusal = "choose one of the two options"
+            refusal = f"choose one of the {len(options)} options"
             continue
         picked = answer.params.get("ids", [])
         if isinstance(picked, str):
             picked = [p.strip() for p in picked.split(",") if p.strip()]
         if (refusal := gaps.pick_refusal(picked, ranked) or "") == "":
             return list(picked), True, "researcher"
-    return [top], False, "code"
+    return default, False, "code"
 
 
 # -- the six sentences --------------------------------------------------------------------------
@@ -334,7 +370,8 @@ async def _choose(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     if chosen is None or any((c["exposure"], c["outcome"]) not in on_map for c in chosen["cells"]):
         if ranked:
             own = _outcome_gaps(ws, ranked)
-            picked, confirmed, by = await _decide(ctx, found, own)
+            asked = _question_gaps(ws, ranked)
+            picked, confirmed, by = await _decide(ctx, found, own, asked)
             chosen = _selection(ranked, picked, confirmed, by, own)
         else:
             chosen = {"ids": [], "cells": [], "confirmed": False, "by": "code"}

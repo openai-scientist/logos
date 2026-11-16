@@ -68,6 +68,7 @@ def _task(ws: Workspace, todo: list[dict[str, Any]], nonce: str) -> dict[str, An
                 "confounders": [c.get("name") for c in h.get("confounders") or []],
                 "cards": list(h.get("card_ids") or []),
                 "surprise": surprises(ws, h),
+                "candidate_confounders": rivals.candidates(h, dictionary, timeline),
             }
             for h in todo
         ],
@@ -140,15 +141,21 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
     if not todo:
         return []
     snapshot = ws.get("snapshot") or {}
-    columns = set(snapshot_view.dictionary(snapshot))
+    dictionary = snapshot_view.dictionary(snapshot)
+    columns = set(dictionary)
     cards = {c["card_id"] for c in ws.get("cards") or []}
     ids = [h["id"] for h in todo]
+    timeline = Timeline.of_snapshot(snapshot)
+    # the columns each hypothesis's answer must judge once, so the confounders it names are not
+    # a sample that changes from one run to the next
+    candidates = {h["id"]: rivals.candidates(h, dictionary, timeline) for h in todo}
 
     def problems(answer: rivals.RivalsAnswer) -> list[str]:
         mine = [e for e in answer.entries if e.hypothesis_id in ids]
         return [
             *rivals.answer_problems(answer, ids),
             *(p for e in mine for p in rivals.entry_problems(e, columns, cards)),
+            *(p for e in mine for p in rivals.coverage_problems(e, candidates[e.hypothesis_id])),
         ]
 
     def check(answer: rivals.RivalsAnswer, trace: Trace) -> list[str]:
@@ -165,7 +172,6 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
         repairs=1,
     )
     given = {e.hypothesis_id: e for e in result.output.entries} if result.output else {}
-    timeline = Timeline.of_snapshot(snapshot)
     for h in todo:
         entry = given.get(h["id"])
         failed = (
@@ -175,11 +181,15 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
         )
         kept = [r.model_dump() for r in entry.rivals] if entry is not None and not failed else []
         written = rivals.with_line(kept) if kept else rivals.by_code(h)
+        # a list judged only in part keeps the rivals named and says what was not judged
+        partial = rivals.coverage_problems(entry, candidates[h["id"]]) if kept and entry else []
         records[h["id"]] = {
             "rivals": [_told(ctx, ws, h, r, timeline) for r in written],
             "surprise": surprises(ws, h),
             "by": "model" if kept else "code",
-            "findings": failed,
+            "findings": [*failed, *partial],
+            "candidate_confounders": candidates[h["id"]],
+            "not_confounders": list(entry.not_confounders) if kept and entry else [],
         }
         ws.put(rivals.RIVALS, records, Actor.agent)
     confounders_from_rivals(ws, records, ids)
@@ -229,6 +239,8 @@ def rival_findings(ws: Workspace) -> list[str]:
     """The failed checks of the rivals, as gaps of the stage."""
     return [
         f"rivals of {hid} were written by code: {finding}"
+        if record.get("by") == "code"
+        else f"rivals of {hid}: {finding}"
         for hid, record in (ws.get(rivals.RIVALS) or {}).items()
         for finding in record.get("findings") or []
     ]
