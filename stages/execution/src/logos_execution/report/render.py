@@ -556,6 +556,8 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
                 f"- Negative control for {e['hypothesis_id']}: p value {fmt_p(e['p'])}; "
                 f"{'associated with the exposure' if e['associated'] else 'not associated'}."
             )
+    for e in (e for e in entries if e.get("kind") == "plan_gap"):
+        lines.append(f"- The plan was locked with a gap ({e['gap_kind']}, {e['field']}): {e['text']}")
     for e in (e for e in entries if e.get("kind") == "confounding_evalue"):
         scale = (
             f"the contrast is {fmt(e['d'])} standard deviations of the outcome"

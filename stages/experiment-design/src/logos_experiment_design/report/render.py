@@ -220,6 +220,12 @@ def _interpretation_lines(item: dict[str, Any]) -> list[str]:
 
 def _decision_lines(item: dict[str, Any]) -> list[str]:
     rule = item.get("decision_rule") or {}
+    if item.get("workbench") and not rule:
+        return [
+            "- No decision rule: no smallest effect that matters was set before the lock, so the "
+            "result is shown as an estimate with its interval and cannot be read against a "
+            "practical threshold."
+        ]
     return [
         f"- Alpha: {fmt(rule.get('alpha'))}",
         f"- SESOI: {fmt(rule.get('sesoi'))} ({fmt(rule.get('sesoi_source'))})",
@@ -265,6 +271,49 @@ def _decision_lines(item: dict[str, Any]) -> list[str]:
             for r in rule.get("sesoi_revisions") or []
         ),
     ]
+
+
+def _workbench_lines(item: dict[str, Any]) -> list[str]:
+    """What a workbench design says about the second path of its family and its first answer,
+    which was computed on the exploration rows and is no test."""
+    if not item.get("workbench"):
+        return []
+    lines = []
+    if item.get("second_path") == "computed_once":
+        lines.append(
+            "- Second path: none for this family. Its result is computed once, so no claim on "
+            "it can be assessed as supported."
+        )
+    elif item.get("second_path") == "covered":
+        lines.append("- Second path: an independent recomputation covers this family.")
+    answer = item.get("first_answer")
+    if answer and "estimate" in answer:
+        lines.append(
+            f"- First answer (exploration rows only, not a test): {fmt(answer['metric'])} "
+            f"{fmt(answer['estimate'])}, interval {fmt(answer['ci_low'])} to "
+            f"{fmt(answer['ci_high'])}, {fmt(answer['n_used'])} rows used of "
+            f"{fmt(answer['n_rows'])}. It is exploration: the confirmation rows were not read."
+        )
+    elif answer:
+        lines.append(f"- First answer: none ({fmt(answer.get('reason'))}).")
+    return lines
+
+
+def _gap_lines(plan: AnalysisPlan) -> list[str]:
+    """The parts of a design that are open when it is locked, and the risks the reviewer raised."""
+    reviewer = [g for g in plan.open_gaps if g["kind"] == "review_finding_open"]
+    undone = [g for g in plan.open_gaps if g["kind"] != "review_finding_open"]
+    lines: list[str] = []
+    if undone:
+        lines += ["## Chưa làm trước lock", "", *[f"- {g['text']}" for g in undone], ""]
+    if reviewer:
+        lines += [
+            "## Rủi ro reviewer nêu",
+            "",
+            *[f"- {g['field']}: {g['text']}" for g in reviewer],
+            "",
+        ]
+    return lines
 
 
 def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
@@ -328,6 +377,15 @@ def _label_limits(plan: AnalysisPlan, hid: str) -> list[str]:
 def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
     if not diagnosis:
         return [NOT_DIAGNOSED]
+    if diagnosis.get("light"):
+        twin = diagnosis.get("twin") or {}
+        return [
+            f"- Twin: built from releases {fmt(twin.get('releases'))}, {fmt(twin.get('n'))} rows, "
+            f"seed {fmt(twin.get('seed'))}",
+            f"- Golden output sha256: {fmt((diagnosis.get('golden') or {}).get('sha256'))}",
+            "- Light diagnosis: the twin and the golden output only. Power, false positives, "
+            "coverage and bias were not measured before the lock.",
+        ]
     twin = diagnosis.get("twin") or {}
     fidelity = twin.get("fidelity") or {}
     planted = diagnosis.get("planted") or {}
@@ -540,6 +598,7 @@ def render_sap(plan: AnalysisPlan) -> str:
             f"- Role: {fmt(item.get('role'))}",
             f"- Label: {fmt(item.get('label'))}. {fmt(item.get('label_reason'))} {LABEL_SCOPE}",
             *[f"- Label limit: {limit}." for limit in _label_limits(plan, hid)],
+            *_workbench_lines(item),
             *[
                 f"- Tail choice: {name} stays on its raw scale: {reason}."
                 for name, reason in sorted((item.get("tail_choices") or {}).items())
@@ -650,6 +709,7 @@ def render_sap(plan: AnalysisPlan) -> str:
         "",
         *_figure_lines(plan),
         "",
+        *_gap_lines(plan),
         "## Deviations",
         "",
         "A change after the lock is a deviation recorded by the execution stage. "

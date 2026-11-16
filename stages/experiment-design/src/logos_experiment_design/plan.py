@@ -29,6 +29,7 @@ from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.report.structure import family_structure
 from logos_experiment_design.science.noncentrality import detectable_effect
 from logos_experiment_design.timing import timing_entry, timing_forks, unadjusted_notes
+from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import (
     aside_of,
     diagnosis_alpha,
@@ -67,10 +68,15 @@ def current_diagnosis(ws: Workspace, hid: str) -> dict[str, Any] | None:
     entry = mapping(ws, "diagnosis").get(hid)
     program = programs.current(ws, hid)
     rule = mapping(ws, "decision_rules").get(hid)
-    if entry is None or program is None or rule is None:
+    # a light diagnosis (the twin and the golden output) needs no decision rule
+    if entry is None or program is None or (rule is None and not entry.get("light")):
         return None
     made_for = (entry.get("program_sha256"), entry.get("sesoi"), entry.get("direction"))
-    states = (programs.sha(program), rule["sesoi"], rule["direction"])
+    states = (
+        programs.sha(program),
+        rule["sesoi"] if rule else None,
+        rule["direction"] if rule else None,
+    )
     if made_for != states or entry.get("alpha") != diagnosis_alpha(ws, hid):
         return None
     return entry
@@ -115,7 +121,7 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
     }
     if unit := margin_unit(ws, hid):
         shown["sesoi_unit"] = unit
-    if diagnosis is not None and rule["direction"] != "≈ 0":
+    if diagnosis is not None and not diagnosis.get("light") and rule["direction"] != "≈ 0":
         needed = limits_of(ws).min_power
         power = diagnosis["power"]
         mde = detectable_effect(
@@ -142,6 +148,11 @@ def label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
     diagnosis = current_diagnosis(ws, hid)
     if diagnosis is None:
         return "The design diagnosis has not run for the current program and SESOI."
+    if diagnosis.get("light"):
+        return (
+            "The design diagnosis is light: it holds the twin and the golden output and no "
+            "power, so nothing here shows the design can detect the SESOI."
+        )
     power, needed = diagnosis["power"]["value"], limits_of(ws).min_power
     side = "below" if power < needed else "at or above"
     # a power just under min_power must not print as equal to it
@@ -176,6 +187,22 @@ def sensitivity_requests_for(ws: Workspace, program: dict[str, Any]) -> list[dic
     """The snapshot's requests to analyse a column both ways, for the columns ``program`` reads."""
     read = set(programs.read_columns(program, variables_of(ws)))
     return [r.model_dump(mode="json") for r in sensitivity_requests_of(ws) if r.column in read]
+
+
+def _workbench_entry(ws: Workspace, hid: str) -> dict[str, Any]:
+    """What a workbench run adds to a hypothesis: the first answer on the exploration rows, the
+    state of the second path of its family and a mark for the renders. Nothing for another run, so
+    its plan keeps its hash."""
+    if not workbench.on(ws):
+        return {}
+    family = (mapping(ws, "programs").get(hid) or {}).get("family")
+    menu = next((o for o in (ws.get(workbench.MENU) or {}).get(hid, []) if o["family"] == family), None)
+    answer = (ws.get(workbench.FIRST_ANSWERS) or {}).get(hid)
+    return {
+        "workbench": True,
+        **({"second_path": menu["second_path"]} if menu else {}),
+        **({"first_answer": answer} if answer else {}),
+    }
 
 
 def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
@@ -227,6 +254,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         # absent when the researcher's answers matched the agent's, so such a plan keeps its hash
         **({"answer_findings": found} if (found := answer_findings.findings_of(ws, hid)) else {}),
         "program": program.model_dump(mode="json") if program else {},
+        **_workbench_entry(ws, hid),
         "decision_rule": shown or {},
         "interpretation": (
             interpretation(
@@ -302,6 +330,7 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         not_studied=list(ws.get("not_studied") or []),
         premortem=premortem_of(ws),
         if_then=if_then.build(limits_of(ws)),
+        open_gaps=workbench.gaps_of(ws) if workbench.on(ws) else [],
     )
 
 
@@ -338,6 +367,7 @@ def lock_for(ws: Workspace, plan: AnalysisPlan, locked_by: str, locked_at: str) 
     digest = (mapping(ws, "split").get("mask_digest")) or "none"
     stored = mapping(ws, "forecasts")
     student = mapping(ws, "student_forecasts")
+    said = mapping(ws, "teach_back")
     return Lock(
         forecasts=[
             Forecast(
@@ -356,4 +386,6 @@ def lock_for(ws: Workspace, plan: AnalysisPlan, locked_by: str, locked_at: str) 
         split_digest=digest,
         locked_by=locked_by,
         locked_at=locked_at,
+        teach_back=str(said.get("text") or ""),
+        teach_back_by=str(said.get("by") or ""),
     )

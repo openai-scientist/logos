@@ -723,6 +723,14 @@ def _summary(name: str, cells: pd.Series, min_cell: int) -> Answer:
     }
 
 
+def _estimate(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``estimate``: a registry program on the exploration rows. The registry lives
+    in ``logos_analysis``, which imports this package, so the call is made when it is asked for."""
+    from logos_analysis.estimate_op import estimate_exploration
+
+    return estimate_exploration(frame, args)
+
+
 def _overlap(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     a = _Overlap.model_validate(args)
     series = frame[a.column]
@@ -758,6 +766,7 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "sparsity": sparsity,
     "missing_by": missing_by,
     "reliability": reliability,
+    "estimate": _estimate,
 }
 
 #: Whether each operation is outcome-blind: given the outcomes of a sealed analysis in its

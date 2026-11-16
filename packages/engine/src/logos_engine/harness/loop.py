@@ -1301,7 +1301,11 @@ async def _repairs(
                     f"repair-{key}",
                     key=unit,
                     role="stage",
-                    system=spec.system_prompt,
+                    system=(
+                        spec.system_prompt_for(ws)
+                        if spec.system_prompt_for is not None
+                        else spec.system_prompt
+                    ),
                     task=pending["task"],
                     frame_results=True,
                     tools=[*wrapped_now(), *builtins],

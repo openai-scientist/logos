@@ -8,6 +8,7 @@ from logos_experiment_design.tools.dag import SET_DAG, dag_tools
 from logos_experiment_design.tools.decision import SET_DECISION_RULE, decision_tools
 from logos_experiment_design.tools.diagnosis import RUN_DIAGNOSIS, diagnosis_tools
 from logos_experiment_design.tools.estimands import estimand_tools
+from logos_experiment_design.tools.family import CHANGE_FAMILY, family_tools
 from logos_experiment_design.tools.forecast import RECORD_FORECASTS, forecast_tools
 from logos_experiment_design.tools.levels import SHOW_LEVELS, VARIABLE_ROWS, levels_tools
 from logos_experiment_design.tools.lock import lock_tools
@@ -52,6 +53,7 @@ ACTIONS = {
         LOCK_COVARIATES,
         REHEARSE,
         CHOOSE_MODEL_FORM,
+        CHANGE_FAMILY,
     )
 }
 
@@ -75,5 +77,6 @@ def design_tools() -> list[HarnessTool]:
         *student_forecast_tools(),
         *premortem_tools(),
         *tier_tools(),
+        *family_tools(),
         *lock_tools(),
     ]

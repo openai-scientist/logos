@@ -122,6 +122,7 @@ TableOp = Literal[
     "sparsity",
     "missing_by",
     "reliability",
+    "estimate",
 ]
 
 

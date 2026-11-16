@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from logos_contract import JobRequest, JobResult
-from logos_tables.firewall import TableNames, answer_gated, names_of
+from logos_tables.firewall import TableNames, anchored, answer_gated, names_of
 from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import read_dataset
@@ -28,6 +28,7 @@ def table(request: JobRequest, path: Path) -> tuple[JobResult, TableNames]:
     # the body of ``logos_tables.ops.answer``, with the frame kept for the level labels
     kept = kept_words(ask.recipe.steps) if ask.recipe is not None else None
     frame = as_missing(stored(loaded.frame), kept)
+    ask = anchored(ask, request.snapshot_sha256)
     answers = answer_gated(frame, ask)
     result = JobResult(status="done", table=answers, runner_version=__version__)
     return result, names_of(frame, ask)

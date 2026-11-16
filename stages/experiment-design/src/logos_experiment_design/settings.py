@@ -1,5 +1,7 @@
 """Run settings of the experiment design engine. The Platform sends them with each run."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -74,3 +76,6 @@ class ExperimentDesignSettings(BaseModel):
     # deferred; a starting value until calibration
     question_checks: bool = True  # check each question of a tool against the frame of a question
     # and put it through the question queue before the researcher sees it; off asks it directly
+    mode: Literal["repair", "workbench"] = "repair"  # repair: the agent writes the plan item by
+    # item and every red item blocks the lock; workbench: code builds a valid design and a first
+    # answer at once, and only a failed check of that design blocks the lock

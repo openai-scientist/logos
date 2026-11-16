@@ -36,13 +36,16 @@ from logos_engine.harness import Budgets, HarnessSpec, no_fix, to_engine_spec
 from logos_experiment_design import handoff, names, story
 from logos_experiment_design.checkpoints import CHECKPOINTS
 from logos_experiment_design.guards import GUARDS
-from logos_experiment_design.items import CONTRACT, OUTCOMES
+from logos_experiment_design.items import CONTRACT, OUTCOMES, workbench_contract
 from logos_experiment_design.prelude import PRELUDE
 from logos_experiment_design.review import METHODOLOGIST, OBJECT, snapshot_guard
 from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import ACTIONS, design_tools
 from logos_experiment_design.tools.aside import aside_gaps
 from logos_experiment_design.tools.lock import LOCK_PLAN
+from logos_experiment_design.workbench import state as workbench
+from logos_experiment_design.workbench.prelude import prelude_workbench
+from logos_experiment_design.workbench.prompt import WORKBENCH_PROMPT
 from logos_experiment_design.workspace import AGENT_VIEWS
 
 ENGINE_KEY = names.ENGINE_KEY
@@ -429,6 +432,15 @@ def _version() -> str:
 BUDGETS = Budgets(stage_s=900, call_s=120, task_s=300)
 
 
+def _gaps(ws) -> list[str]:
+    """The gaps of the stage: the hypotheses set aside, and, in a workbench run, each part of the
+    design that stays open."""
+    found = aside_gaps(ws)
+    if workbench.on(ws):
+        found += [f"{g['kind']} at {g['field']}: {g['text']}" for g in workbench.gaps_of(ws)]
+    return found
+
+
 def harness_spec() -> HarnessSpec:
     return HarnessSpec(
         engine_key=ENGINE_KEY,
@@ -439,9 +451,9 @@ def harness_spec() -> HarnessSpec:
         views_only=True,
         budgets=BUDGETS,
         version=_version(),
-        contract=CONTRACT,
+        contract=workbench_contract(CONTRACT),
         outcomes=OUTCOMES,
-        prelude=PRELUDE,
+        prelude=[*PRELUDE, prelude_workbench],
         tools=design_tools(),
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
@@ -449,6 +461,8 @@ def harness_spec() -> HarnessSpec:
         guards=[*GUARDS, snapshot_guard],
         reviewers=[METHODOLOGIST],
         system_prompt=SYSTEM_PROMPT,
+        system_prompt_for=lambda ws: WORKBENCH_PROMPT if workbench.on(ws) else SYSTEM_PROMPT,
+        keep_findings_as_risks=workbench.on,
         # The Platform seals the exact bytes of the plan; the experiment index names them by hash.
         handoff=(names.EXP_PLAN_FILE, names.EXP_PLAN),
         build_handoff=handoff.build_exp_plan,
@@ -458,7 +472,7 @@ def harness_spec() -> HarnessSpec:
         review_object=OBJECT,
         reviewed_actions={LOCK_PLAN: OBJECT},
         repair_before_ask=True,
-        gaps=aside_gaps,
+        gaps=_gaps,
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
         outputs=[
             (names.EXPERIMENT_INDEX_FILE, names.EXPERIMENT_INDEX, handoff.build_experiment_index),

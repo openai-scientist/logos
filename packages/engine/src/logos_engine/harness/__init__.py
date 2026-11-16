@@ -9,6 +9,7 @@ from .actions import (
     InboxKind,
     Outcome,
     answered_by,
+    answered_text,
 )
 from .calls import Budgets, CallSpec, call, call_blocking, system_of
 from .checkpoint import Checkpoint, frame
@@ -87,6 +88,7 @@ __all__ = [
     "ask_question",
     "agent_fix",
     "answered_by",
+    "answered_text",
     "bound_workspace",
     "bound_tools",
     "call",

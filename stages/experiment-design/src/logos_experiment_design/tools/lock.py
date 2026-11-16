@@ -9,8 +9,8 @@ from typing import Any
 from logos_contract import Inputs
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
-from pydantic import BaseModel
+from logos_engine.harness import Actor, HarnessTool, Workspace, answered_text, current_workspace
+from pydantic import BaseModel, Field
 
 from logos_experiment_design import covariates, items, programs
 from logos_experiment_design.plan import assemble, current_diagnosis, lock_for
@@ -24,6 +24,8 @@ from logos_experiment_design.tools.premortem import premortem_pending
 from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.tiers import tiers_pending
 from logos_experiment_design.tools.timing import timing_pending
+from logos_experiment_design.workbench import risks
+from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import (
     diagnosis_alpha,
     hypotheses_of,
@@ -40,7 +42,23 @@ LOCKED_BY = "researcher"
 
 
 class LockArgs(BaseModel):
-    pass
+    explanation: str = Field(
+        default="",
+        max_length=600,
+        description="Workbench runs only: two or three plain sentences that read the design for "
+        "the researcher, with no digits. Shown at the top of the lock question.",
+    )
+
+
+TEACH_BACK_ASK = (
+    "Before you approve, type one sentence in your own words that says what this design can tell "
+    "and what it cannot. The lock records it with the plan."
+)
+TEACH_BACK_MISSING = (
+    "the lock needs the researcher's teach-back sentence: ask them to type one sentence that "
+    "says what the design can tell and what it cannot in the answer that approves lock_plan, "
+    "then call lock_plan again"
+)
 
 
 def lock_refusal(ws: Workspace) -> str | None:
@@ -55,6 +73,8 @@ def lock_refusal(ws: Workspace) -> str | None:
         return "these items are not met: " + first(others)
     if found := items.build_problems(ws):
         return first(found)
+    if workbench.on(ws):
+        return None
     return (
         comparison_pending(ws)
         or timing_pending(ws)
@@ -310,9 +330,42 @@ LOCK_NOTE = (
 )
 
 
-def lock_question_words(ws: Workspace) -> str:
+def _first_answer_lines(ws: Workspace) -> list[str]:
+    lines = []
+    for hid, answer in (ws.get(workbench.FIRST_ANSWERS) or {}).items():
+        if "estimate" in answer:
+            lines.append(
+                f"{hid}: first answer on the exploration rows ({answer['metric']} "
+                f"{answer['estimate']:.4g}, interval {answer['ci_low']:.4g} to "
+                f"{answer['ci_high']:.4g}, {answer['n_used']} rows). It is exploration, not a test."
+            )
+        else:
+            lines.append(f"{hid}: no first answer ({answer.get('reason')}).")
+    return lines
+
+
+def workbench_question_words(ws: Workspace, explanation: str) -> str:
+    """The question of a workbench lock: the agent's reading, the design in words, the first
+    answers, what was not done before the lock, the risks the reviewer raised, and the request for
+    the teach-back sentence."""
+    gaps = [g["text"] for g in workbench.gaps_of(ws) if g["kind"] != workbench.REVIEW_FINDING_OPEN]
+    parts = [
+        explanation.strip(),
+        plan_words(ws),
+        "\n".join(_first_answer_lines(ws)),
+        "\n".join(["Not done before the lock:", *[f"- {g}" for g in gaps]]) if gaps else "",
+        "\n".join(risks.risk_lines(ws)),
+        LOCK_NOTE,
+        TEACH_BACK_ASK,
+    ]
+    return "\n\n".join(p for p in parts if p)
+
+
+def lock_question_words(ws: Workspace, explanation: str = "") -> str:
     """The plan in words, the hypotheses it leaves out, the earlier-runs note when there is one,
     each open problem with what follows from it, and one recommendation."""
+    if workbench.on(ws):
+        return workbench_question_words(ws, explanation)
     aside = [f"Set aside: {line}" for line in set_aside_words(ws)]
     plan = "\n".join(
         part
@@ -341,6 +394,12 @@ def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     ws = current_workspace()
     if reason := lock_refusal(ws):
         return refuse(reason)
+    if workbench.on(ws):
+        said = answered_text()
+        if not said:
+            return refuse(TEACH_BACK_MISSING)
+        put(ws, "teach_back", {"text": said, "by": LOCKED_BY}, Actor.agent)
+        risks.record_gaps(ws)
     plan = assemble(ws)
     lock = lock_for(ws, plan, LOCKED_BY, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
     put(ws, "lock_renders", items.render_hashes(ws), Actor.code)
@@ -361,6 +420,6 @@ def lock_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             LOCK_PLAN,
-            describe=lambda args: lock_question_words(current_workspace()),
+            describe=lambda args: lock_question_words(current_workspace(), args.explanation),
         )
     ]

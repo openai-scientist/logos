@@ -35,6 +35,7 @@ NOT_APPROVED = "the researcher did not approve"
 
 
 _answered_by: ContextVar[str] = ContextVar("answered_by", default="agent")
+_answered_text: ContextVar[str] = ContextVar("answered_text", default="")
 
 
 # True while the pipeline asks about an action: its own entry records that question.
@@ -50,6 +51,13 @@ def answered_by() -> str:
     approved it after seeing it (or does it themselves), ``agent`` when no researcher answered, as
     when a default stands in. A tool that records a statement as the researcher's reads this."""
     return _answered_by.get()
+
+
+def answered_text() -> str:
+    """What the researcher typed with the answer that let the running action go on; empty when
+    they typed nothing or no researcher answered. A tool that needs a sentence of the researcher's
+    own (the teach-back of a lock) reads this, never an argument the agent could fill."""
+    return _answered_text.get()
 
 
 class Outcome(StrEnum):
@@ -421,6 +429,7 @@ class ActionPipeline:
         by = answer.by if answer is not None else ("researcher" if actor is Actor.user else "agent")
         mark = self._ws.put_mark()
         token = _answered_by.set(by)
+        said = _answered_text.set(answer.text.strip() if answer is not None and by != "agent" else "")
         try:
             await run()
         except ToolRefused as refused:
@@ -438,6 +447,7 @@ class ActionPipeline:
             )
         finally:
             _answered_by.reset(token)
+            _answered_text.reset(said)
         if level is Level.do_then_review:
             self._add_item(InboxKind.review_batch, action, args, blocks, text)
         return self._finish(

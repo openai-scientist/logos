@@ -406,6 +406,13 @@ class AnalysisPlan(HandoffObject):
     #: its threshold, the branch that answers it, the rule of that branch and its status
     #: (``registered`` or ``deferred``). Left out when empty, so a plan without it keeps its hash.
     if_then: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: What the plan leaves open at the lock, each ``{kind, field, text}``: a finding of the
+    #: independent review that was still open (``review_finding_open``) and a part of the design
+    #: that was not done before the lock. The execution stage and the result package carry them.
+    #: Left out when empty, so a plan without it keeps its hash.
+    open_gaps: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 class Forecast(ContractModel):
@@ -435,6 +442,10 @@ class Lock(HandoffObject):
     #: The model forecasts of the plan, one per hypothesis. Left out when empty, so a lock saved
     #: without them keeps the hash it had before the field existed.
     forecasts: list[Forecast] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The sentence in which the researcher said what the locked design can and cannot tell, and
+    #: who gave it. Left out when empty, so a lock saved without it keeps the hash it had.
+    teach_back: str = Field(default="", exclude_if=lambda value: not value)
+    teach_back_by: str = Field(default="", exclude_if=lambda value: not value)
 
 
 class LaneCandidate(ContractModel):

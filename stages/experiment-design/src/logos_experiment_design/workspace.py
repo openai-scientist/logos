@@ -275,6 +275,7 @@ READABLE = (
     "robustness", "sensitivity_requests", "sesoi_declines", "sesoi_statements", "set_aside",
     "snapshot", "split", "student_forecasts", "tail_choices", "timing", "unit_breaks",
     "unit_breaks_kept", "unit_shifts", "unit_waivers", "validation_sources", "variables", "waivers",
+    "family_menu", "first_answers", "teach_back", "workbench", "workbench_gaps",
 )  # fmt: skip
 
 

@@ -154,6 +154,13 @@ class HarnessSpec:
     #: The first time a reviewed action is called on a version with a confirmed blocking finding
     #: and a review round is left, the agent gets the findings instead of the researcher a question.
     repair_before_ask: bool = False
+    #: Read each time a reviewed action is called: when it says True, the confirmed blocking
+    #: findings are not sent back to the agent; they join the question and stay known risks, so a
+    #: finding no tool can repair does not hold the action.
+    keep_findings_as_risks: Callable[[Workspace], bool] | None = None
+    #: The words the repair tasks start from, chosen from the workspace; ``system_prompt`` stands
+    #: where this is not set.
+    system_prompt_for: Callable[[Workspace], str] | None = None
     #: Finishes what a stop left half done inside a tool call. A tool call cut by a stop is never
     #: run again (its outcome is unknown), so work that follows a point of no return inside the
     #: call needs this. It runs at the start of every work step, on a first start and on every
@@ -470,6 +477,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         def send_back(action: ActionType) -> str:
             obj_name = h.reviewed_actions.get(action.name)
             if obj_name is None or not ctx.settings.review_enabled:
+                return ""
+            if h.keep_findings_as_risks is not None and h.keep_findings_as_risks(ws):
                 return ""
             return return_blocking(ws, obj_name, ctx.settings.review_max_rounds)
 

@@ -161,6 +161,16 @@ def _cross_rules(args: dict[str, Any]) -> list[list[str]]:
     return [sorted(read - blind)]
 
 
+def _estimate(args: dict[str, Any]) -> list[list[str]]:
+    program = args.get("program") or {}
+    columns = [
+        *program.get("outcome", []),
+        *program.get("exposure", []),
+        *program.get("covariates", []),
+    ]
+    return [list(dict.fromkeys(map(str, columns)))]
+
+
 def _exposure_scan(args: dict[str, Any]) -> list[list[str]]:
     exposures = list(map(str, args.get("exposures", [])))
     return [
@@ -191,6 +201,7 @@ OP_READS: dict[str, Reads] = {
     "screening": _screening,
     "cross_rules": _cross_rules,
     "exposure_scan": _exposure_scan,
+    "estimate": _estimate,
     "lead_scan": _lead_scan,
     "marginals": _each,
     "balance": _arms,
@@ -222,19 +233,24 @@ DECLARES_OUTCOMES = frozenset({"screening"})
 
 #: The operation that reads each outcome it names with each exposure it names.
 EXPOSURE_SCAN = "exposure_scan"
+#: The operation that runs a program on the exploration rows. It reads no other part, whatever the
+#: call or the run says: the rows are the exploration rows of the split it carries, and a call that
+#: names another part gets a fixed reason.
+ESTIMATE = "estimate"
 
 
 def _scans_exploration(call: TableCall) -> bool:
     """Whether ``call`` is the exposure scan of the exploration rows and of no others."""
     parts = (call.args.get("rows") or {}).get("parts")
-    return call.op == EXPOSURE_SCAN and parts == ["exploration"]
+    # the estimate reads the exploration rows whatever the call names; it refuses another part
+    return call.op == ESTIMATE or (call.op == EXPOSURE_SCAN and parts == ["exploration"])
 
 
 def tier_of(call: TableCall, outcome: str | None = None, exposure: str | None = None) -> InfoTier:
     """The tier of ``call``. The outcome and exposure the call names itself win over the given
     ones, which are the roles of the run."""
     args = call.args
-    if call.op == EXPOSURE_SCAN:
+    if call.op in (EXPOSURE_SCAN, ESTIMATE):
         return InfoTier.I4 if _scans_exploration(call) else InfoTier.I5
     own_outcome = args.get("outcome")
     outcome = _name(own_outcome) if own_outcome is not None else outcome
