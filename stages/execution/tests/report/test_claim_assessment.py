@@ -7,7 +7,12 @@ from logos_contract.artifacts import EvidenceRecord
 from logos_contract.handoff import AnalysisPlan
 
 from logos_execution import judging
-from logos_execution.report.assessment import assess, execution_status, with_layers
+from logos_execution.report.assessment import (
+    assess,
+    execution_status,
+    second_path_differs,
+    with_layers,
+)
 from logos_execution.report.judge import judge
 from logos_execution.report.records import WIRE_VERDICT, evidence_records
 from tests.report import support as s
@@ -59,6 +64,23 @@ def test_a_result_computed_once_is_inconclusive_whatever_the_verdict(verdict):
     assert (
         "no estimate" in assess(status("not_computed", "levels"), verdict, unproven=why)["reason"]
     )
+
+
+@pytest.mark.parametrize("verdict", ["supported", "contradicted", "inconclusive"])
+def test_two_computations_that_differ_are_inconclusive_whatever_the_verdict(verdict):
+    why = "the estimates differ beyond the tolerance"
+    found = assess(COMPUTED, verdict, differs=why)
+    assert (found["value"], found["codes"]) == ("inconclusive", ["not_computed"])
+    assert found["reason"] == f"the two computations differ: {why}"
+    # positive control: the same verdict with two equal computations keeps its own row
+    assert assess(COMPUTED, verdict)["reason"] != found["reason"]
+
+
+def test_a_differing_second_computation_of_a_result_is_read_from_its_record():
+    result = {"estimate": 0.4, "second_path": {"status": "differs", "reason": "0.4 against 0.9"}}
+    assert second_path_differs(result) == "0.4 against 0.9"
+    assert second_path_differs({**result, "second_path": {"status": "equal"}}) is None
+    assert second_path_differs({"estimate": None, "second_path": result["second_path"]}) is None
 
 
 def test_a_supported_verdict_with_every_condition_holding_is_a_supported_claim():

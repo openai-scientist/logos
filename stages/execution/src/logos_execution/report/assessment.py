@@ -117,6 +117,17 @@ def second_path_unproven(result: Mapping[str, Any] | None) -> str | None:
     return str(found.get("reason") or SECOND_PATH_NOT_RUN)
 
 
+def second_path_differs(result: Mapping[str, Any] | None) -> str | None:
+    """The reason of a second computation that gave another number than the first; None when the
+    two agree, the second did not run or the result has no estimate."""
+    if result is None or result.get("estimate") is None:
+        return None
+    found = result.get("second_path") or {}
+    if found.get("status") != "differs":
+        return None
+    return str(found.get("reason") or "the second computation gave another number")
+
+
 def computed_once(result: Mapping[str, Any] | None) -> bool:
     """Whether a main result has an estimate that only one computation produced."""
     return second_path_unproven(result) is not None
@@ -131,6 +142,7 @@ def assess(
     not_fresh: bool = False,
     rivals: Mapping[str, bool] | None = None,
     unproven: str | None = None,
+    differs: str | None = None,
 ) -> dict[str, Any]:
     """Layer 3 of the claim of one main program, as ``ClaimAssessment`` holds it.
 
@@ -138,7 +150,8 @@ def assess(
     ``broken`` maps each validity condition that does not hold to its reason; ``not_fresh`` says
     that earlier runs on the same rows saw the claim; ``rivals`` maps each rival explanation the
     plan names to whether a test tells it apart (None when the plan names none); ``unproven`` is
-    the reason the second computation of the estimate did not run (None when it ran).
+    the reason the second computation of the estimate did not run (None when it ran); ``differs``
+    is the reason of a second computation that gave another number (None when the two agree).
 
     The rule table, read top-down, the first row that holds:
 
@@ -147,7 +160,8 @@ def assess(
     3. Layer 1 is ``not_computed``: ``inconclusive:not_computed``, never ``unsupported``.
     4. The second computation did not run: ``inconclusive:not_computed`` with the reason
        ``computed once: <why>``; a number that two independent paths have not both produced is not
-       confirmed, whatever the verdict says.
+       confirmed, whatever the verdict says. The same holds, with the reason ``the two
+       computations differ: <why>``, when the second computation gave another number.
     5. Layer 2 is ``supported``: ``supported``; each flag that lowers the grade adds its code,
        ``not_fresh`` adds ``not_fresh`` (the claim adds no confirmatory evidence), and rivals of
        which none has a telling test add ``rivals_open`` (the claim stays at association).
@@ -173,6 +187,10 @@ def assess(
         raise ValueError(f"{state} is not a run status")
     if unproven is not None:
         return _assessment("inconclusive", ["not_computed"], f"computed once: {unproven}")
+    if differs is not None:
+        return _assessment(
+            "inconclusive", ["not_computed"], f"the two computations differ: {differs}"
+        )
     if verdict == "supported":
         value, codes = "supported", grade_flags(flags)
         parts = ["the verdict is supported"]
@@ -234,6 +252,7 @@ def with_layers(
                 # the locked plan holds no list of rival explanations, so none can be open
                 rivals=None,
                 unproven=second_path_unproven(results.get(experiment_id)),
+                differs=second_path_differs(results.get(experiment_id)),
             )
         found.append(layered)
     return found

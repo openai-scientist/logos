@@ -55,6 +55,13 @@ SCRIPTED_TEACH_BACK = (
     "The result is the estimate and the verdict the code printed; it shows how the two columns "
     "go together in this table and it does not show that one causes the other."
 )
+#: The sentence the script types when it approves the lock, as the teach-back of the design. The
+#: script writes it, not a student, so the proof says so.
+SCRIPTED_LOCK_TEACH_BACK = (
+    "This design can tell how the exposure and the outcome go together in this table after the "
+    "adjustment the plan names; it cannot tell that one causes the other, and it speaks only for "
+    "the people in the table."
+)
 #: The decision words of the question that asks for the student's claim, and its option to state.
 STATE_CLAIM_WORDS = "State the claim you want tested"
 STATE_CLAIM_OPTION = "state"
@@ -147,6 +154,9 @@ class Platform:
             self.call("PUT", f"/admin/models/{role}", json={**model.as_request(), "extra": {}})
         for name, value in env.integrations.items():
             self.call("PUT", f"/admin/integrations/{name}", json={"value": value})
+
+    def set_engine_settings(self, engine: str, overrides: dict[str, Any]) -> None:
+        self.call("PUT", f"/admin/engines/{engine}/settings", json={"overrides": overrides})
 
     def create_project(self, name: str) -> str:
         return self.data("POST", "/projects", json={"name": name})["id"]
@@ -305,9 +315,13 @@ def decide(
             {"action": "answer", "option_id": STATE_CLAIM_OPTION, "params": claim_params(claim)},
             "state the claim of the student",
         )
-    for pinned in (SELECT_SET, LOCK_PLAN):
-        if pinned in prompt and "approve" in options:
-            return {"action": "answer", "option_id": "approve"}, f"{pinned}: approve"
+    if LOCK_PLAN in prompt and "approve" in options:
+        return (
+            {"action": "answer", "option_id": "approve", "text": SCRIPTED_LOCK_TEACH_BACK},
+            f"{LOCK_PLAN}: approve with a teach-back written by the script, not by a student",
+        )
+    if SELECT_SET in prompt and "approve" in options:
+        return {"action": "answer", "option_id": "approve"}, f"{SELECT_SET}: approve"
     if ACCEPT_CLAIM_WORDS in prompt and "approve" in options:
         return (
             {"action": "answer", "option_id": "approve", "text": SCRIPTED_TEACH_BACK},
@@ -704,6 +718,15 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "'< 0', '!= 0' or '≈ 0'); without it the claim question is skipped",
     )
     parser.add_argument(
+        "--engine-setting",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("ENGINE", "JSON"),
+        help="settings of one engine the Platform sends with each run, as a JSON object, for "
+        'example: experiment_design \'{"mode": "workbench"}\'; they stay set on the Platform',
+    )
+    parser.add_argument(
         "--last-stage",
         choices=checks.STAGES,
         default=checks.STAGES[-1],
@@ -745,6 +768,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     tag = time.strftime("%Y%m%d-%H%M%S")
     try:
         sign_in(platform, config.email, args.code)
+        for engine, overrides in args.engine_setting:
+            platform.set_engine_settings(engine, json.loads(overrides))
         if args.resume:
             resume(platform, record, env, args.resume)
             saved = args.out / "run.json"
