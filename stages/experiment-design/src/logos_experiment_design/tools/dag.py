@@ -68,10 +68,14 @@ def _variables_of_claim(ws: Workspace, hid: str, hypothesis: dict[str, Any]) -> 
     return exposure, outcome
 
 
-def _confounders_of(hypothesis: dict[str, Any]) -> list[str]:
-    """The names of the confounders the hypothesis gives (a ``name``, or a dataset ``variable``)."""
-    named = (c.get("name") or c.get("variable") for c in hypothesis.get("confounders") or [])
-    return [str(n) for n in named if n]
+def confounders_of(hypothesis: dict[str, Any]) -> list[str]:
+    """The confounders the hypothesis gives: the column that measures each when the hypothesis
+    stage named one, else its name in words (a concept no column measures)."""
+    named = (
+        c.get("column") or c.get("name") or c.get("variable")
+        for c in hypothesis.get("confounders") or []
+    )
+    return list(dict.fromkeys(str(n) for n in named if n))
 
 
 def _words_on_exposure(ws: Workspace, exposure: str) -> dict[str, str]:
@@ -88,7 +92,7 @@ def ruled_out_confounders(ws: Workspace, hid: str, exposure: str) -> list[str]:
     """The confounders the hypothesis names that the researcher said the exposure could have
     changed: such a column is no cause of the exposure, so the diagram cannot draw it as one."""
     changed = [name for name, word in _words_on_exposure(ws, exposure).items() if word == CHANGED]
-    return named_among(_confounders_of(hypothesis_of(ws, hid) or {}), changed)
+    return named_among(confounders_of(hypothesis_of(ws, hid) or {}), changed)
 
 
 def _placed_before(ws: Workspace, hid: str, name: str) -> bool:
@@ -253,7 +257,7 @@ def dag_issues(ws: Workspace, hid: str, dag: dict[str, Any] | None) -> list[str]
             exposure,
             outcome,
             list(dag.get("adjustment_set") or []),
-            confounders=[c for c in _confounders_of(hypothesis) if c not in ruled_out],
+            confounders=[c for c in confounders_of(hypothesis) if c not in ruled_out],
             residual=list(dag.get("residual_confounders") or []),
             barred=barred,
         )

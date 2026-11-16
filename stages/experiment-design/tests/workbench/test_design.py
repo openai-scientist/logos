@@ -365,3 +365,21 @@ def test_an_order_nobody_chose_is_a_gap_and_the_agent_sets_the_order_the_hypothe
     )
     assert "is not a group of" in refused["error"]
     assert ws.get("programs")[hid]["reference_level"] == compared
+
+
+def test_a_confounder_is_read_by_the_column_the_hypothesis_stage_gave_it():
+    from logos_experiment_design.tools.dag import confounders_of
+
+    sentence = "Baseline illness severity may influence both support and recovery."
+    hypothesis = {
+        "confounders": [
+            {"name": sentence, "column": "baseline_severity", "source": "dictionary"},
+            {"name": "household income", "column": None, "source": "card"},
+            {"variable": "WorkExp"},
+        ]
+    }
+    # the measured column, not the sentence, so the design can adjust for it
+    assert confounders_of(hypothesis) == ["baseline_severity", "household income", "WorkExp"]
+    # positive control: a concept no column measures keeps its words and stays unmeasured
+    assert sentence not in confounders_of(hypothesis)
+    assert confounders_of({"confounders": []}) == []

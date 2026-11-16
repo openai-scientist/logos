@@ -22,7 +22,7 @@ from logos_engine.harness import Actor, Workspace
 from logos_experiment_design import covariates, families, programs, releases
 from logos_experiment_design.plan import PLAN_ID  # noqa: F401  (the plan the design feeds)
 from logos_experiment_design.science.diagnosis import DiagnosisError
-from logos_experiment_design.tools.dag import NOT_PLACED, barred_reason
+from logos_experiment_design.tools.dag import NOT_PLACED, barred_reason, confounders_of
 from logos_experiment_design.tools.diagnosis import (
     RELATIONS_TEXT,
     _diagnose_one,
@@ -167,11 +167,6 @@ def _rivals(ws: Workspace, h: dict[str, Any], exposure: str, outcome: str) -> li
     return list(dict.fromkeys(found))
 
 
-def _named_confounders(h: dict[str, Any]) -> list[str]:
-    named = (c.get("name") or c.get("variable") for c in h.get("confounders") or [])
-    return [str(n) for n in named if n]
-
-
 def _population_words(h: dict[str, Any]) -> str:
     """The population the hypothesis stage stated; without one, the rows of the table."""
     stated = str((h.get("draft_estimand") or {}).get("population") or "").strip()
@@ -269,7 +264,7 @@ def _dag(
 
     hid, (exposure, outcome) = h["id"], (h["exposure"][0], h["outcome"][0])
     known = variables_of(ws)
-    named = _named_confounders(h)
+    named = confounders_of(h)
     residual = [n for n in named if n not in known]
     barred = [n for n in named if n in known and barred_reason(ws, hid, n, outcome)]
     adjusting = [c for c in covs if c not in barred]
@@ -604,7 +599,7 @@ def build_hypothesis(
                     *covs,
                     *(
                         n
-                        for n in _named_confounders(h)
+                        for n in confounders_of(h)
                         if n in variables_of(ws) and not barred_reason(ws, hid, n, outcome)
                     ),
                 ]
