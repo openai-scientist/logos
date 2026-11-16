@@ -1,0 +1,182 @@
+"""The workbench builds a valid design and a first answer in code: the family menu with its second
+path, the choice of a family, the rival, the first answer on the exploration rows only, and the
+checks that block the lock."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from types import SimpleNamespace
+
+from logos_engine.harness import Actor, bound_workspace
+
+from logos_experiment_design import items
+from logos_experiment_design.plan import assemble
+from logos_experiment_design.report.render import render_sap
+from logos_experiment_design.tools.lock import lock_refusal
+from logos_experiment_design.workbench import families, state
+from logos_experiment_design.workbench.prelude import prelude_workbench
+from tests.support import world
+
+SPLIT = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
+
+
+def _snapshot(fractions: dict | None = SPLIT, **options) -> dict:
+    snapshot = world.snapshot_dict(**options)
+    if fractions is not None:
+        snapshot["split"]["fractions"] = dict(fractions)
+    return snapshot
+
+
+def _built(tmp_path: Path, *, snapshot=None, hypothesis_set=None, pick=None, drop_default=()):
+    """A workbench run after its prelude; ``pick`` is the model's answer of the family call."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    ctx, ws = world.world(
+        tmp_path,
+        settings={"mode": "workbench"},
+        snapshot=snapshot or _snapshot(),
+        hypothesis_set=hypothesis_set,
+    )
+    for hid in drop_default:
+        world.clear_default(ws, hid)
+    asked: list[dict] = []
+
+    def call(_ctx, _spec, **kwargs):
+        asked.append(kwargs)
+        if pick is None:
+            return None
+        return SimpleNamespace(output=families.Pick(families=pick))
+
+    saved = families.call_blocking
+    families.call_blocking = call
+    try:
+        with bound_workspace(ws):
+            prelude_workbench(ctx, ws)
+    finally:
+        families.call_blocking = saved
+    return ctx, ws, asked
+
+
+def _gap_kinds(ws, field=None):
+    return {g["kind"] for g in state.gaps_of(ws) if field is None or g["field"] == field}
+
+
+def test_a_run_in_repair_mode_builds_nothing(tmp_path):
+    ctx, ws = world.world(tmp_path, snapshot=_snapshot())
+    with bound_workspace(ws):
+        prelude_workbench(ctx, ws)
+    assert ws.get(state.KEY) is None
+    assert ws.get("programs") is None
+
+
+def test_every_hypothesis_gets_a_valid_design_and_the_lock_is_not_refused(tmp_path):
+    _, ws, _ = _built(tmp_path)
+    assert state.on(ws)
+    assert set(ws.get("programs")) == {"H1", "H2", "H3"}
+    assert all(not found for found in items.workbench_problems(ws).values())
+    assert lock_refusal(ws) is None
+    for hid in ("H1", "H2", "H3"):
+        assert ws.get("diagnosis")[hid]["golden"]["sha256"]
+
+
+def test_the_first_answer_is_labelled_exploration_and_has_no_p_value(tmp_path):
+    _, ws, _ = _built(tmp_path)
+    answers = ws.get(state.FIRST_ANSWERS)
+    assert set(answers) == {"H1", "H2", "H3"}
+    for answer in answers.values():
+        assert answer["label"] == "exploration"
+        assert answer["ci_low"] < answer["estimate"] < answer["ci_high"]
+        assert not any("p_value" in key or key == "p" for key in answer)
+        assert 0 < answer["n_used"] <= answer["n_rows"]
+
+
+def test_the_first_answer_job_names_no_part_but_the_exploration_split(tmp_path):
+    ctx, ws, _ = _built(tmp_path)
+    jobs = [j for j in ctx.sent if j.table.calls[0].op == "estimate"]
+    assert len(jobs) == 3
+    for job in jobs:
+        call = job.table.calls[0]
+        assert "parts" not in call.args["split"] and "rows" not in call.args
+        assert job.table.unsealed is False
+
+
+def test_a_table_with_no_split_has_no_first_answer_and_a_named_gap(tmp_path):
+    _, ws, _ = _built(tmp_path, snapshot=_snapshot(None, split_kind="none"))
+    assert not ws.get(state.FIRST_ANSWERS)
+    fields = {g["field"] for g in state.gaps_of(ws) if g["kind"] == state.NO_EXPLORATION_ROWS}
+    assert fields == {"H1", "H2", "H3"}
+    assert lock_refusal(ws) is None  # a gap, not a block
+
+
+def test_a_split_with_no_exploration_fraction_gives_the_same_gap(tmp_path):
+    _, ws, _ = _built(tmp_path, snapshot=_snapshot(None))  # the world's split: confirmation, reserve
+    assert state.NO_EXPLORATION_ROWS in _gap_kinds(ws, "H1")
+    assert lock_refusal(ws) is None
+
+
+def test_the_menu_lists_each_family_with_its_second_path(tmp_path):
+    _, ws, _ = _built(tmp_path)
+    menu = ws.get(state.MENU)
+    for hid, options in menu.items():
+        assert options, hid
+        assert {o["second_path"] for o in options} <= {"covered", "computed_once"}
+        paths = [o["second_path"] for o in options]  # covered comes before computed once
+        assert paths == sorted(paths, key=lambda p: p != "covered")
+    linear = [o for o in menu["H1"] if o["family"] == "linear_regression"]
+    assert linear and linear[0]["second_path"] == "covered"
+
+
+def test_the_model_picks_the_family_in_one_call_with_an_enum_per_hypothesis(tmp_path):
+    pick = {"H1": "linear_regression", "H2": "linear_regression", "H3": "linear_regression"}
+    _, ws, asked = _built(tmp_path, pick=pick)
+    assert len(asked) == 1
+    schema = asked[0]["finish"].parameters["properties"]["families"]["properties"]
+    assert set(schema) == {"H1", "H2", "H3"}
+    assert all("enum" in v for v in schema.values())
+    assert "second path" in asked[0]["task"]
+    assert state.FAMILY_NOT_CHOSEN not in _gap_kinds(ws)
+
+
+def test_no_pick_takes_the_first_family_and_records_the_gap(tmp_path):
+    _, ws, _ = _built(tmp_path, pick=None)
+    first = {hid: options[0]["family"] for hid, options in ws.get(state.MENU).items()}
+    assert ws.get(state.KEY)["families"] == first
+    fields = {g["field"] for g in state.gaps_of(ws) if g["kind"] == state.FAMILY_NOT_CHOSEN}
+    assert fields == set(first)
+
+
+def test_a_family_computed_once_can_be_picked_and_the_sap_says_so(tmp_path):
+    _, ws, _ = _built(tmp_path / "menu")
+    once = [o["family"] for h in ws.get(state.MENU).values() for o in h if o["second_path"] == "computed_once"]
+    assert once, "no menu holds a family the recompute package does not cover"
+    hid = next(h for h, opts in ws.get(state.MENU).items() if any(o["second_path"] == "computed_once" for o in opts))
+    family = next(o["family"] for o in ws.get(state.MENU)[hid] if o["second_path"] == "computed_once")
+    pick = {h: ws.get(state.MENU)[h][0]["family"] for h in ws.get(state.MENU)} | {hid: family}
+    _, built, _ = _built(tmp_path / "pick", pick=pick)
+    assert built.get("programs")[hid]["family"] == family
+    sap = render_sap(assemble(built))
+    assert "computed once" in sap and "no claim on it can be assessed as supported" in sap
+
+
+def test_the_rival_column_joins_the_covariates_and_a_rival_with_no_column_is_a_named_gap(tmp_path):
+    body = world.set_dict()
+    body["hypotheses"][1]["inquiry"] = {
+        "rivals": [
+            {"kind": "confounder", "statement": "older people earn more", "columns": ["Age"]},
+            {"kind": "selection", "statement": "who answers the survey", "columns": []},
+        ]
+    }
+    _, ws, _ = _built(tmp_path, hypothesis_set=body, drop_default=("H2",))
+    assert ws.get("programs")["H2"]["covariates"] == ["Age"]
+    gaps = [g for g in state.gaps_of(ws) if g["kind"] == "rival_without_column"]
+    assert [g["field"] for g in gaps] == ["H2.rival2"]
+    assert "who answers the survey" in gaps[0]["text"]
+
+
+def test_a_red_design_check_blocks_the_lock(tmp_path):
+    _, ws, _ = _built(tmp_path)
+    broken = copy.deepcopy(ws.get("programs"))
+    broken["H1"]["covariates"] = ["NotAColumn"]
+    ws.put("programs", broken, Actor.code)
+    assert items.workbench_problems(ws)["programs"]
+    assert "programs" in (lock_refusal(ws) or "")

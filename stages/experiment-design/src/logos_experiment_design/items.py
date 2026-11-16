@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from logos_engine.harness import Actor, CheckResult, ContractItem, ContractOutcome, Workspace
@@ -37,6 +38,8 @@ from logos_experiment_design.tools.robustness import entry_problems
 from logos_experiment_design.tools.tiers import tiers_pending
 from logos_experiment_design.tools.timing import timing_pending
 from logos_experiment_design.tools.validation import validation_problems
+from logos_experiment_design.workbench import state as workbench
+from logos_experiment_design.workbench.build import program_problems as workbench_program_problems
 from logos_experiment_design.workspace import (
     digest,
     hypotheses_of,
@@ -456,10 +459,48 @@ def check_forecasts(ws: Workspace) -> CheckResult:
 # -- the lock -----------------------------------------------------------------------------------
 
 
+#: The items whose checks a workbench run keeps; every other item passes as not applicable and its
+#: part of the plan is a named gap.
+WORKBENCH_ITEMS = ("estimands", "protocols", "adjustment", "programs")
+
+
+def workbench_problems(ws: Workspace) -> dict[str, list[str]]:
+    """What is wrong with the design code built, by item: each hypothesis has an estimand, a protocol
+    (a causal claim a diagram), a program the registry accepts for the columns, and a golden output
+    on the twin. These checks block the lock; the parts the workbench does not make do not."""
+    found: dict[str, list[str]] = {key: [] for key in WORKBENCH_ITEMS}
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        estimand = mapping(ws, "estimands").get(hid)
+        found["estimands"] += estimand_problems(ws, hid, estimand)
+        found["protocols"] += protocol_problems(ws, hid, mapping(ws, "protocols").get(hid))
+        if h["claim_type"] == "causal":
+            found["adjustment"] += dag_issues(ws, hid, mapping(ws, "dags").get(hid))
+        program = mapping(ws, "programs").get(hid)
+        if program is None:
+            found["programs"].append(f"{hid}: it has no program")
+            continue
+        invalid, _ = workbench_program_problems(ws, hid, program)
+        found["programs"] += invalid
+        diagnosis = current_diagnosis(ws, hid)
+        if diagnosis is None or not (diagnosis.get("golden") or {}).get("sha256"):
+            found["programs"].append(f"{hid}: the program has no golden output on the twin")
+    return found
+
+
 def build_problems(ws: Workspace) -> list[str]:
     """What code finds wrong with what it builds from the plan: figure slots, renders, rehearsal
-    and the lock tiers."""
+    and the lock tiers. A workbench run checks only that the renders are the same twice."""
     plan = assemble(ws)
+    if workbench.on(ws):
+        return [
+            f"the {name} does not render the same twice"
+            for name, render in (
+                ("statistical analysis plan", render_sap),
+                ("preregistration", render_preregistration),
+            )
+            if render_hash(render(plan)) != render_hash(render(plan))
+        ]
     # Code builds one flow diagram and one main slot per hypothesis, and no tool adds a slot, so the
     # floor asks for no more main slots than code can build for this plan.
     min_main_figures = min(limits_of(ws).min_main_figures, 1 + len(plan.hypotheses))
@@ -486,12 +527,14 @@ def check_lock(ws: Workspace) -> CheckResult:
             return CheckResult(False, "it waits for " + "; ".join(others[:_SHOWN]))
         if found := build_problems(ws):
             return _red(found)
-        if pending := (
-            comparison_pending(ws)
-            or timing_pending(ws)
-            or prior_pending(ws)
-            or premortem_pending(ws)
-            or tiers_pending(ws)
+        if not workbench.on(ws) and (
+            pending := (
+                comparison_pending(ws)
+                or timing_pending(ws)
+                or prior_pending(ws)
+                or premortem_pending(ws)
+                or tiers_pending(ws)
+            )
         ):
             return CheckResult(False, pending)
         return CheckResult(
@@ -583,10 +626,33 @@ CONTRACT = [
 ]
 
 
+def workbench_contract(items: list[ContractItem]) -> list[ContractItem]:
+    """The contract of a workbench run: the items of ``WORKBENCH_ITEMS`` read the checks of the
+    design code built, the others pass as not applicable, and the lock keeps its own check. In any
+    other run each item checks as it did."""
+
+    def wrapped(item: ContractItem) -> ContractItem:
+        if item.key == "lock":
+            return item
+
+        def check(ws: Workspace) -> CheckResult:
+            if not workbench.on(ws):
+                return item.check(ws)
+            if item.key in WORKBENCH_ITEMS:
+                return _red(workbench_problems(ws)[item.key])
+            return CheckResult(True, "the workbench does not make this part", not_applicable=True)
+
+        return replace(item, check=check)
+
+    return [wrapped(i) for i in items]
+
+
 def unmet(ws: Workspace) -> list[str]:
     """The reasons of every item but the lock that is not met. An external validation that no tool
     of this stage can set (the dataset stage left the harmonisation empty) is secondary to the
     plan: it stays a gap and does not hold the lock."""
+    if workbench.on(ws):
+        return [f"{key}: {first}" for key, found in workbench_problems(ws).items() for first in found[:1]]
     reasons = []
     for item in CONTRACT:
         if item.key == "lock" or (item.key == "external_validation" and unharmonised(ws)):

@@ -41,6 +41,53 @@ def raw():
     )
 
 
+def _estimate_args() -> dict:
+    """A program and its card for the operation ``estimate``, which the registry answers."""
+    variables = [
+        {
+            "name": "setting",
+            "position": 0,
+            "type": "string",
+            "measure": "nominal",
+            "measure_source": "code",
+            "values": [{"value": v} for v in ("Remote", "Office", "Hybrid")],
+            "summary": {"n_valid": 30, "n_missing": 10},
+        },
+        {
+            "name": "sat",
+            "position": 1,
+            "type": "numeric",
+            "measure": "scale",
+            "measure_source": "code",
+            "summary": {"n_valid": 30, "n_missing": 10},
+        },
+    ]
+    return {
+        "program": {
+            "experiment_id": "E1",
+            "type": "analysis",
+            "hypothesis_ids": ["H1"],
+            "datasets": ["D1"],
+            "baselines": [],
+            "metrics": [],
+            "controls": [],
+            "plan_section": "## E1",
+            "family": "anova",
+            "outcome": ["sat"],
+            "exposure": ["setting"],
+        },
+        "card": {
+            "title": "t",
+            "n_rows": 40,
+            "n_columns": 2,
+            "source": {"filename": "t.csv", "format": "csv", "sha256": "ab" * 32},
+            "variables": variables,
+        },
+        "split": {"seed_sha256": "ab" * 32, "fractions": {"exploration": 0.5}},
+        "seed": 1,
+    }
+
+
 def _calls() -> list[TableCall]:
     args = {
         "quality": {"min_cell": 5},
@@ -183,6 +230,7 @@ def _calls() -> list[TableCall]:
             "min_cell": 5,
         },
         "reliability": {"items": ["years", "exp"], "outcomes": ["sat"], "min_cell": 5},
+        "estimate": _estimate_args(),
     }
     assert set(args) == set(OPS)  # every operation is exercised
     return [TableCall(op=op, args=a) for op, a in args.items()]

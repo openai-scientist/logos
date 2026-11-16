@@ -222,6 +222,20 @@ def _second_path_gaps(results: Mapping[str, Mapping[str, Any]]) -> list[dict[str
     return found
 
 
+def _plan_gaps(plan: AnalysisPlan) -> list[dict[str, Any]]:
+    """Each gap the plan was locked with (a part of the design that was not made, a risk the
+    independent reviewer raised and nobody settled), so the result carries what the plan lacked."""
+    return [
+        {
+            "kind": "plan_gap",
+            "gap_kind": g["kind"],
+            "field": g["field"],
+            "text": g["text"],
+        }
+        for g in getattr(plan, "open_gaps", None) or []
+    ]
+
+
 def _robustness(
     verdicts: Sequence[Mapping[str, Any]],
     results: Mapping[str, Mapping[str, Any]],
@@ -383,6 +397,7 @@ def build_bundle(
             *_robustness(verdicts, results, main_ids, evalues, dry_runs, post_hoc),
             *_control_gaps(plan, results),
             *_second_path_gaps(results),
+            *_plan_gaps(plan),
         ],
         deviation_log=deviations,
         tried_ledger=[dict(entry) for entry in tried_ledger],

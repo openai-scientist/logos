@@ -10,7 +10,9 @@ from logos_engine.harness import current_workspace
 
 from logos_experiment_design.tools import ACTIONS
 from logos_experiment_design.tools.estimands import DEFINE_ESTIMAND
+from logos_experiment_design.tools.family import CHANGE_FAMILY
 from logos_experiment_design.tools.lock import LOCK_PLAN, lock_refusal
+from logos_experiment_design.workbench import state as workbench
 
 #: Every action that changes the plan or what the plan is judged on.
 PLAN_CHANGING = frozenset({DEFINE_ESTIMAND, LOCK_PLAN, *ACTIONS})
@@ -31,4 +33,25 @@ def lock_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     return lock_refusal(current_workspace())
 
 
-GUARDS = [locked_guard, lock_guard]
+def workbench_guard(action: ActionType, args: dict[str, Any]) -> str | None:
+    """In a workbench run code builds the design: the agent changes a family and asks for the lock,
+    and reads the rest. A reading of the design that holds a digit is refused, because a number
+    comes from code."""
+    ws = current_workspace()
+    if not workbench.on(ws):
+        return None
+    if action.name == LOCK_PLAN and any(c.isdigit() for c in str(args.get("explanation") or "")):
+        return (
+            "the explanation holds a digit: say it in words and leave every number to the objects "
+            "of the plan, then call lock_plan again"
+        )
+    if action.name in PLAN_CHANGING and action.name not in (CHANGE_FAMILY.name, LOCK_PLAN):
+        if action.group.value != "read_compute":
+            return (
+                "code built the design of this run: change a family with change_family, read the "
+                "rest, and call lock_plan when the researcher is ready"
+            )
+    return None
+
+
+GUARDS = [locked_guard, workbench_guard, lock_guard]

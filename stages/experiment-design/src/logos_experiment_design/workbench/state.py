@@ -1,0 +1,48 @@
+"""What the workbench keeps in the workspace: whether the run is one, and the gaps of its design.
+
+A gap is a part of the design that code did not make or could not make before the lock. It is a
+named record with its field and a plain sentence; the plan, the lock question and the statistical
+analysis plan carry each one, and none blocks the lock."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_engine.harness import Actor, Workspace
+
+#: The workspace object that marks a workbench run; the prelude step writes it.
+KEY = "workbench"
+#: The gaps of the design, each ``{kind, field, text}``.
+GAPS = "workbench_gaps"
+#: The first answer of each hypothesis, on the exploration rows.
+FIRST_ANSWERS = "first_answers"
+#: The families each hypothesis may use, each with the state of its second path.
+MENU = "family_menu"
+
+#: Gap kinds of a reviewer's open finding and of the first answer that has no rows to read.
+REVIEW_FINDING_OPEN = "review_finding_open"
+NO_EXPLORATION_ROWS = "no_exploration_rows"
+FAMILY_NOT_CHOSEN = "family_not_chosen"
+READY_TO_LOCK = "ready_to_lock_plan"
+
+
+def on(ws: Workspace) -> bool:
+    """Whether this run is a workbench run."""
+    return bool((ws.get(KEY) or {}).get("on"))
+
+
+def gaps_of(ws: Workspace) -> list[dict[str, Any]]:
+    return list(ws.get(GAPS) or [])
+
+
+def add_gap(ws: Workspace, kind: str, field: str, text: str) -> None:
+    """Record a gap once for a kind and field; a second call for the same pair replaces the text."""
+    kept = [g for g in gaps_of(ws) if (g["kind"], g["field"]) != (kind, field)]
+    ws.put(GAPS, [*kept, {"kind": kind, "field": field, "text": text}], Actor.code)
+
+
+def drop_gaps(ws: Workspace, kind: str, field: str | None = None) -> None:
+    """Remove the gaps of ``kind`` (of one field when named): the part they name got made."""
+    kept = [g for g in gaps_of(ws) if g["kind"] != kind or (field is not None and g["field"] != field)]
+    if len(kept) != len(gaps_of(ws)):
+        ws.put(GAPS, kept, Actor.code)

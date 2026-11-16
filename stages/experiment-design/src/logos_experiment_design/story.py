@@ -63,7 +63,7 @@ def _hypothesis(b: StoryBuilder, h: dict[str, Any], diagnosis: dict[str, Any] | 
                 "the researcher has not confirmed for this study.",
                 source,
             )
-    if diagnosis:
+    if diagnosis and not diagnosis.get("light"):  # a light diagnosis holds no power
         power = diagnosis["power"]
         b.fact(f"{p}.power", power["value"], source, precision=3)
         b.fact(f"{p}.power_rows", power["n"], source, unit="rows")

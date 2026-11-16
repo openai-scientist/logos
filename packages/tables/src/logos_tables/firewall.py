@@ -144,6 +144,12 @@ TABLE_WORDS = frozenset(
         "marginals", "balance", "smd", "arms", "covariates", "imbalanced", "threshold",
         "empty_cells", "thin_cells", "sparsity", "missing_by", "spread", "reliability", "alpha",
         "alpha_if_dropped", "items",
+        "estimate", "metric", "n_used",
+        "a12_minus_half", "cramers_v", "difference_of_proportions", "epsilon_squared",
+        "eta_squared", "likelihood_ratio", "linear_coefficient", "log_discordant_ratio",
+        "log_odds_ratio", "mean_difference", "pearson_r", "spearman_rho",
+        "missing_variable", "not_converged", "separation", "design_invalid",
+        "design_unsupported", "unsupported",
     }
 )  # fmt: skip
 # "fewer than <n> non-missing rows" is a reason of ``profile_quality``.
@@ -390,6 +396,26 @@ def answer_screened(frame: pd.DataFrame, ask: TableAsk) -> list[dict[str, Any]]:
     return screened(answer_gated(frame, ask), ask, names_of(frame, ask))
 
 
+def anchored(ask: TableAsk, file_sha256: str) -> TableAsk:
+    """``ask`` with the split of each ``estimate`` call seeded by the digest of the file that holds
+    the rows, so that the exploration rows are those of the file in hand and not of a split the
+    caller made up. The other calls are as they were."""
+    calls = [
+        call.model_copy(
+            update={
+                "args": {
+                    **call.args,
+                    "split": {**(call.args.get("split") or {}), "seed_sha256": file_sha256},
+                }
+            }
+        )
+        if call.op == "estimate"
+        else call
+        for call in ask.calls
+    ]
+    return ask.model_copy(update={"calls": calls})
+
+
 def answer_gated(frame: pd.DataFrame, ask: TableAsk) -> list[dict[str, Any]]:
     """One answer per call of ``ask`` over ``frame`` (missing cells already missing). A call whose
     information tier is not allowed at this point of the run (``logos_tables.tiers``) is not
@@ -437,6 +463,8 @@ def sealed(ask: TableAsk) -> bool:
 def on_sealed_rows(call: TableCall) -> bool:
     """Whether ``call`` reads rows other than the exploration part: every row when it names no
     part, or a named part that is not the exploration part."""
+    if call.op == "estimate":  # it reads the exploration rows and no others, whatever it is asked
+        return False
     rows = call.args.get("rows")
     parts = rows.get("parts") if isinstance(rows, dict) else None
     return not parts or any(part != "exploration" for part in parts)

@@ -11,6 +11,7 @@ dependencies = [
     "logos-analysis",
     "logos-contract",
     "logos-engine",
+    "logos-recompute",
     "logos-tables",
 ]
 
@@ -62,5 +63,6 @@ xfail_strict = true
 logos-analysis = { workspace = true }
 logos-contract = { workspace = true }
 logos-engine = { workspace = true }
+logos-recompute = { workspace = true }
 logos-tables = { workspace = true }
 logos-runner = { workspace = true }
