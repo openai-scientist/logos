@@ -5,7 +5,8 @@ Code writes: ``snapshot``, ``plan``, ``lock`` (the inputs as JSON), ``files``, `
 ``lock_check``, ``rehearsal``, ``skipped``, ``dry_runs``, ``drift``, ``envelope`` (receipts
 only), ``envelope_log``, ``run_record`` (the start, the runs, their attempts and the environment),
 and after the unseal ``unseal``, ``results``, ``verdicts``, ``flags``,
-``grades``, ``evalues``, ``replication``, ``replicator`` and ``screen``. The tools write
+``grades``, ``evalues``, ``replication``, ``replicator``, ``rival_tests`` and ``screen``. The tools
+write
 ``ledger``, ``candidates``, ``post_hoc``, ``deviations``, ``claim_acceptances`` (the claims the
 researcher accepted) and, before the unseal, ``investigation``
 (the blind checks and the findings, closed with a hash). Every value is JSON-able. No data row
@@ -111,6 +112,7 @@ AGENT_VIEWS = {
             "ledger",
             "candidates",
             "post_hoc",
+            "rival_tests",
             "deviations",
             "redesigns",
             "interpretation",

@@ -759,3 +759,15 @@ def test_a_plan_hypothesis_with_a_prior_art_summary_gives_differences_in_the_pac
     assert lines["H2"] is None
     plain = {v.hypothesis_id: v.model_extra for v in built(ws).results.verdicts}
     assert all("differences" not in extra for extra in plain.values())
+
+
+def test_a_rule_with_no_margin_says_so_and_never_prints_none(done):
+    _, ws = done
+    raw = plan_of(ws).model_dump(mode="json")
+    raw["hypotheses"][0]["decision_rule"]["sesoi"] = None
+    text = built(ws, plan=AnalysisPlan.model_validate(raw)).model_dump_json()
+    assert "margin None" not in text
+    assert "H1 (" in text and "no margin stated, so only the direction is judged" in text
+    # positive control: a rule with a margin prints its value
+    margin = plan_of(ws).hypotheses[0]["decision_rule"]["sesoi"]
+    assert margin is not None and f"margin {margin}" in built(ws).model_dump_json()

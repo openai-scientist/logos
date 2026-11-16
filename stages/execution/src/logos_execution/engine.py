@@ -54,7 +54,7 @@ never an estimate or a diagnostic), "branches" (the if-then branches that fired)
 "envelope" (one receipt per posted program, or an error), "deviations", "investigation" (the
 blind checks and the findings before the unseal), and after the unseal
 "unseal", "results", "verdicts", "flags", "grades", "evalues", "replication", "replicator",
-"screen", "ledger", "candidates", "redesigns", "post_hoc", "interpretation" and
+"screen", "ledger", "candidates", "redesigns", "post_hoc", "rival_tests", "interpretation" and
 "claim_acceptances". Read with
 read_object only what the item at hand needs; contract_status tells what is missing.
 
@@ -139,6 +139,10 @@ Order of work:
   the most candidates a run may have), in whatever round it is confirmed. Without reserve rows
   the tier says the rows were already unsealed. Code also rates each confirmed candidate's
   credibility with an adaptation of the ICEMAN form; the rating changes no verdict and no tier.
+- Right after the unseal code also tests each rival explanation the plan names ("rival_tests"):
+  the main program without the columns of a rival the plan adjusts for, or with them added, the
+  E-value for a cause no column measures, and why the rows cannot test the order of time,
+  selection or measurement error. Each test is post hoc and computed once.
 - post_hoc runs a variant of a main program after the unseal. It changes the covariates or the
   population. It is labelled post hoc and is never a verdict or a record. Its reason may hold no
   number except in a plan identifier such as H1.

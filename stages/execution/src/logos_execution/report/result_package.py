@@ -270,7 +270,11 @@ def _specification(
         rules.append(
             f"{hid} ({_label(h)}): predicted {direction or 'no direction'}; "
             f"alpha {rule.get('alpha')}; "
-            f"margin {rule.get('sesoi')}"
+            + (
+                f"margin {rule['sesoi']}"
+                if rule.get("sesoi") is not None
+                else "no margin stated, so only the direction is judged"
+            )
         )
         exclusions.append(f"{hid}: {_population_rule(program)}")
         status = (h.get("prior_knowledge") or {}).get("status")

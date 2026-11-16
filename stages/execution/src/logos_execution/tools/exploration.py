@@ -34,6 +34,7 @@ from logos_execution.data.candidates import (
 )
 from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.data.subgroups import (
+    LINEAR_FAMILIES,
     PROCEDURE,
     modifier_timing,
     prior_tests,
@@ -50,6 +51,7 @@ from logos_execution.workspace import (
     base_seed,
     card_for,
     held,
+    hypothesis_of,
     limits_of,
     listing,
     lock_of,
@@ -90,6 +92,22 @@ def _explore(ctx: RunContext, args: ExploreArgs) -> dict[str, Any]:
     if len(modifiers) > limits.explore_max_modifiers:
         return refuse(f"a procedure takes at most {limits.explore_max_modifiers} modifiers")
     main = programs.main_program(plan, args.hypothesis_id)
+    if main.family not in LINEAR_FAMILIES:
+        family = main.family.value if main.family else "none"
+        others = exploration.scannable(ws)
+        return refuse(
+            f"the scan fits a linear model and {main.experiment_id} uses the family {family}; "
+            + (
+                f"scan {', '.join(others)} instead, with other modifiers if the first scan is done"
+                if others
+                else "no hypothesis of the plan has a main program the scan accepts"
+            )
+            + (
+                f". Code tested the rivals of {args.hypothesis_id}: read rival_tests"
+                if (hypothesis_of(plan, args.hypothesis_id) or {}).get("rivals")
+                else ""
+            )
+        )
     timeline = snapshot_of(ws).timeline or NO_TIMELINE
     ledger = listing(ws, "ledger")
     index = len(ledger)

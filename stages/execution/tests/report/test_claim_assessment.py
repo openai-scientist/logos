@@ -85,7 +85,7 @@ def test_a_differing_second_computation_of_a_result_is_read_from_its_record():
 
 def test_a_supported_verdict_with_every_condition_holding_is_a_supported_claim():
     found = assess(COMPUTED, "supported")
-    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/1")
+    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/2")
 
 
 def test_a_flag_that_lowers_the_grade_stays_supported_with_its_code():
@@ -112,13 +112,33 @@ def test_a_trivial_or_inconclusive_verdict_is_an_inconclusive_claim(verdict):
     assert (found["value"], found["codes"]) == ("inconclusive", [verdict])
 
 
-def test_rivals_of_which_none_has_a_telling_test_leave_the_claim_open():
-    assert assess(COMPUTED, "supported", rivals={"R1": False, "R2": False})["codes"] == [
-        "rivals_open"
-    ]
-    # positive control: one rival told apart, or no rivals named, leaves no code
-    assert assess(COMPUTED, "supported", rivals={"R1": True, "R2": False})["codes"] == []
+def _rival(statement, handled, kind="confounder", columns=("x",)):
+    return {"statement": statement, "kind": kind, "columns": list(columns), "handled": handled}
+
+
+EVALUE = {"point": 2.58, "interval": 2.51, "measure": "or", "contrast": "one standard deviation"}
+
+
+def test_one_rival_the_design_leaves_open_keeps_the_claim_open_and_is_named():
+    sex = _rival("sex shapes both", True)
+    mediator = _rival("occupation carries it", False, "mediator", ["occupation"])
+    unmeasured = _rival("a cause no column measures", False, columns=())
+    found = assess(COMPUTED, "supported", rivals=[sex, mediator, unmeasured], evalue=EVALUE)
+    assert (found["value"], found["codes"]) == ("supported", ["rivals_open"])
+    assert "occupation carries it (a step on the way)" in found["reason"]
+    assert "a risk ratio of at least 2.58" in found["reason"]
+    assert "sex shapes both" not in found["reason"]
+    # positive control: every rival handled by the design, or none named, leaves no code
+    assert assess(COMPUTED, "supported", rivals=[sex])["codes"] == []
     assert assess(COMPUTED, "supported", rivals=None)["codes"] == []
+
+
+def test_an_unmeasured_cause_without_an_e_value_is_still_named_open():
+    unmeasured = _rival("a cause no column measures", False, columns=())
+    for evalue in (None, {"gap": "a prediction has no exposure"}):
+        found = assess(COMPUTED, "supported", rivals=[unmeasured], evalue=evalue)
+        assert found["codes"] == ["rivals_open"] and "risk ratio" not in found["reason"]
+        assert "a cause no column measures (a common cause)" in found["reason"]
 
 
 def test_a_deviated_program_keeps_its_value_and_says_deviated():
@@ -381,6 +401,14 @@ def test_the_rivals_of_the_plan_reach_the_assessment_of_its_claim(monkeypatch):
     found = open_["H1-main"]["assessment"]
     assert found["value"] == "supported" and "rivals_open" in found["codes"]
     assert "severity drives both" in found["reason"]
-    # positive control: the same claim with one rival handled by the design carries no such code
+    # a handled confounder does not close the rival of the order of time: the claim stays open
     handled, _ = assessed(monkeypatch, rival_plan(True), mains(None))
-    assert "rivals_open" not in handled["H1-main"]["assessment"]["codes"]
+    reason = handled["H1-main"]["assessment"]["reason"]
+    assert "rivals_open" in handled["H1-main"]["assessment"]["codes"]
+    assert "the outcome came first (the reverse order)" in reason
+    assert "severity drives both" not in reason
+    # positive control: a plan whose rivals the design all handles carries no such code
+    raw = s.plan_json()
+    raw["hypotheses"][0]["rivals"] = [rival_plan(True).hypotheses[0]["rivals"][0]]
+    closed, _ = assessed(monkeypatch, AnalysisPlan.model_validate(raw), mains(None))
+    assert "rivals_open" not in closed["H1-main"]["assessment"]["codes"]

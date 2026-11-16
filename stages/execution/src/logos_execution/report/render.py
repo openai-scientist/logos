@@ -19,6 +19,7 @@ from logos_execution.report.judge import (
     bad_diagnostics,
     same_margin_claim,
 )
+from logos_execution.report.rivals import finding, name_of
 
 _SIGNIFICANT_DIGITS = 4
 _TIER_WORDS = {
@@ -635,6 +636,12 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
                 f"gap: {fmt(e.get('gap'))}."
             )
     for e in (e for e in entries if e.get("kind") == "post_hoc"):
+        if e.get("analysis") == "rival":
+            lines.append(
+                f"- Post hoc (not part of the plan): {e['hypothesis_id']}, rival "
+                f"{name_of(e['rival'])}: {finding(e)}"
+            )
+            continue
         if e.get("analysis") == "dominance" and (text := _dominance_line(e)):
             lines.append(f"- Post hoc (not part of the plan): {e['experiment_id']}. {text}")
             if e.get("proposal"):
