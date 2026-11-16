@@ -36,7 +36,14 @@ from .loop import (
     work,
 )
 from .permissions import effective_level, floor_note, policy_for
-from .project import PROJECT_TOOL_NAMES, load_views, project_tools
+from .project import (
+    PROJECT_TOOL_NAMES,
+    earlier_answers_of,
+    keep_answer,
+    load_views,
+    project_tools,
+    where_answered,
+)
 from .questions import Ask, Question, QuestionRefused, ask_question
 from .review import (
     REVIEWERS_FAILED,
@@ -99,6 +106,9 @@ __all__ = [
     "floor_note",
     "evaluate",
     "load_views",
+    "earlier_answers_of",
+    "keep_answer",
+    "where_answered",
     "flatten",
     "frame",
     "no_fix",

@@ -1,4 +1,5 @@
-"""Read-only tools over the project views the Platform sent with the run.
+"""Read-only tools over the project views the Platform sent with the run, the earlier answers of
+the researcher they hold, and the event that tells the Platform what an answer settled.
 
 The views are one frozen input file (``PROJECT_VIEWS``), so a replay reads the same copy. The
 tools change nothing and pass no action pipeline. They answer from the file alone: a record holds
@@ -8,13 +9,20 @@ snapshot than this run's (the Platform decided that when it wrote the file)."""
 import json
 from typing import Any
 
-from logos_contract.artifacts import PROJECT_VIEWS, ProjectViews
+from logos_contract.artifacts import (
+    ANSWER_KEPT,
+    PROJECT_VIEWS,
+    EarlierAnswer,
+    KeptAnswer,
+    ProjectViews,
+)
 from pydantic import BaseModel, Field, ValidationError
 
 from ..agent import Tool
 from ..context import RunContext
 
 PROJECT_TOOL_NAMES = ("project_brief", "project_records")
+_SHORT = 8
 #: Records one call of ``project_records`` returns at most.
 PAGE = 20
 
@@ -43,6 +51,38 @@ def load_views(ctx: RunContext) -> ProjectViews | None:
         return ProjectViews.model_validate(json.loads(file.path.read_bytes()))
     except (OSError, ValueError, ValidationError):
         return None
+
+
+def earlier_answers_of(ctx: RunContext, topic: str) -> dict[str, EarlierAnswer]:
+    """The researcher's newest earlier answer of ``topic`` on this run's dataset file, by what it
+    was about; empty without views."""
+    views = load_views(ctx)
+    if views is None:
+        return {}
+    return {a.column: a for a in views.earlier_answers if a.topic == topic}
+
+
+def where_answered(ctx: RunContext, answer: EarlierAnswer) -> str:
+    """Where an earlier answer was given, in words: earlier in this run, or in an earlier run."""
+    views = load_views(ctx)
+    if views is not None and answer.run_id == views.run_id:
+        return "earlier in this run"
+    return f"in an earlier run on this same file (run {answer.run_id[:_SHORT]})"
+
+
+def keep_answer(
+    ctx: RunContext, topic: str, column: str, word: str, question: str | None = None
+) -> None:
+    """Tell the Platform what an answer of the researcher just settled, so the project keeps it
+    from the moment it is given (``KeptAnswer``). Call it only after an answer the researcher
+    gave (``Answer.by == "researcher"``); the Platform keeps it only when the answer was theirs."""
+    kept = KeptAnswer(topic=topic, column=column, word=word, question=question)
+    ctx.emit(
+        f"{ctx.engine_key}.{ANSWER_KEPT}",
+        kept.model_dump(mode="json", exclude_none=True),
+        f"Kept the researcher's answer: {topic} of {column} is {word}",
+        check=False,
+    )
 
 
 def _brief(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
