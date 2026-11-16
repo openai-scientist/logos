@@ -448,13 +448,13 @@ def test_an_ordinal_number_covariate_with_a_rare_level_adjusts_a_logistic_fit_as
     )
     analysis = build_analysis(table, ordinal, row, keep, seed=1)
     assert analysis.frame["cups"].dtype == float
-    assert not isinstance(estimate_program(analysis), str)
-    # positive control: the same column read as codes gives the rare level its own dummy and
-    # the fit separates
+    assert estimate_program(analysis).n_used == n
+    # positive control: the same column read as codes gives the rare level its own dummy, which
+    # separates, so the fit leaves out the rows of that level
     nominal = ordinal.model_copy(deep=True)
     next(v for v in nominal.variables if v.name == "cups").measure = "nominal"
     coded = build_analysis(table, nominal, row, keep, seed=1)
-    assert estimate_program(coded) == "separation"
+    assert estimate_program(coded).n_used == n - 6
 
 
 def test_a_nominal_numeric_coded_column_is_not_a_rating(frame, card):
