@@ -20,7 +20,7 @@ from logos_analysis.program import (
     significant,
 )
 from logos_analysis.registry import CI_LEVEL, Analysis, NotComputedError, diagnose
-from logos_analysis.registry.regression import se_method
+from logos_analysis.registry.regression import exposure_t, se_method
 from logos_analysis.sensitivity import unmeasured_confounding
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
 from logos_contract.jobs import Estimate
@@ -80,13 +80,42 @@ def _permuted(
     return permuted
 
 
+#: The kind of a comparison design (a fork of the plan) and what its record says of the
+#: permutation test it does not run: the judge reads the permutation p of the main program only.
+#: ``permutation_p`` and ``permutation_floor`` stay None, as in every result without a test.
+FORK = "fork"
+NO_PERMUTATION = (
+    "no permutation test is run for a comparison design: the judge reads the permutation p of "
+    "the main program only"
+)
+
+
+def _linear_t(analysis: Analysis) -> float | None:
+    """The size of the exposure's t, or None when the fit fails."""
+    try:
+        return abs(exposure_t(analysis))
+    except NotComputedError:
+        return None
+
+
 def _permutation_p(
-    analysis: Analysis, observed: Estimate, k: int, seed: int, units: np.ndarray | None = None
+    analysis: Analysis,
+    observed: Estimate,
+    k: int,
+    seed: int,
+    units: np.ndarray | None = None,
+    *,
+    linear: bool = False,
 ) -> tuple[float | None, int]:
     """(1 + the permutations at least as significant as the observed fit) / (1 + the permutations
     that fitted), with the exposure permuted across the analysed rows, or between whole units when
     ``units`` numbers the unit of each row, and the number of permutations that did not fit: a
-    failed fit says nothing about how extreme the observed fit is. No p when none fitted."""
+    failed fit says nothing about how extreme the observed fit is. No p when none fitted.
+
+    With ``linear`` (a linear regression answered the program, with no survey design) each
+    permutation computes only the exposure's t (``exposure_t``): the family's p is the same
+    function of it on every permutation, so the count, and the p, are the ones the whole fit
+    gives, without a covariance matrix per permutation."""
     if k < 1:
         return None, 0
     rng = np.random.default_rng(seed)
@@ -94,10 +123,16 @@ def _permutation_p(
         int(analysis.frame[column].groupby(units).nunique().max()) <= 1
         for column in analysis.row.exposure
     )
+    threshold = _linear_t(analysis) if linear else None
     as_extreme = failed = 0
     for _ in range(k):
-        permuted = _permuted(analysis, units, constant, rng)
-        result = estimate_program(dataclasses.replace(analysis, frame=permuted))
+        permuted = dataclasses.replace(analysis, frame=_permuted(analysis, units, constant, rng))
+        if threshold is not None:
+            size = _linear_t(permuted)
+            failed += size is None
+            as_extreme += size is not None and size >= threshold
+            continue
+        result = estimate_program(permuted)
         if isinstance(result, str):
             failed += 1
         elif result.p_value <= observed.p_value:
@@ -189,7 +224,8 @@ def program_result(
     estimate were computed. A main program also carries ``unmeasured_confounding``, the numbers of
     its sensitivity to an unmeasured confounder that need the rows. ``merge_rare_below`` is the
     threshold of the plan's separation branch; ``separation_merged`` names the covariates it
-    merged and is absent when none."""
+    merged and is absent when none. A comparison design (``kind`` fork) runs no permutation test
+    and says so under ``permutation_not_run``."""
     started = time.monotonic()
     result: dict[str, Any] = {
         "experiment_id": program.experiment_id,
@@ -205,6 +241,7 @@ def program_result(
         "outcome_sd": None,
         "n_used": 0,
         "seconds": 0.0,
+        **({"permutation_not_run": NO_PERMUTATION} if kind == FORK else {}),
     }
     analysis = prepare(
         program,
@@ -237,11 +274,21 @@ def program_result(
                     "column": repeated[0],
                     "n_units": int(repeated[1].max()) + 1,
                 }
-            permutation_p, result["permutation_failed"] = _permutation_p(
-                analysis, found, permutation_k, seed, None if repeated is None else repeated[1]
-            )
-            result["permutation_p"] = None if permutation_p is None else significant(permutation_p)
-            result["permutation_floor"] = significant(1 / (permutation_k + 1))
+            if kind != FORK:
+                permutation_p, result["permutation_failed"] = _permutation_p(
+                    analysis,
+                    found,
+                    permutation_k,
+                    seed,
+                    None if repeated is None else repeated[1],
+                    linear=run.fallback is None
+                    and program.family == AnalysisFamily.linear_regression
+                    and analysis.design is None,
+                )
+                result["permutation_p"] = (
+                    None if permutation_p is None else significant(permutation_p)
+                )
+                result["permutation_floor"] = significant(1 / (permutation_k + 1))
             if (
                 kind == "main"
                 and not result["fallback"]

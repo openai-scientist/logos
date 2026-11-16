@@ -21,7 +21,12 @@ from logos_execution import branches, names, run_record
 from logos_execution.data import doubts
 from logos_execution.data.controls import control_problem, negative_control_program
 from logos_execution.data.missingness import sensitivity_result
-from logos_execution.data.results import freedman_lane_body, program_result
+from logos_execution.data.results import (
+    FORK,
+    NO_PERMUTATION,
+    freedman_lane_body,
+    program_result,
+)
 from logos_execution.data.tables import part_rows
 from logos_execution.second_path import UNPROVEN, second_path
 from logos_execution.workspace import (
@@ -40,7 +45,7 @@ from logos_execution.workspace import (
     snapshot_of,
 )
 
-MAIN, FORK, NEGATIVE_CONTROL, SENSITIVITY = "main", "fork", "negative_control", "sensitivity"
+MAIN, NEGATIVE_CONTROL, SENSITIVITY = "main", "negative_control", "sensitivity"
 FREEDMAN_LANE = "freedman_lane"
 DATA_DOUBT = doubts.DATA_DOUBT
 CONFIRMATORY, ROBUSTNESS = "confirmatory", "robustness"
@@ -460,6 +465,7 @@ def failed_twice(slot: Slot, reason: str) -> dict[str, Any]:
         "permutation_floor": None,
         "outcome_sd": None,
         "n_used": 0,
+        **({"permutation_not_run": NO_PERMUTATION} if slot.kind == FORK else {}),
     }
 
 
