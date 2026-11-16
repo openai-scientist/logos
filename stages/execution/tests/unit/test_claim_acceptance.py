@@ -17,7 +17,7 @@ from logos_engine.testing import ProbeCtx
 from logos_execution import handoff, items
 from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.engine import ENGINE_KEY
-from logos_execution.tools.acceptance import ACCEPT_CLAIM, KEY, open_hypotheses
+from logos_execution.tools.acceptance import ACCEPT_CLAIM, KEY, _claim_words, open_hypotheses
 from logos_execution.workspace import listing, put
 from tests.support import world
 
@@ -70,6 +70,42 @@ def test_a_claim_is_accepted_with_the_sentence_the_researcher_typed(opened):
         True,
     )
     assert kept.at == entry["at"]
+
+
+def test_the_question_shows_the_estimate_the_margin_and_the_strongest_limit(opened):
+    ctx, ws = opened
+    (verdict,) = [v for v in handoff.layered_verdicts(ws) if v["experiment_id"] == "H1-main"]
+    asked = _claim_words(ws, "H1")
+    estimate = next(
+        r["estimate"] for r in handoff.all_results(ws).values() if r["experiment_id"] == "H1-main"
+    )
+    assert f"What the data show: {verdict['headline']['text']}" in asked
+    assert f"{estimate['value']:.3g}" in asked and f"{estimate['ci_low']:.3g}" in asked
+    assert "margin that matters" in asked
+    # the verdict and the assessment come after what the data show, never first
+    assert asked.index("What the data show") < asked.index("(Verdict ")
+
+
+def test_a_teach_back_that_names_no_limit_is_accepted_with_a_warning(opened):
+    ctx, ws = opened
+    silent = "Home support goes with higher recovery."
+    with answered("researcher", silent):
+        done = accept(ctx, ws)
+    # never a refusal: the claim is accepted, and the warning quotes the limit it left out
+    assert done["ok"] and done["warning"].startswith("the sentence does not name the strongest")
+    (kept,) = handoff.build_bundle(ws).claim_acceptances
+    assert kept.teach_back == silent and kept.warning == done["warning"]
+
+
+def test_a_teach_back_that_names_the_limit_carries_no_warning(opened):
+    ctx, ws = opened
+    (verdict,) = [v for v in handoff.layered_verdicts(ws) if v["experiment_id"] == "H1-main"]
+    assert verdict["headline"]["limit"] == "association"
+    with answered("researcher", SENTENCE):
+        done = accept(ctx, ws)
+    assert "warning" not in done
+    (kept,) = handoff.build_bundle(ws).claim_acceptances
+    assert kept.warning == "" and "warning" not in kept.model_dump()
 
 
 def test_an_agent_alone_cannot_accept_a_claim(opened):

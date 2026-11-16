@@ -232,11 +232,18 @@ def _row(found: dict[str, Any], sd: float) -> dict[str, Any]:
     return row
 
 
+#: Which imputed outcomes the shift moves, as the report says it.
+SHIFTED_WHO = (
+    "the imputed outcomes of the arm that is not the reference (for an exposure that is a number, "
+    "in proportion to the exposure, per standard deviation of it)"
+)
+
+
 def _tipping_text(shift: float, reaches: bool) -> str:
     side = "no longer reaches" if reaches else "reaches"
     return (
-        f"the estimate {side} the smallest effect of interest when the imputed outcomes are "
-        f"shifted by {shift:g} standard deviations of the outcome"
+        f"the estimate {side} the smallest effect of interest when {SHIFTED_WHO} are shifted by "
+        f"{shift:g} standard deviations of the outcome"
     )
 
 
@@ -257,11 +264,13 @@ def sensitivity_result(
     The complete-case estimate stays the program's own result; this one is beside it. When the
     share of rows with a missing cell on the program's variables is above ``share_at``, the table
     operation ``impute_sensitivity`` imputes the missing cells under missing at random,
-    ``imputations`` times with ``seed``, shifts the imputed outcome by each of ``deltas`` standard
-    deviations of the outcome and pools with Rubin's rules. ``status`` is ``not_needed``, ``done``
-    or ``gap``. A ``gap`` names why in ``gap``; ``limitation`` is set when the analysis found a
-    tipping point or failed, and is what costs a grade point. The program's sesoi is the bound the
-    tipping point is measured against."""
+    ``imputations`` times with ``seed``, shifts the imputed outcome of the arm that is not the
+    reference (or in proportion to an exposure that is a number) by each of ``deltas`` standard
+    deviations of the outcome and pools with Rubin's rules. A shift of every imputed outcome
+    alike would move a contrast only through how missingness differs by arm. ``status`` is
+    ``not_needed``, ``done`` or ``gap``. A ``gap`` names why in ``gap``; ``limitation`` is set
+    when the analysis found a tipping point or failed, and is what costs a grade point. The
+    program's sesoi is the bound the tipping point is measured against."""
     result: dict[str, Any] = {
         "status": "gap",
         "gap": None,
@@ -274,8 +283,9 @@ def sensitivity_result(
         "se_method": "hc3",
         "method": (
             "chained equations with predictive mean matching under missing at random, a shift of "
-            "the imputed outcome in standard deviations of the observed outcome, Rubin's rules"
+            f"{SHIFTED_WHO} in standard deviations of the observed outcome, Rubin's rules"
         ),
+        "shift": "by_exposure",
     }
     prepared: list[pd.DataFrame] = []
     try:
@@ -305,6 +315,7 @@ def sensitivity_result(
         "deltas": deltas,
         "sesoi": program.sesoi,
         "min_cell": min_cell,
+        "by_exposure": True,
     }
     try:
         answer = screened_call(table, "impute_sensitivity", args)

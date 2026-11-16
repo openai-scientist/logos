@@ -1,3 +1,5 @@
+from statistics import NormalDist
+
 import numpy as np
 import pytest
 from logos_analysis.multiplicity import holm
@@ -425,14 +427,17 @@ def test_the_sensitivity_leaves_the_plan_and_every_other_verdict_as_they_are(mon
     assert judge(plan, results) == judged
 
 
-def test_an_exploratory_or_not_computed_hypothesis_has_no_sensitivity(monkeypatch):
+def test_a_not_computed_hypothesis_has_no_sensitivity_and_an_exploratory_one_has_it(monkeypatch):
     verdicts = judged_with_sensitivity(monkeypatch, None)
     assert verdicts["H1"]["verdict"] == "not_computed"
     assert all("sesoi_sensitivity" not in v for v in verdicts.values())
     body = s.plan_json()
     body["hypotheses"][0]["label"] = "exploratory"
-    verdicts = judged_with_sensitivity(monkeypatch, s.SUPPORTED, AnalysisPlan.model_validate(body))
-    assert "sesoi_sensitivity" not in verdicts["H1"]
+    labelled = judged_with_sensitivity(monkeypatch, NEAR, AnalysisPlan.model_validate(body))
+    # the label changes nothing: the same estimate gets the same sensitivity as a confirmatory one
+    plain = judged_with_sensitivity(monkeypatch, NEAR)
+    assert labelled["H1"]["sesoi_sensitivity"] == plain["H1"]["sesoi_sensitivity"]
+    assert labelled["H1"]["sesoi_sensitivity"]["stable"] is False
 
 
 def test_a_plan_without_a_source_kind_still_runs(monkeypatch):
@@ -767,15 +772,36 @@ def test_a_small_standard_error_gives_a_realised_power_near_one():
     assert realised_power(plan, results, judge(plan, results))["H1"]["realised"] > 0.99
 
 
-def test_no_realised_power_without_a_standard_error_or_a_diagnosis():
+def test_no_realised_power_without_a_standard_error():
     plan = _diagnosed_plan()
     results = results_with(s.SUPPORTED)
     assert realised_power(plan, results, judge(plan, results)) == {}
-    results = results_with({**s.SUPPORTED, "se": 0.2})
+    # positive control: the same plan with a standard error has one
+    with_se = results_with({**s.SUPPORTED, "se": 0.2259})
+    assert set(realised_power(plan, with_se, judge(plan, with_se))) == {"H1"}
+
+
+def test_a_plan_without_a_diagnosis_still_gets_its_realised_power_at_the_plan_alpha():
+    results = results_with({**s.SUPPORTED, "se": 0.2259})
     body = s.plan_json()
     body["design_diagnosis"] = {}
     bare = AnalysisPlan.model_validate(body)
-    assert realised_power(bare, results, judge(bare, results)) == {}
+    found = realised_power(bare, results, judge(bare, results))["H1"]
+    assert found["planned"] is None
+    alpha = bare.hypotheses[0]["decision_rule"]["alpha"]
+    normal = NormalDist()
+    assert found["realised"] == pytest.approx(
+        normal.cdf(0.5 / 0.2259 - normal.inv_cdf(1 - alpha / 2))
+    )
+
+
+def test_an_exploratory_label_keeps_its_realised_power():
+    body = _diagnosed_plan().model_dump(mode="json")
+    body["hypotheses"][0]["label"] = "exploratory"
+    labelled = AnalysisPlan.model_validate(body)
+    results = results_with({**s.SUPPORTED, "se": 0.2259})
+    found = realised_power(labelled, results, judge(labelled, results))
+    assert found["H1"]["realised"] == pytest.approx(0.388, abs=0.002)
 
 
 def test_an_equivalence_hypothesis_has_no_realised_power():

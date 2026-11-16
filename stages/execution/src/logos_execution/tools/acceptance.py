@@ -2,7 +2,8 @@
 and the interpretation, with a sentence of their own words (the teach-back). Accepting is the
 researcher's act: the agent proposes it, the question carries the claim and what it does not show,
 and code stores the sentence the researcher typed and who typed it. Code never grades the
-sentence."""
+sentence: when it names no word of the result's strongest limit, code stores a warning beside it
+and accepts it all the same."""
 
 from __future__ import annotations
 
@@ -105,13 +106,20 @@ class AcceptArgs(BaseModel):
     )
 
 
-def _claim_words(ws: Workspace, hid: str) -> str:
-    """The claim in plain words for the question: the statement of the hypothesis, the verdict and
-    the assessment code reached, and what the result does not show. Every word is from the plan or
-    from code."""
-    hypothesis = hypothesis_of(plan_of(ws), hid) or {}
+#: The words a teach-back may use to name each kind of strongest limit (``report.headline``).
+_LIMIT_WORDS = {
+    "association": ("associat", "correlat", "cause", "causal", "confound", "link", "not prove"),
+    "power": ("power", "too few", "too little", "small sample", "sample size", "more data"),
+    "seen_before": ("before", "earlier", "again", "seen", "same rows", "not new", "re-anal"),
+    "second_path": ("once", "second", "check", "verif", "confirm"),
+    "invalid": ("valid", "timing", "order"),
+    "deviated": ("deviat", "changed", "not as locked", "amend"),
+}
+
+
+def _main_verdict(ws: Workspace, hid: str) -> dict[str, Any] | None:
     mains = {h["id"]: h["program"]["experiment_id"] for h in plan_of(ws).hypotheses}
-    found = next(
+    return next(
         (
             v
             for v in handoff.layered_verdicts(ws)
@@ -119,14 +127,48 @@ def _claim_words(ws: Workspace, hid: str) -> str:
         ),
         None,
     )
+
+
+def _margin_words(hypothesis: dict[str, Any]) -> str:
+    rule = hypothesis.get("decision_rule") or {}
+    if rule.get("sesoi") is None:
+        return "The plan set no margin that matters, so only the direction is judged."
+    unit = f" {rule['sesoi_unit']}" if rule.get("sesoi_unit") else ""
+    return f"The margin that matters is {rule['sesoi']:.3g}{unit}."
+
+
+def _claim_words(ws: Workspace, hid: str) -> str:
+    """The claim in plain words for the question: the statement of the hypothesis, then the
+    headline (the estimate, its interval, the size against the margin and the single strongest
+    reason to distrust it), the margin, and the verdict and assessment last. Every word is from
+    the plan or from code."""
+    hypothesis = hypothesis_of(plan_of(ws), hid) or {}
+    found = _main_verdict(ws, hid)
     head = f"Accept the final claim of {hid}: {hypothesis.get('statement', hid)}"
     if found is None:
         return head
     assessment = found.get("assessment") or {}
+    read = (found.get("headline") or {}).get("text")
     return (
-        f"{head} The verdict is {found['verdict']}; the assessment is "
-        f"{assessment.get('value', 'not given')} ({assessment.get('reason', 'no reason given')}). "
-        "Write in one sentence of your own what this result shows and what it does not show."
+        f"{head} "
+        + (f"What the data show: {read} " if read else "")
+        + f"{_margin_words(hypothesis)} (Verdict {found['verdict']}; assessment "
+        f"{assessment.get('value', 'not given')}: {assessment.get('reason', 'no reason given')}.) "
+        "Write in one sentence of your own what this result shows, and what limits it."
+    )
+
+
+def teach_back_warning(sentence: str, verdict: dict[str, Any] | None) -> str:
+    """A warning when the teach-back names no word of the strongest limit of the result, or an
+    empty string. It never refuses: the sentence is the researcher's, and the warning only says
+    what it leaves out."""
+    limit = (verdict or {}).get("headline") or {}
+    words = _LIMIT_WORDS.get(str(limit.get("limit")))
+    if not words or any(word in sentence.lower() for word in words):
+        return ""
+    return (
+        "the sentence does not name the strongest limit of this result, which reads: "
+        f"{str(limit.get('text', '')).strip()}"
     )
 
 
@@ -161,6 +203,8 @@ def _accept(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
         "by": "user",
         "at": now(),
     }
+    if warning := teach_back_warning(sentence, _main_verdict(ws, args.hypothesis_id)):
+        entry["warning"] = warning
     put(ws, KEY, [*listing(ws, KEY), entry], Actor.user)
     return {"ok": True, **entry, "still_open": open_hypotheses(ws)}
 

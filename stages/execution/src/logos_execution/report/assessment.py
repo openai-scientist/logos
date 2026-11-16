@@ -26,11 +26,12 @@ from logos_execution.report.bundle import (
     names_id,
 )
 from logos_execution.report.flags import FLAGS
+from logos_execution.report.headline import headline
 from logos_execution.report.judge import fork_verdict
 from logos_execution.report.rivals import open_words
 
 #: The id of the rule table below; a change of the table is a new id.
-RULE_ID = "assessment/2"
+RULE_ID = "assessment/3"
 NOT_POSTED = "not_posted"
 _LIBRARY_CODES = frozenset(typing.get_args(NotComputed))
 #: The codes a broken validity condition may carry.
@@ -145,6 +146,7 @@ def assess(
     evalue: Mapping[str, Any] | None = None,
     unproven: str | None = None,
     differs: str | None = None,
+    needs_margin: bool = False,
 ) -> dict[str, Any]:
     """Layer 3 of the claim of one main program, as ``ClaimAssessment`` holds it.
 
@@ -155,7 +157,9 @@ def assess(
     ``handled`` it (None when the plan names none); ``evalue`` is the E-value of the main result,
     which the reason quotes for a cause no column measures; ``unproven`` is the reason the second
     computation of the estimate did not run (None when it ran); ``differs`` is the reason of a
-    second computation that gave another number (None when the two agree).
+    second computation that gave another number (None when the two agree); ``needs_margin`` says
+    that the claim predicts a sign and the plan set the margin that matters, so the claim is wrong
+    when the effect is smaller than that margin.
 
     The rule table, read top-down, the first row that holds:
 
@@ -172,10 +176,13 @@ def assess(
        reason (the claim stays at association). A handled rival does not close another one: an
        adjustment for two measured causes says nothing of a step on the way or of a cause no
        column measures.
-    6. Layer 2 is ``contradicted`` or ``equivalent``: ``unsupported``.
-    7. Layer 2 is ``trivial`` or ``inconclusive``: ``inconclusive`` with that word as its code.
+    6. Layer 2 is ``trivial`` and the claim needs the margin: ``unsupported`` with the code
+       ``trivial``. The data settle the size, and it is below what the claim says matters.
+    7. Layer 2 is ``contradicted`` or ``equivalent``: ``unsupported``.
+    8. Layer 2 is ``trivial`` (a claim that does not need the margin) or ``inconclusive``:
+       ``inconclusive`` with that word as its code.
 
-    A ``deviated`` program whose claim reaches rows 5 to 7 also carries ``deviated``."""
+    A ``deviated`` program whose claim reaches rows 5 to 8 also carries ``deviated``."""
     state = status["state"]
     if state in ("blind_end", "control_failed"):
         return _assessment("invalid", [state], f"{state}: {status.get('reason')}")
@@ -206,7 +213,8 @@ def assess(
         if not_fresh:
             codes.append("not_fresh")
             parts.append(
-                "earlier runs on these rows saw this claim, so it adds no confirmatory evidence"
+                "earlier runs already unsealed this claim on these rows, so this is a second look "
+                "at seen rows: the data agree with the claim, but this run is not a new test of it"
             )
         if open_ := [r for r in rivals or () if not r.get("handled")]:
             codes.append("rivals_open")
@@ -214,6 +222,12 @@ def assess(
                 "the design does not tell these rival explanations apart, so the claim does not "
                 f"go beyond an association; open: {'; '.join(open_words(r, evalue) for r in open_)}"
             )
+    elif verdict == "trivial" and needs_margin:
+        value, codes = "unsupported", ["trivial"]
+        parts = [
+            f"the verdict is trivial: {_VERDICT_READING['trivial']}; the claim is wrong if the "
+            "effect is smaller than the margin that matters, and the data show that it is"
+        ]
     elif verdict in _VERDICT_READING:
         value = "unsupported" if verdict in ("contradicted", "equivalent") else "inconclusive"
         codes = [] if value == "unsupported" else [verdict]
@@ -244,31 +258,41 @@ def with_layers(
     workspace keeps no layer: the records and the bundle compute them from what it holds when
     they are built, so a run that a stop cut and a run that went straight give the same layers,
     and the layers agree with the deviation log they are published with."""
-    mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
-    # the rivals the plan names for each main program, each with whether the design handles it
-    rivals = {
-        h["program"]["experiment_id"]: h["rivals"] for h in plan.hypotheses if h.get("rivals")
-    }
+    mains = {h["program"]["experiment_id"]: h for h in plan.hypotheses}
     found: list[dict[str, Any]] = []
     for verdict in verdicts:
         experiment_id = verdict["experiment_id"]
         status = execution_status(experiment_id, results.get(experiment_id), deviations, blind_end)
         layered = {**verdict, "execution_status": status}
-        if experiment_id in mains:
+        if (hypothesis := mains.get(experiment_id)) is not None:
             reason = verdict.get("timing_withheld_reason")
+            evalue = (evalues or {}).get(verdict["hypothesis_id"])
             layered["assessment"] = assess(
                 status,
                 verdict["verdict"],
                 flags=verdict.get("flags") or [],
                 broken={"timing": reason} if reason else None,
                 not_fresh=bool((verdict.get("not_fresh") or {}).get("earlier_runs")),
-                rivals=rivals.get(experiment_id),
-                evalue=(evalues or {}).get(verdict["hypothesis_id"]),
+                # the rivals the plan names, each with whether the design handles it
+                rivals=hypothesis.get("rivals") or None,
+                evalue=evalue,
                 unproven=second_path_unproven(results.get(experiment_id)),
                 differs=second_path_differs(results.get(experiment_id)),
+                needs_margin=needs_margin(hypothesis),
             )
+            layered["headline"] = headline(layered, hypothesis, results.get(experiment_id), evalue)
         found.append(layered)
     return found
+
+
+def needs_margin(hypothesis: Mapping[str, Any]) -> bool:
+    """Whether the claim is wrong when its effect is smaller than the margin: it predicts a sign
+    and the plan set the margin that matters. The hypothesis stage writes this into every
+    directional claim's falsification ("wrong if ... smaller than the smallest effect of
+    interest"); the plan carries the margin, not that sentence."""
+    rule = hypothesis.get("decision_rule") or {}
+    direction = str(rule.get("direction") or "").replace(" ", "")
+    return direction in (">0", "<0") and rule.get("sesoi") is not None
 
 
 def locked_programs(plan: AnalysisPlan) -> list[tuple[str, str, str]]:

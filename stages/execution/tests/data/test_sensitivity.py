@@ -14,6 +14,7 @@ from logos_tables import firewall
 from logos_execution.data.dryrun import dry_run
 from logos_execution.data.missingness import (
     FAMILY_GAP,
+    SHIFTED_WHO,
     SURVEY_GAP,
     limitation_of,
     sensitivity_result,
@@ -124,8 +125,11 @@ def test_the_pooled_grid_sits_beside_the_complete_case_estimate_and_moves_with_t
 def test_a_tipping_point_inside_the_grid_is_a_limitation_that_names_the_shift():
     result = _sensitivity(_incomplete())
     assert result["estimate_reaches_sesoi"] is True
-    assert result["tipping_point_sd"] == -1.0
-    assert "shifted by -1 standard deviations" in result["limitation"]
+    # the shift moves group b only, so it tips the contrast at half the shift a common shift
+    # needed on this table (-1)
+    assert result["shift"] == "by_exposure"
+    assert result["tipping_point_sd"] == -0.5
+    assert f"when {SHIFTED_WHO} are shifted by -0.5 standard deviations" in result["limitation"]
     assert limitation_of({"sensitivity": result}) == result["limitation"]
 
 

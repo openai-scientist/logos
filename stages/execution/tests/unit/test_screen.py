@@ -102,8 +102,8 @@ def test_the_record_holds_names_numbers_and_levels_of_candidates_only(planted):
     screen = ws.get("screen")
     assert set(screen) == {
         "ran", "fdr", "prior_scans", "level", "margin", "rows", "outcomes", "adjusted_for",
-        "cluster", "exposures", "tests", "skipped", "in_plan", "near_copy_pairs", "candidates",
-        "room",
+        "cluster", "exposures", "tests", "skipped", "in_plan", "near_copy_pairs", "outcome_side",
+        "candidates", "room",
     }  # fmt: skip
     for entry in [*screen["in_plan"], *screen["candidates"]]:
         assert {"estimate", "p_value", "q_value", "n", "effect"} <= set(entry)
@@ -311,8 +311,23 @@ def test_an_outcome_and_its_near_copy_are_listed_and_never_a_candidate(planted):
     assert ("y_lookalike", "y") in pairs and ("pilot", "y") in pairs
 
 
-def _with_common_cause(w, frame):
-    snapshot = DatasetSnapshot.model_validate(copy.deepcopy(w.snapshot))
+def _timeline(placed):
+    """A timeline that places each column of ``placed`` (column: (tier, status))."""
+    return {
+        "tiers": ["before", "concurrent", "after"],
+        "columns": {
+            c: {"value": tier, "status": status, "source": "model" if status == "proposed" else
+                "researcher"}
+            for c, (tier, status) in placed.items()
+        },
+    }  # fmt: skip
+
+
+def _with_common_cause(w, frame, placed=None):
+    raw = copy.deepcopy(w.snapshot)
+    if placed is not None:
+        raw["timeline"] = _timeline(placed)
+    snapshot = DatasetSnapshot.model_validate(raw)
     plan = AnalysisPlan.model_validate(copy.deepcopy(w.plan))
     keep = np.ones(len(frame), dtype=bool)
     return screen(
@@ -320,7 +335,11 @@ def _with_common_cause(w, frame):
     )
 
 
-def _weakened_table(planted, filled=None):
+#: The order that lets ``cause`` stand in an adjustment: a confirmed claim before the outcome.
+CAUSE_BEFORE = {"cause": ("before", "confirmed")}
+
+
+def _weakened_table(planted, filled=None, placed=CAUSE_BEFORE):
     rng = np.random.default_rng(5)
     frame = planted.frame.copy()
     # the outcome moves with the common cause, the fake exposure follows it and does nothing
@@ -329,7 +348,7 @@ def _weakened_table(planted, filled=None):
     frame["follows"] = (frame["cause"] + rng.normal(0, 1.0, len(frame))).round(4)
     if filled is not None:
         frame.loc[frame.index[filled:], "cause"] = np.nan
-    record = _with_common_cause(planted, frame)
+    record = _with_common_cause(planted, frame, placed)
     return {(c["exposure"], c["outcome"]): c for c in record["candidates"]}, record
 
 
@@ -339,6 +358,93 @@ def test_a_candidate_a_measured_common_cause_weakens_says_so_and_stays(planted):
     assert "cause" in weak["columns"] and abs(weak["after"]) <= 0.5 * abs(weak["before"])
     # positive control: the planted effect is not weakened
     assert "attenuated" not in pairs[("pilot", "y")]
+
+
+@pytest.mark.parametrize(
+    "placed",
+    [{}, {"cause": ("before", "proposed")}],
+    ids=["unknown order", "proposed order"],
+)
+def test_a_column_whose_order_nobody_confirmed_never_adjusts_a_candidate(planted, placed):
+    # the same common cause as above: only a confirmed order lets it into the refit
+    pairs, _ = _weakened_table(planted, placed=placed)
+    assert "attenuated" not in pairs[("follows", "y")]
+    confirmed, _ = _weakened_table(planted)
+    assert "cause" in confirmed[("follows", "y")]["attenuated"]["columns"]
+
+
+def _descendant_table(planted):
+    """The planted table with ``later``, a column the outcome causes, and ``drifts``, an exposure
+    that only goes with ``later``."""
+    rng = np.random.default_rng(9)
+    frame = planted.frame.copy()
+    frame["later"] = (frame["y"] + rng.normal(0, 0.7 * frame["y"].std(), len(frame))).round(4)
+    frame["drifts"] = (frame["later"] + rng.normal(0, 1.0, len(frame))).round(4)
+    return frame
+
+
+@pytest.mark.parametrize("status", ["proposed", "confirmed"])
+def test_a_column_placed_after_the_outcome_is_never_a_candidate_nor_an_adjustment(planted, status):
+    frame = _descendant_table(planted)
+    placed = {"later": ("after", status), "drifts": ("before", "confirmed")}
+    record = _with_common_cause(planted, frame, placed)
+    pairs = {(c["exposure"], c["outcome"]): c for c in record["candidates"]}
+    assert ("later", "y") not in pairs and "later" in record["outcome_side"]
+    assert "later" not in (pairs[("drifts", "y")].get("attenuated") or {}).get("columns", [])
+    # positive control: with no claim on it, the same column is a candidate whose order is unknown
+    # and it may weaken a candidate whose order is confirmed only when its own order is confirmed
+    open_ = _with_common_cause(planted, frame, {"drifts": ("before", "confirmed")})
+    shown = {(c["exposure"], c["outcome"]): c for c in open_["candidates"]}
+    assert shown[("later", "y")]["order"] == "unknown"
+    assert shown[("drifts", "y")]["order"] == "confirmed"
+    assert "later" not in open_["outcome_side"]
+    # and the refit would take it in if a confirmed claim (wrongly) put it first
+    wrong = _with_common_cause(
+        planted, frame, {"later": ("before", "confirmed"), "drifts": ("before", "confirmed")}
+    )
+    weak = next(c for c in wrong["candidates"] if c["exposure"] == "drifts")["attenuated"]
+    assert "later" in weak["columns"]
+
+
+def test_a_column_the_dictionary_calls_an_outcome_is_never_a_candidate(planted):
+    frame = _descendant_table(planted)
+    raw = copy.deepcopy(planted.snapshot)
+    raw["dictionary"] = [*raw["dictionary"], {"column": "later", "role": "outcome"}]
+    snapshot = DatasetSnapshot.model_validate(raw)
+    plan = AnalysisPlan.model_validate(copy.deepcopy(planted.plan))
+    keep = np.ones(len(frame), dtype=bool)
+    record = screen(
+        frame, keep, plan, snapshot, fdr=0.05, margin=0.2, min_rows=30, min_cell=5, prior_scans=0
+    )
+    assert "later" in record["outcome_side"]
+    assert not any(c["exposure"] == "later" for c in record["candidates"])
+    # positive control: without the dictionary's word the same column is a candidate
+    assert any(
+        c["exposure"] == "later" for c in _with_common_cause(planted, frame, {})["candidates"]
+    )
+
+
+def test_a_candidate_of_unknown_order_says_the_outcome_may_act_on_it_and_never_confirmed():
+    from logos_execution.report.render import _screen_lines
+
+    def text(order):
+        candidate = {
+            "exposure": "late_visits", "outcome": "recovery", "estimate": 2.1, "q_value": 1e-9,
+            "n": 900, "result": "tier reserve", "order": order,
+        }  # fmt: skip
+        diagnostics = [
+            {"kind": "exposure_screen", "ran": True, "candidates": [candidate],
+             "outcome_side": ["recovery_6m"]}
+        ]  # fmt: skip
+        return "\n".join(_screen_lines(type("Bundle", (), {"diagnostics": diagnostics})()))
+
+    unknown = text("unknown")
+    assert "recovery may have acted on late_visits" in unknown
+    assert "order of late_visits and recovery is unknown" in unknown
+    assert "confirmed" not in unknown.replace("not confirmed", "")
+    assert "recovery_6m" in unknown and "consequence" in unknown
+    # positive control: a confirmed order carries no caution
+    assert "may have acted on" not in text("confirmed")
 
 
 def test_the_tier_tests_of_a_weakened_candidate_adjust_for_the_tied_columns(planted):

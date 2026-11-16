@@ -297,6 +297,21 @@ def test_a_modifier_no_exposure_could_have_changed_is_scanned_and_its_timing_is_
     assert entry["timing"] == {"site": timing}
 
 
+@pytest.mark.parametrize("tier", ["concurrent", "after"])
+def test_a_proposed_later_tier_bars_a_modifier_and_a_proposed_first_tier_lets_none_in(tier):
+    def proposed(value):
+        return Timeline(
+            tiers=list(TIME_TIERS),
+            columns={"site": Claim(value=value, source="model", status="proposed")},
+        )
+
+    barred = _scan(survey(n=300), timeline=proposed(tier))
+    assert "site is measured after the exposure" in barred["refused"]
+    assert "proposes, and nobody has confirmed" in barred["refused"]
+    # positive control: a proposal of the first tier permits nothing, so the order stays unknown
+    assert modifier_timing(program(), proposed("before"), "site")[0] == "unknown"
+
+
 def test_the_time_of_a_derived_exposure_is_that_of_the_columns_it_was_made_from():
     transform = {"kind": "binarize", "variables": ["group"], "levels": ["b"], "into": "high"}
     changes = {"exposure": ["high"], "transforms": [transform]}

@@ -372,11 +372,13 @@ def realised_power(
     results: Mapping[str, Mapping[str, Any]],
     verdicts: Sequence[Mapping[str, Any]],
 ) -> dict[str, dict[str, Any]]:
-    """For each confirmatory hypothesis with a SESOI, a planned power and an estimate with a
-    standard error, the power a test with that standard error has at the SESOI, next to the power
-    the plan diagnosed. It uses the SESOI and never the observed effect, so it is not post hoc
-    power. A realised power far below the planned one means the design diagnosis did not see the
-    real standard error. It never changes a verdict."""
+    """For each hypothesis with a SESOI and an estimate with a standard error, whatever its label,
+    the power a test with that standard error has at the SESOI, next to the power the plan
+    diagnosed (``planned`` is None when the plan diagnosed none). A test labelled exploratory
+    because it has little power is the one that most needs this number said. It uses the SESOI
+    and never the observed effect, so it is not post hoc power. A realised power far below the
+    planned one means the design diagnosis did not see the real standard error. It never changes
+    a verdict."""
     found: dict[str, dict[str, Any]] = {}
     hypotheses = _hypotheses(plan)
     diagnosed = plan.design_diagnosis.get("hypotheses") or {}
@@ -386,15 +388,9 @@ def realised_power(
         rule = hypotheses[hid]["decision_rule"]
         planned = ((diagnosed.get(hid) or {}).get("power") or {}).get("value")
         se = ((results.get(verdict["experiment_id"]) or {}).get("estimate") or {}).get("se")
-        if (
-            hypotheses[hid].get("label") == "exploratory"
-            or rule.get("direction") == "≈ 0"
-            or rule.get("sesoi") is None
-            or planned is None
-            or not se
-        ):
+        if rule.get("direction") == "≈ 0" or rule.get("sesoi") is None or not se:
             continue
-        alpha = (diagnosed[hid].get("alpha")) or rule["alpha"]
+        alpha = (diagnosed.get(hid) or {}).get("alpha") or rule["alpha"]
         reach = normal.cdf(abs(rule["sesoi"]) / se - normal.inv_cdf(1 - alpha / 2))
         found[hid] = {"planned": planned, "realised": reach, "se": se, "sesoi": rule["sesoi"]}
     return found
@@ -405,19 +401,15 @@ def sesoi_sensitivity(
     results: Mapping[str, Mapping[str, Any]],
     verdicts: Sequence[Mapping[str, Any]],
 ) -> dict[str, dict[str, Any]]:
-    """For each confirmatory hypothesis with a SESOI and an estimate, the verdict the same judge
-    gives at half and at double its SESOI, with every other input fixed. ``stable`` is whether both
-    equal the verdict at the planned SESOI. It never changes that verdict."""
+    """For each hypothesis with a SESOI and an estimate, whatever its label, the verdict the same
+    judge gives at half and at double its SESOI, with every other input fixed. ``stable`` is
+    whether both equal the verdict at the planned SESOI. It never changes that verdict."""
     found: dict[str, dict[str, Any]] = {}
     hypotheses = _hypotheses(plan)
     for verdict in verdicts:
         hid = verdict["hypothesis_id"]
         rule = hypotheses[hid]["decision_rule"]
-        if (
-            hypotheses[hid].get("label") == "exploratory"
-            or rule.get("sesoi") is None
-            or verdict["verdict"] == "not_computed"
-        ):
+        if rule.get("sesoi") is None or verdict["verdict"] == "not_computed":
             continue
         moved = {}
         for name, factor in (("half", 0.5), ("double", 2.0)):

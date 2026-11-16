@@ -19,7 +19,7 @@ from logos_execution.report.claims import (
     data_limits,
     failed_musts,
 )
-from logos_execution.report.grade import grade
+from logos_execution.report.grade import OBSERVATIONAL_NOTE, grade, lose_not_fresh_point
 from logos_execution.report.judge import next_step_after_failed_musts
 from tests.report import scenario
 from tests.report import support as s
@@ -116,8 +116,9 @@ def judged(monkeypatch, snapshot=FIT, over=None, extra=None):
 def test_a_run_with_no_failed_must_has_the_grade_dict_it_had_before(monkeypatch):
     verdict, got = judged(monkeypatch)
     assert failed_musts(FIT, item()) == []
-    assert set(got) == {"grade", "points", "reasons"}
-    assert got == grade("supported", [], True, False) and not got["reasons"][1:]
+    assert set(got) == {"grade", "points", "reasons", "notes"}
+    assert got == grade("supported", [], True, False) and got["reasons"] == []
+    assert got["notes"] == [OBSERVATIONAL_NOTE] and got["grade"] == "A"
     assert verdict["next_step"] == "write_paper" and "next_step_note" not in verdict
 
 
@@ -127,6 +128,25 @@ def test_a_failed_must_is_found_once_by_its_kind(kind):
     found = failed_musts(change.get("snapshot", FIT), item(**change.get("item", {})))
     assert [m.kind for m in found] == [kind]
     assert found[0].reason
+
+
+def test_a_workbench_design_that_never_asks_prior_knowledge_is_not_charged_for_it(monkeypatch):
+    assert failed_musts(FIT, item(prior_knowledge=NOT_RECORDED, workbench=True)) == []
+    _, charged = judged(monkeypatch, over={"prior_knowledge": NOT_RECORDED})
+    _, free = judged(monkeypatch, over={"prior_knowledge": NOT_RECORDED, "workbench": True})
+    # positive control: the same unrecorded answer outside the workbench costs its point
+    assert charged["points"] == free["points"] - 1
+    assert "failed_musts" not in free
+
+
+def test_the_label_of_a_main_hypothesis_costs_no_point(monkeypatch):
+    _, plain = judged(monkeypatch)
+    _, labelled = judged(monkeypatch, over={"label": "exploratory"})
+    assert labelled["points"] == plain["points"] == 4
+    assert not any("exploratory" in reason for reason in labelled["reasons"])
+    # a claim seen before costs one point, once, however the design labelled it for that reason
+    seen = lose_not_fresh_point(labelled)
+    assert seen["points"] == 3 and lose_not_fresh_point(seen) == seen
 
 
 def test_the_reasons_of_each_kind_say_what_failed():
@@ -210,7 +230,7 @@ def test_the_limits_of_the_table_and_of_the_pairs_are_read_together_each_once():
 
 def test_limits_that_were_not_assessed_reach_the_report_and_cost_no_point(monkeypatch):
     _, got = judged(monkeypatch, snapshot=s.snapshot())
-    assert got["notes"] == [NOT_ASSESSED]
+    assert got["notes"] == [OBSERVATIONAL_NOTE, NOT_ASSESSED]
     assert got["grade"] == judged(monkeypatch)[1]["grade"]
 
 
@@ -381,7 +401,8 @@ def test_the_report_shows_the_failed_musts_beside_the_grade():
 def test_a_limit_of_the_data_costs_no_point_and_the_report_lists_it_once(monkeypatch):
     verdict, got = judged(monkeypatch, LIMITED)
     _, plain = judged(monkeypatch)
-    assert got["points"] == plain["points"] and got["notes"] == [MEASURED, GENERAL]
+    assert got["points"] == plain["points"]
+    assert got["notes"] == [OBSERVATIONAL_NOTE, MEASURED, GENERAL]
     assert verdict["next_step"] == "write_paper"
     bundle, _ = scenario.bundle()
     grades = {hid: {**g, "notes": got["notes"]} for hid, g in bundle.grade.items()}

@@ -146,7 +146,7 @@ def test_a_flip_is_counted_once(monkeypatch):
 
 @pytest.mark.parametrize(
     ("main", "cell"),
-    [(s.SUPPORTED, "B/beyond"), (NARROW, "B/inside"), (CROSSING, "C/crossing")],
+    [(s.SUPPORTED, "A/beyond"), (NARROW, "A/inside"), (CROSSING, "B/crossing")],
 )
 def test_the_verdict_carries_the_word_cell_of_its_grade_and_interval(monkeypatch, main, cell):
     verdict, got = judged(monkeypatch, main, plan_with())

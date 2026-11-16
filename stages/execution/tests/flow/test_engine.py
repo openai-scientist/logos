@@ -431,9 +431,14 @@ async def test_execution_asks_no_stage_question_and_the_unseal_is_the_review(tmp
         bundle = uploaded(h)["evidence_bundle.json"][1].decode()
     assert any("Open the results" in a for a in asked)
     assert not [a for a in asked if a.startswith(STAGE_QUESTION)]
-    # no question shows an estimate; the matcher finds the numbers where they are written
+    # no question up to the unseal shows an estimate; the matcher finds the numbers where they
+    # are written, and in the acceptance questions, which come after the unseal and show them
+    unseal = next(i for i, a in enumerate(asked) if "Open the results" in a)
+    accepts = [i for i, a in enumerate(asked) if ACCEPT_WORDS in a]
+    assert accepts and min(accepts) > unseal
     assert [n for n in numbers if n in bundle]
-    assert not [n for n in numbers if any(n in a for a in asked)]
+    assert not [n for n in numbers if any(n in a for a in asked[: unseal + 1])]
+    assert [n for n in numbers if any(n in asked[i] for i in accepts)]
 
 
 async def test_a_refused_unseal_opens_nothing_and_the_run_ends_with_the_gap(tmp_path):
