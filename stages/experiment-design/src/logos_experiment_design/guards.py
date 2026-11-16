@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_contract.actions import ActionType
-from logos_engine.harness import current_workspace
+from logos_engine.harness import Actor, Workspace, current_workspace
 
 from logos_experiment_design.tools import ACTIONS
 from logos_experiment_design.tools.estimands import DEFINE_ESTIMAND
@@ -37,6 +37,29 @@ def lock_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     return lock_refusal(current_workspace())
 
 
+def _reminded(ws: Workspace) -> list[str]:
+    return list(ws.get(workbench.LOCK_REMINDED) or [])
+
+
+def _unasked(ws: Workspace) -> dict[str, str]:
+    """The questions nobody has put to the researcher and the agent was not yet reminded of, by
+    name. The agent decides: the reminder comes once for each, and the next lock_plan passes."""
+    found = {}
+    if any(g["kind"] == workbench.TIMING_NOT_ASKED for g in workbench.gaps_of(ws)):
+        found["timing"] = (
+            "nobody asked which columns came before the exposure, so the design adjusts for none "
+            "of the columns whose timing is open (confirm_timing asks)"
+        )
+    known = ws.get(workbench.MARGIN_NOT_KNOWN) or []
+    for gap in workbench.gaps_of(ws):
+        if gap["kind"] == "sesoi_not_set" and gap["field"] not in known:
+            found[f"margin {gap['field']}"] = (
+                f"nobody asked the smallest effect that matters for {gap['field']}, so its result "
+                "will say a direction only and no power is measured (ask_margin asks)"
+            )
+    return {name: text for name, text in found.items() if name not in _reminded(ws)}
+
+
 def workbench_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     """In a workbench run code builds the design: the agent changes a family and asks for the lock,
     and reads the rest. A reading of the design that holds a digit is refused, because a number
@@ -48,6 +71,15 @@ def workbench_guard(action: ActionType, args: dict[str, Any]) -> str | None:
         return (
             "the explanation holds a digit: say it in words and leave every number to the objects "
             "of the plan, then call lock_plan again"
+        )
+    if action.name == LOCK_PLAN and (unasked := _unasked(ws)):
+        ws.put(workbench.LOCK_REMINDED, sorted({*_reminded(ws), *unasked}), Actor.code)
+        return (
+            "the researcher can still close these with one answer each, and a locked plan cannot "
+            "take the answer: "
+            + "; ".join(unasked[name] for name in sorted(unasked))
+            + ". Ask now, or call lock_plan again to lock without them: the plan then keeps "
+            "each as a gap"
         )
     if (
         action.name in PLAN_CHANGING

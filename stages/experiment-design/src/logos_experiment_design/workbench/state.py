@@ -37,6 +37,8 @@ FAMILY_NOT_CHOSEN = "family_not_chosen"
 READY_TO_LOCK = "ready_to_lock_plan"
 #: The researcher was not asked which columns came before the exposure.
 TIMING_NOT_ASKED = "timing_not_asked"
+#: The questions to the researcher the agent was reminded of when it asked for the lock.
+LOCK_REMINDED = "lock_reminded"
 #: The hypotheses whose researcher was asked the smallest effect that matters and stated none.
 MARGIN_NOT_KNOWN = "margin_not_known"
 #: The adjustment the agent chose for a hypothesis in place of the one code built, with its
