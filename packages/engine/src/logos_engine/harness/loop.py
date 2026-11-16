@@ -946,6 +946,41 @@ def _end_on_time(
         pipeline.leave_gap(key, ended)
 
 
+async def _ask_at_limit(
+    ctx: RunContext,
+    spec: "HarnessSpec",
+    ws: Workspace,
+    status: dict[str, ItemStatus],
+    state: HarnessState,
+    pipeline: ActionPipeline,
+    tools: Sequence[Tool[Any]],
+    coded: dict[str, list[str]],
+    unjudged: Collection[str],
+) -> dict[str, ItemStatus]:
+    """The call each red item names for the end of the stage (``ContractItem.at_time_limit``),
+    made once before the items left red become gaps: a question only the researcher can answer is
+    still asked on the evidence held. An away researcher's answer is awaited, not assumed: the
+    item waits and is no gap. Returns the status judged again."""
+    made = False
+    for item in spec.contract:
+        now = status[item.key]
+        if (
+            item.at_time_limit is None
+            or now.state is not ItemState.red
+            or item.key in state.waiting
+            or item.key in state.limited
+            or item.key in unjudged
+        ):
+            continue
+        if spec.before_item is not None:
+            await asyncio.to_thread(spec.before_item, ctx, ws, [item.key])
+        queued = await _call_by_code(ctx, item, now, ws, tools, pipeline, coded, at_limit=True)
+        made = made or queued is not None
+        if queued:
+            state.waiting[item.key] = queued
+    return await settled_refresh(ctx, spec, ws, status, state.limited) if made else status
+
+
 async def work(
     ctx: RunContext,
     spec: "HarnessSpec",
@@ -1185,6 +1220,9 @@ async def _repairs(
                 await derivations.settle_all()
                 status = await settled_refresh(ctx, spec, ws, status, state.limited)
                 unjudged = set(await _unjudged(spec))
+                status = await _ask_at_limit(
+                    ctx, spec, ws, status, state, pipeline, wrapped_now(), coded, unjudged
+                )
                 _end_on_time(ctx, state, status, pipeline, budgets.stage_s, unjudged)
                 state.status = status
                 break
@@ -1644,18 +1682,21 @@ async def _call_by_code(
     tools: Sequence[Tool[Any]],
     pipeline: ActionPipeline,
     coded: dict[str, list[str]],
+    at_limit: bool = False,
 ) -> list[str] | None:
-    """Make the call the item names for itself (``ContractItem.by_code``) instead of starting an
-    agent task. ``None`` when no call was made; else the actions this call queued for the away
-    researcher: only those of entries this call made, so a call that runs beside another of the
-    same action never takes that one's question for its own. A call that fails leaves the item
-    red, and the item gets its agent task."""
-    if item.by_code is None:
+    """Make the call the item names for itself (``ContractItem.by_code``, or with ``at_limit`` its
+    ``at_time_limit``) instead of starting an agent task. ``None`` when no call was made; else the
+    actions this call queued for the away researcher: only those of entries this call made, so a
+    call that runs beside another of the same action never takes that one's question for its own.
+    A call that fails leaves the item red, and the item gets its agent task."""
+    build = item.at_time_limit if at_limit else item.by_code
+    if build is None:
         return None
-    earlier = coded.setdefault(item.key, [])
+    # the call at the limit keeps its own count: a refused call by code earlier never stops it
+    earlier = coded.setdefault(f"{item.key}@limit" if at_limit else item.key, [])
     if len(earlier) >= _CODE_CALLS or red.reason in earlier:
         return None
-    call = item.by_code(ws)
+    call = build(ws)
     if call is None:
         return None
     name, args = call

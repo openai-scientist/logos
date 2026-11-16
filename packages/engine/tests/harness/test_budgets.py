@@ -31,7 +31,7 @@ from logos_engine.harness.loop import LIMIT_GAP, TIME_LIMIT, Repaired
 from logos_engine.llm import CallLimiter, LLMConfig, OpenAIClient
 from logos_engine.provider import CallDeadline, ProviderUnavailable
 
-from .toy_engine import GOOD_REPLIES, STUBBORN_REPLIES, TOY, ToyCtx
+from .toy_engine import GOOD_REPLIES, STUBBORN_REPLIES, TOY, GreetingArgs, ToyCtx
 
 
 class Ticking:
@@ -94,6 +94,51 @@ async def test_a_stage_past_its_time_limit_leaves_its_red_items_as_gaps_and_star
             assert status["greeting"].reason.endswith(LIMIT_GAP)
         else:  # the control: the same stage without enforcement repairs the item
             assert status["greeting"].state is ItemState.green
+
+
+async def test_a_stage_past_its_time_limit_makes_the_call_an_item_names_for_the_limit():
+    """The call an item names for the end of the stage is made once, with no agent task, before
+    the item would become a gap; the control without it leaves the item a gap."""
+    for named, state in ((True, ItemState.green), (False, ItemState.red)):
+        ctx = ToyCtx(GOOD_REPLIES, budget=2_000)
+        ctx.settings = HarnessSettings(enforce_budgets=True)
+        ws = Workspace(ctx)
+        item = replace(
+            TOY.contract[0],
+            at_time_limit=(lambda _ws: ("set_greeting", GreetingArgs(text="Hello at the limit")))
+            if named
+            else None,
+        )
+        spec = replace(TOY, contract=[item], budgets=Budgets(stage_s=0))
+        status = await work(ctx, spec, ws, _pipeline(ctx, ws))
+        assert ctx.llm_calls == 0
+        assert status["greeting"].state is state
+        if named:
+            assert ws.get("greeting") == {"text": "Hello at the limit"}
+        else:
+            assert TIME_LIMIT.format(seconds=0) in status["greeting"].reason
+
+
+async def test_the_call_at_the_time_limit_is_made_after_the_calls_by_code_ran_out():
+    """A call by code refused earlier for the same reason never stops the call at the limit."""
+    from logos_engine.harness.contract import ItemStatus
+    from logos_engine.harness.loop import _CODE_CALLS, _call_by_code, bound_workspace
+
+    greeting = GreetingArgs(text="Hello at the limit")
+    for at_limit, made in ((True, True), (False, False)):  # the call by code is the control
+        ctx = ToyCtx(GOOD_REPLIES, budget=2_000)
+        ws = Workspace(ctx)
+        item = replace(
+            TOY.contract[0],
+            by_code=lambda _ws: ("set_greeting", greeting),
+            at_time_limit=lambda _ws: ("set_greeting", greeting),
+        )
+        red = ItemStatus(key=item.key, state=ItemState.red, reason="no greeting")
+        coded = {item.key: [red.reason] * _CODE_CALLS}
+        tools = [ht.tool for ht in TOY.tools]
+        with bound_workspace(ws):
+            await _call_by_code(ctx, item, red, ws, tools, _pipeline(ctx, ws), coded, at_limit)
+        assert (ws.get("greeting") == {"text": "Hello at the limit"}) is made
 
 
 async def test_a_repair_task_gets_the_task_limit_of_the_stage():

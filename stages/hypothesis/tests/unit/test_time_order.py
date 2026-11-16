@@ -22,15 +22,9 @@ from logos_contract.handoff_dataset import (
     ClaimEvidence,
     Timeline,
 )
-from logos_engine import StepError
 
 from logos_hypothesis import column_logic, exposure_listing, time_order
-from logos_hypothesis.engine import (
-    SNAPSHOT_SCHEMA,
-    SNAPSHOT_WITHOUT_SPLIT,
-    _prelude_snapshot,
-    build_harness,
-)
+from logos_hypothesis.engine import SNAPSHOT_SCHEMA, _prelude_snapshot, build_harness
 from logos_hypothesis.hypotheses import _after_outcome, _column_risks
 from logos_hypothesis.review import reviewed
 
@@ -370,18 +364,16 @@ def test_a_risk_that_is_not_a_tier_is_still_sent_back():
     assert "possible leakage" in (_column_risks(ws, _stored(), user=False) or "")  # type: ignore[arg-type]
 
 
-def test_no_split_and_only_descriptive_pairs_ends_the_run(tmp_path):
-    with pytest.raises(StepError) as raised:
-        _prelude_snapshot(_ctx(tmp_path, [_pair("descriptive")]), _Workspace())  # type: ignore[arg-type]
-    assert raised.value.code == SNAPSHOT_WITHOUT_SPLIT
-
-
-def test_no_split_ends_the_run_even_when_a_pair_could_carry_an_association(tmp_path):
+def test_no_split_and_only_descriptive_pairs_goes_on(tmp_path):
     ws = _Workspace()
-    with pytest.raises(StepError) as raised:
-        _prelude_snapshot(_ctx(tmp_path, [_pair("association")]), ws)  # type: ignore[arg-type]
-    assert raised.value.code == SNAPSHOT_WITHOUT_SPLIT
-    assert ws.objects == {}
+    _prelude_snapshot(_ctx(tmp_path, [_pair("descriptive")]), ws)  # type: ignore[arg-type]
+    assert "snapshot" in ws.objects
+
+
+def test_no_split_goes_on_whatever_ceiling_a_pair_could_carry(tmp_path):
+    ws = _Workspace()
+    _prelude_snapshot(_ctx(tmp_path, [_pair("association")]), ws)  # type: ignore[arg-type]
+    assert ws.objects["snapshot"]["split"] == {}  # type: ignore[index]
 
 
 def test_a_decided_split_goes_on_with_an_association_pair(tmp_path):

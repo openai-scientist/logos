@@ -244,11 +244,11 @@ ENGINE = (
         "evidence.protocol:_refusal",
     ),
     Rule(
-        "propose hypotheses on at least hypotheses_min distinct exposure-outcome pairs",
-        "hypotheses:check_hypotheses",
+        "propose hypotheses on about hypotheses_min distinct exposure-outcome pairs",
+        "hypotheses:pool_gaps",
     ),
     Rule(
-        "Every column pair of a chosen cell counts toward this floor",
+        "Every column pair of a chosen cell counts toward it",
         "hypotheses:_offered_pairs",
     ),
     Rule("code refuses a second claim on the same column pair", "hypotheses:_draft"),
@@ -259,10 +259,6 @@ ENGINE = (
     Rule(
         "always for an outcome the researcher approved even when no concept lists it",
         "hypotheses:unread_outcomes",
-    ),
-    Rule(
-        "A selection made before code has stored them is refused",
-        "exploration:select_after_data",
     ),
     Rule(
         "hold no more pairs than hypotheses_min, every one stays and code makes the selection",
@@ -281,10 +277,11 @@ ENGINE = (
         "student_claim:student_hypothesis",
     ),
     Rule(
-        "each pair that clears the false discovery rate and no hypothesis claims yet",
+        "lists each pair that clears the false discovery rate as a candidate",
         "exploration:candidates",
     ),
-    Rule("You cannot give basis data yourself", "hypotheses:trace_problems"),
+    Rule("with scan_rank set to its rank", "exploration:candidate_trace"),
+    Rule("you cannot give basis data any other way", "hypotheses:trace_problems"),
     Rule(
         "A hypothesis with basis gap sits on a cell of the chosen gaps; code refuses it on any "
         "other cell",
@@ -1250,7 +1247,7 @@ BOUNDARIES = (
     # Code builds the trail from the cell and the cards of the proposal; the cards must be in
     # that cell.
     Boundary("hypotheses.evidence_trail", "check", "hypotheses:hypothesis_problems"),
-    # Written by code from an exploration scan; a tool call cannot set it.
+    # Written by code from the scan a proposal names by its rank; a tool call cannot set it.
     Boundary("hypotheses.exploration", "derive", "handoff:_entry"),
     # The rivals come from one model call: code bounds the kind to the closed list, checks every
     # column against the dictionary and every card against the stored ones, and decides whether

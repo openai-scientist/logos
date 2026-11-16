@@ -182,6 +182,12 @@ class ContractItem:
     #: action still holds. It is made at most three times per item, and not again while the
     #: item is red for the same reason.
     by_code: Callable[[Workspace], tuple[str, BaseModel] | None] | None = None
+    #: The one tool call code makes for this red item when the stage ends on its time limit, so
+    #: a question that only the researcher can answer is still put once, on the evidence held. It
+    #: is made through the action pipeline like ``by_code``, once, before the item is left as a
+    #: gap; a call that is queued for an away researcher leaves the item waiting, not a gap.
+    #: ``None`` when the item asks nothing at the limit.
+    at_time_limit: Callable[[Workspace], tuple[str, BaseModel] | None] | None = None
     #: What the researcher calls this item, as a noun phrase that follows "finish" ("the cleaning
     #: recipe"). Empty: the key with spaces for underscores.
     label: str = ""

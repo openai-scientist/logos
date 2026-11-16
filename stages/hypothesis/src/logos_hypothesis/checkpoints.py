@@ -83,15 +83,6 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A claim with no supporting paper fails the checks that need one. It is kept and "
         "the gap is shown.",
     ),
-    "hypothesis.record_data_hypotheses": Checkpoint(
-        decides="Store the pairs the exploration scan found as hypotheses.",
-        why="A pair that clears the false discovery rate on the exploration rows enters the review "
-        "marked as coming from the data, with a trace to the scan.",
-        if_approved="Each pair is saved as a hypothesis with origin data. Code lists each check it "
-        "fails as a known gap.",
-        risk="A pair chosen from the data can be chance or confounding. Only rows the scan did not "
-        "read can confirm it.",
-    ),
     "hypothesis.select_gaps": Checkpoint(
         decides="Choose which gaps in the literature the hypotheses will address.",
         why="Hypotheses are proposed only for the gaps you choose, so this choice sets what the "

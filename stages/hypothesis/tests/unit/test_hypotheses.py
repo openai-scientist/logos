@@ -54,6 +54,7 @@ from logos_hypothesis.hypotheses import (
     hypothesis_problems,
     hypothesis_tools,
     outcome_gaps,
+    pool_gaps,
     record_hypothesis,
     select_guard,
     selection_call,
@@ -892,15 +893,18 @@ UNPROPOSED = ["Age x Job satisfaction", "Organisation size x Pay"]
 UNTESTED = [{"target": UNPROPOSED, "reason": "no card links them"}]
 
 
-def test_a_pool_of_two_is_red_when_the_dictionary_offers_more_and_names_the_floor():
+def test_a_pool_of_two_is_green_with_a_gap_when_the_dictionary_offers_more():
     ws = wide_workspace()
     for pair in PAIRS[:2]:
         propose_pair(ws, *pair)
-    result = check_hypotheses(ws)
-    assert not result.ok
-    assert "2 distinct exposure-outcome pairs" in result.reason
-    assert "at least 4" in result.reason and "6 pairs" in result.reason
-    assert "cannot_repair" in result.reason
+    assert check_hypotheses(ws).ok  # hypotheses_min is a suggestion: the agent is asked for no more
+    assert pool_gaps(ws) == [
+        "fewer pairs than suggested: the hypotheses cover 2 distinct exposure-outcome pairs and "
+        "hypotheses_min suggests 4 (the dictionary offers 6)"
+    ]
+    for pair in PAIRS[2:]:  # the control: a pool at the suggestion has no such gap
+        propose_pair(ws, *pair)
+    assert pool_gaps(ws) == [] and check_hypotheses(ws).ok
 
 
 def test_a_second_claim_on_one_pair_adds_nothing_to_the_floor():
@@ -911,20 +915,21 @@ def test_a_second_claim_on_one_pair_adds_nothing_to_the_floor():
     assert "propose at least 2" in check_hypotheses(ws).reason
 
 
-def test_a_pool_of_the_floor_is_green():
+def test_a_pool_of_the_suggestion_is_green_without_a_gap():
     ws = wide_workspace()
     for pair in PAIRS:
         propose_pair(ws, *pair)
-    assert check_hypotheses(ws).ok
+    assert check_hypotheses(ws).ok and pool_gaps(ws) == []
 
 
-def test_the_floor_comes_from_the_run_setting():
+def test_the_suggestion_comes_from_the_run_setting():
     ws = wide_workspace(wanted=2)
     for pair in PAIRS[:2]:
         propose_pair(ws, *pair)
-    assert check_hypotheses(ws).ok
+    assert check_hypotheses(ws).ok and pool_gaps(ws) == []
     ws.put("limits", {"hypotheses_min": 3}, Actor.code)
-    assert "at least 3" in check_hypotheses(ws).reason
+    assert check_hypotheses(ws).ok
+    assert "suggests 3" in pool_gaps(ws)[0]
 
 
 SHARED_PROTOCOL = PROTOCOL.model_copy(
@@ -981,13 +986,14 @@ def _no_key(snapshot: dict) -> list[dict]:
     return [{**r, "role": "exposure"} if r["role"] == "key" else r for r in snapshot["dictionary"]]
 
 
-def test_every_column_pair_of_a_cell_counts_toward_the_floor():
+def test_every_column_pair_of_a_cell_counts_toward_the_suggestion():
     ws = bundle_of_columns(wanted=3)
     propose_column(ws, "RemoteWork")
     propose_column(ws, "OrgSize")
-    assert "at least 3" in check_hypotheses(ws).reason  # control: two pairs of the three are short
-    propose_column(ws, "Tenure")
     assert check_hypotheses(ws).ok
+    assert "suggests 3" in pool_gaps(ws)[0]  # control: two pairs of the three are short
+    propose_column(ws, "Tenure")
+    assert check_hypotheses(ws).ok and pool_gaps(ws) == []
     stored = ws.get("hypotheses")
     assert len({h["claim_key"] for h in stored}) == 1
     assert {h["pair_key"] for h in stored} == {
@@ -1018,18 +1024,18 @@ def test_a_risk_is_sent_back_once_for_each_pair_of_columns(monkeypatch):
     assert "id" in record_hypothesis(ws, _column_args("RemoteWork"))
 
 
-def test_a_cell_whose_only_columns_the_guards_refuse_offers_nothing_to_the_floor():
+def test_a_cell_whose_only_columns_the_guards_refuse_offers_nothing_to_the_suggestion():
     ws = bundle_of_columns(wanted=4)
     for column in ("RemoteWork", "OrgSize", "Tenure"):
         propose_column(ws, column)
-    # the three columns of the first cell reach the floor; the key column of the second adds none
-    assert check_hypotheses(ws).ok
-    # the control: the same floor when the second cell's column can be proposed on stays red
+    # the three columns of the first cell are all it offers; the key column of the second adds none
+    assert check_hypotheses(ws).ok and pool_gaps(ws) == []
+    # the control: when the second cell's column can be proposed on, the pool is short of it
     keyed = bundle_of_columns(wanted=4)
     keyed.put("snapshot", {**SHARED_SNAPSHOT, "dictionary": _no_key(SHARED_SNAPSHOT)}, Actor.code)
     for column in ("RemoteWork", "OrgSize", "Tenure"):
         propose_column(keyed, column)
-    assert "at least 4" in check_hypotheses(keyed).reason
+    assert check_hypotheses(keyed).ok and "suggests 4" in pool_gaps(keyed)[0]
 
 
 def test_code_makes_the_selection_when_the_pool_holds_no_more_pairs_than_the_floor():
@@ -1054,11 +1060,12 @@ def test_the_agent_selects_when_the_pool_holds_more_pairs_than_the_floor():
     assert selection_call(ws) is None
 
 
-def test_code_does_not_select_for_a_pool_that_is_still_short_or_after_the_researcher_wrote():
+def test_code_selects_a_short_pool_and_not_after_the_researcher_wrote():
     short = wide_workspace(wanted=4)
     for pair in PAIRS[:2]:
         propose_pair(short, *pair)
-    assert selection_call(short) is None
+    name, made = selection_call(short)  # type: ignore[misc]
+    assert (name, made.ids) == ("select_set", ["H1", "H2"])  # the agent is not sent for more
     journal = Journal(_Ctx(), HarnessState(), persist=False)  # type: ignore[arg-type]
     ws = wide_workspace(journal=journal)
     for pair in PAIRS[:4]:
@@ -1085,11 +1092,15 @@ def test_the_selected_set_item_lets_code_make_the_selection_once_the_review_is_s
     assert item.by_code(ws) == expected
 
 
-def test_a_narrow_dictionary_caps_the_floor():
+def test_a_narrow_dictionary_caps_the_suggestion():
     ws = wide_workspace(wanted=10)
     for pair in PAIRS:
         propose_pair(ws, *pair)
-    assert "at least 6" in check_hypotheses(ws).reason
+    assert check_hypotheses(ws).ok
+    assert "suggests 10 (the dictionary offers 6)" in pool_gaps(ws)[0]
+    propose_pair(ws, "age", "satisfaction")
+    propose_pair(ws, "size", "pay")
+    assert pool_gaps(ws) == []  # every pair the dictionary offers is covered
     narrow = two_hypotheses()  # two testable pairs only, and the default floor is 4
     assert check_hypotheses(narrow).ok
 
@@ -1139,17 +1150,18 @@ def _refused_with_words(journal: Journal, words: str) -> None:
     )
 
 
-def test_a_researcher_who_asked_for_fewer_keeps_the_floor_from_adding_hypotheses():
+def test_a_researcher_who_asked_for_fewer_lowers_the_suggestion_and_adds_no_hypotheses():
     journal = Journal(_Ctx(), HarnessState(), persist=False)  # type: ignore[arg-type]
     ws = wide_workspace(journal=journal)
     for pair in PAIRS[:2]:
         propose_pair(ws, *pair)
-    assert not check_hypotheses(ws).ok  # no words yet: the floor of four asks for more
+    assert check_hypotheses(ws).ok  # no words yet: four are suggested, two are a gap
+    assert "suggests 4" in pool_gaps(ws)[0]
     assert breadth_gaps(ws) == []
 
     words = "Select fewer hypotheses: keep the primary and the strongest other one."
     _refused_with_words(journal, words)
-    assert check_hypotheses(ws).ok
+    assert check_hypotheses(ws).ok and pool_gaps(ws) == []
     everything_else = [
         {
             "target": [*UNPROPOSED, "Organisation size x Job satisfaction", "Age x Pay"],
