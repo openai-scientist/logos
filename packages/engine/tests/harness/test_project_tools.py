@@ -3,9 +3,24 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-from logos_contract.artifacts import PROJECT_VIEWS, ProjectRecordView, ProjectViews
+from logos_contract.artifacts import (
+    ANSWER_KEPT,
+    PROJECT_VIEWS,
+    EarlierAnswer,
+    KeptAnswer,
+    ProjectRecordView,
+    ProjectViews,
+)
 
-from logos_engine.harness import PROJECT_TOOL_NAMES, bound_tools, current_tools
+from logos_engine.harness import (
+    PROJECT_TOOL_NAMES,
+    bound_tools,
+    current_tools,
+    earlier_answers_of,
+    keep_answer,
+    same_question,
+    where_answered,
+)
 from logos_engine.harness.loop import BUILTIN_TOOLS, _builtins
 from logos_engine.harness.project import PAGE, RecordsArgs, project_tools
 
@@ -116,3 +131,39 @@ def test_the_tools_are_reserved_names_of_every_repair_task_and_every_agent_task(
     assert set(PROJECT_TOOL_NAMES) <= repair
     with bound_tools(TOY, pipeline):
         assert set(PROJECT_TOOL_NAMES) <= {t.name for t in current_tools()}
+
+
+def _earlier(run_id: str) -> EarlierAnswer:
+    return EarlierAnswer(
+        topic="margin", column="x|y", word="2", run_id=run_id, record_id="r1", question="q"
+    )
+
+
+def test_an_earlier_answer_says_whether_it_was_given_in_this_run_or_an_earlier_one(tmp_path):
+    views = ProjectViews(run_id="run2", earlier_answers=[_earlier("run2"), _earlier("run1")])
+    ctx = ViewsCtx(_file(tmp_path, views))
+    assert where_answered(ctx, _earlier("run2")) == "earlier in this run"
+    assert where_answered(ctx, _earlier("run1abcdefgh")).endswith("(run run1abcd)")
+    # one answer per column: the newest the views list for the topic
+    assert set(earlier_answers_of(ctx, "margin")) == {"x|y"}
+    assert earlier_answers_of(ctx, "timing") == {} and earlier_answers_of(ViewsCtx(), "x") == {}
+
+
+def test_a_kept_answer_is_one_event_the_platform_reads(tmp_path):
+    ctx = ViewsCtx()
+    keep_answer(ctx, "outcome", "outcome", "income", "Choose the outcome column.")
+    ((kind, payload),) = ctx.emitted
+    assert kind == f"toy.{ANSWER_KEPT}"
+    assert KeptAnswer.model_validate(payload) == KeptAnswer(
+        topic="outcome", column="outcome", word="income", question="Choose the outcome column."
+    )
+
+
+def test_an_earlier_question_is_the_same_when_its_words_or_their_cut_start_match():
+    asked = "Could RemoteWork have changed each of these columns? " + "x" * 300
+    assert same_question(asked, asked)
+    assert same_question(asked[:197] + "...", asked), "the Platform keeps 200 characters"
+    # positive controls: other words, a cut of other words, and no question at all are not it
+    assert not same_question("Could AISelect have changed each of these columns?", asked)
+    assert not same_question("Could AISelect...", asked)
+    assert not same_question(None, asked) and not same_question("", asked)

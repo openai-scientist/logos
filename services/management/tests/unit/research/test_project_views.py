@@ -60,6 +60,7 @@ def views_of(records, snapshot=SNAP_B, run_id="run-now", **more):
         token_budget=100,
         brief_chars=more.pop("brief_chars", 6000),
         lesson_min_runs=more.pop("lesson_min_runs", 3),
+        run_files=more.pop("run_files", None),
     )
 
 
@@ -272,3 +273,44 @@ def test_a_gate_keeps_its_decision_line_without_the_frame_label():
     assert gate_question(None) == {} and gate_question({"prompt": " "}) == {}
     long = gate_question({"prompt": "word " * 100})["question"]
     assert len(long) <= 200 and long.endswith("...")
+
+
+def kept(word, *, run, snapshot=SNAP_A, offset=0, topic="outcome", column="outcome"):
+    payload = {"stage_key": "dataset", "topic": topic, "column": column, "word": word}
+    return record(
+        offset,
+        kind="answer",
+        source="researcher",
+        run=run,
+        snapshot=snapshot,
+        payload=payload | {"text": "Choose the outcome column of your study."},
+    )
+
+
+def test_a_stage_run_that_starts_again_gets_the_answers_an_earlier_stage_run_of_its_run_got():
+    """The viewing run's own answers are offered: a stage run that started from nothing inside the
+    run has lost them, and they are the researcher's."""
+    views = views_of([kept("income", run="run-now")], snapshot=SNAP_A)
+    (answer,) = views.earlier_answers
+    assert (answer.topic, answer.column, answer.word) == ("outcome", "outcome", "income")
+    assert answer.run_id == "run-now"
+    assert answer.question == "Choose the outcome column of your study."
+    assert "outcome of outcome: income (earlier in this run" in views.brief
+    # positive control: the same answer made on another file is never offered
+    elsewhere = [kept("income", run="run-now", snapshot=SNAP_B)]
+    assert views_of(elsewhere, snapshot=SNAP_A).earlier_answers == []
+    assert [a.word for a in views_of(elsewhere, snapshot=SNAP_B).earlier_answers] == ["income"]
+
+
+def test_an_answer_given_before_the_snapshot_was_known_matches_by_the_file_its_run_read():
+    """A dataset stage answers before the case names a snapshot: the record has none, and the file
+    each run was started on decides."""
+    earlier = kept("income", run="run-1", snapshot=None)
+    files = {"run-1": SNAP_A, "run-now": SNAP_A}
+    views = views_of([earlier], snapshot=None, run_files=files)
+    assert [a.word for a in views.earlier_answers] == ["income"]
+    # positive control: the next run read another file, so nothing is offered
+    other = views_of([earlier], snapshot=None, run_files={"run-1": SNAP_A, "run-now": SNAP_B})
+    assert other.earlier_answers == []
+    # and without the file of the earlier run nothing is known
+    assert views_of([earlier], snapshot=None, run_files={"run-now": SNAP_A}).earlier_answers == []

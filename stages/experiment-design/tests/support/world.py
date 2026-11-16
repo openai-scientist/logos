@@ -321,6 +321,8 @@ class StubCtx:
         #: What the researcher answers a question with: ``by``, the chosen option id, the typed
         #: text and, as an optional fourth item, the params sent with the answer.
         self.reply: tuple[Any, ...] = ("researcher", "approve", "")
+        #: The activity events the run emitted: ``(type, payload)``.
+        self.events: list[tuple[str, dict[str, Any]]] = []
 
     def ask(
         self,
@@ -355,6 +357,11 @@ class StubCtx:
     def assume(self, question: str, options: list[str], default: str, reason: str) -> str:
         self.assumed.append((question, options, default, reason))
         return default
+
+    def emit(
+        self, activity_type: str, payload: dict[str, Any], summary: str | None = None, **_: Any
+    ) -> None:
+        self.events.append((activity_type, payload))
 
     def run_job_blocking(
         self, request: JobRequest, *, timeout_seconds: float, fresh: bool = False

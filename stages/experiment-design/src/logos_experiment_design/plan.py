@@ -124,6 +124,8 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
     }
     if unit := margin_unit(ws, hid):
         shown["sesoi_unit"] = unit
+    if rule.get("sesoi_carried"):
+        shown["sesoi_carried"] = rule["sesoi_carried"]
     if diagnosis is not None and not diagnosis.get("light") and rule["direction"] != "≈ 0":
         needed = limits_of(ws).min_power
         power = diagnosis["power"]

@@ -8,6 +8,7 @@ from typing import Any
 from logos_contract.actions import ActionType
 from logos_engine.harness import Actor, Workspace, current_workspace
 
+from logos_experiment_design import items
 from logos_experiment_design.tools import ACTIONS
 from logos_experiment_design.tools.estimands import DEFINE_ESTIMAND
 from logos_experiment_design.tools.family import CHANGE_FAMILY, SET_ADJUSTMENT, SET_COMPARISON
@@ -24,10 +25,14 @@ WORKBENCH_CHANGES = frozenset(
 
 
 def locked_guard(action: ActionType, args: dict[str, Any]) -> str | None:
-    """After the lock no action changes the plan."""
-    if action.name in PLAN_CHANGING and current_workspace().get("lock") is not None:
-        return LOCKED
-    return None
+    """After the lock no action changes the plan. A lock that no longer matches the plan it was
+    made for hands nothing to the next stage, so lock_plan may ask the researcher again."""
+    ws = current_workspace()
+    if action.name not in PLAN_CHANGING or ws.get("lock") is None:
+        return None
+    if action.name == LOCK_PLAN and not items.check_lock(ws).ok:
+        return None
+    return LOCKED
 
 
 def lock_guard(action: ActionType, args: dict[str, Any]) -> str | None:

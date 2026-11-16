@@ -81,3 +81,18 @@ def test_a_number_none_or_text_is_saved_as_json_the_store_can_write(ws, ctx):
     for name, value in (("kappa", 0.4), ("empty", None), ("flag", True), ("label", "x")):
         ws.put(name, value, Actor.agent)
         assert json.loads(encode(ctx.writes[f"{name}.v1.json"])) == value
+
+
+def test_an_object_reads_in_the_step_that_put_it_as_a_later_step_reloads_it(ws):
+    """A list built in the order of a mapping's keys must be the same in both steps."""
+    words = {"race": "before", "age": "before"}
+    ws.put("timing", {"words": words, "pair": ("a", "b")}, Actor.user)
+    held = ws.get("timing")
+    reloaded = json.loads(encode(held).decode())
+    assert list(held["words"]) == list(reloaded["words"]) == ["age", "race"]
+    assert held == reloaded and held["pair"] == ["a", "b"]
+    # the stored version shares nothing with the caller's object
+    words["sex"] = "before"
+    assert "sex" not in ws.get("timing")["words"]
+    # positive control: the caller's own mapping keeps the order it was written in
+    assert list(words) == ["race", "age", "sex"]

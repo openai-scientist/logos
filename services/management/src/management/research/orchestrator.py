@@ -34,9 +34,11 @@ from logos_contract import (
     paths,
 )
 from logos_contract.artifacts import (
+    ANSWER_KEPT,
     BLIND_END_ACCEPTED_PARAM,
     PRIOR_CONFIRMATIONS_PARAM,
     InfoTier,
+    KeptAnswer,
     Signal,
     SignalKind,
     SignalRefs,
@@ -128,6 +130,7 @@ from management.research.project_record import (
     QUESTION_KEYS,
     gate_question,
     record_decision,
+    record_kept_answer,
     record_stage_tests,
 )
 from management.research.reviews import validate_gate_action
@@ -804,6 +807,14 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
     elif event.type == "run.cancelled":
         transition(stage_run, "cancel")
         stage_run.phase = event.phase
+    elif event.type == f"{stage_run.engine_key}.{ANSWER_KEPT}":
+        try:  # the project record: what the researcher's answer settled, kept as it is given
+            async with db.begin_nested():
+                await record_kept_answer(
+                    db, run, stage_run, KeptAnswer.model_validate(event.payload)
+                )
+        except Exception:
+            logger.exception("kept answer of stage run %s failed", stage_run.id)
     await sync_run_status(db, run, stage=stage_run)
     if old_status != stage_run.status:
         append_run_event(db, run, stage_run, "stage.status_changed", {"status": stage_run.status})

@@ -273,6 +273,26 @@ async def test_the_same_columns_under_another_claim_key_are_told_under_this_runs
     assert told["remote|y|>0"] == 1 and "work setting|y|>0" not in told
 
 
+async def test_a_hypothesis_stage_accepted_in_the_same_transaction_gives_this_runs_key(world):
+    """Accepting the hypothesis stage starts the design stage before anything is written to the
+    database, so the design stage must still be told under the key of the set just accepted."""
+    harness, db, first, second, fakes = world
+    await unsealed_run(harness, db, first, plan=plan_on_columns("work setting|y|>0", "RemoteWork"))
+    await give_hypothesis_set(harness, db, second, "remote|y|>0", "remotework|jobsat")
+    stage = await db.scalar(
+        select(StageRun).where(
+            StageRun.research_run_id == second.id,
+            StageRun.engine_key == "hypothesis",
+            StageRun.status == "ACCEPTED",
+        )
+    )
+    stage.status = "COMPLETED"
+    await db.flush()
+    stage.status = "ACCEPTED"  # as accept_stage leaves it when it starts the next stage
+    told = {p.claim_key: p.count for p in await prior_unseals(db, harness.app.state, second)}
+    assert told["remote|y|>0"] == 1 and "work setting|y|>0" not in told
+
+
 async def test_other_columns_keep_the_key_of_the_earlier_run(world):
     harness, db, first, second, fakes = world
     await unsealed_run(harness, db, first, plan=plan_on_columns("work setting|y|>0", "OrgSize"))

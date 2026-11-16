@@ -11,6 +11,7 @@ from logos_contract import Inputs
 from logos_contract.artifacts import PROJECT_VIEWS, ProjectViews
 from sqlalchemy import select
 
+from management.datasets.models import DatasetVersion
 from management.infra.file_store import put_json
 from management.research.case import load
 from management.research.models import ProjectRecord, ResearchRun, RunArtifact, StageRun
@@ -36,15 +37,25 @@ async def build_project_views(db, app_state, run: ResearchRun) -> ProjectViews |
         ).all()
         if all(r.run_id == run.id for r in records):
             # a run reads its own work from the hand-off objects; only the tests it has already
-            # tried count, since a later stage of the run reads them as tried on the same rows
-            records = [r for r in records if r.kind == "test"]
+            # tried count, since a later stage of the run reads them as tried on the same rows,
+            # and the researcher's answers, since a stage run that starts again has lost them
+            records = [r for r in records if r.kind in ("test", "answer")]
             if not records:
                 return None
         settings = await load_platform_settings(db)
         problem = load(run).problem
+        files = {
+            str(run_id): sha
+            for run_id, sha in await db.execute(
+                select(ResearchRun.id, DatasetVersion.sha256)
+                .join(DatasetVersion, DatasetVersion.id == ResearchRun.dataset_version_id)
+                .where(ResearchRun.project_id == run.project_id)
+            )
+        }
         return build_views(
             records,
             run_id=str(run.id),
+            run_files=files,
             viewer_snapshot=snapshot_of(run),
             problem=problem.text if problem is not None else None,
             tokens_used=run.tokens_used,

@@ -98,6 +98,9 @@ async def prior_unseals(db, app_state, run: ResearchRun) -> list[PriorUnseal]:
     are listed by id; runs of other owners only add to a count."""
     if run.dataset_version_id is None:
         return []
+    # The stage before this one is accepted in the same transaction that starts this one, and the
+    # session writes nothing by itself: without this the run's own hypothesis set reads as absent.
+    await db.flush()
     version = await db.get(DatasetVersion, run.dataset_version_id)
     same_data = [DatasetVersion.sha256 == version.sha256]
     if version.content_sha256:

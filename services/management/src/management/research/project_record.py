@@ -19,7 +19,7 @@ from logos_contract import (
     EvidenceRecords,
 )
 from logos_contract import note_refusal as contract_note_refusal
-from logos_contract.artifacts import HypothesesArtifact
+from logos_contract.artifacts import HypothesesArtifact, KeptAnswer
 from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan, EvidenceBundle
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -512,6 +512,61 @@ def record_decision(db, run: ResearchRun, stage: StageRun, decision: StageDecisi
         )
 
 
+async def record_kept_answer(db, run: ResearchRun, stage: StageRun, kept: KeptAnswer) -> bool:
+    """What the newest answer at a gate of the stage run settled, as the stage read it: the
+    researcher's word about one column or role, kept from the moment it is given so that a later
+    stage run, in this run or the next, can offer it back. Only an answer the researcher gave is
+    kept: the answer of the PI or of code is not the researcher's. Returns True when a record was
+    added; the same answer sent again adds nothing."""
+    decision = await db.scalar(
+        select(StageDecision)
+        .where(StageDecision.stage_run_id == stage.id, StageDecision.action == "answer_gate")
+        .order_by(StageDecision.decided_at.desc(), StageDecision.id.desc())
+        .limit(1)
+    )
+    if decision is None or decision.actor != "user":
+        return False
+    added = await _add(
+        db,
+        _record(
+            run,
+            "answer",
+            {
+                "stage_key": stage.stage_key,
+                "status": decision.action,
+                "topic": kept.topic,
+                "column": kept.column,
+                "word": kept.word,
+                "text": kept.question,
+            },
+            stage_run_id=stage.id,
+            snapshot_sha256=snapshot_of(run),
+            observed_at=decision.decided_at,
+            source="researcher",
+            dedupe_key=f"kept:{decision.id}:{kept.topic}:{kept.column}"[:200],
+        ),
+    )
+    if added:
+        await db.flush()
+    return added
+
+
+async def _kept(db, run: ResearchRun, topic: str, column: str) -> bool:
+    """Whether a stage of the run kept a researcher's answer of ``topic`` about ``column``."""
+    rows = await db.scalars(
+        select(ProjectRecord).where(
+            ProjectRecord.run_id == run.id,
+            ProjectRecord.kind == "answer",
+            ProjectRecord.source == "researcher",
+            ProjectRecord.dedupe_key.like("kept:%"),
+        )
+    )
+    return any(
+        (r.payload or {}).get("topic") == topic and (r.payload or {}).get("column") == column
+        for r in rows.all()
+    )
+
+
 def _pair(hypothesis: dict[str, Any]) -> str | None:
     """The ``exposure|outcome`` columns of a plan hypothesis's program; None without both."""
     program = hypothesis.get("program") or {}
@@ -581,6 +636,14 @@ async def record_plan(db, app_state, run: ResearchRun, stage: StageRun) -> None:
         rule = hypothesis.get("decision_rule") or {}
         sesoi = rule.get("sesoi")
         stated = rule.get("sesoi_source_kind") == "researcher"
+        if stated and (
+            rule.get("sesoi_carried")
+            or (pair is not None and await _kept(db, run, MARGIN_TOPIC, pair))
+        ):
+            # the stage kept the answer as it was given, with its question and the units typed,
+            # or used an answer the project already holds; the plan's value may be converted (a
+            # log odds ratio for a share), so it would only hide that answer under a new one
+            continue
         if stated and isinstance(sesoi, int | float) and not isinstance(sesoi, bool):
             await _add(
                 db,
