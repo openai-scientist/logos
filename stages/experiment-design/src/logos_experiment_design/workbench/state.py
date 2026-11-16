@@ -19,11 +19,21 @@ FIRST_ANSWERS = "first_answers"
 #: The families each hypothesis may use, each with the state of its second path.
 MENU = "family_menu"
 
+#: The two labels of each binary outcome, the more frequent first, and the label that counts as
+#: the event for each hypothesis: a family of an event (logistic regression) needs one.
+EVENT_OPTIONS = "event_options"
+EVENTS = "event_levels"
+EVENT_NOT_CHOSEN = "event_level_not_chosen"
+#: Families of an event: on the menu only when the outcome has two labels, one of them the event.
+NEEDS_EVENT = frozenset({"logistic_regression"})
+
 #: Gap kinds of a reviewer's open finding and of the first answer that has no rows to read.
 REVIEW_FINDING_OPEN = "review_finding_open"
 NO_EXPLORATION_ROWS = "no_exploration_rows"
 FAMILY_NOT_CHOSEN = "family_not_chosen"
 READY_TO_LOCK = "ready_to_lock_plan"
+#: The researcher was not asked which columns came before the exposure.
+TIMING_NOT_ASKED = "timing_not_asked"
 
 
 def on(ws: Workspace) -> bool:
@@ -43,6 +53,8 @@ def add_gap(ws: Workspace, kind: str, field: str, text: str) -> None:
 
 def drop_gaps(ws: Workspace, kind: str, field: str | None = None) -> None:
     """Remove the gaps of ``kind`` (of one field when named): the part they name got made."""
-    kept = [g for g in gaps_of(ws) if g["kind"] != kind or (field is not None and g["field"] != field)]
+    kept = [
+        g for g in gaps_of(ws) if g["kind"] != kind or (field is not None and g["field"] != field)
+    ]
     if len(kept) != len(gaps_of(ws)):
         ws.put(GAPS, kept, Actor.code)

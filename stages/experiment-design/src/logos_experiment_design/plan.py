@@ -196,7 +196,9 @@ def _workbench_entry(ws: Workspace, hid: str) -> dict[str, Any]:
     if not workbench.on(ws):
         return {}
     family = (mapping(ws, "programs").get(hid) or {}).get("family")
-    menu = next((o for o in (ws.get(workbench.MENU) or {}).get(hid, []) if o["family"] == family), None)
+    menu = next(
+        (o for o in (ws.get(workbench.MENU) or {}).get(hid, []) if o["family"] == family), None
+    )
     answer = (ws.get(workbench.FIRST_ANSWERS) or {}).get(hid)
     return {
         "workbench": True,

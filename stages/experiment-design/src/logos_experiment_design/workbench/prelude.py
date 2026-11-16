@@ -15,11 +15,33 @@ from logos_experiment_design.workbench.prompt import WORKBENCH_PROMPT
 
 #: The parts the contract of the repair mode makes before the lock and the workbench does not.
 NOT_DONE = (
-    ("robustness_not_done", "robustness", "no robustness fork, negative control or sensitivity analysis was made before the lock"),
-    ("diagnosis_not_done", "design_diagnosis", "the diagnosis is light: the twin and the golden output exist, and power, false positives, coverage and bias were not measured"),
-    ("premortem_not_done", "premortem", "the researcher was not asked what could explain a result opposite to the prediction"),
-    ("tiers_not_done", "tiers", "the covariate set was not locked in a tier and no rehearsal on a shuffled exposure was run"),
-    ("forecasts_not_done", "forecasts", "no forecast of the verdicts was recorded before the lock"),
+    (
+        "robustness_not_done",
+        "robustness",
+        "no robustness fork, negative control or sensitivity analysis was made before the lock",
+    ),
+    (
+        "diagnosis_not_done",
+        "design_diagnosis",
+        "the diagnosis is light: the twin and the golden output exist, and power, false positives, "
+        "coverage and bias were not measured",
+    ),
+    (
+        "premortem_not_done",
+        "premortem",
+        "the researcher was not asked what could explain a result opposite to the prediction",
+    ),
+    (
+        "tiers_not_done",
+        "tiers",
+        "the covariate set was not locked in a tier and no rehearsal on a shuffled exposure "
+        "was run",
+    ),
+    (
+        "forecasts_not_done",
+        "forecasts",
+        "no forecast of the verdicts was recorded before the lock",
+    ),
 )
 
 
@@ -30,4 +52,11 @@ def prelude_workbench(ctx: RunContext, ws: Workspace) -> None:
     build.build_all(ctx, ws, chosen)
     for kind, field, text in NOT_DONE:
         state.add_gap(ws, kind, field, f"{field}: {text}")
+    state.add_gap(
+        ws,
+        state.TIMING_NOT_ASKED,
+        "timing",
+        "timing: the researcher was not asked which columns came before the exposure, so the "
+        "design adjusts only for the columns the timeline already places before it",
+    )
     ws.put(state.KEY, {"on": True, "families": chosen}, Actor.code)

@@ -18,7 +18,10 @@ from tests.support import world
 
 SETTINGS = {**world.FAST, "mode": "workbench"}
 POLICY = {"presets": {"experiment_design": "autopilot"}, "presence": "present"}
-SAID = "It compares remote and in-person developers on what they reported, so it says nothing about why."
+SAID = (
+    "It compares remote and in-person developers on what they reported, "
+    "so it says nothing about why."
+)
 PICK = {"H1": "linear_regression", "H2": "linear_regression", "H3": "linear_regression"}
 SPLIT = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
 
@@ -28,7 +31,23 @@ class WorkbenchModel(ScriptedModel):
 
     def __init__(self, script: dict[str, Any] | None = None) -> None:
         super().__init__()
-        self.script = script or {"lock": [[turn(("lock_plan", {"explanation": "The design adjusts for background columns and compares two groups."}))]]}
+        self.script = script or {
+            "lock": [
+                [
+                    turn(
+                        (
+                            "lock_plan",
+                            {
+                                "explanation": (
+                                    "The design adjusts for background columns "
+                                    "and compares two groups."
+                                )
+                            },
+                        )
+                    )
+                ]
+            ]
+        }
         self.family_calls = 0
 
     def complete(self, messages, tools, **kwargs):
@@ -66,9 +85,17 @@ async def _run(tmp_path: Path, model: WorkbenchModel, said: str = SAID):
             if state["phase"] == "awaiting_researcher":
                 prompt = state["open_gate"]["prompt"]
                 prompts.append(prompt)
-                extra = {"text": said} if said and "teach-back" not in prompt and "one sentence" in prompt else {}
+                extra = (
+                    {"text": said}
+                    if said and "teach-back" not in prompt and "one sentence" in prompt
+                    else {}
+                )
                 answered = await h.answer(
-                    run, state["open_gate"]["gate_id"], action="answer", option_id="approve", **extra
+                    run,
+                    state["open_gate"]["gate_id"],
+                    action="answer",
+                    option_id="approve",
+                    **extra,
                 )
                 assert answered.status_code == 200, answered.text
             await asyncio.sleep(0.02)
@@ -95,7 +122,13 @@ async def test_a_workbench_run_locks_with_a_teach_back_and_names_what_it_did_not
     assert lock.teach_back == SAID and lock.teach_back_by == "researcher"
     plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
     kinds = {g["kind"] for g in plan.open_gaps}
-    assert {"robustness_not_done", "diagnosis_not_done", "premortem_not_done", "tiers_not_done", "forecasts_not_done"} <= kinds
+    assert {
+        "robustness_not_done",
+        "diagnosis_not_done",
+        "premortem_not_done",
+        "tiers_not_done",
+        "forecasts_not_done",
+    } <= kinds
     sap = files["sap.md"][1].decode()
     assert "## Chưa làm trước lock" in sap and "exploration" in sap
     assert all(h["first_answer"]["label"] == "exploration" for h in plan.hypotheses)

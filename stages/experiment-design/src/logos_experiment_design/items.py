@@ -465,9 +465,10 @@ WORKBENCH_ITEMS = ("estimands", "protocols", "adjustment", "programs")
 
 
 def workbench_problems(ws: Workspace) -> dict[str, list[str]]:
-    """What is wrong with the design code built, by item: each hypothesis has an estimand, a protocol
-    (a causal claim a diagram), a program the registry accepts for the columns, and a golden output
-    on the twin. These checks block the lock; the parts the workbench does not make do not."""
+    """What is wrong with the design code built, by item: each hypothesis has an estimand, a
+    protocol (a causal claim a diagram), a program the registry accepts for the columns, and a
+    golden output on the twin. These checks block the lock; the parts the workbench does not make
+    do not."""
     found: dict[str, list[str]] = {key: [] for key in WORKBENCH_ITEMS}
     for h in hypotheses_of(ws):
         hid = h["id"]
@@ -652,7 +653,11 @@ def unmet(ws: Workspace) -> list[str]:
     of this stage can set (the dataset stage left the harmonisation empty) is secondary to the
     plan: it stays a gap and does not hold the lock."""
     if workbench.on(ws):
-        return [f"{key}: {first}" for key, found in workbench_problems(ws).items() for first in found[:1]]
+        return [
+            f"{key}: {first}"
+            for key, found in workbench_problems(ws).items()
+            for first in found[:1]
+        ]
     reasons = []
     for item in CONTRACT:
         if item.key == "lock" or (item.key == "external_validation" and unharmonised(ws)):

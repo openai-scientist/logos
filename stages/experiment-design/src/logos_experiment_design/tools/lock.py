@@ -420,6 +420,8 @@ def lock_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             LOCK_PLAN,
-            describe=lambda args: lock_question_words(current_workspace(), args.explanation),
+            describe=lambda args: lock_question_words(
+                current_workspace(), getattr(args, "explanation", "") or ""
+            ),
         )
     ]

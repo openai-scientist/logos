@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from logos_experiment_design.tools.common import refuse, unknown_hypothesis
 from logos_experiment_design.workbench import build, state
-from logos_experiment_design.workspace import hypothesis_of
+from logos_experiment_design.workspace import hypothesis_of, mapping
 
 CHANGE_FAMILY = ActionType(
     name="experiment_design.change_family", group=ActionGroup.object_drafting
@@ -30,7 +30,9 @@ class FamilyArgs(BaseModel):
 def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
     ws = current_workspace()
     if not state.on(ws):
-        return refuse("this run is not a workbench run: the agent repairs the plan with set_program")
+        return refuse(
+            "this run is not a workbench run: the agent repairs the plan with set_program"
+        )
     if reason := unknown_hypothesis(ws, args.hypothesis_id):
         return refuse(reason)
     hid = args.hypothesis_id
@@ -40,10 +42,14 @@ def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
         return refuse(f"{args.family} is not on the menu of {hid}; the menu is {listed or 'empty'}")
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
+    # the columns the researcher placed before the exposure stay in the adjustment
+    kept = tuple((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
     build.clear(ws, hid)
-    build.build_hypothesis(ctx, ws, hypothesis, args.family)
+    build.build_hypothesis(ctx, ws, hypothesis, args.family, kept)
     held = dict(ws.get(state.KEY) or {})
-    ws.put(state.KEY, {**held, "families": {**held.get("families", {}), hid: args.family}}, Actor.code)
+    ws.put(
+        state.KEY, {**held, "families": {**held.get("families", {}), hid: args.family}}, Actor.code
+    )
     answer = (ws.get(state.FIRST_ANSWERS) or {}).get(hid)
     chosen = next(o for o in menu if o["family"] == args.family)
     return {
@@ -52,7 +58,11 @@ def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
         "family": args.family,
         "second_path": chosen["second_path"],
         "first_answer": answer,
-        "gaps": [g["text"] for g in state.gaps_of(ws) if g["field"] == hid or g["field"].startswith(f"{hid}.")],
+        "gaps": [
+            g["text"]
+            for g in state.gaps_of(ws)
+            if g["field"] == hid or g["field"].startswith(f"{hid}.")
+        ],
     }
 
 

@@ -186,6 +186,20 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="If you leave it out, the plan carries no reasons of yours. The results are then "
         "read without them, and nothing else changes.",
     ),
+    "experiment_design.change_family": Checkpoint(
+        idea=(
+            "A family is the statistical method that turns the two columns into one effect. "
+            "Different families answer the same question in different units."
+        ),
+        decides="Change the family of one hypothesis to another family of its menu.",
+        why="The family fixes what the effect means and whether a second, independent "
+        "computation checks it.",
+        if_approved="Code builds the design and the first answer of that hypothesis again with "
+        "the new family.",
+        risk="A family whose second computation is missing gives a number computed once, which "
+        "cannot support a claim.",
+        otherwise="The family stays as it is and nothing else changes.",
+    ),
     "experiment_design.lock_plan": Checkpoint(
         idea=(
             "Preregistration means fixing the plan and the analysis before the results are "

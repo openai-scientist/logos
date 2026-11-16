@@ -109,7 +109,9 @@ def test_a_table_with_no_split_has_no_first_answer_and_a_named_gap(tmp_path):
 
 
 def test_a_split_with_no_exploration_fraction_gives_the_same_gap(tmp_path):
-    _, ws, _ = _built(tmp_path, snapshot=_snapshot(None))  # the world's split: confirmation, reserve
+    _, ws, _ = _built(
+        tmp_path, snapshot=_snapshot(None)
+    )  # the world's split: confirmation, reserve
     assert state.NO_EXPLORATION_ROWS in _gap_kinds(ws, "H1")
     assert lock_refusal(ws) is None
 
@@ -147,10 +149,21 @@ def test_no_pick_takes_the_first_family_and_records_the_gap(tmp_path):
 
 def test_a_family_computed_once_can_be_picked_and_the_sap_says_so(tmp_path):
     _, ws, _ = _built(tmp_path / "menu")
-    once = [o["family"] for h in ws.get(state.MENU).values() for o in h if o["second_path"] == "computed_once"]
+    once = [
+        o["family"]
+        for h in ws.get(state.MENU).values()
+        for o in h
+        if o["second_path"] == "computed_once"
+    ]
     assert once, "no menu holds a family the recompute package does not cover"
-    hid = next(h for h, opts in ws.get(state.MENU).items() if any(o["second_path"] == "computed_once" for o in opts))
-    family = next(o["family"] for o in ws.get(state.MENU)[hid] if o["second_path"] == "computed_once")
+    hid = next(
+        h
+        for h, opts in ws.get(state.MENU).items()
+        if any(o["second_path"] == "computed_once" for o in opts)
+    )
+    family = next(
+        o["family"] for o in ws.get(state.MENU)[hid] if o["second_path"] == "computed_once"
+    )
     pick = {h: ws.get(state.MENU)[h][0]["family"] for h in ws.get(state.MENU)} | {hid: family}
     _, built, _ = _built(tmp_path / "pick", pick=pick)
     assert built.get("programs")[hid]["family"] == family

@@ -1492,6 +1492,7 @@ BOUNDARIES = (
     Boundary("premortem", "derive", "workspace:premortem_of"),
     # Code writes every entry from the settings; the agent passes no text into the tree.
     Boundary("if_then", "derive", "if_then:build"),
+    Boundary("open_gaps", "derive", "workbench.state:gaps_of"),
     Boundary("set_aside", "derive", "plan:assemble"),
     Boundary("set_aside", "check", "tools.aside:aside_problem"),
     Boundary("hypotheses.claim_type", "derive", "plan:_hypothesis"),

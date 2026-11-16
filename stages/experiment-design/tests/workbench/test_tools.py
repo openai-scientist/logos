@@ -30,7 +30,9 @@ def test_change_family_rebuilds_the_hypothesis_and_its_first_answer(tmp_path):
     assert result["ok"] and result["family"] == family, result
     assert result["second_path"] in ("covered", "computed_once")
     assert ws.get("programs")[hid]["family"] == family != before
-    assert state.FAMILY_NOT_CHOSEN not in {g["kind"] for g in state.gaps_of(ws) if g["field"] == hid}
+    assert state.FAMILY_NOT_CHOSEN not in {
+        g["kind"] for g in state.gaps_of(ws) if g["field"] == hid
+    }
     assert ws.get(state.FIRST_ANSWERS)[hid]["label"] == "exploration"
     assert ws.get(state.KEY)["families"][hid] == family
 
@@ -50,7 +52,9 @@ def test_change_family_is_refused_outside_a_workbench_run(tmp_path):
 
 def test_the_guard_leaves_the_repair_tools_to_the_repair_mode(tmp_path):
     ctx, ws, _ = _built(tmp_path)
-    set_program = ActionType(name="experiment_design.set_program", group=ActionGroup.object_drafting)
+    set_program = ActionType(
+        name="experiment_design.set_program", group=ActionGroup.object_drafting
+    )
     with bound_workspace(ws):
         assert "change_family" in workbench_guard(set_program, {})
         assert workbench_guard(LOCK_PLAN_ACTION, {"explanation": "plain words only"}) is None

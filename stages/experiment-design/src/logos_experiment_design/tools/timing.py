@@ -560,7 +560,20 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
             exposure, outcome = _variables_of_claim(ws, hid, hypothesis)
             dag = {**dag, "limitations": limitations(ws, hid, dag, exposure, outcome)}
             put(ws, "dags", {**mapping(ws, "dags"), hid: dag})
+    _rebuild_workbench(ctx, ws)
     return {"ok": True, "status": RESEARCHER if by_researcher else NOT_CONFIRMED}
+
+
+def _rebuild_workbench(ctx: RunContext, ws: Workspace) -> None:
+    """In a workbench run code builds every design again once the timing is recorded, so the
+    program, its golden output and the first answer adjust for the columns the researcher placed
+    before the exposure."""
+    from logos_experiment_design.workbench import build
+    from logos_experiment_design.workbench import state as workbench
+
+    if workbench.on(ws):
+        build.rebuild_after_timing(ctx, ws)
+        workbench.drop_gaps(ws, workbench.TIMING_NOT_ASKED)
 
 
 def timing_tools() -> list[HarnessTool]:

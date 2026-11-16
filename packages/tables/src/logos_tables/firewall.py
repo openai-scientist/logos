@@ -144,7 +144,7 @@ TABLE_WORDS = frozenset(
         "marginals", "balance", "smd", "arms", "covariates", "imbalanced", "threshold",
         "empty_cells", "thin_cells", "sparsity", "missing_by", "spread", "reliability", "alpha",
         "alpha_if_dropped", "items",
-        "estimate", "metric", "n_used",
+        "metric", "n_used",
         "a12_minus_half", "cramers_v", "difference_of_proportions", "epsilon_squared",
         "eta_squared", "likelihood_ratio", "linear_coefficient", "log_discordant_ratio",
         "log_odds_ratio", "mean_difference", "pearson_r", "spearman_rho",

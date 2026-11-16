@@ -45,12 +45,15 @@ def workbench_guard(action: ActionType, args: dict[str, Any]) -> str | None:
             "the explanation holds a digit: say it in words and leave every number to the objects "
             "of the plan, then call lock_plan again"
         )
-    if action.name in PLAN_CHANGING and action.name not in (CHANGE_FAMILY.name, LOCK_PLAN):
-        if action.group.value != "read_compute":
-            return (
-                "code built the design of this run: change a family with change_family, read the "
-                "rest, and call lock_plan when the researcher is ready"
-            )
+    if (
+        action.name in PLAN_CHANGING
+        and action.name not in (CHANGE_FAMILY.name, LOCK_PLAN)
+        and action.group.value != "read_compute"
+    ):
+        return (
+            "code built the design of this run: change a family with change_family, read the "
+            "rest, and call lock_plan when the researcher is ready"
+        )
     return None
 
 

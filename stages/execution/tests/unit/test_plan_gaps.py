@@ -8,7 +8,11 @@ from logos_execution.report.bundle import _plan_gaps
 def test_each_gap_of_the_plan_is_an_entry_of_the_bundle():
     plan = SimpleNamespace(
         open_gaps=[
-            {"kind": "review_finding_open", "field": "plan.hypotheses", "text": "the estimand differs"},
+            {
+                "kind": "review_finding_open",
+                "field": "plan.hypotheses",
+                "text": "the estimand differs",
+            },
             {"kind": "robustness_not_done", "field": "robustness", "text": "no fork was made"},
         ]
     )

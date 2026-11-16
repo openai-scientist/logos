@@ -170,7 +170,7 @@ def unplaced_problems(ws: Workspace) -> list[str]:
     """A hypothesis whose exposure is related to a column the timeline does not place must use a
     family that adjusts, even when no covariate makes its family adjust. When no family that
     adjusts fits its variables the program passes, and the plan says it is not adjusted."""
-    adjusting ={f.value for f in ADJUSTING}
+    adjusting = {f.value for f in ADJUSTING}
     found = []
     for h in hypotheses_of(ws):
         program = mapping(ws, "programs").get(h["id"])
