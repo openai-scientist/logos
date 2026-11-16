@@ -50,7 +50,7 @@ def _hypothesis(b: StoryBuilder, h: dict[str, Any], diagnosis: dict[str, Any] | 
         b.figure("dag", {"hypothesis": hid, "dag": h["dag"]}, f"Causal diagram of {name}")
 
     rule = h.get("decision_rule") or {}
-    if rule:
+    if rule and rule.get("sesoi") is not None:
         margin = b.fact(f"{p}.margin", rule["sesoi"], source, unit=rule.get("sesoi_unit", ""))
         b.fact(f"{p}.margin_source", rule["sesoi_source"], source)
         b.fact(f"{p}.margin_source_kind", rule["sesoi_source_kind"], source)

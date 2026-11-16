@@ -186,6 +186,20 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="If you leave it out, the plan carries no reasons of yours. The results are then "
         "read without them, and nothing else changes.",
     ),
+    "experiment_design.ask_margin": Checkpoint(
+        idea=(
+            "A difference can be real and still too small to matter. The smallest effect of "
+            "interest is the size below which a reader would not act (Lakens, 2017)."
+        ),
+        decides="Say the smallest effect of one hypothesis that would matter.",
+        why="The data cannot say what size matters. Only you can, and the result is read "
+        "against that size.",
+        if_approved="Code writes the decision rule with your value and builds the design of "
+        "that hypothesis again.",
+        risk="A value picked to get a result makes the verdict meaningless. Without a value the "
+        "result says a direction only.",
+        otherwise="The plan says no smallest effect that matters was set.",
+    ),
     "experiment_design.change_family": Checkpoint(
         idea=(
             "A family is the statistical method that turns the two columns into one effect. "

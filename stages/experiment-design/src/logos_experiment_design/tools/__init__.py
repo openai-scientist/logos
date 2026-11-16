@@ -12,6 +12,7 @@ from logos_experiment_design.tools.family import CHANGE_FAMILY, family_tools
 from logos_experiment_design.tools.forecast import RECORD_FORECASTS, forecast_tools
 from logos_experiment_design.tools.levels import SHOW_LEVELS, VARIABLE_ROWS, levels_tools
 from logos_experiment_design.tools.lock import lock_tools
+from logos_experiment_design.tools.margin import ASK_MARGIN, margin_tools
 from logos_experiment_design.tools.premortem import RECORD_PREMORTEM, premortem_tools
 from logos_experiment_design.tools.prior import RECORD_PRIOR_KNOWLEDGE, prior_tools
 from logos_experiment_design.tools.program import SET_PROGRAM, program_tools
@@ -54,6 +55,7 @@ ACTIONS = {
         REHEARSE,
         CHOOSE_MODEL_FORM,
         CHANGE_FAMILY,
+        ASK_MARGIN,
     )
 }
 
@@ -78,5 +80,6 @@ def design_tools() -> list[HarnessTool]:
         *premortem_tools(),
         *tier_tools(),
         *family_tools(),
+        *margin_tools(),
         *lock_tools(),
     ]

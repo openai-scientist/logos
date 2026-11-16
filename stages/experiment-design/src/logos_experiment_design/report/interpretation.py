@@ -93,6 +93,89 @@ def _equivalence_rows(
     ]
 
 
+def _no_margin_rows(
+    hid: str, lead: str, exploratory: bool, direction: str, adjusted: str
+) -> list[dict[str, Any]]:
+    """The table of a hypothesis whose plan sets no smallest effect that matters. The test can
+    say a direction and nothing about size, so ``trivial`` and ``equivalent`` never hold, and the
+    supported row says that it does not show an effect large enough to matter."""
+    estimate, interval, p_value = _ref(hid, "estimate"), _ref(hid, "interval"), _ref(hid, "p_value")
+    predicted = {"> 0": "positive", "< 0": "negative"}.get(direction, "either")
+    opposite = {"positive": "negative", "negative": "positive"}.get(predicted)
+    sign_clause = (
+        f"the sign is {predicted} as predicted"
+        if opposite
+        else "the hypothesis predicts a difference of either sign"
+    )
+    no_margin = (
+        " The plan set no smallest effect that matters, so this says the direction and not "
+        "whether the difference is large enough to matter."
+    )
+    never = {"never": True}
+    not_applicable = (
+        f"{lead}This verdict does not apply: the plan set no smallest effect that matters, so no "
+        "difference can be called smaller than it."
+    )
+    contradicted: dict[str, Any] = (
+        {
+            "verdict": "contradicted",
+            "condition": {"p_below_adjusted_alpha": True, "sign": "opposite"},
+            "statement": (
+                f"{lead}The data contradict the hypothesis: the estimate is {estimate} with "
+                f"interval {interval}, the p value is {p_value}, below the adjusted level, and "
+                f"the sign is {opposite} while the hypothesis predicted a {predicted} sign."
+                f"{adjusted}{no_margin}"
+            ),
+        }
+        if opposite
+        else {
+            "verdict": "contradicted",
+            "condition": never,
+            "statement": (
+                f"{lead}This verdict does not apply: the hypothesis predicts a difference of "
+                "either sign, so no sign can contradict it."
+            ),
+        }
+    )
+    contradicted["next_step"] = _NEXT_STEP["contradicted"].value
+    return [
+        {
+            "verdict": "supported",
+            "condition": {"p_below_adjusted_alpha": True, "sign": "predicted"},
+            "statement": (
+                f"{lead}The data support the direction of the hypothesis: the estimate is "
+                f"{estimate} with interval {interval}, the p value is {p_value}, below the "
+                f"adjusted level, and {sign_clause}.{adjusted}{no_margin}"
+            ),
+            "next_step": (NextStepKind.replicate if exploratory else _NEXT_STEP["supported"]).value,
+        },
+        {
+            "verdict": "trivial",
+            "condition": never,
+            "statement": not_applicable,
+            "next_step": _NEXT_STEP["trivial"].value,
+        },
+        contradicted,
+        {
+            "verdict": "equivalent",
+            "condition": never,
+            "statement": not_applicable,
+            "next_step": _NEXT_STEP["equivalent"].value,
+        },
+        {
+            "verdict": "inconclusive",
+            "condition": {"otherwise": True},
+            "statement": (
+                f"{lead}The data do not settle the question: the estimate is {estimate} with "
+                f"interval {interval} and the p value is {p_value}, not below the adjusted "
+                f"level.{no_margin}"
+            ),
+            "next_step": _NEXT_STEP["inconclusive"].value,
+        },
+        _not_computed(lead),
+    ]
+
+
 def _not_computed(lead: str) -> dict[str, Any]:
     return {
         "verdict": "not_computed",
@@ -139,6 +222,8 @@ def interpretation(
         if rule.get("sesoi_source_kind") == "convention"
         else ""
     )
+    if rule.get("sesoi") is None:
+        return _no_margin_rows(hid, lead, exploratory, direction, adjusted)
     if direction == "≈ 0":
         return _equivalence_rows(hid, lead, exploratory, margin_kind, thing)
     predicted = {"> 0": "positive", "< 0": "negative"}.get(direction, "either")

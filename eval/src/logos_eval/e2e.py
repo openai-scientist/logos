@@ -67,6 +67,8 @@ SCRIPTED_LOCK_TEACH_BACK = (
 #: answer column by column, and the start of each line that lists a column.
 TIMING_WORDS = ("have changed each of these columns?", "come before its outcome?")
 TIMING_OPTION = "answer"
+#: The opening of the question that asks the smallest effect of one hypothesis that matters.
+MARGIN_WORDS = "For {hid}: what is the smallest"
 TIMING_LINE = re.compile(r"^- (\S+?)(?: \(|:)", re.MULTILINE)
 #: The decision words of the question that asks for the student's claim, and its option to state.
 STATE_CLAIM_WORDS = "State the claim you want tested"
@@ -293,6 +295,7 @@ def decide(
     dissent: set[str] | None = None,
     claim: dict[str, str] | None = None,
     timing: dict[str, str] | None = None,
+    margins: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """The answer to an open gate and the rule that gave it. A review gate is approved. The pinned
     selection and lock questions are approved: the question offers approve or reject on the
@@ -329,6 +332,12 @@ def decide(
             return (
                 {"action": "answer", "option_id": TIMING_OPTION, "params": known},
                 "timing: the script places the columns it was given, not a student",
+            )
+    for hid, value in (margins or {}).items():
+        if MARGIN_WORDS.format(hid=hid) in prompt and "other" in options:
+            return (
+                {"action": "answer", "option_id": "other", "text": value},
+                "margin: the script types the value it was given, not a student",
             )
     # the question opens with the decision words; an approval gate names the action instead
     if (LOCK_PLAN in prompt or DISSENT["lock"][0] in prompt) and "approve" in options:
@@ -378,6 +387,8 @@ class Config:
     #: The claim of the student (outcome, exposure, direction) that answers the claim question.
     claim: dict[str, str] | None = None
     timing: dict[str, str] | None = None
+    #: The smallest effect that matters the scripted researcher types, by hypothesis id.
+    margins: dict[str, str] | None = None
     #: The interaction mode of the run: ``auto`` lets the Platform route signals into loops.
     mode: str = "light"
 
@@ -558,7 +569,7 @@ def drive(
             sid, key = stage["stage_run_id"], stage["stage_key"]
             gate = stage.get("open_gate")
             if gate and (sid, gate["gate_id"]) not in answered:
-                body, rule = decide(gate, dissent, config.claim, config.timing)
+                body, rule = decide(gate, dissent, config.claim, config.timing, config.margins)
                 platform.answer_gate(project_id, run_id, sid, gate["gate_id"], body)
                 answered.add((sid, gate["gate_id"]))
                 record.answers.append(
@@ -743,6 +754,14 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "changed or unknown; a column not given keeps the question's default",
     )
     parser.add_argument(
+        "--margin",
+        action="append",
+        default=[],
+        metavar="HYPOTHESIS=VALUE",
+        help="the smallest effect that matters the scripted researcher types for one hypothesis, "
+        "in the units its question names; without it the question keeps its default",
+    )
+    parser.add_argument(
         "--engine-setting",
         nargs=2,
         action="append",
@@ -787,6 +806,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         dissent=args.dissent,
         claim=claim,
         timing=dict(item.split("=", 1) for item in args.timing) or None,
+        margins=dict(item.split("=", 1) for item in args.margin) or None,
         mode=args.mode,
     )
     record = Record()

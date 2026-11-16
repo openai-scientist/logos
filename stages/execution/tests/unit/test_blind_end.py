@@ -144,3 +144,20 @@ def test_differential_missingness_only_warns_and_the_run_goes_on(w, monkeypatch)
         "warning before the unseal: H2-main misses cells in the exposure arms at rates that "
         "differ by at least 10%"
     ]
+
+
+def test_a_locked_plan_that_cannot_be_judged_keeps_the_results_sealed(w):
+    from logos_engine.harness import Actor
+
+    from logos_execution.report.judge import unjudgeable
+    from logos_execution.workspace import plan_of
+
+    _, ws = world.prepared(w)
+    plan = ws.get("plan")
+    assert unjudgeable(plan_of(ws)) == [] and unseal_refusal(ws) is None
+    first, *rest = plan["hypotheses"]
+    bare = {**first, "decision_rule": {}, "interpretation": []}
+    ws.put("plan", {**plan, "hypotheses": [bare, *rest]}, Actor.code)
+    reason = unseal_refusal(ws)
+    assert "cannot be judged, so the results stay sealed" in reason
+    assert f"{first['id']} has no test level (alpha) and no interpretation table" in reason

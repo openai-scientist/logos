@@ -226,6 +226,14 @@ def _decision_lines(item: dict[str, Any]) -> list[str]:
             "result is shown as an estimate with its interval and cannot be read against a "
             "practical threshold."
         ]
+    if rule.get("sesoi") is None:
+        return [
+            f"- Alpha: {fmt(rule.get('alpha'))}",
+            "- SESOI: none. No smallest effect that matters was set before the lock, so the "
+            "result is judged on its direction and cannot be read against a practical threshold.",
+            f"- Direction: {fmt(rule.get('direction'))}",
+            f"- Metric: {fmt(rule.get('metric'))}",
+        ]
     return [
         f"- Alpha: {fmt(rule.get('alpha'))}",
         f"- SESOI: {fmt(rule.get('sesoi'))} ({fmt(rule.get('sesoi_source'))})",

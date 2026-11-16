@@ -34,6 +34,12 @@ FAMILY_NOT_CHOSEN = "family_not_chosen"
 READY_TO_LOCK = "ready_to_lock_plan"
 #: The researcher was not asked which columns came before the exposure.
 TIMING_NOT_ASKED = "timing_not_asked"
+#: The hypotheses whose researcher was asked the smallest effect that matters and stated none.
+MARGIN_NOT_KNOWN = "margin_not_known"
+
+
+def note_margin_not_known(ws: Workspace, hid: str) -> None:
+    ws.put(MARGIN_NOT_KNOWN, sorted({*(ws.get(MARGIN_NOT_KNOWN) or []), hid}), Actor.code)
 
 
 def on(ws: Workspace) -> bool:

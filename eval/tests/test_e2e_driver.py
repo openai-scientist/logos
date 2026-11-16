@@ -536,6 +536,26 @@ def test_e2e_margin_question_is_answered_no_value_in_mind_not_an_empty_typed_ans
     assert e2e.decide(timing)[0]["option_id"] == "other"  # other sealed questions keep the default
 
 
+def test_e2e_margin_given_to_the_script_is_typed_for_its_hypothesis_only() -> None:
+    def question(hid: str) -> dict[str, Any]:
+        return {
+            "kind": "question",
+            "options": [
+                {"option_id": "unknown", "label": "I do not know yet"},
+                {"option_id": "direction_only", "label": "Only the direction matters"},
+                {"option_id": "other", "label": "None of these: type the answer"},
+            ],
+            "default_option_id": "other",
+            "prompt": f"Decision: For {hid}: what is the smallest change in y worth acting on?",
+        }
+
+    body, rule = e2e.decide(question("H1"), margins={"H1": "0.5"})
+    assert body == {"action": "answer", "option_id": "other", "text": "0.5"}
+    assert "not a student" in rule
+    # a hypothesis the script was given no value for keeps the question's default
+    assert "text" not in e2e.decide(question("H2"), margins={"H1": "0.5"})[0]
+
+
 def _pinned(words: str) -> dict[str, Any]:
     return {
         "kind": "question",

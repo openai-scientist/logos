@@ -160,6 +160,24 @@ def _hypotheses(plan: AnalysisPlan) -> dict[str, dict[str, Any]]:
     return {h["id"]: h for h in plan.hypotheses}
 
 
+def unjudgeable(plan: AnalysisPlan) -> list[str]:
+    """Why the judge cannot read the plan, one sentence per hypothesis; empty when it can. A
+    hypothesis is judged by its test level and its interpretation table, so it needs both."""
+    found = []
+    for h in plan.hypotheses:
+        missing = [
+            name
+            for name, held in (
+                ("test level (alpha)", (h.get("decision_rule") or {}).get("alpha") is not None),
+                ("interpretation table", bool(h.get("interpretation"))),
+            )
+            if not held
+        ]
+        if missing:
+            found.append(f"{h['id']} has no {' and no '.join(missing)}")
+    return found
+
+
 #: The metrics that never take a negative value, so a predicted sign cannot be read on them.
 _NON_NEGATIVE = frozenset({"cramers_v", "eta_squared", "epsilon_squared", "likelihood_ratio"})
 #: The metric whose estimate is a test statistic: its interval is the statistic itself.

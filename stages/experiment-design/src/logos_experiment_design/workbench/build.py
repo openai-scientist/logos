@@ -235,24 +235,32 @@ def _dag(
 
 
 def _rule(ws: Workspace, h: dict[str, Any], option: dict[str, Any]) -> None:
-    """A decision rule only when the researcher already stated a smallest effect that matters; the
-    design does not invent one."""
+    """The decision rule of the hypothesis: its direction, and the smallest effect that matters
+    when the researcher stated one. The design does not invent a margin: without one the rule
+    still lets the result be judged on its direction, and the plan names the gap."""
     hid = h["id"]
     stated = (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi")
-    if not isinstance(stated, int | float) or stated <= 0:
+    has_margin = isinstance(stated, int | float) and stated > 0
+    if not has_margin:
         state.add_gap(
             ws,
             "sesoi_not_set",
             hid,
             f"{hid}: no smallest effect that matters was set, so the design has no power at it "
-            "and the result cannot be read against a practical threshold",
+            "and the result says a direction, not whether the difference matters",
         )
-        return
     direction = h.get("prediction") if h.get("prediction") in DIRECTIONS else "!= 0"
+    if not has_margin and direction == "≈ 0":
+        # a prediction of no effect beyond a margin cannot be tested without the margin
+        direction = "!= 0"
     rule = {
-        "sesoi": float(stated),
-        "sesoi_source_kind": "researcher",
-        "sesoi_source": "the value the researcher stated",
+        "sesoi": float(stated) if has_margin else None,
+        "sesoi_source_kind": "researcher" if has_margin else "not_stated",
+        "sesoi_source": (
+            "the value the researcher stated"
+            if has_margin
+            else "the researcher stated no smallest effect that matters"
+        ),
         "direction": direction,
         "label": "exploratory",
         "label_reason": "the design diagnosis holds no power: only the twin and the golden output",
@@ -496,11 +504,17 @@ def rebuild_after_timing(ctx: RunContext, ws: Workspace) -> None:
     """Build every design again once the researcher answered the timing question. The columns the
     answer put into a program stay in it, and a rival's column the timeline now places before the
     exposure joins the adjustment."""
-    chosen = (ws.get(state.KEY) or {}).get("families") or {}
     for h in hypotheses_of(ws):
-        hid = h["id"]
-        if hid not in chosen:
-            continue
-        kept = tuple((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
-        clear(ws, hid)
-        build_hypothesis(ctx, ws, h, chosen[hid], kept)
+        rebuild(ctx, ws, h)
+
+
+def rebuild(ctx: RunContext, ws: Workspace, h: dict[str, Any]) -> None:
+    """Build the design of one hypothesis again with its family and the columns already in its
+    program, after an answer of the researcher changed what the design rests on."""
+    hid = h["id"]
+    family = ((ws.get(state.KEY) or {}).get("families") or {}).get(hid)
+    if family is None:
+        return
+    kept = tuple((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
+    clear(ws, hid)
+    build_hypothesis(ctx, ws, h, family, kept)
