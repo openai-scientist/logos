@@ -40,9 +40,10 @@ from logos_engine.harness.calls import call, system_of
 from logos_engine.harness.rules import violations
 from pydantic import BaseModel, Field, ValidationError
 
-from logos_execution import programs
+from logos_execution import programs, rivals
 from logos_execution.report.claims import held_claim_of
 from logos_execution.report.dominance import CAUSAL_WORDS
+from logos_execution.report.rivals import finding, name_of
 from logos_execution.story import build_story
 from logos_execution.workspace import listing, mapping, plan_of, put
 
@@ -54,7 +55,7 @@ Kind = Literal[
 ]
 KINDS: tuple[str, ...] = get_args(Kind)
 Status = Literal["matched", "not_matched", "not_testable"]
-RESULT, FORK, FLAG, LIMIT, CARD = "result", "fork", "flag", "limit", "card"
+RESULT, FORK, FLAG, LIMIT, CARD, RIVAL = "result", "fork", "flag", "limit", "card", "rival"
 #: The most characters of the statement or the test of one explanation.
 MAX_CHARS = 400
 CAUSAL = "causal"
@@ -67,10 +68,12 @@ task you name the competing explanations of its result and the test that tells e
 others. The task gives, for each hypothesis, its statement, its claim type (the claim the locked
 plan lets the text state: the researcher's claim, or a lower one when the plan's ceiling holds it
 down), the verdict and the grade that code decided, the facts you may quote, and the records you
-may cite. The researcher may also have named reasons for a result opposite to the prediction: the
-task lists them as items. Answer by calling finish with readings (one for each hypothesis of the
-task) and premortem (one entry for each item of the task, or an empty list when the task has no
-items)."""
+may cite. A record of the kind rival is a rival explanation the plan named, with the test code ran
+against it after the unseal: when an explanation is that rival, cite the record and say what the
+test shows or why the rows cannot test it. The researcher may also have named reasons for a result
+opposite to the prediction: the task lists them as items. Answer by calling finish with readings
+(one for each hypothesis of the task) and premortem (one entry for each item of the task, or an
+empty list when the task has no items)."""
 
 #: The kinds of rule an answer can break: each problem of the check names the rule it breaks, so
 #: the rules the model reads and the check code runs are one list (``RULES``).
@@ -127,7 +130,8 @@ RULES = (
     ),
     HarnessRule(
         "An explanation has refs: one or more ids of the records of its own hypothesis in the "
-        "task (a result, a fork, a flag, a limit or a card), written exactly as given. Cite no "
+        "task (a result, a fork, a flag, a limit, a rival or a card), written exactly as given. "
+        "Cite no "
         "other id.",
         _kind_check(REFS),
         "cite only ids of the records of that hypothesis",
@@ -212,7 +216,8 @@ def mains(ws: Workspace) -> list[tuple[dict[str, Any], dict[str, Any]]]:
 def records_of(ws: Workspace) -> dict[str, dict[str, dict[str, str]]]:
     """The records a hypothesis may cite: its id to ``{kind, text}``. The results and forks are
     the programs of the plan that have a result; the flags are those code raised; the limits are
-    the reasons of the grade; the cards are the exploration candidates of the hypothesis."""
+    the reasons of the grade; the rivals are the tests code ran against each rival explanation of
+    the plan; the cards are the exploration candidates of the hypothesis."""
     plan, results = plan_of(ws), mapping(ws, "results")
     grades, flags = mapping(ws, "grades"), mapping(ws, "flags")
     found: dict[str, dict[str, dict[str, str]]] = {}
@@ -227,6 +232,12 @@ def records_of(ws: Workspace) -> dict[str, dict[str, dict[str, str]]]:
             own[f"{hid}.{name}"] = {"kind": FLAG, "text": f"code raised the flag {name}"}
         for i, reason in enumerate((grades.get(verdict["experiment_id"]) or {}).get("reasons", [])):
             own[f"{hid}.limit{i}"] = {"kind": LIMIT, "text": str(reason)}
+    for entry in listing(ws, rivals.KEY):
+        if entry["hypothesis_id"] in found:
+            found[entry["hypothesis_id"]][entry["id"]] = {
+                "kind": RIVAL,
+                "text": f"the rival {name_of(entry['rival'])}; its test: {finding(entry)}",
+            }
     for card in mapping(ws, "candidates").get("cards", []):
         if card.get("hypothesis_id") in found:
             found[card["hypothesis_id"]][card["id"]] = {

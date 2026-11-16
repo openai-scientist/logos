@@ -1,7 +1,7 @@
 """What code does once the Platform has released the results: check each result against its
 receipt, run the external validation, judge, flag, grade, compute the confounding E-value and the
-sensitivity block of each main verdict, and rerun every program for the replicator. No model text
-enters a number here."""
+sensitivity block of each main verdict, rerun every program for the replicator and test each rival
+explanation the plan names (``rivals.py``). No model text enters a number here."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from logos_contract.envelope import UnsealResult
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 
-from logos_execution import branches, handoff, investigation, names, programs
+from logos_execution import branches, handoff, investigation, names, programs, rivals
 from logos_execution.data.controls import control_problem
 from logos_execution.data.missingness import limitation_of
 from logos_execution.data.results import program_result
@@ -582,6 +582,8 @@ def derive(ctx: RunContext, ws: Workspace) -> None:
     label_not_fresh(ctx, ws)
     if ws.get("replicator") is None:
         rerun(ctx, ws)
+    if ws.get(rivals.KEY) is None:
+        rivals.run_rival_tests(ctx, ws)
     screen_exposures(ctx, ws)
     describe_exposure_groups(ctx, ws)
 

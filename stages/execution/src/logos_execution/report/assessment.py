@@ -27,9 +27,10 @@ from logos_execution.report.bundle import (
 )
 from logos_execution.report.flags import FLAGS
 from logos_execution.report.judge import fork_verdict
+from logos_execution.report.rivals import open_words
 
 #: The id of the rule table below; a change of the table is a new id.
-RULE_ID = "assessment/1"
+RULE_ID = "assessment/2"
 NOT_POSTED = "not_posted"
 _LIBRARY_CODES = frozenset(typing.get_args(NotComputed))
 #: The codes a broken validity condition may carry.
@@ -140,7 +141,8 @@ def assess(
     flags: Sequence[str] = (),
     broken: Mapping[str, str] | None = None,
     not_fresh: bool = False,
-    rivals: Mapping[str, bool] | None = None,
+    rivals: Sequence[Mapping[str, Any]] | None = None,
+    evalue: Mapping[str, Any] | None = None,
     unproven: str | None = None,
     differs: str | None = None,
 ) -> dict[str, Any]:
@@ -148,10 +150,12 @@ def assess(
 
     ``status`` is layer 1 of the program and ``verdict`` its layer 2 word (the judge's words).
     ``broken`` maps each validity condition that does not hold to its reason; ``not_fresh`` says
-    that earlier runs on the same rows saw the claim; ``rivals`` maps each rival explanation the
-    plan names to whether a test tells it apart (None when the plan names none); ``unproven`` is
-    the reason the second computation of the estimate did not run (None when it ran); ``differs``
-    is the reason of a second computation that gave another number (None when the two agree).
+    that earlier runs on the same rows saw the claim; ``rivals`` are the rival explanations the
+    plan names, each with its ``statement``, ``kind``, ``columns`` and whether the design
+    ``handled`` it (None when the plan names none); ``evalue`` is the E-value of the main result,
+    which the reason quotes for a cause no column measures; ``unproven`` is the reason the second
+    computation of the estimate did not run (None when it ran); ``differs`` is the reason of a
+    second computation that gave another number (None when the two agree).
 
     The rule table, read top-down, the first row that holds:
 
@@ -163,8 +167,11 @@ def assess(
        confirmed, whatever the verdict says. The same holds, with the reason ``the two
        computations differ: <why>``, when the second computation gave another number.
     5. Layer 2 is ``supported``: ``supported``; each flag that lowers the grade adds its code,
-       ``not_fresh`` adds ``not_fresh`` (the claim adds no confirmatory evidence), and rivals of
-       which none has a telling test add ``rivals_open`` (the claim stays at association).
+       ``not_fresh`` adds ``not_fresh`` (the claim adds no confirmatory evidence), and any rival
+       the design does not handle adds ``rivals_open``, with each open rival named in the
+       reason (the claim stays at association). A handled rival does not close another one: an
+       adjustment for two measured causes says nothing of a step on the way or of a cause no
+       column measures.
     6. Layer 2 is ``contradicted`` or ``equivalent``: ``unsupported``.
     7. Layer 2 is ``trivial`` or ``inconclusive``: ``inconclusive`` with that word as its code.
 
@@ -201,11 +208,11 @@ def assess(
             parts.append(
                 "earlier runs on these rows saw this claim, so it adds no confirmatory evidence"
             )
-        if rivals and not any(rivals.values()):
+        if open_ := [r for r in rivals or () if not r.get("handled")]:
             codes.append("rivals_open")
             parts.append(
-                "no rival explanation has a test that tells it apart, so the claim does not go "
-                f"beyond an association; open: {'; '.join(rivals)}"
+                "the design does not tell these rival explanations apart, so the claim does not "
+                f"go beyond an association; open: {'; '.join(open_words(r, evalue) for r in open_)}"
             )
     elif verdict in _VERDICT_READING:
         value = "unsupported" if verdict in ("contradicted", "equivalent") else "inconclusive"
@@ -229,18 +236,18 @@ def with_layers(
     results: Mapping[str, Mapping[str, Any]],
     deviations: Sequence[Mapping[str, Any]],
     blind_end: Sequence[str],
+    evalues: Mapping[str, Mapping[str, Any] | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Copies of ``verdicts`` with layer 1 on each (main program, fork, validation) and layer 3 on
-    each main verdict, read from its flags, its timing condition and its freshness label. The
+    each main verdict, read from its flags, its timing condition, its freshness label, the rivals
+    the plan names and the E-value of its hypothesis (``evalues``, by hypothesis id). The
     workspace keeps no layer: the records and the bundle compute them from what it holds when
     they are built, so a run that a stop cut and a run that went straight give the same layers,
     and the layers agree with the deviation log they are published with."""
     mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
     # the rivals the plan names for each main program, each with whether the design handles it
     rivals = {
-        h["program"]["experiment_id"]: {r["statement"]: bool(r["handled"]) for r in h["rivals"]}
-        for h in plan.hypotheses
-        if h.get("rivals")
+        h["program"]["experiment_id"]: h["rivals"] for h in plan.hypotheses if h.get("rivals")
     }
     found: list[dict[str, Any]] = []
     for verdict in verdicts:
@@ -256,6 +263,7 @@ def with_layers(
                 broken={"timing": reason} if reason else None,
                 not_fresh=bool((verdict.get("not_fresh") or {}).get("earlier_runs")),
                 rivals=rivals.get(experiment_id),
+                evalue=(evalues or {}).get(verdict["hypothesis_id"]),
                 unproven=second_path_unproven(results.get(experiment_id)),
                 differs=second_path_differs(results.get(experiment_id)),
             )

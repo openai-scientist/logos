@@ -59,9 +59,10 @@ AssessmentValue = Literal["supported", "unsupported", "inconclusive", "invalid"]
 #: is what it is (``blind_end``, ``control_failed`` or a broken validity condition such as
 #: ``timing`` for ``invalid``; ``not_computed``, ``trivial`` or ``inconclusive`` for
 #: ``inconclusive``); the others qualify it: a flag that lowers the grade, ``not_fresh`` (earlier
-#: runs on the same rows saw the claim, so it adds no confirmatory evidence), ``rivals_open`` (no
-#: rival explanation has a test that tells it apart, so the claim stays at association) and
-#: ``deviated``.
+#: runs on the same rows saw the claim, so it adds no confirmatory evidence), ``rivals_open`` (a
+#: rival explanation the design does not tell apart is open, so the claim stays at association;
+#: under ``assessment/1`` only when no rival was handled, under ``assessment/2`` when any rival is
+#: open) and ``deviated``.
 AssessmentCode = Literal[
     "blind_end",
     "control_failed",
@@ -82,4 +83,4 @@ class ClaimAssessment(ContractModel):
     value: AssessmentValue
     codes: list[AssessmentCode | Flag] = []
     reason: str
-    rule_id: Literal["assessment/1"] = "assessment/1"
+    rule_id: Literal["assessment/1", "assessment/2"] = "assessment/1"

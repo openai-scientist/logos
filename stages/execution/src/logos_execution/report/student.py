@@ -27,6 +27,7 @@ from logos_execution.report.render import (
     fmt_p,
     verdict_level_note,
 )
+from logos_execution.report.rivals import rival_lines
 
 NOT_AVAILABLE = "not available"
 _ODDS_METRIC = "log_odds_ratio"
@@ -225,24 +226,34 @@ def _evalue_sentence(bundle: EvidenceBundle, hid: str) -> str:
 
 
 def check_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
-    """For each confirmatory result, one line for each of three checks: the second computation of
-    the estimate, the negative control and the E-value. A line states the numbers and the states
-    code recorded and says nothing more; what they mean for the researcher is for the agent to
-    explain."""
+    """For each confirmatory result, the assessment of its claim with its reason (which names each
+    rival explanation the design leaves open), then one line for each of three checks: the second
+    computation of the estimate, the negative control and the E-value; then one line for each rival
+    explanation
+    the plan names, with what its test after the unseal shows. A line states the numbers and the
+    states code recorded; what they mean for the researcher is for the agent to explain."""
     mains = {h["program"]["experiment_id"]: h for h in plan.hypotheses}
     results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
+    rival_tests = [
+        e for e in bundle.robustness if e.get("kind") == "post_hoc" and e.get("analysis") == "rival"
+    ]
     lines = ["## Checks on each result", ""]
     for verdict in bundle.verdicts:
         item = mains.get(verdict["experiment_id"])
         if item is None:
             continue
         hid = verdict["hypothesis_id"]
+        found = verdict.get("assessment") or {}
+        why = str(found.get("reason") or "")
+        claim = f"- Claim assessment: {found.get('value')}. {why[:1].upper()}{why[1:]}."
         lines += [
             f"**{hid}**",
             "",
+            *([claim] if found else []),
             f"- Second computation: {_second_path_sentence(results.get(verdict['experiment_id']))}",
             f"- Negative control: {_control_sentence(bundle, hid)}",
             f"- E-value for unmeasured confounding: {_evalue_sentence(bundle, hid)}",
+            *rival_lines(rival_tests, hid),
             "",
         ]
     return lines
