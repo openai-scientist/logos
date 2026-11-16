@@ -110,6 +110,10 @@ def _unplaced_problem(ws: Workspace, hid: str, dag: dict[str, Any]) -> list[str]
     ]
 
 
+#: Why a column whose order with the exposure nobody confirmed is barred from the adjustment.
+NOT_PLACED = "the timeline does not confirm that it came before the exposure"
+
+
 def barred_reason(ws: Workspace, hid: str, name: str, outcome: str) -> str | None:
     """Why code bars the dictionary column ``name`` from the adjustment set of ``hid``, in words;
     None when it may adjust, or is no column of the dictionary."""
@@ -121,7 +125,7 @@ def barred_reason(ws: Workspace, hid: str, name: str, outcome: str) -> str | Non
     if name in adjustment.near_copies_of(ws, {outcome}):
         return "it is a near copy of the outcome"
     if not _placed_before(ws, hid, name):
-        return "the timeline does not confirm that it came before the exposure"
+        return NOT_PLACED
     return None
 
 

@@ -193,3 +193,37 @@ def test_a_red_design_check_blocks_the_lock(tmp_path):
     ws.put("programs", broken, Actor.code)
     assert items.workbench_problems(ws)["programs"]
     assert "programs" in (lock_refusal(ws) or "")
+
+
+def _aged_rival(tmp_path):
+    """A workbench run whose H2 names Age as a confounder on a timeline that does not place it."""
+    body = world.set_dict()
+    body["hypotheses"][1]["inquiry"] = {
+        "rivals": [
+            {"kind": "confounder", "statement": "older people earn more", "columns": ["Age"]}
+        ]
+    }
+    snapshot = _snapshot()
+    snapshot["timeline"] = world.confirmed_timeline({"Age": None})
+    return _built(tmp_path, snapshot=snapshot, hypothesis_set=body, drop_default=("H2",))
+
+
+def test_the_timing_question_lists_the_column_of_a_rival_and_before_puts_it_in(tmp_path):
+    ctx, ws, _ = _aged_rival(tmp_path)
+    assert "Age" not in ws.get("programs")["H2"]["covariates"]
+    assert "rival_column_barred" in _gap_kinds(ws, "H2.rival1.Age")
+    ctx.reply = ("researcher", "answer", "", {"Age": "before"})
+    assert world.call(ctx, ws, "confirm_timing")["ok"]
+    assert "- Age" in ctx.asked[-1]
+    assert "Age" in ws.get("programs")["H2"]["covariates"]
+    assert "rival_column_barred" not in _gap_kinds(ws, "H2.rival1.Age")
+    rivals = next(h for h in assemble(ws).hypotheses if h["id"] == "H2")["rivals"]
+    assert [r["handled"] for r in rivals] == [True]
+
+
+def test_a_rival_column_the_exposure_could_have_changed_stays_out(tmp_path):
+    ctx, ws, _ = _aged_rival(tmp_path)
+    ctx.reply = ("researcher", "answer", "", {"Age": "changed"})
+    assert world.call(ctx, ws, "confirm_timing")["ok"]
+    assert "Age" not in ws.get("programs")["H2"]["covariates"]
+    assert "rival_column_barred" in _gap_kinds(ws, "H2.rival1.Age")

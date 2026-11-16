@@ -20,7 +20,7 @@ from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import covariates, families, programs, releases
 from logos_experiment_design.plan import PLAN_ID  # noqa: F401  (the plan the design feeds)
-from logos_experiment_design.tools.dag import barred_reason
+from logos_experiment_design.tools.dag import NOT_PLACED, barred_reason
 from logos_experiment_design.tools.diagnosis import RELATIONS_TEXT, _rows_to_draw, twin_size
 from logos_experiment_design.tools.estimands import NO_EVENT, PER_UNIT, estimand_problems
 from logos_experiment_design.tools.program import constant_covariate_problems
@@ -62,6 +62,29 @@ def _contrast(ctx: RunContext, ws: Workspace, exposure: str) -> list[str] | str 
     column = releases.shown_levels(ws, exposure) or {}
     levels = sorted(column.get("levels") or [], key=lambda x: (-x["count"], str(x["label"])))
     return [str(levels[0]["label"]), str(levels[1]["label"])] if len(levels) >= 2 else None
+
+
+def rival_columns_awaiting_timing(ws: Workspace) -> dict[str, list[str]]:
+    """The columns of the confounder rivals that stay out of the adjustment only because nobody
+    said they came before the exposure, each with the hypotheses that name it. Only the
+    researcher can place them, so the timing question lists each one."""
+    known = variables_of(ws)
+    found: dict[str, list[str]] = {}
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        ends = [*(h.get("exposure") or []), *(h.get("outcome") or [])]
+        outcome = (h.get("outcome") or [""])[0]
+        for rival in (h.get("inquiry") or {}).get("rivals") or []:
+            if rival.get("kind") != "confounder":
+                continue
+            for column in rival.get("columns") or []:
+                if column not in known or column in ends:
+                    continue
+                if barred_reason(ws, hid, column, outcome) != NOT_PLACED:
+                    continue
+                if hid not in found.setdefault(column, []):
+                    found[column].append(hid)
+    return found
 
 
 def _rivals(ws: Workspace, h: dict[str, Any], exposure: str, outcome: str) -> list[str]:

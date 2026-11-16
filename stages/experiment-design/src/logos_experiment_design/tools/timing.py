@@ -439,6 +439,13 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
         return {"ok": True, "status": NOT_CONFIRMED}
     order_names = {item.column for item in orders}
     ranked = ranked_columns(ws)
+    # a column a rival explanation names is asked too: only the researcher can place it
+    named = {
+        column: hids
+        for column, hids in _rival_columns(ws).items()
+        if column not in {item.column for item in ranked}
+    }
+    ranked += [Ranked(column, 0.0, hids) for column, hids in named.items()]
     budget = limits_of(ws).max_questions
     lines = _under_bar_lines(ws)
     answers: dict[str, dict[str, str]] = {}
@@ -454,7 +461,7 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
     # An order and a column that a verdict can flip on are always listed; the budget bounds the
     # other columns.
     owed = {name for hid in adjusting_ids(ws) for name in unconfirmed_columns(ws, hid)}
-    owed |= order_names
+    owed |= order_names | set(named)
     listed: list[Ranked] = []
     others = 0
     for item in ranked:
@@ -523,6 +530,10 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
             answers[item.column] = {"by": by, "choice": "unknown", "text": text}
             keep(item, "unknown", f"The researcher did not say: {not_known}")
             continue
+        if item.column in named:
+            # the design is built again from the recorded order, which decides the adjustment
+            answers[item.column] = {"by": by, "choice": "agree" if word == BEFORE else ALTERNATIVE}
+            continue
         inside = {hid: _in_set(ws, hid, item.column) for hid in item.hypotheses}
         agreed = all(held == (word == BEFORE) for held in inside.values())
         answers[item.column] = {"by": by, "choice": "agree" if agreed else ALTERNATIVE}
@@ -562,6 +573,15 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
             put(ws, "dags", {**mapping(ws, "dags"), hid: dag})
     _rebuild_workbench(ctx, ws)
     return {"ok": True, "status": RESEARCHER if by_researcher else NOT_CONFIRMED}
+
+
+def _rival_columns(ws: Workspace) -> dict[str, list[str]]:
+    """In a workbench run, the columns of the confounder rivals that only the order with the
+    exposure keeps out of the adjustment; nothing in any other run."""
+    from logos_experiment_design.workbench import build
+    from logos_experiment_design.workbench import state as workbench
+
+    return build.rival_columns_awaiting_timing(ws) if workbench.on(ws) else {}
 
 
 def _rebuild_workbench(ctx: RunContext, ws: Workspace) -> None:
