@@ -200,6 +200,20 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "result says a direction only.",
         otherwise="The plan says no smallest effect that matters was set.",
     ),
+    "experiment_design.set_adjustment": Checkpoint(
+        idea=(
+            "The columns a design holds fixed decide which other explanations it rules out; a "
+            "column left out leaves its explanation open."
+        ),
+        decides="Set the columns the plan of one hypothesis adjusts for, with a reason.",
+        why="A design that cannot compute gives no answer at all, and a step on the way that "
+        "is held fixed hides part of the effect.",
+        if_approved="Code builds the design again with these columns and writes the reason in "
+        "the plan.",
+        risk="A set chosen because its estimate looks best is a forking path; the reason and "
+        "every design tried are listed in the plan.",
+        otherwise="The plan keeps the adjustment code built.",
+    ),
     "experiment_design.try_adjustment": Checkpoint(
         idea=(
             "An estimate that moves when a column is adjusted for shows that the column is tied "

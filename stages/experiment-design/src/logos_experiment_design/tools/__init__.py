@@ -10,6 +10,7 @@ from logos_experiment_design.tools.diagnosis import RUN_DIAGNOSIS, diagnosis_too
 from logos_experiment_design.tools.estimands import estimand_tools
 from logos_experiment_design.tools.family import (
     CHANGE_FAMILY,
+    SET_ADJUSTMENT,
     TRY_ADJUSTMENT,
     family_tools,
 )
@@ -61,6 +62,7 @@ ACTIONS = {
         CHANGE_FAMILY,
         ASK_MARGIN,
         TRY_ADJUSTMENT,
+        SET_ADJUSTMENT,
     )
 }
 

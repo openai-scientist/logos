@@ -39,6 +39,9 @@ READY_TO_LOCK = "ready_to_lock_plan"
 TIMING_NOT_ASKED = "timing_not_asked"
 #: The hypotheses whose researcher was asked the smallest effect that matters and stated none.
 MARGIN_NOT_KNOWN = "margin_not_known"
+#: The adjustment the agent chose for a hypothesis in place of the one code built, with its
+#: reason: ``{hypothesis: {"covariates": [...], "reason": "..."}}``.
+ADJUSTMENT = "adjustment_choices"
 
 
 def note_margin_not_known(ws: Workspace, hid: str) -> None:

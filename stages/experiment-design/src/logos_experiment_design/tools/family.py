@@ -19,6 +19,9 @@ CHANGE_FAMILY = ActionType(
     name="experiment_design.change_family", group=ActionGroup.object_drafting
 )
 TRY_ADJUSTMENT = ActionType(name="experiment_design.try_adjustment", group=ActionGroup.read_compute)
+SET_ADJUSTMENT = ActionType(
+    name="experiment_design.set_adjustment", group=ActionGroup.object_drafting
+)
 
 
 class FamilyArgs(BaseModel):
@@ -77,27 +80,82 @@ class TryArgs(BaseModel):
     )
 
 
-def _try(ctx: RunContext, args: TryArgs) -> dict[str, Any]:
-    ws = current_workspace()
+def _columns_refusal(ws: Any, hid: str, columns: list[str]) -> str | None:
+    """Why ``columns`` cannot be the adjustment of ``hid``; None when each of them can."""
     if not state.on(ws):
-        return refuse("this run is not a workbench run")
-    if reason := unknown_hypothesis(ws, args.hypothesis_id):
-        return refuse(reason)
-    hid = args.hypothesis_id
+        return "this run is not a workbench run"
+    if reason := unknown_hypothesis(ws, hid):
+        return reason
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
     ends = [*hypothesis["exposure"], *hypothesis["outcome"]]
     known = variables_of(ws)
-    for name in args.covariates:
+    for name in columns:
         if name not in known:
-            return refuse(f"{name} is not a column of the table")
+            return f"{name} is not a column of the table"
         if name in ends:
-            return refuse(f"{name} is the exposure or the outcome of {hid}")
+            return f"{name} is the exposure or the outcome of {hid}"
         if why := barred_reason(ws, hid, name, hypothesis["outcome"][0]):
-            return refuse(
+            return (
                 f"{name} cannot adjust: {why}. A column whose order is open is placed by the "
                 "researcher in confirm_timing"
             )
+    return None
+
+
+class SetArgs(BaseModel):
+    hypothesis_id: str
+    covariates: list[str] = Field(
+        description="The columns the plan adjusts for, and no other. An empty list adjusts for "
+        "nothing."
+    )
+    reason: str = Field(
+        min_length=20,
+        description="Why this set, in one plain sentence the researcher reads in the plan: for "
+        "example which column made the model fail to compute, or why a column is a step on the "
+        "way and not a common cause. Never a reason about the size of the estimate.",
+    )
+
+
+def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    hid, columns = args.hypothesis_id, list(dict.fromkeys(args.covariates))
+    if reason := _columns_refusal(ws, hid, columns):
+        return refuse(reason)
+    if hid not in mapping(ws, "programs"):
+        return refuse(f"{hid} has no design to change")
+    family = mapping(ws, "programs")[hid]["family"]
+    hypothesis = hypothesis_of(ws, hid)
+    assert hypothesis is not None
+    choices = dict(ws.get(state.ADJUSTMENT) or {})
+    ws.put(
+        state.ADJUSTMENT,
+        {**choices, hid: {"covariates": columns, "reason": args.reason.strip()}},
+        Actor.code,
+    )
+    build.clear(ws, hid)
+    build.build_hypothesis(ctx, ws, hypothesis, family)
+    program = mapping(ws, "programs").get(hid) or {}
+    return {
+        "ok": True,
+        "hypothesis_id": hid,
+        "covariates": program.get("covariates"),
+        "first_answer": (ws.get(state.FIRST_ANSWERS) or {}).get(hid),
+        "gaps": [
+            g["text"]
+            for g in state.gaps_of(ws)
+            if g["field"] == hid or g["field"].startswith(f"{hid}.")
+        ],
+        "note": "the plan now adjusts for exactly these columns; a rival whose column is left "
+        "out stays open and the claim says so",
+    }
+
+
+def _try(ctx: RunContext, args: TryArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    hid = args.hypothesis_id
+    if reason := _columns_refusal(ws, hid, args.covariates):
+        return refuse(reason)
     found = build.try_adjustment(ctx, ws, hid, list(dict.fromkeys(args.covariates)), "agent")
     if "error" in found:
         return refuse(found["error"])
@@ -115,6 +173,23 @@ def _try(ctx: RunContext, args: TryArgs) -> dict[str, Any]:
 
 def family_tools() -> list[HarnessTool]:
     return [
+        HarnessTool(
+            Tool(
+                "set_adjustment",
+                "Set, in a workbench run and before the lock, the columns the plan of one "
+                "hypothesis adjusts for, with your reason. Use it when the design does not "
+                "compute with the adjustment code built (the gap names the columns that, left "
+                "out, let it compute), or when a column code adjusts for is not a common cause. "
+                "Code rebuilds the design and the first answer and writes your reason in the "
+                "plan. A rival whose column you leave out stays open in the claim. Never choose "
+                "a set by the size of its estimate.",
+                SetArgs,
+                _set,
+                memo=False,
+                mutates=True,
+            ),
+            SET_ADJUSTMENT.name,
+        ),
         HarnessTool(
             Tool(
                 "try_adjustment",

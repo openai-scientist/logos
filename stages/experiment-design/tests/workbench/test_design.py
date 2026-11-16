@@ -14,7 +14,7 @@ from logos_experiment_design import items
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.report.render import render_sap
 from logos_experiment_design.tools.lock import lock_refusal
-from logos_experiment_design.workbench import families, state
+from logos_experiment_design.workbench import build, families, state
 from logos_experiment_design.workbench.prelude import prelude_workbench
 from tests.support import world
 
@@ -268,3 +268,51 @@ def test_the_agent_tries_an_adjustment_and_the_plan_keeps_its_own(tmp_path):
     outcome = before["outcome"][0]
     refused = world.call(ctx, ws, "try_adjustment", hypothesis_id=hid, covariates=[outcome])
     assert "the exposure or the outcome" in refused["error"]
+
+
+def test_the_agent_sets_the_adjustment_with_a_reason_and_the_plan_says_so(tmp_path):
+    ctx, ws, _ = _built(tmp_path)
+    hid = next(hid for hid, p in ws.get("programs").items() if len(p["covariates"]) > 1)
+    before = list(ws.get("programs")[hid]["covariates"])
+    kept, dropped = before[:1], before[1:]
+    reason = "the model does not compute with the other columns held fixed"
+    result = world.call(
+        ctx, ws, "set_adjustment", hypothesis_id=hid, covariates=kept, reason=reason
+    )
+    assert result["ok"] and result["covariates"] == kept, result
+    assert ws.get("programs")[hid]["covariates"] == kept
+    gap = next(g for g in state.gaps_of(ws) if g["kind"] == "adjustment_chosen")
+    assert gap["field"] == hid and reason in gap["text"]
+    assert all(name in gap["text"] for name in dropped)
+    assert ws.get("diagnosis")[hid]["golden"]["sha256"], "the new design is diagnosed"
+    # the choice holds when code builds the design again
+    hypothesis = next(h for h in ws.get("hypotheses") if h["id"] == hid)
+    with bound_workspace(ws):
+        build.rebuild(ctx, ws, hypothesis)
+    assert ws.get("programs")[hid]["covariates"] == kept
+    # positive control: a column that may not adjust is refused and the plan keeps its set
+    outcome = ws.get("programs")[hid]["outcome"][0]
+    refused = world.call(
+        ctx, ws, "set_adjustment", hypothesis_id=hid, covariates=[outcome], reason=reason
+    )
+    assert "the exposure or the outcome" in refused["error"]
+    assert ws.get("programs")[hid]["covariates"] == kept
+
+
+def test_a_program_that_does_not_compute_names_the_column_that_left_out_lets_it(monkeypatch):
+    class Program(SimpleNamespace):
+        def model_copy(self, update):
+            return Program(**{**self.__dict__, **update})
+
+    def fits(program, card, frame, seed):
+        bad = "sparse" in program.covariates
+        return {"estimate": {"not_computed": "separation"} if bad else {"value": 1.0}}
+
+    monkeypatch.setattr(build, "golden", fits)
+    words = build._without_one(Program(covariates=["age", "sparse"]), None, None, 1)
+    assert "leaves out sparse" in words and "age" not in words.split("leaves out")[1]
+    # positive control: when no single column is the cause, the words say so
+    monkeypatch.setattr(build, "golden", lambda *a: {"estimate": {"not_computed": "x"}})
+    assert "does not make it compute" in build._without_one(
+        Program(covariates=["age", "sparse"]), None, None, 1
+    )

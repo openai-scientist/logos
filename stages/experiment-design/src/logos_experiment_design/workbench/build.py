@@ -312,6 +312,31 @@ def _margin_source(statement: dict[str, Any]) -> str:
     )
 
 
+def _without_one(program: Any, card: Any, frame: Any, seed: int) -> str:
+    """Which single adjustment column, left out, lets the program compute on the twin: code fits
+    each and says so, and the agent chooses."""
+    if not program.covariates:
+        return "It adjusts for no column, so the adjustment is not the cause."
+    helps = []
+    for name in program.covariates:
+        rest = [c for c in program.covariates if c != name]
+        try:
+            fit = golden(program.model_copy(update={"covariates": rest}), card, frame, seed)
+        except Exception:  # noqa: BLE001 - a fit that raises does not compute
+            continue
+        if "not_computed" not in fit["estimate"]:
+            helps.append(name)
+    if not helps:
+        return (
+            "Leaving out any one adjustment column does not make it compute; set_adjustment "
+            "can try a smaller set."
+        )
+    return (
+        f"It computes when the adjustment leaves out {' or '.join(helps)} (one at a time); "
+        "set_adjustment changes the adjustment, and a rival whose column is left out stays open."
+    )
+
+
 def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any] | None:
     """The twin and the golden output of the program of ``hid``; the card and the program when it
     computes, else ``None`` with the gap."""
@@ -344,7 +369,7 @@ def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any
             "diagnosis_not_done",
             hid,
             f"{hid}: the program does not compute on the twin "
-            f"({found['estimate']['not_computed']})",
+            f"({found['estimate']['not_computed']}). {_without_one(program, card, frame, seed)}",
         )
         return None
     rule = mapping(ws, "decision_rules").get(hid)
@@ -558,6 +583,18 @@ def build_hypothesis(
                     ),
                 ]
             )
+        )
+    chosen_set = (ws.get(state.ADJUSTMENT) or {}).get(hid)
+    if chosen_set is not None:
+        left_out = [c for c in covs if c not in chosen_set["covariates"]]
+        covs = list(chosen_set["covariates"])
+        state.add_gap(
+            ws,
+            "adjustment_chosen",
+            hid,
+            f"{hid}: the agent set the adjustment to {', '.join(covs) or 'no column'}"
+            + (f", leaving out {', '.join(left_out)}" if left_out else "")
+            + f": {chosen_set['reason']}",
         )
     estimand = _estimand(ws, h, option, contrast)
     if found := estimand_problems(ws, hid, estimand):
