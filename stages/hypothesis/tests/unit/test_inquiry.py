@@ -4,6 +4,7 @@ exploration rows logged as a scan, and the inquiry with its stakes in the hand-o
 question and the Skeptic's view."""
 
 import copy
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -43,7 +44,7 @@ def _entry_of(*found: RivalAnswer, hid: str = "H1") -> EntryAnswer:
 
 def test_the_prompt_states_every_rule_and_every_kind_of_the_closed_list():
     text = " ".join(rivals.SYSTEM.split())
-    for rule in (*rivals.ANSWER_RULES, *rivals.ENTRY_RULES):
+    for rule in (*rivals.ANSWER_RULES, *rivals.ENTRY_RULES, *rivals.COVERAGE_RULES):
         assert " ".join(rule.text.split()) in text
     assert tuple(k.value for k in RivalKind) == rivals.KINDS
     for kind in RivalKind:
@@ -291,6 +292,94 @@ def test_an_answer_that_still_fails_gives_the_rivals_of_code_and_a_finding(monke
     assert inquiry.rival_findings(ws) == [
         "rivals of H1 were written by code: H1: Income is not a column of the dictionary"
     ]
+
+
+# -- every candidate confounder judged once -------------------------------------------------------
+
+
+def _proposed(tiers: dict[str, str]) -> dict[str, Any]:
+    return {
+        "tiers": ["early", "middle", "late"],
+        "columns": {
+            c: {"value": t, "source": "model", "status": "proposed"} for c, t in tiers.items()
+        },
+    }
+
+
+#: Age was fixed before the exposure, RemoteWork after it: only Age could confound OrgSize.
+TIMED = {
+    **SPLIT_SNAPSHOT,
+    "dictionary": [
+        {"column": "RemoteWork"},
+        {"column": "OrgSize"},
+        {"column": "JobSat"},
+        {"column": "Age"},
+        {"column": "Region", "role": "filter"},
+        {"column": "Sex"},
+    ],
+    "timeline": _proposed(
+        {
+            "OrgSize": "middle",
+            "Age": "early",
+            "Sex": "middle",
+            "Region": "early",
+            "RemoteWork": "late",
+        }
+    ),
+}
+
+
+def test_the_candidates_are_the_third_variables_fixed_no_later_than_the_exposure():
+    dictionary = {r["column"]: r for r in TIMED["dictionary"]}
+    timeline = Timeline.model_validate(TIMED["timeline"])
+    # a filter is no third variable, and RemoteWork comes later
+    assert rivals.candidates(_h(), dictionary, timeline) == ["Age", "Sex"]
+    # an exposure the timeline does not place bounds nothing, so no column is asked for
+    assert rivals.candidates(_h(), dictionary, NONE) == []
+
+
+def test_an_entry_must_judge_each_candidate_once():
+    named = _entry_of(_rival("confounder", ("Age",)), _unmeasured())
+    assert rivals.coverage_problems(named, ["Age", "Sex"]) == [
+        "H1: no judgment of the candidate confounders Sex"
+    ]
+    both = named.model_copy(update={"not_confounders": ["Age", "Sex"]})
+    assert rivals.coverage_problems(both, ["Age", "Sex"]) == [
+        "H1: Age is named a confounder and listed in not_confounders"
+    ]
+    # positive control: each candidate judged once passes
+    judged = named.model_copy(update={"not_confounders": ["Sex"]})
+    assert rivals.coverage_problems(judged, ["Age", "Sex"]) == []
+
+
+def test_the_call_lists_the_candidates_and_a_list_judged_in_part_is_kept_with_a_finding(
+    monkeypatch,
+):
+    # adult1 and adult2 named different confounders of the same claim on the same table: the
+    # model picked two to four from the dictionary with no list it had to go through
+    ws = _ws(TIMED)
+    tasks = _answers(monkeypatch, GOOD)  # names Age, says nothing of Sex
+    _scans(monkeypatch)
+    _record(ws)
+    (task,) = tasks
+    (hypothesis,) = json.loads(task["task"])["hypotheses"]
+    assert hypothesis["candidate_confounders"] == ["Age", "Sex"]
+    record = ws.get(rivals.RIVALS)["H1"]
+    assert record["by"] == "model" and record["rivals"][0]["columns"] == ["Age"]
+    assert record["findings"] == ["H1: no judgment of the candidate confounders Sex"]
+    assert inquiry.rival_findings(ws) == [
+        "rivals of H1: H1: no judgment of the candidate confounders Sex"
+    ]
+
+
+def test_a_list_judged_in_full_leaves_no_finding(monkeypatch):
+    ws = _ws(TIMED)
+    entry = GOOD.entries[0].model_copy(update={"not_confounders": ["Sex"]})
+    _answers(monkeypatch, RivalsAnswer(entries=[entry]))
+    _scans(monkeypatch)
+    _record(ws)
+    record = ws.get(rivals.RIVALS)["H1"]
+    assert record["findings"] == [] and record["not_confounders"] == ["Sex"]
 
 
 def test_a_run_without_exploration_rows_says_so_and_logs_no_scan(monkeypatch):
