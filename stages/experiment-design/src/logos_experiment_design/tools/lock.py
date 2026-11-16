@@ -68,7 +68,7 @@ def lock_refusal(ws: Workspace) -> str | None:
     columns the exposure could have changed, what they have already seen of the data and what
     could explain a result opposite to the prediction, or a tier of the lock is open: the
     covariate set, or the rehearsal of a current program."""
-    if ws.get("lock") is not None:
+    if ws.get("lock") is not None and items.check_lock(ws).ok:
         return "the plan is locked already"
     if others := items.unmet(ws):
         return "these items are not met: " + first(others)
