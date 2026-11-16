@@ -31,7 +31,7 @@ from logos_engine.store import encode
 from logos_tables.firewall import answer_gated
 
 from logos_experiment_design import covariates
-from logos_experiment_design.prelude import PRELUDE, prelude_covariates
+from logos_experiment_design.prelude import PRELUDE, prelude_covariates, prelude_exposure_copies
 from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import design_tools
 from logos_experiment_design.workspace import mapping, put
@@ -307,6 +307,8 @@ class StubCtx:
         self.screened: list[JobRequest] = []
         #: The jobs the prelude sent for the variance inflation factors.
         self.collinearity: list[JobRequest] = []
+        #: The jobs the prelude sent to find the copies of each exposure.
+        self.copies: list[JobRequest] = []
         self.asked: list[str] = []
         #: The topic label of each question asked, in the order asked.
         self.headers: list[str] = []
@@ -451,9 +453,13 @@ def world(
         else host(frame if frame is not None else make_frame())
     )
     ws = Workspace(ctx, journal)  # type: ignore[arg-type]  # a stub of the parts the code reads
+    copies: list[JobRequest] = []
     with bound_workspace(ws):
         for step in PRELUDE if keep_defaults else PRELUDE_WITHOUT_H3_DEFAULT:
             step(ctx, ws)  # type: ignore[arg-type]
+            if step is prelude_exposure_copies:  # the same op as the factors of the defaults
+                copies, ctx.sent = ctx.sent, []
+    ctx.copies = copies
     ctx.screened = [j for j in ctx.sent if j.table.calls[0].op == "covariate_screen"]
     ctx.collinearity = [j for j in ctx.sent if j.table.calls[0].op == "collinearity"]
     ctx.sent = []

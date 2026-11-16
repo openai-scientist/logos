@@ -416,11 +416,17 @@ async def test_the_twin_is_outcome_blind_and_the_releases_are_logged(tmp_path):
     h, _ = await start(tmp_path)
     async with h:
         await drive(h, PRESENT)
-    # the first table job screens the covariates (it names the exposures and the candidates, no
-    # outcome), one releases the level labels, one the spread of the outcome the margin question
-    # shows, then the diagnosis asks for its releases in one job per outcome and exposure pair, each
-    # naming that pair so the data host can refuse an outcome read with an exposure
-    screen, *rest = h.platform.jobs
+    # the first table job looks for the copies of each exposure (the collinearity of the exposure
+    # with each column alone, no outcome), the next screens the covariates (it names the exposures
+    # and the candidates, no outcome), one releases the level labels, one the spread of the outcome
+    # the margin question shows, then the diagnosis asks for its releases in one job per outcome
+    # and exposure pair, each naming that pair so the data host can refuse an outcome read with an
+    # exposure
+    copies, screen, *rest = h.platform.jobs
+    assert {c.op for c in copies.table.calls} == {"collinearity"}
+    copies_args = json.dumps([c.args for c in copies.table.calls])
+    assert "RemoteWork" in copies_args
+    assert "JobSat" not in copies_args and "ConvertedCompYearly" not in copies_args
     # the collinearity check of the covariate set reads the exposure and covariates only
     vif = [j for j in rest if {c.op for c in j.table.calls} == {"collinearity"}]
     assert len(vif) == 1

@@ -17,7 +17,7 @@ from logos_engine.harness import Actor, Workspace
 from pydantic import ValidationError
 
 from logos_experiment_design import families, names
-from logos_experiment_design.collinearity import prelude_collinearity
+from logos_experiment_design.collinearity import prelude_collinearity, prelude_exposure_copies
 from logos_experiment_design.covariates import prelude_covariates
 from logos_experiment_design.workspace import CLAIM_TYPES, LIMIT_FIELDS, findings_of, put
 
@@ -246,4 +246,5 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "population_limitations", limited, Actor.code)
 
 
-PRELUDE = [prelude_inputs, prelude_covariates, prelude_collinearity]
+#: The copies of an exposure are found before the default covariates, which leave them out.
+PRELUDE = [prelude_inputs, prelude_exposure_copies, prelude_covariates, prelude_collinearity]

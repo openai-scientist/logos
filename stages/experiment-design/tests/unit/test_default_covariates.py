@@ -238,7 +238,9 @@ def test_a_column_that_breaks_a_bar_never_enters_and_a_plain_one_does(tmp_path):
 def test_a_column_filled_in_less_than_half_of_the_rows_or_with_one_value_is_left_out(tmp_path):
     frame = world.make_frame()
     remote = (frame["RemoteWork"] == "Remote").to_numpy().astype(float)
-    frame["GoodCol"] = np.where(np.arange(len(frame)) % 5 == 0, 2 * remote, np.nan)
+    # noise keeps the filled rows from being a copy of the exposure, which would bar the column
+    noise = np.random.default_rng(9).normal(0, 0.5, len(frame))
+    frame["GoodCol"] = np.where(np.arange(len(frame)) % 5 == 0, 2 * remote + noise, np.nan)
     frame["PayCopy"] = 4.0
     _, ws = world.world(tmp_path, frame=frame, snapshot=snapshot_with_extras())
     left = {i["column"]: i["why"] for i in covariates.record_of(ws, "H1")["left_out"]}
