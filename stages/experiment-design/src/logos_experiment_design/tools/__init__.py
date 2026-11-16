@@ -11,6 +11,7 @@ from logos_experiment_design.tools.estimands import estimand_tools
 from logos_experiment_design.tools.family import (
     CHANGE_FAMILY,
     SET_ADJUSTMENT,
+    SET_COMPARISON,
     TRY_ADJUSTMENT,
     family_tools,
 )
@@ -63,6 +64,7 @@ ACTIONS = {
         ASK_MARGIN,
         TRY_ADJUSTMENT,
         SET_ADJUSTMENT,
+        SET_COMPARISON,
     )
 }
 

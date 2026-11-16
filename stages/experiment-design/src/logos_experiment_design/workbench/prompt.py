@@ -25,6 +25,9 @@ Your role.
   researcher what the adjustment changes. To see what one column does, call try_adjustment with
   the columns to adjust for. It computes on the exploration rows only and never changes the plan;
   every design you try is listed in the plan. Use it to explain, not to pick the answer you like.
+- For a hypothesis whose exposure is a set of groups, read the hypothesis and call
+  set_comparison with the group it is about and the group it is compared with. Until then the
+  design compares the two largest groups in an order nobody chose, and a gap says so.
 - When a gap says a program does not compute, read it: code names the adjustment columns that,
   left out, let it compute. Call set_adjustment with the set you judge best and your reason. Do
   the same when a column code adjusts for is a step on the way rather than a common cause. The

@@ -316,3 +316,52 @@ def test_a_program_that_does_not_compute_names_the_column_that_left_out_lets_it(
     assert "does not make it compute" in build._without_one(
         Program(covariates=["age", "sparse"]), None, None, 1
     )
+
+
+def test_an_order_nobody_chose_is_a_gap_and_the_agent_sets_the_order_the_hypothesis_means(
+    tmp_path,
+):
+    import math
+
+    ctx, ws, _ = _built(tmp_path)
+    hid, program = next(
+        (hid, p)
+        for hid, p in ws.get("programs").items()
+        if p["family"] == "linear_regression" and p.get("reference_level")
+    )
+    gap = next(
+        g for g in state.gaps_of(ws) if g["kind"] == "comparison_not_set" and g["field"] == hid
+    )
+    reference = program["reference_level"]
+    exposure = program["exposure"][0]
+    before = ws.get(state.FIRST_ANSWERS)[hid]["estimate"]
+    # the gap names the order code took: "compares <compared> with <reference>"
+    compared = gap["text"].split(" compares ", 1)[1].split(f" with {reference}", 1)[0]
+    assert exposure in gap["text"] and compared != reference
+    result = world.call(
+        ctx,
+        ws,
+        "set_comparison",
+        hypothesis_id=hid,
+        compared=reference,
+        reference=compared,
+        reason="the hypothesis is about the larger group",
+    )
+    assert result["ok"] and result["reference_level"] == compared, result
+    assert ws.get("programs")[hid]["reference_level"] == compared
+    assert ("comparison_not_set", hid) not in {(g["kind"], g["field"]) for g in state.gaps_of(ws)}
+    # the same rows read in the other order: the estimate changes sign and keeps its size
+    after = ws.get(state.FIRST_ANSWERS)[hid]["estimate"]
+    assert math.isclose(after, -before, rel_tol=1e-6), (before, after)
+    # positive control: a group the column does not hold is refused and the order stays
+    refused = world.call(
+        ctx,
+        ws,
+        "set_comparison",
+        hypothesis_id=hid,
+        compared="Mars",
+        reference=compared,
+        reason="the hypothesis is about Mars",
+    )
+    assert "is not a group of" in refused["error"]
+    assert ws.get("programs")[hid]["reference_level"] == compared

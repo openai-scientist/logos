@@ -39,6 +39,8 @@ from pydantic import BaseModel
 from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.estimands import COMPARISON_KEY as KEY
 from logos_experiment_design.tools.estimands import reapply_replies
+from logos_experiment_design.workbench import build
+from logos_experiment_design.workbench import state as workbench_state
 from logos_experiment_design.workspace import (
     hypotheses_of,
     put,
@@ -213,6 +215,11 @@ def _record(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
         Actor.user if by_researcher else Actor.code,
     )
     reapply_replies(ws)
+    if workbench_state.on(ws):
+        # the workbench builds its designs from the reply: each one is built again
+        for h in hypotheses_of(ws):
+            if (entries.get(h["id"]) or {}).get("contrast"):
+                build.rebuild(ctx, ws, h)
     return {"ok": True, "status": "researcher" if by_researcher else "not_confirmed"}
 
 

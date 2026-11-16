@@ -32,7 +32,12 @@ from logos_experiment_design.tools.diagnosis import (
     settle_label,
     twin_size,
 )
-from logos_experiment_design.tools.estimands import NO_EVENT, PER_UNIT, estimand_problems
+from logos_experiment_design.tools.estimands import (
+    COMPARISON_KEY,
+    NO_EVENT,
+    PER_UNIT,
+    estimand_problems,
+)
 from logos_experiment_design.tools.program import constant_covariate_problems
 from logos_experiment_design.tools.protocol import protocol_problems
 from logos_experiment_design.workbench import state
@@ -61,9 +66,11 @@ def _single(h: dict[str, Any]) -> tuple[str, str] | None:
     return None
 
 
-def _contrast(ctx: RunContext, ws: Workspace, exposure: str) -> list[str] | str | None:
-    """``per unit`` for a numeric scale exposure, else the two largest groups, largest first;
-    ``None`` when the groups cannot be released or fewer than two exist."""
+def _contrast(ctx: RunContext, ws: Workspace, hid: str, exposure: str) -> list[str] | str | None:
+    """``per unit`` for a numeric scale exposure. For groups, ``[reference, compared]``: the order
+    the researcher gave in ask_comparison, else the one the agent set with set_comparison, else the
+    two largest groups, largest first, with a gap that says nobody chose the order. ``None`` when
+    the groups cannot be released or fewer than two exist."""
     row = variables_of(ws).get(exposure) or {}
     if row.get("type") == "numeric" and row.get("measure") in NUMERIC_MEASURES:
         return PER_UNIT
@@ -71,7 +78,26 @@ def _contrast(ctx: RunContext, ws: Workspace, exposure: str) -> list[str] | str 
         return None
     column = releases.shown_levels(ws, exposure) or {}
     levels = sorted(column.get("levels") or [], key=lambda x: (-x["count"], str(x["label"])))
-    return [str(levels[0]["label"]), str(levels[1]["label"])] if len(levels) >= 2 else None
+    if len(levels) < 2:
+        return None
+    labels = {str(x["label"]) for x in levels}
+    said = ((ws.get(COMPARISON_KEY) or {}).get("hypotheses") or {}).get(hid) or {}
+    chosen = (ws.get(state.COMPARISON) or {}).get(hid) or {}
+    for contrast in (said.get("contrast"), chosen.get("contrast")):
+        if isinstance(contrast, list) and len(contrast) == 2 and set(contrast) <= labels:
+            return [str(contrast[0]), str(contrast[1])]
+    reference, compared = str(levels[0]["label"]), str(levels[1]["label"])
+    state.add_gap(
+        ws,
+        "comparison_not_set",
+        hid,
+        f"{hid}: nobody said which group of {exposure} the hypothesis is about. The design "
+        f"compares {compared} with {reference}, so a positive estimate means {compared} is "
+        f"higher; if the hypothesis means the other order, its predicted sign is tested "
+        "backwards. The agent sets the order with set_comparison, or the researcher answers "
+        "ask_comparison.",
+    )
+    return [reference, compared]
 
 
 def rival_columns_awaiting_timing(ws: Workspace) -> dict[str, list[str]]:
@@ -562,7 +588,7 @@ def build_hypothesis(
         )
         return
     exposure, outcome = ends
-    contrast = _contrast(ctx, ws, exposure)
+    contrast = _contrast(ctx, ws, hid, exposure)
     if contrast is None:
         state.add_gap(
             ws, "design_not_built", hid, f"{hid}: the groups of {exposure} could not be listed"

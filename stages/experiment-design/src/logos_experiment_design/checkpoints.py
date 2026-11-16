@@ -200,6 +200,20 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "result says a direction only.",
         otherwise="The plan says no smallest effect that matters was set.",
     ),
+    "experiment_design.set_comparison": Checkpoint(
+        idea=(
+            "The sign of a difference between two groups depends on which group is subtracted "
+            "from which."
+        ),
+        decides="Say which group the hypothesis is about and which group it is compared with.",
+        why="The predicted sign is tested in this order: the wrong order reads a real effect "
+        "as its opposite.",
+        if_approved="Code builds the design again in this order.",
+        risk="An order read wrongly from the hypothesis turns the verdict around; the plan "
+        "states the order and the reason.",
+        otherwise="The design keeps the larger group as the reference and the plan says nobody "
+        "chose the order.",
+    ),
     "experiment_design.set_adjustment": Checkpoint(
         idea=(
             "The columns a design holds fixed decide which other explanations it rules out; a "

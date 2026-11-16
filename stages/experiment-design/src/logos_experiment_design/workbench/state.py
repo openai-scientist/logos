@@ -42,6 +42,10 @@ MARGIN_NOT_KNOWN = "margin_not_known"
 #: The adjustment the agent chose for a hypothesis in place of the one code built, with its
 #: reason: ``{hypothesis: {"covariates": [...], "reason": "..."}}``.
 ADJUSTMENT = "adjustment_choices"
+#: The group the agent says each hypothesis compares, against which reference, with its reason:
+#: ``{hypothesis: {"contrast": [reference, compared], "reason": "..."}}``. A reply of the
+#: researcher to ask_comparison comes first.
+COMPARISON = "comparison_choices"
 
 
 def note_margin_not_known(ws: Workspace, hid: str) -> None:
