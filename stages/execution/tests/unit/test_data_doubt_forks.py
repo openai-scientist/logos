@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
-from logos_contract.artifacts.dataset import SurveyDesign
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, content_hash
 from logos_contract.handoff_dataset import Claim, Finding, Timeline
 
@@ -532,24 +531,23 @@ def test_a_hidden_count_cannot_be_read_from_the_rows_the_fork_used():
 
 
 def _separating() -> tuple:
-    """A logistic program whose covariate has a level with no event, and a code in the exposure,
-    on a survey design (weights of 1): a fit of independent rows would leave that level's rows
-    out instead of separating, and the merge is the branch of a design that keeps every row."""
+    """A logistic program of independent rows whose covariate still separates, and a code in the
+    exposure: every level but the reference holds one outcome level (``r1`` no event, ``r2`` only
+    events), so leaving their rows out leaves the covariate one level, and only the merge of the
+    two rare levels gives a fit."""
     rng = np.random.default_rng(5)
     n = 400
     event = np.where(rng.random(n) < 0.5, "Yes", "No")
-    site = np.where(rng.random(n) < 0.5, "a", "b").astype(object)
-    site[:6], event[:6] = "rare", "No"
-    frame = pd.DataFrame(
-        {"x": rng.normal(size=n).round(3), "event": event, "site": site, "w": np.ones(n)}
-    )
+    site = np.array(["a"] * n, dtype=object)
+    site[:6], event[:6] = "r1", "No"
+    site[6:12], event[6:12] = "r2", "Yes"
+    frame = pd.DataFrame({"x": rng.normal(size=n).round(3), "event": event, "site": site})
     frame.loc[frame.index[200:230], "x"] = 999.0
     card = builders.card(
         builders.variable("x", 0, "scale"),
         builders.variable("event", 1, "nominal", ("No", "Yes")),
-        builders.variable("site", 2, "nominal", ("a", "b", "rare")),
-        builders.variable("w", 3, "scale"),
-    ).model_copy(update={"design": SurveyDesign(weight="w")})
+        builders.variable("site", 2, "nominal", ("a", "r1", "r2")),
+    )
     made = builders.program(
         family="logistic_regression",
         outcome=["event"],
@@ -576,9 +574,13 @@ def test_a_fork_publishes_the_merge_of_rare_levels_it_ran_on():
             merge,
         )
 
-    assert run(10)["separation_merged"] == ["site"] and run(10)["fallback"] is None
-    # positive control: without the merge the plan registered there is none to publish
-    assert "separation_merged" not in run(None)
+    merged = run(10)
+    assert merged["separation_merged"] == ["site"] and merged["fallback"] is None
+    assert merged["status"] == "done" and merged["estimate"] is not None
+    # positive control: without the merge the plan registered the same fit separates
+    alone = run(None)
+    assert alone["status"] == "gap" and alone["gap"] == "separation"
+    assert "separation_merged" not in alone
 
 
 def test_a_fork_publishes_the_fallback_family_it_used(monkeypatch):
