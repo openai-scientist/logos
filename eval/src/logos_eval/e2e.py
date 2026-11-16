@@ -98,6 +98,22 @@ TRANSIENT_POLLS = 5
 EVENT_PAGE = 1000
 #: The code of the Platform's refusal to accept a stage whose result the next stage cannot use.
 NEXT_INPUT_MISSING = "NEXT_STAGE_INPUT_MISSING"
+#: The reason of the attention the Platform raises when such a stage completes.
+NEXT_INPUT_MISSING_REASON = "next_stage_input_missing"
+
+
+def told_missing(events: Sequence[dict[str, Any]], stage_run_id: str) -> dict[str, Any] | None:
+    """What the Platform said when the stage run completed without what the next stage needs:
+    the payload of its latest attention with that reason, or None."""
+    for event in reversed(events):
+        payload = event.get("payload") or {}
+        if (
+            event.get("type") == "attention.required"
+            and payload.get("reason") == NEXT_INPUT_MISSING_REASON
+            and (payload.get("stage_run_id") or event.get("stage_run_id")) == stage_run_id
+        ):
+            return payload
+    return None
 
 
 class PlatformError(RuntimeError):
@@ -406,6 +422,10 @@ class Record:
     #: The PI's close consultation after the last stage: its status, why it failed, and whether
     #: its report was saved.
     close: dict[str, Any] | None = None
+    #: Each time a stage ended without what the next stage needs: the stage, its stage run, the
+    #: missing inputs, the Platform's words, and where the driver learned it (``completion``: the
+    #: Platform said so when the stage completed; ``accept``: only the accept refused it).
+    handoff_missing: list[dict[str, Any]] = field(default_factory=list)
 
     def fail(self, stage: str | None, code: str, message: str) -> None:
         self.failure = {"stage": stage, "code": code, "message": message}
@@ -444,6 +464,7 @@ def write_run_files(record: Record, out: Path) -> None:
         "failure": record.failure,
         "commit": record.commit,
         "close": record.close,
+        "handoff_missing": record.handoff_missing,
     }
     (out / checks.RUN_FILE).write_text(json.dumps(run, indent=2), encoding="utf-8")
     lines = (json.dumps(e, ensure_ascii=False, sort_keys=True) for e in record.events)
@@ -499,6 +520,39 @@ def await_close(
             raise PlatformError(0, "ARTIFACT_HASH", f"{name} does not match its listed sha256")
         (out / name).write_bytes(body)
     record.close["report"] = set(newest) == CLOSE_FILES
+
+
+def send_back_missing(
+    platform: Platform,
+    record: Record,
+    stage: dict[str, Any],
+    missing: list[str],
+    words: str,
+    seen_at: str,
+) -> bool:
+    """A stage ended without what the next stage needs: record it, and send the stage back to
+    itself once with the Platform's words as the note, so it goes on from where it stopped. The
+    same end after that is the finding: the run fails here. Returns whether it was sent back."""
+    assert record.project_id and record.run_id
+    key, sid = stage["stage_key"], stage["stage_run_id"]
+    record.handoff_missing.append(
+        {"stage": key, "stage_run_id": sid, "missing": missing, "text": words, "seen_at": seen_at}
+    )
+    print(f"{key} ended without its hand-off ({seen_at}): {words}")
+    if any(a["stage"] == key and a["kind"] == "send_back" for a in record.answers):
+        record.fail(key, NEXT_INPUT_MISSING, words)
+        return False
+    platform.send_back(record.project_id, record.run_id, sid, key, words)
+    record.answers.append(
+        {
+            "stage": key,
+            "kind": "send_back",
+            "rule": f"send back: {NEXT_INPUT_MISSING}",
+            "prompt": words[:300],
+        }
+    )
+    print(f"sent {key} back: {NEXT_INPUT_MISSING}")
+    return True
 
 
 def drive(
@@ -565,6 +619,7 @@ def drive(
                 failure = stage.get("failure") or {}
                 record.fail(key, str(failure.get("code")), str(failure.get("message")))
                 return
+        before = set(sent_back)
         for stage in record.stages:
             sid, key = stage["stage_run_id"], stage["stage_key"]
             gate = stage.get("open_gate")
@@ -593,30 +648,26 @@ def drive(
                 if key in thinking and clock() < held.setdefault(sid, clock() + config.pi_seconds):
                     continue
                 save_objects(platform, record, stage, out)
+                told = told_missing(record.events, sid)
+                if told is not None:
+                    # the Platform said at the completion that the next stage cannot start
+                    missing = [str(m) for m in told.get("missing") or []]
+                    words = str(told.get("text") or "")
+                    if send_back_missing(platform, record, stage, missing, words, "completion"):
+                        sent_back.add(sid)
+                        continue
+                    return
                 chosen = offered_ids(selections[sid]) if sid in selections else {}
                 try:
                     platform.accept(project_id, run_id, sid, chosen)
                 except PlatformError as exc:
                     if exc.code != NEXT_INPUT_MISSING:
                         raise
-                    # The stage lacks what the next one needs. The researcher sends it back once,
-                    # with the Platform's words as the reason; the same refusal after that is the
-                    # finding.
-                    if any(a["stage"] == key and a["kind"] == "send_back" for a in record.answers):
-                        record.fail(key, exc.code, exc.message)
-                        return
-                    platform.send_back(project_id, run_id, sid, key, exc.message)
-                    sent_back.add(sid)
-                    record.answers.append(
-                        {
-                            "stage": key,
-                            "kind": "send_back",
-                            "rule": f"send back: {exc.code}",
-                            "prompt": exc.message[:300],
-                        }
-                    )
-                    print(f"sent {key} back: {exc.code}")
-                    continue
+                    # the Platform could not check at the completion (its engine was down, say)
+                    if send_back_missing(platform, record, stage, [], exc.message, "accept"):
+                        sent_back.add(sid)
+                        continue
+                    return
                 accepted.add(sid)
                 print(f"accepted {key}")
         if any(
@@ -626,7 +677,8 @@ def drive(
             record.stages = platform.stages(project_id, run_id)
             record.events.extend(platform.events(project_id, run_id, seq))
             return
-        if run["status"] in FINISHED:
+        # a send-back reopens a run that ended on the missing input: its status was read before
+        if run["status"] in FINISHED and not sent_back - before:
             last = (record.stages or [{}])[-1]
             record.fail(
                 last.get("stage_key"),
