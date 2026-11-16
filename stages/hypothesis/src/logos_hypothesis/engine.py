@@ -237,7 +237,8 @@ gaps.
   the table can answer first, and a pair it cannot
   answer is left out; then a real gap before a search that was too narrow, then conflicting
   literature, then a new gap before a repeat) and
-  asks the researcher to pick one to three; an away researcher or an auto run gets the top gap,
+  asks the researcher to pick one to three, or every gap on a column pair the question names; an
+  away researcher or an auto run gets those gaps (the top gap when the question names none),
   unconfirmed. A claim the student stated always has its gap. For each chosen gap code writes
   what is known, why the gap exists, what the table can give and what each result would mean; a
   model writes what evidence would fill it and which assumption lies under it, and code checks
@@ -253,9 +254,11 @@ gaps.
 - Hypotheses: propose hypotheses on about hypotheses_min distinct exposure-outcome pairs (an
   object "limits"). It is a suggestion, never a floor: with fewer pairs the stage records a gap
   and goes on, so never invent a pair to reach it. Two hypotheses are enough to finish (one when
-  the chosen cells offer one pair). Read selected_gaps first: for
-  each chosen cell it holds the columns of both concepts and the effects its cards report, so
-  you need not page through cards. A pair is an exposure column
+  the chosen cells offer one pair), once each chosen gap holds one: propose one on each chosen
+  gap, since the item stays red and names the chosen gaps that hold none; when no hypothesis can
+  stand on one, call cannot_repair with the reason, which the researcher sees. Read
+  selected_gaps first: for each chosen cell it holds the columns of both concepts and the
+  effects its cards report, so you need not page through cards. A pair is an exposure column
   and an outcome column. Every column pair of a chosen cell counts toward it, and code
   refuses a second claim on the same column pair, whichever way it predicts.
   Call cannot_repair when the question names one exposure and one outcome and no other pair

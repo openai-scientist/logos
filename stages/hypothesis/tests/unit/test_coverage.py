@@ -14,6 +14,7 @@ from logos_hypothesis.hypotheses import (
     SelectArgs,
     check_selected_set,
     describe_selection,
+    handover_selection,
     hypothesis_tools,
     select_guard,
 )
@@ -130,6 +131,17 @@ def test_the_universe_is_the_cells_with_columns_and_the_columns_that_could_be_ex
         ("coffee_cups", "column", False),
     ]
     # no key, outcome or filter column, no column of a concept, no column flagged as leakage
+
+
+def test_a_set_handed_over_without_a_selection_still_names_what_it_leaves_out():
+    # a live run ended on its time limit before any selection: the set it published named no
+    # part of the question it left out
+    ws = workspace()
+    handed = handover_selection(ws)
+    assert handed is not None and handed["ids"] == ["H1", "H2", "H3"]
+    targets = {r["target"] for r in handed["not_studied"]}
+    assert {CELL, "tutoring_attended", "coffee_cups"} <= targets
+    assert all(r["reason"].strip() for r in handed["not_studied"])
 
 
 def test_without_a_dataset_there_is_nothing_to_account_for():

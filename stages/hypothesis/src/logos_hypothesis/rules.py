@@ -251,6 +251,10 @@ ENGINE = (
         "Every column pair of a chosen cell counts toward it",
         "hypotheses:_offered_pairs",
     ),
+    Rule(
+        "the item stays red and names the chosen gaps that hold none",
+        "hypotheses:unanswered_gaps",
+    ),
     Rule("code refuses a second claim on the same column pair", "hypotheses:_draft"),
     Rule(
         "selection holds at least hypotheses_min distinct pairs",

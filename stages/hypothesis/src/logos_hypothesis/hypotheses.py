@@ -554,7 +554,10 @@ def handover_selection(ws: Workspace) -> dict[str, Any] | None:
         primary = held[0]
     else:
         primary = stored.get("primary") if stored.get("primary") in ids else ids[0]
-    return {**stored, "ids": ids, "primary": primary}
+    # every target without a hypothesis is named with its reason, as a valid selection names it
+    entries = _with_not_proposed(ws, list(stored.get("not_studied") or []), ids)
+    left_out, _ = coverage.resolve(ws, entries, ids)
+    return {**stored, "ids": ids, "primary": primary, "not_studied": left_out}
 
 
 def handover_gaps(ws: Workspace) -> list[str]:
@@ -733,13 +736,47 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
     return problems + basis_problems(h, ws)
 
 
+def unanswered_gaps(ws: Workspace) -> list[str]:
+    """The chosen gaps that no hypothesis sits on, as "exposure x outcome" (columns, or the keys
+    of a cell that lists none). A column pair code would refuse on any hypothesis is not one: no
+    proposal can fill it."""
+    found = _hypotheses(ws)
+    snapshot = ws.get("snapshot")
+    missing: list[str] = []
+    for cell in (ws.get(gaps.SELECTED) or {}).get("cells") or []:
+        if "exposure_column" in cell:
+            exposure, outcome = cell["exposure_column"], cell["outcome_column"]
+            if _pair_refusals((exposure, outcome), snapshot):
+                continue
+            held = any(
+                exposure in h["variables"]["exposure"] and outcome in h["variables"]["outcome"]
+                for h in found
+            )
+        else:
+            exposure, outcome = cell["exposure"], cell["outcome"]
+            held = any((h["exposure"], h["outcome"]) == (exposure, outcome) for h in found)
+        if not held:
+            missing.append(f"{exposure} x {outcome}")
+    return missing
+
+
 def check_hypotheses(ws: Workspace) -> CheckResult:
     """At least two hypotheses (one when the chosen cells offer one pair), each backed, with
-    distinct claims. How many distinct pairs they cover is a suggestion, ``pool_gaps``."""
+    distinct claims, and one on each chosen gap: a gap chosen and then left without a hypothesis
+    is a part of the question dropped in silence. How many distinct pairs they cover beyond the
+    chosen gaps is a suggestion, ``pool_gaps``."""
     found = _hypotheses(ws)
-    if len(found) < (least := _min_set(ws)):
-        return CheckResult(False, f"{len(found)} hypotheses; propose at least {least}")
     problems: list[str] = []
+    if missing := unanswered_gaps(ws):
+        problems.append(
+            f"no hypothesis sits on the chosen gaps {', '.join(missing)}: propose one on each "
+            "(basis gap with a card of its cell, or basis question or theory when it holds none); "
+            "when none can stand, call cannot_repair and say why, and the researcher sees it"
+        )
+    if len(found) < (least := _min_set(ws)):
+        return CheckResult(
+            False, "; ".join([f"{len(found)} hypotheses; propose at least {least}", *problems])
+        )
     keys = [_distinct_key(h) for h in found]
     if repeated := sorted({k for k in keys if keys.count(k) > 1}):
         problems.append(f"claims on the same columns are not distinct: {repeated}")
