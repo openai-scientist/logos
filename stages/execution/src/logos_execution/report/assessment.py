@@ -205,7 +205,7 @@ def assess(
             codes.append("rivals_open")
             parts.append(
                 "no rival explanation has a test that tells it apart, so the claim does not go "
-                "beyond an association"
+                f"beyond an association; open: {'; '.join(rivals)}"
             )
     elif verdict in _VERDICT_READING:
         value = "unsupported" if verdict in ("contradicted", "equivalent") else "inconclusive"
@@ -236,6 +236,12 @@ def with_layers(
     they are built, so a run that a stop cut and a run that went straight give the same layers,
     and the layers agree with the deviation log they are published with."""
     mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
+    # the rivals the plan names for each main program, each with whether the design handles it
+    rivals = {
+        h["program"]["experiment_id"]: {r["statement"]: bool(r["handled"]) for r in h["rivals"]}
+        for h in plan.hypotheses
+        if h.get("rivals")
+    }
     found: list[dict[str, Any]] = []
     for verdict in verdicts:
         experiment_id = verdict["experiment_id"]
@@ -249,8 +255,7 @@ def with_layers(
                 flags=verdict.get("flags") or [],
                 broken={"timing": reason} if reason else None,
                 not_fresh=bool((verdict.get("not_fresh") or {}).get("earlier_runs")),
-                # the locked plan holds no list of rival explanations, so none can be open
-                rivals=None,
+                rivals=rivals.get(experiment_id),
                 unproven=second_path_unproven(results.get(experiment_id)),
                 differs=second_path_differs(results.get(experiment_id)),
             )

@@ -330,7 +330,8 @@ def decide(
                 {"action": "answer", "option_id": TIMING_OPTION, "params": known},
                 "timing: the script places the columns it was given, not a student",
             )
-    if LOCK_PLAN in prompt and "approve" in options:
+    # the question opens with the decision words; an approval gate names the action instead
+    if (LOCK_PLAN in prompt or DISSENT["lock"][0] in prompt) and "approve" in options:
         return (
             {"action": "answer", "option_id": "approve", "text": SCRIPTED_LOCK_TEACH_BACK},
             f"{LOCK_PLAN}: approve with a teach-back written by the script, not by a student",

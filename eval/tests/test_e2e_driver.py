@@ -545,26 +545,33 @@ def _pinned(words: str) -> dict[str, Any]:
     }
 
 
+LOCK_APPROVAL = {
+    "action": "answer",
+    "option_id": "approve",
+    "text": e2e.SCRIPTED_LOCK_TEACH_BACK,
+}
+
+
 def test_e2e_the_dissenting_researcher_says_no_once_to_the_lock_and_once_to_the_selection() -> None:
     lock, select = (_pinned(e2e.DISSENT[k][0]) for k in ("lock", "select"))
     still = {"lock", "select"}
     body, rule = e2e.decide(lock, still)
     assert body["option_id"] == "other" and "adjustment set" in body["text"]
     assert rule.startswith("dissent lock") and still == {"select"}
-    # asked again, the lock is approved
-    assert e2e.decide(lock, still)[0] == {"action": "answer", "option_id": "approve"}
+    # asked again, the lock is approved, with the teach-back the script types
+    assert e2e.decide(lock, still)[0] == LOCK_APPROVAL
     body, rule = e2e.decide(select, still)
     assert body["option_id"] == "other" and "fewer hypotheses" in body["text"]
     assert still == set()
     assert e2e.decide(select, still)[0]["option_id"] == "approve"
 
 
-def test_e2e_without_dissent_every_pinned_question_is_approved_as_before() -> None:
-    for kind in ("lock", "select"):
-        assert e2e.decide(_pinned(e2e.DISSENT[kind][0]))[0] == {
-            "action": "answer",
-            "option_id": "approve",
-        }
+def test_e2e_without_dissent_every_pinned_question_is_approved() -> None:
+    approval = {"action": "answer", "option_id": "approve"}
+    assert e2e.decide(_pinned(e2e.DISSENT["select"][0]))[0] == approval
+    # the lock needs the researcher's sentence, so its approval carries the scripted teach-back
+    body, rule = e2e.decide(_pinned(e2e.DISSENT["lock"][0]))
+    assert body == LOCK_APPROVAL and "written by the script" in rule
 
 
 def test_e2e_dissent_leaves_every_other_question_to_its_usual_answer() -> None:

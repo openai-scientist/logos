@@ -171,3 +171,33 @@ async def test_a_reviewer_finding_does_not_block_the_lock_and_travels_as_a_named
     assert "the estimand answers another question" in risk[0]["text"]
     assert "Rủi ro reviewer nêu" in files["sap.md"][1].decode()
     assert "lock.json" in files
+
+
+def test_the_lock_pins_the_programs_the_plan_holds_as_the_execution_stage_reads_them(tmp_path):
+    import hashlib
+
+    from logos_analysis.program import program_sha256
+    from logos_contract.artifacts import IndexedExperiment
+    from logos_engine.harness import bound_workspace
+
+    from logos_experiment_design.plan import assemble, lock_for
+    from tests.workbench.test_design import _built
+
+    _, ws, _ = _built(tmp_path)
+    with bound_workspace(ws):
+        plan = assemble(ws)
+        lock = lock_for(ws, plan, "researcher", "2026-01-01T00:00:00Z")
+    # the digest as the stage that runs the plan forms it: from the plan alone
+    found = []
+    for h in plan.hypotheses:
+        found.append(program_sha256(IndexedExperiment.model_validate(h["program"])))
+        for fork in (plan.robustness.get(h["id"]) or {}).get("forks") or []:
+            found.append(program_sha256(IndexedExperiment.model_validate(fork["program"])))
+    assert found, "the plan holds no program"
+
+    def digest(values: list[str]) -> str:
+        return hashlib.sha256(chr(10).join(sorted(values)).encode()).hexdigest()
+
+    assert lock.program_hash == digest(found)
+    # positive control: one program fewer gives another digest
+    assert lock.program_hash != digest(sorted(found)[1:])

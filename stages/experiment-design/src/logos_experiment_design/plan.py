@@ -10,6 +10,7 @@ import hashlib
 from typing import Any
 
 from logos_analysis.program import program_sha256
+from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
 from logos_contract.handoff_dataset import FLOOR_CEILING
 from logos_engine.harness import Workspace
@@ -207,6 +208,27 @@ def _workbench_entry(ws: Workspace, hid: str) -> dict[str, Any]:
     }
 
 
+def rivals_of(h: dict[str, Any], program: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Each rival explanation the hypothesis stage named, with whether the program handles it: a
+    confounder is handled when every column it names is a covariate of the program. Any other
+    rival, and a confounder with no column, stays open: the design has no test that tells it
+    from the hypothesis."""
+    adjusted = set((program or {}).get("covariates") or [])
+    found = []
+    for rival in (h.get("inquiry") or {}).get("rivals") or []:
+        columns = [str(c) for c in rival.get("columns") or []]
+        handled = rival.get("kind") == "confounder" and bool(columns) and set(columns) <= adjusted
+        found.append(
+            {
+                "statement": str(rival.get("statement") or ""),
+                "kind": str(rival.get("kind") or ""),
+                "columns": columns,
+                "handled": handled,
+            }
+        )
+    return found
+
+
 def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
     hid = h["id"]
     rule = mapping(ws, "decision_rules").get(hid)
@@ -256,6 +278,12 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         # absent when the researcher's answers matched the agent's, so such a plan keeps its hash
         **({"answer_findings": found} if (found := answer_findings.findings_of(ws, hid)) else {}),
         "program": program.model_dump(mode="json") if program else {},
+        # absent when the hypothesis stage named no rival, so such a plan keeps its hash
+        **(
+            {"rivals": found}
+            if (found := rivals_of(h, program.model_dump(mode="json") if program else None))
+            else {}
+        ),
         **_workbench_entry(ws, hid),
         "decision_rule": shown or {},
         "interpretation": (
@@ -351,6 +379,19 @@ def program_hashes(ws: Workspace) -> list[str]:
     return sorted(found)
 
 
+def plan_program_hashes(plan: AnalysisPlan) -> list[str]:
+    """The hash of every program the plan itself holds: each hypothesis's and each robustness
+    fork's. The lock pins these, so that the stage which runs the plan finds the same programs in
+    it; a fork the workspace knows and the plan does not carry is not pinned."""
+    found = []
+    for h in plan.hypotheses:
+        if h.get("program"):
+            found.append(program_sha256(IndexedExperiment.model_validate(h["program"])))
+        for fork in (plan.robustness.get(h["id"]) or {}).get("forks") or []:
+            found.append(program_sha256(IndexedExperiment.model_validate(fork["program"])))
+    return sorted(found)
+
+
 def golden_hashes(ws: Workspace) -> list[str]:
     return [
         entry["golden"]["sha256"]
@@ -382,7 +423,7 @@ def lock_for(ws: Workspace, plan: AnalysisPlan, locked_by: str, locked_at: str) 
         version=1,
         pinned={plan.id: content_hash(plan)},
         spec_hash=content_hash(plan),
-        program_hash=_sha(program_hashes(ws)),
+        program_hash=_sha(plan_program_hashes(plan)),
         golden_outputs_hash=_sha(golden_hashes(ws)),
         snapshot_version=inputs["snapshot"]["version"],
         split_digest=digest,

@@ -355,3 +355,32 @@ def test_the_timing_note_reads_as_advice_in_the_report(monkeypatch):
     line = next(x for x in text.splitlines() if x.startswith("- Next step:"))
     assert "The table alone would say to write the paper, but the timing of tenure is not " in line
     assert ".." not in line and withheld["next_step"] not in line and "next step was" not in line
+
+
+def rival_plan(handled: bool):
+    raw = s.plan_json()
+    raw["hypotheses"][0]["rivals"] = [
+        {
+            "statement": "severity drives both",
+            "kind": "confounder",
+            "columns": ["severity"],
+            "handled": handled,
+        },
+        {
+            "statement": "the outcome came first",
+            "kind": "reverse_order",
+            "columns": [],
+            "handled": False,
+        },
+    ]
+    return AnalysisPlan.model_validate(raw)
+
+
+def test_the_rivals_of_the_plan_reach_the_assessment_of_its_claim(monkeypatch):
+    open_, _ = assessed(monkeypatch, rival_plan(False), mains(None))
+    found = open_["H1-main"]["assessment"]
+    assert found["value"] == "supported" and "rivals_open" in found["codes"]
+    assert "severity drives both" in found["reason"]
+    # positive control: the same claim with one rival handled by the design carries no such code
+    handled, _ = assessed(monkeypatch, rival_plan(True), mains(None))
+    assert "rivals_open" not in handled["H1-main"]["assessment"]["codes"]
