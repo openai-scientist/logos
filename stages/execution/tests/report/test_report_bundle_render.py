@@ -648,10 +648,17 @@ def test_the_realised_power_is_printed_beside_the_planned_power():
     text = results_md(bundle, s.plan())
     assert "Power at the SESOI 0.5: the plan diagnosed 0.935;" in text
     assert "the standard error of this run (0.226) gives 0.388." in text
+    first["realised_power"] = {"planned": None, "realised": 0.388, "se": 0.226, "sesoi": 0.5}
+    text = results_md(bundle, s.plan())
+    assert "Power at the SESOI 0.5: the plan diagnosed no power;" in text
 
 
 def test_no_tier_word_calls_a_tier_strong_and_the_top_tiers_say_what_they_do_not_test():
     for tier, words in _TIER_WORDS.items():
         assert "strong" not in words, tier
     for tier in ("replicated", "reserve"):
-        assert "Chance is unlikely to explain it; confounding is not tested" in _TIER_WORDS[tier]
+        words = _TIER_WORDS[tier]
+        assert "Chance is unlikely to explain it" in words
+        assert "tests neither confounding nor which column came first" in words
+        # a tier is about chance on held-back rows, never a confirmation of the claim
+        assert "confirmed" not in words

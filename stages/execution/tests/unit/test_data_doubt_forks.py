@@ -16,7 +16,7 @@ from logos_execution.data import doubts
 from logos_execution.data.missingness import sensitivity_result
 from logos_execution.data.results import program_result
 from logos_execution.data.screen import candidate_exposures, near_copy_pairs
-from logos_execution.data.subgroups import snapshot_axes
+from logos_execution.data.subgroups import snapshot_order
 from logos_execution.data.tables import column_facts
 from logos_execution.report.claims import ceiling_notes, held_claim
 from logos_execution.report.render import ASSOCIATION_NOTE, _data_doubt_lines, _found_lines
@@ -703,25 +703,27 @@ def _timeline(status: str, source: str = "codebook") -> Timeline:
     return Timeline(tiers=["before", "concurrent", "after"], columns={"age": claim})
 
 
-def test_only_a_confirmed_tier_places_a_column_in_time():
+def test_the_order_of_a_column_keeps_whether_its_tier_is_confirmed_or_proposed():
     confirmed = SimpleNamespace(timeline=_timeline("confirmed"), dictionary=[])
     proposed = SimpleNamespace(timeline=_timeline("proposed", "model"), dictionary=[])
-    assert snapshot_axes(confirmed) == {"age": "after"}
-    assert snapshot_axes(proposed) == {"age": None}
+    assert snapshot_order(confirmed) == {"age": ("after", "confirmed")}
+    assert snapshot_order(proposed) == {"age": ("after", "proposed")}
 
 
 def test_a_snapshot_without_a_timeline_places_no_column_in_time():
     old = SimpleNamespace(timeline=None, dictionary=[{"column": "age", "time_axis": "after"}])
-    assert snapshot_axes(old) == {}
+    assert snapshot_order(old) == {}
 
 
-def test_the_screen_drops_a_column_only_on_a_confirmed_tier():
+def test_the_screen_drops_a_column_a_confirmed_or_a_proposed_tier_puts_after_the_outcome():
     frame = survey(n=200, seed=3)
     rows = [{"column": c, "type": "numeric"} for c in frame.columns]
 
-    def exposures(status: str, source: str) -> set[str]:
-        snapshot = SimpleNamespace(dictionary=rows, timeline=_timeline(status, source), findings=[])
+    def exposures(timeline: Timeline | None) -> set[str]:
+        snapshot = SimpleNamespace(dictionary=rows, timeline=timeline, findings=[])
         return set(candidate_exposures(snapshot, frame, ["y"], None))
 
-    assert "age" not in exposures("confirmed", "codebook")
-    assert "age" in exposures("proposed", "model")
+    assert "age" not in exposures(_timeline("confirmed", "codebook"))
+    assert "age" not in exposures(_timeline("proposed", "model"))
+    # positive control: no claim on the column keeps it a possible exposure
+    assert "age" in exposures(None)

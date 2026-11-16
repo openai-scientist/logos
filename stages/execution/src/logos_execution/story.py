@@ -1,8 +1,8 @@
 """The story of the stage: the verdict of each hypothesis with its estimate, its grade, the
-certainty word of the grade and the reasons for the grade, the certainty cell, Table 1 and the
-candidates with their tier. Code builds it from the objects the judging steps saved. Before the
-unseal there is no verdict and no estimate in the workspace, so the story then holds the
-decisions and nothing else."""
+certainty word of the grade, the reasons for the grade and its notes, the certainty cell, Table 1
+and the candidates with their tier. Code builds it from the objects the judging steps saved.
+Before the unseal there is no verdict and no estimate in the workspace, so the story then holds
+the decisions and nothing else."""
 
 from __future__ import annotations
 
@@ -54,6 +54,9 @@ def _verdict(b: StoryBuilder, verdict: dict[str, Any], grade: dict[str, Any], re
         for i, reason in enumerate(grade["reasons"]):
             mark = b.fact(f"{p}.grade_reason.r{i}", reason, source)
             b.limitation(_kind(reason), f"The grade of {name} lost a point: {mark}", source)
+        for i, note in enumerate(grade.get("notes") or []):
+            mark = b.fact(f"{p}.grade_note.n{i}", note, source)
+            b.limitation(_kind(note), f"A limit of {name} that costs no point: {mark}", source)
 
 
 def _table_one(b: StoryBuilder, record: dict[str, Any]) -> None:

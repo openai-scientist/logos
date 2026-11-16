@@ -9,6 +9,8 @@ from typing import Any
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract.handoff import AnalysisPlan, ConfirmationTier, EvidenceBundle, Lock
 
+from logos_execution.data.missingness import SHIFTED_WHO
+from logos_execution.data.screen import order_words
 from logos_execution.report.claims import held_claim, held_claim_of
 from logos_execution.report.dominance import dominance_text
 from logos_execution.report.flags import plain_of, words_of
@@ -23,11 +25,12 @@ from logos_execution.report.rivals import finding, name_of
 
 _SIGNIFICANT_DIGITS = 4
 _TIER_WORDS = {
-    ConfirmationTier.replicated.value: "replicated: confirmed on the reserve rows and again on "
-    "the validation source. Chance is unlikely to explain it; confounding is not tested by "
-    "this tier.",
-    ConfirmationTier.reserve.value: "reserve: confirmed on rows held back from the start. "
-    "Chance is unlikely to explain it; confounding is not tested by this tier.",
+    ConfirmationTier.replicated.value: "replicated: the association held again on the reserve "
+    "rows and on the validation source. Chance is unlikely to explain it; this tier tests "
+    "neither confounding nor which column came first.",
+    ConfirmationTier.reserve.value: "reserve: the association held again on rows held back from "
+    "the start. Chance is unlikely to explain it; this tier tests neither confounding nor which "
+    "column came first.",
     ConfirmationTier.unsealed_untouched.value: "unsealed, untouched: checked only on rows that "
     "were already unsealed, with no earlier release about it. This tier is weaker than a "
     "reserve or replicated candidate.",
@@ -206,9 +209,14 @@ def _realised_power_lines(verdict: dict[str, Any]) -> list[str]:
     found = verdict.get("realised_power")
     if not found:
         return []
+    planned = (
+        f"the plan diagnosed {found['planned']:.3g}"
+        if found.get("planned") is not None
+        else "the plan diagnosed no power"
+    )
     return [
         "",
-        f"Power at the SESOI {found['sesoi']:.3g}: the plan diagnosed {found['planned']:.3g}; "
+        f"Power at the SESOI {found['sesoi']:.3g}: {planned}; "
         f"the standard error of this run ({found['se']:.3g}) gives {found['realised']:.3g}.",
     ]
 
@@ -467,8 +475,13 @@ def _range_tried(e: dict[str, Any]) -> str:
         f"outcome were tried, and across them the estimate stayed between {fmt(min(values))} and "
         f"{fmt(max(values))}, a spread of {fmt(moved / e['sesoi'])} of the margin "
         f"{fmt(e['sesoi'])}. "
-        "Only the imputed outcome is shifted, so this check moves a slope little unless "
-        "missingness is linked to the exposure; it does not rule out other mechanisms"
+        + (
+            f"The shift moves {SHIFTED_WHO}, so it moves the contrast itself; it does not rule "
+            "out a larger shift or other mechanisms"
+            if e.get("shift") == "by_exposure"
+            else "Only the imputed outcome is shifted, so this check moves a slope little unless "
+            "missingness is linked to the exposure; it does not rule out other mechanisms"
+        )
     )
 
 
@@ -520,11 +533,12 @@ def _sensitivity_entry_lines(e: dict[str, Any]) -> list[str]:
     if e.get("status") != "done":
         return [f"- Missing-data sensitivity for {hid}: not available, gap: {fmt(e.get('gap'))}."]
     case = e["complete_case"]
+    who = SHIFTED_WHO if e.get("shift") == "by_exposure" else "the imputed outcome"
     lines = [
         f"- Missing-data sensitivity for {hid}: the share of incomplete rows is {share}. The "
         f"complete-case estimate {fmt(case['estimate'])} stays the result. Below, "
-        f"{fmt(e['imputations'])} tables completed under missing at random, with the imputed "
-        "outcome shifted by the given number of standard deviations of the outcome "
+        f"{fmt(e['imputations'])} tables completed under missing at random, with {who} "
+        "shifted by the given number of standard deviations of the outcome "
         f"({fmt(e['outcome_sd'])}), pooled with Rubin's rules:",
         "",
     ]
@@ -747,14 +761,22 @@ def _screen_lines(bundle: EvidenceBundle) -> list[str]:
             + "; ".join(f"{p['exposure']} and {p['outcome']}" for p in copies)
             + "."
         )
+    if later := found.get("outcome_side"):
+        lines.append(
+            "Not tested, and never used to adjust a candidate, because the dictionary or the "
+            "timeline places them at or after the outcome, so each may be a consequence of it: "
+            + ", ".join(later)
+            + "."
+        )
     shown = found.get("candidates") or []
     lines += ["Screen candidates:" if shown else "Screen candidates: none."]
     for c in shown:
         result = c.get("result") or "no candidate card: the settings left no room"
+        caution = order_words(c["exposure"], c["outcome"], c.get("order"))
         lines.append(
             f"- {c.get('card') or 'no card'}: {c['exposure']} and {c['outcome']} "
             f"(estimate {fmt(c.get('estimate'))}, adjusted p {fmt_p(c.get('q_value'))}, "
-            f"n {fmt(c.get('n'))}): {result}."
+            f"n {fmt(c.get('n'))}): {result}." + (f" {caution}" if caution else "")
         )
         if weak := c.get("attenuated"):
             lines.append(
@@ -869,13 +891,22 @@ def _plain_claim(key: str) -> str:
     return f"{parts[0]} and {parts[1]}{way.get(parts[2] if len(parts) > 2 else '', '')}"
 
 
+def _order_note(card: dict[str, Any]) -> str:
+    """Said after a screen candidate whose order before the outcome no confirmed claim holds."""
+    if card.get("kind") != "screen" or card.get("order") == "confirmed":
+        return ""
+    return f" (order not confirmed: {card.get('outcome')} may have acted on {card.get('exposure')})"
+
+
 def _tier_groups(bundle: EvidenceBundle) -> list[tuple[str, list[str]]]:
     """The candidates of the exploration by how strongly the data back them, strongest first, as
     words and plain names; a group with no candidate is left out."""
     groups = []
     for tiers, words in _TIER_GROUPS:
         names = [
-            _plain_claim(c.claim_key) for c in bundle.candidates if c.confirmation_tier in tiers
+            _plain_claim(c.claim_key) + _order_note(c.details.get("card") or {})
+            for c in bundle.candidates
+            if c.confirmation_tier in tiers
         ]
         if names:
             groups.append((words, names))
@@ -926,6 +957,8 @@ def _found_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
             f"- **{verdict['hypothesis_id']}.** {item.get('statement')} "
             f"**{_PLAIN_VERDICT.get(word, word)}**" + _margin_note(word, item)
         )
+        if read := (verdict.get("headline") or {}).get("text"):
+            lines.append(f"  {read}")
         if word in _MAY_WRITE:
             may, may_not = _MAY_WRITE[word]
             lines.append(f"  You may write: {may}. You may not write: {may_not}.")

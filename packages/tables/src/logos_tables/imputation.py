@@ -7,7 +7,14 @@ matching (five donors, the Bayesian draw of the coefficients, matching type 1). 
 adjustment of the controlled-imputation literature (Cro et al. 2020; the TARMOS guidance of
 Lee et al. 2021) shifts the imputed outcome values, and only those, by a multiple of the
 standard deviation of the observed outcome, after the imputation under missing at random; the
-covariates keep their imputation under missing at random. Each completed table is fitted by least
+covariates keep their imputation under missing at random. One shift for every row moves the
+exposure coefficient only through how the share of missing outcomes differs with the exposure (in
+the ADAPT example of Cro et al., section 4.1, the effect grew "since more patients in the placebo
+arm deviated"), so it cannot tip a contrast where both arms miss alike. Cro et al. (section 4.2)
+let the shift differ by treatment group; the shift that follows the exposure does that, shifting
+only the arm that is not the reference, and, for an exposure that is a number, shifting in
+proportion to the exposure (an offset on the slope, which Cro et al. name as possible and do not
+develop). Each completed table is fitted by least
 squares with the HC3 covariance, and the estimates are pooled with Rubin's rules and the
 Barnard-Rubin degrees of freedom (``mice::pool.scalar``).
 
@@ -172,10 +179,30 @@ def fit(filled: np.ndarray) -> tuple[float, float, int]:
     return float(beta[1]), float((bread @ meat @ bread)[1, 1]), len(y) - rank
 
 
-def shift_outcome(filled: np.ndarray, outcome_missing: np.ndarray, shift: float) -> np.ndarray:
-    """``filled`` with ``shift`` added to the imputed values of the outcome (column 0)."""
+def exposure_weights(filled: np.ndarray) -> np.ndarray:
+    """How much of a shift each row's imputed outcome takes when the shift follows the exposure
+    (column 1): 1 in the arm that is not the reference and 0 in the reference arm for an exposure
+    of two values coded 0 and 1; the exposure in standard deviations from its mean for a number,
+    so a slope moves by the shift per standard deviation of the exposure."""
+    x = filled[:, 1]
+    if set(np.unique(x)) <= {0.0, 1.0}:
+        return x.copy()
+    spread = float(x.std(ddof=1)) if len(x) > 1 else 0.0
+    return (x - x.mean()) / spread if spread > 0 else np.zeros_like(x)
+
+
+def shift_outcome(
+    filled: np.ndarray, outcome_missing: np.ndarray, shift: float, by_exposure: bool = False
+) -> np.ndarray:
+    """``filled`` with ``shift`` added to the imputed values of the outcome (column 0). With
+    ``by_exposure`` each imputed value takes the shift times its row's ``exposure_weights``:
+    a shift common to every row moves a difference between arms only through the difference of
+    their shares of missing outcomes, so it cannot tip a contrast."""
     shifted = filled.copy()
-    shifted[outcome_missing, 0] += shift
+    if by_exposure:
+        shifted[outcome_missing, 0] += shift * exposure_weights(filled)[outcome_missing]
+    else:
+        shifted[outcome_missing, 0] += shift
     return shifted
 
 
@@ -196,10 +223,12 @@ def rubin(estimates: list[float], variances: list[float], df_complete: float) ->
     return Pooled(float(q.mean()), total, df, (ratio + 2 / (df + 3)) / (ratio + 1))
 
 
-def pool_shifted(filled: list[np.ndarray], outcome_missing: np.ndarray, shift: float) -> Pooled:
+def pool_shifted(
+    filled: list[np.ndarray], outcome_missing: np.ndarray, shift: float, by_exposure: bool = False
+) -> Pooled:
     """The pooled exposure coefficient over the completed tables with the imputed outcome shifted
-    by ``shift``."""
-    fits = [fit(shift_outcome(f, outcome_missing, shift)) for f in filled]
+    by ``shift`` (``shift_outcome``)."""
+    fits = [fit(shift_outcome(f, outcome_missing, shift, by_exposure)) for f in filled]
     return rubin([f[0] for f in fits], [f[1] for f in fits], fits[0][2])
 
 
@@ -231,9 +260,11 @@ def sensitivity(
     deltas: list[float],
     sesoi: float | None,
     min_rows: int,
+    by_exposure: bool = False,
 ) -> dict:
     """The pooled exposure coefficient under missing at random and under each shift of the
     imputed outcome, in standard deviations of the observed outcome, plus the tipping point.
+    ``by_exposure`` makes the shift follow the exposure (``shift_outcome``).
 
     Returns ``{"outcome_sd", "rows", "complete_case", "grid", "tipping", "reaches"}`` where
     ``grid`` maps each shift (0 first) to its ``Pooled``. ``ImputationError`` carries the reason
@@ -252,7 +283,7 @@ def sensitivity(
     rng = np.random.default_rng(seed)
     filled = [impute(data, rng) for _ in range(imputations)]
     grid = {
-        shift: pool_shifted(filled, outcome_missing, shift * sd)
+        shift: pool_shifted(filled, outcome_missing, shift * sd, by_exposure)
         for shift in dict.fromkeys([0.0, *deltas])
     }
     point, reaches = tipping_point(grid, sesoi)

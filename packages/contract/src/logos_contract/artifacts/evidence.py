@@ -162,7 +162,9 @@ class EvidenceRecord(ContractModel):
     bundle_sha256: str | None = None  # the sealed agent code that computed the row
     deviations: list[str] = []
     grade: Grade
-    grade_rule: Literal["grade/1", "grade/2", "grade/3"] = "grade/1"
+    # under ``grade/4`` observational data is a note that costs no point, and only a program that
+    # is not a main program loses the exploratory point
+    grade_rule: Literal["grade/1", "grade/2", "grade/3", "grade/4"] = "grade/1"
     grade_reasons: list[str] = []
     seal_id: str
     spec_sha256: str

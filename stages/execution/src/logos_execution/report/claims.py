@@ -230,7 +230,8 @@ def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[
             )
         )
     prior = hypothesis.get("prior_knowledge") or {}
-    if prior.get("status") == "not_recorded":
+    # a design made on the workbench never asks the question, so its answer cannot be missing
+    if prior.get("status") == "not_recorded" and not hypothesis.get("workbench"):
         found.append(
             FailedMust(
                 PRIOR_KNOWLEDGE_NOT_RECORDED,

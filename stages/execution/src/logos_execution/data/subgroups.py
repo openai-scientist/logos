@@ -280,31 +280,49 @@ _AXIS_WORDS = {
 }
 
 
-def snapshot_axes(snapshot: DatasetSnapshot) -> dict[str, str | None]:
-    """The time axes the run may act on: the tier of a confirmed claim only, so that a proposed
-    tier places no column and a snapshot without a timeline places none."""
+def snapshot_order(snapshot: DatasetSnapshot) -> dict[str, tuple[str, str]]:
+    """Each column the timeline places on a tier, with that tier and the status of the placement
+    (``confirmed`` or ``proposed``). A column with no tier is left out, and so is every column of
+    a snapshot without a timeline. A proposed tier may only bar a column, never let one in."""
     timeline = snapshot.timeline or NO_TIMELINE
     return {
-        column: None if claim.status != "confirmed" else str(claim.value)
+        column: (str(claim.value), str(claim.status))
         for column, claim in timeline.columns.items()
+        if claim.status in ("confirmed", "proposed") and claim.value in TIME_TIERS
     }
 
 
-def _axis(program: IndexedExperiment, timeline: Timeline, names: list[str]) -> str | None:
-    """Where ``names`` stand on the time axis: the latest tier of the columns the timeline holds
-    among them and the columns that the program's transforms made them from. None when one of
-    those columns has no confirmed tier, or when the timeline has none of them."""
+def _axis(
+    program: IndexedExperiment, timeline: Timeline, names: list[str]
+) -> tuple[str, str] | None:
+    """Where ``names`` stand on the time axis, with the status of that placement: the latest tier
+    of the columns the timeline holds among them and the columns that the program's transforms
+    made them from. A tier later than the first bars on a proposal as on a confirmation, so the
+    latest such tier comes first, ``proposed`` when no confirmed claim reaches it. Otherwise the
+    first tier holds only when every one of those columns is confirmed on it. None when the
+    timeline has none of them or one has no confirmed tier."""
     found = set(names)
     for transform in program.transforms:
         if transform.into in found:
             found |= set(transform.variables)
     claims = {n: timeline.columns[n] for n in found if n in timeline.columns}
+    late = [
+        c
+        for c in claims.values()
+        if c.status in ("confirmed", "proposed")
+        and c.value in TIME_TIERS
+        and c.value != TIME_TIERS[0]
+    ]
+    if late:
+        tier = max((str(c.value) for c in late), key=TIME_TIERS.index)
+        sure = any(c.status == "confirmed" and c.value == tier for c in late)
+        return tier, "confirmed" if sure else "proposed"
     if not claims or any(
         c.status != "confirmed" or c.value not in TIME_TIERS for c in claims.values()
     ):
         return None
     latest = next(n for n in claims if not any(timeline.precedes(n, other) for other in claims))
-    return str(claims[latest].value)
+    return str(claims[latest].value), "confirmed"
 
 
 def modifier_timing(
@@ -313,12 +331,15 @@ def modifier_timing(
     """When the modifier stands against the exposure, and the words that say why.
 
     The dictionary says of each column whether an exposure could have changed it. The timing is
-    ``before`` when no exposure could have changed the modifier, ``after`` when an exposure may have
-    changed it or it comes from an outcome, and ``unknown`` when the modifier has no axis."""
-    on = _axis(program, timeline, [modifier])
-    if on is None:
+    ``before`` when a confirmed claim says no exposure could have changed the modifier, ``after``
+    when a confirmed or a proposed claim says an exposure may have changed it or it comes from an
+    outcome, and ``unknown`` when the modifier has no axis."""
+    found = _axis(program, timeline, [modifier])
+    if found is None:
         return "unknown", "the dictionary gives no time axis for the modifier"
-    said = f"the dictionary says {modifier} {_AXIS_WORDS[on]}"
+    on, status = found
+    verb = "says" if status == "confirmed" else "proposes, and nobody has confirmed, that"
+    said = f"the dictionary {verb} {modifier} {_AXIS_WORDS[on]}"
     return ("before" if on == "before" else "after"), said
 
 

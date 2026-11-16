@@ -33,13 +33,24 @@ _WIRE_CHECKS = frozenset(typing.get_args(Diagnostic))
 _KINDS_RECORDED = ("main", "fork", "validation")
 _FRESH_TIERS = (ConfirmationTier.reserve, ConfirmationTier.replicated)
 _CANDIDATE_REASON = {
-    ConfirmationTier.replicated: "confirmed on the reserve rows, then replicated on the "
+    ConfirmationTier.replicated: "held again on the reserve rows, then replicated on the "
     "validation source",
-    ConfirmationTier.reserve: "confirmed on the reserve rows",
+    ConfirmationTier.reserve: "held again on the reserve rows",
     ConfirmationTier.unsealed_untouched: "checked only on rows already unsealed; not confirmed",
     ConfirmationTier.unsealed_touched: "checked only on rows already unsealed and related "
     "variables were released before; not confirmed",
 }
+
+
+def _order_reason(card: Mapping[str, Any]) -> str:
+    """What a screen candidate's reason adds when no confirmed claim orders its exposure before
+    the outcome: the association may run from the outcome to the column."""
+    if card.get("kind") != "screen" or card.get("order") == "confirmed":
+        return ""
+    return (
+        f"; the order is not confirmed, so {card.get('outcome')} may have acted on "
+        f"{card.get('exposure')}"
+    )
 
 
 _UNCONFIRMED_REASON = {
@@ -247,7 +258,7 @@ def evidence_records(
     primary = plan.family_structure.get("primary")
     common = {
         "rule_id": "verdict/3",
-        "grade_rule": "grade/3",
+        "grade_rule": "grade/4",
         "seal_id": lock.id,
         "spec_sha256": lock.spec_hash,
         "snapshot_sha256": snapshot_sha256,
@@ -373,7 +384,8 @@ def evidence_records(
                     _CANDIDATE_REASON[tier]
                     if tier is not None
                     else _UNCONFIRMED_REASON[estimate is not None]
-                ),
+                )
+                + _order_reason(details["card"]),
                 confirmatory=False,
                 grade=grade["grade"],
                 grade_reasons=list(grade["reasons"]),

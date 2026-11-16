@@ -13,6 +13,11 @@ from logos_execution.report.flags import FLAGS
 _GRADES = {4: "A", 3: "B", 2: "C"}
 
 
+#: Said once among the notes of a grade on observational data; it costs no point.
+OBSERVATIONAL_NOTE = (
+    "observational data: the exposure was not assigned by the researcher, so a result shows an "
+    "association, not that one column causes the other"
+)
 NOT_FRESH_REASON = (
     "not fresh: earlier runs on this dataset file already saw the result of this claim"
 )
@@ -51,6 +56,11 @@ NOT_ASSESSED = "not_assessed"
 _IDENTIFIED_CLAIM = "causal"
 
 
+def _percent(share: float) -> str:
+    """A share as a percentage with three significant digits."""
+    return f"{100 * share:.3g}%"
+
+
 def _not_assessed(reason: str) -> dict[str, Any]:
     return {"status": NOT_ASSESSED, "reason": f"not assessed: {reason}"}
 
@@ -83,21 +93,28 @@ def identification(block: Mapping[str, Any] | None) -> dict[str, Any]:
     strongest = max(bounds, key=lambda b: max(b["r2dz_x"], b["r2yz_dx"]))
     bound = max(strongest["r2dz_x"], strongest["r2yz_dx"])
     name = strongest["covariate"]
+    exposure, outcome = _percent(strongest["r2dz_x"]), _percent(strongest["r2yz_dx"])
     numbers = (
-        f"the robustness value {rv:.3g} against the partial R2 bound {bound:.3g} of {name} "
-        f"(exposure {strongest['r2dz_x']:.3g}, outcome {strongest['r2yz_dx']:.3g})"
+        f"a hidden cause would have to explain {_percent(rv)} of what the adjustment leaves of "
+        f"both the exposure and the outcome to take the estimate below significance (robustness "
+        f"value {rv:.3g}); the strongest adjusted column, {name}, explains {exposure} of the "
+        f"exposure and {outcome} of the outcome (partial R2)"
+    )
+    caveat = (
+        "this compares only with the columns the plan adjusted for; a column left out of the "
+        "adjustment may be a stronger cause"
     )
     if rv > bound:
         status = ROBUST
         reason = (
-            f"robust: an unmeasured confounder as strong as {name}, the strongest measured "
-            f"covariate, could not explain the estimate away; {numbers}"
+            f"{numbers}, so an unmeasured confounder as strong as {name} could not explain the "
+            f"estimate away; {caveat}"
         )
     else:
         status = FRAGILE
         reason = (
-            f"fragile: an unmeasured confounder as strong as {name}, the strongest measured "
-            f"covariate, could explain the estimate away; {numbers}"
+            f"{numbers}, so an unmeasured confounder as strong as {name} could explain the "
+            f"estimate away; {caveat}"
         )
     return {
         "status": status,
@@ -167,8 +184,18 @@ def grade(
     flag_reasons: Mapping[str, str] | None = None,
     weaknesses: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """The grade, its points and one reason for every point lost. A flag costs the points of its
-    row in ``FLAGS`` (``fallback_used`` and ``adjustment_dependent`` cost none); a flag the table
+    """The grade, its points and one reason for every point lost. The grade counts only what
+    changes how far this number can be trusted against what the data could have given: its
+    precision against the margin, its identification, its freshness, its second computation, and
+    the flags, limitations and requirements that touch it. Observational data is a fact of every
+    claim of the table, not a weakness of one result: it is said once, as the first note, and
+    costs no point. ``exploratory`` marks a program that is not a main program of the plan (a fork
+    or a validation), which loses a point; the label a plan gives a main hypothesis costs nothing,
+    because each of its reasons (power, a light diagnosis, a claim seen before) is counted as
+    its own fact.
+
+    A flag costs the points of its row in ``FLAGS`` (``fallback_used`` and
+    ``adjustment_dependent`` cost none); a flag the table
     does not hold costs a point. ``flag_reasons`` gives the reason of
     a flag in place of the standard one. Each recorded limitation (a
     tipping point of the missing-data sensitivity analysis, or an imputation that failed) costs a
@@ -189,8 +216,7 @@ def grade(
     points = 4
     reasons: list[str] = []
     if observational:
-        points -= 1
-        reasons.append("observational data: the exposure was not assigned by the researcher")
+        notes = [OBSERVATIONAL_NOTE, *notes]
     if exploratory:
         points -= 1
         reasons.append("exploratory: not a confirmatory test")

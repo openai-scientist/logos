@@ -2,11 +2,12 @@
 
 import pytest
 from logos_contract.actions import Level
-from logos_contract.artifacts import StageStory, marks_of
+from logos_contract.artifacts import StageStory, Validity, marks_of
 from logos_contract.artifacts.evidence import CERTAINTY_OF_GRADE
 from logos_engine.harness import Actor, DecisionEntry, Workspace
 from logos_engine.harness.journal import HarnessState, Journal
 
+from logos_execution.report.grade import OBSERVATIONAL_NOTE
 from logos_execution.story import build_story
 from tests.support import world
 
@@ -54,7 +55,14 @@ def test_the_story_holds_verdicts_grades_certainty_table_one_and_candidates(done
     assert facts["v.H1.grade"].value in {"A", "B", "C", "D"}
     assert facts["v.H1.certainty"].value == CERTAINTY_OF_GRADE[facts["v.H1.grade"].value]
     assert facts["v.H1.value"].source == "verdict:H1-main"
-    assert any(k.startswith("v.H1.grade_reason.") for k in facts)
+    # one reason for every point lost, and the notes that cost no point beside them: the
+    # observational nature of the data is said, though it no longer costs a point
+    lost = [k for k in facts if k.startswith("v.H1.grade_reason.")]
+    assert len(lost) == 4 - facts["v.H1.points"].value
+    notes = [f.value for k, f in facts.items() if k.startswith("v.H1.grade_note.")]
+    assert OBSERVATIONAL_NOTE in notes
+    free = [x for x in story.limitations if "costs no point" in x.text]
+    assert any(x.kind == Validity.internal and x.source == "verdict:H1-main" for x in free)
     assert any(k.startswith("table_one.H1.g") for k in facts)
     tier = [f for k, f in facts.items() if k.startswith("candidate.") and k.endswith(".tier")]
     assert tier and tier[0].value == "replicated"

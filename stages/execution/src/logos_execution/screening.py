@@ -25,6 +25,7 @@ from logos_execution.data.screen import (
     event_levels,
     fit_pair,
     one_sided,
+    order_words,
     screen,
 )
 from logos_execution.data.subgroups import PROCEDURE, prior_procedures, unit_column
@@ -62,8 +63,10 @@ def _statement(candidate: dict[str, Any], adjusted_for: list[str]) -> str:
         else f"{candidate['exposure']} (per standard deviation)"
     )
     kept = f", adjusted for {', '.join(adjusted_for)}" if adjusted_for else ""
+    caution = order_words(candidate["exposure"], candidate["outcome"], candidate.get("order"))
     return (
-        f"The screen found {where} associated with {candidate['outcome']} "
+        (f"{caution} " if caution else "")
+        + f"The screen found {where} associated with {candidate['outcome']} "
         f"({'higher' if candidate['estimate'] > 0 else 'lower'} {candidate['outcome']}){kept}. "
         "It was not planned; the reserve rows decide."
     )
@@ -128,6 +131,7 @@ def screen_exposures(ctx: RunContext, ws: Workspace) -> None:
                 "level": None if candidate["one"] is None else str(candidate["one"]),
                 "direction": "positive" if candidate["estimate"] > 0 else "negative",
                 "timing": "unknown",
+                "order": candidate.get("order", "unknown"),
                 "statement": _statement(candidate, adjusted_for),
                 "seen": {
                     k: candidate[k] for k in ("estimate", "se", "p_value", "q_value", "n", "effect")

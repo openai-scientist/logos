@@ -194,6 +194,8 @@ class _Impute(BaseModel):
     deltas: list[float]  # shifts of the imputed outcome, in standard deviations of the outcome
     sesoi: float | None = Field(None, gt=0)
     min_cell: int = Field(ge=1)
+    # the shift follows the exposure: the arm that is not the reference, or per sd of a number
+    by_exposure: bool = True
 
 
 class _ExposureScan(BaseModel):
@@ -542,6 +544,7 @@ def impute_sensitivity(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             deltas=a.deltas,
             sesoi=a.sesoi,
             min_rows=a.min_cell,
+            by_exposure=a.by_exposure,
         )
     except ImputationError as error:
         return {"imputed": {"status": "fail", "reason": error.reason}}
