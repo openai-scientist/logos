@@ -381,7 +381,10 @@ def _wrapped(
                 "next": "the researcher answers this question later; do not call it again; "
                 "call finish",
             }
-        return {"outcome": outcome.value, "reason": reason or "waiting for the researcher"}
+        # refused before the tool ran (a guard, a refusal by the researcher): the agent and the
+        # agent.tool event read a failed call, as for a refusal the tool returns itself
+        reason = reason or "refused"
+        return {"error": reason, "outcome": outcome.value, "reason": reason}
 
     shown = ht.schema(ws) if ht.schema is not None and ws is not None else ht.tool.parameters
     return replace(ht.tool, run=run, parameters=shown)
