@@ -15,7 +15,15 @@ from logos_eval.suite_v.store import workspace
 PLAN: dict[str, Any] = {
     "id": "plan-1",
     "version": 1,
-    "hypotheses": [{"id": "H1", "program": {"experiment_id": "H1-main"}}],
+    "hypotheses": [
+        {
+            "id": "H1",
+            "program": {"experiment_id": "H1-main"},
+            # a locked plan the judge can read: a test level and an interpretation table
+            "decision_rule": {"alpha": 0.05},
+            "interpretation": [{"verdict": "supported", "condition": "p < alpha"}],
+        }
+    ],
     "robustness": {},
 }
 REHEARSAL = [{"hypothesis_id": "H1", "problem": "", "answer_equal": True, "golden_equal": True}]
