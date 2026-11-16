@@ -38,9 +38,14 @@ class FakePlatform:
         fail_stage: str | None = None,
         error_on: tuple[str, str] | None = None,
         input_missing: dict[str, int] | None = None,
+        told_missing: dict[str, int] | None = None,
     ):
         #: Stage key to the number of accepts the Platform refuses with NEXT_STAGE_INPUT_MISSING.
         self.input_missing = dict(input_missing or {})
+        #: Stage key to the number of completions the Platform says lack the next stage's input
+        #: (an attention with reason next_stage_input_missing); the accept of each refuses too.
+        self.told_missing = dict(told_missing or {})
+        self.told_sids: set[str] = set()
         self.revision: dict[str, int] = {}  # sends back by stage key; each makes a new stage run
         self.sent_back: list[tuple[str, dict[str, Any]]] = []
         self.accept_calls: list[str] = []
@@ -181,16 +186,18 @@ class FakePlatform:
                 {"seq": len(self.events) + 1, "type": "run.published", "stage_key": key,
                  "stage_run_id": f"sr-{key}", "ts": "2026-11-01T10:05:00Z", "payload": {}}
             )  # fmt: skip
+            self._completed(key)
             return self._ok({})
         if path.endswith("/send-back"):
             self.sent_back.append((key, json.loads(request.content)))
             self.revision[key] = self.revision.get(key, 0) + 1
             self.state = "done"  # the revised stage is completed again
+            self._completed(key)
             return self._ok({})
         if path.endswith("/accept"):
             self.accept_calls.append(key)
-            if self.input_missing.get(key):
-                self.input_missing[key] -= 1
+            if self.sid(key) in self.told_sids or self.input_missing.get(key):
+                self.input_missing[key] = max(0, self.input_missing.get(key, 0) - 1)
                 message = f"The next stage cannot start: {key} did not produce its input."
                 return httpx.Response(
                     409,
@@ -243,6 +250,25 @@ class FakePlatform:
         if method == "POST" and path == f"{base}/abandon":
             return self._ok({"status": "failed"})
         raise AssertionError(f"unexpected call {method} {path}")
+
+    def _completed(self, key: str) -> None:
+        """The stage run completed: say so when it lacks the next stage's input."""
+        if not self.told_missing.get(key):
+            return
+        self.told_missing[key] -= 1
+        self.told_sids.add(self.sid(key))
+        payload = {
+            "stage_run_id": self.sid(key),
+            "gate_id": None,
+            "kind": "stage_outcome",
+            "reason": "next_stage_input_missing",
+            "missing": ["hypothesis.set/v1"],
+            "text": f"The next stage cannot start: {key} did not produce hypothesis.set/v1.",
+        }
+        self.events.append(
+            {"seq": len(self.events) + 1, "type": "attention.required", "stage_key": key,
+             "stage_run_id": self.sid(key), "ts": "2026-11-01T10:06:00Z", "payload": payload}
+        )  # fmt: skip
 
     @staticmethod
     def _ok(data: Any) -> httpx.Response:
@@ -320,6 +346,43 @@ def test_e2e_driver_sends_a_stage_back_once_when_the_next_stage_lacks_its_input(
     sent = [a for a in record.answers if a["kind"] == "send_back"]
     assert [(a["stage"], a["rule"]) for a in sent] == [
         ("hypothesis", "send back: NEXT_STAGE_INPUT_MISSING")
+    ]
+    (seen,) = record.handoff_missing
+    assert seen["stage"] == "hypothesis" and seen["seen_at"] == "accept"
+
+
+def test_e2e_driver_sends_back_when_told_at_the_completion_without_trying_to_accept(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform(told_missing={"hypothesis": 1})
+    record, out = run_flow(fake, tmp_path)
+    assert record.failure is None
+    assert fake.accept_calls.count("hypothesis") == 1  # only the revision is accepted
+    ((key, body),) = fake.sent_back
+    assert key == "hypothesis" and "did not produce hypothesis.set/v1" in body["note"]
+    assert [k for k, _ in fake.accepted] == list(KEYS)
+    saved = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    (seen,) = saved["handoff_missing"]
+    assert seen == {
+        "stage": "hypothesis",
+        "stage_run_id": "sr-hypothesis",
+        "missing": ["hypothesis.set/v1"],
+        "text": "The next stage cannot start: hypothesis did not produce hypothesis.set/v1.",
+        "seen_at": "completion",
+    }
+
+
+def test_e2e_driver_records_each_end_without_a_hand_off_and_fails_on_the_second(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform(told_missing={"hypothesis": 2})
+    record, out = run_flow(fake, tmp_path)
+    assert len(fake.sent_back) == 1 and "hypothesis" not in fake.accept_calls
+    assert record.failure is not None and record.failure["code"] == "NEXT_STAGE_INPUT_MISSING"
+    saved = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert [s["stage_run_id"] for s in saved["handoff_missing"]] == [
+        "sr-hypothesis",
+        "sr-hypothesis-2",
     ]
 
 

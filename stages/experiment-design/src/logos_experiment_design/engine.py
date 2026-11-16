@@ -474,6 +474,7 @@ def harness_spec() -> HarnessSpec:
         repair_before_ask=True,
         gaps=_gaps,
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
+        handoff_items={names.LOCK_FILE: "lock"},  # the execution stage cannot start without it
         outputs=[
             (names.EXPERIMENT_INDEX_FILE, names.EXPERIMENT_INDEX, handoff.build_experiment_index),
             (names.ANALYSIS_PLAN_FILE, names.ANALYSIS_PLAN, handoff.build_analysis_plan),

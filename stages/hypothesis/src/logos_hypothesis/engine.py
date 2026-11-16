@@ -721,6 +721,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         repair_before_ask=True,
         fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS),
         repair_turns=REPAIR_TURNS,
+        handoff_items={HYPOTHESIS_SET_FILE: "hypotheses"},  # experiment design needs the set
         outputs=[
             (names.EVIDENCE_FILE, names.EVIDENCE, build_evidence),
             (names.STORY_FILE, names.STORY, build_story),
