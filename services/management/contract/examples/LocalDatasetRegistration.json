@@ -3,9 +3,21 @@
     "score"
   ],
   "dataset_id": null,
+  "dictionary": {
+    "columns": [
+      {
+        "alias": "v1",
+        "kind": "continuous",
+        "role": "outcome",
+        "sensitivity": "none"
+      }
+    ],
+    "unit_of_observation": "person"
+  },
   "disclosure": "strict",
   "name": "Workplace survey",
   "original_filename": "data.csv",
+  "project_id": null,
   "row_count": 120,
   "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
   "size_bytes": 4096

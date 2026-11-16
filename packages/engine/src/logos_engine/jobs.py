@@ -45,23 +45,36 @@ async def run_job(
     then poll until it finishes. ``fresh`` submits a new job even when one is saved: a retry
     after a failed job. A job whose runner is offline asks ``request_pause`` for a pause with
     reason ``runner_offline``; the next ``checkpoint`` raises it and the saved job id survives.
-    A wait past ``timeout_seconds`` returns a failed_technical result."""
+    A Local Node review can wait without a deadline. Other waits past ``timeout_seconds`` return a
+    failed_technical result."""
     path = step_dir / JOB_FILE
     digest = sha256(encode(request.model_dump(mode="json", by_alias=True)))
     job_id = None if fresh else _saved_id(path, digest)
     if job_id is None:
         job_id = await platform.submit_job(request)
         write_atomic(path, encode({"job_id": job_id, "request_sha256": digest}))
+    loop = asyncio.get_running_loop()
+    deadline: float | None = loop.time() + timeout_seconds
     try:
-        async with asyncio.timeout(timeout_seconds):
-            while True:
-                checkpoint()
+        while True:
+            checkpoint()
+            if deadline is None:
                 state = await platform.get_job(job_id)
-                if state.state == "finished":
-                    return state.result or _failed("missing result in poll")
-                if state.waiting == "runner_offline" and request_pause is not None:
-                    request_pause(PauseReason.runner_offline)
-                    checkpoint()
+            else:
+                async with asyncio.timeout(max(0, deadline - loop.time())):
+                    state = await platform.get_job(job_id)
+            if state.state == "finished":
+                return state.result or _failed("missing result in poll")
+            if state.waiting == "node_review":
+                # Human review on the Local Node has no fixed response time.
+                deadline = None
+            if state.waiting == "runner_offline" and request_pause is not None:
+                request_pause(PauseReason.runner_offline)
+                checkpoint()
+            if deadline is None:
                 await asyncio.sleep(poll_seconds)
+            else:
+                async with asyncio.timeout(max(0, deadline - loop.time())):
+                    await asyncio.sleep(poll_seconds)
     except TimeoutError:
         return _failed("timeout in poll")

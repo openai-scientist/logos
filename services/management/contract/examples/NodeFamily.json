@@ -1,0 +1,9 @@
+{
+  "family": "missingness_band",
+  "kind": "table",
+  "max_calls": 1,
+  "op": "quality",
+  "scopes": [
+    "whole"
+  ]
+}

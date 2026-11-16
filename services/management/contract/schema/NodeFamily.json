@@ -1,0 +1,59 @@
+{
+  "$id": "urn:research-contract:NodeFamily",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One computation family supported by a Local Node.",
+  "properties": {
+    "family": {
+      "pattern": "^[a-z][a-z0-9_]{1,63}$",
+      "title": "Family",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "profile",
+        "table"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "max_calls": {
+      "default": 1,
+      "maximum": 16,
+      "minimum": 1,
+      "title": "Max Calls",
+      "type": "integer"
+    },
+    "op": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Op"
+    },
+    "scopes": {
+      "items": {
+        "enum": [
+          "whole",
+          "exploration",
+          "confirmation"
+        ],
+        "type": "string"
+      },
+      "title": "Scopes",
+      "type": "array"
+    }
+  },
+  "required": [
+    "family",
+    "kind",
+    "scopes"
+  ],
+  "title": "NodeFamily",
+  "type": "object"
+}

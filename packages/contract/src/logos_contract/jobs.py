@@ -3,7 +3,7 @@
 A job result holds aggregates only. No data row appears in a request or a result.
 """
 
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import ConfigDict, Field, model_validator
 
@@ -36,6 +36,7 @@ NotComputed = Literal[
     "sandbox_unavailable",
     "calibration_failed",
     "bundle_mismatch",
+    "budget_exhausted",
 ]
 Diagnostic = Literal[
     "expected_cell_below_5",
@@ -53,6 +54,7 @@ __all__ = [
     "Estimate",
     "IngestReport",
     "JobKind",
+    "JobContext",
     "JobLimits",
     "JobRequest",
     "JobResult",
@@ -73,6 +75,17 @@ __all__ = [
 
 class JobLimits(ContractModel):
     max_seconds: int = Field(1800, gt=0)
+
+
+class JobContext(ContractModel):
+    """Optional display context for a Local Node live run; contains no research prompt or data."""
+
+    run_id: str
+    stage: str
+    step_key: str | None = None
+    step_index: int | None = Field(default=None, ge=1)
+    steps_total: int | None = Field(default=None, ge=1)
+    step_label: str | None = None
 
 
 class ProfileOptions(ContractModel):
@@ -159,6 +172,8 @@ class JobRequest(ContractModel):
     table: TableAsk | None = None  # "table"
     disclosure: Disclosure = "standard"  # the Platform sets it from the dataset version
     limits: JobLimits = JobLimits()
+    # Added by the Platform when a Local Node claims the job. Older runners ignore it.
+    context: JobContext | None = None
 
     @model_validator(mode="after")
     def _kind_has_its_inputs(self) -> "JobRequest":
@@ -231,6 +246,14 @@ class NegativeControl(ContractModel):
     n_significant: int
 
 
+class NodeReceipt(ContractModel):
+    """What a Local Node signed for one release. `body_json` is the exact signed text; the
+    Platform checks `signature` (hex Ed25519) with the key the Node paired with."""
+
+    body_json: str = Field(max_length=262144)
+    signature: str = Field(pattern=r"^[0-9a-f]{128}$")
+
+
 class JobResult(ContractModel):
     status: JobStatus
     error: str | None = None  # exception type and phase only, e.g. "ValueError in prepare"
@@ -241,6 +264,14 @@ class JobResult(ContractModel):
     # What computed the job: the runner build, the Python and library versions it imported.
     # Absent on results of older runners.
     environment: dict[str, str] | None = None
+    # A Local Node that paired with a key signs every released result.
+    receipt: NodeReceipt | None = None
+
+    @model_validator(mode="after")
+    def fixed_not_computed_reason(self) -> "JobResult":
+        if self.status == "not_computed" and self.error not in get_args(NotComputed):
+            raise ValueError("A not_computed result requires a fixed NotComputed reason")
+        return self
 
 
 class JobState(ContractModel):
@@ -249,4 +280,6 @@ class JobState(ContractModel):
     job_id: str
     state: Literal["queued", "running", "finished"]
     result: JobResult | None = None
-    waiting: Literal["runner_offline"] | None = None  # why a queued job does not start
+    # Why a job does not progress: a queued job whose runner is offline, or a running job whose
+    # result a person reviews on the Local Node before it may leave the machine.
+    waiting: Literal["runner_offline", "release_review", "node_review"] | None = None

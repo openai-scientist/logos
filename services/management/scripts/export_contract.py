@@ -300,6 +300,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "NegativeControl": {"k": 20, "n_significant": 1},
         "JobResult": job_result,
         "JobLimits": {},
+        "NodeReceipt": {"body_json": '{"version":1}', "signature": "0" * 128},
         "ProfileOptions": {},
         "ProfileAsk": {"options": {}, "filename": "data.csv"},
         "IngestReport": ingest_report,
@@ -317,11 +318,67 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "row_count": 120,
             "column_names": ["score"],
             "disclosure": "strict",
+            "dictionary": {
+                "unit_of_observation": "person",
+                "columns": [
+                    {"alias": "v1", "kind": "continuous", "role": "outcome", "sensitivity": "none"}
+                ],
+            },
+        },
+        "LocalColumnEntry": {
+            "alias": "v1",
+            "kind": "continuous",
+            "role": "outcome",
+            "sensitivity": "none",
+        },
+        "LocalDictionary": {
+            "unit_of_observation": "person",
+            "columns": [
+                {"alias": "v1", "kind": "continuous", "role": "outcome", "sensitivity": "none"}
+            ],
+        },
+        "NodeFamily": {
+            "family": "missingness_band",
+            "kind": "table",
+            "op": "quality",
+            "scopes": ["whole"],
+            "max_calls": 1,
+        },
+        "CapabilityManifest": {
+            "contract_version": "1",
+            "node_version": "0.1.0",
+            "families": [
+                {
+                    "family": "missingness_band",
+                    "kind": "table",
+                    "op": "quality",
+                    "scopes": ["whole"],
+                    "max_calls": 1,
+                },
+                {
+                    "family": "data_card",
+                    "kind": "profile",
+                    "op": None,
+                    "scopes": ["whole"],
+                    "max_calls": 1,
+                },
+            ],
+            "floors": {"min_cell": 5, "k_min": 5},
+            "isolation": "appcontainer",
+            "runtime_pin_sha256": "0" * 64,
         },
         "LocalDatasetRegistered": {
             "dataset_id": "ds1",
             "dataset_version_id": "d1",
             "version_number": 1,
+        },
+        "JobContext": {
+            "run_id": "r1",
+            "stage": "dataset",
+            "step_key": "profile",
+            "step_index": 1,
+            "steps_total": 12,
+            "step_label": "Build data card",
         },
         "JobRequest": job_request,
         "TableCall": {"op": "complete", "args": {"groups": [["score", "group"]]}},

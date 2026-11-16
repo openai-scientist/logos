@@ -1,5 +1,74 @@
 {
   "$defs": {
+    "JobContext": {
+      "description": "Optional display context for a Local Node live run; contains no research prompt or data.",
+      "properties": {
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "stage": {
+          "title": "Stage",
+          "type": "string"
+        },
+        "step_index": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step Index"
+        },
+        "step_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step Key"
+        },
+        "step_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step Label"
+        },
+        "steps_total": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Steps Total"
+        }
+      },
+      "required": [
+        "run_id",
+        "stage"
+      ],
+      "title": "JobContext",
+      "type": "object"
+    },
     "JobLimits": {
       "properties": {
         "max_seconds": {
@@ -645,6 +714,17 @@
   "$id": "urn:research-contract:JobRequest",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "context": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JobContext"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "dataset_version_id": {
       "title": "Dataset Version Id",
       "type": "string"

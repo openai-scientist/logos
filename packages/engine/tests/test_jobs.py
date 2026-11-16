@@ -129,6 +129,28 @@ async def test_a_job_that_never_finishes_times_out_as_failed_technical(tmp_path)
     assert (result.status, result.error) == ("failed_technical", "timeout in poll")
 
 
+async def test_node_review_wait_has_no_timeout_and_completes_when_released(tmp_path):
+    class ReviewJobs(FakeJobs):
+        def __init__(self):
+            super().__init__()
+            self.review_polls = 0
+
+        def __call__(self, request):
+            if request.method == "GET" and self.review_polls < 2:
+                self.review_polls += 1
+                job_id = request.url.path.rsplit("/", 1)[1]
+                return httpx.Response(
+                    200,
+                    json={"job_id": job_id, "state": "running", "waiting": "node_review"},
+                )
+            return super().__call__(request)
+
+    fake = ReviewJobs()
+    result = await _run(_client(fake), tmp_path, timeout_seconds=0.001)
+    assert result.status == "done"
+    assert fake.review_polls == 2
+
+
 async def test_a_finished_job_without_a_result_is_failed_technical(tmp_path):
     def handler(request):
         if request.method == "POST":

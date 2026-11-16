@@ -1,0 +1,128 @@
+{
+  "$defs": {
+    "NodeFamily": {
+      "additionalProperties": false,
+      "description": "One computation family supported by a Local Node.",
+      "properties": {
+        "family": {
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "title": "Family",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "profile",
+            "table"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "max_calls": {
+          "default": 1,
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Max Calls",
+          "type": "integer"
+        },
+        "op": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op"
+        },
+        "scopes": {
+          "items": {
+            "enum": [
+              "whole",
+              "exploration",
+              "confirmation"
+            ],
+            "type": "string"
+          },
+          "title": "Scopes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "family",
+        "kind",
+        "scopes"
+      ],
+      "title": "NodeFamily",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:CapabilityManifest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The computations and release floors a Local Node reports.",
+  "properties": {
+    "contract_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "families": {
+      "items": {
+        "$ref": "#/$defs/NodeFamily"
+      },
+      "maxItems": 64,
+      "title": "Families",
+      "type": "array"
+    },
+    "floors": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "propertyNames": {
+        "enum": [
+          "min_cell",
+          "k_min"
+        ]
+      },
+      "title": "Floors",
+      "type": "object"
+    },
+    "isolation": {
+      "enum": [
+        "appcontainer",
+        "none"
+      ],
+      "title": "Isolation",
+      "type": "string"
+    },
+    "node_version": {
+      "maxLength": 64,
+      "title": "Node Version",
+      "type": "string"
+    },
+    "runtime_pin_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Runtime Pin Sha256"
+    }
+  },
+  "required": [
+    "node_version",
+    "families",
+    "floors",
+    "isolation"
+  ],
+  "title": "CapabilityManifest",
+  "type": "object"
+}

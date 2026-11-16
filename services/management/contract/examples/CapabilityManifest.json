@@ -1,0 +1,30 @@
+{
+  "contract_version": "1",
+  "families": [
+    {
+      "family": "missingness_band",
+      "kind": "table",
+      "max_calls": 1,
+      "op": "quality",
+      "scopes": [
+        "whole"
+      ]
+    },
+    {
+      "family": "data_card",
+      "kind": "profile",
+      "max_calls": 1,
+      "op": null,
+      "scopes": [
+        "whole"
+      ]
+    }
+  ],
+  "floors": {
+    "k_min": 5,
+    "min_cell": 5
+  },
+  "isolation": "appcontainer",
+  "node_version": "0.1.0",
+  "runtime_pin_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

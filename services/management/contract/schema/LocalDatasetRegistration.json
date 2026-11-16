@@ -1,4 +1,90 @@
 {
+  "$defs": {
+    "LocalColumnEntry": {
+      "additionalProperties": false,
+      "description": "What the researcher confirmed about one column. A column is named by its position alias\n(``v1``, ``v2``, ...); its real name is in ``column_names`` only when the researcher\nshared it.",
+      "properties": {
+        "alias": {
+          "pattern": "^v[1-9][0-9]{0,3}$",
+          "title": "Alias",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "unknown",
+            "continuous",
+            "ordinal",
+            "nominal",
+            "binary",
+            "identifier",
+            "datetime"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "unassigned",
+            "outcome",
+            "predictor",
+            "covariate",
+            "group",
+            "exclude"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "sensitivity": {
+          "enum": [
+            "none",
+            "personal",
+            "special_category"
+          ],
+          "title": "Sensitivity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "alias",
+        "kind",
+        "role",
+        "sensitivity"
+      ],
+      "title": "LocalColumnEntry",
+      "type": "object"
+    },
+    "LocalDictionary": {
+      "additionalProperties": false,
+      "description": "The column dictionary a Local Node sends with a registration: fixed words only, no free\ntext, so an agent can read the dataset's shape without any value of it.",
+      "properties": {
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/LocalColumnEntry"
+          },
+          "maxItems": 2000,
+          "title": "Columns",
+          "type": "array"
+        },
+        "unit_of_observation": {
+          "enum": [
+            "unknown",
+            "person",
+            "visit",
+            "event",
+            "other"
+          ],
+          "title": "Unit Of Observation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "unit_of_observation",
+        "columns"
+      ],
+      "title": "LocalDictionary",
+      "type": "object"
+    }
+  },
   "$id": "urn:research-contract:LocalDatasetRegistration",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
@@ -21,6 +107,17 @@
       "default": null,
       "title": "Dataset Id"
     },
+    "dictionary": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LocalDictionary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "disclosure": {
       "enum": [
         "standard",
@@ -36,6 +133,18 @@
     "original_filename": {
       "title": "Original Filename",
       "type": "string"
+    },
+    "project_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Project Id"
     },
     "row_count": {
       "title": "Row Count",

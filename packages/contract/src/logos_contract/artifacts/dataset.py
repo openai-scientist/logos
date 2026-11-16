@@ -113,7 +113,11 @@ class Variable(_Open):
 
     @model_validator(mode="after")
     def _consistent(self) -> "Variable":
-        if self.kind == "multi_response" and not self.delimiter:
+        if (
+            self.kind == "multi_response"
+            and not self.delimiter
+            and not ("levels_withheld" in self.flags and not self.values)
+        ):
             raise ValueError(f"{self.name}: a multi_response variable needs its delimiter")
         if self.measure == "scale" and self.type == "string" and self.kind == "single":
             if "numeric_with_text_codes" not in self.flags:

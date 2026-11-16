@@ -318,6 +318,17 @@
           ],
           "default": null
         },
+        "receipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "recomputed": {
           "anyOf": [
             {
@@ -369,6 +380,27 @@
         "runner_version"
       ],
       "title": "JobResult",
+      "type": "object"
+    },
+    "NodeReceipt": {
+      "description": "What a Local Node signed for one release. `body_json` is the exact signed text; the\nPlatform checks `signature` (hex Ed25519) with the key the Node paired with.",
+      "properties": {
+        "body_json": {
+          "maxLength": 262144,
+          "title": "Body Json",
+          "type": "string"
+        },
+        "signature": {
+          "pattern": "^[0-9a-f]{128}$",
+          "title": "Signature",
+          "type": "string"
+        }
+      },
+      "required": [
+        "body_json",
+        "signature"
+      ],
+      "title": "NodeReceipt",
       "type": "object"
     },
     "ProfileResult": {
@@ -929,7 +961,11 @@
     "waiting": {
       "anyOf": [
         {
-          "const": "runner_offline",
+          "enum": [
+            "runner_offline",
+            "release_review",
+            "node_review"
+          ],
           "type": "string"
         },
         {

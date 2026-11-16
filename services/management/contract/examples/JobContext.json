@@ -1,0 +1,8 @@
+{
+  "run_id": "r1",
+  "stage": "dataset",
+  "step_index": 1,
+  "step_key": "profile",
+  "step_label": "Build data card",
+  "steps_total": 12
+}

@@ -1,0 +1,11 @@
+{
+  "columns": [
+    {
+      "alias": "v1",
+      "kind": "continuous",
+      "role": "outcome",
+      "sensitivity": "none"
+    }
+  ],
+  "unit_of_observation": "person"
+}

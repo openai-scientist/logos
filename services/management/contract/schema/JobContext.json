@@ -1,0 +1,71 @@
+{
+  "$id": "urn:research-contract:JobContext",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Optional display context for a Local Node live run; contains no research prompt or data.",
+  "properties": {
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "stage": {
+      "title": "Stage",
+      "type": "string"
+    },
+    "step_index": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Step Index"
+    },
+    "step_key": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Step Key"
+    },
+    "step_label": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Step Label"
+    },
+    "steps_total": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Steps Total"
+    }
+  },
+  "required": [
+    "run_id",
+    "stage"
+  ],
+  "title": "JobContext",
+  "type": "object"
+}

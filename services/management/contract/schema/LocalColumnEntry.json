@@ -1,0 +1,55 @@
+{
+  "$id": "urn:research-contract:LocalColumnEntry",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What the researcher confirmed about one column. A column is named by its position alias\n(``v1``, ``v2``, ...); its real name is in ``column_names`` only when the researcher\nshared it.",
+  "properties": {
+    "alias": {
+      "pattern": "^v[1-9][0-9]{0,3}$",
+      "title": "Alias",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "unknown",
+        "continuous",
+        "ordinal",
+        "nominal",
+        "binary",
+        "identifier",
+        "datetime"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "role": {
+      "enum": [
+        "unassigned",
+        "outcome",
+        "predictor",
+        "covariate",
+        "group",
+        "exclude"
+      ],
+      "title": "Role",
+      "type": "string"
+    },
+    "sensitivity": {
+      "enum": [
+        "none",
+        "personal",
+        "special_category"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    }
+  },
+  "required": [
+    "alias",
+    "kind",
+    "role",
+    "sensitivity"
+  ],
+  "title": "LocalColumnEntry",
+  "type": "object"
+}
