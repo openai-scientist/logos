@@ -14,6 +14,7 @@ import json
 import logging
 import re
 import time
+import traceback
 from typing import Any
 
 from logos_contract import (
@@ -463,6 +464,15 @@ class Runner:
                     ctx.begin(step.key)
                     continue
                 code = getattr(exc, "code", "STEP_FAILED")
+                if not hasattr(exc, "code"):
+                    # an error nobody foresaw: the log keeps where it was raised (files, lines
+                    # and functions, no value), else a failed run cannot be traced
+                    logger.error(
+                        "step %s failed with %s at:\n%s",
+                        step.key,
+                        type(exc).__name__,
+                        "".join(traceback.format_tb(exc.__traceback__)),
+                    )
                 raise StepError(
                     code, f"step {step.key} failed: {type(exc).__name__}: {exc}"
                 ) from exc

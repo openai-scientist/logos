@@ -19,7 +19,9 @@ from .toy_engine import FINISH, published, tool_reply
 
 async def test_a_stage_that_keeps_findings_as_risks_asks_the_researcher_at_the_first_call(tmp_path):
     spec = replace(_spec([]), keep_findings_as_risks=lambda ws: True)
-    llm = Shared([tool_reply(("set_greeting", {"text": "Hello world"}), SELECT), tool_reply(FINISH)])
+    llm = Shared(
+        [tool_reply(("set_greeting", {"text": "Hello world"}), SELECT), tool_reply(FINISH)]
+    )
     async with EngineHarness(to_engine_spec(spec), tmp_path, client_factory=llm) as h:
         run_id = await h.create(mode="light")
         gate = await _gate(h, run_id)
@@ -53,7 +55,9 @@ async def test_the_repair_tasks_start_from_the_words_the_stage_chooses_for_the_r
         keep_findings_as_risks=lambda ws: True,
         system_prompt_for=lambda ws: "WORKBENCH WORDS OF THIS RUN",
     )
-    llm = Shared([tool_reply(("set_greeting", {"text": "Hello world"}), SELECT), tool_reply(FINISH)])
+    llm = Shared(
+        [tool_reply(("set_greeting", {"text": "Hello world"}), SELECT), tool_reply(FINISH)]
+    )
     async with EngineHarness(to_engine_spec(spec), tmp_path, client_factory=llm) as h:
         run_id = await h.create(mode="light")
         gate = await _gate(h, run_id)
