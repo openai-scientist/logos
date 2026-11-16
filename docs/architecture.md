@@ -1,5 +1,11 @@
 # Architecture
 
+Local Nodes report a capability manifest through `PUT /internal/runner/capabilities`. The Platform
+stores it with a timestamp on each connected runner and passes the registered runner's manifest
+to local dataset stages. Missing core computation families end the stage with
+`LOCAL_NODE_CAPABILITY`; unsupported optional computations and fixed `not_computed` refusals
+leave gaps. A null manifest preserves the Python runner's existing capability assumptions.
+
 Logos is an AI research platform. A researcher states one research case; engines turn it into a
 data card, evidence-linked hypotheses and a reviewed experiment plan; an AI Principal
 Investigator (PI) makes the pipeline decisions a researcher does not want to make.
@@ -843,6 +849,11 @@ A runner can also run on the researcher's machine, next to a file that never lea
   only column names, level labels that at least `min_cell` rows hold, digests, the operations'
   own words and the request's strings). Table answers never show the earliest or latest
   year; at `strict` their counts are rounded to 10 and their shares to two decimals.
+- **Dataset stage in a full run.** A run with a dataset version uses the dataset pipeline. The
+  first Dataset stage uses the same `JobRequest` path for local versions as `explore_dataset`;
+  the intent changes the research brief, not the job queue. A Local Node claim adds optional
+  `request.context` display metadata (`run_id`, stage and current step identity). It excludes the
+  research question and all dataset contents.
 - **Claim routing.** A local runner claims only the jobs of its own dataset versions. A result is
   taken only from the runner the job belongs to; any other caller gets 404.
 - **Disclosure** (`logos_runner/disclosure.py`; set per dataset version at `add`, sent in the job as
@@ -856,6 +867,47 @@ A runner can also run on the researcher's machine, next to a file that never lea
   saved job id survives. The Platform's sweep (`detect_lost_engine_runs`) resumes the stage once the
   runner calls again.
 - **URL.** `RUNNER_PLATFORM_URL` must end in the API prefix, `/api/v1`.
+- **Legacy code-connected runners.** Pairing-code creation and exchange have been removed. Existing runner records are retained: their `connection` remains `pairing_code`, and their runner token and signed-release path continue to work. New Local Nodes connect through the browser sign-in flow below.
+- **Signed releases.** A runner with a `public_key` must send `JobResult.receipt`
+  (`{body_json, signature}`) with every `done` result. `runners/releases.py` checks the Ed25519
+  signature over `logos-local-node/receipt/v1\0` + `body_json`, the binding to the job, dataset
+  version and snapshot, the signed `result` of one registered family (receipt v1: the rounded
+  whole-snapshot count; receipt v2: `missingness_band`, one of `lt_5`/`5_20`/`gt_20` per column
+  position; `distribution_band`, a fixed shape and tail label per requested column;
+  `rank_correlation`, a Spearman coefficient in hundredths with at least 100 pairs rounded down
+  to 10; never a column name), a `table` rebuilt from that result alone, and that
+  `previous_hash` is the runner's last release. Differencing between releases and the sealed
+  confirmation plan are enforced on the Node, which keeps the rows each release read. The release is kept in `runner_releases` (rows only added) and acknowledged with
+  `{release_id, entry_hash, sequence}`; the same release sent again gets the same acknowledgement.
+  `GET /internal/runner/releases/head` and `GET /projects/{project_id}/runners/{id}/releases`
+  expose the chain. The Local Node repo's `docs/PLATFORM-CONTRACT.md` is the full contract.
+- **Local dataset dictionary.** `POST /internal/runner/datasets` may carry `dictionary`
+  (`LocalDictionary`: unit of observation and, per column alias `v1..vn`, a kind, role and
+  sensitivity from fixed words). It needs one entry per column and is kept in the version's
+  `source_details.dictionary`. A column whose name the researcher did not share arrives in
+  `column_names` as its alias.
+- **Local Node sign-in** (`management/node_auth`). The desktop app signs in with OAuth 2.0
+  authorization code + PKCE S256 through the system browser and a loopback redirect: the web page
+  `/devices/authorize` calls `POST /node-auth/authorize` (session + CSRF; only
+  `http://127.0.0.1:<port>/callback`), the Node redeems the one-time code at `POST /node-auth/token`
+  with its verifier and Ed25519 device key. `node_devices` holds one row per user and node;
+  `node_tokens` holds access (1 h) and rotating refresh (30 d) tokens by digest, and a reused refresh
+  token revokes its family. Signing in grants no project: `POST /node-auth/projects/{id}/connection`
+  makes a runner bound to the device (`runners.device_id`), approved at once for a Project Manager
+  and `pending` for a Researcher until `POST /projects/{id}/runners/{runner_id}/approve`. Runner routes
+  accept the device's access token for all its approved runners; a device keeps one release chain
+  across projects and a release that skips one is kept with `chain_gap`. `/users/me/node-devices`
+  lists and removes devices; account deletion revokes them.
+- **Release review.** A Local Node holding a Strict result, or its first Confirmation
+  release even under Standard policy, for a person to review calls
+  `POST /internal/runner/jobs/{job_id}/review`; the job keeps `running`, is never reclaimed, and
+  answers `JobState.waiting = "node_review"` until the Node posts the result. The previous
+  `release_review` value remains accepted for older Platform responses. This wait has no overall
+  job timeout; runner-offline jobs still pause the engine and resume when the runner returns.
+  For that first Confirmation release the desktop shows the full plan SHA-256 and
+  asks the person to review the Platform plan before approval. Only a successful
+  release seals the Node's snapshot to that plan. This reuses the same review wire
+  protocol; it does not prove plan approval/preregistration on the Platform.
 
 ### Sandbox
 
@@ -1179,3 +1231,34 @@ change to a published schema is a new version.
   them. Lose it and each key must be typed again.
   Engine run volumes (`*_runs`) and the oversight store are not backed up. A run whose volume is
   lost heals by a full rerun of its stage, and its sealed results stay in the Platform database.
+
+### Local data cards
+
+A `profile` job on a paired Local Node releases a signed receipt v2 with family `data_card`.
+The Platform validates its exact fields, enums, rounded counts, positions and registered column
+count, then rebuilds `ProfileResult` from that receipt and the dataset version metadata. The
+profile supplied by the Node is not stored. The verified card is kept in the nullable
+`DatasetVersion.local_card` JSON column and returned as `local_card` on dataset version responses.
+Category labels, user-missing codes and multi-response delimiters remain withheld. Every variable
+carries `levels_withheld`; operations requiring levels leave fixed gaps. Quantiles remain null;
+released mean and standard deviation can be used without estimating the missing quantiles.
+The dataset prelude reads the card before requiring the quality, keys and fingerprint families;
+a Node lacking those families ends with `LOCAL_NODE_CAPABILITY`. A Python runner with no
+capability manifest retains its existing behavior.
+
+A table job can release quality, key uniqueness and the frame fingerprint together in a signed
+receipt v2 with family `prelude_core`. The Platform checks each answer's exact keys, rounded
+counts, positional columns and fixed suppression reasons, and binds their order to the job's
+calls. It rebuilds the quality profile, key reports and fingerprint using registered column
+names, replacing the Node's unsigned table. Suppressed near-zero duplicates and near-complete
+or near-unique columns remain null and leave fixed gaps; they do not create duplicate anomalies.
+Timeliness stays hidden. With these core families and `data_card`, the dataset prelude completes
+while unsupported optional computations become gaps.
+
+Dataset version replacement preserves releases and run history. Dataset version responses expose
+`superseded_by_version`; Local Node release lists also expose `stale`, computed against the latest
+version of the same dataset when read. Registering a replacement warns unfinished stage runs in
+the same transaction, once per run and replacement version. A run that starts a stage after the
+replacement receives no retroactive event; dataset and release reads still expose their current
+superseded or stale state. This warning never blocks or cancels research and requires no schema
+migration.
