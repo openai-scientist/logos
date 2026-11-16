@@ -129,3 +129,17 @@ def test_a_column_with_no_rare_label_says_nothing_of_rare_labels(state):
     assert orders.encodings(state[1])["YearsCodePro"]["rare_levels"] == 0
     (line,) = orders.lines(state[1])
     assert "too rare" not in line
+
+
+def test_a_label_with_a_comparison_sign_and_a_thousand_letter_can_be_coded():
+    # two labels cut at one number, written with signs: the lower takes a number at or below it,
+    # the upper one above it, so the pair can rise
+    assert orders.agrees("<=50K", 50) and orders.agrees(">50K", 51)
+    assert orders.bound("<=50K") == "below" and orders.bound(">50K") == "above"
+    # the thousand letter may be read out
+    assert orders.agrees("<=50K", 50000) and orders.agrees(">50K", 50001)
+    assert orders.agrees("100K-150K", 125) and orders.agrees("100K-150K", 125000)
+    # positive control: a number on the wrong side of the cut still disagrees, in either reading
+    assert not orders.agrees("<=50K", 60000) and not orders.agrees("<=50", 60)
+    assert not orders.agrees(">50K", 40) and not orders.agrees("100K-150K", 200)
+    assert not orders.agrees("18-24 years", 30)
