@@ -21,8 +21,17 @@ from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import covariates, families, programs, releases
 from logos_experiment_design.plan import PLAN_ID  # noqa: F401  (the plan the design feeds)
+from logos_experiment_design.science.diagnosis import DiagnosisError
 from logos_experiment_design.tools.dag import NOT_PLACED, barred_reason
-from logos_experiment_design.tools.diagnosis import RELATIONS_TEXT, _rows_to_draw, twin_size
+from logos_experiment_design.tools.diagnosis import (
+    RELATIONS_TEXT,
+    _diagnose_one,
+    _needed,
+    _release_all,
+    _rows_to_draw,
+    settle_label,
+    twin_size,
+)
 from logos_experiment_design.tools.estimands import NO_EVENT, PER_UNIT, estimand_problems
 from logos_experiment_design.tools.program import constant_covariate_problems
 from logos_experiment_design.tools.protocol import protocol_problems
@@ -280,16 +289,27 @@ def _rule(ws: Workspace, h: dict[str, Any], option: dict[str, Any]) -> None:
     rule = {
         "sesoi": float(stated) if has_margin else None,
         "sesoi_source_kind": "researcher" if has_margin else "not_stated",
-        "sesoi_source": (
-            "the value the researcher stated"
-            if has_margin
-            else "the researcher stated no smallest effect that matters"
-        ),
+        "sesoi_source": _margin_source(mapping(ws, "sesoi_statements").get(hid) or {})
+        if has_margin
+        else "the researcher stated no smallest effect that matters",
         "direction": direction,
         "label": "exploratory",
         "label_reason": "the design diagnosis holds no power: only the twin and the golden output",
     }
     put(ws, "decision_rules", {**mapping(ws, "decision_rules"), hid: rule}, Actor.code)
+
+
+def _margin_source(statement: dict[str, Any]) -> str:
+    """Where the margin comes from, in words: the researcher's value, and the conversion when
+    they stated it in another unit than the one the test reads."""
+    said = statement.get("stated")
+    if not said:
+        return "the value the researcher stated"
+    return (
+        f"the researcher stated {said['value']:g} {said['unit']} on the share of "
+        f"{said['event']} ({100 * said['share']:.3g}% of the rows read before the lock); code "
+        "converted it to a log odds ratio at that share"
+    )
 
 
 def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any] | None:
@@ -352,6 +372,50 @@ def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any
 
 def _signed(part: dict[str, Any]) -> float:
     return -float(part["abs"]) if part["negative"] else float(part["abs"])
+
+
+def _power_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> None:
+    """Once the researcher stated a smallest effect that matters, measure what the design can do
+    at it: power, false positives, coverage and bias on fresh twins. The label of the hypothesis
+    then follows from the measured power, and the plan states the smallest effect the design
+    detects. A diagnosis that cannot run leaves the light one with the reason as a gap."""
+    plan = _needed(ws, [hid])
+    reason = _release_all(ctx, ws, plan)
+    if reason is None:
+        try:
+            entry = _diagnose_one(ctx, ws, hid, plan[hid])
+        except (DiagnosisError, StepError) as exc:
+            reason = str(exc)
+        else:
+            put(ws, "diagnosis", {**mapping(ws, "diagnosis"), hid: entry}, Actor.code)
+            settle_label(ws, hid, entry)
+            return
+    state.add_gap(
+        ws,
+        "power_not_measured",
+        hid,
+        f"{hid}: the power of the design at the stated effect was not measured ({reason}), so "
+        "the result is labelled exploratory",
+    )
+
+
+def sync_diagnosis_gap(ws: Workspace) -> None:
+    """Keep the gap that says the diagnosis is light in step with the designs: it names the
+    hypotheses whose power was not measured and goes when every design has a measured power."""
+    light = [hid for hid, entry in mapping(ws, "diagnosis").items() if entry.get(LIGHT)]
+    built = set(mapping(ws, "programs"))
+    missing = sorted({*light, *(built - set(mapping(ws, "diagnosis")))})
+    if not missing and built:
+        state.drop_gaps(ws, "diagnosis_not_done", "design_diagnosis")
+        return
+    state.add_gap(
+        ws,
+        "diagnosis_not_done",
+        "design_diagnosis",
+        f"the diagnosis of {', '.join(missing) or 'every hypothesis'} is light: the twin and the "
+        "golden output exist, and power, false positives, coverage and bias were not measured "
+        "because no smallest effect that matters was stated",
+    )
 
 
 def _first_answer(ctx: RunContext, ws: Workspace, hid: str, card: Any, program: Any) -> None:
@@ -541,6 +605,9 @@ def build_hypothesis(
         if row["covariates"] and releases.rows_arg(ws) is not None:
             # the same design with no adjustment, so the researcher sees what adjusting changes
             try_adjustment(ctx, ws, hid, [], "code")
+        if (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi") is not None:
+            _power_diagnosis(ctx, ws, hid)
+    sync_diagnosis_gap(ws)
 
 
 def clear(ws: Workspace, hid: str) -> None:

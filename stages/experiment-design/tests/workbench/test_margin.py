@@ -65,8 +65,17 @@ def test_a_typed_margin_becomes_the_rule_of_the_researcher_and_the_gap_goes(tmp_
     assert rule["sesoi"] == 0.5 and rule["sesoi_source_kind"] == "researcher"
     gaps = {(g["kind"], g["field"]) for g in state.gaps_of(ws)}
     assert ("sesoi_not_set", "H1") not in gaps and ("sesoi_not_set", "H2") in gaps
+    # with a stated effect code measures what the design can do at it
+    diagnosis = ws.get("diagnosis")
+    assert "light" not in diagnosis["H1"] and 0 <= diagnosis["H1"]["power"]["value"] <= 1
+    assert diagnosis["H1"]["golden"]["sha256"]
+    assert diagnosis["H2"].get("light"), "positive control: no stated effect, no measured power"
+    light = next(g for g in state.gaps_of(ws) if g["kind"] == "diagnosis_not_done")
+    assert "H2" in light["text"] and "H1" not in light["text"]
     h1 = next(h for h in _plan(ws).hypotheses if h["id"] == "H1")
     assert h1["decision_rule"]["sesoi"] == 0.5
+    assert h1["decision_rule"]["mde"] > 0, "the plan states the smallest effect it detects"
+    assert h1["label"] in ("confirmatory", "exploratory") and "power" in h1["label_reason"]
     # with a margin a small difference can be called equivalent
     verdicts = {r["verdict"] for r in h1["interpretation"] if "never" not in r["condition"]}
     assert "equivalent" in verdicts
@@ -85,3 +94,16 @@ def test_a_researcher_who_does_not_know_keeps_the_gap_and_is_asked_once(tmp_path
     asked = len(ctx.asked)
     world.call(ctx, ws, "ask_margin", hypothesis_id="H1")
     assert len(ctx.asked) == asked
+
+
+def test_percentage_points_convert_to_the_log_odds_ratio_at_the_share():
+    import math
+
+    from logos_experiment_design.tools.margin import points_to_log_odds
+
+    # from 20% to 25%: the odds go from 0.25 to one third
+    assert math.isclose(points_to_log_odds(0.20, 5), math.log((0.25 / 0.75) / (0.20 / 0.80)))
+    # no room upward: the same step is read downward
+    assert math.isclose(points_to_log_odds(0.97, 5), math.log((0.97 / 0.03) / (0.92 / 0.08)))
+    # positive control: a step with room neither way, and a step of nothing, give no margin
+    assert points_to_log_odds(0.5, 60) is None and points_to_log_odds(0.5, 0) is None
