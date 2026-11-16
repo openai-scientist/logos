@@ -551,6 +551,22 @@ async def record_kept_answer(db, run: ResearchRun, stage: StageRun, kept: KeptAn
     return added
 
 
+async def _kept(db, run: ResearchRun, topic: str, column: str) -> bool:
+    """Whether a stage of the run kept a researcher's answer of ``topic`` about ``column``."""
+    rows = await db.scalars(
+        select(ProjectRecord).where(
+            ProjectRecord.run_id == run.id,
+            ProjectRecord.kind == "answer",
+            ProjectRecord.source == "researcher",
+            ProjectRecord.dedupe_key.like("kept:%"),
+        )
+    )
+    return any(
+        (r.payload or {}).get("topic") == topic and (r.payload or {}).get("column") == column
+        for r in rows.all()
+    )
+
+
 def _pair(hypothesis: dict[str, Any]) -> str | None:
     """The ``exposure|outcome`` columns of a plan hypothesis's program; None without both."""
     program = hypothesis.get("program") or {}
@@ -620,6 +636,14 @@ async def record_plan(db, app_state, run: ResearchRun, stage: StageRun) -> None:
         rule = hypothesis.get("decision_rule") or {}
         sesoi = rule.get("sesoi")
         stated = rule.get("sesoi_source_kind") == "researcher"
+        if stated and (
+            rule.get("sesoi_carried")
+            or (pair is not None and await _kept(db, run, MARGIN_TOPIC, pair))
+        ):
+            # the stage kept the answer as it was given, with its question and the units typed,
+            # or used an answer the project already holds; the plan's value may be converted (a
+            # log odds ratio for a share), so it would only hide that answer under a new one
+            continue
         if stated and isinstance(sesoi, int | float) and not isinstance(sesoi, bool):
             await _add(
                 db,

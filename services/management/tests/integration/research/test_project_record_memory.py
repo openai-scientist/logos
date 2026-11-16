@@ -33,7 +33,7 @@ TIMING_QUESTION = (
 )
 
 
-def plan_body() -> dict:
+def plan_body(carried: str = "") -> dict:
     hypothesis = {
         "id": "H1",
         "claim_key": "education|hours|>0",
@@ -43,6 +43,7 @@ def plan_body() -> dict:
             "sesoi": 1.0,
             "sesoi_source_kind": "researcher",
             "sesoi_unit": "hours_per_week units per one unit of education_num",
+            **({"sesoi_carried": carried} if carried else {}),
         },
         "first_answer": {"estimate": MARKER, "ci_low": MARKER, "ci_high": MARKER},
         "rivals": [
@@ -55,7 +56,7 @@ def plan_body() -> dict:
     )
 
 
-async def design_stage(harness, db, run, *, status="ACCEPTED") -> StageRun:
+async def design_stage(harness, db, run, *, status="ACCEPTED", carried="") -> StageRun:
     stage = StageRun(
         research_run_id=run.id,
         stage_key=DESIGN,
@@ -65,7 +66,7 @@ async def design_stage(harness, db, run, *, status="ACCEPTED") -> StageRun:
     )
     db.add(stage)
     await db.flush()
-    await publish_json(harness, db, run, stage, HANDOFF_SCHEMAS[AnalysisPlan], plan_body())
+    await publish_json(harness, db, run, stage, HANDOFF_SCHEMAS[AnalysisPlan], plan_body(carried))
     return stage
 
 
@@ -133,6 +134,18 @@ async def test_an_accepted_plan_leaves_its_rivals_and_margin_and_no_number_it_co
     assert str(MARKER) in json.dumps(plan_body())
     assert str(MARKER) not in json.dumps([r.payload for r in await records_of(db)], default=str)
     assert str(MARKER) not in views.model_dump_json(by_alias=True)
+
+
+async def test_a_margin_the_plan_used_again_is_not_recorded_as_a_new_answer(world):
+    """A margin taken from an earlier answer is that answer: the plan, whose value may be
+    converted, does not hide it under a record of its own."""
+    harness, db, first, second, fakes = world
+    await design_stage(harness, db, first, carried="earlier in this run")
+    await start_design(harness, db, second)
+    records = await records_of(db, first)
+    assert not [r for r in records if r.payload.get("topic") == "margin"]
+    # positive control: the rest of the same plan is read
+    assert len([r for r in records if r.kind == "rival"]) == 2
 
 
 async def test_an_earlier_answer_is_offered_on_the_same_file_with_its_change(world):
