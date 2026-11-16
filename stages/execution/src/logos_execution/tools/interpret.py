@@ -7,10 +7,13 @@ from the others. It also sets each reason the researcher gave at the lock for an
 against the results: matched by a result, not matched, or not testable.
 
 Code checks the answer: every reference is the id of a record of the same hypothesis, no digit
-stands outside a mark of a fact of that hypothesis, and a claim that is not causal gets no word
-that states a cause. A failed check goes back to the model once; what still fails is kept as a
-finding and the answer is not stored. Code calls the tool when the exploration is done. No verdict,
-grade, next step or tier reads the object ``interpretation``."""
+stands outside a mark of a fact of that hypothesis, and a word that may state a cause in a claim
+that is not causal is pointed out. A failed check goes back to the model once; what still fails is
+kept as a finding and the answer is not stored. A word that may state a cause is a judgment, not a
+check: it goes back once with the rest, and a final answer that keeps it is stored with the word as
+a finding to review, since "we cannot tell, because the sample chose itself" states a limit. Code
+calls the tool when the exploration is done. No verdict, grade, next step or tier reads the object
+``interpretation``."""
 
 from __future__ import annotations
 
@@ -137,12 +140,14 @@ RULES = (
         "quote a fact with its mark and type no digit",
     ),
     HarnessRule(
-        "When the claim type of a hypothesis is not causal, use no word that states a cause: "
-        "cause, drive, determine, produce, trigger, influence, affect, impact, increase, "
-        "decrease, reduce, raise, improve, because, due to, responsible for, lead to, result in. "
-        "Say what goes along with what.",
+        "When the claim type of a hypothesis is not causal, state no cause: say what goes along "
+        "with what. Code points out words such as cause, drive, determine, produce, trigger, "
+        "influence, affect, impact, increase, decrease, reduce, raise, improve, because, due to, "
+        "responsible for, lead to and result in. Rewrite such a word where it states a cause, and "
+        'keep it where it states a limit or a change that was measured, as in "we cannot tell, '
+        'because the sample chose itself".',
         _kind_check(WORDS),
-        "say what goes along with what",
+        "rewrite the word if it states a cause; keep it if it states a limit",
     ),
     HarnessRule(
         "A premortem entry has item_id (an id of the task), status and refs. The status is "
@@ -303,7 +308,7 @@ def _text_found(
         found.append(
             (
                 WORDS,
-                f"{where} uses '{word.group(0)}', which states a cause; the claim is not causal",
+                f"{where} uses '{word.group(0)}', which may state a cause; the claim is not causal",
             )
         )
     return found
@@ -385,15 +390,23 @@ def _reading_of(ws: Workspace, answer: _Answer) -> Reading:
     )
 
 
-def _problems(ws: Workspace, answer: _Answer) -> list[str]:
-    return [text for _, text in _found(_reading_of(ws, answer))]
+def _problems(ws: Workspace, answer: _Answer) -> tuple[list[str], list[str]]:
+    """The problems that keep the answer out, and the words to review that do not."""
+    found = _found(_reading_of(ws, answer))
+    return (
+        [text for kind, text in found if kind != WORDS],
+        [f"wording to review: {text}" for kind, text in found if kind == WORDS],
+    )
 
 
 # -- the call ------------------------------------------------------------------------------------
 
 
-def _stored(ws: Workspace, answer: _Answer | None, findings: list[str]) -> dict[str, Any]:
-    """The object: the answer when it passed every check, else no reading and the findings."""
+def _stored(
+    ws: Workspace, answer: _Answer | None, findings: list[str], review: Collection[str] = ()
+) -> dict[str, Any]:
+    """The object: the answer when it passed every check, else no reading and the findings. The
+    words to review are findings that keep the answer."""
     text = {item["id"]: item["text"] for item in plan_of(ws).premortem}
     ok = answer is not None and not findings
     return {
@@ -408,7 +421,7 @@ def _stored(ws: Workspace, answer: _Answer | None, findings: list[str]) -> dict[
         ]
         if ok and answer
         else [],
-        "findings": findings,
+        "findings": [*findings, *review],
     }
 
 
@@ -416,7 +429,8 @@ async def interpret(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
     """Write the object ``interpretation`` once. A failed check is retried once; what still fails
     is a finding, and so is a call that gave no answer."""
     if not mains(ws):
-        stored = _stored(ws, None, ["no main result has a verdict to interpret"])
+        blocking = ["no main result has a verdict to interpret"]
+        stored = _stored(ws, None, blocking)
     else:
 
         def validate(args: dict[str, Any], trace: Any) -> tuple[_Answer | None, list[str]]:
@@ -452,11 +466,13 @@ async def interpret(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
         )
         if result is None or result.output is None:
             why = result.reason if result is not None else "the call ran out of time"
-            stored = _stored(ws, None, [f"the model gave no interpretation: {why}"])
+            blocking = [f"the model gave no interpretation: {why}"]
+            stored = _stored(ws, None, blocking)
         else:
-            stored = _stored(ws, result.output, _problems(ws, result.output))
+            blocking, review = _problems(ws, result.output)
+            stored = _stored(ws, result.output, blocking, review)
     put(ws, KEY, stored, Actor.agent)
-    return {"ok": not stored["findings"], "findings": stored["findings"]}
+    return {"ok": not blocking, "findings": stored["findings"]}
 
 
 async def _interpret(ctx: RunContext, args: NoArgs) -> dict[str, Any]:

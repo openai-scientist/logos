@@ -3,7 +3,7 @@ a decision log entry and, when the researcher should look at it, an inbox item."
 
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -223,6 +223,7 @@ class ActionPipeline:
         content_limit: int = CONTENT_LIMIT,
         policy_chosen: bool = False,
         reword: Reword | None = None,
+        internal_names: Collection[str] = (),
     ):
         """With a journal, the decision log and the inbox live in it and survive a rerun.
         ``policy_chosen`` says the researcher set the permissions of this run: only then does a
@@ -234,7 +235,8 @@ class ActionPipeline:
         runs after it: words it returns refuse the action without asking, and this refusal does
         not count as the researcher's. ``note_limit``
         cuts the notes of the agent and ``content_limit`` the call in words that a question
-        shows."""
+        shows. ``internal_names`` are the names of the code (tools, items, actions): a note that
+        names one with an underscore stays in the log only."""
         self._ctx = ctx
         self._ws = ws
         self._policy = policy
@@ -250,6 +252,7 @@ class ActionPipeline:
         self._send_back = send_back
         self._note_limit = note_limit
         self._content_limit = content_limit
+        self._internal = frozenset(name for name in internal_names if "_" in name)
         self._entries: list[DecisionEntry] = journal.state.entries if journal else []
         self._inbox: list[InboxItem] = journal.state.inbox if journal else []
         self._issued = journal.state.inbox_issued if journal else 0
@@ -611,7 +614,7 @@ class ActionPipeline:
         if written := list(dict.fromkeys(same)):
             lines.append("You wrote earlier: " + "; ".join(f'"{w}"' for w in written))
         reason = self._journal.state.cannot_repair if self._journal else ""
-        if note := plain_note(reason, self._note_limit):
+        if note := plain_note(reason, self._note_limit, self._internal):
             lines.append(f"The agent said it could not do this: {note}")
         return "\n".join(lines)
 
@@ -633,13 +636,14 @@ class ActionPipeline:
         for the researcher. The tools tried stay in the journal. Such an item is ``must_ask`` at
         every preset: the run never settles it alone."""
         question = f"{label[:1].upper()}{label[1:]} is not finished."
+        internal = self._internal | {item_key} if "_" in item_key else self._internal
         if plain_gap:
             question += f" What is missing: {plain_gap}"
-        if shown := plain_note(note, self._note_limit):
+        if shown := plain_note(note, self._note_limit, internal):
             question += f" What the agent reported: {shown}"
         elif plain_gap:
             pass
-        elif shown := plain_note(missing, self._note_limit):
+        elif shown := plain_note(missing, self._note_limit, internal):
             question += f" What is missing: {shown}"
         else:
             question += (
