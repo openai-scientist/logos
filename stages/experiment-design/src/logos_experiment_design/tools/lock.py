@@ -341,6 +341,28 @@ def _first_answer_lines(ws: Workspace) -> list[str]:
             )
         else:
             lines.append(f"{hid}: no first answer ({answer.get('reason')}).")
+        tried = (ws.get(workbench.TRIED) or {}).get(hid)
+        lines += [f"{hid}: {line}" for line in tried_lines(tried)]
+    return lines
+
+
+def tried_lines(tried: list[dict[str, Any]] | None) -> list[str]:
+    """One sentence per design tried on the exploration rows beside the design of the plan."""
+    lines = []
+    for entry in tried or []:
+        what = (
+            f"adjusting only for {', '.join(entry['covariates'])}"
+            if entry["covariates"]
+            else "with no adjustment"
+        )
+        if "estimate" in entry:
+            lines.append(
+                f"the same design {what} gives {entry['estimate']:.4g} (interval "
+                f"{entry['ci_low']:.4g} to {entry['ci_high']:.4g}) on the exploration rows. The "
+                "plan keeps its own adjustment; the gap between the two is what adjusting changes."
+            )
+        else:
+            lines.append(f"the same design {what} gave no answer ({entry.get('reason')}).")
     return lines
 
 

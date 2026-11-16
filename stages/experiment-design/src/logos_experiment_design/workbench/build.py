@@ -13,6 +13,7 @@ from typing import Any
 
 from logos_analysis import twin
 from logos_analysis.program import golden
+from logos_contract.artifacts import IndexedExperiment
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import StepError
 from logos_engine.context import RunContext
@@ -365,6 +366,27 @@ def _first_answer(ctx: RunContext, ws: Workspace, hid: str, card: Any, program: 
             "answer was computed",
         )
         return
+    try:
+        stored = _exploration_estimate(ctx, ws, split, card, program)
+    except StepError as exc:
+        state.add_gap(
+            ws, "first_answer_not_computed", hid, f"{hid}: the first answer failed: {exc}"
+        )
+        return
+    if "reason" in stored:
+        empty = stored.pop("no_rows", False)
+        kind = state.NO_EXPLORATION_ROWS if empty else "first_answer_not_computed"
+        state.add_gap(
+            ws, kind, hid, f"{hid}: no first answer on the exploration rows ({stored['reason']})"
+        )
+    ws.put(state.FIRST_ANSWERS, {**(ws.get(state.FIRST_ANSWERS) or {}), hid: stored}, Actor.code)
+
+
+def _exploration_estimate(
+    ctx: RunContext, ws: Workspace, split: dict[str, Any], card: Any, program: Any
+) -> dict[str, Any]:
+    """The estimate of ``program`` and its interval on the exploration rows, with no p-value; a
+    program that does not compute there gives its reason instead."""
     args = {
         "program": program.model_dump(mode="json"),
         "card": card.model_dump(mode="json"),
@@ -375,13 +397,7 @@ def _first_answer(ctx: RunContext, ws: Workspace, hid: str, card: Any, program: 
         },
         "seed": ctx.settings.golden_seed,
     }
-    try:
-        job_id, answers = releases.ask(ctx, ws, [args], op="estimate")
-    except StepError as exc:
-        state.add_gap(
-            ws, "first_answer_not_computed", hid, f"{hid}: the first answer failed: {exc}"
-        )
-        return
+    job_id, answers = releases.ask(ctx, ws, [args], op="estimate")
     found = (answers[0] if answers else {}).get("estimate") or {}
     stored: dict[str, Any] = {
         "label": EXPLORATION,
@@ -389,7 +405,7 @@ def _first_answer(ctx: RunContext, ws: Workspace, hid: str, card: Any, program: 
         "program_sha256": programs.sha(program),
     }
     if "metric" in found:
-        stored |= {
+        return stored | {
             "metric": found["metric"],
             "estimate": _signed(found["value"]),
             "ci_low": _signed(found["ci_low"]),
@@ -397,14 +413,42 @@ def _first_answer(ctx: RunContext, ws: Workspace, hid: str, card: Any, program: 
             "n_used": found["n_used"],
             "n_rows": found["n_rows"],
         }
-    else:
-        reason = found.get("reason") or "the program does not compute on the exploration rows"
-        stored["reason"] = reason
-        kind = (
-            state.NO_EXPLORATION_ROWS if found.get("n_rows") == 0 else "first_answer_not_computed"
-        )
-        state.add_gap(ws, kind, hid, f"{hid}: no first answer on the exploration rows ({reason})")
-    ws.put(state.FIRST_ANSWERS, {**(ws.get(state.FIRST_ANSWERS) or {}), hid: stored}, Actor.code)
+    reason = found.get("reason") or "the program does not compute on the exploration rows"
+    return stored | {"reason": reason, **({"no_rows": True} if found.get("n_rows") == 0 else {})}
+
+
+def try_adjustment(
+    ctx: RunContext, ws: Workspace, hid: str, columns: list[str], by: str
+) -> dict[str, Any]:
+    """The answer the design of ``hid`` gives on the exploration rows when it adjusts for
+    ``columns`` and nothing else, kept in the ledger of tried designs. The plan does not change:
+    the entry shows what the adjustment of the plan changes. ``by`` is who asked, code or agent.
+    A design that cannot be tried gives ``{"error": reason}`` and leaves no entry."""
+    held = mapping(ws, "programs").get(hid)
+    split = releases.rows_arg(ws)
+    if held is None or split is None:
+        return {"error": f"{hid} has no design or the table has no exploration rows"}
+    row = programs.versioned({**held, "covariates": list(columns)})
+    invalid, _ = program_problems(ws, hid, row)
+    if invalid:
+        return {"error": invalid[0]}
+    args = releases.relations_args(ws, row)
+    if reason := releases.release_missing(ctx, ws, [args]):
+        return {"error": f"the table could not be described for this design: {reason}"}
+    release = releases.find_release(ws, args)
+    assert release is not None
+    answer = releases.answer_of(ws, release["id"])
+    card = twin.twin_card(answer, ws.get("variables"), limits_of(ws).min_cell)
+    try:
+        found = _exploration_estimate(ctx, ws, split, card, IndexedExperiment.model_validate(row))
+    except StepError as exc:
+        return {"error": f"the estimate failed: {exc}"}
+    found.pop("no_rows", None)
+    entry = {"covariates": list(columns), "by": by, **found}
+    tried = dict(ws.get(state.TRIED) or {})
+    kept = [e for e in tried.get(hid, []) if e["covariates"] != entry["covariates"]]
+    ws.put(state.TRIED, {**tried, hid: [*kept, entry]}, Actor.code)
+    return entry
 
 
 def build_hypothesis(
@@ -494,6 +538,9 @@ def build_hypothesis(
     made = _light_diagnosis(ctx, ws, hid)
     if made is not None:
         _first_answer(ctx, ws, hid, *made)
+        if row["covariates"] and releases.rows_arg(ws) is not None:
+            # the same design with no adjustment, so the researcher sees what adjusting changes
+            try_adjustment(ctx, ws, hid, [], "code")
 
 
 def clear(ws: Workspace, hid: str) -> None:
@@ -505,6 +552,10 @@ def clear(ws: Workspace, hid: str) -> None:
             put(ws, name, kept, Actor.code)
     answers = {k: v for k, v in (ws.get(state.FIRST_ANSWERS) or {}).items() if k != hid}
     ws.put(state.FIRST_ANSWERS, answers, Actor.code)
+    if hid in (ws.get(state.TRIED) or {}):
+        # an entry is read against the design it was tried beside
+        kept = {k: v for k, v in ws.get(state.TRIED).items() if k != hid}
+        ws.put(state.TRIED, kept, Actor.code)
     ws.put(
         state.GAPS,
         [

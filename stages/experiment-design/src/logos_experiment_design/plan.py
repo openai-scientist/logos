@@ -205,6 +205,7 @@ def _workbench_entry(ws: Workspace, hid: str) -> dict[str, Any]:
         "workbench": True,
         **({"second_path": menu["second_path"]} if menu else {}),
         **({"first_answer": answer} if answer else {}),
+        **({"tried_designs": tried} if (tried := (ws.get(workbench.TRIED) or {}).get(hid)) else {}),
     }
 
 

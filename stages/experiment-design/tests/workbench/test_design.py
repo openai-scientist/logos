@@ -93,7 +93,10 @@ def test_the_first_answer_is_labelled_exploration_and_has_no_p_value(tmp_path):
 def test_the_first_answer_job_names_no_part_but_the_exploration_split(tmp_path):
     ctx, ws, _ = _built(tmp_path)
     jobs = [j for j in ctx.sent if j.table.calls[0].op == "estimate"]
-    assert len(jobs) == 3
+    # one first answer per hypothesis, and one more for each design that adjusts: the same
+    # design tried with no adjustment
+    adjusting = sum(1 for p in ws.get("programs").values() if p["covariates"])
+    assert len(jobs) == 3 + adjusting
     for job in jobs:
         call = job.table.calls[0]
         assert "parts" not in call.args["split"] and "rows" not in call.args
@@ -227,3 +230,41 @@ def test_a_rival_column_the_exposure_could_have_changed_stays_out(tmp_path):
     assert world.call(ctx, ws, "confirm_timing")["ok"]
     assert "Age" not in ws.get("programs")["H2"]["covariates"]
     assert "rival_column_barred" in _gap_kinds(ws, "H2.rival1.Age")
+
+
+def test_code_tries_each_adjusted_design_with_no_adjustment_and_the_plan_lists_it(tmp_path):
+    ctx, ws, _ = _built(tmp_path)
+    adjusted = [hid for hid, p in ws.get("programs").items() if p["covariates"]]
+    assert adjusted, "the world has a design that adjusts"
+    tried = ws.get(state.TRIED)
+    assert set(tried) == set(adjusted)
+    for hid in adjusted:
+        (entry,) = tried[hid]
+        assert entry["covariates"] == [] and entry["by"] == "code"
+        assert entry["label"] == "exploration" and "p_value" not in entry
+        assert entry["ci_low"] < entry["estimate"] < entry["ci_high"]
+    plan = assemble(ws)
+    listed = next(h for h in plan.hypotheses if h["id"] == adjusted[0])["tried_designs"]
+    assert listed == tried[adjusted[0]]
+    assert "Tried beside the plan" in render_sap(plan)
+    # the tried design never reads a part other than the exploration rows
+    for job in (j for j in ctx.sent if j.table.calls[0].op == "estimate"):
+        assert "parts" not in job.table.calls[0].args["split"] and job.table.unsealed is False
+
+
+def test_the_agent_tries_an_adjustment_and_the_plan_keeps_its_own(tmp_path):
+    ctx, ws, _ = _built(tmp_path)
+    hid = next(hid for hid, p in ws.get("programs").items() if len(p["covariates"]) > 1)
+    before = copy.deepcopy(ws.get("programs")[hid])
+    one = before["covariates"][:1]
+    result = world.call(ctx, ws, "try_adjustment", hypothesis_id=hid, covariates=one)
+    assert result["ok"], result
+    assert result["tried"]["covariates"] == one and result["tried"]["by"] == "agent"
+    assert ws.get("programs")[hid] == before
+    assert [e["covariates"] for e in ws.get(state.TRIED)[hid]] == [[], one]
+    # a column the design may not adjust for is refused with the reason
+    refused = world.call(ctx, ws, "try_adjustment", hypothesis_id=hid, covariates=["NotAColumn"])
+    assert "is not a column of the table" in refused["error"]
+    outcome = before["outcome"][0]
+    refused = world.call(ctx, ws, "try_adjustment", hypothesis_id=hid, covariates=[outcome])
+    assert "the exposure or the outcome" in refused["error"]

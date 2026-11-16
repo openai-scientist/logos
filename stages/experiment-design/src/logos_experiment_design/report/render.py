@@ -304,6 +304,19 @@ def _workbench_lines(item: dict[str, Any]) -> list[str]:
         )
     elif answer:
         lines.append(f"- First answer: none ({fmt(answer.get('reason'))}).")
+    for entry in item.get("tried_designs") or []:
+        if "estimate" not in entry:
+            continue
+        what = (
+            f"adjusting only for {', '.join(entry['covariates'])}"
+            if entry["covariates"]
+            else "with no adjustment"
+        )
+        lines.append(
+            "- Tried beside the plan (exploration rows only, not a test): the same design "
+            f"{what} gives {fmt(entry['estimate'])}, interval {fmt(entry['ci_low'])} to "
+            f"{fmt(entry['ci_high'])}."
+        )
     return lines
 
 

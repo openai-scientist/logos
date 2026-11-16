@@ -11,12 +11,14 @@ from logos_engine.harness import Actor, HarnessTool, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_experiment_design.tools.common import refuse, unknown_hypothesis
+from logos_experiment_design.tools.dag import barred_reason
 from logos_experiment_design.workbench import build, state
-from logos_experiment_design.workspace import hypothesis_of, mapping
+from logos_experiment_design.workspace import hypothesis_of, mapping, variables_of
 
 CHANGE_FAMILY = ActionType(
     name="experiment_design.change_family", group=ActionGroup.object_drafting
 )
+TRY_ADJUSTMENT = ActionType(name="experiment_design.try_adjustment", group=ActionGroup.read_compute)
 
 
 class FamilyArgs(BaseModel):
@@ -66,8 +68,68 @@ def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
     }
 
 
+class TryArgs(BaseModel):
+    hypothesis_id: str
+    covariates: list[str] = Field(
+        description="The columns the tried design adjusts for, and no other: any columns of the "
+        "table that are not a key, not a near copy of the outcome and placed before the exposure. "
+        "An empty list tries the design with no adjustment."
+    )
+
+
+def _try(ctx: RunContext, args: TryArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if not state.on(ws):
+        return refuse("this run is not a workbench run")
+    if reason := unknown_hypothesis(ws, args.hypothesis_id):
+        return refuse(reason)
+    hid = args.hypothesis_id
+    hypothesis = hypothesis_of(ws, hid)
+    assert hypothesis is not None
+    ends = [*hypothesis["exposure"], *hypothesis["outcome"]]
+    known = variables_of(ws)
+    for name in args.covariates:
+        if name not in known:
+            return refuse(f"{name} is not a column of the table")
+        if name in ends:
+            return refuse(f"{name} is the exposure or the outcome of {hid}")
+        if why := barred_reason(ws, hid, name, hypothesis["outcome"][0]):
+            return refuse(
+                f"{name} cannot adjust: {why}. A column whose order is open is placed by the "
+                "researcher in confirm_timing"
+            )
+    found = build.try_adjustment(ctx, ws, hid, list(dict.fromkeys(args.covariates)), "agent")
+    if "error" in found:
+        return refuse(found["error"])
+    return {
+        "ok": True,
+        "hypothesis_id": hid,
+        "tried": found,
+        "plan": {
+            "covariates": (mapping(ws, "programs").get(hid) or {}).get("covariates"),
+            "first_answer": (ws.get(state.FIRST_ANSWERS) or {}).get(hid),
+        },
+        "note": "exploration rows only; the plan is unchanged and the entry travels with it",
+    }
+
+
 def family_tools() -> list[HarnessTool]:
     return [
+        HarnessTool(
+            Tool(
+                "try_adjustment",
+                "Try, in a workbench run and before the lock, the design of one hypothesis with "
+                "another set of adjustment columns, on the exploration rows only. Code returns "
+                "the estimate and its interval beside the first answer of the plan, with no "
+                "p-value. The plan does not change; every design you try is listed in the plan, "
+                "so the researcher sees what was looked at before the lock.",
+                TryArgs,
+                _try,
+                memo=False,
+                mutates=True,
+            ),
+            TRY_ADJUSTMENT.name,
+        ),
         HarnessTool(
             Tool(
                 "change_family",
@@ -81,5 +143,5 @@ def family_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             CHANGE_FAMILY.name,
-        )
+        ),
     ]

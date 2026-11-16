@@ -16,6 +16,9 @@ KEY = "workbench"
 GAPS = "workbench_gaps"
 #: The first answer of each hypothesis, on the exploration rows.
 FIRST_ANSWERS = "first_answers"
+#: The designs tried on the exploration rows beside the design of the plan, by hypothesis: each
+#: ``{covariates, by, ...}`` with the estimate and interval of a first answer.
+TRIED = "tried_designs"
 #: The families each hypothesis may use, each with the state of its second path.
 MENU = "family_menu"
 
