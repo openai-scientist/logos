@@ -199,6 +199,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A value picked to get a result makes the verdict meaningless. Without a value the "
         "result says a direction only.",
         otherwise="The plan says no smallest effect that matters was set.",
+        header="Margin",
     ),
     "experiment_design.set_comparison": Checkpoint(
         idea=(
@@ -213,6 +214,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "states the order and the reason.",
         otherwise="The design keeps the larger group as the reference and the plan says nobody "
         "chose the order.",
+        header="Comparison",
     ),
     "experiment_design.set_adjustment": Checkpoint(
         idea=(
@@ -227,6 +229,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A set chosen because its estimate looks best is a forking path; the reason and "
         "every design tried are listed in the plan.",
         otherwise="The plan keeps the adjustment code built.",
+        header="Adjustment",
     ),
     "experiment_design.try_adjustment": Checkpoint(
         idea=(
@@ -240,6 +243,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A design picked because its answer looks best is a forking path; every design "
         "tried is listed so that the choice can be seen.",
         otherwise="Nothing is computed and the plan stays as it is.",
+        header="Try design",
     ),
     "experiment_design.change_family": Checkpoint(
         idea=(
@@ -254,6 +258,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A family whose second computation is missing gives a number computed once, which "
         "cannot support a claim.",
         otherwise="The family stays as it is and nothing else changes.",
+        header="Family",
     ),
     "experiment_design.lock_plan": Checkpoint(
         idea=(

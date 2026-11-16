@@ -16,16 +16,18 @@ from logos_engine.harness import (
     current_workspace,
     frame,
 )
+from logos_engine.harness.tool_rules import accepted, describe, observation, violations
 from pydantic import BaseModel
 
 from logos_experiment_design import releases
-from logos_experiment_design.tools.common import ask_researcher, refuse, unknown_hypothesis
+from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.decision import (
     MARGIN_MATTERS,
     _record_statement,
     _sealed_margin_lines,
     _typed_margin,
 )
+from logos_experiment_design.tools.workbench_rules import MARGIN_RULES, call_of
 from logos_experiment_design.workbench import build, state
 from logos_experiment_design.workspace import hypothesis_of, mapping, put
 
@@ -106,18 +108,14 @@ class MarginArgs(BaseModel):
 
 def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if not state.on(ws):
-        return refuse("this run is not a workbench run: the agent proposes a margin itself")
-    if reason := unknown_hypothesis(ws, args.hypothesis_id):
-        return refuse(reason)
+    if found := violations(MARGIN_RULES, call_of(ws, args)):
+        return observation(found)
     hid = args.hypothesis_id
-    if hid not in mapping(ws, "programs"):
-        return refuse(f"{hid} has no design, so no effect measure names the units of a margin")
     stated = (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi")
     if stated is not None:
-        return {"ok": True, "hypothesis_id": hid, "stated": True, "note": "asked already"}
+        return accepted(hypothesis_id=hid, stated=True, note="asked already")
     if hid in (ws.get(state.MARGIN_NOT_KNOWN) or []):
-        return {"ok": True, "hypothesis_id": hid, "stated": False, "note": "asked already"}
+        return accepted(hypothesis_id=hid, stated=False, note="asked already")
     event = event_share(ctx, ws, hid)
     if event is not None:
         decision, *data = _points_lines(ws, hid, *event)
@@ -155,13 +153,12 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
         typed = None if converted is None else float(f"{converted:.4g}")
     if typed is None or typed <= 0:
         state.note_margin_not_known(ws, hid)
-        return {
-            "ok": True,
-            "hypothesis_id": hid,
-            "stated": False,
-            "note": "the researcher stated no value; the plan keeps the gap and the result will "
+        return accepted(
+            hypothesis_id=hid,
+            stated=False,
+            note="the researcher stated no value; the plan keeps the gap and the result will "
             "say a direction only",
-        }
+        )
     _record_statement(ws, hid, typed, answer)
     if stated is not None:
         held = mapping(ws, "sesoi_statements")
@@ -169,13 +166,12 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
     build.rebuild(ctx, ws, hypothesis)
-    return {
-        "ok": True,
-        "hypothesis_id": hid,
-        "stated": True,
-        "decision_rule": mapping(ws, "decision_rules").get(hid),
-        "gaps": [g["text"] for g in state.gaps_of(ws) if g["field"] == hid],
-    }
+    return accepted(
+        hypothesis_id=hid,
+        stated=True,
+        decision_rule=mapping(ws, "decision_rules").get(hid),
+        gaps=[g["text"] for g in state.gaps_of(ws) if g["field"] == hid],
+    )
 
 
 def margin_tools() -> list[HarnessTool]:
@@ -183,11 +179,15 @@ def margin_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "ask_margin",
-                "Ask the researcher, in a workbench run and before the lock, the smallest effect "
-                "of one hypothesis that would matter, in the units of its effect measure. You "
-                "pass no value: the researcher types one number or says they do not know yet. "
-                "With a value code writes the decision rule and builds the design again; with "
-                "none the plan keeps the gap. Each hypothesis is asked once.",
+                describe(
+                    "Ask the researcher, in a workbench run and before the lock, the smallest "
+                    "effect of one hypothesis that would matter, in the units of its effect "
+                    "measure. You pass no value: the researcher types one number or says they do "
+                    "not know yet. With a value code writes the decision rule and builds the "
+                    "design again; with none the plan keeps the gap. Each hypothesis is asked "
+                    "once.",
+                    MARGIN_RULES,
+                ),
                 MarginArgs,
                 _ask,
                 memo=False,
