@@ -403,3 +403,84 @@ def test_a_workbench_plan_carries_the_comparison_designs_of_code_and_its_timing_
     ws.put("robustness", {}, Actor.code)
     with bound_workspace(ws):
         assert assemble(ws).robustness == {}
+
+
+def test_a_part_not_done_leaves_the_gaps_once_the_researcher_was_asked(tmp_path):
+    _, ws, _ = _built(tmp_path)
+    kinds = {g["kind"] for g in state.gaps_of(ws)}
+    assert {"premortem_not_done", "forecasts_not_done", "tiers_not_done"} <= kinds
+    ws.put("premortem", {"asked": True, "reasons": []}, Actor.user)
+    kinds = {g["kind"] for g in state.gaps_of(ws)}
+    # the question was put, so the plan holds the reply; the parts nobody asked about stay
+    assert "premortem_not_done" not in kinds
+    assert {"forecasts_not_done", "tiers_not_done"} <= kinds
+
+
+def test_a_line_on_columns_code_left_out_stops_naming_a_column_the_plan_adjusts_for(tmp_path):
+    from logos_experiment_design import timing
+
+    _, ws, _ = _built(tmp_path)
+    hid, held = next(
+        (hid, row["covariates"][0]) for hid, row in ws.get("programs").items() if row["covariates"]
+    )
+    words = f"{timing.LEFT_OUT}: {held}, NeverAdjusted."
+    line = {
+        "kind": "under_bar",
+        "column": f"{held}, NeverAdjusted",
+        "names": [held, "NeverAdjusted"],
+        "hypotheses": [hid],
+        "decision": words,
+        "reason": "No relation with the exposure was found.",
+        "reopen": "answer the lock question with no",
+    }
+    ws.put(timing.KEY, {**(ws.get(timing.KEY) or {}), "decided_by_code": [line]}, Actor.code)
+    with bound_workspace(ws):
+        (read,) = [x for x in timing.decided_by_code(ws, hid) if x["kind"] == "under_bar"]
+    assert read["column"] == "NeverAdjusted" and held not in read["decision"]
+    assert "names" not in read and "hypotheses" not in read
+    # every column of the line is adjusted for: the line is gone
+    only = {**line, "column": held, "names": [held]}
+    ws.put(timing.KEY, {**ws.get(timing.KEY), "decided_by_code": [only]}, Actor.code)
+    with bound_workspace(ws):
+        assert [x for x in timing.decided_by_code(ws, hid) if x["kind"] == "under_bar"] == []
+    # positive control: a line whose columns the plan leaves out is read as it was written
+    out = {**line, "column": "NeverAdjusted", "names": ["NeverAdjusted"], "decision": "kept"}
+    ws.put(timing.KEY, {**ws.get(timing.KEY), "decided_by_code": [out]}, Actor.code)
+    with bound_workspace(ws):
+        (read,) = [x for x in timing.decided_by_code(ws, hid) if x["kind"] == "under_bar"]
+    assert read["decision"] == "kept"
+
+
+def test_a_first_answer_that_fails_names_the_column_that_stops_it_and_reaches_the_lock_reminder(
+    tmp_path, monkeypatch
+):
+    from logos_contract.actions import ActionGroup, ActionType
+
+    from logos_experiment_design import programs
+    from logos_experiment_design.guards import workbench_guard
+    from logos_experiment_design.tools.lock import LOCK_PLAN
+
+    ctx, ws, _ = _built(tmp_path)
+    hid = next(hid for hid, row in ws.get("programs").items() if len(row["covariates"]) > 1)
+    with bound_workspace(ws):
+        program = programs.current(ws, hid)
+    stops = program.covariates[0]
+
+    def estimate(_ctx, _ws, _split, _card, tried):
+        if stops in tried.covariates:
+            return {"label": "exploration", "reason": "separation"}
+        return {"label": "exploration", "estimate": 1.0}
+
+    monkeypatch.setattr(build, "_exploration_estimate", estimate)
+    lock = ActionType(name=LOCK_PLAN, group=ActionGroup.pinned)
+    with bound_workspace(ws):
+        # positive control: with a first answer the reminder does not speak of it
+        assert f"first answer {hid}" not in (workbench_guard(lock, {}) or "")
+        build._first_answer(ctx, ws, hid, None, program)
+        (gap,) = [g for g in state.gaps_of(ws) if g["kind"] == state.FIRST_ANSWER_NOT_COMPUTED]
+        assert f"leaves out {stops} (one at a time)" in gap["text"]
+        assert "the test would be spent with no result" in gap["text"]
+        told = workbench_guard(lock, {})
+        assert f"the design of {hid} gave no answer on the exploration rows" in told
+        # once: the agent decides, and the next call is not held for it
+        assert f"the design of {hid}" not in (workbench_guard(lock, {}) or "")

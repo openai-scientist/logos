@@ -415,9 +415,7 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
     grades: dict[str, Any] = {}
     for verdict in [*verdicts, *forks, *validations]:
         hypothesis = hypothesis_of(plan, verdict["hypothesis_id"]) or {}
-        exploratory = (
-            verdict["experiment_id"] not in mains or hypothesis.get("label") == "exploratory"
-        )
+        exploratory = verdict["experiment_id"] not in mains
         result = results.get(verdict["experiment_id"]) or {}
         rule = hypothesis.get("decision_rule") or {}
         margin = _margin_estimate(result, rule)

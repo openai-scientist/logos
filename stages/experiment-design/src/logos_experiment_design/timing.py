@@ -103,6 +103,9 @@ DECISION_KINDS: dict[str, DecisionKind] = {
 TIMING_FORK = "timing_"
 #: The kinds of stored line on a column that no answer settled.
 KEPT_KINDS = ("over_limit", "no_answer", "unknown")
+#: The kinds of stored line on columns code left out without asking, and the words of the decision.
+LEFT_OUT_KINDS = ("untested", "not_tested", "under_bar")
+LEFT_OUT = "Left out of the planned set, because the timeline does not place them"
 #: The fork that adds every unconfirmed impact column at once, and the kind execution reads it by.
 UNCONFIRMED_FORK = f"{TIMING_FORK}unconfirmed_set"
 UNCONFIRMED_KIND = "unconfirmed_timing"
@@ -513,10 +516,19 @@ def _kept_words(ws: Workspace, hid: str, name: str, forks: set[str]) -> str:
 def _read_line(
     ws: Workspace, hid: str, line: dict[str, Any], forks: set[str]
 ) -> dict[str, str] | None:
-    """A stored line as the plan of ``hid`` stands now; None when no column it describes is left."""
-    row = {key: value for key, value in line.items() if key != "hypotheses"}
+    """A stored line as the plan of ``hid`` stands now; None when no column it describes is left.
+    A column code left out and the plan adjusts for now (the researcher placed it, or the agent
+    chose it) is no longer left out, so the line stops naming it."""
+    row = {key: value for key, value in line.items() if key not in ("hypotheses", "names")}
     if line["kind"] in KEPT_KINDS:
         return {**row, "decision": _kept_words(ws, hid, line["column"], forks)}
+    if line["kind"] in LEFT_OUT_KINDS and line.get("names"):
+        out = [name for name in line["names"] if not held_in_plan(ws, hid, name)]
+        if not out:
+            return None
+        if len(out) < len(line["names"]):
+            listed = ", ".join(out)
+            return {**row, "column": listed, "decision": f"{LEFT_OUT}: {listed}."}
     return row
 
 

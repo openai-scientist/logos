@@ -57,6 +57,9 @@ def test_the_guard_leaves_the_repair_tools_to_the_repair_mode(tmp_path):
     )
     with bound_workspace(ws):
         assert "change_family" in workbench_guard(set_program, {})
+        # the first call names the questions nobody asked, once; the next one passes
+        first = workbench_guard(LOCK_PLAN_ACTION, {"explanation": "plain words only"})
+        assert "confirm_timing" in first and "ask_margin" in first
         assert workbench_guard(LOCK_PLAN_ACTION, {"explanation": "plain words only"}) is None
         assert "digit" in workbench_guard(LOCK_PLAN_ACTION, {"explanation": "it shows 0.5"})
     (tmp_path / "repair").mkdir()

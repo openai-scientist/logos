@@ -48,7 +48,7 @@ def test_records_validate_and_cover_mains_forks_replications_and_candidates():
     assert ids == ["H1-main", "H2-main", "H3-main", "H1-fork-1", "H1-validation", "C1", "C2"]
     assert all(r.record_id == f"run-1/{r.analysis_id}" for r in out.records)
     assert {r.rule_id for r in out.records} == {"verdict/3"}
-    assert {r.grade_rule for r in out.records} == {"grade/3"}
+    assert {r.grade_rule for r in out.records} == {"grade/4"}
     assert {r.computed_by for r in out.records} == {"registry"}
     assert {r.seal_id for r in out.records} == {s.lock().id}
     assert {r.spec_sha256 for r in out.records} == {s.lock().spec_hash}
@@ -445,8 +445,8 @@ def test_flags_grade_and_reasons_come_from_the_judge_and_grade_functions():
     by_id = {r.analysis_id: r for r in records_of(scenario.parts()).records}
     h1 = by_id["H1-main"]
     assert h1.flags == ["not_robust"]
-    assert h1.grade == "C" and len(h1.grade_reasons) == 2
-    assert by_id["C1"].grade_reasons and by_id["C1"].grade == "C"
+    assert h1.grade == "B" and len(h1.grade_reasons) == 1
+    assert by_id["C1"].grade_reasons and by_id["C1"].grade == "B"
 
 
 @pytest.mark.parametrize("bundle_verdict", list(WIRE_VERDICT))

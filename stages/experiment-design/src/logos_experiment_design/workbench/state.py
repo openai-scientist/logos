@@ -37,6 +37,10 @@ FAMILY_NOT_CHOSEN = "family_not_chosen"
 READY_TO_LOCK = "ready_to_lock_plan"
 #: The researcher was not asked which columns came before the exposure.
 TIMING_NOT_ASKED = "timing_not_asked"
+#: The design of a hypothesis gave no first answer on the exploration rows.
+FIRST_ANSWER_NOT_COMPUTED = "first_answer_not_computed"
+#: The questions to the researcher the agent was reminded of when it asked for the lock.
+LOCK_REMINDED = "lock_reminded"
 #: The hypotheses whose researcher was asked the smallest effect that matters and stated none.
 MARGIN_NOT_KNOWN = "margin_not_known"
 #: The adjustment the agent chose for a hypothesis in place of the one code built, with its
@@ -57,8 +61,19 @@ def on(ws: Workspace) -> bool:
     return bool((ws.get(KEY) or {}).get("on"))
 
 
+#: A part the workbench does not make by itself, and the object that holds the researcher's reply
+#: once the agent put its question: the gap stands only while nobody was asked.
+ASKED_SINCE = {"premortem_not_done": "premortem", "forecasts_not_done": "student_forecasts"}
+
+
 def gaps_of(ws: Workspace) -> list[dict[str, Any]]:
-    return list(ws.get(GAPS) or [])
+    """The gaps of the design as it stands: a part recorded as not done leaves the list once the
+    researcher was asked, because the plan then holds their reply, or that they gave none."""
+    return [
+        gap
+        for gap in ws.get(GAPS) or []
+        if gap["kind"] not in ASKED_SINCE or ws.get(ASKED_SINCE[gap["kind"]]) is None
+    ]
 
 
 def add_gap(ws: Workspace, kind: str, field: str, text: str) -> None:

@@ -246,9 +246,11 @@ def check_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
         found = verdict.get("assessment") or {}
         why = str(found.get("reason") or "")
         claim = f"- Claim assessment: {found.get('value')}. {why[:1].upper()}{why[1:]}."
+        read = (verdict.get("headline") or {}).get("text")
         lines += [
             f"**{hid}**",
             "",
+            *([f"- What the data show: {read}"] if read else []),
             *([claim] if found else []),
             f"- Second computation: {_second_path_sentence(results.get(verdict['experiment_id']))}",
             f"- Negative control: {_control_sentence(bundle, hid)}",

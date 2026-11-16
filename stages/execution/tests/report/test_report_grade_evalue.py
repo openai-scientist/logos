@@ -4,7 +4,7 @@ import pytest
 from logos_contract.artifacts import AnalysisFamily
 
 from logos_execution.report.evalue import EVALUE_FAMILIES, Contrast, confounding_evalue
-from logos_execution.report.grade import grade
+from logos_execution.report.grade import OBSERVATIONAL_NOTE, grade
 from tests.report import support as s
 
 
@@ -24,18 +24,38 @@ def test_each_lost_point_has_a_reason():
         exploratory=True,
     )
     assert got["grade"] == "D" and got["points"] == 0
-    assert len(got["reasons"]) == 6
-    for word in ("observational", "exploratory", "not robust", "diagnostic", "negative control"):
+    assert len(got["reasons"]) == 5
+    for word in ("exploratory", "not robust", "diagnostic", "negative control"):
         assert any(word in reason for reason in got["reasons"]), word
     assert any("permutation" in reason for reason in got["reasons"])
+    # observational data is said once, as a note, and is never a lost point
+    assert not any("observational" in reason for reason in got["reasons"])
+    assert got["notes"] == [OBSERVATIONAL_NOTE]
 
 
 @pytest.mark.parametrize(
     ("flags", "letter"),
-    [([], "B"), (["not_robust"], "C"), (["not_robust", "bad_diagnostic"], "D")],
+    [
+        ([], "A"),
+        (["not_robust"], "B"),
+        (["not_robust", "bad_diagnostic"], "C"),
+        (["not_robust", "bad_diagnostic", "negative_control_associated"], "D"),
+    ],
 )
 def test_points_map_to_letters(flags, letter):
     assert grade("supported", flags, True, False)["grade"] == letter
+
+
+def test_observational_data_costs_no_point_and_is_a_note_only_when_it_holds():
+    observed = grade("supported", ["not_robust"], observational=True, exploratory=False)
+    assigned = grade("supported", ["not_robust"], observational=False, exploratory=False)
+    assert observed["points"] == assigned["points"] == 3
+    assert observed["notes"] == [OBSERVATIONAL_NOTE] and "notes" not in assigned
+
+
+def test_a_program_outside_the_main_ones_still_loses_the_exploratory_point():
+    fork = grade("supported", [], observational=False, exploratory=True)
+    assert fork["points"] == 3 and fork["reasons"] == ["exploratory: not a confirmatory test"]
 
 
 def test_fallback_used_costs_nothing():

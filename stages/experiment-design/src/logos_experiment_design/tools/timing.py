@@ -47,6 +47,7 @@ from logos_experiment_design.timing import (
     CHANGED,
     DECISION_KINDS,
     KEY,
+    LEFT_OUT,
     NOT_CONFIRMED,
     REOPEN,
     RESEARCHER,
@@ -390,7 +391,7 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
             for n in candidates_of(ws, hid)
             if n not in impact and n not in untested and n not in unscreened
         ]
-        kept = "Left out of the planned set, because the timeline does not place them"
+        kept = LEFT_OUT
         if untested:
             lines.append(
                 _line(
@@ -402,6 +403,7 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
                     f"({'; '.join(dict.fromkeys(untested.values()))}), so whether they relate to "
                     "the exposure is not known, and the claim stays an association.",
                 )
+                | {"names": list(untested)}
             )
         if unscreened:
             why = "; ".join(f"{name}: {reason}" for name, reason in unscreened.items())
@@ -414,6 +416,7 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
                     f"These columns could not be tested ({why}), so whether they relate to the "
                     "exposure is not known.",
                 )
+                | {"names": list(unscreened)}
             )
         if names:
             lines.append(
@@ -425,6 +428,7 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
                     "No relation with the exposure was found, so the timing cannot change what "
                     "the plan adjusts for in a way that matters.",
                 )
+                | {"names": list(names)}
             )
     return lines
 

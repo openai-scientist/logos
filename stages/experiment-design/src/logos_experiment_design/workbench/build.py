@@ -480,16 +480,52 @@ def _first_answer(ctx: RunContext, ws: Workspace, hid: str, card: Any, program: 
         stored = _exploration_estimate(ctx, ws, split, card, program)
     except StepError as exc:
         state.add_gap(
-            ws, "first_answer_not_computed", hid, f"{hid}: the first answer failed: {exc}"
+            ws, state.FIRST_ANSWER_NOT_COMPUTED, hid, f"{hid}: the first answer failed: {exc}"
         )
         return
     if "reason" in stored:
         empty = stored.pop("no_rows", False)
-        kind = state.NO_EXPLORATION_ROWS if empty else "first_answer_not_computed"
-        state.add_gap(
-            ws, kind, hid, f"{hid}: no first answer on the exploration rows ({stored['reason']})"
-        )
+        kind = state.NO_EXPLORATION_ROWS if empty else state.FIRST_ANSWER_NOT_COMPUTED
+        text = f"{hid}: no first answer on the exploration rows ({stored['reason']})"
+        if not empty:
+            # the confirmation rows are read once: a design that fails on real rows now is likely
+            # to fail on them too, and the test is then spent with no result
+            text += (
+                ". The design computes on the twin and not on real rows, so the confirmation "
+                "run is likely to fail the same way and the test would be spent with no result. "
+                + _computes_without_one(ctx, ws, split, card, program)
+            )
+        state.add_gap(ws, kind, hid, text)
     ws.put(state.FIRST_ANSWERS, {**(ws.get(state.FIRST_ANSWERS) or {}), hid: stored}, Actor.code)
+
+
+def _computes_without_one(
+    ctx: RunContext, ws: Workspace, split: dict[str, Any], card: Any, program: Any
+) -> str:
+    """Which single adjustment column, left out, lets the program compute on the exploration rows:
+    code fits each, keeps no estimate, and the agent chooses."""
+    if not program.covariates:
+        return "It adjusts for no column, so the adjustment is not the cause."
+    helps = []
+    for name in program.covariates:
+        rest = [c for c in program.covariates if c != name]
+        try:
+            found = _exploration_estimate(
+                ctx, ws, split, card, program.model_copy(update={"covariates": rest})
+            )
+        except StepError:
+            continue
+        if "reason" not in found:
+            helps.append(name)
+    if not helps:
+        return (
+            "Leaving out any one adjustment column does not make it compute; set_adjustment "
+            "can try a smaller set."
+        )
+    return (
+        f"It computes when the adjustment leaves out {' or '.join(helps)} (one at a time); "
+        "set_adjustment changes the adjustment, and a rival whose column is left out stays open."
+    )
 
 
 def _exploration_estimate(

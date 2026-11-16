@@ -10,6 +10,7 @@ from logos_execution import judging
 from logos_execution.report.assessment import (
     assess,
     execution_status,
+    needs_margin,
     second_path_differs,
     with_layers,
 )
@@ -85,7 +86,7 @@ def test_a_differing_second_computation_of_a_result_is_read_from_its_record():
 
 def test_a_supported_verdict_with_every_condition_holding_is_a_supported_claim():
     found = assess(COMPUTED, "supported")
-    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/2")
+    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/3")
 
 
 def test_a_flag_that_lowers_the_grade_stays_supported_with_its_code():
@@ -97,7 +98,9 @@ def test_a_flag_that_lowers_the_grade_stays_supported_with_its_code():
 def test_a_claim_earlier_runs_saw_stays_supported_and_says_not_fresh():
     found = assess(COMPUTED, "supported", not_fresh=True)
     assert (found["value"], found["codes"]) == ("supported", ["not_fresh"])
-    assert "no confirmatory evidence" in found["reason"]
+    # the reason says what "supported" means here instead of taking the word back
+    assert "second look at seen rows" in found["reason"]
+    assert "no confirmatory evidence" not in found["reason"]
 
 
 @pytest.mark.parametrize("verdict", ["contradicted", "equivalent"])
@@ -110,6 +113,25 @@ def test_a_contradicted_or_equivalent_verdict_is_an_unsupported_claim(verdict):
 def test_a_trivial_or_inconclusive_verdict_is_an_inconclusive_claim(verdict):
     found = assess(COMPUTED, verdict)
     assert (found["value"], found["codes"]) == ("inconclusive", [verdict])
+
+
+def test_a_trivial_verdict_on_a_claim_that_needs_the_margin_is_unsupported():
+    found = assess(COMPUTED, "trivial", needs_margin=True)
+    assert (found["value"], found["codes"]) == ("unsupported", ["trivial"])
+    assert "smaller than the margin that matters" in found["reason"]
+    # positive control: an unsettled verdict stays inconclusive on the same claim
+    assert assess(COMPUTED, "inconclusive", needs_margin=True)["value"] == "inconclusive"
+
+
+@pytest.mark.parametrize(
+    ("direction", "sesoi", "needs"),
+    [("> 0", 1.0, True), ("< 0", 0.5, True), ("> 0", None, False), ("≈ 0", 1.0, False)],
+)
+def test_a_claim_needs_the_margin_when_it_predicts_a_sign_and_the_plan_set_one(
+    direction, sesoi, needs
+):
+    hypothesis = {"decision_rule": {"direction": direction, "sesoi": sesoi}}
+    assert needs_margin(hypothesis) is needs
 
 
 def _rival(statement, handled, kind="confounder", columns=("x",)):

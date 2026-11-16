@@ -3,6 +3,7 @@ covariate, not assessed without a block, and one grade point lost only by a caus
 fragile."""
 
 import copy
+import re
 
 from logos_contract.artifacts.experiment_result import HypothesisVerdict
 
@@ -133,6 +134,11 @@ def test_a_large_robustness_value_is_robust_and_costs_no_point(monkeypatch):
     assert found["status"] == "robust"
     assert "as strong as age" in found["reason"] and "could not explain" in found["reason"]
     assert not any("identification" in r for r in grade_of(stored)["reasons"])
+    # the words never call it robust: they give the share a hidden cause would need, the share of
+    # the strongest adjusted column, and that the comparison sees only the adjusted columns
+    assert not re.search(r"\brobust\b", found["reason"])
+    assert "the strongest adjusted column, age" in found["reason"]
+    assert "a column left out of the adjustment may be a stronger cause" in found["reason"]
 
 
 def test_the_strongest_covariate_is_the_one_with_the_largest_bound():
@@ -174,4 +180,5 @@ def test_the_word_fits_the_wire_verdict_and_the_report_prints_it(monkeypatch):
     )
     assert wire.identification is not None and wire.identification.status == "fragile"
     text = "\n".join(render._confounding_sensitivity_lines(verdict, "causal"))
-    assert "- Identification: fragile: an unmeasured confounder as strong as age" in text
+    assert "- Identification: a hidden cause would have to explain 19% of what" in text
+    assert "so an unmeasured confounder as strong as age could explain the estimate away" in text

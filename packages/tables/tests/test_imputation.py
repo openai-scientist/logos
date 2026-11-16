@@ -55,6 +55,63 @@ def test_the_delta_shift_and_rubin_pooling_equal_mice_on_the_same_completed_tabl
     assert pooled.fmi == pytest.approx(case["fmi"], rel=1e-9)
 
 
+def _first_completed():
+    table = COMPLETED[COMPLETED[".imp"] == 1]
+    return table[["y", "e", "x1"]].to_numpy(), table["y_missing"].to_numpy(dtype=bool)
+
+
+def _coefficient(target: np.ndarray, filled: np.ndarray) -> float:
+    """The exposure coefficient of ``target`` in least squares on the design of ``filled``."""
+    x = np.column_stack([np.ones(len(filled)), filled[:, 1:]])
+    return float(np.linalg.lstsq(x, target, rcond=None)[0][1])
+
+
+def test_a_shift_common_to_both_arms_moves_the_contrast_only_by_their_missing_shares():
+    filled, missing = _first_completed()
+    base = im.fit(filled)[0]
+    moved = im.fit(im.shift_outcome(filled, missing, 1.0))[0]
+    # least squares is linear in the outcome: a shift of 1 on the missing rows moves the
+    # coefficient by the coefficient of the missing indicator itself
+    assert moved - base == pytest.approx(_coefficient(missing.astype(float), filled), abs=1e-12)
+
+
+def test_a_shift_that_follows_a_two_valued_exposure_moves_only_the_arm_that_is_not_the_reference():
+    filled, missing = _first_completed()
+    shifted = im.shift_outcome(filled, missing, 1.0, by_exposure=True)
+    exposed = filled[:, 1] == 1
+    assert np.array_equal(shifted[~(missing & exposed), 0], filled[~(missing & exposed), 0])
+    assert np.allclose(shifted[missing & exposed, 0], filled[missing & exposed, 0] + 1.0)
+    moved = im.fit(shifted)[0] - im.fit(filled)[0]
+    assert moved == pytest.approx(_coefficient((missing & exposed).astype(float), filled))
+    # the contrast moves by about the share of missing outcomes in that arm, far more than the
+    # common shift moves it (the positive control of the test above)
+    common = im.fit(im.shift_outcome(filled, missing, 1.0))[0] - im.fit(filled)[0]
+    assert abs(moved) > 3 * abs(common)
+    assert moved == pytest.approx(missing[exposed].mean(), abs=0.05)
+
+
+def test_a_shift_that_follows_a_numeric_exposure_moves_the_slope_per_its_standard_deviation():
+    filled, missing = _first_completed()
+    numeric = filled.copy()
+    numeric[:, 1] = filled[:, 2]  # x1 as the exposure, e as the covariate
+    numeric[:, 2] = filled[:, 1]
+    weights = im.exposure_weights(numeric)
+    assert weights.mean() == pytest.approx(0.0, abs=1e-12)
+    assert weights.std(ddof=1) == pytest.approx(1.0)
+    moved = im.fit(im.shift_outcome(numeric, missing, 1.0, by_exposure=True))[0]
+    target = np.where(missing, weights, 0.0)
+    assert moved - im.fit(numeric)[0] == pytest.approx(_coefficient(target, numeric))
+
+
+def test_the_operation_shifts_by_the_exposure_unless_told_otherwise():
+    common = impute_sensitivity(DATA, _args(by_exposure=False))["imputed"]
+    armed = impute_sensitivity(DATA, _args())["imputed"]
+    assert common["grid"][0] == armed["grid"][0]  # the same imputations under missing at random
+    assert common["grid"][2]["estimate"] != armed["grid"][2]["estimate"]
+    direct = im.sensitivity(DATA, **_options(seed=5, imputations=6, by_exposure=True))
+    assert armed["grid"][2]["estimate"]["abs"] == pytest.approx(abs(direct["grid"][1.0].value))
+
+
 def test_the_complete_case_fit_equals_lm_with_hc3():
     complete = DATA.dropna()[["y", "e", "x1"]].to_numpy()
     value, variance, df = im.fit(complete)
@@ -228,7 +285,12 @@ def test_the_operation_answers_with_no_negative_number_and_signs_apart():
     high = next(
         row for row in answer["grid"] if row["delta"]["abs"] and not row["delta"]["negative"]
     )
-    assert (low["estimate"]["abs"] < high["estimate"]["abs"]) == (not low["estimate"]["negative"])
+
+    def signed(found):
+        return -found["abs"] if found["negative"] else found["abs"]
+
+    # a lower shift of the imputed outcomes gives a lower estimate, whatever the signs
+    assert signed(low["estimate"]) < signed(high["estimate"])
 
 
 def test_the_operation_holds_no_cell_of_the_table_and_the_matcher_finds_one_when_planted():

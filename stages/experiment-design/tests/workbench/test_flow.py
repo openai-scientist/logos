@@ -26,28 +26,23 @@ PICK = {"H1": "linear_regression", "H2": "linear_regression", "H3": "linear_regr
 SPLIT = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
 
 
+REMINDER = "these can still be put right"
+
+
+def _lock_turn():
+    said = "The design adjusts for background columns and compares two groups."
+    return turn(("lock_plan", {"explanation": said}))
+
+
 class WorkbenchModel(ScriptedModel):
     """The scripted model, which also answers the one call that picks the families."""
 
     def __init__(self, script: dict[str, Any] | None = None) -> None:
         super().__init__()
-        self.script = script or {
-            "lock": [
-                [
-                    turn(
-                        (
-                            "lock_plan",
-                            {
-                                "explanation": (
-                                    "The design adjusts for background columns "
-                                    "and compares two groups."
-                                )
-                            },
-                        )
-                    )
-                ]
-            ]
-        }
+        self.script = script or {"lock": [[_lock_turn()]]}
+        #: Whether the agent calls lock_plan again after it was told which questions nobody asked
+        #: the researcher; the agent of this script asks none of them.
+        self.again = True
         self.family_calls = 0
 
     def complete(self, messages, tools, **kwargs):
@@ -56,6 +51,10 @@ class WorkbenchModel(ScriptedModel):
             self._ids += 1
             call = ToolCall(f"pick-{self._ids}", "submit_families", json.dumps({"families": PICK}))
             return Reply(tool_calls=(call,), usage=Usage(10, 5))
+        last = messages[-1]
+        if self.again and last["role"] == "tool" and REMINDER in last["content"]:
+            self.seen.append(json.dumps(messages))
+            return self._reply(*_lock_turn())
         return super().complete(messages, tools, **kwargs)
 
 
@@ -171,6 +170,21 @@ async def test_a_reviewer_finding_does_not_block_the_lock_and_travels_as_a_named
     assert "the estimand answers another question" in risk[0]["text"]
     assert "Rủi ro reviewer nêu" in files["sap.md"][1].decode()
     assert "lock.json" in files
+
+
+@pytest.mark.slow
+async def test_the_first_lock_call_names_the_questions_nobody_asked_and_the_second_locks(tmp_path):
+    model = WorkbenchModel()
+    state, _, files, _ = await _run(tmp_path, model)
+    told = [m for m in model.seen if REMINDER in m]
+    assert told and "confirm_timing asks" in told[0] and "ask_margin asks" in told[0]
+    assert "lock.json" in files, "the second call locks: the agent decides"
+    # positive control: an agent that calls once is not locked, and the run ends without the lock
+    (tmp_path / "once").mkdir()
+    once = WorkbenchModel()
+    once.again = False
+    _, _, files, _ = await _run(tmp_path / "once", once)
+    assert "lock.json" not in files
 
 
 def test_the_lock_pins_the_programs_the_plan_holds_as_the_execution_stage_reads_them(tmp_path):
