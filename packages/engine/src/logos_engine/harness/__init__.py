@@ -42,6 +42,7 @@ from .project import (
     keep_answer,
     load_views,
     project_tools,
+    same_question,
     where_answered,
 )
 from .questions import Ask, Question, QuestionRefused, ask_question
@@ -108,6 +109,7 @@ __all__ = [
     "load_views",
     "earlier_answers_of",
     "keep_answer",
+    "same_question",
     "where_answered",
     "flatten",
     "frame",

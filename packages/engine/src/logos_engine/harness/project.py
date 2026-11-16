@@ -23,6 +23,8 @@ from ..context import RunContext
 
 PROJECT_TOOL_NAMES = ("project_brief", "project_records")
 _SHORT = 8
+#: How the Platform ends a question it cut to keep it short.
+_CUT = "..."
 #: Records one call of ``project_records`` returns at most.
 PAGE = 20
 
@@ -68,6 +70,16 @@ def where_answered(ctx: RunContext, answer: EarlierAnswer) -> str:
     if views is not None and answer.run_id == views.run_id:
         return "earlier in this run"
     return f"in an earlier run on this same file (run {answer.run_id[:_SHORT]})"
+
+
+def same_question(kept: str | None, asked: str) -> bool:
+    """Whether an earlier answer replied to the question this run would put: the same words, or
+    the start of them when the Platform cut a long question and ended it with ``...``."""
+    if not kept:
+        return False
+    if kept.endswith(_CUT):
+        return asked.startswith(kept[: -len(_CUT)].rstrip())
+    return kept == asked
 
 
 def keep_answer(

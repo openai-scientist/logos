@@ -18,6 +18,7 @@ from logos_engine.harness import (
     current_tools,
     earlier_answers_of,
     keep_answer,
+    same_question,
     where_answered,
 )
 from logos_engine.harness.loop import BUILTIN_TOOLS, _builtins
@@ -156,3 +157,13 @@ def test_a_kept_answer_is_one_event_the_platform_reads(tmp_path):
     assert KeptAnswer.model_validate(payload) == KeptAnswer(
         topic="outcome", column="outcome", word="income", question="Choose the outcome column."
     )
+
+
+def test_an_earlier_question_is_the_same_when_its_words_or_their_cut_start_match():
+    asked = "Could RemoteWork have changed each of these columns? " + "x" * 300
+    assert same_question(asked, asked)
+    assert same_question(asked[:197] + "...", asked), "the Platform keeps 200 characters"
+    # positive controls: other words, a cut of other words, and no question at all are not it
+    assert not same_question("Could AISelect have changed each of these columns?", asked)
+    assert not same_question("Could AISelect...", asked)
+    assert not same_question(None, asked) and not same_question("", asked)
