@@ -61,6 +61,17 @@ def test_each_rival_of_the_plan_gets_the_test_its_kind_and_columns_allow(tested)
     assert "exposure or the outcome" in found["y drives itself"]["reason"]
 
 
+def test_a_step_on_the_way_named_with_its_whole_path_is_tested_on_the_step(w):
+    ctx, ws = world.prepared(w)
+    program = plan_of(ws).model_dump(mode="json")["hypotheses"][0]["program"]
+    path = ["site", *program["exposure"], *program["outcome"]]
+    rival = {"statement": "x works through site", "kind": "mediator", "columns": path}
+    _, ws = _unsealed(w, [{**rival, "handled": False}])
+    (entry,) = listing(ws, "rival_tests")
+    assert (entry["test"], entry["covariates"]) == ("with", ["age", "site"])
+    assert entry["result"]["estimate"] is not None
+
+
 def test_a_rival_test_changes_no_verdict_grade_or_assessment(w, tested):
     _, ws = tested
     _, plain = _unsealed(w, [])

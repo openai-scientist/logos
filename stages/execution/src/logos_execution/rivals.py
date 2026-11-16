@@ -80,7 +80,11 @@ def _rival_test(
             return {**entry, "test": GAP, "reason": f"no E-value: {found['gap']}"}
         return {**entry, "test": EVALUE, "evalue": found}
     barred = {*main.exposure, *main.outcome}
-    if named := [c for c in columns if c in barred]:
+    # a rival such as a mediator names the whole path, the exposure and the outcome with it: the
+    # test holds fixed the other columns it names
+    named = [c for c in columns if c in barred]
+    columns = [c for c in columns if c not in barred]
+    if not columns:
         return {
             **entry,
             "test": GAP,
