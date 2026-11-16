@@ -26,7 +26,7 @@ PICK = {"H1": "linear_regression", "H2": "linear_regression", "H3": "linear_regr
 SPLIT = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
 
 
-REMINDER = "the researcher can still close these"
+REMINDER = "these can still be put right"
 
 
 def _lock_turn():

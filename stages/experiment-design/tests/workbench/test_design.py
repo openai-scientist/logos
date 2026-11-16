@@ -449,3 +449,38 @@ def test_a_line_on_columns_code_left_out_stops_naming_a_column_the_plan_adjusts_
     with bound_workspace(ws):
         (read,) = [x for x in timing.decided_by_code(ws, hid) if x["kind"] == "under_bar"]
     assert read["decision"] == "kept"
+
+
+def test_a_first_answer_that_fails_names_the_column_that_stops_it_and_reaches_the_lock_reminder(
+    tmp_path, monkeypatch
+):
+    from logos_contract.actions import ActionGroup, ActionType
+
+    from logos_experiment_design import programs
+    from logos_experiment_design.guards import workbench_guard
+    from logos_experiment_design.tools.lock import LOCK_PLAN
+
+    ctx, ws, _ = _built(tmp_path)
+    hid = next(hid for hid, row in ws.get("programs").items() if len(row["covariates"]) > 1)
+    with bound_workspace(ws):
+        program = programs.current(ws, hid)
+    stops = program.covariates[0]
+
+    def estimate(_ctx, _ws, _split, _card, tried):
+        if stops in tried.covariates:
+            return {"label": "exploration", "reason": "separation"}
+        return {"label": "exploration", "estimate": 1.0}
+
+    monkeypatch.setattr(build, "_exploration_estimate", estimate)
+    lock = ActionType(name=LOCK_PLAN, group=ActionGroup.pinned)
+    with bound_workspace(ws):
+        # positive control: with a first answer the reminder does not speak of it
+        assert f"first answer {hid}" not in (workbench_guard(lock, {}) or "")
+        build._first_answer(ctx, ws, hid, None, program)
+        (gap,) = [g for g in state.gaps_of(ws) if g["kind"] == state.FIRST_ANSWER_NOT_COMPUTED]
+        assert f"leaves out {stops} (one at a time)" in gap["text"]
+        assert "the test would be spent with no result" in gap["text"]
+        told = workbench_guard(lock, {})
+        assert f"the design of {hid} gave no answer on the exploration rows" in told
+        # once: the agent decides, and the next call is not held for it
+        assert f"the design of {hid}" not in (workbench_guard(lock, {}) or "")

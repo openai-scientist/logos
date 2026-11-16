@@ -42,8 +42,9 @@ def _reminded(ws: Workspace) -> list[str]:
 
 
 def _unasked(ws: Workspace) -> dict[str, str]:
-    """The questions nobody has put to the researcher and the agent was not yet reminded of, by
-    name. The agent decides: the reminder comes once for each, and the next lock_plan passes."""
+    """What can still be put right before the lock and the agent was not yet reminded of, by name:
+    a question nobody put to the researcher, a design that gave no answer on real rows. The agent
+    decides: the reminder comes once for each, and the next lock_plan passes."""
     found = {}
     if any(g["kind"] == workbench.TIMING_NOT_ASKED for g in workbench.gaps_of(ws)):
         found["timing"] = (
@@ -56,6 +57,13 @@ def _unasked(ws: Workspace) -> dict[str, str]:
             found[f"margin {gap['field']}"] = (
                 f"nobody asked the smallest effect that matters for {gap['field']}, so its result "
                 "will say a direction only and no power is measured (ask_margin asks)"
+            )
+        if gap["kind"] == workbench.FIRST_ANSWER_NOT_COMPUTED:
+            found[f"first answer {gap['field']}"] = (
+                f"the design of {gap['field']} gave no answer on the exploration rows, so its "
+                "confirmation run is likely to fail too and the test would be spent with no "
+                "result (the gap says what makes it compute; set_adjustment or change_family "
+                "changes the design)"
             )
     return {name: text for name, text in found.items() if name not in _reminded(ws)}
 
@@ -75,10 +83,9 @@ def workbench_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     if action.name == LOCK_PLAN and (unasked := _unasked(ws)):
         ws.put(workbench.LOCK_REMINDED, sorted({*_reminded(ws), *unasked}), Actor.code)
         return (
-            "the researcher can still close these with one answer each, and a locked plan cannot "
-            "take the answer: "
+            "these can still be put right, and a locked plan cannot be: "
             + "; ".join(unasked[name] for name in sorted(unasked))
-            + ". Ask now, or call lock_plan again to lock without them: the plan then keeps "
+            + ". Act on them now, or call lock_plan again to lock as it is: the plan then keeps "
             "each as a gap"
         )
     if (

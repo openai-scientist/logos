@@ -37,6 +37,8 @@ FAMILY_NOT_CHOSEN = "family_not_chosen"
 READY_TO_LOCK = "ready_to_lock_plan"
 #: The researcher was not asked which columns came before the exposure.
 TIMING_NOT_ASKED = "timing_not_asked"
+#: The design of a hypothesis gave no first answer on the exploration rows.
+FIRST_ANSWER_NOT_COMPUTED = "first_answer_not_computed"
 #: The questions to the researcher the agent was reminded of when it asked for the lock.
 LOCK_REMINDED = "lock_reminded"
 #: The hypotheses whose researcher was asked the smallest effect that matters and stated none.
