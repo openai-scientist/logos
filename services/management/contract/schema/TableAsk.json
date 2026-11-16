@@ -35,7 +35,8 @@
             "positivity",
             "sparsity",
             "missing_by",
-            "reliability"
+            "reliability",
+            "estimate"
           ],
           "title": "Op",
           "type": "string"

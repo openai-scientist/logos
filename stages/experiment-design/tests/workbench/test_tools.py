@@ -64,6 +64,17 @@ def test_the_guard_leaves_the_repair_tools_to_the_repair_mode(tmp_path):
 LOCK_PLAN_ACTION = ActionType(name=LOCK_PLAN, group=ActionGroup.pinned)
 
 
+def test_change_family_after_the_lock_is_refused_by_the_locked_guard(tmp_path):
+    from logos_experiment_design.guards import LOCKED, locked_guard
+    from logos_experiment_design.tools.family import CHANGE_FAMILY
+
+    ctx, ws, _ = _built(tmp_path)
+    with bound_workspace(ws):
+        assert locked_guard(CHANGE_FAMILY, {}) is None
+        ws.put("lock", {"locked_by": "researcher"}, state.Actor.code)
+        assert locked_guard(CHANGE_FAMILY, {}) == LOCKED
+
+
 def test_the_lock_tool_needs_the_researchers_sentence(tmp_path):
     ctx, ws, _ = _built(tmp_path)
     result = world.call(ctx, ws, "lock_plan")
