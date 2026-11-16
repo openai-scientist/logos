@@ -11,7 +11,7 @@ viewing run's, because a stage that read a result for rows a later run will test
 test them."""
 
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from logos_contract.artifacts import (
@@ -259,14 +259,28 @@ def decisions_of(records: Sequence[Any]) -> list[str]:
     ]
 
 
+def file_of(record: Any, run_files: Mapping[str, str]) -> str | None:
+    """The dataset file a record was made on: its snapshot, else the file its run was started
+    on. A record made before the dataset stage was accepted names no snapshot, though its run
+    read one file from the start."""
+    return record.snapshot_sha256 or run_files.get(str(record.run_id))
+
+
 def earlier_answers(
-    records: Sequence[Any], viewer_snapshot: str | None, run_id: str
+    records: Sequence[Any],
+    viewer_snapshot: str | None,
+    run_id: str,
+    run_files: Mapping[str, str] | None = None,
 ) -> list[EarlierAnswer]:
-    """The researcher's newest answer per topic and column in the other runs of the project on the
-    viewing run's dataset file, with the different words given before it. An answer made on
-    another file, or with no file known, is never offered: the same column name may hold other
-    data. The viewing run's own answers are its own and are not offered back."""
-    if viewer_snapshot is None:
+    """The researcher's newest answer per topic and column in the project on the viewing run's
+    dataset file, with the different words given before it. The answers of the viewing run itself
+    count too: a stage run that starts again inside the run gets the answers an earlier stage run
+    of the run was given. An answer made on another file, or with no file known, is never offered:
+    the same column name may hold other data. ``run_files`` names the file each run was started
+    on, for the records made before a snapshot was known."""
+    files = run_files or {}
+    viewer = viewer_snapshot or files.get(run_id)
+    if viewer is None:
         return []
     groups: dict[tuple[str, str], list[Any]] = defaultdict(list)
     for r in records:
@@ -275,8 +289,7 @@ def earlier_answers(
         if (
             r.kind == "answer"
             and r.source == "researcher"
-            and r.snapshot_sha256 == viewer_snapshot
-            and str(r.run_id) != run_id
+            and file_of(r, files) == viewer
             and all(isinstance(v, str) and v for v in (topic, column, word))
         ):
             groups[(topic, column)].append(r)
@@ -284,7 +297,7 @@ def earlier_answers(
     for (topic, column), rows in sorted(groups.items()):
         newest = rows[-1]
         word = newest.payload["word"]
-        question = newest.payload.get("text") if topic == "timing" else None
+        question = newest.payload.get("text")
         found.append(
             EarlierAnswer(
                 topic=topic,
@@ -328,13 +341,16 @@ def rival_views(records: Sequence[Any], run_id: str) -> list[RivalView]:
     ]
 
 
-def answer_lines(answers: Sequence[EarlierAnswer]) -> list[str]:
+def answer_lines(answers: Sequence[EarlierAnswer], run_id: str = "") -> list[str]:
+    """One line per earlier answer: the researcher's word, where it was given, and that a stage
+    offers it as their answer only to the same question on the same file."""
     lines = []
     for a in answers:
         changed = f"; before that: {', '.join(a.earlier_words)}" if a.earlier_words else ""
+        where = "earlier in this run" if a.run_id == run_id else f"run {_short(a.run_id)}"
         lines.append(
-            f"{a.topic} of {a.column}: {a.word} (run {_short(a.run_id)}{changed}); ask again, it "
-            "settles nothing in this run"
+            f"{a.topic} of {a.column}: {a.word} ({where}{changed}); the researcher's own answer, "
+            "to be shown as theirs and asked again when the question or the table differs"
         )
     return lines
 
@@ -466,14 +482,16 @@ def build_views(
     token_budget: int,
     brief_chars: int,
     lesson_min_runs: int,
+    run_files: Mapping[str, str] | None = None,
 ) -> ProjectViews:
-    """All the views of one project for one run, from its records."""
+    """All the views of one project for one run, from its records. ``run_files`` names the
+    dataset file each run of the project was started on (``earlier_answers``)."""
     rows = ordered(records)
     claims = claim_views(rows, viewer_snapshot)
     tried = tried_counts(rows)
     work = open_work(rows, claims)
     found = lessons(rows, lesson_min_runs)
-    answers = earlier_answers(rows, viewer_snapshot, run_id)
+    answers = earlier_answers(rows, viewer_snapshot, run_id, run_files)
     rivals = rival_views(rows, run_id)
     brief, cut = render_brief(
         problem=problem,
@@ -483,7 +501,7 @@ def build_views(
         dead_ends=_dead_ends(rows),
         found_lessons=found,
         decisions=decisions_of(rows),
-        answers=answer_lines(answers),
+        answers=answer_lines(answers, run_id),
         rivals=rival_lines(rivals),
         tokens_used=tokens_used,
         token_budget=token_budget,

@@ -19,7 +19,7 @@ from logos_contract import (
     EvidenceRecords,
 )
 from logos_contract import note_refusal as contract_note_refusal
-from logos_contract.artifacts import HypothesesArtifact
+from logos_contract.artifacts import HypothesesArtifact, KeptAnswer
 from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan, EvidenceBundle
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -510,6 +510,45 @@ def record_decision(db, run: ResearchRun, stage: StageRun, decision: StageDecisi
                 dedupe_key=f"decision:{decision.id}:{column}"[:200],
             )
         )
+
+
+async def record_kept_answer(db, run: ResearchRun, stage: StageRun, kept: KeptAnswer) -> bool:
+    """What the newest answer at a gate of the stage run settled, as the stage read it: the
+    researcher's word about one column or role, kept from the moment it is given so that a later
+    stage run, in this run or the next, can offer it back. Only an answer the researcher gave is
+    kept: the answer of the PI or of code is not the researcher's. Returns True when a record was
+    added; the same answer sent again adds nothing."""
+    decision = await db.scalar(
+        select(StageDecision)
+        .where(StageDecision.stage_run_id == stage.id, StageDecision.action == "answer_gate")
+        .order_by(StageDecision.decided_at.desc(), StageDecision.id.desc())
+        .limit(1)
+    )
+    if decision is None or decision.actor != "user":
+        return False
+    added = await _add(
+        db,
+        _record(
+            run,
+            "answer",
+            {
+                "stage_key": stage.stage_key,
+                "status": decision.action,
+                "topic": kept.topic,
+                "column": kept.column,
+                "word": kept.word,
+                "text": kept.question,
+            },
+            stage_run_id=stage.id,
+            snapshot_sha256=snapshot_of(run),
+            observed_at=decision.decided_at,
+            source="researcher",
+            dedupe_key=f"kept:{decision.id}:{kept.topic}:{kept.column}"[:200],
+        ),
+    )
+    if added:
+        await db.flush()
+    return added
 
 
 def _pair(hypothesis: dict[str, Any]) -> str | None:

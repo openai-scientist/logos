@@ -5,15 +5,19 @@ offered back only on the same dataset file, and nothing computed in a plan is co
 import json
 from datetime import UTC, datetime
 
+from logos_contract.artifacts import ANSWER_KEPT, KeptAnswer
+from logos_contract.events import EventEnvelope
 from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan
 
 from management.research.models import StageDecision, StageRun
+from management.research.orchestrator import apply_engine_event
 from management.research.project_record import gate_question, record_decision
 
 # ``world`` is the fixture of the project record tests: a finished first run and a second run
 from tests.integration.research.test_project_record import (
     FIRST_SNAPSHOT,
     MARKER,
+    SECOND_SNAPSHOT,
     dataset_block,
     publish_json,
     records_of,
@@ -165,11 +169,98 @@ async def test_positive_control_an_answer_on_another_file_is_never_offered(world
     assert any(r.status == "open" for r in views.rivals)
 
 
-async def test_a_run_is_not_offered_its_own_answers(world):
+async def test_a_stage_run_that_starts_again_is_offered_the_answers_of_its_own_run(world):
+    """A design stage run superseded after the timing answer: the next stage run of the same run
+    gets the answer, said to come from this run. Its own plan's rivals are not offered back."""
     harness, db, first, _second, fakes = world
-    stage = await design_stage(harness, db, first)
+    stage = await design_stage(harness, db, first, status="SUPERSEDED")
     await timing_answer(db, first, stage, {"occupation": "before"})
     from management.research.project_artifact import build_project_views  # noqa: PLC0415
 
     views = await build_project_views(db, harness.app.state, first)
-    assert views is None or (views.earlier_answers == [] and views.rivals == [])
+    (answer,) = views.earlier_answers
+    assert (answer.topic, answer.column, answer.word) == ("timing", "occupation", "before")
+    assert answer.run_id == str(first.id) and views.rivals == []
+    assert "timing of occupation: before (earlier in this run" in views.brief
+
+
+async def test_positive_control_an_answer_of_the_run_on_another_file_is_not_offered(world):
+    harness, db, first, _second, fakes = world
+    stage = await design_stage(harness, db, first, status="SUPERSEDED")
+    await timing_answer(db, first, stage, {"occupation": "before"})  # made on FIRST_SNAPSHOT
+    first.research_case = first.research_case | {"dataset": dataset_block(SECOND_SNAPSHOT)}
+    await db.flush()
+    from management.research.project_artifact import build_project_views  # noqa: PLC0415
+
+    views = await build_project_views(db, harness.app.state, first)
+    assert views.earlier_answers == []
+
+
+async def kept_event(db, run, stage, actor: str, seq: int) -> None:
+    """The researcher (``user``) or the PI (``pi``) answers a gate; the stage then says what the
+    answer settled."""
+    decision = StageDecision(
+        stage_run_id=stage.id,
+        gate_id=f"ask_user-{seq}",
+        action="answer_gate",
+        payload={"action": "answer", "option_id": "approve"},
+        actor=actor,
+    )
+    db.add(decision)
+    await db.flush()
+    await apply_engine_event(db, stage, kept_envelope(stage, seq))
+    await db.flush()
+
+
+def kept_envelope(stage, seq: int) -> EventEnvelope:
+    kept = KeptAnswer(
+        topic="outcome", column="outcome", word="income", question="Choose the outcome column."
+    )
+    return EventEnvelope(
+        source_seq=seq,
+        type=f"{stage.engine_key}.{ANSWER_KEPT}",
+        event_class="activity",
+        step_key="work",
+        actor="agent",
+        summary="Kept the researcher's answer",
+        payload=kept.model_dump(mode="json"),
+        occurred_at=datetime.now(UTC),
+    )
+
+
+async def test_an_answer_the_stage_kept_is_the_researchers_from_the_moment_it_is_given(world):
+    """The dataset stage answers before any snapshot is known: the answer is kept at once, with
+    the column it fixed, and a later run on the same file is offered it."""
+    harness, db, first, second, fakes = world
+    stage = StageRun(
+        research_run_id=first.id, stage_key="dataset", engine_key="dataset", status="RUNNING"
+    )
+    db.add(stage)
+    await db.flush()
+    await kept_event(db, first, stage, "user", 1)
+    (record,) = [r for r in await records_of(db, first) if (r.payload or {}).get("word")]
+    assert record.source == "researcher"
+    assert {k: record.payload[k] for k in ("topic", "column", "word")} == {
+        "topic": "outcome",
+        "column": "outcome",
+        "word": "income",
+    }
+    # the same event again adds nothing
+    await apply_engine_event(db, stage, kept_envelope(stage, 2))
+    assert len([r for r in await records_of(db, first) if (r.payload or {}).get("word")]) == 1
+
+    second.research_case = second.research_case | {"dataset": dataset_block(FIRST_SNAPSHOT)}
+    row = await start_design(harness, db, second)
+    views = await views_sent(harness, db, row, fakes)
+    assert [(a.topic, a.word) for a in views.earlier_answers] == [("outcome", "income")]
+
+
+async def test_positive_control_an_answer_the_pi_gave_is_not_kept_as_the_researchers(world):
+    harness, db, first, _second, fakes = world
+    stage = StageRun(
+        research_run_id=first.id, stage_key="dataset", engine_key="dataset", status="RUNNING"
+    )
+    db.add(stage)
+    await db.flush()
+    await kept_event(db, first, stage, "pi", 1)
+    assert not [r for r in await records_of(db, first) if (r.payload or {}).get("word")]
