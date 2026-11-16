@@ -1,9 +1,12 @@
 """The agent tools of the execution engine. Every tool uses an action of the catalogue, except
-``interpret`` and the three tools of the blind investigation, whose actions the engine declares."""
+``interpret``, the three tools of the blind investigation and ``accept_claim``, whose actions the
+engine declares."""
 
 from logos_contract.actions import ActionType
 from logos_engine.harness import HarnessTool
 
+from logos_execution.tools.acceptance import ACTIONS as ACCEPTANCE_ACTIONS
+from logos_execution.tools.acceptance import acceptance_tools
 from logos_execution.tools.analysis import analysis_tools
 from logos_execution.tools.dominance import dominance_tools
 from logos_execution.tools.exploration import exploration_tools
@@ -13,7 +16,11 @@ from logos_execution.tools.investigation import investigation_tools
 from logos_execution.tools.redesign import redesign_tools
 from logos_execution.tools.unseal import unseal_tools
 
-ACTIONS: dict[str, ActionType] = {INTERPRET.name: INTERPRET, **INVESTIGATION_ACTIONS}
+ACTIONS: dict[str, ActionType] = {
+    INTERPRET.name: INTERPRET,
+    **INVESTIGATION_ACTIONS,
+    **ACCEPTANCE_ACTIONS,
+}
 
 
 def engineer_tools() -> list[HarnessTool]:
@@ -25,4 +32,5 @@ def engineer_tools() -> list[HarnessTool]:
         *analysis_tools(),
         *interpret_tools(),
         *redesign_tools(),
+        *acceptance_tools(),
     ]

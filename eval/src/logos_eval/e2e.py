@@ -47,6 +47,14 @@ PI_NOT_DONE = ("queued", "sent", AWAITING_RESEARCHER)
 SELECT_SET = CATALOGUE["hypothesis.select_set"].name
 LOCK_PLAN = CATALOGUE["experiment_design.lock_plan"].name
 PRIOR_KNOWLEDGE = "have you already looked at this dataset"
+#: The opening words of the question that asks the researcher to accept the final claim of a
+#: hypothesis, and the sentence the script types as its teach-back. The script writes it, not a
+#: student, so the proof says so.
+ACCEPT_CLAIM_WORDS = "Accept the final claim of"
+SCRIPTED_TEACH_BACK = (
+    "The result is the estimate and the verdict the code printed; it shows how the two columns "
+    "go together in this table and it does not show that one causes the other."
+)
 #: The decision words of the question that asks for the student's claim, and its option to state.
 STATE_CLAIM_WORDS = "State the claim you want tested"
 STATE_CLAIM_OPTION = "state"
@@ -211,6 +219,11 @@ class Platform:
         path = f"/projects/{project_id}/runs/{run_id}/pi/consultations/{consultation_id}/endorse"
         self.call("POST", path, json={"reason": "the scripted researcher takes the PI's advice"})
 
+    def abandon(self, project_id: str, run_id: str) -> None:
+        """Give up on the run: its open stage fails with ``ABANDONED`` and the engine is asked to
+        cancel it, so the stage no longer holds a place of the engine."""
+        self.call("POST", f"/projects/{project_id}/runs/{run_id}/abandon")
+
     def rerun(self, project_id: str, run_id: str, stage_run_id: str) -> None:
         path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/rerun"
         self.call("POST", path, json={"reason": "the driver resumed a failed stage"})
@@ -295,6 +308,11 @@ def decide(
     for pinned in (SELECT_SET, LOCK_PLAN):
         if pinned in prompt and "approve" in options:
             return {"action": "answer", "option_id": "approve"}, f"{pinned}: approve"
+    if ACCEPT_CLAIM_WORDS in prompt and "approve" in options:
+        return (
+            {"action": "answer", "option_id": "approve", "text": SCRIPTED_TEACH_BACK},
+            "accept claim: approve with a teach-back written by the script, not by a student",
+        )
     if PRIOR_KNOWLEDGE in prompt and "approve" in options:
         return {"action": "answer", "option_id": "approve"}, "prior knowledge: none seen"
     recommended = gate.get("default_option_id")
@@ -579,6 +597,10 @@ def drive(
             record.fail(
                 current, "E2E_TIMEOUT", f"the run took more than {config.limit_seconds:.0f}s"
             )
+            try:
+                platform.abandon(record.project_id, record.run_id)
+            except PlatformError as error:
+                print(f"the run could not be abandoned: {error}", file=sys.stderr)
             return
         sleep(config.poll_seconds)
 

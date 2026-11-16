@@ -9,6 +9,7 @@ from typing import Any
 from logos_analysis.registry.contract import version_of
 from logos_contract.handoff import (
     AnalysisPlan,
+    ClaimAcceptance,
     DatasetSnapshot,
     EvidenceBundle,
     LaneCandidate,
@@ -333,6 +334,7 @@ def build_bundle(
     candidates: Sequence[LaneCandidate],
     post_hoc: Sequence[Mapping[str, Any]] = (),
     screen: Mapping[str, Any] | None = None,
+    claim_acceptances: Sequence[Mapping[str, Any]] = (),
 ) -> EvidenceBundle:
     """Fill every field of the bundle.
 
@@ -390,4 +392,5 @@ def build_bundle(
         replicator_report=dict(replicator),
         envelope_log=[dict(entry) for entry in envelope_log],
         next_step=next_step,
+        claim_acceptances=[ClaimAcceptance(**a) for a in claim_acceptances],
     )

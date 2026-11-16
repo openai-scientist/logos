@@ -58,6 +58,27 @@ _TIER_GROUPS = (
 _HASH_DIGITS = 12
 #: The level of every confidence interval of the registry, as the headers print it.
 _LEVEL = f"{CI_LEVEL:.0%}"
+#: The level of the second interval an estimate carries (``ci90_low``, ``ci90_high``).
+_LEVEL_90 = 0.90
+
+
+def verdict_level_note(verdict: dict[str, Any]) -> str | None:
+    """The level a verdict was decided at, when it is not the level of the intervals: the plan's
+    alpha differs from one minus the interval level, or the family adjustment moved the p value the
+    verdict reads. None when the verdict reads the plain p at the level of the intervals."""
+    alpha, p, adjusted = verdict.get("alpha"), verdict.get("p"), verdict.get("p_adjusted")
+    if alpha is None or p is None or adjusted is None:
+        return None
+    same_level = abs(alpha - (1 - CI_LEVEL)) < 1e-9
+    if same_level and abs(adjusted - p) < 1e-12:
+        return None
+    return (
+        f"The verdict is decided at alpha {fmt(alpha)} on the p value adjusted for the family "
+        f"({fmt_p(adjusted)}; the p value before the adjustment is {fmt_p(p)}); the {_LEVEL} "
+        "intervals are not adjusted."
+    )
+
+
 #: What a verdict says about the hypothesis, for a reader who has not met the verdict names.
 _PLAIN_VERDICT = {
     "supported": "The data support this.",
@@ -134,7 +155,7 @@ _ESTIMATE_HEADER = [
     "Program",
     "Estimate",
     f"{_LEVEL} interval",
-    "Equivalence interval (1 - 2 alpha)",
+    f"{_LEVEL_90:.0%} equivalence interval (1 - 2 alpha)",
     "p",
     "Adjusted p",
     "n",
@@ -231,7 +252,11 @@ def _unmeasured_robustness_lines(found: dict[str, Any], association: bool) -> li
         "- Benchmark: the coefficient if an unmeasured confounder were as strong with the exposure "
         "and with the outcome as each measured covariate:"
     )
-    lines += ["", *_table(["Covariate", "Coefficient", "95% interval", "Against zero"], rows), ""]
+    lines += [
+        "",
+        *_table(["Covariate", "Coefficient", f"{_LEVEL} interval", "Against zero"], rows),
+        "",
+    ]
     if found.get("largest"):
         lines.append(f"  The measured covariate that moves it most is {found['largest']}.")
     return lines
@@ -331,6 +356,7 @@ def _hypothesis_lines(
         f"claim type: {fmt(claim or None)}" + (f" (stated as {stated})" if claim != stated else ""),
         f"- Verdict: {verdict['verdict']}",
         f"- Statement: {verdict['statement']}",
+        *([f"- Verdict level: {note}"] if (note := verdict_level_note(verdict)) else []),
         f"- Gate: {verdict['gate']}. {verdict['reason']}",
         f"- Grade: {grade['grade']} (points: {fmt(grade['points'])})",
         *_layer_lines(verdict),
@@ -502,7 +528,7 @@ def _sensitivity_entry_lines(e: dict[str, Any]) -> list[str]:
         "",
     ]
     lines += _table(
-        ["Shift (sd)", "Estimate", "CI low", "CI high", "p"],
+        ["Shift (sd)", "Estimate", f"CI low ({_LEVEL})", f"CI high ({_LEVEL})", "p"],
         [
             [
                 row["delta_sd"],

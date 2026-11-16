@@ -304,14 +304,14 @@ def _wrapped(
             checked = check_arguments(
                 ht.schema(current_workspace()),
                 args,
-                normalize=bool(_setting(ctx, "normalize_arguments", False)),
+                normalize=bool(_setting(ctx, "normalize_arguments", True)),
             )
             if checked.refusal:
                 return {"error": checked.refusal}
             args, fixed = checked.args, checked.fixed
         if ht.precheck is not None and (refused := ht.precheck(args)):
             return {"error": refused}
-        push = bool(contract) and bool(_setting(ctx, "push_progress", False))
+        push = bool(contract) and bool(_setting(ctx, "push_progress", True))
         before = peek(contract, current_workspace()) if push else []
         box: list[Any] = []
 

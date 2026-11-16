@@ -333,7 +333,15 @@ def _stuck_question(note: str, missing: str, label: str = "the cleaning recipe")
     from .toy_engine import ToyCtx
 
     ctx = ToyCtx([])
-    pipeline = ActionPipeline(ctx, Workspace(ctx), PermissionPolicy(), "toy", [], lambda: None)
+    pipeline = ActionPipeline(
+        ctx,
+        Workspace(ctx),
+        PermissionPolicy(),
+        "toy",
+        [],
+        lambda: None,
+        internal_names=INTERNAL_KEYS,
+    )
     pipeline.add_needs_you("cleaning_recipe", label, note, missing, "The agent gave up.")
     (item,) = [i for i in pipeline.inbox() if i.kind is InboxKind.needs_you]
     assert item.object_ref == "cleaning_recipe"  # the key stays for the log
@@ -371,7 +379,15 @@ def _asked_with_gap(gap: str) -> str:
     from .toy_engine import ToyCtx
 
     ctx = ToyCtx([])
-    pipeline = ActionPipeline(ctx, Workspace(ctx), PermissionPolicy(), "toy", [], lambda: None)
+    pipeline = ActionPipeline(
+        ctx,
+        Workspace(ctx),
+        PermissionPolicy(),
+        "toy",
+        [],
+        lambda: None,
+        internal_names=INTERNAL_KEYS,
+    )
     hidden = "set_missing_codes is refused"
     pipeline.add_needs_you("k", "the recipe", hidden, hidden, "The agent gave up.", plain_gap=gap)
     return pipeline.inbox()[0].question
@@ -403,6 +419,21 @@ def test_a_model_reason_with_a_word_of_the_code_never_reaches_the_researcher():
     assert _leaks(text) == []
     assert "The cleaning recipe is not finished." in text
     assert "What the agent reported" not in text and "What is missing" not in text
+    assert "use terms of the code, so they are not shown here" in text
+
+
+def test_a_note_that_names_a_column_or_a_word_of_the_data_reaches_the_researcher():
+    """A column named in snake_case and the words "survey items" are the data's, not the code's."""
+    note = "The survey items of job_sat have no documentation, so their order is a guess."
+    text = _stuck_question(note, "")
+    assert f"What the agent reported: {note}" in text
+    assert "terms of the code" not in text
+
+
+def test_a_note_that_names_a_tool_of_the_stage_still_stays_in_the_log():
+    """Positive control of the test above: the same note with a tool name of the harness."""
+    text = _stuck_question("job_sat needs set_missing_codes before its order is read.", "")
+    assert "What the agent reported" not in text and _leaks(text) == []
     assert "use terms of the code, so they are not shown here" in text
 
 

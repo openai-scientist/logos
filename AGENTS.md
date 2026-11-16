@@ -88,8 +88,10 @@ rules. Every other part of the system is a frame the agent works in, not a wall.
    code takes the limits from its own sourced library, checks the type against the data, and
    touches at most `auto_fix_share_max` of the column's cells. A cut on an exposure or an outcome
    also asks for a two-version sensitivity analysis. *A wrong cut cannot be seen downstream.*
-5. **S5. Every confirmatory number is computed twice.** Never report one that two independent
-   paths have not both produced. The product returns `equal` or `differs`.
+5. **S5. Every confirmatory number is computed twice.** Never report one as confirmed unless two
+   independent paths have both produced it. A number only one path produced is shown as
+   `computed once`, with the reason, and its claim cannot be assessed as supported. The product
+   returns `equal` or `differs`.
 6. **S6. The state is honest.** Never show a verdict for something that did not compute, and
    never hide a failed run. Run status, verdict and claim assessment are separate layers from
    code, and every run that failed is in the reporting manifest.
@@ -97,6 +99,17 @@ rules. Every other part of the system is a frame the agent works in, not a wall.
 A boundary is enforced in code and tested with a positive control, which shows that the check
 catches the thing when it is present. A new hard rule is added only when it protects one of the
 six. A rule after a live run that does not is guidance.
+
+Code does not hold every boundary yet. These parts are targets, not guarantees, until a check and
+its positive control exist:
+- **S1:** agent-written code has no sandbox with calibration on the twin, so no number comes from
+  it.
+- **S2:** two Dataset screenings read the outcome on the confirmation rows before the lock.
+- **S3:** a single number can leave through the firewall without passing the Release Gate.
+- **S4:** code does not yet require the teach-back sentence or hold the final claim as the
+  researcher's act.
+
+When a target is held, remove its line here.
 
 ## (c) Guidance, with reasons
 
@@ -208,7 +221,7 @@ Hooks and permissions hold these. The text says why they matter.
 This is how each part keeps the boundaries. Experiment Design and Execution are being rebuilt
 under system design §A10; for them the lines below describe the target. The old Experiment Design
 stays behind a setting as a control until the new one locks on three of three live runs. Before you
-change a part, read its `engine.py` and its section of `plans/2026-11-10-system-design.md`.
+change a part, read its `engine.py` and its section of `docs/architecture.md`.
 
 Layout:
 - `packages/`: shared libraries;
