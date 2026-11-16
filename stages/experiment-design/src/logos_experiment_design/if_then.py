@@ -24,7 +24,12 @@ MERGE_RULE = (
 
 #: The rule of the separation branch, stated in the plan so that it is fixed before any row is read.
 SEPARATION_RULE = (
-    "When a fit separates, every level of a categorical covariate with fewer rows than the "
+    "A logistic regression of independent rows leaves out the rows of each level of a "
+    "categorical covariate whose rows all hold one outcome level, on the exploration and the "
+    "confirmation rows alike: that level's coefficient has no finite value, and the estimate of "
+    "the exposure is the fit on the other rows, the value the maximum likelihood fit approaches. "
+    "The result counts only the rows it used. A level of the exposure is never left out. "
+    "When a fit still separates, every level of a categorical covariate with fewer rows than the "
     "threshold is merged with the other such levels into one level, and the program's family is "
     "fitted again. When one level is that small, it is merged with the smallest other level. The "
     "first level is the reference of the model and is not merged. A merge that would leave fewer "
