@@ -16,13 +16,23 @@ __all__ = [
     "PROJECT_VIEWS",
     "ClaimView",
     "ClaimVerdict",
+    "EarlierAnswer",
     "ProjectRecordView",
     "ProjectViews",
+    "RivalView",
     "TriedCount",
 ]
 
 RecordKind = Literal[
-    "stage_outcome", "test", "decision", "answer", "assumption", "finding", "note", "proposal"
+    "stage_outcome",
+    "test",
+    "decision",
+    "answer",
+    "assumption",
+    "finding",
+    "note",
+    "proposal",
+    "rival",
 ]
 ClaimStatus = Literal["contested", "supported", "not_supported", "unresolved"]
 
@@ -56,6 +66,50 @@ class ProjectRecordView(ContractModel):
     #: Set only when the record was made on another snapshot than the viewing run's.
     verdict: str | None = None
     grade: str | None = None
+    #: What an ``answer`` is about (``timing``, ``margin``) or the kind of a ``rival``
+    #: (``confounder``, ``selection`` ...).
+    topic: str | None = None
+    #: The column an answer is about, or the ``exposure|outcome`` pair of a margin.
+    column: str | None = None
+    #: The researcher's word for the column (``before``, ``changed``, ``unknown``), or the margin
+    #: they typed.
+    word: str | None = None
+    #: The columns a rival names.
+    columns: list[str] = Field(default_factory=list)
+
+
+class EarlierAnswer(ContractModel):
+    """An answer the researcher gave in an earlier run on the same dataset file, offered back to
+    be answered again. It settles nothing: only a new answer in this run does."""
+
+    topic: str
+    column: str
+    word: str
+    run_id: str
+    record_id: str
+    claim_key: str | None = None
+    #: The question the answer replied to, as its gate put it: a timing answer is about the
+    #: exposure that question names.
+    question: str | None = None
+    #: The other words the researcher gave for the same column in earlier runs, oldest first:
+    #: not empty when the answer changed between runs.
+    earlier_words: list[str] = Field(default_factory=list)
+
+
+class RivalView(ContractModel):
+    """A rival explanation an accepted plan of an earlier run named, and whether that plan
+    handled it. A label and a lead: never a reason to drop or keep a hypothesis."""
+
+    claim_key: str | None = None
+    #: The ``exposure|outcome`` columns of the hypothesis the rival stands against: a claim key
+    #: follows a model's words and changes between runs, the columns do not.
+    pair: str | None = None
+    topic: str
+    statement: str
+    columns: list[str] = Field(default_factory=list)
+    #: ``open`` when no accepted plan handled it, ``handled`` when the newest one did.
+    status: Literal["open", "handled"]
+    run_ids: list[str] = Field(default_factory=list)
 
 
 class ClaimVerdict(ContractModel):
@@ -113,5 +167,10 @@ class ProjectViews(ContractModel):
     open_work: list[str] = Field(default_factory=list)
     lessons: list[str] = Field(default_factory=list)
     records: list[ProjectRecordView] = Field(default_factory=list)
+    #: The researcher's newest answer per topic and column in earlier runs on this run's dataset
+    #: file; empty while the run has no file.
+    earlier_answers: list[EarlierAnswer] = Field(default_factory=list)
+    #: The rivals earlier accepted plans named, on any file.
+    rivals: list[RivalView] = Field(default_factory=list)
     #: Why the views are incomplete, for example when building them failed.
     gaps: list[str] = Field(default_factory=list)

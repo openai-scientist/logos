@@ -667,10 +667,13 @@ def start(
     config: Config,
     tag: str,
     validation_path: Path | None = None,
+    project_id: str | None = None,
 ) -> None:
+    """Start a run: in a new project, or with ``project_id`` in an existing one, so the run reads
+    what the earlier runs of that project recorded."""
     record.commit = checks.git_head()
     platform.set_models(env)
-    record.project_id = platform.create_project(f"E2E run {tag}")
+    record.project_id = project_id or platform.create_project(f"E2E run {tag}")
     version_id = platform.upload(record.project_id, f"e2e-{csv_path.stem}-{tag}", csv_path)
     validation_id = None
     if validation_path is not None:
@@ -724,6 +727,11 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--hours", type=float, default=3.0, help="wall-clock limit")
     parser.add_argument(
         "--resume", help="project_id:run_id of a run whose failed stage to start again"
+    )
+    parser.add_argument(
+        "--project",
+        help="the id of an existing project to start the run in, instead of a new one: the run "
+        "then reads what earlier runs of the project recorded",
     )
     parser.add_argument("--poll", type=float, default=10.0, help="seconds between polls")
     parser.add_argument(
@@ -822,7 +830,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             if saved.exists():
                 record.answers = json.loads(saved.read_text(encoding="utf-8")).get("answers", [])
         else:
-            start(platform, record, env, args.file, config, tag, args.validation_file)
+            start(
+                platform,
+                record,
+                env,
+                args.file,
+                config,
+                tag,
+                args.validation_file,
+                args.project,
+            )
         drive(platform, record, config, args.out)
     except PlatformError as exc:
         record.fail(None, exc.code, exc.message)

@@ -12,10 +12,15 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from logos_contract import EVIDENCE_RECORDS, HYPOTHESIS_HYPOTHESES, EvidenceRecords
+from logos_contract import (
+    EVIDENCE_RECORDS,
+    EXPERIMENT_DESIGN_EXP_PLAN,
+    HYPOTHESIS_HYPOTHESES,
+    EvidenceRecords,
+)
 from logos_contract import note_refusal as contract_note_refusal
 from logos_contract.artifacts import HypothesesArtifact
-from logos_contract.handoff import HANDOFF_SCHEMAS, EvidenceBundle
+from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan, EvidenceBundle
 from pydantic import ValidationError
 from sqlalchemy import select
 
@@ -41,6 +46,9 @@ ENDED = ("COMPLETED", "ACCEPTED", "FAILED", "STOPPED", "SUPERSEDED")
 #: Stage runs whose artifacts hold tests.
 TESTING_ENGINES = ("execution",)
 _SOURCE_OF_ACTOR = {"user": "researcher", "pi": "model", "system": "code"}
+#: The stage whose accepted plan names the rivals and the margins.
+PLAN_ENGINE_KEY = EXPERIMENT_DESIGN_EXP_PLAN.split(".")[0]
+PLAN_SCHEMA = HANDOFF_SCHEMAS[AnalysisPlan]
 
 
 class NoteRefused(ValueError):
@@ -405,24 +413,50 @@ def _texts(meta: dict[str, Any]) -> list[str]:
 _QUESTION_CHARS = 200
 
 
+#: Gate payload keys that describe the question, not the answer: a retry compares without them.
+QUESTION_KEYS = ("question", "topic")
+#: The topic of the question that asks, column by column, what the exposure could have changed.
+TIMING_TOPIC = "timing"
+#: The topic of a smallest effect that matters the researcher stated.
+MARGIN_TOPIC = "margin"
+
+
 def gate_question(gate: dict[str, Any] | None) -> dict[str, str]:
-    """The decision a gate asks, as the first line of its prompt without the frame label, to be
-    kept with the answer: ``{"question": ...}``, or nothing when the gate has no prompt."""
+    """The decision a gate asks, to be kept with the answer: the first line of its prompt without
+    the frame label (``question``) and its header in lower case (``topic``); each is left out when
+    the gate has none."""
+    found: dict[str, str] = {}
+    header = (gate or {}).get("header")
+    if isinstance(header, str) and header.strip():
+        found["topic"] = header.strip().lower()
     prompt = (gate or {}).get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
-        return {}
+        return found
     line = prompt.strip().splitlines()[0].removeprefix("Decision: ").strip()
     if len(line) > _QUESTION_CHARS:
         line = line[: _QUESTION_CHARS - 3].rsplit(" ", 1)[0] + "..."
-    return {"question": line}
+    return found | {"question": line}
+
+
+def _words_of(params: Any) -> dict[str, str]:
+    """The word the answer gave each named field: only text values count."""
+    if not isinstance(params, dict):
+        return {}
+    return {str(k): v.strip() for k, v in params.items() if isinstance(v, str) and v.strip()}
 
 
 def record_decision(db, run: ResearchRun, stage: StageRun, decision: StageDecision) -> None:
-    """A decision on a stage run, or the researcher's or the PI's answer at one of its gates."""
+    """A decision on a stage run, or the researcher's or the PI's answer at one of its gates.
+
+    An answer keeps the words it gave each field (``column=word``) with its text, so an answer
+    given column by column is not reduced to the option it chose. An answer of the timing question
+    also leaves one record per column, with the column and its word, for a later run on the same
+    file to offer back."""
     if decision.id is None:
         decision.id = uuid4()
     payload = decision.payload or {}
     answer = decision.action == "answer_gate"
+    given = _words_of(payload.get("params")) if answer else {}
     said = payload.get("text") or payload.get("option_id") if answer else payload.get("note")
     asked = payload.get("question") if answer else None
     words = [
@@ -430,10 +464,13 @@ def record_decision(db, run: ResearchRun, stage: StageRun, decision: StageDecisi
         for part in (
             asked if isinstance(asked, str) else None,
             said if isinstance(said, str) else None,
+            ", ".join(f"{k}={v}" for k, v in given.items()) or None,
             decision.reason,
         )
         if isinstance(part, str) and part
     ]
+    topic = payload.get("topic") if answer and isinstance(payload.get("topic"), str) else None
+    source = _SOURCE_OF_ACTOR.get(decision.actor, "code")
     db.add(
         _record(
             run,
@@ -441,15 +478,131 @@ def record_decision(db, run: ResearchRun, stage: StageRun, decision: StageDecisi
             {
                 "stage_key": stage.stage_key,
                 "status": decision.action,
+                "topic": topic,
                 "text": " - ".join(words) or None,
             },
             stage_run_id=stage.id,
             snapshot_sha256=snapshot_of(run),
             observed_at=decision.decided_at,
-            source=_SOURCE_OF_ACTOR.get(decision.actor, "code"),
+            source=source,
             dedupe_key=f"decision:{decision.id}",
         )
     )
+    if topic != TIMING_TOPIC:
+        return
+    for column, word in given.items():
+        db.add(
+            _record(
+                run,
+                "answer",
+                {
+                    "stage_key": stage.stage_key,
+                    "status": decision.action,
+                    "topic": topic,
+                    "column": column,
+                    "word": word.lower(),
+                    "text": asked if isinstance(asked, str) else None,
+                },
+                stage_run_id=stage.id,
+                snapshot_sha256=snapshot_of(run),
+                observed_at=decision.decided_at,
+                source=source,
+                dedupe_key=f"decision:{decision.id}:{column}"[:200],
+            )
+        )
+
+
+def _pair(hypothesis: dict[str, Any]) -> str | None:
+    """The ``exposure|outcome`` columns of a plan hypothesis's program; None without both."""
+    program = hypothesis.get("program") or {}
+    exposure, outcome = program.get("exposure") or [], program.get("outcome") or []
+    if not exposure or not outcome:
+        return None
+    return f"{'+'.join(map(str, exposure))}|{'+'.join(map(str, outcome))}"
+
+
+def _margin_line(hid: str, rule: dict[str, Any]) -> str:
+    unit = rule.get("sesoi_unit")
+    return (
+        f"{hid}: the smallest effect that matters is {rule['sesoi']:g}"
+        + (f" ({unit})" if isinstance(unit, str) and unit else "")
+        + ", as the researcher stated it"
+    )
+
+
+async def record_plan(db, app_state, run: ResearchRun, stage: StageRun) -> None:
+    """What an accepted experiment design plan learned, for the runs after it: one ``rival``
+    record per rival explanation a hypothesis names, open or handled, and one ``answer`` record
+    per smallest effect that matters the researcher stated. Only words the plan holds and the
+    margin the researcher typed are copied: a plan is written before the lock, so nothing in it was
+    computed on the confirmation rows, and its first answers and estimates are never copied."""
+    if stage.status != "ACCEPTED" or stage.engine_key != PLAN_ENGINE_KEY:
+        return
+    try:
+        plan = AnalysisPlan.model_validate_json(
+            await _body(app_state, await _latest(db, stage, PLAN_SCHEMA)) or b""
+        )
+    except (OSError, ValueError, ValidationError):
+        return
+    snapshot = snapshot_of(run)
+    observed = stage.finished_at or stage.updated_at
+    for hypothesis in plan.hypotheses:
+        hid = str(hypothesis.get("id") or "")
+        claim = (
+            hypothesis.get("claim_key") if isinstance(hypothesis.get("claim_key"), str) else None
+        )
+        pair = _pair(hypothesis)
+        for index, rival in enumerate(hypothesis.get("rivals") or []):
+            statement = rival.get("statement") if isinstance(rival, dict) else None
+            if not isinstance(statement, str) or not statement.strip():
+                continue
+            await _add(
+                db,
+                _record(
+                    run,
+                    "rival",
+                    {
+                        "stage_key": stage.stage_key,
+                        "topic": str(rival.get("kind") or "rival"),
+                        "column": pair,
+                        "columns": _words(rival.get("columns")),
+                        "status": "handled" if rival.get("handled") is True else "open",
+                        "text": statement.strip(),
+                    },
+                    stage_run_id=stage.id,
+                    claim_key=claim,
+                    hypothesis_ids=[hid] if hid else [],
+                    snapshot_sha256=snapshot,
+                    observed_at=observed,
+                    source="model",
+                    dedupe_key=f"rival:{stage.id}:{hid}:{index}"[:200],
+                ),
+            )
+        rule = hypothesis.get("decision_rule") or {}
+        sesoi = rule.get("sesoi")
+        stated = rule.get("sesoi_source_kind") == "researcher"
+        if stated and isinstance(sesoi, int | float) and not isinstance(sesoi, bool):
+            await _add(
+                db,
+                _record(
+                    run,
+                    "answer",
+                    {
+                        "stage_key": stage.stage_key,
+                        "topic": MARGIN_TOPIC,
+                        "column": pair,
+                        "word": f"{sesoi:g}",
+                        "text": _margin_line(hid, rule),
+                    },
+                    stage_run_id=stage.id,
+                    claim_key=claim,
+                    hypothesis_ids=[hid] if hid else [],
+                    snapshot_sha256=snapshot,
+                    observed_at=observed,
+                    source="researcher",
+                    dedupe_key=f"margin:{stage.id}:{hid}"[:200],
+                ),
+            )
 
 
 def note_refusal(
@@ -562,6 +715,7 @@ async def backfill_project(db, app_state, project_id: UUID) -> None:
             async with db.begin_nested():
                 await record_stage_end(db, run, stage)
                 await record_stage_tests(db, app_state, run, stage)
+                await record_plan(db, app_state, run, stage)
         except Exception:
             logger.exception("project record of stage run %s failed", stage.id)
     for run in runs.values():

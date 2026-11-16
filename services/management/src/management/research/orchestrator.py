@@ -124,6 +124,7 @@ from management.research.project_budget import (
     platform_over_token_limit,
 )
 from management.research.project_record import (
+    QUESTION_KEYS,
     gate_question,
     record_decision,
     record_stage_tests,
@@ -1522,7 +1523,9 @@ async def answer_stage_gate(
     if decision is not None:
         # The same answer again is a retry; a different one cannot reopen the gate.
         if {
-            k: v for k, v in decision.payload.items() if k not in ("consultation_id", "question")
+            k: v
+            for k, v in decision.payload.items()
+            if k not in ("consultation_id", *QUESTION_KEYS)
         } != payload:
             raise APIError(409, "GATE_NOT_OPEN", "Gate was already answered")
         if decision.actor == "user":
