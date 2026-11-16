@@ -8,6 +8,7 @@ from logos_contract.artifacts import (
     SIGNALS_FILE,
     Signal,
     SignalKind,
+    SignalRefs,
     SignalStatus,
     signal_id,
 )
@@ -42,6 +43,14 @@ def withdraw_signals(ws: Workspace, kind: SignalKind, stage: str) -> None:
     """Take the signals of ``kind`` from ``stage`` out of the ledger: what they said no longer
     holds, and the stage artifact publishes the ledger as it stands."""
     kept = [s.model_dump(mode="json") for s in signals_of(ws) if (s.kind, s.stage) != (kind, stage)]
+    if len(kept) != len(ws.get(SIGNALS) or []):
+        _save(ws, kept)
+
+
+def drop_signal(ws: Workspace, kind: SignalKind, stage: str, refs: SignalRefs) -> None:
+    """Take the one signal of ``kind``, ``stage`` and ``refs`` out of the ledger, if it holds it."""
+    wanted = signal_id(kind, stage, refs)
+    kept = [s.model_dump(mode="json") for s in signals_of(ws) if s.id != wanted]
     if len(kept) != len(ws.get(SIGNALS) or []):
         _save(ws, kept)
 

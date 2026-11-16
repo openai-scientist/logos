@@ -3,12 +3,20 @@ repairs the contract and a ``review`` step that reviews the result and writes th
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from logos_contract import Phase
 from logos_contract.actions import CATALOGUE, ActionType
+from logos_contract.artifacts import (
+    InfoTier,
+    Signal,
+    SignalKind,
+    SignalRefs,
+    SignalSeverity,
+    signal_id,
+)
 from logos_contract.base import ContractModel, Severity
 from pydantic import BaseModel, Field, create_model
 
@@ -38,11 +46,15 @@ from .review import (
     wire_findings,
 )
 from .schedule import Unit, chain
+from .signals import SIGNALS, add_signal, drop_signal
 from .stage_review import ask_stage_review, asks_at_the_end
 from .timing import span
 
 WORK = "work"
 REVIEW = "review"
+#: The ``refs.object`` of the ``stage_gap`` signal of a stage that ended without what the next
+#: stage needs. The Platform writes its own on the same object, so the ledger keeps one.
+NEXT_STAGE_INPUT = "next_stage_input"
 REVIEW_OFF = "the independent review was switched off for this run"
 REVIEWERS_OFF = "every reviewer of this stage is switched off"
 
@@ -220,6 +232,12 @@ class HarnessSpec:
     #: at a time while the work that does not read its answer goes on (see
     #: ``questions.Question``).
     questions: Sequence[Question] = ()
+    #: The outputs the next stage cannot start without, each with the contract item that builds
+    #: it (output file name to item key). An output whose builder made nothing ends the stage
+    #: without its hand-off: the gaps open with it and the signal ledger holds a ``stage_gap``
+    #: on ``next_stage_input`` that says why, which the Platform reads at the completion. A
+    #: send-back of such a run (a revision) goes on from the workspace it left.
+    handoff_items: Mapping[str, str] = field(default_factory=dict)
 
 
 _SENTENCE_END = re.compile(r"[.!?](\s|$)")
@@ -316,6 +334,98 @@ def _check(h: HarnessSpec) -> None:
     for name in h.reviewed_actions:
         if name not in h.actions and name not in CATALOGUE:
             raise SpecError(f"reviewed action {name!r} is not declared")
+    for out_name, key in h.handoff_items.items():
+        if out_name not in names:
+            raise SpecError(f"hand-off item for unknown output {out_name!r}")
+        if key not in keys:
+            raise SpecError(f"hand-off output {out_name!r} names unknown item {key!r}")
+
+
+def _missing_handoff(
+    h: HarnessSpec, state: HarnessState, absent: Collection[str]
+) -> list[tuple[str, str]]:
+    """Each declared hand-off output that was not made, as (schema id, why in plain words)."""
+    items = {item.key: item for item in h.contract}
+    schemas = {h.handoff[0]: h.handoff[1], **{n: s for n, s, _ in h.outputs}}
+    missing = []
+    for out_name, key in h.handoff_items.items():
+        if out_name not in absent:
+            continue
+        label = items[key].plain_label
+        status = state.status.get(key)
+        if status is not None and status.state in (ItemState.red, ItemState.needs_you):
+            why = f"{label[:1].upper()}{label[1:]} is not met: {status.reason or 'no reason given'}"
+        else:
+            why = f"code made nothing although {label} is met"
+        missing.append((schemas[out_name], why))
+    return missing
+
+
+def _mark_handoff(ws: Workspace, stage: str, missing: Sequence[tuple[str, str]]) -> None:
+    """Keep the ``next_stage_input`` signal of the ledger true: one that names each missing
+    hand-off and why, or none when every hand-off was made."""
+    refs = SignalRefs(object=NEXT_STAGE_INPUT)
+    drop_signal(ws, SignalKind.stage_gap, stage, refs)
+    if missing:
+        detail = " ".join(f"{schema} was not made. {why}." for schema, why in missing)
+        add_signal(
+            ws,
+            Signal(
+                kind=SignalKind.stage_gap,
+                layer="L2",
+                severity=SignalSeverity.major,
+                stage=stage,
+                refs=refs,
+                info_tier=InfoTier.i0,
+                detail=detail,
+            ),
+        )
+
+
+def _ended_without_handoff(state: HarnessState, stage: str) -> bool:
+    """Whether the run whose final state this is ended without its hand-off."""
+    wanted = signal_id(SignalKind.stage_gap, stage, SignalRefs(object=NEXT_STAGE_INPUT))
+    ledger = (state.versions.get(SIGNALS) or [None])[-1] or []
+    return any(s.get("id") == wanted and s.get("status") == "open" for s in ledger)
+
+
+def resumed_state(ctx: RunContext, h: HarnessSpec) -> HarnessState | None:
+    """The state a revision starts from when its prior run ended without its hand-off: that run's
+    workspace, decisions and answers, as a new pass. The repairs, the time and the review start
+    again, and an item the researcher had is red again, so the note of the send-back reaches a
+    repair task. None in every other case: the run starts from the beginning."""
+    revision = getattr(ctx, "revision", None)
+    prior = revision.prior if revision is not None else None
+    if prior is None or not h.handoff_items:
+        return None
+    step = next((s for s in (REVIEW, WORK) if prior.exists(s, SNAPSHOT)), None)
+    if step is None:
+        return None
+    state = HarnessState.model_validate(prior.read_json(step, SNAPSHOT))
+    if not _ended_without_handoff(state, h.engine_key):
+        return None
+    status = {
+        key: s.model_copy(
+            update={"spent_tokens": 0}
+            | ({"state": ItemState.red} if s.state is ItemState.needs_you else {})
+        )
+        for key, s in state.status.items()
+    }
+    return state.model_copy(
+        update={
+            "status": status,
+            "allowance": None,
+            "attempts": {},
+            "spent": {},
+            "pending": None,
+            "waiting": {},
+            "limited": {},
+            "cannot_repair": "",
+            "review": None,
+            "stage_review": None,
+            "active_s": 0.0,
+        }
+    )
 
 
 def _refused_gaps(state: HarnessState) -> list[str]:
@@ -436,6 +546,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         if state.review is not None:
             ctx.write("review.json", state.review)
         name, _ = h.handoff
+        absent: set[str] = set()
         with span(ctx, "handoff", name):
             _write_records(ctx, state)
             handoff = _body(h.build_handoff(ws))
@@ -444,11 +555,24 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 built = build(ws)
                 if built is not None:
                     ctx.write(out_name, _body(built))
+                else:
+                    absent.add(out_name)
             await _publish_findings(ctx, h, state, handoff)
+        missing = _missing_handoff(h, state, absent)
+        if h.handoff_items:
+            _mark_handoff(ws, h.engine_key, missing)
+            journal.save()
+        # the final state of the run, which a revision of it starts from
+        ctx.write(SNAPSHOT, state.model_dump(mode="json"))
         failed = ws.get(REVIEWERS_FAILED)
         # a review a limit cut short, or a reviewer that gave no answer, is an incomplete review
         complete = None if state.review is None else not (state.review.get("stopped") or failed)
-        gaps = _gaps(state, failed, name_limit)
+        gaps = [
+            f"no hand-off: {schema} was not made, so the next stage cannot start from this "
+            f"result. {why}"
+            for schema, why in missing
+        ]
+        gaps += _gaps(state, failed, name_limit)
         if h.gaps is not None:
             gaps = list(dict.fromkeys([*gaps, *h.gaps(ws)]))
         return StepResult(gaps=gaps, review_complete=complete)
@@ -470,7 +594,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             )
 
     async def run_work(ctx: RunContext) -> StepResult:
-        journal = Journal.open(ctx)
+        # a step that saved its own state continues from it; the seed is only for its first start
+        journal = Journal.open(ctx, resumed_state(ctx, h))
         ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
         ws = Workspace(ctx, journal)
 
@@ -638,6 +763,9 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         output_schemas={h.handoff[0]: h.handoff[1], **{n: schema for n, schema, _ in h.outputs}},
         input_schemas=h.input_schemas,
         required_input_schemas=h.required_input_schemas,
+        # a stage that names its hand-off can be revised: the work step goes on from the
+        # workspace of the run that ended without it (``resumed_state``)
+        revise_entry=WORK if h.handoff_items else None,
         reads_from_previous=h.reads_from_previous,
         activity_types=[
             f"{key}.item",

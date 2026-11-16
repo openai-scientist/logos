@@ -130,6 +130,10 @@ _STANDING = (
     "The researcher wrote these words when they refused an action of this stage. They stand "
     "for the whole stage: follow them. When you cannot, say why through cannot_repair.\n"
 )
+_SENT_BACK = (
+    "This stage was sent back. The words of the send-back say what to change; act on them. "
+    "When your tools cannot, say why through cannot_repair.\n"
+)
 _EARLIER_HEADER = "Earlier attempts at this {noun}:"
 _EARLIER_RULE = (
     "Do not repeat an approach that already failed; if no other approach is left, call "
@@ -682,6 +686,18 @@ def _guidance(ctx: RunContext) -> list[str]:
     if not isinstance(lines, list):
         return []
     return [line.strip() for line in lines if isinstance(line, str) and line.strip()]
+
+
+def _sent_back(ctx: RunContext) -> str:
+    """The section that tells a repair task of a revision why the stage was sent back: the note of
+    the send-back and the issue of each finding, as the researcher or the Platform gave them."""
+    revision = getattr(ctx, "revision", None)
+    if revision is None:
+        return ""
+    lines = [*revision.notes, *(f.issue for f in revision.findings)]
+    if not lines:
+        return ""
+    return _SENT_BACK + "".join(f'- "{line}"\n' for line in lines)
 
 
 def _task(
@@ -1572,6 +1588,7 @@ def _start(
         turns = min(spec.repair_turns * max(1, red), ctx.settings.outcome_max_turns)
     if _setting(ctx, "continue_tasks", False):
         task += _continuation(spec, ws, notes, nonce, "item" if outcome is None else "outcome")
+    task += _sent_back(ctx)
     return {
         ("outcome" if outcome else "item"): key,
         "attempt": state.attempts.get(key, 0) + 1,
