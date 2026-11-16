@@ -65,6 +65,27 @@ def test_the_guard_leaves_the_repair_tools_to_the_repair_mode(tmp_path):
         assert workbench_guard(set_program, {}) is None
 
 
+def test_every_tool_the_workbench_prompt_names_passes_the_guard_of_a_workbench_run(tmp_path):
+    import re
+
+    from logos_experiment_design.tools import ACTIONS, design_tools
+    from logos_experiment_design.workbench.prompt import WORKBENCH_PROMPT
+
+    _, ws, _ = _built(tmp_path)
+    by_tool = {t.tool.name: t.action for t in design_tools()}
+    named = {
+        name for name in re.findall(r"[a-z]+(?:_[a-z]+)+", WORKBENCH_PROMPT) if name in by_tool
+    }
+    assert {"change_family", "set_adjustment", "set_comparison", "try_adjustment"} <= named
+    with bound_workspace(ws):
+        for name in sorted(named - {"lock_plan"}):
+            action = ACTIONS[by_tool[name]]
+            assert workbench_guard(action, {}) is None, f"the guard refuses {name}"
+        # positive control: a tool of the repair mode the prompt does not name is refused
+        assert "set_program" not in named
+        assert workbench_guard(ACTIONS[by_tool["set_program"]], {}) is not None
+
+
 LOCK_PLAN_ACTION = ActionType(name=LOCK_PLAN, group=ActionGroup.pinned)
 
 

@@ -10,13 +10,17 @@ from logos_engine.harness import current_workspace
 
 from logos_experiment_design.tools import ACTIONS
 from logos_experiment_design.tools.estimands import DEFINE_ESTIMAND
-from logos_experiment_design.tools.family import CHANGE_FAMILY
+from logos_experiment_design.tools.family import CHANGE_FAMILY, SET_ADJUSTMENT, SET_COMPARISON
 from logos_experiment_design.tools.lock import LOCK_PLAN, lock_refusal
 from logos_experiment_design.workbench import state as workbench
 
 #: Every action that changes the plan or what the plan is judged on.
 PLAN_CHANGING = frozenset({DEFINE_ESTIMAND, LOCK_PLAN, *ACTIONS})
 LOCKED = "the plan is locked; a change now is a deviation for the execution stage"
+#: The changes the agent makes to a design code built: each rebuilds the design in code.
+WORKBENCH_CHANGES = frozenset(
+    {CHANGE_FAMILY.name, SET_ADJUSTMENT.name, SET_COMPARISON.name, LOCK_PLAN}
+)
 
 
 def locked_guard(action: ActionType, args: dict[str, Any]) -> str | None:
@@ -47,12 +51,13 @@ def workbench_guard(action: ActionType, args: dict[str, Any]) -> str | None:
         )
     if (
         action.name in PLAN_CHANGING
-        and action.name not in (CHANGE_FAMILY.name, LOCK_PLAN)
+        and action.name not in WORKBENCH_CHANGES
         and action.group.value != "read_compute"
     ):
         return (
-            "code built the design of this run: change a family with change_family, read the "
-            "rest, and call lock_plan when the researcher is ready"
+            "code built the design of this run: change a family with change_family, the "
+            "adjustment with set_adjustment, the order of a comparison with set_comparison, read "
+            "the rest, and call lock_plan when the researcher is ready"
         )
     return None
 
