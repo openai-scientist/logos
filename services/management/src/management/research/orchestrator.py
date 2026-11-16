@@ -41,6 +41,7 @@ from logos_contract.artifacts import (
     SignalKind,
     SignalRefs,
     SignalSeverity,
+    signal_id,
 )
 from sqlalchemy import func, or_, select, update
 
@@ -848,15 +849,18 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
     ):
         await db.flush()
         return after_commit  # the Platform repairs it: nobody is asked
+    if changed and stage_run.status == "COMPLETED" and app_state is not None:
+        # every completion, with or without the PI: a stage the next one cannot start from is
+        # said so now, not when someone tries to accept it
+        missing = await missing_next_input(db, app_state, run, stage_run)
+        if missing is not None:
+            await _end_on_missing_input(db, run, stage_run, missing)
+            await db.flush()
+            return after_commit
     if app_state is not None and pi_active(app_state, run):
         if opened_gate is not None:
             await _attention(db, run, stage_run)  # the researcher owns every gate
         elif changed and stage_run.status == "COMPLETED":
-            missing = await missing_next_input(db, app_state, run, stage_run)
-            if missing is not None:
-                await _end_on_missing_input(db, run, stage_run, missing)
-                await db.flush()
-                return after_commit
             await request_consultation(db, app_state, run, "stage_outcome", stage_run=stage_run)
             config = stage_config(app_state, run, stage_run.stage_key)
             if authority_for(run, "stage_outcome", config) == "researcher":
@@ -1183,11 +1187,15 @@ async def find_missing_input(
     *,
     accepting: str | None = None,
     also: Sequence[str] = (),
+    why: str = "",
+    resumes: bool = False,
 ) -> MissingInput | None:
     """What keeps `stage_key` from starting: an input its engine requires that `refs` do not hold,
     or a stored file that is gone; None when it can start. `accepting` is the stage being accepted;
     without it the refs are the stored inputs of a stage that starts again (send back, rerun).
-    `also` lists more schemas the refs must hold, beyond the engine's required inputs."""
+    `also` lists more schemas the refs must hold, beyond the engine's required inputs. For the
+    stage being accepted, `why` is the cause its engine gave, and `resumes` says that a send-back
+    goes on from where it stopped."""
     store = app_state.file_store
     by_schema: dict[tuple[str, int], list[ArtifactRef]] = {}
     for ref in refs:
@@ -1198,11 +1206,18 @@ async def find_missing_input(
     ]
     missing = [s for s in needed if parse_schema_id(s) not in by_schema]
     if missing and accepting is not None:
+        cause = f" Why: {why.strip()}" if why.strip() else ""
+        todo = (
+            "Send this stage back with a note: it goes on from where it stopped, keeps the "
+            "answers already given and reads your note"
+            if resumes
+            else "Send this stage back so it can finish what is missing"
+        )
         return MissingInput(
             tuple(missing),
             f"The {stage_key} stage cannot start: this stage did not produce "
-            f"{', '.join(missing)}. Send this stage back so it can finish what is missing; "
-            "accepting it now would only stop the next stage at once.",
+            f"{', '.join(missing)}.{cause} {todo}; accepting it now would only stop the next "
+            "stage at once.",
         )
     if missing:
         return MissingInput(
@@ -1279,8 +1294,43 @@ async def _next_stage_inputs(
         [artifact_ref(app_state, next_config.engine, artifact), *extra_refs],
         accepting=stage_run.stage_key,
         also=await _read_from_this_stage(app_state, pipeline[index].engine, caps),
+        why=_handoff_cause(artifact),
+        resumes=await _revises(app_state, pipeline[index].engine),
     )
     return extra_refs, missing
+
+
+async def _revises(app_state, engine) -> bool:
+    """Whether a send-back of this engine's stage can revise it; False when it cannot be asked."""
+    try:
+        return (await engine_capabilities(app_state, engine)).revises
+    except APIError:
+        return False
+
+
+#: The `refs.object` of the stage_gap signal that says a stage ended without what the next stage
+#: needs; the stage's engine writes it with the cause, and the Platform writes it when it finds
+#: the input missing, so the ledger keeps one.
+NEXT_STAGE_INPUT = "next_stage_input"
+
+
+def _handoff_signal_id(stage_key: str) -> str:
+    return signal_id(SignalKind.stage_gap, stage_key, SignalRefs(object=NEXT_STAGE_INPUT))
+
+
+def _handoff_cause(artifact) -> str:
+    """The cause the stage's engine gave for ending without its hand-off, or empty."""
+    signals = (artifact.artifact_metadata or {}).get("signals") or []
+    return next(
+        (
+            str(s.get("detail") or "")
+            for s in signals
+            if isinstance(s, dict)
+            and s.get("kind") == SignalKind.stage_gap.value
+            and (s.get("refs") or {}).get("object") == NEXT_STAGE_INPUT
+        ),
+        "",
+    )
 
 
 async def missing_next_input(db, app_state, run, stage_run) -> MissingInput | None:
@@ -1313,12 +1363,18 @@ async def _end_on_missing_input(db, run, stage_run, missing: MissingInput) -> No
         layer="L2",
         severity=SignalSeverity.major,
         stage=stage_run.stage_key,
-        refs=SignalRefs(object="next_stage_input"),
+        refs=SignalRefs(object=NEXT_STAGE_INPUT),
         info_tier=InfoTier.i0,
         detail=missing.message,
     )
     metadata = dict(artifact.artifact_metadata or {})
-    metadata["signals"] = [*(metadata.get("signals") or []), signal.model_dump(mode="json")]
+    # the engine's own signal on the same object is replaced: the message holds its cause
+    kept = [
+        s
+        for s in metadata.get("signals") or []
+        if not (isinstance(s, dict) and s.get("id") == _handoff_signal_id(stage_run.stage_key))
+    ]
+    metadata["signals"] = [*kept, signal.model_dump(mode="json")]
     artifact.artifact_metadata = metadata
     words = {"missing": list(missing.schemas), "text": missing.message}
     reason = {"kind": "stage_outcome", "reason": "next_stage_input_missing"}
@@ -1735,12 +1791,16 @@ async def send_back(
     is PENDING or RUNNING; a finished run is reopened.
     `redo` starts the target again with the note as feedback. `revise` asks it to change its
     last published artifact where `findings` (objects with locator, issue, suggestion, severity,
-    category) point; without `mode`, findings mean revise and none mean redo. With `start_after`
-    the new stage row waits for the sweep (see `start_stage`).
+    category) point; without `mode`, findings mean revise and none mean redo, except a completed
+    stage sent back to itself that lacks what the next stage needs: when its engine revises, it
+    goes on from where it stopped (revise), with the missing input and its cause in the note.
+    With `start_after` the new stage row waits for the sweep (see `start_stage`).
     Returns the decision; the new stage run has it as `origin_decision_id`.
     """
     findings = list(findings)
+    chose = mode is not None or bool(findings)
     mode = mode or ("revise" if findings else "redo")
+    feedback_note = note
     run = await db.get(ResearchRun, stage_run.research_run_id)
     if stage_run.status == "ACCEPTED":
         busy = await db.scalar(
@@ -1786,6 +1846,18 @@ async def send_back(
         target_stage_key,
         Inputs.model_validate(last.config_snapshot["inputs"]).artifacts,
     )
+    if (
+        not chose
+        and caps.revises
+        and target_stage_key == stage_run.stage_key
+        and stage_run.status == "COMPLETED"
+        and (missing := await missing_next_input(db, app_state, run, stage_run)) is not None
+    ):
+        # redoing a stage that ended without its hand-off asks again what was answered and
+        # meets the same cause; going on from where it stopped keeps both
+        mode = "revise"
+        if missing.message not in (note or ""):
+            feedback_note = "\n\n".join(filter(None, [missing.message, note]))
     revision_findings: list[Finding] = []
     if mode == "redo" and findings:
         raise APIError(
@@ -1798,7 +1870,7 @@ async def send_back(
                 "REVISION_NOT_SUPPORTED",
                 f"The {target_stage_key} stage cannot be revised. Redo it instead.",
             )
-        if not findings and not (note and note.strip()):
+        if not findings and not (feedback_note and feedback_note.strip()):
             raise APIError(422, "REVISION_EMPTY", "Add a finding or a note to revise the stage")
         anchor_id = (last.config_snapshot or {}).get("published_artifact_id")
         if not last.engine_run_id or not anchor_id:
@@ -1861,7 +1933,7 @@ async def send_back(
             "feedback": [
                 PipelineFeedback(
                     source_stage_key=stage_run.stage_key,
-                    note=note,
+                    note=feedback_note,
                     artifact_ids=artifact_ids,
                     findings=revision_findings,
                 )
