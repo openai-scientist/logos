@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -477,6 +478,89 @@ async def test_a_lookup_skips_a_source_whose_breaker_is_open_and_spends_no_wait_
     now["t"] += 3601
     await search.lookup(["10.1/d"])
     assert first.asked == ["10.1/d"]
+
+
+class BatchStub(LookupStub):
+    """A source that also looks many DOIs up in one request."""
+
+    LOOKUP_BATCH = 2
+
+    def __init__(self, name: str, breaker: CircuitBreaker, papers: dict[str, Paper]) -> None:
+        super().__init__(name, breaker, papers)
+        self.batches: list[list[str]] = []
+
+    async def lookup_many(self, dois: list[str]) -> list[Paper]:
+        self.batches.append(list(dois))
+        return [self._papers[d] for d in dois if d in self._papers]
+
+
+async def test_a_lookup_asks_a_batch_source_once_per_batch_and_the_next_source_for_the_rest():
+    dois = ["10.1/a", "10.1/B", "10.1/c", "10.1/d", "10.1/e"]
+    # the batch source answers with its own spelling of the DOI; the match ignores case
+    first = BatchStub(
+        "openalex",
+        CircuitBreaker("openalex"),
+        {d: paper(f"Paper {d}", "openalex", d.lower()) for d in ("10.1/a", "10.1/B", "10.1/d")},
+    )
+    second = LookupStub(
+        "semantic_scholar",
+        CircuitBreaker("semantic_scholar"),
+        {"10.1/c": paper("Paper c", "semantic_scholar", "10.1/c")},
+    )
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    search = MultiSourceSearch([first, second], inter_query_delay=1.0, sleep=sleep)
+    report = await search.lookup(dois)
+
+    assert first.batches == [["10.1/a", "10.1/B"], ["10.1/c", "10.1/d"], ["10.1/e"]]
+    assert first.asked == []  # never one request per DOI
+    assert second.asked == ["10.1/c", "10.1/e"]  # only what the first had no record of
+    assert [p.doi for p in report.papers] == ["10.1/a", "10.1/b", "10.1/c", "10.1/d"]
+    assert waits == [1.0] * 4  # five requests sent, one wait between each two
+
+
+async def test_openalex_looks_many_dois_up_in_one_filtered_request() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=OPENALEX_PAYLOAD)
+
+    provider = OpenAlexProvider(client_for(handler), sleep=no_sleep, min_interval=0)
+    papers = await provider.lookup_many(["10.1000/abc", "10.2/x,y", "10.3/z"])
+
+    assert len(seen) == 1
+    params = dict(seen[0].url.params)
+    # a DOI with a comma would split the filter, so it is not asked
+    assert params["filter"] == "doi:https://doi.org/10.1000/abc|https://doi.org/10.3/z"
+    assert params["per_page"] == "2"
+    assert papers[0].doi == "10.1000/abc" and papers[0].abstract == "Sleep helps exams"
+
+
+async def test_the_sources_of_a_search_answer_side_by_side_and_keep_the_query_order() -> None:
+    started = asyncio.Event()
+
+    class Waiting(StubProvider):
+        async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
+            await asyncio.wait_for(started.wait(), timeout=1)  # only if the other runs meanwhile
+            return await super().search(query, limit=limit, year_min=year_min)
+
+    class Starting(StubProvider):
+        async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
+            started.set()
+            return await super().search(query, limit=limit, year_min=year_min)
+
+    first = Waiting("openalex", [paper("From openalex", "openalex", "10.1/o")])
+    second = Starting("arxiv", [paper("From arxiv", "arxiv", "10.1/x")])
+    report = await MultiSourceSearch([first, second], inter_query_delay=0, sleep=no_sleep).search(
+        ["q1", "q2"], limit=5
+    )
+    assert first.calls == second.calls == ["q1", "q2"]
+    assert list(report.per_query) == ["q1", "q2"]
+    assert list(report.ranked["q1"]) == ["openalex", "arxiv"]
 
 
 async def test_per_source_errors_are_recorded_and_other_sources_still_answer() -> None:

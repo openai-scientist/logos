@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = "https://api.openalex.org/works"
 MAX_PER_REQUEST = 50
+#: The most DOIs one lookup request asks; the filter allows 100, and 50 keeps the URL short.
+LOOKUP_BATCH = 50
 _SELECT = (
     "id,title,authorships,publication_year,primary_location,"
     "cited_by_count,doi,ids,abstract_inverted_index,type,publication_date,is_retracted"
@@ -37,6 +39,7 @@ _SELECT = (
 
 class OpenAlexProvider:
     name = "openalex"
+    LOOKUP_BATCH = LOOKUP_BATCH
 
     def __init__(
         self,
@@ -121,6 +124,20 @@ class OpenAlexProvider:
         """The work with this DOI: one paper, or none when OpenAlex has no record of it."""
         work = await self._get(f"{BASE_URL}/doi:{quote(doi, safe='')}", {"select": _SELECT})
         return self._parse_results({"results": [work]}) if isinstance(work, dict) else []
+
+    async def lookup_many(self, dois: list[str]) -> list[Paper]:
+        """The works with these DOIs in one request: the DOI filter takes up to 100 values joined
+        by ``|``. A DOI that holds ``|`` or ``,`` would split the filter and is not asked; one
+        OpenAlex has no record of has no paper."""
+        values = [d for d in dois if "|" not in d and "," not in d][:LOOKUP_BATCH]
+        if not values:
+            return []
+        params = {
+            "filter": "doi:" + "|".join(f"https://doi.org/{d}" for d in values),
+            "per_page": str(len(values)),
+            "select": _SELECT,
+        }
+        return self._parse_results(await self._get(BASE_URL, params))
 
 
 def reconstruct_abstract(inverted_index: dict[str, list[int]] | None) -> str:
