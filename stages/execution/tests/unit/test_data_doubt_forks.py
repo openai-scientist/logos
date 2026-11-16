@@ -336,11 +336,11 @@ def _reading_with(ws, statement: str) -> _Answer:
 
 def test_a_cause_word_is_sent_back_when_the_ceiling_holds_a_causal_claim_at_an_association(runs):
     said = "Remote work increases the score."
-    held = [p for p in _problems(runs.doubted.ws, _reading_with(runs.doubted.ws, said))]
-    assert any("states a cause" in p and "H1" in p for p in held)
+    _, held = _problems(runs.doubted.ws, _reading_with(runs.doubted.ws, said))
+    assert any("may state a cause" in p and "H1" in p for p in held)
     # positive control: the same sentence stands when the ceiling lets the claim be causal
-    free = _problems(runs.base.ws, _reading_with(runs.base.ws, said))
-    assert not [p for p in free if "states a cause" in p and "H1" in p]
+    _, free = _problems(runs.base.ws, _reading_with(runs.base.ws, said))
+    assert not [p for p in free if "may state a cause" in p and "H1" in p]
 
 
 def test_the_task_of_the_interpretation_names_the_held_claim_and_the_prompt_says_so(runs):
