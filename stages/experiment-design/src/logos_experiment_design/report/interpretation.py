@@ -194,8 +194,11 @@ def interpretation(
     label: str,
     emulation_held: bool = True,
     unadjusted: bool = False,
+    why: str = "",
 ) -> list[dict[str, Any]]:
-    """One row per verdict. Statements name values only through ``{{ref:...}}`` placeholders. When
+    """One row per verdict. Statements name values only through ``{{ref:...}}`` placeholders.
+    ``why`` says, with no digit, why an exploratory label holds for a test planned before the
+    confirmation rows were opened; the statement then opens with it instead of the bare label. When
     the target trial emulation does not hold, the rows say association where they would say effect
     and a verdict that favours the hypothesis states that the estimate is an adjusted
     association. When ``unadjusted`` (a claim that is not causal whose family cannot adjust for its
@@ -216,7 +219,16 @@ def interpretation(
     sesoi, p_value = _ref(hid, "sesoi"), _ref(hid, "p_value")
     direction = rule.get("direction", "> 0")
     exploratory = label == "exploratory"
-    lead = "This result is exploratory. " if exploratory else ""
+    lead = (
+        (
+            f"This test was planned before the confirmation rows were opened, but {why}, so this "
+            "one result cannot confirm the claim. "
+        )
+        if exploratory and why
+        else "This result is exploratory. "
+        if exploratory
+        else ""
+    )
     margin_kind = (
         " The margin is a generic convention for a small effect, not a value from the field."
         if rule.get("sesoi_source_kind") == "convention"

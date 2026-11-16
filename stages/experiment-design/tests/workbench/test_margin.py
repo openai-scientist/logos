@@ -48,6 +48,9 @@ def test_a_plan_with_no_stated_margin_can_still_be_judged_on_its_direction(tmp_p
         assert verdict_at_alpha(_estimate(sign * 0.001, 0.6), table, rule) == "inconclusive"
         supported = next(r for r in table if r["verdict"] == "supported")
         assert "set no smallest effect that matters" in supported["statement"]
+        # the label says why the planned test cannot confirm, not only that it is exploratory
+        assert supported["statement"].startswith("This test was planned before")
+        assert "nobody measured whether the design could detect one" in supported["statement"]
     assert {g["field"] for g in plan.open_gaps if g["kind"] == "sesoi_not_set"} == {
         "H1",
         "H2",
@@ -76,6 +79,12 @@ def test_a_typed_margin_becomes_the_rule_of_the_researcher_and_the_gap_goes(tmp_
     assert h1["decision_rule"]["sesoi"] == 0.5
     assert h1["decision_rule"]["mde"] > 0, "the plan states the smallest effect it detects"
     assert h1["label"] in ("confirmatory", "exploratory") and "power" in h1["label_reason"]
+    lead = next(r for r in h1["interpretation"] if r["verdict"] == "supported")["statement"]
+    if h1["label"] == "exploratory":
+        assert "below the plan's minimum" in lead and "nobody measured" not in lead
+    else:
+        # positive control: a confirmatory test opens with no exploratory sentence
+        assert not lead.startswith(("This test was planned", "This result is exploratory"))
     # with a margin a small difference can be called equivalent
     verdicts = {r["verdict"] for r in h1["interpretation"] if "never" not in r["condition"]}
     assert "equivalent" in verdicts

@@ -7,6 +7,7 @@ published with gaps."""
 from __future__ import annotations
 
 import hashlib
+import re
 from typing import Any
 
 from logos_analysis.program import program_sha256
@@ -42,6 +43,7 @@ from logos_experiment_design.workspace import (
     mapping,
     premortem_of,
     prior_knowledge_of,
+    seen_limits,
     sensitivity_requests_of,
     validation_sources_of,
     variables_of,
@@ -165,6 +167,29 @@ def label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
     if limits:
         return f"{reason}, but a limit keeps the label exploratory: {'; '.join(limits)}."
     return f"{reason}."
+
+
+def exploratory_why(ws: Workspace, hid: str) -> str:
+    """Why a test planned before the confirmation rows were opened is still labelled exploratory,
+    in words with no digit, for the sentence the researcher reads with the result."""
+    diagnosis = current_diagnosis(ws, hid)
+    if diagnosis is None:
+        return "the design was never checked on the twin"
+    if diagnosis.get("light"):
+        return (
+            "no smallest effect that matters was stated, so nobody measured whether the design "
+            "could detect one"
+        )
+    reasons = []
+    if diagnosis["power"]["value"] < limits_of(ws).min_power:
+        reasons.append(
+            "its chance of detecting the smallest effect that matters was below the plan's minimum"
+        )
+    if diagnosis.get("label_limits"):
+        reasons.append("the design check found a limit of the twin it ran on")
+    # a reason the result may already be known; its count of earlier runs stays in the plan
+    reasons += [re.sub(r"\b\d+\s+", "", text) for text in seen_limits(ws, hid)]
+    return "; ".join(reasons)
 
 
 #: The statistic of a floor or ceiling finding, by the end of the scale it names.
@@ -294,6 +319,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
                 rule["label"],
                 emulation_held(ws, hid),
                 bool(covariates.unadjusted_many_level(ws, hid)),
+                exploratory_why(ws, hid),
             )
             if shown and rule
             else []
