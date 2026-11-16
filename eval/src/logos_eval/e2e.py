@@ -211,6 +211,11 @@ class Platform:
         path = f"/projects/{project_id}/runs/{run_id}/pi/consultations/{consultation_id}/endorse"
         self.call("POST", path, json={"reason": "the scripted researcher takes the PI's advice"})
 
+    def abandon(self, project_id: str, run_id: str) -> None:
+        """Give up on the run: its open stage fails with ``ABANDONED`` and the engine is asked to
+        cancel it, so the stage no longer holds a place of the engine."""
+        self.call("POST", f"/projects/{project_id}/runs/{run_id}/abandon")
+
     def rerun(self, project_id: str, run_id: str, stage_run_id: str) -> None:
         path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/rerun"
         self.call("POST", path, json={"reason": "the driver resumed a failed stage"})
@@ -579,6 +584,10 @@ def drive(
             record.fail(
                 current, "E2E_TIMEOUT", f"the run took more than {config.limit_seconds:.0f}s"
             )
+            try:
+                platform.abandon(record.project_id, record.run_id)
+            except PlatformError as error:
+                print(f"the run could not be abandoned: {error}", file=sys.stderr)
             return
         sleep(config.poll_seconds)
 

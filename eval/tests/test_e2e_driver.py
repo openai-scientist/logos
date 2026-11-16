@@ -240,6 +240,8 @@ class FakePlatform:
             names = {k.replace("/", "_"): v for fs in STAGE_FILES.values() for k, v in fs}
             name = names[artifact]
             return httpx.Response(200, content=(FIXTURES / name).read_bytes())
+        if method == "POST" and path == f"{base}/abandon":
+            return self._ok({"status": "failed"})
         raise AssertionError(f"unexpected call {method} {path}")
 
     @staticmethod
@@ -422,6 +424,15 @@ def test_e2e_driver_ends_with_a_clear_failure_when_the_time_limit_passes(
     )  # fmt: skip
     assert record.failure is not None and record.failure["code"] == "E2E_TIMEOUT"
     assert record.failure["stage"] == "dataset"
+    # the run is abandoned, so its open stage stops holding a place of the engine
+    assert ("POST", "/projects/p1/runs/r1/abandon") in fake.calls
+
+
+def test_e2e_driver_does_not_abandon_a_run_that_finishes_in_time(tmp_path: Path) -> None:
+    fake = FakePlatform()
+    record, _ = run_flow(fake, tmp_path)
+    assert record.failure is None
+    assert not [c for c in fake.calls if c[1].endswith("/abandon")]
 
 
 def _frozen(fake: FakePlatform):
