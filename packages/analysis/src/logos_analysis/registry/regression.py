@@ -391,6 +391,39 @@ def linear_regression(analysis: Analysis) -> Estimate:
     )
 
 
+def exposure_t(analysis: Analysis) -> float:
+    """The t of the exposure coefficient that ``linear_regression`` reports on ``analysis`` (HC3,
+    or CR1 by a repeated unit), computed for that coefficient alone: one pseudo-inverse of the
+    design, the leverages and the residuals, with no covariance matrix of the other coefficients.
+    It is the statistic a permutation test of the exposure needs, and the p of the family is the
+    same function of it on every permutation (the degrees of freedom do not move). Not for a
+    survey design."""
+    design = _design(analysis)
+    outcome = _outcome(analysis)
+    if not _is_numeric(outcome):
+        raise NotComputedError("levels")
+    exog = np.column_stack([np.ones(len(design.x)), design.x.to_numpy()])
+    y = outcome.astype(float).to_numpy()
+    try:
+        pinv = np.linalg.pinv(exog, rcond=1e-15)
+    except np.linalg.LinAlgError as error:
+        raise NotComputedError("error") from error
+    beta = pinv[1] @ y
+    resid = y - exog @ (pinv @ y)
+    groups = cluster_groups(analysis)
+    if groups is None:
+        leverage = np.einsum("ij,ji->i", exog, pinv)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            variance = float(np.sum(pinv[1] ** 2 * resid**2 / (1 - leverage) ** 2))
+    else:
+        _, codes = np.unique(groups, return_inverse=True)
+        count, (n, k) = int(codes.max()) + 1, exog.shape
+        score = np.bincount(codes, weights=pinv[1] * resid, minlength=count)
+        variance = float(count / (count - 1) * (n - 1) / (n - k) * np.sum(score**2))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return float(beta / np.sqrt(variance))
+
+
 # logistic_regression
 
 
