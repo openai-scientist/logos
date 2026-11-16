@@ -64,8 +64,8 @@ def duplicate_anomalies(
 ) -> list[dict[str, Any]]:
     """One anomaly when the share of rows identical to an earlier row is above ``share_max``.
     The count shows only from ``min_cell`` rows; the share is never shown."""
-    rows, duplicates = quality.get("rows") or 0, quality.get("duplicate_rows") or 0
-    if not rows or duplicates / rows <= share_max:
+    rows, duplicates = quality.get("rows") or 0, quality.get("duplicate_rows")
+    if duplicates is None or not rows or duplicates / rows <= share_max:
         return []
     shown = suppress_counts({"n_rows": duplicates}, min_cell)["n_rows"]
     held = f"{shown} rows" if shown is not None else "some rows"

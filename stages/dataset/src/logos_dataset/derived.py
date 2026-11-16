@@ -78,6 +78,7 @@ ANOMALY_KIND = {
 #: (source mark ``data``) until the researcher confirms it.
 CODE_ORIGIN = "code"
 DATA_MARK = "data"
+CHECK_NOT_COMPUTED = "The Local Node did not compute this check. See the data card gaps."
 #: The sources whose rule may change a value. A rule only a model states is a reading; a rule marked
 #: file describes the values the file holds, so a value that fails it contradicts the mark; a rule
 #: marked codebook is a model's reading of a document, a proposal until the researcher confirms it.
@@ -125,7 +126,8 @@ def _runnable(entry: dict[str, Any]) -> dict[str, Any]:
 
 def _runs_of(ctx: RunContext, ws: Workspace, checks: list[dict[str, Any]]) -> dict[str, Any]:
     steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
-    return tables.ask_one(ctx, ws, PRIMARY, "checks", kept_words_only(steps), checks=checks)["runs"]
+    answer = tables.ask_one(ctx, ws, PRIMARY, "checks", kept_words_only(steps), checks=checks)
+    return {} if tables.is_not_computed(answer) else answer["runs"]
 
 
 def _per_answer(ws: Workspace, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -337,7 +339,7 @@ def refresh_order_candidates(ctx: RunContext, ws: Workspace) -> None:
         if unit and row.get("type") == "numeric" and row.get("role") != "key":
             groups.setdefault(unit, []).append(row["column"])
     limits = limits_of(ws)
-    found = tables.ask_one(
+    answer = tables.ask_one(
         ctx,
         ws,
         PRIMARY,
@@ -346,7 +348,10 @@ def refresh_order_candidates(ctx: RunContext, ws: Workspace) -> None:
         min_cell=limits.min_cell,
         violation_max=limits.order_violation_max,
         ordinal_max_levels=limits.ordinal_max_levels,
-    )["candidates"]
+    )
+    if tables.is_not_computed(answer):
+        return
+    found = answer["candidates"]
     put_anomalies(
         ws,
         [
@@ -748,6 +753,7 @@ def store_recipe(ctx: RunContext, ws: Workspace, steps: list[RecipeStep]) -> str
         raise
     if reason is not None:
         _put_back(ws, mark, before)
+        tables.record_local_gap(ws, reason)
     return reason
 
 

@@ -104,7 +104,11 @@ def _held_levels(found: dict[str, Any], min_cell: int) -> str:
 def _holds_numbers(found: dict[str, Any]) -> bool:
     """Whether a range reads any row of the column: the profile read numbers in it, or a value
     the card lists is a number, as a range check reads a cell."""
-    if (found.get("summary") or {}).get("median") is not None:
+    summary = found.get("summary") or {}
+    if summary.get("median") is not None or (
+        "levels_withheld" in found.get("flags", [])
+        and any(summary.get(key) is not None for key in ("mean", "sd"))
+    ):
         return True
     for x in found.get("values") or []:
         if x.get("missing"):
@@ -175,6 +179,16 @@ def wide_rule_refusal(held: str, mark: str) -> str:
     )
 
 
+LEVELS_WITHHELD_GAP = "Not computed on the Local Node: value_labels (levels withheld)."
+
+
+def withheld_levels(ws: Workspace, columns: list[str]) -> bool:
+    return any(
+        v["name"] in columns and "levels_withheld" in v.get("flags", [])
+        for v in (ws.get("data_card") or {}).get("variables", [])
+    )
+
+
 def rule_refusal(
     ws: Workspace,
     column: str,
@@ -198,6 +212,8 @@ def rule_refusal(
     found = next((v for v in variables if v["name"] == column), {})
     if not found:
         return None
+    if levels and "levels_withheld" in found.get("flags", []):
+        return LEVELS_WITHHELD_GAP
     if (low is not None or high is not None) and not _holds_numbers(found):
         return (
             f"a range reads no row of {column}: the file holds no numbers there, so the rule "

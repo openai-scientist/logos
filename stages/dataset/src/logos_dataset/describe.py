@@ -126,6 +126,7 @@ def can_become_ordinal(v: dict[str, Any]) -> bool:
         and v["measure"] == "nominal"
         and v["kind"] == "single"
         and "many_levels" not in v["flags"]
+        and "levels_withheld" not in v["flags"]
     )
 
 

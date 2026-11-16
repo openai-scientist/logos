@@ -269,6 +269,8 @@ def skipped_for_pairs(ws: Workspace) -> list[dict[str, Any]] | None:
 def card_gaps(answer: dict[str, Any]) -> list[str]:
     """What the data card says about a screening that could not run and about the checks that broke
     on this table."""
+    if tables.is_not_computed(answer):
+        return [answer["error"]]
     if (reason := not_run_reason(answer)) is not None:
         return [_not_run_gap(reason)]
     return [

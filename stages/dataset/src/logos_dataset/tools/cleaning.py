@@ -35,6 +35,7 @@ from logos_dataset.data.recipe import (
     recipe_refusal,
 )
 from logos_dataset.tools.common import (
+    LEVELS_WITHHELD_GAP,
     OWNED_RULE,
     UNBACKED_MARKS,
     batch_outcome,
@@ -47,6 +48,7 @@ from logos_dataset.tools.common import (
     rule_refusal,
     unknown_columns,
     wide_rule_refusal,
+    withheld_levels,
 )
 from logos_dataset.words import close_columns, open_words
 from logos_dataset.workspace import (
@@ -166,6 +168,8 @@ def _check_refusal(ctx: RunContext, args: CheckArgs) -> str | None:
             return "the min and max of a range check are numbers"
         return rule_refusal(ws, args.columns[0], args.source_mark, low=low, high=high)
     if args.kind == "levels":
+        if withheld_levels(ws, args.columns):
+            return LEVELS_WITHHELD_GAP
         allowed = args.params.get("allowed")
         if not allowed or not isinstance(allowed, list):
             return "a levels check needs a list allowed in params"
@@ -240,7 +244,9 @@ def _propose_check(ctx: RunContext, args: ChecksArgs) -> dict[str, Any]:
         runs = ws.get("data_checks")["runs"]
         # A check that reads no row covers nothing, and an unbacked rule that most rows fail is
         # far likelier wrong than the values: neither is kept.
-        dropped = {c.id: reason for c in added if (reason := _unkept(ws, c, runs[c.id]))}
+        dropped = {
+            c.id: reason for c in added if c.id in runs and (reason := _unkept(ws, c, runs[c.id]))
+        }
         if dropped:
             added = [c for c in added if c.id not in dropped]
             derived.run_checks(
@@ -253,6 +259,9 @@ def _propose_check(ctx: RunContext, args: ChecksArgs) -> dict[str, Any]:
             )
         min_cell = limits_of(ws).min_cell
         for check in added:
+            if check.id not in runs:
+                refused.append(refusal_of(check.id, derived.CHECK_NOT_COMPUTED))
+                continue
             run = runs[check.id]
             accepted.append(
                 {
@@ -368,12 +377,15 @@ def _replace_check(ctx: RunContext, args: ReplaceCheckArgs) -> dict[str, Any]:
     except ValidationError as exc:
         return refuse(f"the check is not valid: {exc.errors()[0]['msg']}")
     new = _proposed_entry(ws, check, entry.quote)
-    if reason := _unkept(ws, check, derived.trial_runs(ctx, ws, [new])[check.id]):
+    trial = derived.trial_runs(ctx, ws, [new]).get(check.id)
+    if trial is not None and (reason := _unkept(ws, check, trial)):
         return refuse(f"{note}; {reason}" if note else reason)
     kept = [c for c in derived.proposed_checks(ws) if c["id"] != args.replaces]
     steps = len(derived.recipe_steps(ws))
     derived.run_checks(ctx, ws, [*kept, new])
-    run = ws.get("data_checks")["runs"][check.id]
+    run = ws.get("data_checks")["runs"].get(check.id)
+    if run is None:
+        return refuse(derived.CHECK_NOT_COMPUTED)
     left = steps - len(derived.recipe_steps(ws))
     return {
         "ok": True,
@@ -676,6 +688,13 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
     ws = current_workspace()
     if args.column not in columns_of(ws):
         return refuse(f"{args.column} is not a column of the primary table")
+    if (
+        not args.withdraw
+        and args.kind
+        in ("normalise_text", "set_missing_codes", "keep_word_as_level", "set_invalid_missing")
+        and withheld_levels(ws, [args.column])
+    ):
+        return refuse("Not computed on the Local Node: recode (levels withheld).")
     by_id = {a["id"]: a for a in anomalies_of(ws)}
     known = set(by_id)
     if args.kind == DROP_DUPLICATES:

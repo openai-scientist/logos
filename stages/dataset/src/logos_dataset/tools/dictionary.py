@@ -291,6 +291,8 @@ def _wide_refusal(
     checks = [c.model_dump(mode="json") for c in compile_dictionary([_apply_row(ws, args, row)])]
     runs = derived.trial_runs(ctx, ws, checks)
     for check in checks:
+        if check["id"] not in runs:
+            return derived.CHECK_NOT_COMPUTED
         if held := derived.wide_count(ws, runs[check["id"]]):
             return wide_rule_refusal(held, args.rule_source)
     return None
@@ -542,20 +544,25 @@ def _set_dictionary_row(ctx: RunContext, args: SetRowsArgs) -> dict[str, Any]:
             continue
         entry, note = _about_its_column(ctx, ws, entry, row)  # noqa: PLW2901
         reason = _refusal(ctx, entry, row)
+        uncomputed = False
         if reason is None and (wide := _wide_refusal(ctx, ws, entry, row)):
-            reason = f"{note}; {wide}" if note else wide  # the note says why it is marked model
-        if reason:
+            uncomputed = wide == derived.CHECK_NOT_COMPUTED
+            reason = wide if uncomputed or not note else f"{note}; {wide}"
+        if reason and not uncomputed:
             refused.append(refusal_of(entry.column, reason))
             continue
         rows[entry.column] = _apply_row(ws, entry, row)
         if entry.time_quote and "time_claim" not in rows[entry.column]:
             unkept = documents.not_about([entry.column], "the passage is not kept as its evidence")
             note = f"{note}; {unkept}" if note else unkept
-        accepted.append({"column": entry.column, **({"note": note} if note else {})})
+        if uncomputed:
+            refused.append(refusal_of(entry.column, derived.CHECK_NOT_COMPUTED))
+        else:
+            accepted.append({"column": entry.column, **({"note": note} if note else {})})
         reorder = reorder or bool({"unit", "type", "role"} & entry.model_fields_set)
         if entry.model_fields_set & set(_RULES):
             ruled.append(entry.column)
-    if accepted:
+    if accepted or ruled:
         put(ws, "dictionary", [rows[r["column"]] for r in dictionary_of(ws)])
         if reorder:
             derived.refresh_order_candidates(ctx, ws)

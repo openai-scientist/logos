@@ -226,6 +226,19 @@ def read_sources(
     for sid, r in done.items():
         answers, withheld = _survey(ctx, ws, sid, identifiers[sid], r.variables)
         quality[sid] = answers[0]["quality"]
+        q = quality[sid]
+        if q.get("duplicate_rows") is None:
+            withheld.append("near-zero duplicates withheld")
+        for dimension, reason in (
+            ("completeness", "near_complete"),
+            ("uniqueness", "near_unique"),
+            ("uniqueness", "pending"),
+        ):
+            if any(
+                dims.get(dimension, {}).get("reason") == reason
+                for dims in q.get("columns", {}).values()
+            ):
+                withheld.append(f"{reason} {dimension} withheld")
         keys += [
             {"source_id": sid, "column": column, **report}
             for column, report in answers[1]["keys"].items()
@@ -338,11 +351,27 @@ def _survey(
                 no_value_names=screen.no_value_names([v.model_dump() for v in variables]),
             ),
         ]
+    if local.is_local(ctx) and source_id == PRIMARY:
+        for c in calls:
+            local.require_capability(ctx, c.op)
     answered = tables.answered(ctx, ws, source_id, calls)
-    answered += [_optional_answer(ctx, ws, source_id, c) for c in optional]
+    for asked, answer in zip(calls, answered, strict=True):
+        if tables.is_not_computed(answer):
+            raise local.missing_core(asked.op)
+    levels_withheld = any("levels_withheld" in v.flags for v in variables)
+    answered += [
+        {"variants": []}
+        if c.op == "text_variants" and levels_withheld
+        else _optional_answer(ctx, ws, source_id, c)
+        for c in optional
+    ]
     answers: list[dict[str, Any]] = []
     gaps: list[str] = []
     for asked, answer in zip([*calls, *optional], answered, strict=True):
+        if tables.is_not_computed(answer):
+            gaps.append(answer["error"])
+            answers.append(_WITHOUT_ANSWER.get(asked.op, answer))
+            continue
         lost = answer == _RUNNER_LOST
         if not (tables.is_withheld(answer) or lost) or asked.op == "screening":
             # a screening with no answer goes on as it is: ``screen`` publishes it as a screening
@@ -515,7 +544,9 @@ def _pairs_by_name(ctx: RunContext, ws: Workspace, source: str, names: list[str]
         }
         for name, answer in zip(names, tables.answered(ctx, ws, PRIMARY, calls), strict=True)
         # a withheld answer leaves the pair to the agent, as a low overlap does
-        if not tables.is_withheld(answer) and answer["overlap"] >= floor
+        if not tables.is_withheld(answer)
+        and not tables.is_not_computed(answer)
+        and answer["overlap"] >= floor
     ]
 
 

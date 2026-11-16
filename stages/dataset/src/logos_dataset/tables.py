@@ -21,14 +21,14 @@ from typing import Any
 import pandas as pd
 from logos_contract import TableAsk, TableCall, TableRecipe
 from logos_engine import RunContext, StepError
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.spec import WORK
 from logos_tables.firewall import WITHHELD, answer_screened
 from logos_tables.masks import as_missing
 from logos_tables.recipe import kept_words
 
 from logos_dataset import local, progress
-from logos_dataset.workspace import sources_of
+from logos_dataset.workspace import put, sources_of
 
 _KEPT = 4  # frames held in memory at once
 _lock = threading.Lock()
@@ -130,7 +130,25 @@ def answered(
     )
     with progress.reporting(ctx, calls[0].op if calls else ""):
         if source["location"] == "local":
-            return local.table(ctx, request)
+            supported = [c for c in calls if local.supports(ctx, c.op)]
+            found = iter(
+                local.table(ctx, request.model_copy(update={"calls": supported}))
+                if supported or local.dataset_info(ctx).get("runner_capabilities") is None
+                else []
+            )
+            answers = []
+            for c in calls:
+                answer = (
+                    next(found)
+                    if local.supports(ctx, c.op)
+                    else local.NotComputedAnswer("unsupported")
+                )
+                if isinstance(answer, local.NotComputedAnswer):
+                    text = local.gap(c.op, answer)
+                    record_local_gap(ws, text)
+                    answer = {"error": text, "not_computed": answer.reason}
+                answers.append(answer)
+            return answers
         # the answers a model may see pass the firewall of the runner; one that breaks a rule is
         # withheld
         kept = kept_words(recipe.steps) if recipe is not None else None
@@ -139,6 +157,17 @@ def answered(
 
 def is_withheld(answer: dict[str, Any]) -> bool:
     return answer == {"error": WITHHELD}
+
+
+def is_not_computed(answer: dict[str, Any]) -> bool:
+    return "not_computed" in answer
+
+
+def record_local_gap(ws: Workspace, text: str) -> None:
+    """Keep a fixed computation gap once, including after a rejected recipe is rolled back."""
+    card = ws.get("data_card")
+    if local.is_gap(text) and card and text not in card["gaps"]:
+        put(ws, "data_card", {**card, "gaps": [*card["gaps"], text]}, Actor.code)
 
 
 def ask_one(

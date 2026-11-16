@@ -257,11 +257,15 @@ def _quality_shown(quality: dict[str, Any], min_cell: int) -> dict[str, Any]:
         name: {dim: _share_shown(value, rows, min_cell) for dim, value in dims.items()}
         for name, dims in quality["columns"].items()
     }
-    duplicates = quality.get("duplicate_rows") or 0
+    duplicates = quality.get("duplicate_rows")
     return {
         **quality,
         "columns": columns,
-        "duplicate_rows": None if names_small(duplicates, rows, min_cell) else duplicates,
+        "duplicate_rows": (
+            None
+            if duplicates is None or names_small(duplicates, rows, min_cell)
+            else duplicates
+        ),
         **(
             {"unit_candidates": _without_row_counts(quality["unit_candidates"])}
             if "unit_candidates" in quality
