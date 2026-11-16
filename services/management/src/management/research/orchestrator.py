@@ -470,8 +470,11 @@ async def start_stage(
     queued = queued and await _engine_is_full(db, stage.engine, pending_row)
     if queued:
         # The engine runs all it may: the row waits PENDING, and the sweep starts it in the order
-        # of creation once a slot opens (`start_scheduled_stages`).
+        # of creation once a slot opens (`start_scheduled_stages`). The sweep starts the stages
+        # of running runs only, and a run whose earlier stage was just accepted is still awaiting
+        # review: the run waits for a slot, not for a person.
         start_after = datetime.now(UTC)
+        run.status = "running"
         if pending_row is not None:
             waiting = {k: v for k, v in (pending_row.config_snapshot or {}).items()}
             waiting.pop(AWAITS_CHARTER, None)
@@ -2716,11 +2719,15 @@ async def _engine_is_full(db, engine_key: str, row) -> bool:
     )
     if active >= limit:
         return True
+    # only a stage the sweep can start is ahead: one of a run that is not running takes no slot
     waiting = await db.execute(
-        select(StageRun.id, StageRun.created_at, StageRun.config_snapshot).where(
+        select(StageRun.id, StageRun.created_at, StageRun.config_snapshot)
+        .join(ResearchRun, ResearchRun.id == StageRun.research_run_id)
+        .where(
             StageRun.engine_key == engine_key,
             StageRun.status == "PENDING",
             StageRun.engine_run_id.is_(None),
+            ResearchRun.status == "running",
         )
     )
     ahead = sum(
