@@ -27,6 +27,7 @@ from itertools import product
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.artifacts import EarlierAnswer
 from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import (
@@ -37,11 +38,18 @@ from logos_engine.harness import (
     Workspace,
     current_workspace,
     frame,
+    same_question,
 )
 from pydantic import BaseModel
 
 from logos_experiment_design import covariates
-from logos_experiment_design.earlier import earlier_timing, offered
+from logos_experiment_design.earlier import (
+    TIMING,
+    drop_carried,
+    earlier_timing,
+    note_carried,
+    offered,
+)
 from logos_experiment_design.timing import (
     BEFORE,
     CHANGED,
@@ -180,19 +188,31 @@ def _order_row(ws: Workspace, item: Ranked, earlier: str = "") -> str:
     )
 
 
+def headline_of(ws: Workspace, listed: list[Ranked]) -> str:
+    """The first line of the question over ``listed``: what an earlier answer must have replied to
+    for code to use it again."""
+    orders = {item.column for item in open_orders(ws)}
+    plain = [item for item in listed if item.column not in orders]
+    headline = f"Could {_exposures(ws, plain)} have changed each of these columns?"
+    if len(plain) != len(listed):
+        first = "Did each exposure come before its outcome?"
+        headline = f"{first} {headline}" if plain else first
+    return headline
+
+
 def question_words(
     ws: Workspace,
     listed: list[Ranked],
     refusal: str = "",
-    earlier: dict[str, Any] | None = None,
+    earlier: dict[str, str] | None = None,
 ) -> str:
     """The one question over the listed columns, built by code from names only: it holds no
     estimate, p value or relation with an outcome. It is sealed: it states neither the
     dictionary's reading of a column nor the code default, so each answer is the researcher's
     own; the only hint is a proposed tier shown with its passage. ``refusal`` says why the last
-    answer was refused. ``earlier`` holds the researcher's own answers of earlier runs on the same
-    file, by column (``earlier.earlier_timing``): each is offered back to be answered again. The
-    decision kind fixes that it is a domain question."""
+    answer was refused. ``earlier`` holds, by column, the words that show the researcher's own
+    earlier answer on the same file (``earlier.offered``). The decision kind fixes that it is a
+    domain question."""
     kind = DECISION_KINDS["timing_label"]
     assert kind.domain, "only a domain decision is put to the researcher"
     rows = variables_of(ws)
@@ -200,7 +220,7 @@ def question_words(
     plain = [item for item in listed if item.column not in orders]
     columns = []
     for item in listed:
-        again = offered((earlier or {}).get(item.column))
+        again = (earlier or {}).get(item.column, "")
         if item.column in orders:
             columns.append(_order_row(ws, item, again))
             continue
@@ -210,11 +230,9 @@ def question_words(
             f"{', '.join(item.hypotheses)}.{_evidence(ws, item.column)}{again}"
         )
     refused = f"Your last answer was refused: {refusal}.\n" if refusal else ""
-    headline = f"Could {_exposures(ws, plain)} have changed each of these columns?"
+    headline = headline_of(ws, listed)
     intro = "The columns, ranked by their relation with the exposure:\n"
     if len(plain) != len(listed):
-        first = "Did each exposure come before its outcome?"
-        headline = f"{first} {headline}" if plain else first
         intro = (
             "Each exposure and outcome whose order is open comes first, then the columns, ranked "
             "by their relation with the exposure:\n"
@@ -281,7 +299,7 @@ def _ask(
     reason and the question put again; then every column reads ``unknown``."""
     names = [item.column for item in listed]
     refusal = ""
-    earlier = earlier_timing(ctx)
+    earlier = {c: offered(ctx, a) for c, a in earlier_timing(ctx).items() if c in names}
     for _ in range(REASKS + 1):
         # The lock waits for this question, so the limit on an agent's own questions never applies.
         # sealed: the recommendation (I don't know any, as in an auto run) stays hidden; each
@@ -433,10 +451,44 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
     return lines
 
 
-def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    if ws.get(KEY) is not None:
+def _carried(ctx: RunContext, ws: Workspace, listed: list[Ranked]) -> dict[str, EarlierAnswer]:
+    """The researcher's earlier answers on this file that answer this question whole: one for each
+    listed column, each a word of the question, each given to the same question. Anything less is
+    asked: a changed question or a new column is the researcher's to answer."""
+    earlier = earlier_timing(ctx)
+    question = headline_of(ws, listed)
+    found = {item.column: earlier.get(item.column) for item in listed}
+    if not listed or any(
+        a is None or a.word not in WORDS or not same_question(a.question, question)
+        for a in found.values()
+    ):
+        return {}
+    return {c: a for c, a in found.items() if a is not None}
+
+
+def carry_timing(ctx: RunContext, ws: Workspace) -> bool:
+    """Record the timing from the researcher's earlier answers when they answer this run's
+    question whole, and ask nothing otherwise; True when it was recorded."""
+    return bool(_record(ctx, None, ws, only_carried=True).get("carried"))
+
+
+def _record(
+    ctx: RunContext,
+    args: TimingArgs | None,
+    ws: Workspace | None = None,
+    *,
+    only_carried: bool = False,
+) -> dict[str, Any]:
+    """Settle the timing question: from the researcher's earlier answers when they answer it whole
+    on this file, else by asking. ``only_carried`` never asks: without such answers it changes
+    nothing."""
+    ws = ws if ws is not None else current_workspace()
+    held = ws.get(KEY)
+    if held is not None and (only_carried or not held.get("carried")):
         return refuse("the timing is recorded already")
+    # a timing taken from earlier answers is asked again when the agent calls: the researcher
+    # wants to change it
+    again = held is not None
     if missing := [h["id"] for h in hypotheses_of(ws) if h["id"] not in mapping(ws, "programs")]:
         return refuse(f"set the program of {', '.join(missing)} first; the question names its set")
     # a family changed after the answer would leave a related column that was never asked
@@ -444,6 +496,8 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
         return refuse("; ".join(problems))
     orders = open_orders(ws)
     if not adjusting_ids(ws) and not orders:
+        if only_carried:
+            return {"ok": True, "carried": False}
         put(
             ws,
             KEY,
@@ -485,8 +539,14 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
             others += 1
         listed.append(item)
     asked = [item.column for item in listed]
+    carried = {} if again else _carried(ctx, ws, listed)
+    if only_carried and not carried:
+        return {"ok": True, "carried": False}
     try:
-        by, words, text, refusal = _ask(ctx, ws, listed) if listed else ("agent", {}, "", "")
+        if carried:
+            by, words, text, refusal = "researcher", {c: a.word for c, a in carried.items()}, "", ""
+        else:
+            by, words, text, refusal = _ask(ctx, ws, listed) if listed else ("agent", {}, "", "")
     except QuestionRefused as exc:
         return refuse(str(exc))
     unread = f"the answer could not be read ({refusal})" if refusal else ""
@@ -575,9 +635,14 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
             "removed": removed,
             "added": added,
             "decided_by_code": lines,
+            # the columns whose word is the researcher's earlier answer, not asked in this run
+            **({"carried": sorted(carried)} if carried else {}),
         },
-        Actor.user if by_researcher else Actor.code,
+        Actor.user if by_researcher and not carried else Actor.code,
     )
+    drop_carried(ws, TIMING)
+    for column, answer in carried.items():
+        note_carried(ctx, ws, TIMING, column, answer)
     # A diagram written before the answer still says the order is not shown.
     for hid in dict.fromkeys(h for item in orders for h in item.hypotheses):
         dag, hypothesis = mapping(ws, "dags").get(hid), hypothesis_of(ws, hid)
@@ -586,7 +651,11 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
             dag = {**dag, "limitations": limitations(ws, hid, dag, exposure, outcome)}
             put(ws, "dags", {**mapping(ws, "dags"), hid: dag})
     _rebuild_workbench(ctx, ws)
-    return {"ok": True, "status": RESEARCHER if by_researcher else NOT_CONFIRMED}
+    return {
+        "ok": True,
+        "status": RESEARCHER if by_researcher else NOT_CONFIRMED,
+        **({"carried": sorted(carried)} if carried else {}),
+    }
 
 
 def _rival_columns(ws: Workspace) -> dict[str, list[str]]:

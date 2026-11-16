@@ -13,6 +13,7 @@ from logos_engine.harness import Actor, HarnessTool, Workspace, answer_text, cur
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import covariates, items, programs
+from logos_experiment_design.earlier import carried_lines
 from logos_experiment_design.plan import assemble, current_diagnosis, lock_for
 from logos_experiment_design.preview import preview_words
 from logos_experiment_design.timing import UNCONFIRMED_NOTE, adjusting_ids, timing_of
@@ -374,6 +375,7 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
     parts = [
         explanation.strip(),
         plan_words(ws),
+        "\n".join(carried_lines(ws)),
         "\n".join(_first_answer_lines(ws)),
         "\n".join(["Not done before the lock:", *[f"- {g}" for g in gaps]]) if gaps else "",
         "\n".join(risks.risk_lines(ws)),
@@ -393,6 +395,7 @@ def lock_question_words(ws: Workspace, explanation: str = "") -> str:
         part
         for part in (
             plan_words(ws),
+            "\n".join(carried_lines(ws)),
             outcome_words(ws),
             preview_words(ws),
             *aside,

@@ -52,7 +52,7 @@ from logos_dataset.anomalies import (
     token_anomalies,
 )
 from logos_dataset.card import build_card, split_of
-from logos_dataset.case import objective_of, read_case
+from logos_dataset.case import earlier_outcome, objective_of, read_case
 from logos_dataset.data.sources import Location, Origin, Role, SourceInfo, file_sha256
 from logos_dataset.derived import digest
 from logos_dataset.jsonsafe import to_jsonable
@@ -97,15 +97,20 @@ class _Read:
 
 
 def prelude_intent(ctx: RunContext, ws: Workspace) -> None:
-    """The case and the thresholds. A check sees no settings, so they go into the workspace."""
+    """The case, the outcome the researcher approved earlier for the same question on this file,
+    and the thresholds. A check sees no settings, so they go into the workspace."""
     case = read_case(ctx)
+    objective = objective_of(case)
     put(
         ws,
         "intent",
         {
             "kind": case.intent.kind.value,
             "exploring": case.intent.kind == IntentKind.explore_dataset,
-            "objective": objective_of(case),
+            "objective": objective,
+            # the outcome the researcher approved for this same question on this file: the
+            # default this run proposes, shown as theirs and still theirs to change
+            "earlier_outcome": earlier_outcome(ctx, objective),
             "problem": case.problem.text if case.problem else None,
             "domains": list(case.domains),
         },

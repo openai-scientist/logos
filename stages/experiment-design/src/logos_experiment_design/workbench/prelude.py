@@ -2,8 +2,9 @@
 
 It lists the menu of families, has the model pick one for each hypothesis in a single call, builds
 the design and the first answer of every hypothesis, and records, as named gaps, the parts of the
-plan the workbench does not make before the lock. A rerun finds the mark of a finished build and
-does nothing."""
+plan the workbench does not make before the lock. The researcher's earlier answers to the same
+timing and margin questions on this file then close their gaps without a question. A rerun finds
+the mark of a finished build and does nothing."""
 
 from __future__ import annotations
 
@@ -62,3 +63,10 @@ def prelude_workbench(ctx: RunContext, ws: Workspace) -> None:
         "design adjusts only for the columns the timeline already places before it",
     )
     ws.put(state.KEY, {"on": True, "families": chosen}, Actor.code)
+    # the researcher's earlier answers to the same questions on this file, in this run or an
+    # earlier one: used, and named in the lock question, instead of lost or asked again
+    from logos_experiment_design.tools.margin import carry_margins  # noqa: PLC0415
+    from logos_experiment_design.tools.timing import carry_timing  # noqa: PLC0415
+
+    carry_timing(ctx, ws)
+    carry_margins(ctx, ws)

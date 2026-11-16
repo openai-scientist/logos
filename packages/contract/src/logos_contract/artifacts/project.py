@@ -13,10 +13,12 @@ from pydantic import Field, model_validator
 from logos_contract.base import PROJECT_VIEWS, ContractModel
 
 __all__ = [
+    "ANSWER_KEPT",
     "PROJECT_VIEWS",
     "ClaimView",
     "ClaimVerdict",
     "EarlierAnswer",
+    "KeptAnswer",
     "ProjectRecordView",
     "ProjectViews",
     "RivalView",
@@ -78,9 +80,27 @@ class ProjectRecordView(ContractModel):
     columns: list[str] = Field(default_factory=list)
 
 
+#: The last part of the activity event ``<engine_key>.answer_kept`` a stage sends when the
+#: researcher's answer at one of its questions settles one thing (``KeptAnswer``).
+ANSWER_KEPT = "answer_kept"
+
+
+class KeptAnswer(ContractModel):
+    """What one answer of the researcher settled, as the stage that asked reads it: the kind of
+    question (``topic``), what it was about (``column``: a column, a pair ``exposure|outcome``, or
+    the name of the role it fills), the word or value given, and the question as it was put. The
+    Platform keeps it as the researcher's answer from the moment it is given."""
+
+    topic: str = Field(min_length=1)
+    column: str = Field(min_length=1)
+    word: str = Field(min_length=1)
+    question: str | None = None
+
+
 class EarlierAnswer(ContractModel):
-    """An answer the researcher gave in an earlier run on the same dataset file, offered back to
-    be answered again. It settles nothing: only a new answer in this run does."""
+    """An answer the researcher gave earlier on the same dataset file, in an earlier run or in an
+    earlier stage run of the same run, offered back as their answer. A stage uses it only for the
+    same question on the same file, and says that it did; the researcher can still change it."""
 
     topic: str
     column: str

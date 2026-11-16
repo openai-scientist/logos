@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, ValidationError
 from logos_dataset import confirmations, derived, kinds, screen
 from logos_dataset.ask import REPAIRS, SUBMIT, drop_empty, prompt_json, repair_problems
 from logos_dataset.card import listed_levels
+from logos_dataset.case import earlier_outcome_of
 from logos_dataset.items import MAP_DRAFT, dictionary_call
 from logos_dataset.prompts import load, render
 from logos_dataset.tools.question import MapArgs, Requirement, _map_refusal
@@ -176,6 +177,13 @@ def draft(ctx: RunContext, ws: Workspace) -> None:
     task = render(
         template["user"], question=question, columns=frame(prompt_json(_columns(ws)), nonce)
     )
+    earlier = earlier_outcome_of(ws)
+    if earlier and earlier["column"] in {r["column"] for r in dictionary_of(ws)}:
+        task += (
+            "\n\nThe researcher approved this column as the outcome of this same question on "
+            f"this file {earlier['where']}; map it as the outcome:\n"
+            + frame(prompt_json([earlier["column"]]), nonce)
+        )
     result = call_blocking(
         ctx,
         CALL,

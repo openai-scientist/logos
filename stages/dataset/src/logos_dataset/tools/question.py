@@ -17,7 +17,14 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import AccessRecord, DataCard
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, answered_by, current_workspace
+from logos_engine.harness import (
+    Actor,
+    HarnessTool,
+    Workspace,
+    answered_by,
+    current_workspace,
+    keep_answer,
+)
 from logos_engine.harness.tool_rules import (
     ToolRule,
     accepted,
@@ -31,7 +38,7 @@ from pydantic import BaseModel, Field
 
 from logos_dataset import derived, population, propose, screen, tables
 from logos_dataset.card import listed_levels
-from logos_dataset.case import read_case
+from logos_dataset.case import OUTCOME_TOPIC, earlier_outcome_of, read_case
 from logos_dataset.data.recipe import UNPLACED_PREFIX, PlanRequirement
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
@@ -804,6 +811,11 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
     flags = found["flags"]
     put(ws, "leakage", {"outcome": args.column, "flags": flags, "judged": judged}, Actor.code)
     derived.refresh_split_and_findings(ctx, ws, defer=True)
+    objective = str((ws.get("intent") or {}).get("objective") or "").strip()
+    if objective and answered_by() == "researcher":
+        # the project keeps the outcome the researcher approved for their own question, so a
+        # later run on this file proposes it as theirs instead of asking from nothing
+        keep_answer(ctx, OUTCOME_TOPIC, OUTCOME_TOPIC, args.column, objective)
     answer = accepted(outcome=args.column, concerns=concerns)
     if judged:
         return {**answer, "leakage_flags": flags}
@@ -822,6 +834,16 @@ def _describe_outcome(args: OutcomeArgs) -> str:
     proposed = (ws.get("questions") or {}).get("questions", [])
     asked = next((q["text"] for q in proposed if q["id"] == args.question_id), None)
     parts = [f"For the question: {asked}"] if asked else []
+    if earlier := earlier_outcome_of(ws):
+        said = (
+            f"You approved {earlier['column']} as the outcome of this same question on this "
+            f"file {earlier['where']}"
+        )
+        parts.append(
+            f"{said}; approving keeps your answer."
+            if earlier["column"] == args.column
+            else f"{said}; this proposes {args.column} instead."
+        )
     if meaning := str(row.get("meaning") or "").strip():
         by_model = (row.get("source_marks") or {}).get("meaning") == "model"
         reader = " (the assistant's reading)" if by_model else ""

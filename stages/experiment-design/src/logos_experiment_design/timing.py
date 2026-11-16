@@ -16,6 +16,8 @@ from logos_contract.handoff_dataset import ASSOCIATION, CAUSAL, DESCRIPTIVE, INT
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import adjustment, covariates, programs
+from logos_experiment_design.earlier import TIMING as TIMING_TOPIC
+from logos_experiment_design.earlier import carried_of
 from logos_experiment_design.families import ADJUSTING, measures
 from logos_experiment_design.workspace import (
     TIMING,
@@ -557,9 +559,25 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
     kept = decided_by_code(ws, hid)
     columns = unconfirmed_columns(ws, hid)
     ceiling = claim_ceiling(ws, hid)
+    # the columns whose word is the researcher's earlier answer, used again without asking, with
+    # where it was given: kept apart from an answer given in this run
+    hypothesis = next((h for h in hypotheses_of(ws) if h["id"] == hid), {})
+    mine = {
+        *(((ws.get(KEY) or {}).get("words") or {}).get(hid) or {}),
+        *(
+            order_key(e, o)
+            for e, o in product(hypothesis.get("exposure") or [], hypothesis.get("outcome") or [])
+        ),
+    }
+    carried = {
+        column: entry["where"]
+        for column, entry in carried_of(ws, TIMING_TOPIC).items()
+        if column in mine
+    }
     return {
         "timing_confirmed": confirmed,
         "timing_source": source,
+        **({"timing_carried": carried} if carried else {}),
         **({"timing_unconfirmed": columns} if columns else {}),
         **({"code_decided": kept} if kept else {}),
         **({"claim_ceiling": ceiling} if ceiling else {}),

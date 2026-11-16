@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import AskOption, Tool
-from logos_engine.context import RunContext
+from logos_engine.context import OTHER_OPTION, Answer, RunContext
 from logos_engine.harness import (
     Actor,
     Ask,
@@ -15,21 +16,32 @@ from logos_engine.harness import (
     QuestionRefused,
     current_workspace,
     frame,
+    keep_answer,
+    same_question,
+    where_answered,
 )
 from logos_engine.harness.tool_rules import accepted, describe, observation, violations
 from pydantic import BaseModel
 
 from logos_experiment_design import releases
+from logos_experiment_design.earlier import (
+    MARGIN,
+    carried_of,
+    drop_carried,
+    earlier_margins,
+    note_carried,
+)
 from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.decision import (
     MARGIN_MATTERS,
+    NUMBER,
     _record_statement,
     _sealed_margin_lines,
     _typed_margin,
 )
 from logos_experiment_design.tools.workbench_rules import MARGIN_RULES, call_of
 from logos_experiment_design.workbench import build, state
-from logos_experiment_design.workspace import hypothesis_of, mapping, put
+from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping, put
 
 ASK_MARGIN = ActionType(name="experiment_design.ask_margin", group=ActionGroup.read_compute)
 NOT_KNOWN = "unknown"
@@ -106,21 +118,112 @@ class MarginArgs(BaseModel):
     hypothesis_id: str
 
 
+def pair_of(ws: Any, hid: str) -> str | None:
+    """The ``exposure|outcome`` columns of the program of ``hid``: what a margin is about across
+    runs, since a hypothesis id follows the order of a run's hypotheses."""
+    program = mapping(ws, "programs").get(hid) or {}
+    exposure, outcome = program.get("exposure") or [], program.get("outcome") or []
+    if not exposure or not outcome:
+        return None
+    return f"{'+'.join(map(str, exposure))}|{'+'.join(map(str, outcome))}"
+
+
+def _question_lines(
+    ctx: RunContext, ws: Any, hid: str, event: tuple[str, float] | None
+) -> list[str]:
+    """The margin question of ``hid``: its decision line first, in the units the test reads."""
+    if event is not None:
+        return _points_lines(ws, hid, *event)
+    return _sealed_margin_lines(ctx, ws, hid)
+
+
+def _unnamed(question: str) -> str:
+    """The question without the hypothesis id it starts with (``For H1: ...``): an id follows the
+    order of a run's hypotheses, the rest of the question names the columns and the units."""
+    return re.sub(r"^For [^:\s]+: ", "", question)
+
+
+def _apply(
+    ctx: RunContext,
+    ws: Any,
+    hid: str,
+    typed: float,
+    event: tuple[str, float] | None,
+    answer: Answer,
+    carried: str = "",
+) -> bool:
+    """Write the margin the researcher gave for ``hid`` and build its design again; False when the
+    value states no margin (zero, negative, or a share with no room)."""
+    if typed <= 0:
+        return False
+    stated = None
+    value: float | None = typed
+    if event is not None:
+        # the researcher answered in percentage points; the test reads a log odds ratio
+        stated = {"value": typed, "unit": POINTS, "event": event[0], "share": event[1]}
+        converted = points_to_log_odds(event[1], typed)
+        value = None if converted is None else float(f"{converted:.4g}")
+    if value is None or value <= 0:
+        return False
+    _record_statement(ws, hid, value, answer)
+    extra = {"stated": stated} if stated is not None else {}
+    if carried:
+        extra["carried"] = carried
+    if extra:
+        held = mapping(ws, "sesoi_statements")
+        put(ws, "sesoi_statements", {**held, hid: {**held[hid], **extra}}, Actor.code)
+    hypothesis = hypothesis_of(ws, hid)
+    assert hypothesis is not None
+    build.rebuild(ctx, ws, hypothesis)
+    return True
+
+
+def carry_margins(ctx: RunContext, ws: Any) -> list[str]:
+    """Use the researcher's earlier margin for each hypothesis that has none, when it answered the
+    same question about the same pair of columns on this file; ask nothing. Returns the hypotheses
+    that got one."""
+    earlier = earlier_margins(ctx)
+    done = []
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        if hid not in mapping(ws, "programs") or (
+            (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi") is not None
+        ):
+            continue
+        found = earlier.get(pair_of(ws, hid) or "")
+        if found is None or not NUMBER.fullmatch(found.word.strip()):
+            continue
+        event = event_share(ctx, ws, hid)
+        question = _unnamed(_question_lines(ctx, ws, hid, event)[0])
+        if not same_question(_unnamed(found.question or ""), question):
+            continue
+        where = where_answered(ctx, found)
+        said = Answer(
+            option_id=OTHER_OPTION.id,
+            label=f"your earlier answer {where}",
+            text=found.word,
+            by="researcher",
+        )
+        if _apply(ctx, ws, hid, float(found.word), event, said, carried=where):
+            note_carried(ctx, ws, MARGIN, hid, found)
+            state.drop_gaps(ws, "sesoi_not_set", hid)
+            done.append(hid)
+    return done
+
+
 def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
     ws = current_workspace()
     if found := violations(MARGIN_RULES, call_of(ws, args)):
         return observation(found)
     hid = args.hypothesis_id
     stated = (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi")
-    if stated is not None:
+    # a margin taken from an earlier answer is asked again: the researcher wants to change it
+    if stated is not None and hid not in carried_of(ws, MARGIN):
         return accepted(hypothesis_id=hid, stated=True, note="asked already")
     if hid in (ws.get(state.MARGIN_NOT_KNOWN) or []):
         return accepted(hypothesis_id=hid, stated=False, note="asked already")
     event = event_share(ctx, ws, hid)
-    if event is not None:
-        decision, *data = _points_lines(ws, hid, *event)
-    else:
-        decision, *data = _sealed_margin_lines(ctx, ws, hid)
+    decision, *data = _question_lines(ctx, ws, hid, event)
     ask = Ask(
         header="Margin",
         text=frame(decision, " ".join(data), SUGGESTED, OTHERWISE, MARGIN_MATTERS),
@@ -145,13 +248,15 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
     except QuestionRefused as exc:
         return refuse(f"{hid}: {exc}")
     typed = _typed_margin(answer)
-    stated = None
-    if typed is not None and typed > 0 and event is not None:
-        # the researcher answered in percentage points; the test reads a log odds ratio
-        stated = {"value": typed, "unit": POINTS, "event": event[0], "share": event[1]}
-        converted = points_to_log_odds(event[1], typed)
-        typed = None if converted is None else float(f"{converted:.4g}")
-    if typed is None or typed <= 0:
+    applied = typed is not None and _apply(ctx, ws, hid, typed, event, answer)
+    if not applied and hid in carried_of(ws, MARGIN):
+        return accepted(
+            hypothesis_id=hid,
+            stated=True,
+            note="the researcher typed no new value, so their earlier answer stays; a typed "
+            "value replaces it",
+        )
+    if typed is None or not applied:
         state.note_margin_not_known(ws, hid)
         return accepted(
             hypothesis_id=hid,
@@ -159,13 +264,9 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
             note="the researcher stated no value; the plan keeps the gap and the result will "
             "say a direction only",
         )
-    _record_statement(ws, hid, typed, answer)
-    if stated is not None:
-        held = mapping(ws, "sesoi_statements")
-        put(ws, "sesoi_statements", {**held, hid: {**held[hid], "stated": stated}}, Actor.code)
-    hypothesis = hypothesis_of(ws, hid)
-    assert hypothesis is not None
-    build.rebuild(ctx, ws, hypothesis)
+    if (pair := pair_of(ws, hid)) is not None:
+        keep_answer(ctx, MARGIN, pair, f"{typed:g}", decision)
+    drop_carried(ws, MARGIN, hid)
     return accepted(
         hypothesis_id=hid,
         stated=True,
