@@ -59,8 +59,19 @@ def on(ws: Workspace) -> bool:
     return bool((ws.get(KEY) or {}).get("on"))
 
 
+#: A part the workbench does not make by itself, and the object that holds the researcher's reply
+#: once the agent put its question: the gap stands only while nobody was asked.
+ASKED_SINCE = {"premortem_not_done": "premortem", "forecasts_not_done": "student_forecasts"}
+
+
 def gaps_of(ws: Workspace) -> list[dict[str, Any]]:
-    return list(ws.get(GAPS) or [])
+    """The gaps of the design as it stands: a part recorded as not done leaves the list once the
+    researcher was asked, because the plan then holds their reply, or that they gave none."""
+    return [
+        gap
+        for gap in ws.get(GAPS) or []
+        if gap["kind"] not in ASKED_SINCE or ws.get(ASKED_SINCE[gap["kind"]]) is None
+    ]
 
 
 def add_gap(ws: Workspace, kind: str, field: str, text: str) -> None:
