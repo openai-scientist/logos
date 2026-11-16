@@ -504,13 +504,18 @@ def locked_plan(
 
 
 def rerun(ctx: RunContext, ws: Workspace) -> None:
-    """Compute every program that has a receipt again and compare its hash with the receipt's."""
+    """Compute every program that has a receipt again and compare its hash with the receipt's.
+    Each program starts with a ``PROGRESS`` event that gives its place and the count."""
     plan, reruns = plan_of(ws), {}
     receipts = programs.receipts(ws)
     posted = mapping(ws, "results")
-    for slot in programs.slots(plan, sensitivity=True):
-        if slot.entry_id not in receipts:
-            continue
+    again = [s for s in programs.slots(plan, sensitivity=True) if s.entry_id in receipts]
+    amendments = investigation.amendments(ws)
+    total = len(again) + len(amendments)
+    for place, slot in enumerate(again, start=1):
+        programs.say_progress(
+            ctx, programs.RERUN, place, total, slot.entry_id, slot.hypothesis_id, slot.kind
+        )
         try:
             reruns[slot.entry_id] = programs.compute(ctx, ws, slot)
         except Exception as error:  # noqa: BLE001 - a program that cannot be computed again
@@ -518,9 +523,18 @@ def rerun(ctx: RunContext, ws: Workspace) -> None:
             # other program that fails now has no result now and is not equal.
             if posted.get(slot.entry_id, {}).get("estimate", 0) is None:
                 reruns[slot.entry_id] = programs.failed_twice(slot, programs.failure_reason(error))
-    for record in investigation.amendments(ws):
+    for place, record in enumerate(amendments, start=len(again) + 1):
         amendment = record["amendment"]
         program = IndexedExperiment.model_validate(amendment["program"])
+        programs.say_progress(
+            ctx,
+            programs.RERUN,
+            place,
+            total,
+            amendment["entry_id"],
+            program.hypothesis_ids[0],
+            "amendment",
+        )
         try:
             reruns[amendment["entry_id"]] = programs.compute_amended(ctx, ws, program, amendment)
         except Exception:  # noqa: BLE001 - an amended program that cannot be computed again
