@@ -21,7 +21,12 @@ from logos_execution import branches, names, run_record
 from logos_execution.data import doubts
 from logos_execution.data.controls import control_problem, negative_control_program
 from logos_execution.data.missingness import sensitivity_result
-from logos_execution.data.results import freedman_lane_body, program_result
+from logos_execution.data.results import (
+    FORK,
+    NO_PERMUTATION,
+    freedman_lane_body,
+    program_result,
+)
 from logos_execution.data.tables import part_rows
 from logos_execution.second_path import UNPROVEN, second_path
 from logos_execution.workspace import (
@@ -40,12 +45,22 @@ from logos_execution.workspace import (
     snapshot_of,
 )
 
-MAIN, FORK, NEGATIVE_CONTROL, SENSITIVITY = "main", "fork", "negative_control", "sensitivity"
+MAIN, NEGATIVE_CONTROL, SENSITIVITY = "main", "negative_control", "sensitivity"
 FREEDMAN_LANE = "freedman_lane"
 DATA_DOUBT = doubts.DATA_DOUBT
 CONFIRMATORY, ROBUSTNESS = "confirmatory", "robustness"
 #: The suffix of the envelope entry that holds a main program computed again under an amendment.
 AMENDED = "-amended"
+#: The event that names the program code starts to compute, its place and the count: in the
+#: sealed analysis (``SEALED``) and when every program is computed again after the unseal
+#: (``RERUN``). Every field comes from the locked plan and none from a result, so while the results
+#: are sealed the event says only what the plan already says.
+PROGRESS = f"{names.ENGINE_KEY}.progress"
+SEALED, RERUN = "sealed", "rerun"
+_PHASE_WORDS = {
+    SEALED: "Computing the sealed results",
+    RERUN: "Computing every result again after the unseal",
+}
 
 
 class NotDerived(Exception):
@@ -450,6 +465,7 @@ def failed_twice(slot: Slot, reason: str) -> dict[str, Any]:
         "permutation_floor": None,
         "outcome_sd": None,
         "n_used": 0,
+        **({"permutation_not_run": NO_PERMUTATION} if slot.kind == FORK else {}),
     }
 
 
@@ -512,15 +528,45 @@ def _ended(
         )
 
 
+def say_progress(
+    ctx: RunContext, phase: str, place: int, total: int, entry_id: str, hid: str, kind: str
+) -> None:
+    """The ``PROGRESS`` event for the program code starts now. It never pauses the run: it is
+    sent between two computations of one step, and a pause there would drop the step's work."""
+    ctx.emit(
+        PROGRESS,
+        {
+            "phase": phase,
+            "place": place,
+            "total": total,
+            "entry_id": entry_id,
+            "hypothesis_id": hid,
+            "kind": kind,
+        },
+        f"{_PHASE_WORDS[phase]}: program {place} of {total}, {entry_id}",
+        check=False,
+    )
+
+
+def sealed_order(plan: AnalysisPlan) -> list[Slot]:
+    """The programs in the order the sealed analysis computes them: the confirmatory ones, then
+    the robustness ones, each in plan order."""
+    found = slots(plan, sensitivity=True)
+    return [s for kind in (CONFIRMATORY, ROBUSTNESS) for s in found if s.envelope_kind == kind]
+
+
 def post_kind(ctx: RunContext, ws: Workspace, envelope_kind: str) -> None:
-    """Compute and post every program of one envelope kind that has no receipt yet. Each entry is
-    written as soon as it exists, so a receipt is never lost when a later post fails."""
-    for slot in slots(plan_of(ws), sensitivity=True):
+    """Compute and post every program of one envelope kind that has no receipt yet, each after a
+    ``PROGRESS`` event with its place among all the programs. Each entry is written as soon as it
+    exists, so a receipt is never lost when a later post fails."""
+    order = sealed_order(plan_of(ws))
+    for place, slot in enumerate(order, start=1):
         envelope = mapping(ws, "envelope")
         if slot.envelope_kind != envelope_kind or "result_sha256" in envelope.get(
             slot.entry_id, {}
         ):
             continue
+        say_progress(ctx, SEALED, place, len(order), slot.entry_id, slot.hypothesis_id, slot.kind)
         put(ws, "envelope", {**envelope, slot.entry_id: compute_and_post(ctx, ws, slot)})
 
 

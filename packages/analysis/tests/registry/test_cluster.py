@@ -18,7 +18,7 @@ from scipy import stats
 from logos_analysis.frame import repeated_unit_codes
 from logos_analysis.program import estimate_program, prepare
 from logos_analysis.registry import Analysis, NotComputedError, diagnose, estimate
-from logos_analysis.registry.regression import FEW_CLUSTERS, se_method
+from logos_analysis.registry.regression import FEW_CLUSTERS, exposure_t, se_method
 from tests.helpers import SEED, experiment, make_card, survey
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
@@ -261,6 +261,16 @@ def test_a_null_table_with_repeated_units_is_not_significant_more_often_than_alp
     independent = np.mean([estimate(_difference(t, repeated=False)).p_value < 0.05 for t in tables])
     assert clustered <= 0.05 + 3 * 0.014
     assert independent >= 0.15
+
+
+def test_the_exposure_t_alone_is_the_clustered_t_of_r():
+    expected = REFERENCE["expected"]["linear_clustered"]
+    assert exposure_t(_analysis("linear_clustered")) == pytest.approx(
+        expected["estimate"] / expected["se"], rel=1e-7
+    )
+    # control: without the units the t is another number, so the units entered the statistic
+    alone = exposure_t(_analysis("linear_clustered", units=False))
+    assert alone != pytest.approx(expected["estimate"] / expected["se"], rel=0.05)
 
 
 def test_all_rows_in_one_unit_cannot_give_a_clustered_mean_difference():

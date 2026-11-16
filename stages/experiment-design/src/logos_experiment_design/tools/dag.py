@@ -128,6 +128,9 @@ def barred_reason(ws: Workspace, hid: str, name: str, outcome: str) -> str | Non
         return "it is a key"
     if name in adjustment.near_copies_of(ws, {outcome}):
         return "it is a near copy of the outcome"
+    exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    if name in adjustment.exposure_copies_of(ws, exposure):
+        return "it is a copy of the exposure: " + adjustment.COPY_REASON
     if not _placed_before(ws, hid, name):
         return NOT_PLACED
     return None

@@ -32,6 +32,15 @@ def test_the_tree_has_a_branch_for_every_signal_with_its_status():
     assert all(e["reason"] for e in found.values() if e["status"] == DEFERRED)
 
 
+def test_the_separation_rule_says_before_the_lock_which_rows_a_logistic_fit_leaves_out():
+    rule = by_signal(build(ExperimentDesignSettings()))["separation"]["rule"]
+    assert "leaves out the rows of each level of a categorical covariate" in rule
+    assert "on the exploration and the confirmation rows alike" in rule
+    assert "A level of the exposure is never left out" in rule
+    # the merge stays the rule for a fit that still separates
+    assert "When a fit still separates" in rule
+
+
 def test_the_thresholds_come_from_the_settings():
     found = by_signal(
         build(

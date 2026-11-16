@@ -683,16 +683,48 @@ def linear_regression(
     )
 
 
+def _rows_that_inform(frame: pd.DataFrame, program: dict[str, Any], y: np.ndarray) -> np.ndarray:
+    """The rows left once every level of a categorical covariate whose rows all hold one outcome
+    level is taken out, again until none is left. Such a level's coefficient has no finite
+    value; the maximum likelihood fit of the other coefficients is the fit on the other rows."""
+    keep = np.ones(len(frame), dtype=bool)
+    labels = [
+        frame[name].astype(str).to_numpy()
+        for name in program["covariates"]
+        if not _is_number(frame[name])
+    ]
+    while True:
+        before = int(keep.sum())
+        for column in labels:
+            for level in np.unique(column[keep]):
+                rows = keep & (column == level)
+                if np.all(y[rows] == y[rows][0]):
+                    keep &= ~rows
+        if int(keep.sum()) == before:
+            return keep
+
+
 def logistic_regression(
     frame: pd.DataFrame, program: dict[str, Any], units: np.ndarray | None = None
 ) -> dict[str, Any]:
-    exog, _ = _design(frame, program)
     outcome = frame[program["outcome"][0]]
     event = program.get("event_level")
     seen = set(outcome.astype(str).unique())
     if _is_number(outcome) or event is None or len(seen) != 2 or event not in seen:
         raise Unproven("the outcome does not show exactly two levels including the event level")
     y = (outcome.astype(str) == event).astype(float).to_numpy()
+    keep = _rows_that_inform(frame, program, y)
+    if not keep.all():
+        frame, y = frame[keep], y[keep]
+        units = None if units is None else units[keep]
+        if frame.empty or any(
+            frame[name].nunique() < 2
+            for name in program["covariates"]
+            if not _is_number(frame[name])
+        ):
+            raise Unproven("the logistic fit separates on its covariates")
+        outcome = frame[program["outcome"][0]]
+    exog, _ = _design(frame, program)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         fit = Logit(y, exog).fit(

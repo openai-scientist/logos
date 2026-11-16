@@ -564,6 +564,7 @@ class StubCtx:
         self.params: dict[str, Any] = params or {}
         self.inputs = inputs
         self.files: dict[str, bytes] = {}
+        self.events: list[dict[str, Any]] = []
         self.platform = StubPlatform(world.plan)
         self.request = SimpleNamespace(
             inputs=Inputs(prior_unseals=prior_unseals or []),
@@ -582,6 +583,16 @@ class StubCtx:
 
     def checkpoint(self) -> None:
         return None
+
+    def emit(
+        self,
+        activity_type: str,
+        payload: dict[str, Any],
+        summary: str | None = None,
+        *,
+        check: bool = True,
+    ) -> None:
+        self.events.append({"type": activity_type, "summary": summary, **payload})
 
     def envelope_post_blocking(self, entry: EnvelopeEntry) -> EnvelopeReceipt:
         return self.platform.post(entry)

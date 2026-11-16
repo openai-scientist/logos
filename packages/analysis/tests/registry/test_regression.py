@@ -15,15 +15,19 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import statsmodels.api as sm
 from logos_contract.artifacts import IndexedExperiment
+from scipy.stats import t as t_dist
 
 from logos_analysis.registry import Analysis, NotComputedError, diagnose, estimate
 from logos_analysis.registry.regression import (
     ConstantCovariateError,
     _Design,
+    _design,
     _fit_cumulative_logit,
     _vif,
     constant_covariates,
+    exposure_t,
 )
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
@@ -82,6 +86,24 @@ def test_estimate_matches_r(name):
         assert getattr(result, field) == pytest.approx(expected[field], abs=tolerance), field
     assert result.n_used == expected["n_used"]
     assert result.residual_df == expected.get("residual_df")
+
+
+@pytest.mark.parametrize(
+    "name", [n for n in SCENARIOS if REFERENCE["specs"][n]["family"] == "linear_regression"]
+)
+def test_the_exposure_t_alone_is_the_hc3_t_of_r(name):
+    expected = REFERENCE["expected"][name]
+    r_t = np.sign(expected["estimate"]) * t_dist.isf(
+        expected["p_value"] / 2, expected["residual_df"]
+    )
+    assert exposure_t(_analysis(name)) == pytest.approx(r_t, rel=1e-6)
+    # control: the t with the model's own standard error is another number, so the statistic is
+    # the robust one
+    design = _design(_analysis(name))
+    exog = np.column_stack([np.ones(len(design.x)), design.x.to_numpy()])
+    y = _analysis(name).frame[REFERENCE["specs"][name]["outcome"]].to_numpy()
+    model = sm.OLS(y, exog).fit()
+    assert model.tvalues[1] != pytest.approx(r_t, rel=1e-3)
 
 
 def _with_diagnostic(key: str) -> list[str]:

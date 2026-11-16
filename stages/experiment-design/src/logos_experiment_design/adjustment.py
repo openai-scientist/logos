@@ -25,6 +25,7 @@ from logos_experiment_design import programs, releases
 from logos_experiment_design.families import ADJUSTING
 from logos_experiment_design.workspace import (
     findings_of,
+    limits_of,
     mapping,
     timeline_of,
     variables_of,
@@ -40,10 +41,64 @@ COMPARISON_KIND = "adjustment_set"
 SENTENCE = (
     "Code adds two comparison forks to every hypothesis whose family adjusts for covariates: "
     "no_adjustment takes every covariate out, and wide_adjustment adds every column of the "
-    "dictionary that may adjust, except a near copy of an outcome. They show how the estimate "
-    "moves under other adjustment sets and are never the verdict; a wide set is only a comparison "
-    "and may hold a mediator or a collider."
+    "dictionary that may adjust, except a near copy of an outcome and a column that is a copy of "
+    "the exposure. They show how the estimate moves under other adjustment sets and are never the "
+    "verdict; a wide set is only a comparison and may hold a mediator or a collider."
 )
+#: Where the prelude keeps, per exposure, the columns it found to be a copy of that exposure.
+EXPOSURE_COPIES = "exposure_copies"
+COPY_REASON = (
+    "the exposure is a linear function of it or it of the exposure on the exploration rows (their "
+    "variance inflation factor is at its cap), so adjusting for it takes away the exposure's own "
+    "variation"
+)
+
+
+def exposure_copies_of(ws: Workspace, exposures: list[str]) -> set[str]:
+    """The columns the prelude found to be a copy of one of ``exposures``: one of them is a linear
+    function of the column or the column of it, on the rows before the lock. No design adjusts for
+    such a column."""
+    records = mapping(ws, EXPOSURE_COPIES)
+    return {name for e in exposures for name in (records.get(e) or {}).get("columns") or []}
+
+
+def _unchecked_words(reason: str, exposure: str, max_levels: int) -> str:
+    return {
+        "constant": "one value on the exploration rows",
+        "many_levels": f"more than {max_levels} levels",
+        "too_few_rows": "too few complete rows",
+        "exposure_constant": f"{exposure} has one value on the exploration rows",
+        "exposure_many_levels": f"{exposure} has more than {max_levels} levels",
+    }.get(reason, reason)
+
+
+def copy_check_notes(ws: Workspace, hid: str) -> list[str]:
+    """The plan's words on the columns the copy check could not check for the exposure of
+    ``hid``, each with the reason, or on a check that could not run at all. Empty when every
+    column was checked."""
+    hypothesis = next((h for h in ws.get("hypotheses") or [] if h["id"] == hid), None)
+    exposure = (hypothesis or {}).get("exposure") or []
+    record = mapping(ws, EXPOSURE_COPIES).get(exposure[0]) if len(exposure) == 1 else None
+    if not record:
+        return []
+    if record.get("failed"):
+        return [
+            f"code could not check any column for a copy of {exposure[0]} ({record['failed']}), "
+            "so an adjustment set may hold one."
+        ]
+    unchecked = record.get("unchecked") or {}
+    if not unchecked:
+        return []
+    most = limits_of(ws).max_levels
+    listed = "; ".join(
+        f"{name} ({_unchecked_words(why, exposure[0], most)})"
+        for name, why in sorted(unchecked.items())
+    )
+    return [
+        f"code could not check whether these columns are a copy of {exposure[0]} (one a linear "
+        f"function of the other on the exploration rows), so an adjustment set may hold a copy "
+        f"among them: {listed}."
+    ]
 
 
 def near_copies_of(ws: Workspace, outcomes: set[str]) -> set[str]:
@@ -59,16 +114,16 @@ def near_copies_of(ws: Workspace, outcomes: set[str]) -> set[str]:
 
 def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
     """The covariates of ``program``, then every other dictionary column that may adjust: not the
-    exposure, an outcome of the plan or a source of its score, a near copy of one of them (a wide
-    set that holds the outcome's copy measures nothing), a row identifier or a column whose role is
-    a filter, a date, a column measured after the outcome, or a column a population filter holds
-    at one value. The
-    dictionary holds no count of levels or of non-missing rows, so no column is left out for
-    either."""
+    exposure, an outcome of the plan or a source of its score, a near copy of an outcome (a wide
+    set that holds the outcome's copy measures nothing), a copy of the exposure (one that holds it
+    leaves the exposure no variation of its own), a row identifier or a column whose role is a
+    filter, a date, a column measured after the outcome, or a column a population filter holds at
+    one value. The dictionary holds no count of levels or of non-missing rows, so no column is
+    left out for either."""
     own = list(program.get("covariates") or [])
     outcomes = programs.outcome_names(ws, program)
     held = programs.fixed_variables(program)
-    copies = near_copies_of(ws, outcomes)
+    copies = near_copies_of(ws, outcomes) | exposure_copies_of(ws, program.get("exposure") or [])
     timeline = timeline_of(ws)
     firsts = [*(program.get("exposure") or []), *outcomes]
     others = [
@@ -145,11 +200,13 @@ def comparison_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
         return []
     main = list(program.get("covariates") or [])
     wanted = {NO_ADJUSTMENT: [], WIDE_ADJUSTMENT: wide_set(ws, program)}
+    copies = sorted(exposure_copies_of(ws, program.get("exposure") or []) - set(main))
+    left_out = f" Left out: {', '.join(copies)}, because {COPY_REASON}." if copies else ""
     changes = {
         NO_ADJUSTMENT: "Comparison added by code: every covariate taken out.",
         WIDE_ADJUSTMENT: (
             "Comparison added by code: every dictionary column that may adjust is a covariate; "
-            "a wide set may hold a mediator or a collider."
+            f"a wide set may hold a mediator or a collider.{left_out}"
         ),
     }
     found: list[dict[str, Any]] = []

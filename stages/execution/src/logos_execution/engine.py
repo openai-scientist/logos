@@ -26,7 +26,7 @@ from importlib import metadata
 from logos_engine import EngineSpec
 from logos_engine.harness import Budgets, HarnessSpec, Workspace, no_fix, to_engine_spec
 
-from logos_execution import handoff, investigation, judging, names, prelude, story
+from logos_execution import handoff, investigation, judging, names, prelude, programs, story
 from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
@@ -218,6 +218,7 @@ def build_spec() -> EngineSpec:
         checkpoints=CHECKPOINTS,
         guards=GUARDS,
         reviewers=[SKEPTIC],
+        activity_types=[programs.PROGRESS],
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.BUNDLE_FILE, names.BUNDLE),
         build_handoff=handoff.build_bundle,

@@ -93,6 +93,7 @@ def _eligible(ws: Workspace, hypothesis: dict[str, Any], before: bool) -> list[s
         *hypothesis["exposure"],
         *outcomes,
         *adjustment.near_copies_of(ws, outcomes),
+        *adjustment.exposure_copies_of(ws, hypothesis["exposure"]),
         *flagged_columns(ws),
     }
     timeline = timeline_of(ws)

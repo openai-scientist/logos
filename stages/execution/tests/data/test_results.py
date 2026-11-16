@@ -3,24 +3,42 @@ import time
 import numpy as np
 import pandas as pd
 import pytest
+from logos_analysis.registry import NotComputedError
 
 from logos_execution.data import results
 from logos_execution.data.results import program_result
+from logos_execution.data.subgroups import unit_codes, unit_column
 from tests.data.builders import card as card_of
 from tests.data.builders import clustered, program, survey, survey_card, variable
 
 ALL = np.ones(2000, dtype=bool)
 
 
+def _prepared(frame, seed=3):
+    """The analysis, the observed estimate and the unit of each row, as ``program_result`` has
+    them before the permutation test."""
+    keep = np.ones(len(frame), dtype=bool)
+    analysis = results.prepare(
+        program(), survey_card(), frame, seed, keep, unit_column=unit_column(frame)
+    )
+    run = results.run_program(analysis)
+    repeated = unit_codes(frame, run.analysis.frame.index)
+    return run.analysis, run.result, None if repeated is None else repeated[1]
+
+
+def _no_fit(analysis):
+    raise NotComputedError("error")
+
+
 def test_a_failed_permutation_fit_is_counted_apart_and_not_as_not_extreme(monkeypatch):
-    real = results.estimate_program
+    real = results.exposure_t
     calls = {"n": 0}
 
-    def fails_each_second_draw(analysis):
+    def fails_each_second_draw(analysis):  # the first call is the observed fit
         calls["n"] += 1
-        return "no fit" if calls["n"] > 1 and calls["n"] % 2 == 0 else real(analysis)
+        return _no_fit(analysis) if calls["n"] > 1 and calls["n"] % 2 == 0 else real(analysis)
 
-    monkeypatch.setattr(results, "estimate_program", fails_each_second_draw)
+    monkeypatch.setattr(results, "exposure_t", fails_each_second_draw)
     result = program_result(
         program(), survey_card(), survey(effect=0.8), ALL, seed=3, permutation_k=10
     )
@@ -28,12 +46,75 @@ def test_a_failed_permutation_fit_is_counted_apart_and_not_as_not_extreme(monkey
     assert result["permutation_p"] == pytest.approx(1 / 6)  # 5 fits, none as extreme
 
 
+def test_a_failed_permutation_fit_of_another_family_is_counted_apart(monkeypatch):
+    analysis, observed, _ = _prepared(survey(effect=0.8))
+    real = results.estimate_program
+    calls = {"n": 0}
+
+    def fails_each_second_draw(analysis):
+        calls["n"] += 1
+        return "no fit" if calls["n"] % 2 == 0 else real(analysis)
+
+    monkeypatch.setattr(results, "estimate_program", fails_each_second_draw)
+    assert results._permutation_p(analysis, observed, 10, 3) == (pytest.approx(1 / 6), 5)
+
+
 def test_every_permutation_fit_failing_gives_no_permutation_p(monkeypatch):
-    monkeypatch.setattr(results, "estimate_program", lambda analysis: "no fit")
+    real = results.exposure_t
+    calls = {"n": 0}
+
+    def only_the_observed_fit(analysis):
+        calls["n"] += 1
+        return real(analysis) if calls["n"] == 1 else _no_fit(analysis)
+
+    monkeypatch.setattr(results, "exposure_t", only_the_observed_fit)
     result = program_result(
         program(), survey_card(), survey(effect=0.8), ALL, seed=3, permutation_k=10
     )
     assert result["permutation_failed"] == 10 and result["permutation_p"] is None
+    analysis, observed, _ = _prepared(survey(effect=0.8))
+    monkeypatch.setattr(results, "estimate_program", lambda analysis: "no fit")
+    assert results._permutation_p(analysis, observed, 10, 3) == (None, 10)
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        survey(effect=0.06, seed=4),
+        survey(effect=0.0, seed=5),
+        clustered(6, clusters=30, icc=0.5),
+        clustered(7, clusters=20, size=12),
+    ],
+    ids=["small_effect", "no_effect", "units", "units_of_twelve"],
+)
+def test_a_linear_permutation_counts_by_the_t_alone_as_the_whole_fit_does(frame):
+    analysis, observed, units = _prepared(frame)
+    fast = results._permutation_p(analysis, observed, 40, 3, units, linear=True)
+    whole = results._permutation_p(analysis, observed, 40, 3, units)
+    assert fast == whole
+    # control: the count is not stuck at either end, so the two paths had draws to disagree on
+    assert 1 / 41 < whole[0] < 1
+
+
+def test_a_comparison_design_runs_no_permutation_test_and_says_so():
+    fork = program_result(
+        program("H1-fork-wide_adjustment"),
+        survey_card(),
+        survey(effect=0.8),
+        ALL,
+        seed=3,
+        permutation_k=10,
+        kind=results.FORK,
+    )
+    assert fork["estimate"] is not None
+    assert fork["permutation_not_run"] == results.NO_PERMUTATION
+    assert fork["permutation_p"] is None and fork["permutation_floor"] is None
+    assert "permutation_failed" not in fork
+    # control: the main program on the same rows runs the test
+    main = program_result(
+        program(), survey_card(), survey(effect=0.8), ALL, seed=3, permutation_k=10
+    )
+    assert main["permutation_p"] == pytest.approx(1 / 11) and "permutation_not_run" not in main
 
 
 def test_a_planted_coefficient_is_recovered_with_small_p_values():

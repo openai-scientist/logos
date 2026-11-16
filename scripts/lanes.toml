@@ -48,6 +48,7 @@ ignore = [
 "stages/hypothesis/tests/fixtures/live/**" = ["logos-hypothesis:tests/unit", "logos-experiment-design:tests/contract"]
 "eval/recompute/**" = ["logos-eval:tests"]
 "packages/recompute/**" = ["logos-eval:tests"]  # tests load the command line, which imports the package by path
+"packages/analysis/tests/fixtures/separation_level_*" = ["logos-recompute:tests"]
 
 # One entry per workspace project. `roots` are composition roots (they import every feature):
 # the graph does not walk through them, and the tests that reach code only through them are
