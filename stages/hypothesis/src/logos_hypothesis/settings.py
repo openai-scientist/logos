@@ -93,7 +93,10 @@ class HypothesisSettings(BaseModel):
     exploration_min_rows: int = Field(30, ge=3)
     #: Rows each arm of a two-valued exposure needs.
     exploration_min_cell: int = Field(5, ge=1)
-    #: The most hypotheses code writes from a scan, best rank first.
-    exploration_max_hypotheses: int = Field(2, ge=0)
     #: How long a runner may take to answer the scan.
     exploration_job_timeout_seconds: int = Field(600, ge=1)
+
+    # -- the harness
+    #: The stage ends its repairs at its time limit (``engine.BUDGETS``): past it no task starts and
+    #: the items still red are gaps of the stage, so a run ends in a time known beforehand.
+    enforce_budgets: bool = True

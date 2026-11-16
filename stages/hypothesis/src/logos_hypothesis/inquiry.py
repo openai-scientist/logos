@@ -187,7 +187,7 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
 
 
 def confounders_from_rivals(ws: Workspace, records: dict[str, Any], ids: list[str]) -> None:
-    """A hypothesis code wrote from the scan names no confounder of its own: it takes the columns
+    """A hypothesis from the scan that names no confounder of its own: it takes the columns
     of its confounder rivals that the rule of a named confounder admits (a dictionary column
     outside the claim whose role is covariate or other), so the hypothesis and its rivals agree."""
     dictionary = snapshot_view.dictionary(ws.get("snapshot") or {})

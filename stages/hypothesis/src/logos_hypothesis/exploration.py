@@ -1,6 +1,8 @@
 """The exploration of the table: code reads the outcome relations of the rows the dataset stage set
-aside for exploration, once, and stores the pairs that clear it after the agent has proposed, on
-the pairs no hypothesis claims yet.
+aside for exploration, once, and logs every pair it tested. The pairs that clear the false
+discovery rate are candidates. Code stores no hypothesis from them: the agent reads them and may
+propose one with its rank (``scan_rank``), and the question that asks for the set lists the ones
+nobody proposed. Choosing what the review studies is the researcher's.
 
 Which rows. The ``rows`` argument of a scan is built here and always names the exploration part, so
 this stage has no way to ask for a confirmation or a reserve row; the table operation refuses any
@@ -19,43 +21,35 @@ import json
 from typing import Any
 
 from logos_contract import PLATFORM_DATASET, JobRequest, TableAsk, TableCall, TableRecipe
-from logos_contract.actions import ActionGroup, ActionType
-from logos_contract.artifacts.evidence import claim_key, pair_key
-from logos_contract.handoff import ContributionType, HypothesisBasis
-from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
+from logos_engine.harness import Actor, Workspace
 from logos_tables.firewall import answer_screened
 from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
 from logos_tables.recipe import kept_words
-from pydantic import BaseModel
 from scipy import stats
 
 from logos_hypothesis import exposure_listing, snapshot_view
-from logos_hypothesis.evidence.evidence_map import cell_for_columns, contribution_type
-from logos_hypothesis.evidence.models import Protocol
-from logos_hypothesis.falsification import falsification, sesoi_suggestion
 from logos_hypothesis.hypotheses import (
-    _WRITTEN_BY_CODE,
-    DATA,
+    DIRECTION_WORDS,
     EXPLORATION_SCANS,
-    SELECT_SET,
-    _cell,
-    _column_risks,
-    _distinct_key,
     _hypotheses,
-    known_gaps,
+    _pair,
     question_columns,
 )
-from logos_hypothesis.student_claim import _cell_keys
 
 OP = "exposure_scan"
 PART = "exploration"
 #: Why no scan could be read; empty when the run has no exploration rows, which the dataset stage
 #: decides and states.
 EXPLORATION_GAP = "exploration_gap"
+#: The gap of a snapshot that states no split: the table has no exploration part, so the review
+#: explores nothing in the rows and the confirmation reads every row.
+NO_EXPLORATION_GAP = (
+    "no_exploration_rows: the dataset snapshot states no split, so no rows were set aside for "
+    "exploration and the scan of the table did not run."
+)
 #: The keys of a data check a cleaning step may cite.
 _CHECK_KEYS = ("id", "kind", "columns", "params", "source_mark")
 
@@ -198,6 +192,10 @@ def _read(answer: dict[str, Any], level: float) -> dict[str, Any]:
 def exploration_scan(ctx: RunContext, ws: Workspace) -> None:
     """Scan the exploration rows and log the read. It runs in the prelude; a scan that cannot be
     read is recorded as a gap of the stage and never fails the run."""
+    snapshot = ws.get("snapshot")
+    if snapshot is not None and not snapshot.get("split") and ws.get(EXPLORATION_GAP) is None:
+        # The table is read as one with no exploration part: no row is scanned, and the run says so.
+        ws.put(EXPLORATION_GAP, NO_EXPLORATION_GAP, Actor.code)
     args = scan_args(ws, ctx.settings)
     if args is None:
         return
@@ -303,12 +301,14 @@ def scan_gaps(ws: Workspace) -> list[str]:
     return [gap] if gap else []
 
 
-# -- the hypotheses from the scan ---------------------------------------------------------------
+# -- the candidates of the scan ------------------------------------------------------------------
+#
+# Code stores no hypothesis from a scan: choosing what the review studies is the researcher's, and
+# the agent proposes. The pairs that clear the rate are candidates, shown to the agent in the scan
+# and to the researcher in the question that asks for the set.
 
-RECORD_DATA = ActionType(name="hypothesis.record_data_hypotheses", group=ActionGroup.read_compute)
-RECORD_TOOL = "record_data_hypotheses"
-#: What the call stored: the ids, and the pairs a hypothesis already claimed.
-RECORDED = "exploration_recorded"
+#: The most candidates the question that asks for the set names.
+_CANDIDATES_SHOWN = 3
 
 
 def _answered(ws: Workspace) -> dict[str, Any] | None:
@@ -317,160 +317,59 @@ def _answered(ws: Workspace) -> dict[str, Any] | None:
     return next((s for s in scans if "tests" in s and s.get("purpose") != RIVAL_CHECK), None)
 
 
-def _named(protocol: Protocol | None, key: str, column: str) -> str:
-    """The label of the concept ``key`` with its column, in running text; the column alone when
-    no concept of the protocol has that key."""
-    concepts = [*protocol.exposures, *protocol.outcomes] if protocol else []
-    label = next((c.label for c in concepts if c.key == key), None)
-    if label is None:
-        return column
-    if label[:1].isupper() and label[1:2].islower():  # "Job satisfaction", not "AI use"
-        label = label[0].lower() + label[1:]
-    return f"{label} ({column})"
-
-
-def statement(
-    protocol: Protocol | None,
-    exposure: tuple[str, str],
-    outcome: tuple[str, str],
-    prediction: str,
-) -> str:
-    """The sentence of a hypothesis from the scan, in the shape an agent writes: the population of
-    the protocol, the concepts by their labels and the predicted direction. ``exposure`` and
-    ``outcome`` are each a concept key and its column. Where it comes from lives in its basis and
-    origin, not in the sentence."""
-    population = protocol.peco.population.strip() if protocol else ""
-    among = f"Among {population}, " if population else ""
-    x, y = _named(protocol, *exposure), _named(protocol, *outcome)
-    if prediction == "!= 0":
-        text = f"{y} differs across the levels of {x}."
-    else:
-        more = "higher" if prediction == "> 0" else "lower"
-        text = f"greater {x} goes with {more} {y}."
-    return among + text if among else text[0].upper() + text[1:]
-
-
-def data_hypothesis(ws: Workspace, scan: dict[str, Any], test: dict[str, Any]) -> dict[str, Any]:
-    """The hypothesis from one pair of a scan. Code writes every field. The direction is the only
-    thing it takes from the rows: no estimate enters it, so the prior effect range and the smallest
-    effect of interest stay empty. What the literature says of the pair is its contribution type,
-    a label that never drops it. It cites no card, which stays a known gap; its confounders are
-    the measured columns of its confounder rivals, once code writes them."""
-    exposure, outcome, prediction = test["exposure"], test["outcome"], direction(test)
-    raw = ws.get("protocol")
-    protocol = Protocol.model_validate(raw) if raw else None
-    exposure_key, outcome_key = _cell_keys(ws, protocol, exposure, outcome) or (exposure, outcome)
-    variables = {"exposure": [exposure], "outcome": [outcome], "covariates": []}
-    cell = _cell(ws, exposure_key, outcome_key)
-    label = (
-        contribution_type(cell_for_columns(cell, variables))
-        if cell is not None
-        else ContributionType.search_limited
-    )
-    stored: dict[str, Any] = {
-        "id": f"H{len(_hypotheses(ws)) + 1}",
-        "origin": DATA,
-        "basis": HypothesisBasis.data.value,
-        "statement": statement(
-            protocol, (exposure_key, exposure), (outcome_key, outcome), prediction
-        ),
-        "claim_type": "association",
-        "exposure": exposure_key,
-        "outcome": outcome_key,
-        "card_ids": [],
-        "variables": variables,
-        "draft_estimand": {
-            "population": protocol.peco.population if protocol else "",
-            "exposure_contrast": f"a difference in {exposure}",
-            "outcome": outcome,
-            "summary_measure": "set in the design stage",
-        },
-        "prediction": prediction,
-        "falsify": falsification(prediction, [exposure], [outcome]),
-        "confounders": [],
-        "constructs": [],
-        "contribution_type": label.value,
-        "claim_key": claim_key([exposure_key], [outcome_key], prediction),
-        "pair_key": pair_key([exposure], [outcome]),
-        "prior_effect_range": None,
-        "sesoi_suggestion": sesoi_suggestion(None),
-        "evidence_trail": [
-            {"cell": {"exposure": exposure_key, "outcome": outcome_key}, "card_ids": []}
-        ],
-        "prior_art": None,
-        "exploration": {
-            "scan_id": scan["scan_id"],
-            "op": scan["op"],
-            "args_digest": scan["args_digest"],
-            "part": scan["part"],
-            "rows": scan["rows"],
-            "pairs_tested": scan["pairs_tested"],
-            "rank": test["rank"],
-        },
-    }
-    _column_risks(ws, stored, user=True)  # code wrote it, so it is not sent back; the risks show
-    return stored
-
-
-class _NoArgs(BaseModel):
-    pass
-
-
-def data_call(ws: Workspace) -> tuple[str, BaseModel] | None:
-    """The call that stores the hypotheses from the scan, once the agent has proposed one of its
-    own; it runs once and fills only the pairs no hypothesis claims yet, so a pair the literature
-    covers keeps the agent's hypothesis with its cards."""
-    if ws.get("evidence_map") is None or ws.get(RECORDED) is not None:
-        return None
-    if not any(h.get("origin") not in _WRITTEN_BY_CODE for h in _hypotheses(ws)):
-        return None
+def candidate_trace(
+    ws: Workspace, rank: int, exposure: list[str], outcome: list[str]
+) -> dict[str, Any] | str:
+    """The trace a hypothesis on the candidate of ``rank`` carries, or the plain reason the
+    proposal is refused: no candidate of that rank, or columns that are not the pair of that
+    rank."""
     scan = _answered(ws)
-    return (RECORD_TOOL, _NoArgs()) if scan is not None and candidates(scan) else None
-
-
-def select_after_data(action: ActionType, args: dict[str, Any]) -> str | None:
-    """A selection while the scan's hypotheses still wait to be stored is refused: it would ask the
-    researcher about a set that leaves out pairs code is about to store."""
-    if action.name != SELECT_SET or data_call(current_workspace()) is None:
-        return None
-    return (
-        "code has not yet stored the hypotheses from the exploration scan; select the set after "
-        "they are stored"
-    )
-
-
-def _record(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    scan = _answered(ws)
-    if scan is None or ws.get(RECORDED) is not None:
-        return {"error": "no scan is waiting to be recorded"}
-    ids: list[str] = []
-    claimed: list[str] = []
-    for test in candidates(scan):
-        if len(ids) == ctx.settings.exploration_max_hypotheses:
-            break
-        stored = data_hypothesis(ws, scan, test)
-        if stored["pair_key"] in {_distinct_key(h) for h in _hypotheses(ws)}:
-            claimed.append(stored["pair_key"])
-            continue
-        ws.put("hypotheses", [*_hypotheses(ws), stored], Actor.code)
-        ids.append(stored["id"])
-    known_gaps(ws)
-    ws.put(RECORDED, {"ids": ids, "already_claimed": claimed}, Actor.code)
-    return {"ids": ids}
-
-
-def data_tools() -> list[HarnessTool]:
-    return [
-        HarnessTool(
-            Tool(
-                RECORD_TOOL,
-                "Store the pairs the exploration scan found as hypotheses with basis data. Code "
-                "calls it; you do not.",
-                _NoArgs,
-                _record,
-                mutates=True,
-            ),
-            RECORD_DATA.name,
+    if scan is None:
+        return "there is no exploration scan to propose from; leave scan_rank out"
+    found = {t["rank"]: t for t in candidates(scan)}
+    test = found.get(rank)
+    if test is None:
+        return (
+            f"rank {rank} is no candidate of the exploration scan (the ranks that cleared the "
+            f"false discovery rate are {sorted(found)}); leave scan_rank out for any other "
+            "hypothesis"
         )
+    if exposure != [test["exposure"]] or outcome != [test["outcome"]]:
+        return (
+            f"rank {rank} of the exploration scan is {test['exposure']} -> {test['outcome']}; a "
+            f"hypothesis with scan_rank {rank} lists exactly these columns"
+        )
+    return {
+        "scan_id": scan["scan_id"],
+        "op": scan["op"],
+        "args_digest": scan["args_digest"],
+        "part": scan["part"],
+        "rows": scan["rows"],
+        "pairs_tested": scan["pairs_tested"],
+        "rank": rank,
+    }
+
+
+def question_lines(ws: Workspace, ids: list[str]) -> list[str]:
+    """What the question that asks for the set says of the scan: the candidates no selected
+    hypothesis tests, each with its rank and direction and the label data, so the researcher sees
+    what the exploration rows flagged even when no one proposed it. No estimate leaves the log."""
+    scan = _answered(ws)
+    if scan is None:
+        return []
+    held = {_pair(h) for h in _hypotheses(ws) if h["id"] in ids}
+    left = [t for t in candidates(scan) if ((t["exposure"],), (t["outcome"],)) not in held]
+    if not left:
+        return []
+    rows = [
+        f"- data candidate, rank {t['rank']}: {t['exposure']} -> {t['outcome']}; "
+        f"{DIRECTION_WORDS[direction(t)]}."
+        for t in left[:_CANDIDATES_SHOWN]
+    ]
+    if more := len(left) - len(rows):
+        rows.append(f"- and {more} more data candidates, not shown here")
+    return [
+        "From exploration data, not a hypothesis yet (pairs that cleared the false discovery rate "
+        "on the rows set aside for exploration; type a request to add one):",
+        *rows,
     ]

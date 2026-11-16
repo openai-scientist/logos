@@ -125,7 +125,8 @@ class ProposeArgs(BaseModel):
         "falsification hold those."
     )
     claim_type: Literal["association", "causal", "prediction"]
-    # basis data is written by code from an exploration scan, so a tool call cannot claim it
+    # basis data is written by code when the proposal names a candidate of the scan (scan_rank),
+    # so a tool call cannot claim it any other way
     basis: Literal[HypothesisBasis.gap, HypothesisBasis.question, HypothesisBasis.theory] = Field(
         default=HypothesisBasis.gap,
         description="gap: the cell is a gap the researcher chose, and the hypothesis cites at "
@@ -154,6 +155,14 @@ class ProposeArgs(BaseModel):
     prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"]
     confounders: list[Confounder] = Field(default_factory=list)
     constructs: list[Construct] = Field(default_factory=list)
+    scan_rank: int | None = Field(
+        default=None,
+        ge=1,
+        description="The rank of a candidate of the object exploration_scans, when this "
+        "hypothesis tests that pair: its exposure and outcome columns are exactly the pair of "
+        "that rank. Code then gives it basis data and origin data, with a trace to the scan; "
+        "leave it out for any other hypothesis.",
+    )
 
 
 class PriorArtArgs(BaseModel):
@@ -431,9 +440,25 @@ def _min_set(ws: Workspace) -> int:
 
 
 def _pool_floor(ws: Workspace) -> int:
-    """The least number of distinct pairs the pool holds: ``hypotheses_min``, capped by the pairs
-    the dictionary offers."""
+    """The number of distinct pairs the pool should hold: ``hypotheses_min``, capped by the pairs
+    the dictionary offers. It is a suggestion: ``pool_gaps`` says when the pool holds fewer."""
     return min(_wanted_pairs(ws), _offered_pairs(ws))
+
+
+def pool_gaps(ws: Workspace) -> list[str]:
+    """A pool that holds fewer distinct pairs than ``hypotheses_min`` suggests is a gap of the
+    stage, never a red item: the agent is not asked to propose more, and the researcher chooses
+    which pairs the review studies."""
+    if not (found := _hypotheses(ws)):
+        return []
+    pairs, floor = len({_pair(h) for h in found}), _pool_floor(ws)
+    if pairs >= floor:
+        return []
+    return [
+        f"fewer pairs than suggested: the hypotheses cover {pairs} distinct exposure-outcome "
+        f"pairs and hypotheses_min suggests {_wanted_pairs(ws)} (the dictionary offers "
+        f"{_offered_pairs(ws)})"
+    ]
 
 
 def _selection_floor(ws: Workspace) -> int:
@@ -709,19 +734,12 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
 
 
 def check_hypotheses(ws: Workspace) -> CheckResult:
-    """At least two hypotheses, on as many distinct exposure-outcome pairs as the floor asks,
-    each backed, with distinct claims."""
+    """At least two hypotheses (one when the chosen cells offer one pair), each backed, with
+    distinct claims. How many distinct pairs they cover is a suggestion, ``pool_gaps``."""
     found = _hypotheses(ws)
     if len(found) < (least := _min_set(ws)):
         return CheckResult(False, f"{len(found)} hypotheses; propose at least {least}")
     problems: list[str] = []
-    pairs = {_pair(h) for h in found}
-    if len(pairs) < (floor := _pool_floor(ws)):
-        problems.append(
-            f"{len(pairs)} distinct exposure-outcome pairs; propose hypotheses on at least "
-            f"{floor} (hypotheses_min {_wanted_pairs(ws)}, {_offered_pairs(ws)} pairs the "
-            "dictionary can test), or call cannot_repair when the question names one exposure"
-        )
     keys = [_distinct_key(h) for h in found]
     if repeated := sorted({k for k in keys if keys.count(k) > 1}):
         problems.append(f"claims on the same columns are not distinct: {repeated}")
@@ -860,13 +878,23 @@ def _draft(
     reason there are none (a string), or None when no check ran."""
     if ws.get("evidence_map") is None:
         return {"error": "the evidence map is not built; call build_map first"}
+    trace: dict[str, Any] | None = None
+    if args.scan_rank is not None:
+        # a proposal on a candidate of the scan: its columns are checked against the log
+        from logos_hypothesis.exploration import candidate_trace
+
+        found = candidate_trace(ws, args.scan_rank, args.variables.exposure, args.variables.outcome)
+        if isinstance(found, str):
+            return {"error": found}
+        trace = found
+    basis = HypothesisBasis.data if trace is not None else args.basis
     cell = _cell(ws, args.exposure, args.outcome)
-    if cell is None and args.basis not in _OFF_MAP:
+    if cell is None and basis not in _OFF_MAP:
         return {
             "error": f"the evidence map has no cell {args.exposure} x {args.outcome}{_OFF_MAP_HINT}"
         }
     user = actor is Actor.user
-    gap = args.basis == HypothesisBasis.gap
+    gap = basis == HypothesisBasis.gap
     if not user and gap and (refusal := gaps.outside_refusal(ws, args.exposure, args.outcome)):
         return {"error": refusal}
     found = _hypotheses(ws)
@@ -894,10 +922,12 @@ def _draft(
     sesoi = sesoi_suggestion(prior_range)
     stored: dict[str, Any] = {
         "id": f"H{len(found) + 1}",
-        "origin": "user" if user else ("literature" if args.card_ids else "model"),
+        "origin": "user"
+        if user
+        else (DATA if trace is not None else ("literature" if args.card_ids else "model")),
         "statement": args.statement,
         "claim_type": args.claim_type,
-        "basis": args.basis.value,
+        "basis": basis.value,
         **({"mechanism": mechanism} if (mechanism := args.mechanism.strip()) else {}),
         "exposure": args.exposure,
         "outcome": args.outcome,
@@ -935,6 +965,7 @@ def _draft(
             }
         ],
         "prior_art": None,
+        **({"exploration": trace} if trace is not None else {}),
     }
     if problems := hypothesis_problems(stored, ws):
         return {"error": "; ".join(problems)}
@@ -1324,6 +1355,8 @@ def describe_selection(args: SelectArgs) -> str:
     reason, then the targets the review did not study and the columns code lists as candidates or
     leaves out. A selection that reads none of the outcome
     the researcher approved says so first. Long text is cut so the question stays short."""
+    from logos_hypothesis import exploration  # the scan reads this module, so it loads late
+
     ws = current_workspace()
     by_id = {h["id"]: h for h in _hypotheses(ws)}
     reasons = {d.id: d.reason for d in args.dropped}
@@ -1357,6 +1390,7 @@ def describe_selection(args: SelectArgs) -> str:
         ]
         studied_rows, studied_head = coverage.question_rows(ws, entries, ids, 200)
         listed = exposure_listing.question_lines(listing_of(ws, ids), limit * 2)
+        scanned = exploration.question_lines(ws, ids)
         shown, shown_studied = len(left_out), len(studied_rows)
         while True:
             rows = [
@@ -1378,6 +1412,7 @@ def describe_selection(args: SelectArgs) -> str:
                     *([f"Left out ({len(left_out)}):", *rows] if left_out else []),
                     *([studied_head, *studied] if studied_rows else []),
                     *listed,
+                    *scanned,
                 ]
             )
             if len(text) <= _QUESTION_LIMIT or shown == shown_studied == 0:
@@ -1453,6 +1488,22 @@ def selection_call(ws: Workspace) -> tuple[str, SelectArgs] | None:
     not_studied = [NotStudied(**entry) for entry in _with_not_proposed(ws, [], ids)]
     primary = (student_ids(ws) or ids)[0]
     return SELECT_SET_TOOL, SelectArgs(ids=ids, primary=primary, not_studied=not_studied)
+
+
+def selection_at_limit(ws: Workspace) -> tuple[str, SelectArgs] | None:
+    """The selection put to the researcher when the stage ends on its time limit: every
+    hypothesis held, completed like the hand-over (``handover_selection``), asked once on the
+    evidence held. ``None`` with no hypothesis, after a selection, or once the researcher has
+    written about it."""
+    if ws.get("selected_set") is not None or ws.researcher_words(SELECT_SET):
+        return None
+    held = handover_selection(ws)
+    if held is None:
+        return None
+    not_studied = [NotStudied(**entry) for entry in _with_not_proposed(ws, [], held["ids"])]
+    return SELECT_SET_TOOL, SelectArgs(
+        ids=held["ids"], primary=held["primary"], not_studied=not_studied
+    )
 
 
 def _kept_dropped(ws: Workspace, dropped: list[dict[str, Any]]) -> list[dict[str, Any]]:
