@@ -656,6 +656,9 @@ def build_hypothesis(
         state.add_gap(ws, "design_not_built", hid, invalid[0])
         return
     put(ws, "programs", {**mapping(ws, "programs"), hid: row}, Actor.code)
+    # with an entry code adds its comparison designs to the plan (no adjustment, every column that
+    # may adjust, a column of unconfirmed timing moved) and the plan states the timing limit
+    put(ws, "robustness", {**mapping(ws, "robustness"), hid: {"forks": []}}, Actor.code)
     _rule(ws, h, option)
     made = _light_diagnosis(ctx, ws, hid)
     if made is not None:
@@ -671,7 +674,15 @@ def build_hypothesis(
 def clear(ws: Workspace, hid: str) -> None:
     """Take away what ``build_hypothesis`` made for ``hid`` and the gaps it left, before it is
     built again for another family."""
-    for name in ("estimands", "protocols", "dags", "programs", "decision_rules", "diagnosis"):
+    for name in (
+        "estimands",
+        "protocols",
+        "dags",
+        "programs",
+        "robustness",
+        "decision_rules",
+        "diagnosis",
+    ):
         kept = {k: v for k, v in mapping(ws, name).items() if k != hid}
         if kept != mapping(ws, name):
             put(ws, name, kept, Actor.code)

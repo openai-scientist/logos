@@ -18,7 +18,9 @@ NOT_DONE = (
     (
         "robustness_not_done",
         "robustness",
-        "no robustness fork, negative control or sensitivity analysis was made before the lock",
+        "code added its comparison designs to each plan (the same design with no adjustment, "
+        "with every column that may adjust, and with a column of unconfirmed timing moved); no "
+        "negative control and no comparison of the agent's own was made before the lock",
     ),
     (
         "diagnosis_not_done",

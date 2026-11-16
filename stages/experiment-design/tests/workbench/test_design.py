@@ -383,3 +383,23 @@ def test_a_confounder_is_read_by_the_column_the_hypothesis_stage_gave_it():
     # positive control: a concept no column measures keeps its words and stays unmeasured
     assert sentence not in confounders_of(hypothesis)
     assert confounders_of({"confounders": []}) == []
+
+
+def test_a_workbench_plan_carries_the_comparison_designs_of_code_and_its_timing_limit(tmp_path):
+    _, ws, _ = _built(tmp_path)
+    with bound_workspace(ws):
+        plan = assemble(ws)
+    adjusted = [h for h in plan.hypotheses if h["program"]["covariates"]]
+    assert adjusted, "the world has at least one adjusted design"
+    for h in adjusted:
+        entry = plan.robustness[h["id"]]
+        # the limit the execution stage reads to cap a claim whose timing nobody confirmed
+        assert entry["timing_confirmed"] in (True, False) and entry["timing_source"]
+        forks = {f["name"]: f for f in entry["forks"]}
+        bare = next(f for f in forks.values() if f["program"]["covariates"] == [])
+        assert bare["program"]["experiment_id"] != h["program"]["experiment_id"]
+        assert bare["program"]["outcome"] == h["program"]["outcome"]
+    # positive control: without the entry code writes, the plan carries no comparison design
+    ws.put("robustness", {}, Actor.code)
+    with bound_workspace(ws):
+        assert assemble(ws).robustness == {}
