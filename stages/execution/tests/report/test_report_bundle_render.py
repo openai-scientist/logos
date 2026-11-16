@@ -164,7 +164,7 @@ def test_every_number_in_the_report_is_a_number_of_the_bundle_or_the_plan():
     # size of the family, which the plan fixed before any result
     margins = {fmt(h["decision_rule"].get("sesoi")) for h in plan.hypotheses}
     family = {fmt(len(plan.family_structure.get("order") or []))}
-    allowed = bundle_numbers(bundle) | {f"{CI_LEVEL * 100:.0f}"} | margins | family
+    allowed = bundle_numbers(bundle) | {f"{CI_LEVEL * 100:.0f}", "90"} | margins | family
     stray = [n for n in NUMBER.findall(text) if n not in allowed]
     assert stray == []
     assert NUMBER.findall(text)  # the check saw numbers
@@ -187,7 +187,7 @@ def test_a_candidate_prints_its_credibility_rating_labelled_as_an_adaptation():
     assert "adaptation of ICEMAN version 1.1, a form for effect modification in randomised" in text
     assert "Direction hypothesised beforehand: Definitely no" in text
     assert text.count("Credibility of the modification") == 1  # the unrated candidate prints none
-    allowed = bundle_numbers(bundle) | {f"{CI_LEVEL * 100:.0f}"}
+    allowed = bundle_numbers(bundle) | {f"{CI_LEVEL * 100:.0f}", "90"}
     assert [n for n in NUMBER.findall(text) if n not in allowed] == []
 
 

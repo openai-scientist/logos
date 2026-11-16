@@ -19,7 +19,14 @@ from logos_execution.report.bundle import METHOD_VERSION
 from logos_execution.report.claims import held_claim_of
 from logos_execution.report.contribution import contribution
 from logos_execution.report.grade import _GRADES
-from logos_execution.report.render import _PLAIN_VERDICT, ASSOCIATION_NOTE, _table, fmt, fmt_p
+from logos_execution.report.render import (
+    _PLAIN_VERDICT,
+    ASSOCIATION_NOTE,
+    _table,
+    fmt,
+    fmt_p,
+    verdict_level_note,
+)
 
 NOT_AVAILABLE = "not available"
 _ODDS_METRIC = "log_odds_ratio"
@@ -30,7 +37,7 @@ _HEADER = [
     "Rows analysed",
     f"Estimate [{_LEVEL} interval]",
     "In standard deviations of the outcome",
-    "Ratio [interval]",
+    f"Ratio [{_LEVEL} interval]",
     "Verdict",
     "Certainty",
     "Range in the literature",
@@ -131,7 +138,9 @@ def summary_rows(bundle: EvidenceBundle, plan: AnalysisPlan, once: bool = False)
                 word,
                 _certainty(bundle.grade[hid]),
                 _literature(item),
-                _PLAIN_VERDICT.get(word, word),
+                " ".join(
+                    filter(None, [_PLAIN_VERDICT.get(word, word), verdict_level_note(verdict)])
+                ),
                 gives or "nothing to add",
             ]
         )

@@ -25,6 +25,7 @@ from logos_contract.handoff import DatasetSnapshot
 from logos_engine import EngineSpec, RunContext, Step, StepError
 from logos_engine.harness import (
     Actor,
+    Budgets,
     CheckResult,
     ContractItem,
     ContractOutcome,
@@ -84,7 +85,7 @@ from logos_hypothesis.evidence.search import (
     search_limit,
     search_tools,
 )
-from logos_hypothesis.exploration import exploration_scan, scan_gaps, select_after_data
+from logos_hypothesis.exploration import exploration_scan, scan_gaps
 from logos_hypothesis.gap_choice import (
     RECORD_GAPS,
     SELECT_GAPS,
@@ -111,7 +112,9 @@ from logos_hypothesis.hypotheses import (
     check_selected_set,
     hypotheses_view,
     hypothesis_tools,
+    pool_gaps,
     selected_gaps_view,
+    selection_at_limit,
     selection_call,
     selection_gaps,
 )
@@ -130,8 +133,6 @@ from logos_hypothesis.student_claim import (
 
 ENGINE_KEY = names.ENGINE_KEY
 SNAPSHOT_SCHEMA = "dataset.snapshot/v1"
-#: The code of the failure of a run whose dataset snapshot has no split.
-SNAPSHOT_WITHOUT_SPLIT = "SNAPSHOT_WITHOUT_SPLIT"
 #: The most turns of a repair task: a contract item or a blocking review finding.
 REPAIR_TURNS = 12
 LITERATURE_BASE_FILE, LITERATURE_BASE = "literature_base.json", f"{ENGINE_KEY}.literature_base/v1"
@@ -246,14 +247,16 @@ gaps.
   "gap_candidates", "selected_gaps" and "gap_anatomy" hold them; code makes this call, you do not.
   A hypothesis with basis gap sits on a cell of the chosen gaps; code refuses it on any other
   cell. A hypothesis with basis question or theory may sit outside the chosen gaps, and
-  hypotheses_min counts only the chosen cells: every floor below is capped by the column pairs
+  hypotheses_min counts only the chosen cells: every number below is capped by the column pairs
   of those cells that code would not refuse (at least one hypothesis), so one chosen cell
   that holds the claim of the student needs no second hypothesis.
-- Hypotheses: propose hypotheses on at least hypotheses_min distinct exposure-outcome pairs (an
-  object "limits"), fewer only when the chosen cells offer fewer. Read selected_gaps first: for
+- Hypotheses: propose hypotheses on about hypotheses_min distinct exposure-outcome pairs (an
+  object "limits"). It is a suggestion, never a floor: with fewer pairs the stage records a gap
+  and goes on, so never invent a pair to reach it. Two hypotheses are enough to finish (one when
+  the chosen cells offer one pair). Read selected_gaps first: for
   each chosen cell it holds the columns of both concepts and the effects its cards report, so
   you need not page through cards. A pair is an exposure column
-  and an outcome column. Every column pair of a chosen cell counts toward this floor, and code
+  and an outcome column. Every column pair of a chosen cell counts toward it, and code
   refuses a second claim on the same column pair, whichever way it predicts.
   Call cannot_repair when the question names one exposure and one outcome and no other pair
   fits. Use propose_hypothesis; each one:
@@ -320,11 +323,13 @@ gaps.
   the other hypotheses beside it, and list its two columns in concepts of the protocol so that it
   sits on a cell of the map. It cites no card, so it fails the checks that need one; such a check
   never removes it, and the failed check stays a known gap on its record.
-  Code scans the rows the dataset stage set aside for exploration and, after you propose, stores
-  each pair that clears the false discovery rate and no hypothesis claims yet as a hypothesis with
-  basis data and origin data; you do not write, change or drop one. You cannot give basis data
-  yourself. The object "exploration_scans" shows the rank and direction of each such pair, never
-  its size. A selection made before code has stored them is refused.
+  Code scans the rows the dataset stage set aside for exploration and stores no hypothesis from
+  the scan. The object "exploration_scans" lists each pair that clears the false discovery rate as
+  a candidate, with its rank and direction, never its size. To test a candidate, propose a
+  hypothesis on exactly its exposure and outcome columns with scan_rank set to its rank: code
+  gives it basis data and origin data, and you cannot give basis data any other way. Propose none
+  when you judge none worth testing: the question that asks for the set lists the candidates
+  nobody proposed, and the researcher chooses.
   Code sets the id, the claim key, the falsification, the contribution type, the smallest effect
   of interest and the prior effect range. A cell
   groups several columns: cite only cards whose effect is about your own exposure and outcome
@@ -428,13 +433,6 @@ def _prelude_protocol(ctx: RunContext, ws: Workspace) -> None:
     draft_first_protocol(ctx, ws, SYSTEM_PROMPT)
 
 
-def _ended_before_split(snapshot: DatasetSnapshot) -> bool:
-    """A split of kind none is a decision of the dataset stage; an empty split means the stage has
-    no split to state, because it ended before it decided one or because the one it had no longer
-    holds for the card. Whatever each pair can carry, no later stage can run on the data."""
-    return not snapshot.split
-
-
 def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
     file = ctx.input(SNAPSHOT_SCHEMA)
     if file is None:
@@ -443,13 +441,6 @@ def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
         snapshot = DatasetSnapshot.model_validate(json.loads(file.path.read_bytes()))
     except ValueError as exc:  # JSON errors and pydantic's ValidationError
         raise StepError(INVALID_PARAMS, f"the dataset snapshot is not valid: {exc}") from exc
-    if _ended_before_split(snapshot):
-        raise StepError(
-            SNAPSHOT_WITHOUT_SPLIT,
-            "The dataset stage states no split: it ended before it decided one, or the one it had "
-            "no longer holds. The dataset is not fit for the question yet. Answer the open items "
-            "of the dataset stage, then run the dataset stage again.",
-        )
     ws.put("snapshot", snapshot.model_dump(mode="json"), Actor.code)
 
 
@@ -528,12 +519,10 @@ def _review_settled(ws: Workspace) -> bool:
 
 
 def _set_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
-    """The calls code makes once the agent has proposed and the literature review is settled: the
-    hypotheses from the exploration scan on the pairs still free, then the choice of the set. The
-    researcher is asked about the set only on the evidence it will be handed over with."""
-    if not _review_settled(ws):
-        return None
-    return exploration.data_call(ws) or selection_call(ws)
+    """The call code makes once the agent has proposed and the literature review is settled: the
+    choice of the set. The researcher is asked about the set only on the evidence it will be
+    handed over with."""
+    return selection_call(ws) if _review_settled(ws) else None
 
 
 #: The items of the literature review: one repair task owns them, so a red item whose repair needs
@@ -624,6 +613,7 @@ CONTRACT = [
         "selected_set",
         check_selected_set,
         by_code=_set_by_code,
+        at_time_limit=selection_at_limit,
         label="the choice of hypotheses",
     ),
 ]
@@ -641,7 +631,6 @@ ACTIONS = {
         DICTIONARY_COLUMNS,
         STATE_CLAIM,
         RECORD_CLAIM,
-        exploration.RECORD_DATA,
         SELECT_GAPS,
         RECORD_GAPS,
     )
@@ -652,11 +641,19 @@ def _stage_gaps(ws: Workspace) -> list[str]:
     return [
         *_stopping_gaps(ws),
         *not_screened_gaps(ws),
+        *pool_gaps(ws),
         *selection_gaps(ws),
         *anatomy_findings(ws),
         *scan_gaps(ws),
         *rival_findings(ws),
     ]
+
+
+#: The time limits of the stage in seconds, held when the run's ``enforce_budgets`` setting is on.
+#: The 21 saved runs that completed took 488 to 1742 s from the first task to the end (median
+#: 1090 s); 1500 s ends 4 of them, and each model call took 60 to 125 s. A stage past its limit
+#: starts no task, and the items of the literature review it left red are gaps of the stage.
+BUDGETS = Budgets(stage_s=1500, call_s=120, task_s=300)
 
 
 def build_harness(kit: Kit | None = None) -> HarnessSpec:
@@ -686,17 +683,17 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
             *appraisal_tools(),
             *map_tools(),
             *student_tools(),
-            *exploration.data_tools(),
             *gap_tools(),
             *hypothesis_tools(literature),
         ],
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,
+        budgets=BUDGETS,
         gaps=_stage_gaps,
         before_item=inquiry.before_item,
         before_handoff=inquiry.before_handoff,
-        guards=[*GUARDS, frozen_after_selection, select_after_data],
+        guards=[*GUARDS, frozen_after_selection],
         activity_types=[CARD_PROGRESS, SEARCH_PROGRESS, SCREEN_PROGRESS, APPRAISE_PROGRESS],
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,

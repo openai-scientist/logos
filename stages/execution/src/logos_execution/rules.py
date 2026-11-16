@@ -217,6 +217,8 @@ _TARMOS_SOURCE = "https://arxiv.org/abs/2004.14066; doi:10.1136/bmj.b2393"
 _DEVIATIONS = "Preregistration deviations table (Willroth and Atherton 2024), adapted"
 _STROBE = "STROBE statement, item 19 on limitations (von Elm et al. 2007), adapted"
 _STROBE_SOURCE = "doi:10.1371/journal.pmed.0040296"
+_TEACH_BACK = "Teach-back (Schillinger et al. 2003), adapted from patient communication"
+_TEACH_BACK_SOURCE = "doi:10.1001/archinte.163.1.83"
 _OVB = "Making sense of sensitivity (Cinelli and Hazlett 2020), robustness value and bounds"
 _OVB_SOURCE = "doi:10.1111/rssb.12348"
 _IDENTIFICATION_PROOF = "stages/execution/tests/report/test_report_identification.py::"
@@ -933,6 +935,35 @@ METHOD_CARDS = (
         roadmap="interpretation",
         consumers=("logos_execution.report.result_package:build_package",),
     ),
+    # Schillinger et al. describe teach-back as a check that the person understood, by asking them
+    # to say it back in their own words; they give no shall, must or should for a research claim,
+    # so the levels are assigned by us. "Adapted" here: the researcher says back what the result
+    # shows and what it does not, and the sentence is the condition of the final claim.
+    MethodCard(
+        "claim_acceptance",
+        _TEACH_BACK,
+        _TEACH_BACK_SOURCE,
+        (
+            # (level assigned) A final claim that no researcher owns is a claim of the machine.
+            Requirement(
+                "A final claim is accepted by the researcher, with one sentence of their own "
+                "words; no agent accepts it or writes the sentence.",
+                "must",
+                "check",
+                "tools.acceptance:_accept",
+            ),
+            Requirement(
+                "The sentence is read for whether the researcher understood the result.",
+                "should",
+                "different",
+                "Code stores the sentence and who wrote it and does not read it. The agent and "
+                "the researcher read the result together after the unseal, and the sentence "
+                "stays as the researcher wrote it.",
+            ),
+        ),
+        roadmap="interpretation",
+        consumers=("logos_execution.report.result_package:build_package",),
+    ),
 )
 
 
@@ -1002,4 +1033,7 @@ BOUNDARIES = (
     Boundary("envelope_log", "derive", "workspace:log_event"),
     Boundary("next_step", "derive", "report.bundle:_next_step"),
     Boundary("ended_blind", "derive", "prelude:prelude_blind_end"),
+    # The sentence is the researcher's: code stores the words the researcher typed with their
+    # approval and refuses an approval no researcher gave.
+    Boundary("claim_acceptances", "check", "tools.acceptance:_accept"),
 )

@@ -537,12 +537,19 @@ contract, the tools and the system prompt).
 | `screening` | `evidence/screening.py` | a first screener per record, a second one near the threshold and on a sample, Cohen's kappa from code, a fixed set of exclusion reasons |
 | `cards`, `appraisal` | `evidence/cards.py`, `evidence/appraisal.py` | abstract-level evidence cards (quotes and effect numbers checked against the abstract) and an appraisal of each card |
 | `evidence_map` | `evidence/evidence_map.py` | exposure by outcome cells with study counts, gaps and testability, built by code |
-| `hypotheses`, `selected_set` | `hypotheses.py` | each hypothesis sits on one cell and cites its cards; code sets the id, claim key, contribution type and prior effect range, and the hand-off keeps the id (`HypothesisEntry.id`) so a later stage names the hypothesis the same way; `check_prior_art` marks a hypothesis a replication and removes nothing; with a dataset, a column a confirmed order of the timeline places after the outcome is never a covariate, and `dictionary_columns` gives the agent the whole column list in one call; the pool and the selection each hold at least `hypotheses_min` hypotheses on distinct exposure-outcome pairs (fewer when the dictionary offers fewer testable pairs; an unmet floor is a gap); `select_set` picks distinct claims and one primary, and the researcher may be asked to approve it (the pinned `hypothesis.select_set` question) |
+| `hypotheses`, `selected_set` | `hypotheses.py` | each hypothesis sits on one cell and cites its cards; code sets the id, claim key, contribution type and prior effect range, and the hand-off keeps the id (`HypothesisEntry.id`) so a later stage names the hypothesis the same way; `check_prior_art` marks a hypothesis a replication and removes nothing; with a dataset, a column a confirmed order of the timeline places after the outcome is never a covariate, and `dictionary_columns` gives the agent the whole column list in one call; the selection holds at least `hypotheses_min` hypotheses on distinct exposure-outcome pairs (fewer when the pool or the dictionary offers fewer); the pool is only asked for two (`hypotheses_min` is a suggestion for it, and a pool with fewer pairs is green with the gap `fewer pairs than suggested`); code stores no hypothesis from the exploration scan: its pairs that clear the false discovery rate are candidates the agent may propose by `scan_rank` (origin `data`), and the question that asks for the set lists the ones nobody proposed; `select_set` picks distinct claims and one primary, and the researcher may be asked to approve it (the pinned `hypothesis.select_set` question) |
 
 A dataset snapshot (`dataset.snapshot/v1`, optional) lets the protocol and the hypotheses name
-columns of its dictionary. A snapshot that is `not_fit` with an empty split (the dataset stage ended
-before it decided one; a split of kind `none` is a decision and goes on) fails the run at the
-first read with `SNAPSHOT_WITHOUT_SPLIT`, before any model call.
+columns of its dictionary. A snapshot with an empty split (the dataset stage stated none, as for a
+small table) is a valid table with no exploration part: the run goes on, scans no row, and records
+the gap `no_exploration_rows` once; only a snapshot that cannot be read fails the run at the first
+read, with `INVALID_PARAMS`. The stage declares `BUDGETS` (1500 s for the stage, 120 s for a call,
+300 s for a task) and enforces them while `enforce_budgets` is on: past the stage limit no task
+starts, the items of the literature review still red are gaps that name the time limit, and the
+run hands over. A contract item may name a call for that moment (`ContractItem.at_time_limit`):
+the loop makes it once, before the red items become gaps. The selection of hypotheses names one, so
+a stage that ends on time with a hypothesis still asks the researcher `hypothesis.select_set` on
+the evidence held, with the scan candidates listed; an away researcher gets the hand-over of code.
 `dataset.brief/v2` and the data card are read for the domains and the
 dataset rule of the question. Outputs: `hypothesis.hypotheses/v2` (primary, `hypotheses.json`),
 `hypothesis.evidence/v1` (`evidence.json`), `hypothesis.literature_base/v1`
@@ -803,8 +810,26 @@ same owner already unsealed on the same dataset file carries `not_fresh` (the cl
 count and the run ids), from the `prior_unseals` the Platform sends (see
 [The project record](#the-project-record)).
 
+**The final claim.** After the interpretation, the item `claim_acceptance` has code ask the
+researcher, once for each main hypothesis, to accept its final claim (`accept_claim`, action
+`execution.accept_claim`, pinned at every preset). The question shows the claim, the verdict and
+the assessment, and the researcher approves with one sentence of their own words that says what
+the result shows and what it does not (the teach-back, stored beside the claim; the engine hands
+the tool the words of the one who approved, `logos_engine.harness.answer_text`). Code never
+writes or grades the sentence, and an approval that no researcher gave, or that has no sentence,
+accepts nothing. The bundle holds `claim_acceptances` (`hypothesis_id`, `accepted`, `teach_back`,
+`by`, `at`) and the result package carries, for each hypothesis, `assessment`, `second_path` and
+`claim_acceptance`. A researcher who is away leaves the gap `ready_to_accept_claim`; the verdicts
+and the assessments stand as code computed them. Every locked program (main, fork,
+validation) has one verdict row with its run status in the bundle: a program with no verdict is a
+row `not_computed` with the code `not_posted` and the reason the workspace holds
+(`report/assessment.py:unposted_rows`). Every interval of `results.md` and the student report
+carries its level (`report/render.py:interval_text`), and a verdict whose alpha or adjusted p
+differs from the level of the intervals says which it read (`verdict_level_note`).
+
 **Contract items**: `lock`, `rehearsal`, `dry_run`, `confirmatory`, `robustness`, `unseal`,
-`verdicts`, `replication`, `exploration`, `packaging`, `replicator`. An item the Engineer cannot
+`verdicts`, `replication`, `exploration`, `packaging`, `replicator`, `interpretation`,
+`claim_acceptance`. An item the Engineer cannot
 repair (a failed lock check or rehearsal) ends the run on its best output with the gap recorded.
 
 **Outputs**: `evidence_bundle.json` (`execution.bundle/v1`, primary: results, verdicts, grades,

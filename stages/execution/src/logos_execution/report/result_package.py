@@ -30,6 +30,7 @@ from logos_tables.split import split_seed
 from logos_execution import handoff
 from logos_execution.data.tables import column_facts, primary_source
 from logos_execution.programs import MAIN, slots
+from logos_execution.report.assessment import second_path_unproven
 from logos_execution.report.claims import data_limits, held_claim_of
 from logos_execution.report.contribution import contribution, contribution_findings, differences
 from logos_execution.report.flags import ROBUSTNESS_FLAGS, words_of
@@ -898,6 +899,10 @@ def result_package(
     verdicts: list[dict[str, Any]] = []
     flags: list[dict[str, Any]] = []
     estimates = {r["experiment_id"]: r for r in bundle.confirmatory_results}
+    acceptances = {
+        a.hypothesis_id: a.model_dump(mode="json", exclude={"hypothesis_id"})
+        for a in bundle.claim_acceptances
+    }
     rules = {h["id"]: h.get("decision_rule") for h in plan.hypotheses}
     by_id = {h["id"]: h for h in plan.hypotheses}
     for v in bundle.verdicts:
@@ -922,6 +927,20 @@ def result_package(
         }
         if v.get("identification"):  # absent on a bundle judged before identification existed
             entry["identification"] = v["identification"]
+        # What the writing stage needs to see beside the verdict: the layers code reached and the
+        # researcher's act. A claim that one computation alone produced is not confirmed, so the
+        # assessment says inconclusive though the verdict word may still be supported.
+        if found := v.get("assessment"):
+            entry["assessment"] = {k: found[k] for k in ("value", "codes", "reason")}
+        second = _second_path_of(estimates.get(v["experiment_id"]))
+        if second is not None:
+            entry["second_path"] = second
+        entry["claim_acceptance"] = acceptances.get(hid) or {
+            "accepted": False,
+            "teach_back": None,
+            "by": None,
+            "at": None,
+        }
         shown_estimate = (estimates.get(v["experiment_id"]) or {}).get("estimate")
         # absent when the plan hypothesis carries no prior-art summary
         lines = differences(
@@ -1122,6 +1141,19 @@ def result_package(
         package, plan.model_dump(mode="json"), snapshot.model_dump(mode="json")
     )
     return _finish(ExperimentResultPackage.model_validate(package))
+
+
+def _second_path_of(result: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The state of the second computation of a main result, as the package states it: ``equal``,
+    ``differs`` or ``unproven`` with the reason it did not run. None for a result with no
+    estimate: nothing was computed twice."""
+    if result is None or result.get("estimate") is None:
+        return None
+    found = result.get("second_path") or {}
+    status = found.get("status")
+    if status in ("equal", "differs"):
+        return {"status": status, "reason": None}
+    return {"status": "unproven", "reason": second_path_unproven(result)}
 
 
 def _failure(

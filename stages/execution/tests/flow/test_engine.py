@@ -26,6 +26,10 @@ from logos_execution.tools.interpret import SYSTEM_PROMPT as INTERPRETER
 from tests.support import world
 
 POLICY = {"presets": {"execution": "autopilot"}, "presence": "present"}
+#: The words of the question that asks the researcher to accept a final claim, and the sentence the
+#: scripted researcher types with the approval.
+ACCEPT_WORDS = "Accept the final claim of"
+TEACH_BACK = "It shows how the two columns go together here, and it does not show a cause."
 ESTIMATE_KEYS = {"value", "ci_low", "ci_high", "p_value", "estimate"}
 #: The objects that exist only after the unseal, or that hold the design's own twin estimates.
 AFTER_THE_UNSEAL = {
@@ -178,7 +182,10 @@ async def drive(
             gate = state["open_gate"]
             if asked is not None:
                 asked.append(gate["prompt"])
-            reply = await h.answer(run, gate["gate_id"], action="answer", option_id=answer)
+            said = TEACH_BACK if ACCEPT_WORDS in gate["prompt"] and answer == "approve" else None
+            reply = await h.answer(
+                run, gate["gate_id"], action="answer", option_id=answer, text=said
+            )
             assert reply.status_code == 200, reply.text
         await asyncio.sleep(0.02)
     else:
@@ -198,9 +205,13 @@ def last_states(h: EngineHarness) -> dict[str, str]:
 
 async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
     h, model, made = await start(tmp_path)
+    asked: list[str] = []
     async with h:
-        state = await drive(h, made)
+        state = await drive(h, made, asked=asked)
         assert state["phase"] == "published", state
+        # each main claim got its own question for the researcher
+        for hid in ("H1", "H2"):
+            assert [a for a in asked if f"{ACCEPT_WORDS} {hid}:" in a], (hid, asked)
         # five programs and the two missing-data sensitivity analyses reached the envelope
         # before the agent did anything
         assert set(h.platform.envelope) == {
@@ -216,7 +227,7 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         assert len(h.platform.unseal_log) == 1
         assert h.platform.unseal_log[0].approved_by == "user"
         states = last_states(h)
-        assert len(states) == 12 and set(states.values()) == {"green"}, states
+        assert len(states) == 13 and set(states.values()) == {"green"}, states
         files = uploaded(h)
         # the skeptic's review reaches the Platform too
         assert set(files) == {
@@ -243,6 +254,13 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         assert candidate.confirmation_tier.value == "replicated"
         assert bundle.tried_ledger[0]["surprise"] is True
         assert bundle.replicator_report["all_equal"] is True
+        # the researcher accepted each main claim with the sentence they typed
+        assert {
+            (a.hypothesis_id, a.teach_back, a.by, a.accepted) for a in bundle.claim_acceptances
+        } == {
+            ("H1", TEACH_BACK, "user", True),
+            ("H2", TEACH_BACK, "user", True),
+        }
         envelope_hashes = {k: v.result_sha256 for k, v in h.platform.envelope.items()}
         assert bundle.replication_package["envelope_result_sha256"] == envelope_hashes
         records = EvidenceRecords.model_validate(json.loads(files["records.json"][1]))

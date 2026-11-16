@@ -107,6 +107,16 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="The reserve rows are used up by this test, and the run may redesign only as often "
         "as the settings allow. A weak design cannot be tried again on fresh rows.",
     ),
+    "execution.accept_claim": Checkpoint(
+        decides="Accept the final claim of a hypothesis, in a sentence of your own.",
+        why="The result is open and read. Only you can say that you understand what it shows and "
+        "what it does not, so the claim is not final until you accept it.",
+        if_approved="Code stores your sentence beside the claim, with your name as the one who "
+        "accepted it. It changes no verdict, grade or assessment.",
+        risk="A claim you accept is recorded as yours. If you do not accept it, the run still "
+        "ends and the report shows the claim as open.",
+        header="Final claim",
+    ),
     "execution.deviate": Checkpoint(
         decides="Record a departure from the locked plan.",
         why="A plan that changes silently cannot be trusted. A recorded departure keeps the "

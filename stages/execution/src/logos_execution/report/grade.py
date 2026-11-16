@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from logos_analysis.registry.core import CI_LEVEL
+
 from logos_execution.report.claims import FailedMust
 from logos_execution.report.flags import FLAGS
 
@@ -125,8 +127,8 @@ def imprecision_reason(estimate: Mapping[str, Any], sesoi: float) -> str | None:
     if not (low < sesoi < high or low < -sesoi < high):
         return None
     return (
-        f"imprecise: the interval [{low:.3g}, {high:.3g}] crosses the margin {sesoi:.3g}, so the "
-        "data do not settle whether the difference reaches it"
+        f"imprecise: the {CI_LEVEL:.0%} interval [{low:.3g}, {high:.3g}] crosses the margin "
+        f"{sesoi:.3g}, so the data do not settle whether the difference reaches it"
     )
 
 

@@ -24,7 +24,7 @@ from logos_execution import names, programs, screening, table_one
 from logos_execution.data import tables
 from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.redesign import KIND as REDESIGN_KIND
-from logos_execution.report.assessment import with_layers
+from logos_execution.report.assessment import unposted_rows, with_layers
 from logos_execution.report.bundle import build_bundle as assemble_bundle
 from logos_execution.report.figures import figure_data
 from logos_execution.report.grade import grade
@@ -237,13 +237,27 @@ def unconfirmed_of(ws: Workspace) -> tuple[list[Unconfirmed], dict[str, dict[str
 def layered_verdicts(ws: Workspace) -> list[dict[str, Any]]:
     """The verdicts with the run status of each program and the assessment of each claim, as the
     workspace holds them now (see ``report.assessment.with_layers``)."""
-    return with_layers(
-        plan_of(ws),
-        listing(ws, "verdicts"),
-        all_results(ws),
-        listing(ws, "deviations"),
-        ws.get("blind_end") or [],
-    )
+    plan, verdicts = plan_of(ws), listing(ws, "verdicts")
+    deviations, blind_end = listing(ws, "deviations"), ws.get("blind_end") or []
+    layered = with_layers(plan, verdicts, all_results(ws), deviations, blind_end)
+    return [*layered, *unposted_rows(plan, verdicts, deviations, blind_end, _unposted_reasons(ws))]
+
+
+def _unposted_reasons(ws: Workspace) -> dict[str, str]:
+    """Why a program of the plan has no result: the error of its envelope entry, why it was not
+    derived, or that it was not posted."""
+    envelope, skipped = mapping(ws, "envelope"), mapping(ws, "skipped").get("envelope")
+    replication = mapping(ws, "replication")
+    found: dict[str, str] = {}
+    for slot in programs.slots(plan_of(ws)):
+        entry = envelope.get(slot.entry_id) or {}
+        found[slot.entry_id] = str(
+            entry.get("error") or entry.get("not_derived") or skipped or "it was not posted"
+        )
+    for hid, entry in replication.items():
+        if entry.get("reason"):
+            found[f"{hid}-validation"] = str(entry["reason"])
+    return found
 
 
 def build_bundle(ws: Workspace) -> EvidenceBundle:
@@ -272,6 +286,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         candidates=found,
         post_hoc=listing(ws, "post_hoc"),
         screen=screening.summary(ws),
+        claim_acceptances=listing(ws, "claim_acceptances"),
     )
     if ws.get("blind_end"):
         return bundle.model_copy(

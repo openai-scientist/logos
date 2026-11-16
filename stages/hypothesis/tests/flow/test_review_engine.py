@@ -16,11 +16,14 @@ from logos_contract.artifacts import StageStory
 from logos_contract.artifacts.hypothesis import EvidenceArtifact, HypothesesArtifact
 from logos_contract.handoff import HypothesisSet, LiteratureBase
 from logos_engine.agent import Reply, ToolCall, Usage
+from logos_engine.harness import Budgets, CheckResult
+from logos_engine.harness.clock import StageClock
+from logos_engine.harness.loop import TIME_LIMIT
 from logos_engine.quotes import normalise_quote
 from logos_engine.testing import EngineHarness, RepairScript
 from logos_engine.testing.backoff import Backoff
 
-from logos_hypothesis import engine, exploration
+from logos_hypothesis import engine, exploration, hypotheses
 from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.models import EvidenceMap, Prisma
 from logos_hypothesis.evidence.protocol import ACCEPT_PROTOCOL, DRAFT_PROTOCOL, FROZEN
@@ -733,7 +736,7 @@ async def test_candidates_are_reviewed_before_the_question_and_a_blocking_findin
         )  # the final review step does not read the same version again
 
 
-async def test_a_pool_below_the_floor_ends_as_a_gap_when_the_agent_cannot_repair_it(
+async def test_a_pool_below_the_suggestion_is_green_with_a_gap_and_the_agent_is_asked_for_no_more(
     tmp_path, monkeypatch
 ):
     wide = {
@@ -766,7 +769,6 @@ async def test_a_pool_below_the_floor_ends_as_a_gap_when_the_agent_cannot_repair
         [
             [("propose_hypothesis", H1)],
             [("propose_hypothesis", H2)],
-            [("cannot_repair", {"reason": "the question names remote work and two outcomes"})],
         ],
     )
     left = [{"target": "Remote work x Country of work", "reason": "the question does not ask"}]
@@ -780,8 +782,11 @@ async def test_a_pool_below_the_floor_ends_as_a_gap_when_the_agent_cannot_repair
         await run_light(h, ["G1", "G2", "G3"])
         files = uploaded(h)
         gaps = files["hypotheses.json"][0].metadata["gaps"]
-        assert gaps == ["hypotheses: the question names remote work and two outcomes"]
-        assert last_states(h)["hypotheses"] == "needs_you"
+        assert gaps == [
+            "fewer pairs than suggested: the hypotheses cover 2 distinct exposure-outcome pairs "
+            "and hypotheses_min suggests 4 (the dictionary offers 3)"
+        ]
+        assert last_states(h)["hypotheses"] == "green"
         selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
         assert len(selected.hypotheses) == 2
 
@@ -837,9 +842,20 @@ async def test_a_hypothesis_whose_only_quote_contradicts_it_is_not_a_replication
     assert first.prior_effect_range is None
 
 
-async def test_a_scan_of_the_exploration_rows_reaches_the_set_with_its_trace(tmp_path, monkeypatch):
-    """Code reads the exploration rows in the prelude and, once the agent has proposed, writes the
-    pair that clears the rate and no proposal claims as a hypothesis with origin data."""
+# The agent proposes the candidate of rank 1 of the scan below: pay goes with satisfaction.
+DATA_CANDIDATE = {
+    **hypothesis("Higher pay goes with higher satisfaction.", "satisfaction", [], "JobSat"),
+    "exposure": "pay",
+    "variables": {"exposure": ["ConvertedCompYearly"], "outcome": ["JobSat"], "covariates": []},
+    "card_ids": [],
+    "confounders": [{"name": "organisation size", "card_ids": [card_id(TITLES[0])]}],
+    "scan_rank": 1,
+}
+
+
+def scanned_snapshot(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The fixture snapshot with rows set aside for exploration, and a scan whose one pair that
+    clears the rate is pay -> satisfaction; the arguments of each scan the run asks for are kept."""
     with_exploration = assessed_snapshot()
     with_exploration["split"]["fractions"] = {
         "exploration": 0.3,
@@ -866,7 +882,18 @@ async def test_a_scan_of_the_exploration_rows_reaches_the_set_with_its_trace(tmp
         return {"exposure_scan": {"tests": tests, "skipped": 0, "n_rows": 900}}
 
     monkeypatch.setattr(exploration, "_answer", answer)
-    monkeypatch.setitem(SCRIPT, "hypotheses", [[("propose_hypothesis", h)] for h in (H1, H2)])
+    return asked
+
+
+async def test_a_candidate_of_the_scan_the_agent_proposes_reaches_the_set_with_its_trace(
+    tmp_path, monkeypatch
+):
+    """Code reads the exploration rows in the prelude and stores nothing from them; the agent
+    proposes the pair that clears the rate, and the hypothesis carries origin data and its trace."""
+    asked = scanned_snapshot(monkeypatch)
+    monkeypatch.setitem(
+        SCRIPT, "hypotheses", [[("propose_hypothesis", h)] for h in (H1, H2, DATA_CANDIDATE)]
+    )
     selection = {"ids": ["H1", "H2", "H3"], "primary": "H2"}
     monkeypatch.setitem(SCRIPT, "selected_set", [[("select_set", selection)]])
     h, _ = await start(tmp_path)
@@ -885,6 +912,25 @@ async def test_a_scan_of_the_exploration_rows_reaches_the_set_with_its_trace(tmp
         assert first.prior_effect_range is None
         published = HypothesesArtifact.model_validate(files["hypotheses.json"][1])
         assert [h.origin for h in published.hypotheses].count("data") == 1
+
+
+async def test_a_candidate_the_agent_leaves_out_is_no_hypothesis_but_the_question_lists_it(
+    tmp_path, monkeypatch
+):
+    """The control of the test above: the agent proposes H1 and H2 only, so no hypothesis has
+    origin data, and the question that asks for the set names the pair the scan found."""
+    scanned_snapshot(monkeypatch)
+    h, _ = await start(tmp_path)
+    async with h:
+        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
+        gate = await selection_gate(h, run)
+        assert "data candidate, rank 1: ConvertedCompYearly -> JobSat" in gate["prompt"]
+        answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
+        assert answered.status_code == 200, answered.text
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        stored = HypothesisSet.model_validate(uploaded(h)["hypothesis_set.json"][1]).hypotheses
+    assert [x.origin.value for x in stored] == ["literature", "literature"]
 
 
 async def test_a_hypothesis_keeps_the_range_of_the_quote_that_supports_it(tmp_path, monkeypatch):
@@ -1317,3 +1363,131 @@ async def test_a_run_with_one_model_role_switched_off_still_ends_with_artifacts_
         assert "hypothesis_set.json" not in files
     else:
         assert HypothesisSet.model_validate(files["hypothesis_set.json"][1]).hypotheses
+
+
+async def test_a_snapshot_with_no_split_reaches_the_handoff_with_one_no_exploration_rows_gap(
+    tmp_path, monkeypatch
+):
+    """The dataset stage stated no split, as it does for a small table: the run goes on as a table
+    with no exploration part, reads no row, and says so once."""
+    unsplit = assessed_snapshot()
+    unsplit["split"] = {}
+    monkeypatch.setitem(globals(), "assessed_snapshot", lambda: unsplit)
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        files = uploaded(h)
+        gaps = files["hypotheses.json"][0].metadata["gaps"]
+        assert [g for g in gaps if "no_exploration_rows" in g] == [exploration.NO_EXPLORATION_GAP]
+        assert "hypothesis_set.json" in files
+        assert not [g for g in gaps if "SNAPSHOT_WITHOUT_SPLIT" in g]
+
+
+async def test_a_stage_past_its_time_limit_ends_on_its_best_output_and_names_the_limit(
+    tmp_path, monkeypatch
+):
+    """With no active time left no repair task starts: the red items stay gaps that say the time
+    limit ended them, and the run still hands over."""
+    monkeypatch.setattr(engine, "BUDGETS", Budgets(stage_s=0, call_s=120, task_s=300))
+    h, model = await start(tmp_path)
+    async with h:
+        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
+        first = (await h.wait_phase(run, "awaiting_researcher", timeout=60))["open_gate"]
+        assert CLAIM_QUESTION in first["prompt"]
+        answered = await h.answer(run, first["gate_id"], action="answer", option_id="skip")
+        assert answered.status_code == 200, answered.text
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
+    assert any(TIME_LIMIT.format(seconds=0) in g for g in gaps), gaps
+    assert model.repair is None  # no repair task ever started
+
+
+def time_runs_out_after_two_hypotheses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stage limit is reached once the agent has stored its second hypothesis, with the
+    literature review red again: the stage ends on time with a pool, a review that is not
+    settled, and so no call of code that would ask for the set."""
+    spent = {"time": False}
+    stored = hypotheses.record_hypothesis
+
+    def record(ws: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        made = stored(ws, *args, **kwargs)
+        spent["time"] = len(ws.get("hypotheses") or []) >= 2
+        return made
+
+    def red_after(item: Any) -> Any:
+        if item.key != "appraisal":
+            return item
+        return dataclasses.replace(
+            item,
+            check=lambda ws: (
+                CheckResult(False, "the quality rating is not finished")
+                if spent["time"]
+                else item.check(ws)
+            ),
+        )
+
+    monkeypatch.setattr(hypotheses, "record_hypothesis", record)
+    monkeypatch.setattr(
+        StageClock, "over", lambda _self, limit: limit is not None and spent["time"]
+    )
+    monkeypatch.setattr(engine, "CONTRACT", [red_after(i) for i in engine.CONTRACT])
+
+
+async def test_a_stage_that_ends_on_time_with_two_hypotheses_still_asks_for_the_set(
+    tmp_path, monkeypatch
+):
+    """The time limit ends the repairs, not the researcher's choice: the question that asks for the
+    set is put once, on the evidence held, with the pair the exploration scan found listed."""
+    scanned_snapshot(monkeypatch)
+    time_runs_out_after_two_hypotheses(monkeypatch)
+    h, _ = await start(tmp_path)
+    async with h:
+        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
+        gate = await selection_gate(h, run)
+        assert "Selected (2)" in gate["prompt"]
+        assert "data candidate, rank 1: ConvertedCompYearly -> JobSat" in gate["prompt"]
+        answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
+        assert answered.status_code == 200, answered.text
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        files = uploaded(h)
+        chosen = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
+        gaps = files["hypotheses.json"][0].metadata["gaps"]
+        asked = h.platform.types().count("run.gate_opened")
+    assert [x.id for x in chosen.hypotheses] == ["H1", "H2"]
+    assert any(TIME_LIMIT.format(seconds=1500) in g for g in gaps), gaps
+    assert not any("handed over without a valid selection" in g for g in gaps), gaps
+    assert asked == 3  # the claim, the gaps, the set: the set was asked once
+
+
+async def test_a_stage_that_ends_on_time_for_an_away_researcher_hands_over_the_set_as_code_s(
+    tmp_path, monkeypatch
+):
+    """The control: nobody is there to choose, so the stage hands over every hypothesis and says
+    the set was handed over without a valid selection; no question opens."""
+    time_runs_out_after_two_hypotheses(monkeypatch)
+    # an away run takes only the top gap, so the second claim rests on a theory
+    theory = {**H2, "basis": "theory", "mechanism": "Remote work lets developers bargain for pay."}
+    monkeypatch.setitem(SCRIPT, "hypotheses", [[("propose_hypothesis", x)] for x in (H1, theory)])
+    h, _ = await start(tmp_path)
+    async with h:
+        run = await h.create("auto", inputs=create_inputs(h))
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        files = uploaded(h)
+        gaps = files["hypotheses.json"][0].metadata["gaps"]
+        chosen = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
+        assert h.platform.types().count("run.gate_opened") == 0
+    assert [x.id for x in chosen.hypotheses] == ["H1", "H2"]
+    assert any("handed over without a valid selection" in g for g in gaps), gaps
+    assert any(TIME_LIMIT.format(seconds=1500) in g for g in gaps), gaps
+
+
+async def test_a_stage_within_its_time_limit_has_no_time_limit_gap(tmp_path):
+    """The control of the test above: the deployed limit does not end the same run."""
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
+    assert not [g for g in gaps if "time limit" in g], gaps

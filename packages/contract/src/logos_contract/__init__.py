@@ -80,6 +80,7 @@ from .events import (
 from .handoff import (
     HANDOFF_SCHEMAS,
     AnalysisPlan,
+    ClaimAcceptance,
     ConfirmationTier,
     ContributionType,
     Coverage,
@@ -220,6 +221,7 @@ __all__ = [
     "Preset",
     "HANDOFF_SCHEMAS",
     "AnalysisPlan",
+    "ClaimAcceptance",
     "LaneCandidate",
     "Forecast",
     "ConfirmationTier",

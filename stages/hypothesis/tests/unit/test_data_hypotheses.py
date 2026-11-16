@@ -1,42 +1,36 @@
-"""A hypothesis from the exploration rows: code writes it with origin data, basis data and a trace
-to the logged scan, and it says so to the researcher."""
+"""A hypothesis from the exploration rows: code never stores one. The pairs that clear the rate are
+candidates the agent and the researcher read; a hypothesis the agent proposes on a candidate carries
+origin data, basis data and a trace to the logged scan, and it says so to the researcher."""
 
 import json
 from dataclasses import replace
 from typing import Any
 
 import pytest
-from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.handoff import ContributionType, HypothesisBasis, Origin
 from logos_contract.handoff_dataset import Timeline
 from logos_engine.harness import Actor, Workspace, bound_workspace
 from logos_engine.harness.contract import CheckResult
 
 from logos_hypothesis import engine, snapshot_view
-from logos_hypothesis.engine import CONTRACT
+from logos_hypothesis.engine import CONTRACT, build_harness
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, contribution_type
 from logos_hypothesis.evidence.rivals import distinguish
-from logos_hypothesis.exploration import (
-    RECORD_TOOL,
-    RECORDED,
-    data_call,
-    data_tools,
-    select_after_data,
-    statement,
-)
+from logos_hypothesis.exploration import candidates, direction, question_lines
 from logos_hypothesis.handoff import _entry
 from logos_hypothesis.hypotheses import (
     DATA,
     EXPLORATION_SCANS,
-    PROPOSE,
-    SELECT_SET,
+    SelectArgs,
     _cell,
     _chosen_line,
     check_hypotheses,
+    describe_selection,
+    record_hypothesis,
     trace_problems,
 )
 from logos_hypothesis.inquiry import confounders_from_rivals
-from logos_hypothesis.settings import HypothesisSettings
+from tests.unit.test_hypotheses import args
 from tests.unit.test_student_claim import workspace
 
 SCAN = {
@@ -66,10 +60,6 @@ def _test(exposure: str, outcome: str, rank: int, q: float, negative: bool = Fal
     }
 
 
-class _Ctx:
-    settings = HypothesisSettings()
-
-
 def columns() -> tuple[str, str, str]:
     """A column on a map cell with a card, a column off the map, and the outcome."""
     return "OrgSize", "Age", "JobSat"
@@ -81,10 +71,36 @@ def scanned(*tests: dict) -> Workspace:
     return ws
 
 
+#: The concept key of each column the tests propose on; a column that is on no concept is its own.
+KEYS = {"OrgSize": "size", "JobSat": "satisfaction"}
+
+
+def candidate_args(test: dict[str, Any], **over: Any) -> Any:
+    """The proposal of an agent on one candidate of the scan: its columns, its direction and its
+    rank. The exposure and outcome name the concepts of the protocol when a column sits on one."""
+    exposure, outcome = test["exposure"], test["outcome"]
+    return args(
+        statement=f"{exposure} goes with {outcome}.",
+        exposure=KEYS.get(exposure, exposure),
+        outcome=KEYS.get(outcome, outcome),
+        card_ids=[],
+        variables={"exposure": [exposure], "outcome": [outcome], "covariates": []},
+        prediction=direction(test),
+        confounders=[{"name": "a cause of both", "card_ids": ["c1"]}],
+        constructs=[],
+        **{"scan_rank": test["rank"], **over},
+    )
+
+
 def record(ws: Workspace) -> dict[str, Any]:
-    tool = next(ht.tool for ht in data_tools() if ht.tool.name == RECORD_TOOL)
-    with bound_workspace(ws):
-        return tool.run(_Ctx(), tool.args())  # type: ignore[arg-type]
+    """The agent proposes every candidate of the answered scan, in rank order."""
+    (scan,) = ws.get(EXPLORATION_SCANS)
+    ids = []
+    for test in candidates(scan):
+        made = record_hypothesis(ws, candidate_args(test))
+        assert "id" in made, made
+        ids.append(made["id"])
+    return {"ids": ids}
 
 
 def proposed(ws: Workspace, origin: str = "model", pair: str = "elsewhere") -> None:
@@ -96,53 +112,97 @@ def proposed(ws: Workspace, origin: str = "model", pair: str = "elsewhere") -> N
     )
 
 
-def test_the_scan_waits_for_the_agent_and_then_fills_only_the_pairs_still_free():
-    claimed, free, outcome = columns()
-    ws = scanned(_test(claimed, outcome, 1, 0.01), _test(free, outcome, 2, 0.02))
-    assert data_call(ws) is None  # nothing proposed yet
-    coded = scanned(_test(claimed, outcome, 1, 0.01))
-    proposed(coded, origin="student")
-    assert data_call(coded) is None  # a hypothesis code wrote is not the agent's proposal
-    alone = scanned(_test(claimed, outcome, 1, 0.01))
-    record(alone)
-    (on_claimed,) = alone.get("hypotheses")
-    proposed(ws, pair=on_claimed["pair_key"])
-    assert data_call(ws)[0] == RECORD_TOOL
-    assert len(record(ws)["ids"]) == 1
-    written = [h for h in ws.get("hypotheses") if h["origin"] == DATA]
-    assert [h["variables"]["exposure"] for h in written] == [[free]]
-    assert ws.get(RECORDED)["already_claimed"] == [on_claimed["pair_key"]]
+def without_confounders(ws: Workspace) -> None:
+    ws.put("hypotheses", [{**h, "confounders": []} for h in ws.get("hypotheses")], Actor.code)
 
 
-def test_a_selection_waits_until_code_has_stored_the_hypotheses_of_the_scan():
-    exposure, _, outcome = columns()
-    ws = scanned(_test(exposure, outcome, 1, 0.01))
-    proposed(ws)
-    select = ActionType(name=SELECT_SET, group=ActionGroup.object_drafting)
-    with bound_workspace(ws):
-        assert "not yet stored" in select_after_data(select, {"ids": ["H9"]})
-        assert select_after_data(PROPOSE, {}) is None
-    record(ws)
-    with bound_workspace(ws):
-        assert select_after_data(select, {"ids": ["H9"]}) is None
+def settle_the_review(monkeypatch) -> None:
+    settled = [
+        replace(item, check=lambda _ws: CheckResult(ok=True))
+        if item.outcome == engine.REVIEW
+        else item
+        for item in CONTRACT
+    ]
+    monkeypatch.setattr(engine, "CONTRACT", settled)
 
 
-def test_code_chooses_nothing_for_the_set_while_the_literature_review_can_still_change(
+def test_code_stores_no_hypothesis_from_the_scan_and_the_agent_has_no_tool_to_ask_for_one(
     monkeypatch,
 ):
     exposure, _, outcome = columns()
     ws = scanned(_test(exposure, outcome, 1, 0.01))
-    proposed(ws)
-    assert data_call(ws)[0] == RECORD_TOOL
-    review = [item for item in CONTRACT if item.outcome == engine.REVIEW]
-    assert any(not item.check(ws).ok for item in review)  # this workspace has no search log
-    assert engine._set_by_code(ws) is None
-    settled = [
-        replace(item, check=lambda _ws: CheckResult(ok=True)) if item in review else item
-        for item in CONTRACT
+    proposed(ws)  # the agent has proposed a hypothesis of its own, on another pair
+    settle_the_review(monkeypatch)
+    before = ws.get("hypotheses")
+    call = engine._set_by_code(ws)
+    assert call is None or call[0] != "record_data_hypotheses"
+    assert ws.get("hypotheses") == before  # nothing was stored, so no origin data exists
+    assert [h["origin"] for h in ws.get("hypotheses")] == ["model"]
+    names = {ht.tool.name for ht in build_harness().tools}
+    assert "record_data_hypotheses" not in names and "propose_hypothesis" in names  # the control
+
+
+def test_a_selection_is_not_held_back_for_a_scan_code_no_longer_stores():
+    guards = {getattr(g, "__name__", "") for g in build_harness().guards}
+    assert "select_after_data" not in guards and "select_guard" in guards  # the control
+
+
+def test_a_candidate_the_researcher_adds_with_its_rank_is_the_researcher_s():
+    exposure, _, outcome = columns()
+    for actor, origin in ((Actor.user, "user"), (Actor.agent, DATA)):  # the agent is the control
+        test = _test(exposure, outcome, 1, 0.01)
+        ws = scanned(test)
+        made = record_hypothesis(ws, candidate_args(test), actor)
+        assert "id" in made, made
+        (h,) = ws.get("hypotheses")
+        assert h["origin"] == origin
+
+
+def test_a_candidate_is_no_hypothesis_when_the_agent_proposes_its_pair_without_the_rank():
+    exposure, _, outcome = columns()
+    test = _test(exposure, outcome, 1, 0.01)
+    ws = scanned(test)
+    own = candidate_args(test, scan_rank=None, basis="theory", mechanism="Size shapes the job.")
+    made = record_hypothesis(ws, own)
+    assert "id" in made, made
+    (h,) = ws.get("hypotheses")
+    assert h["origin"] != DATA and h["basis"] != HypothesisBasis.data.value
+    assert "exploration" not in h and trace_problems(h, ws) == []
+
+
+def test_the_scan_gives_the_agent_the_candidates_with_a_rank_and_no_estimate():
+    exposure, _, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 2, 0.01), _test("Age", outcome, 3, 0.9))
+    (view,) = build_harness().agent_views[EXPLORATION_SCANS](ws, ws.get(EXPLORATION_SCANS))
+    assert view["candidates"] == [
+        {"exposure": exposure, "outcome": outcome, "direction": "> 0", "rank": 2}
     ]
-    monkeypatch.setattr(engine, "CONTRACT", settled)
-    assert engine._set_by_code(ws)[0] == RECORD_TOOL
+    assert "0.4321" not in json.dumps(view)
+
+
+def test_a_rank_that_is_no_candidate_is_refused_and_the_ranks_there_are_are_named():
+    exposure, age, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01), _test(age, outcome, 2, 0.9))
+    for rank in (2, 7):  # a pair over the rate, and a rank the scan never gave
+        refusal = record_hypothesis(ws, candidate_args(_test(exposure, outcome, rank, 0.01)))[
+            "error"
+        ]
+        assert "no candidate of the exploration scan" in refusal and "[1]" in refusal
+    assert ws.get("hypotheses") is None
+
+
+def test_a_candidate_proposed_on_other_columns_than_its_pair_is_refused():
+    exposure, age, outcome = columns()
+    ws = scanned(_test(exposure, outcome, 1, 0.01))
+    refusal = record_hypothesis(ws, candidate_args(_test(age, outcome, 1, 0.01)))["error"]
+    assert exposure in refusal and outcome in refusal and "rank 1" in refusal
+    assert ws.get("hypotheses") is None
+
+
+def test_a_rank_without_any_exploration_scan_is_refused():
+    ws = workspace()
+    refusal = record_hypothesis(ws, candidate_args(_test("OrgSize", "JobSat", 1, 0.01)))["error"]
+    assert "no exploration scan" in refusal
 
 
 def test_a_pair_that_clears_the_rate_becomes_a_hypothesis_with_its_trace():
@@ -155,9 +215,7 @@ def test_a_pair_that_clears_the_rate_becomes_a_hypothesis_with_its_trace():
     assert h["variables"]["exposure"] == [exposure]
     # the sentence has the shape an agent writes: population, concept labels, direction
     peco = ws.get("protocol")["peco"]
-    assert h["statement"].startswith(f"Among {peco['population'].strip()}, greater ")
-    assert f"({exposure})" in h["statement"] and "lower" in h["statement"]
-    assert f"({outcome})." in h["statement"] and "exploration" not in h["statement"]
+    assert peco["population"] and "exploration" not in h["statement"]  # the agent's own words
     assert h["exploration"] == {
         "scan_id": "scan-1",
         "op": "exposure_scan",
@@ -182,37 +240,26 @@ def test_no_estimate_of_the_exploration_rows_enters_a_hypothesis():
         assert number not in written
 
 
-def test_a_pair_over_the_rate_gives_no_call_and_the_log_keeps_it():
+def test_a_pair_over_the_rate_is_no_candidate_and_the_log_keeps_it():
     exposure, _, outcome = columns()
     ws = scanned(_test(exposure, outcome, 1, 0.5))
     proposed(ws)
-    assert data_call(ws) is None
+    assert candidates(ws.get(EXPLORATION_SCANS)[0]) == []
     assert [h["origin"] for h in ws.get("hypotheses")] == ["model"]
     assert len(ws.get(EXPLORATION_SCANS)[0]["tests"]) == 1
 
 
-def test_the_best_ranks_are_kept_up_to_the_cap_and_the_call_runs_once():
+def test_every_candidate_may_be_proposed_with_no_cap_and_a_pair_is_claimed_once():
     first, second, outcome = columns()
     ws = scanned(
         _test(first, outcome, 1, 0.01),
         _test(second, outcome, 2, 0.02),
-        _test("third", outcome, 3, 0.03),
+        _test("RemoteWork", outcome, 3, 0.03),
     )
-    assert HypothesisSettings().exploration_max_hypotheses == 2
-    assert record(ws) == {"ids": ["H1", "H2"]}
-    proposed(ws)
-    assert data_call(ws) is None
-    assert ws.get(RECORDED)["ids"] == ["H1", "H2"]
-
-
-def test_a_pair_a_hypothesis_already_claims_is_not_written_twice():
-    exposure, _, outcome = columns()
-    ws = scanned(_test(exposure, outcome, 1, 0.01))
-    record(ws)
-    ws.put(RECORDED, None, Actor.code)
-    assert record(ws) == {"ids": []}
-    assert len(ws.get("hypotheses")) == 1
-    assert ws.get(RECORDED)["already_claimed"] == [ws.get("hypotheses")[0]["pair_key"]]
+    assert record(ws) == {"ids": ["H1", "H2", "H3"]}
+    again = record_hypothesis(ws, candidate_args(_test(first, outcome, 1, 0.01)))
+    assert "already makes the claim" in again["error"]  # one claim for each pair
+    assert len(ws.get("hypotheses")) == 3
 
 
 def test_a_cell_with_prior_studies_labels_the_hypothesis_and_does_not_drop_it():
@@ -227,7 +274,7 @@ def test_a_cell_with_prior_studies_labels_the_hypothesis_and_does_not_drop_it():
     assert known["contribution_type"] == expected
     assert unknown["contribution_type"] == ContributionType.search_limited.value
     assert "H1:" not in check_hypotheses(ws).reason  # the label refuses nothing
-    assert known["known_gaps"] and "confounder" in known["known_gaps"][0]
+    assert known["confounders"] and unknown["confounders"]  # the agent named them
 
 
 @pytest.mark.parametrize(
@@ -299,7 +346,7 @@ def test_the_hand_off_carries_the_trace_and_the_data_origin():
     assert entry.exploration.args_digest == "d" * 64
 
 
-def test_the_student_claim_is_stored_before_the_scan_hypotheses():
+def test_the_student_claim_is_stored_first_and_a_selection_is_not_made_for_it_alone():
     exposure, _, outcome = columns()
     ws = scanned(_test(exposure, outcome, 1, 0.01))
     ws.put(
@@ -317,7 +364,7 @@ def test_the_student_claim_is_stored_before_the_scan_hypotheses():
     )
     items = {item.key: item for item in CONTRACT}
     assert items["hypotheses"].by_code(ws)[0] == "record_student_claim"
-    assert items["selected_set"].by_code(ws) is None  # the scan waits for the agent's proposal
+    assert items["selected_set"].by_code(ws) is None
 
 
 def _rival(kind: str, columns: list[str]) -> dict[str, Any]:
@@ -349,6 +396,7 @@ def test_the_question_does_not_call_a_confounder_missing_beside_a_rival_that_nam
     exposure, age, outcome = columns()
     ws = scanned(_test(exposure, outcome, 1, 0.01))
     record(ws)
+    without_confounders(ws)
     _with_covariate(ws, age)
     (h,) = ws.get("hypotheses")
     assert not h["confounders"]
@@ -369,6 +417,7 @@ def test_a_confounder_rival_on_a_column_of_the_claim_is_no_named_confounder():
     # even marked as a covariate, a column of the claim is no third variable
     for covariate in (age, exposure, outcome):
         _with_covariate(ws, covariate)
+    without_confounders(ws)
     (h,) = ws.get("hypotheses")
     base = [_rival("reverse_order", [exposure, outcome]), _rival("confounder", [])]
     for column in (exposure, outcome):
@@ -406,6 +455,7 @@ def test_the_rival_and_the_confounder_check_read_one_rule_of_the_column_role(rol
     exposure, age, outcome = columns()
     ws = scanned(_test(exposure, outcome, 1, 0.01))
     record(ws)
+    without_confounders(ws)
     _with_role(ws, age, role)
     (h,) = ws.get("hypotheses")
     rival = _rival("confounder", [age])
@@ -416,19 +466,11 @@ def test_the_rival_and_the_confounder_check_read_one_rule_of_the_column_role(rol
     assert ("name at least one confounder" not in line) is named
 
 
-def test_the_sentence_names_the_columns_and_says_differs_for_a_pair_with_no_direction():
-    assert statement(None, ("remote", "RemoteWork"), ("sat", "JobSat"), "!= 0") == (
-        "JobSat differs across the levels of RemoteWork."
-    )
-    assert statement(None, ("x", "Age"), ("sat", "JobSat"), "> 0") == (
-        "Greater Age goes with higher JobSat."
-    )
-
-
 def test_a_data_hypothesis_names_the_measured_columns_of_its_confounder_rivals():
     exposure, _, outcome = columns()
     ws = scanned(_test(exposure, outcome, 1, 0.01))
     record(ws)
+    without_confounders(ws)
     (h,) = ws.get("hypotheses")
     assert h["confounders"] == []
     rival = {"kind": "confounder", "columns": ["Age", outcome, "NoSuchColumn"]}
@@ -449,4 +491,19 @@ def test_a_pair_of_labels_becomes_a_hypothesis_that_its_outcome_differs_across_l
     assert record(ws) == {"ids": ["H1"]}
     (h,) = ws.get("hypotheses")
     assert h["prediction"] == "!= 0"
-    assert "differs across the levels of" in h["statement"] and "(RemoteWork)" in h["statement"]
+    assert h["origin"] == DATA and h["variables"]["exposure"] == ["RemoteWork"]
+
+
+def test_the_question_lists_the_candidates_no_selected_hypothesis_tests_with_their_data_label():
+    claimed, free, outcome = columns()
+    first = _test(claimed, outcome, 1, 0.01, negative=True)
+    ws = scanned(first, _test(free, outcome, 2, 0.02))
+    made = record_hypothesis(ws, candidate_args(first))
+    with bound_workspace(ws):
+        text = describe_selection(SelectArgs(ids=[made["id"]], primary=made["id"]))
+        none = " ".join(question_lines(ws, []))
+    assert f"data candidate, rank 2: {free} -> {outcome}; higher exposure, higher outcome" in text
+    assert "data candidate, rank 1" not in text  # a selected hypothesis tests it
+    # the control: with nothing selected both candidates are listed
+    assert "data candidate, rank 1" in none and "data candidate, rank 2" in none
+    assert "0.4321" not in text and "0.0123" not in text  # no estimate of the rows reaches it

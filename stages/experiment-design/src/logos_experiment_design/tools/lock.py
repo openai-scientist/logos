@@ -9,7 +9,7 @@ from typing import Any
 from logos_contract import Inputs
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, answered_text, current_workspace
+from logos_engine.harness import Actor, HarnessTool, Workspace, answer_text, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import covariates, items, programs
@@ -395,7 +395,7 @@ def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     if reason := lock_refusal(ws):
         return refuse(reason)
     if workbench.on(ws):
-        said = answered_text()
+        said = answer_text()
         if not said:
             return refuse(TEACH_BACK_MISSING)
         put(ws, "teach_back", {"text": said, "by": LOCKED_BY}, Actor.agent)

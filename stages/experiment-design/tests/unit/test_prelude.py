@@ -139,3 +139,18 @@ def test_the_contribution_type_and_the_prior_art_reach_the_plan_hypothesis_when_
     assert shown["prior_art_summary"] == summary
     assert shown["contribution_type"] == first["contribution_type"]
     assert "prior_art_summary" not in other and other["contribution_type"]
+
+
+def test_a_snapshot_with_an_empty_split_goes_through_the_prelude_as_a_run_with_no_split(tmp_path):
+    """The hypothesis stage hands on a snapshot whose dataset stage stated no split. The design
+    stage reads it as a table with only a confirmation part: it reads every row, no part is set
+    aside, and the prelude fails on nothing."""
+    from logos_experiment_design.workspace import split_kind
+
+    snapshot = world.snapshot_dict()
+    snapshot["split"] = {}
+    _, ws = world.world(tmp_path, snapshot=snapshot)
+    assert split_kind(ws) == "none"
+    split = ws.get("split")
+    assert split["fractions"] is None and split["mask_digest"] is None
+    assert [h["id"] for h in ws.get("hypotheses")] == ["H1", "H2", "H3"]

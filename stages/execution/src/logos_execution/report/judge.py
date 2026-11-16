@@ -13,6 +13,7 @@ from statistics import NormalDist
 from typing import Any
 
 from logos_analysis.multiplicity import holm
+from logos_analysis.registry.core import CI_LEVEL
 from logos_analysis.verdict import direction_of, facts, row_index, sign_fact, tost_p_value
 from logos_contract.artifacts import claim_id
 from logos_contract.handoff import AnalysisPlan
@@ -86,11 +87,20 @@ NO_COMPARISON = (
     "planned set stands."
 )
 
+#: The level of the second interval of an estimate (``ci90_low``, ``ci90_high``).
+_LEVEL_90 = 0.90
+
+
+def _level(level: float = CI_LEVEL) -> str:
+    """The level of an interval, as every sentence of the reports prints it: ``95% CI``."""
+    return f"{level:.0%} CI"
+
+
 #: A fork on another scale: the sentence code writes, as no margin can be named in it.
 OWN_SCALE = (
     "On its own scale ({metric}) this robustness check gives {value} with interval [{low}, "
-    "{high}] and p value {p}. The margin of the main program is on another scale, so only the p "
-    "value and the sign are read."
+    "{high}] ({level}) and p value {p}. The margin of the main program is on another scale, so "
+    "only the p value and the sign are read."
 )
 _AN_EFFECT = "an_effect"
 _NOT_SHOWN = "not_shown"
@@ -126,9 +136,11 @@ def _fill(
         if field == "estimate":
             return f"{estimate['value']:.3g}"
         if field == "interval":
-            return f"[{estimate['ci_low']:.3g}, {estimate['ci_high']:.3g}]"
+            return f"[{estimate['ci_low']:.3g}, {estimate['ci_high']:.3g}] ({_level()})"
         if field == "interval90":
-            return f"[{estimate['ci90_low']:.3g}, {estimate['ci90_high']:.3g}]"
+            return (
+                f"[{estimate['ci90_low']:.3g}, {estimate['ci90_high']:.3g}] ({_level(_LEVEL_90)})"
+            )
         if field == "p_value":
             return p_text(estimate["p_value"])
         return None
@@ -190,8 +202,8 @@ def _below_margin_clause(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -
     sesoi = rule["sesoi"]
     return (
         f" The estimate {estimate['value']:.3g} is smaller than the margin {sesoi:.3g}, and the "
-        f"interval [{estimate['ci_low']:.3g}, {estimate['ci_high']:.3g}] still holds sizes below "
-        "it: the data show a difference from zero, not that it reaches the margin."
+        f"{_level()} interval [{estimate['ci_low']:.3g}, {estimate['ci_high']:.3g}] still holds "
+        "sizes below it: the data show a difference from zero, not that it reaches the margin."
     )
 
 
@@ -464,6 +476,7 @@ def fork_verdict(
             value=f"{estimate['value']:.3g}",
             low=f"{estimate['ci_low']:.3g}",
             high=f"{estimate['ci_high']:.3g}",
+            level=_level(),
             p=p_text(estimate["p_value"]),
         )
     return verdict
@@ -563,7 +576,8 @@ def other_sign_forks(
 
 def _interval(estimate: Mapping[str, Any]) -> str:
     return (
-        f"{estimate['value']:.4g}, interval [{estimate['ci_low']:.4g}, {estimate['ci_high']:.4g}]"
+        f"{estimate['value']:.4g}, interval [{estimate['ci_low']:.4g}, {estimate['ci_high']:.4g}] "
+        f"({_level()})"
     )
 
 
