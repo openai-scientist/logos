@@ -54,7 +54,8 @@ never an estimate or a diagnostic), "branches" (the if-then branches that fired)
 "envelope" (one receipt per posted program, or an error), "deviations", "investigation" (the
 blind checks and the findings before the unseal), and after the unseal
 "unseal", "results", "verdicts", "flags", "grades", "evalues", "replication", "replicator",
-"screen", "ledger", "candidates", "redesigns", "post_hoc" and "interpretation". Read with
+"screen", "ledger", "candidates", "redesigns", "post_hoc", "interpretation" and
+"claim_acceptances". Read with
 read_object only what the item at hand needs; contract_status tells what is missing.
 
 Order of work:
@@ -158,6 +159,11 @@ Order of work:
   once the exploration is done; call it yourself only when code has not. The reference of an
   explanation names a record of its own hypothesis, and no explanation holds a number outside a
   mark of a fact. It changes no verdict, grade or tier.
+- accept_claim proposes that the researcher accepts the final claim of a main hypothesis, once the
+  interpretation is written. Code asks the question for each claim; the researcher approves with
+  one sentence of their own words that says what the result shows and what it does not. You never
+  write that sentence or accept for them. Without a researcher the claim stays open and the run
+  ends with it as a gap. It changes no verdict, grade or assessment.
 - Record every departure from the plan with deviate; the researcher approves it. Its text may
   hold no number except in a plan identifier such as H1: numbers come from code. The tools record
   a rerun for you.

@@ -19,7 +19,7 @@ def states(ws):
     return {row["key"]: row for row in peek(items.CONTRACT, ws)}
 
 
-def test_the_contract_has_twelve_items_in_order():
+def test_the_contract_has_thirteen_items_in_order():
     assert [i.key for i in items.CONTRACT] == [
         "lock",
         "rehearsal",
@@ -33,6 +33,7 @@ def test_the_contract_has_twelve_items_in_order():
         "packaging",
         "replicator",
         "interpretation",
+        "claim_acceptance",
     ]
 
 
@@ -101,8 +102,13 @@ def test_after_the_unseal_the_items_wait_for_the_exploration(w):
     ctx, ws = world.prepared(w)
     world.call(ctx, ws, "request_unseal")
     found = states(ws)
-    # the interpretation is red too, but it waits for the exploration and gets no task before it
-    assert [k for k, r in found.items() if r["state"] == "red"] == ["exploration", "interpretation"]
+    # the interpretation and the claim acceptance are red too, but they wait for the exploration
+    # and get no task before it
+    assert [k for k, r in found.items() if r["state"] == "red"] == [
+        "exploration",
+        "interpretation",
+        "claim_acceptance",
+    ]
     assert "at least 1 are needed; call explore" in found["exploration"]["reason"]
 
 

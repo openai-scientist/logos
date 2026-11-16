@@ -444,6 +444,20 @@ class LaneCandidate(ContractModel):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
+class ClaimAcceptance(ContractModel):
+    """The researcher's act on the final claim of one main hypothesis: the claim is accepted with
+    a sentence in their own words (the teach-back). Code stores the sentence and who gave it and
+    never grades it."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    hypothesis_id: str
+    accepted: bool
+    teach_back: str
+    #: ``user`` when the researcher answered, ``system`` when a reviewing agent did.
+    by: Literal["user", "system"]
+    at: str
+
+
 class EvidenceBundle(HandoffObject):
     confirmatory_results: list[dict[str, Any]] = Field(default_factory=list)
     verdicts: list[dict[str, Any]] = Field(default_factory=list)
@@ -460,6 +474,11 @@ class EvidenceBundle(HandoffObject):
     next_step: NextStepKind | None = None
     #: True when the stage ended before the unseal: the bundle holds no verdict and no result.
     ended_blind: bool = False
+    #: The final claims the researcher accepted, one per main hypothesis at most. Left out when
+    #: empty, so a bundle saved without them keeps the hash it had before the field existed.
+    claim_acceptances: list[ClaimAcceptance] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 class PaperPack(HandoffObject):

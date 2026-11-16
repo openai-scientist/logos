@@ -11,6 +11,10 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from logos_tables.dominance import HIGH, LOW
+
+#: The level of the percentile interval of a weight, as the answer of the table computes it.
+INTERVAL_LEVEL = f"{(HIGH - LOW) / 100:.0%}"
 #: The words that state a cause. A sentence about a dominance weight uses none of them.
 CAUSAL_WORDS = re.compile(
     r"\b(caus\w*|driv\w*|drov\w*|determin\w*|produc\w*|trigger\w*|influenc\w*|affect\w*|"
@@ -57,7 +61,7 @@ def dominance_text(result: Mapping[str, Any]) -> str:
     text = (
         f"The blocks together reach R squared {r2:.3g} on {result['n_rows']} exploration rows; "
         f"the unexplained share is {1 - r2:.3g}. The block with the largest weight is "
-        f"{top['name']} ({top['weight']:.3g}, interval [{top['ci_low']:.3g}, "
+        f"{top['name']} ({top['weight']:.3g}, {INTERVAL_LEVEL} interval [{top['ci_low']:.3g}, "
         f"{top['ci_high']:.3g}])."
     )
     for above, below in pairs:

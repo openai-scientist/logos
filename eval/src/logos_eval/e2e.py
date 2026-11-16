@@ -47,6 +47,14 @@ PI_NOT_DONE = ("queued", "sent", AWAITING_RESEARCHER)
 SELECT_SET = CATALOGUE["hypothesis.select_set"].name
 LOCK_PLAN = CATALOGUE["experiment_design.lock_plan"].name
 PRIOR_KNOWLEDGE = "have you already looked at this dataset"
+#: The opening words of the question that asks the researcher to accept the final claim of a
+#: hypothesis, and the sentence the script types as its teach-back. The script writes it, not a
+#: student, so the proof says so.
+ACCEPT_CLAIM_WORDS = "Accept the final claim of"
+SCRIPTED_TEACH_BACK = (
+    "The result is the estimate and the verdict the code printed; it shows how the two columns "
+    "go together in this table and it does not show that one causes the other."
+)
 #: The decision words of the question that asks for the student's claim, and its option to state.
 STATE_CLAIM_WORDS = "State the claim you want tested"
 STATE_CLAIM_OPTION = "state"
@@ -295,6 +303,11 @@ def decide(
     for pinned in (SELECT_SET, LOCK_PLAN):
         if pinned in prompt and "approve" in options:
             return {"action": "answer", "option_id": "approve"}, f"{pinned}: approve"
+    if ACCEPT_CLAIM_WORDS in prompt and "approve" in options:
+        return (
+            {"action": "answer", "option_id": "approve", "text": SCRIPTED_TEACH_BACK},
+            "accept claim: approve with a teach-back written by the script, not by a student",
+        )
     if PRIOR_KNOWLEDGE in prompt and "approve" in options:
         return {"action": "answer", "option_id": "approve"}, "prior knowledge: none seen"
     recommended = gate.get("default_option_id")
