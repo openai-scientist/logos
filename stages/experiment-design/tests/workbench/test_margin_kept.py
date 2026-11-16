@@ -119,3 +119,17 @@ def test_the_prelude_of_a_restarted_stage_run_uses_it_and_the_lock_question_name
     monkeypatch.setattr(world, "world", real)
     _, fresh, _ = _built(tmp_path / "fresh")
     assert "Your earlier answers" not in workbench_question_words(fresh, "my reading")
+
+
+def test_the_lock_question_puts_the_plan_first_and_names_the_agents_reading_as_its_own(tmp_path):
+    from logos_experiment_design.tools.lock import AGENT_READING, plan_words
+
+    _, ws, _ = _built(tmp_path)
+    with bound_workspace(ws):
+        words = workbench_question_words(ws, "It uses no covariate adjustment.")
+        plan = plan_words(ws)
+        assert words.startswith(plan)
+        assert words.index(AGENT_READING) > words.index(plan)
+        assert words.index("It uses no covariate adjustment.") > words.index(AGENT_READING)
+        # positive control: with no reading the label is not shown
+        assert AGENT_READING not in workbench_question_words(ws, "")

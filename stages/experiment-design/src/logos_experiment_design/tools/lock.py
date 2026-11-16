@@ -47,10 +47,15 @@ class LockArgs(BaseModel):
         default="",
         max_length=600,
         description="Workbench runs only: two or three plain sentences that read the design for "
-        "the researcher, with no digits. Shown at the top of the lock question.",
+        "the researcher, with no digits. Shown in the lock question under the plan, as your "
+        "reading.",
     )
 
 
+AGENT_READING = (
+    "How the agent reads this design, in its own words. Code did not check these sentences; "
+    "where they differ from the lines above, the lines above are the plan:"
+)
 TEACH_BACK_ASK = (
     "Before you approve, type one sentence in your own words that says what this design can tell "
     "and what it cannot. The lock records it with the plan."
@@ -368,13 +373,15 @@ def tried_lines(tried: list[dict[str, Any]] | None) -> list[str]:
 
 
 def workbench_question_words(ws: Workspace, explanation: str) -> str:
-    """The question of a workbench lock: the agent's reading, the design in words, the first
-    answers, what was not done before the lock, the risks the reviewer raised, and the request for
-    the teach-back sentence."""
+    """The question of a workbench lock: the design in words, as code reads the plan, then the
+    agent's reading under its own name (a sentence of the agent is not a fact of the plan), the
+    first answers, what was not done before the lock, the risks the reviewer raised, and the
+    request for the teach-back sentence."""
     gaps = [g["text"] for g in workbench.gaps_of(ws) if g["kind"] != workbench.REVIEW_FINDING_OPEN]
+    reading = explanation.strip()
     parts = [
-        explanation.strip(),
         plan_words(ws),
+        "\n".join([AGENT_READING, reading]) if reading else "",
         "\n".join(carried_lines(ws)),
         "\n".join(_first_answer_lines(ws)),
         "\n".join(["Not done before the lock:", *[f"- {g}" for g in gaps]]) if gaps else "",
