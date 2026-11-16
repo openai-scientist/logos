@@ -41,6 +41,7 @@ from logos_engine.harness import (
 from pydantic import BaseModel
 
 from logos_experiment_design import covariates
+from logos_experiment_design.earlier import earlier_timing, offered
 from logos_experiment_design.timing import (
     BEFORE,
     CHANGED,
@@ -166,7 +167,7 @@ def _order_pair(ws: Workspace, item: Ranked) -> tuple[str, str]:
     )
 
 
-def _order_row(ws: Workspace, item: Ranked) -> str:
+def _order_row(ws: Workspace, item: Ranked, earlier: str = "") -> str:
     """The line that asks the order of one exposure and outcome, with what each word means."""
     exposure, outcome = _order_pair(ws, item)
     return (
@@ -174,16 +175,23 @@ def _order_row(ws: Workspace, item: Ranked) -> str:
         f"{', '.join(item.hypotheses)}. {BEFORE}: {exposure} came first; {CHANGED}: {outcome} "
         f"could have changed {exposure}; {UNKNOWN}: you cannot say. If nobody confirms this "
         f"order, the claim stands as an association at most."
-        f"{_evidence(ws, exposure)}{_evidence(ws, outcome)}"
+        f"{_evidence(ws, exposure)}{_evidence(ws, outcome)}{earlier}"
     )
 
 
-def question_words(ws: Workspace, listed: list[Ranked], refusal: str = "") -> str:
+def question_words(
+    ws: Workspace,
+    listed: list[Ranked],
+    refusal: str = "",
+    earlier: dict[str, Any] | None = None,
+) -> str:
     """The one question over the listed columns, built by code from names only: it holds no
     estimate, p value or relation with an outcome. It is sealed: it states neither the
     dictionary's reading of a column nor the code default, so each answer is the researcher's
     own; the only hint is a proposed tier shown with its passage. ``refusal`` says why the last
-    answer was refused. The decision kind fixes that it is a domain question."""
+    answer was refused. ``earlier`` holds the researcher's own answers of earlier runs on the same
+    file, by column (``earlier.earlier_timing``): each is offered back to be answered again. The
+    decision kind fixes that it is a domain question."""
     kind = DECISION_KINDS["timing_label"]
     assert kind.domain, "only a domain decision is put to the researcher"
     rows = variables_of(ws)
@@ -191,13 +199,14 @@ def question_words(ws: Workspace, listed: list[Ranked], refusal: str = "") -> st
     plain = [item for item in listed if item.column not in orders]
     columns = []
     for item in listed:
+        again = offered((earlier or {}).get(item.column))
         if item.column in orders:
-            columns.append(_order_row(ws, item))
+            columns.append(_order_row(ws, item, again))
             continue
         meaning = (rows.get(item.column) or {}).get("meaning")
         columns.append(
             f"- {item.column}{f' ({meaning})' if meaning else ''}: a candidate for adjustment in "
-            f"{', '.join(item.hypotheses)}.{_evidence(ws, item.column)}"
+            f"{', '.join(item.hypotheses)}.{_evidence(ws, item.column)}{again}"
         )
     refused = f"Your last answer was refused: {refusal}.\n" if refusal else ""
     headline = f"Could {_exposures(ws, plain)} have changed each of these columns?"
@@ -271,13 +280,14 @@ def _ask(
     reason and the question put again; then every column reads ``unknown``."""
     names = [item.column for item in listed]
     refusal = ""
+    earlier = earlier_timing(ctx)
     for _ in range(REASKS + 1):
         # The lock waits for this question, so the limit on an agent's own questions never applies.
         # sealed: the recommendation (I don't know any, as in an auto run) stays hidden; each
         # label is compared afterwards with the agent's mark, the code default for the column
         ask = Ask(
             header="Timing",
-            text=question_words(ws, listed, refusal),
+            text=question_words(ws, listed, refusal, earlier),
             options=tuple(OPTIONS),
             recommended=DECLINE,
             why=WHY,

@@ -740,3 +740,19 @@ def test_e2e_waits_for_the_pi_before_it_accepts_a_stage_and_the_wait_has_a_limit
     first = next(i for i, c in enumerate(fake.calls) if c[0] == "POST" and "/accept" in c[1])
     polls = sum(1 for c in fake.calls[:first] if c[1].endswith("/pi"))
     assert (polls > 40) is waits
+
+
+def test_a_run_in_an_existing_project_creates_no_project_and_uploads_into_it(
+    tmp_path: Path,
+) -> None:
+    csv_path = tmp_path / "a.csv"
+    csv_path.write_text("a,b\n1,2\n", encoding="utf-8")
+    fake = FakePlatform()
+    e2e.start(signed_in(fake), e2e.Record(), env(), csv_path, e2e.Config(), "tag", None, "p1")
+    assert ("POST", "/projects") not in fake.calls
+    assert ("POST", "/projects/p1/datasets") in fake.calls
+    assert e2e.parse_args(["--file", "a.csv", "--out", "o", "--project", "p1"]).project == "p1"
+    # positive control: without it a new project is made
+    other = FakePlatform()
+    e2e.start(signed_in(other), e2e.Record(), env(), csv_path, e2e.Config(), "tag")
+    assert ("POST", "/projects") in other.calls

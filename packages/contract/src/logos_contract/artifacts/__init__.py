@@ -88,8 +88,10 @@ from .project import (
     PROJECT_VIEWS,
     ClaimVerdict,
     ClaimView,
+    EarlierAnswer,
     ProjectRecordView,
     ProjectViews,
+    RivalView,
     TriedCount,
 )
 from .signals import (
@@ -128,8 +130,10 @@ __all__ = [
     "PROJECT_VIEWS",
     "ClaimVerdict",
     "ClaimView",
+    "EarlierAnswer",
     "ProjectRecordView",
     "ProjectViews",
+    "RivalView",
     "TriedCount",
     "DATASET_BRIEF",
     "DATASET_DATA_CARD",

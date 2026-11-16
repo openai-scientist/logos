@@ -17,13 +17,27 @@ from typing import Any
 from logos_contract.artifacts import (
     ClaimVerdict,
     ClaimView,
+    EarlierAnswer,
     ProjectRecordView,
     ProjectViews,
+    RivalView,
     TriedCount,
 )
 
 #: Payload keys a view shows of every record.
-ALWAYS_SHOWN = ("stage_key", "status", "test_kind", "subgroups", "count", "gaps", "text")
+ALWAYS_SHOWN = (
+    "stage_key",
+    "status",
+    "test_kind",
+    "subgroups",
+    "count",
+    "gaps",
+    "text",
+    "topic",
+    "column",
+    "word",
+    "columns",
+)
 #: Payload keys a view shows only when the record's snapshot differs from the viewing run's.
 OTHER_SNAPSHOT_ONLY = ("verdict", "grade")
 
@@ -57,7 +71,7 @@ def made_on_this_snapshot(record: Any, viewer_snapshot: str | None) -> bool:
 
 def _clean(key: str, value: Any) -> bool:
     """Whether a payload value has the type its key allows (words, a count, lists of words)."""
-    if key in ("subgroups", "gaps"):
+    if key in ("subgroups", "gaps", "columns"):
         return isinstance(value, list) and all(isinstance(item, str) for item in value)
     if key == "count":
         return isinstance(value, int) and not isinstance(value, bool)
@@ -240,6 +254,98 @@ def decisions_of(records: Sequence[Any]) -> list[str]:
         if r.kind in ("decision", "answer")
         and r.source == "researcher"
         and isinstance((r.payload or {}).get("text"), str)
+        # an answer about one column repeats its whole answer; the earlier answers list it
+        and "column" not in (r.payload or {})
+    ]
+
+
+def earlier_answers(
+    records: Sequence[Any], viewer_snapshot: str | None, run_id: str
+) -> list[EarlierAnswer]:
+    """The researcher's newest answer per topic and column in the other runs of the project on the
+    viewing run's dataset file, with the different words given before it. An answer made on
+    another file, or with no file known, is never offered: the same column name may hold other
+    data. The viewing run's own answers are its own and are not offered back."""
+    if viewer_snapshot is None:
+        return []
+    groups: dict[tuple[str, str], list[Any]] = defaultdict(list)
+    for r in records:
+        payload = r.payload or {}
+        topic, column, word = payload.get("topic"), payload.get("column"), payload.get("word")
+        if (
+            r.kind == "answer"
+            and r.source == "researcher"
+            and r.snapshot_sha256 == viewer_snapshot
+            and str(r.run_id) != run_id
+            and all(isinstance(v, str) and v for v in (topic, column, word))
+        ):
+            groups[(topic, column)].append(r)
+    found = []
+    for (topic, column), rows in sorted(groups.items()):
+        newest = rows[-1]
+        word = newest.payload["word"]
+        question = newest.payload.get("text") if topic == "timing" else None
+        found.append(
+            EarlierAnswer(
+                topic=topic,
+                column=column,
+                word=word,
+                run_id=str(newest.run_id),
+                record_id=str(newest.id),
+                claim_key=newest.claim_key,
+                question=question if isinstance(question, str) else None,
+                earlier_words=list(
+                    dict.fromkeys(r.payload["word"] for r in rows if r.payload["word"] != word)
+                ),
+            )
+        )
+    return found
+
+
+def rival_views(records: Sequence[Any], run_id: str) -> list[RivalView]:
+    """The rival explanations the accepted plans of the other runs named, on any file: one per
+    pair of columns, kind and named columns, with the state the newest plan gave it. A rival is an
+    idea about the question, not a result, so it carries across files."""
+    groups: dict[tuple[str, str, tuple[str, ...]], list[Any]] = defaultdict(list)
+    for r in records:
+        payload = r.payload or {}
+        if r.kind != "rival" or str(r.run_id) == run_id or not isinstance(payload.get("text"), str):
+            continue
+        columns = tuple(sorted(c for c in payload.get("columns") or [] if isinstance(c, str)))
+        pair = payload.get("column") if isinstance(payload.get("column"), str) else ""
+        groups[(pair, str(payload.get("topic") or "rival"), columns)].append(r)
+    return [
+        RivalView(
+            claim_key=rows[-1].claim_key,
+            pair=pair or None,
+            topic=topic,
+            statement=rows[-1].payload["text"],
+            columns=list(columns),
+            status="handled" if rows[-1].payload.get("status") == "handled" else "open",
+            run_ids=sorted({str(r.run_id) for r in rows}),
+        )
+        for (pair, topic, columns), rows in sorted(groups.items())
+    ]
+
+
+def answer_lines(answers: Sequence[EarlierAnswer]) -> list[str]:
+    lines = []
+    for a in answers:
+        changed = f"; before that: {', '.join(a.earlier_words)}" if a.earlier_words else ""
+        lines.append(
+            f"{a.topic} of {a.column}: {a.word} (run {_short(a.run_id)}{changed}); ask again, it "
+            "settles nothing in this run"
+        )
+    return lines
+
+
+def rival_lines(rivals: Sequence[RivalView]) -> list[str]:
+    return [
+        f"[{r.status}] {r.topic}"
+        + (f" ({', '.join(r.columns)})" if r.columns else "")
+        + (f" against {r.pair}" if r.pair else "")
+        + f": {r.statement} (runs {', '.join(_short(x) for x in r.run_ids[:_POINTER_LIMIT])})"
+        for r in sorted(rivals, key=lambda r: (r.status != "open", r.pair or "", r.topic))
     ]
 
 
@@ -263,6 +369,8 @@ def render_brief(
     dead_ends: Sequence[tuple[Any, str]],
     found_lessons: Sequence[str],
     decisions: Sequence[str],
+    answers: Sequence[str] = (),
+    rivals: Sequence[str] = (),
     tokens_used: int,
     token_budget: int,
     snapshot_sha256: str | None,
@@ -312,6 +420,11 @@ def render_brief(
     for line in decisions:
         ranked.append((age, 5, line))
         age += 1
+    # the answers and rivals carried to this run are its newest facts: they are cut last
+    for section, lines in ((6, answers), (7, rivals)):
+        for line in lines:
+            ranked.append((age, section, line))
+            age += 1
     titles = [
         "Claims by status",
         "Open work",
@@ -319,6 +432,8 @@ def render_brief(
         "Tried before",
         "Lessons",
         "Decisions of the researcher",
+        "Earlier answers of the researcher on this file",
+        "Rival explanations earlier plans named",
     ]
 
     def text(items: list[tuple[int, int, str]], cut: int) -> str:
@@ -358,6 +473,8 @@ def build_views(
     tried = tried_counts(rows)
     work = open_work(rows, claims)
     found = lessons(rows, lesson_min_runs)
+    answers = earlier_answers(rows, viewer_snapshot, run_id)
+    rivals = rival_views(rows, run_id)
     brief, cut = render_brief(
         problem=problem,
         claims=claims,
@@ -366,6 +483,8 @@ def build_views(
         dead_ends=_dead_ends(rows),
         found_lessons=found,
         decisions=decisions_of(rows),
+        answers=answer_lines(answers),
+        rivals=rival_lines(rivals),
         tokens_used=tokens_used,
         token_budget=token_budget,
         snapshot_sha256=viewer_snapshot,
@@ -381,4 +500,6 @@ def build_views(
         open_work=work,
         lessons=found,
         records=[record_view(r, viewer_snapshot) for r in rows],
+        earlier_answers=answers,
+        rivals=rivals,
     )
