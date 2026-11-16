@@ -18,6 +18,7 @@ from logos_contract.handoff import AnalysisPlan
 from logos_contract.jobs import NotComputed
 from logos_engine.harness import Actor
 
+from logos_execution.programs import FORK, MAIN, slots
 from logos_execution.report.bundle import (
     RESULT_NOT_USED,
     SECOND_PATH_NOT_RUN,
@@ -25,6 +26,7 @@ from logos_execution.report.bundle import (
     names_id,
 )
 from logos_execution.report.flags import FLAGS
+from logos_execution.report.judge import fork_verdict
 
 #: The id of the rule table below; a change of the table is a new id.
 RULE_ID = "assessment/1"
@@ -234,4 +236,39 @@ def with_layers(
                 unproven=second_path_unproven(results.get(experiment_id)),
             )
         found.append(layered)
+    return found
+
+
+def locked_programs(plan: AnalysisPlan) -> list[tuple[str, str, str]]:
+    """The programs of the locked plan that a verdict judges: (experiment id, hypothesis id, kind)
+    of each main program, each fork and each external validation, in plan order."""
+    found = [(s.entry_id, s.hypothesis_id, s.kind) for s in slots(plan) if s.kind in (MAIN, FORK)]
+    found += [(f"{hid}-validation", hid, "validation") for hid in plan.external_validation or {}]
+    return found
+
+
+def unposted_rows(
+    plan: AnalysisPlan,
+    verdicts: Sequence[Mapping[str, Any]],
+    deviations: Sequence[Mapping[str, Any]],
+    blind_end: Sequence[str],
+    reasons: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """One verdict row, with its layer 1, for each locked program that has no verdict, so that no
+    program leaves the reporting manifest unseen. The row is ``not_computed`` with the code
+    ``not_posted`` and the reason the workspace holds (``reasons``: experiment id to reason). A run
+    that ended before the unseal judges nothing and gets no row."""
+    if blind_end or not verdicts:
+        return []
+    judged = {v["experiment_id"] for v in verdicts}
+    found: list[dict[str, Any]] = []
+    for experiment_id, hid, kind in locked_programs(plan):
+        if experiment_id in judged:
+            continue
+        stub = {"experiment_id": experiment_id, "hypothesis_id": hid, "kind": kind}
+        status = execution_status(experiment_id, None, deviations, blind_end)
+        if why := (reasons or {}).get(experiment_id):
+            status = {**status, "reason": why}
+        row = fork_verdict(plan, stub)
+        found.append({**row, "execution_status": status})
     return found

@@ -8,6 +8,7 @@ from .actions import (
     InboxItem,
     InboxKind,
     Outcome,
+    answer_text,
     answered_by,
 )
 from .calls import Budgets, CallSpec, call, call_blocking, system_of
@@ -86,6 +87,7 @@ __all__ = [
     "add_signal",
     "ask_question",
     "agent_fix",
+    "answer_text",
     "answered_by",
     "bound_workspace",
     "bound_tools",

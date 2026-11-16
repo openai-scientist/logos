@@ -7,7 +7,8 @@ reference: a change that removes a limit removes its entry here too.
 ## Contents
 
 1. [Science](#science): unmeasured confounding, the timing of an adjustment column, the negative
-   control, the two computations of an estimate, records from before the split digest, two
+   control, the two computations of an estimate, a claim computed once and what the writing stage
+   reads, records from before the split digest, two
    dataset screens that read the outcome on every row, screening time on a wide survey table
 2. [Writing](#writing): `equivalent` and `trivial` verdicts, raw markup and an empty reference list
 3. [Questions to the researcher](#questions-to-the-researcher): an agent note hidden for its code
@@ -93,6 +94,20 @@ reference: a change that removes a limit removes its entry here too.
   assessment is `inconclusive` with the code `not_computed`, and the student report lists it under
   "Computed once".
 - **Owner.** `execution` (the second computation of each main estimate); `analysis` (the first).
+
+### A claim computed once, and what the writing stage reads
+
+- **What you notice.** A claim whose second computation did not run is `inconclusive` in the
+  execution stage, and its result package says so (`assessment` and `second_path` beside the
+  verdict). The writing stage does not read those fields yet, so it can still write that claim by
+  its verdict, which is `supported`.
+- **Why it holds.** Until Writing reads `assessment`, its input step takes only the verdict of the
+  second layer. Reading the new fields changes the input of Writing, which belongs to the writing
+  team.
+- **What code does.** The package carries the fields for each hypothesis, with the researcher's
+  acceptance of the claim (`claim_acceptance`). Reading them is the first blocking task of the
+  Writing wave (W9); nothing in the writing stage changes before it.
+- **Owner.** The writing team (the input step); `execution` (the fields).
 
 ### Records from before the split digest
 

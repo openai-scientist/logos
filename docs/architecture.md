@@ -803,8 +803,26 @@ same owner already unsealed on the same dataset file carries `not_fresh` (the cl
 count and the run ids), from the `prior_unseals` the Platform sends (see
 [The project record](#the-project-record)).
 
+**The final claim.** After the interpretation, the item `claim_acceptance` has code ask the
+researcher, once for each main hypothesis, to accept its final claim (`accept_claim`, action
+`execution.accept_claim`, pinned at every preset). The question shows the claim, the verdict and
+the assessment, and the researcher approves with one sentence of their own words that says what
+the result shows and what it does not (the teach-back, stored beside the claim; the engine hands
+the tool the words of the one who approved, `logos_engine.harness.answer_text`). Code never
+writes or grades the sentence, and an approval that no researcher gave, or that has no sentence,
+accepts nothing. The bundle holds `claim_acceptances` (`hypothesis_id`, `accepted`, `teach_back`,
+`by`, `at`) and the result package carries, for each hypothesis, `assessment`, `second_path` and
+`claim_acceptance`. A researcher who is away leaves the gap `ready_to_accept_claim`; the verdicts
+and the assessments stand as code computed them. Every locked program (main, fork,
+validation) has one verdict row with its run status in the bundle: a program with no verdict is a
+row `not_computed` with the code `not_posted` and the reason the workspace holds
+(`report/assessment.py:unposted_rows`). Every interval of `results.md` and the student report
+carries its level (`report/render.py:interval_text`), and a verdict whose alpha or adjusted p
+differs from the level of the intervals says which it read (`verdict_level_note`).
+
 **Contract items**: `lock`, `rehearsal`, `dry_run`, `confirmatory`, `robustness`, `unseal`,
-`verdicts`, `replication`, `exploration`, `packaging`, `replicator`. An item the Engineer cannot
+`verdicts`, `replication`, `exploration`, `packaging`, `replicator`, `interpretation`,
+`claim_acceptance`. An item the Engineer cannot
 repair (a failed lock check or rehearsal) ends the run on its best output with the gap recorded.
 
 **Outputs**: `evidence_bundle.json` (`execution.bundle/v1`, primary: results, verdicts, grades,
