@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
+from logos_contract.artifacts.dataset import SurveyDesign
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, content_hash
 from logos_contract.handoff_dataset import Claim, Finding, Timeline
 
@@ -531,19 +532,24 @@ def test_a_hidden_count_cannot_be_read_from_the_rows_the_fork_used():
 
 
 def _separating() -> tuple:
-    """A logistic program whose covariate has a level with no event, and a code in the exposure."""
+    """A logistic program whose covariate has a level with no event, and a code in the exposure,
+    on a survey design (weights of 1): a fit of independent rows would leave that level's rows
+    out instead of separating, and the merge is the branch of a design that keeps every row."""
     rng = np.random.default_rng(5)
     n = 400
     event = np.where(rng.random(n) < 0.5, "Yes", "No")
     site = np.where(rng.random(n) < 0.5, "a", "b").astype(object)
     site[:6], event[:6] = "rare", "No"
-    frame = pd.DataFrame({"x": rng.normal(size=n).round(3), "event": event, "site": site})
+    frame = pd.DataFrame(
+        {"x": rng.normal(size=n).round(3), "event": event, "site": site, "w": np.ones(n)}
+    )
     frame.loc[frame.index[200:230], "x"] = 999.0
     card = builders.card(
         builders.variable("x", 0, "scale"),
         builders.variable("event", 1, "nominal", ("No", "Yes")),
         builders.variable("site", 2, "nominal", ("a", "b", "rare")),
-    )
+        builders.variable("w", 3, "scale"),
+    ).model_copy(update={"design": SurveyDesign(weight="w")})
     made = builders.program(
         family="logistic_regression",
         outcome=["event"],
