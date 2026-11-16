@@ -11,6 +11,7 @@ import json
 import numpy as np
 
 from logos_experiment_design import adjustment, covariates
+from logos_experiment_design.plan import assemble
 from logos_experiment_design.tools.dag import barred_reason
 from tests.support import world
 
@@ -71,9 +72,27 @@ def test_the_wide_comparison_says_which_column_it_left_out_and_why(tmp_path):
     assert "Left out: RemoteCode, because the exposure is a linear function" in wide["change"]
 
 
+def test_the_plan_names_the_columns_the_copy_check_could_not_check(tmp_path):
+    frame = world.make_frame()
+    frame["Town"] = [f"town {i % 60}" for i in range(len(frame))]
+    snapshot = world.snapshot_dict()
+    snapshot["dictionary"].append({**_column("Town"), "type": "string", "measure": "nominal"})
+    snapshot["timeline"] = world.confirmed_timeline({"Town": "before"})
+    ctx, ws = world.world(tmp_path, frame=frame, snapshot=snapshot)
+    assert adjustment.mapping(ws, adjustment.EXPOSURE_COPIES)["RemoteWork"]["unchecked"] == {
+        "Town": "many_levels"
+    }
+    world.fill(ctx, ws, until="lock")
+    notes = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")["covariate_notes"]
+    (note,) = [n for n in notes if "could not check" in n]
+    assert "copy of RemoteWork" in note and "Town (more than 30 levels)" in note
+
+
 def test_without_a_copy_the_wide_comparison_says_nothing_left_out(tmp_path):
     # control: the plain table has no copy, and the change keeps its words
     ctx, ws = world.world(tmp_path)
     world.fill(ctx, ws, until="lock")
     (wide,) = [f for f in adjustment.comparison_forks(ws, "H1") if f["name"] == "wide_adjustment"]
     assert "Left out" not in wide["change"]
+    notes = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")["covariate_notes"]
+    assert not any("could not check" in n for n in notes)

@@ -293,7 +293,11 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "tail_choices": mapping(ws, "tail_choices").get(hid) or {},
         "waived_covariates": programs.waived_of(ws, hid),
         "added_covariates": covariates.added_of(ws, hid),
-        "covariate_notes": [*covariates.limitation_texts(ws, hid), *unadjusted_notes(ws, hid)],
+        "covariate_notes": [
+            *covariates.limitation_texts(ws, hid),
+            *unadjusted_notes(ws, hid),
+            *adjustment.copy_check_notes(ws, hid),
+        ],
         **({"collinearity": found} if (found := collinearity.plan_entry(ws, hid)) else {}),
         # absent when no program reads a column of mixed units, so a plan without one is unchanged
         **({"unit_limitations": units} if units else {}),

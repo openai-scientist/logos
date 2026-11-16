@@ -143,14 +143,18 @@ def prelude_exposure_copies(ctx: RunContext, ws: Workspace) -> None:
         record: dict[str, Any] = {"columns": [], "unchecked": {}, "failed": failure}
         for (owner, name), sha in asked.items():
             answer = answers.get(sha)
-            if owner != exposure or answer is None or "error" in answer:
+            if owner != exposure or answer is None:
+                continue
+            if "error" in answer:
+                record["unchecked"][name] = f"the data host answered: {answer['error']}"
                 continue
             found = answer[CHECK]
             if any(item["vif"] >= VIF_CAP for item in found["vif"]):
                 record["columns"].append(name)
-            for skipped in found["skipped"]:
-                if skipped["column"] == name:
-                    record["unchecked"][name] = skipped["reason"]
+            skipped = {item["column"]: item["reason"] for item in found["skipped"]}
+            of_exposure = f"exposure_{skipped[exposure]}" if exposure in skipped else None
+            if why := skipped.get(name) or of_exposure or found.get("reason"):
+                record["unchecked"][name] = why
         records[exposure] = record
     put(ws, adjustment.EXPOSURE_COPIES, records, Actor.code)
 
