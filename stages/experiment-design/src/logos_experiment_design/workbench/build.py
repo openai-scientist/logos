@@ -293,7 +293,8 @@ def _rule(ws: Workspace, h: dict[str, Any], option: dict[str, Any]) -> None:
     when the researcher stated one. The design does not invent a margin: without one the rule
     still lets the result be judged on its direction, and the plan names the gap."""
     hid = h["id"]
-    stated = (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi")
+    statement = mapping(ws, "sesoi_statements").get(hid) or {}
+    stated = statement.get("sesoi")
     has_margin = isinstance(stated, int | float) and stated > 0
     if not has_margin:
         state.add_gap(
@@ -310,9 +311,15 @@ def _rule(ws: Workspace, h: dict[str, Any], option: dict[str, Any]) -> None:
     rule = {
         "sesoi": float(stated) if has_margin else None,
         "sesoi_source_kind": "researcher" if has_margin else "not_stated",
-        "sesoi_source": _margin_source(mapping(ws, "sesoi_statements").get(hid) or {})
+        "sesoi_source": _margin_source(statement)
         if has_margin
         else "the researcher stated no smallest effect that matters",
+        # where the researcher gave the margin when it is an earlier answer used again
+        **(
+            {"sesoi_carried": statement["carried"]}
+            if has_margin and statement.get("carried")
+            else {}
+        ),
         "direction": direction,
         "label": "exploratory",
         "label_reason": "the design diagnosis holds no power: only the twin and the golden output",
@@ -324,12 +331,17 @@ def _margin_source(statement: dict[str, Any]) -> str:
     """Where the margin comes from, in words: the researcher's value, and the conversion when
     they stated it in another unit than the one the test reads."""
     said = statement.get("stated")
+    again = (
+        f"; it is their answer {statement['carried']}, used again without asking"
+        if statement.get("carried")
+        else ""
+    )
     if not said:
-        return "the value the researcher stated"
+        return f"the value the researcher stated{again}"
     return (
         f"the researcher stated {said['value']:g} {said['unit']} on the share of "
         f"{said['event']} ({100 * said['share']:.3g}% of the rows read before the lock); code "
-        "converted it to a log odds ratio at that share"
+        f"converted it to a log odds ratio at that share{again}"
     )
 
 
