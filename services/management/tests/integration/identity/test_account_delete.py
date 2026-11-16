@@ -146,7 +146,7 @@ async def test_deleting_the_account_revokes_the_runners_the_user_registered(
         assert deleted.status_code == 200, deleted.text
 
         refused = await member_client.post(CLAIM, headers=bearer(token))
-        assert refused.status_code == 401 and refused.json()["code"] == "SERVICE_KEY_INVALID"
+        assert refused.status_code == 401 and refused.json()["code"] == "RUNNER_REVOKED"
         async with harness.factory() as db:
             runner = await db.scalar(select(Runner))
         assert runner.revoked_at is not None

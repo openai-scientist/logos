@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import (
@@ -11,12 +11,23 @@ from management.access.service import (
     require_project_access,
 )
 from management.audit.service import record_audit
+from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.security import token_digest
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.datasets.models import DatasetVersion, _latest_versions
 from management.db.session import get_db
-from management.runners.models import Runner
-from management.runners.schemas import RunnerCreate, RunnerCreated, RunnerItem
+from management.identity.models import User
+from management.research.jobs.models import RunnerJob
+from management.runners import releases
+from management.runners.models import Runner, RunnerRelease
+from management.runners.schemas import (
+    RunnerCreate,
+    RunnerCreated,
+    RunnerItem,
+    RunnerNodeItem,
+    RunnerReleaseItem,
+)
 from management.runners.service import get_runner, is_online, new_runner_token
 
 router = APIRouter(prefix="/projects/{project_id}/runners", tags=["runners"])
@@ -38,6 +49,7 @@ def _item(runner: Runner, offline_after_seconds: int) -> RunnerItem:
         last_seen_at=runner.last_seen_at,
         online=is_online(runner, offline_after_seconds),
         revoked=runner.revoked_at is not None,
+        capabilities=runner.capabilities,
     )
 
 
@@ -90,10 +102,12 @@ async def create_runner(
 
 @router.get(
     "",
-    response_model=ApiResponse[list[RunnerItem]],
+    response_model=ApiResponse[list[RunnerNodeItem]],
     summary="List the project's runners",
     description=(
-        "Any project member. `online` is true when the runner called the Platform recently."
+        "Any project member. `online` is true when the runner called the Platform recently. "
+        "`paired_node` marks a Local Node that signs its releases; "
+        "`pending_reviews` counts results it holds for a person to review."
     ),
     responses=RUNNER_ERRORS,
 )
@@ -102,13 +116,144 @@ async def list_runners(
     request: Request,
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db),
-) -> ApiResponse[list[RunnerItem]]:
+) -> ApiResponse[list[RunnerNodeItem]]:
     await require_project_access(db, principal, project_id)
-    runners = await db.scalars(
-        select(Runner).where(Runner.project_id == project_id).order_by(Runner.created_at, Runner.id)
+    runners = list(
+        await db.scalars(
+            select(Runner)
+            .where(Runner.project_id == project_id)
+            .order_by(Runner.created_at, Runner.id)
+        )
     )
     after = request.app.state.settings.runner_offline_after_seconds
-    return ok([_item(runner, after) for runner in runners])
+    ids = [runner.id for runner in runners]
+    counts = await releases.release_counts(db, ids)
+    pending: dict = {}
+    if ids:
+        rows = await db.execute(
+            select(DatasetVersion.runner_id, func.count())
+            .join(RunnerJob, RunnerJob.dataset_version_id == DatasetVersion.id)
+            .where(
+                DatasetVersion.runner_id.in_(ids),
+                RunnerJob.state == "running",
+                RunnerJob.review_state == "pending",
+            )
+            .group_by(DatasetVersion.runner_id)
+        )
+        pending = dict(rows.all())
+    owners = {
+        user.id: user.email
+        for user in await db.scalars(
+            select(User).where(User.id.in_({r.created_by_user_id for r in runners}))
+        )
+    }
+    return ok(
+        [
+            RunnerNodeItem(
+                **_item(runner, after).model_dump(),
+                paired_node=runner.public_key is not None,
+                node_version=runner.node_version,
+                release_count=counts.get(runner.id, 0),
+                pending_reviews=pending.get(runner.id, 0),
+                connection="signed_in"
+                if runner.device_id is not None
+                else ("pairing_code" if runner.public_key is not None else "token"),
+                approval=runner.approval,
+                owner_email=owners.get(runner.created_by_user_id),
+            )
+            for runner in runners
+        ]
+    )
+
+
+@router.post(
+    "/{runner_id}/approve",
+    response_model=ApiResponse[RunnerItem],
+    summary="Approve a Local Node a Researcher connected",
+    description=(
+        "Project Manager only. Until approved, the device takes no job and registers no dataset "
+        "in this project."
+    ),
+    responses=RUNNER_ERRORS,
+)
+async def approve_runner(
+    project_id: UUID,
+    runner_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[RunnerItem]:
+    project, _ = await require_project_access(db, principal, project_id, manage=True)
+    ensure_writable_project(project)
+    runner = await get_runner(db, project_id, runner_id)
+    if runner.revoked_at is not None:
+        raise APIError(409, "RUNNER_REVOKED", "A revoked Local Node cannot be approved")
+    if runner.approval != "approved":
+        runner.approval = "approved"
+        record_audit(
+            db,
+            actor_user_id=principal.user.id,
+            action="runner.approved",
+            resource_type="runner",
+            resource_id=runner.id,
+            project_id=project_id,
+            request_id=getattr(request.state, "request_id", None),
+            details={"name": runner.name},
+        )
+    return ok(_item(runner, request.app.state.settings.runner_offline_after_seconds))
+
+
+@router.get(
+    "/{runner_id}/releases",
+    response_model=ApiResponse[list[RunnerReleaseItem]],
+    summary="List what a Local Node released",
+    description=(
+        "Any project member. Each release is an aggregate the Node signed; the list is "
+        "append-only and matches the Node's own ledger, newest first."
+    ),
+    responses=RUNNER_ERRORS,
+)
+async def list_releases(
+    project_id: UUID,
+    runner_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[list[RunnerReleaseItem]]:
+    await require_project_access(db, principal, project_id)
+    runner = await get_runner(db, project_id, runner_id)
+    rows = list(
+        await db.execute(
+            select(RunnerRelease, DatasetVersion)
+            .join(DatasetVersion, DatasetVersion.id == RunnerRelease.dataset_version_id)
+            .where(RunnerRelease.runner_id == runner.id)
+            .order_by(RunnerRelease.sequence.desc())
+            .limit(500)
+        )
+    )
+    latest = await _latest_versions(db, list({version.dataset_id for _, version in rows}))
+    return ok(
+        [
+            RunnerReleaseItem(
+                release_id=row.release_id,
+                sequence=row.sequence,
+                entry_hash=row.entry_hash,
+                previous_hash=row.previous_hash,
+                job_id=str(row.job_id),
+                dataset_version_id=str(row.dataset_version_id),
+                snapshot_sha256=row.snapshot_sha256,
+                result=row.result,
+                received_at=row.received_at,
+                chain_gap=row.chain_gap,
+                stale=latest[version.dataset_id].id != version.id,
+                superseded_by_version=(
+                    latest[version.dataset_id].version_number
+                    if latest[version.dataset_id].id != version.id
+                    else None
+                ),
+            )
+            for row, version in rows
+        ]
+    )
 
 
 @router.delete(

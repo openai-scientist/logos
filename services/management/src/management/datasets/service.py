@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 
 from fastapi import Request
 from fastapi.concurrency import run_in_threadpool
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.service import record_audit
@@ -41,6 +41,7 @@ from management.datasets.dataset_ingest import (
     store_file,
 )
 from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.models import _latest_versions as _latest_versions
 from management.datasets.schemas import DatasetItem, DatasetVersionItem, ImportVersion
 from management.datasets.table_inspection import (
     DATA_TYPES,
@@ -74,11 +75,16 @@ async def require_dataset_reader(
     return rights
 
 
-def _version_item(version: DatasetVersion) -> DatasetVersionItem:
+def _version_item(
+    version: DatasetVersion, latest: DatasetVersion | None = None
+) -> DatasetVersionItem:
     return DatasetVersionItem(
         id=str(version.id),
         dataset_id=str(version.dataset_id),
         version_number=version.version_number,
+        superseded_by_version=(
+            latest.version_number if latest and latest.id != version.id else None
+        ),
         original_filename=version.original_filename,
         size_bytes=version.size_bytes,
         sha256=version.sha256,
@@ -87,6 +93,7 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         source_type=version.source_type,
         source=version.source_details,
         storage=version.storage,
+        local_card=version.local_card,
         disclosure=version.disclosure,
         runner_id=str(version.runner_id) if version.runner_id else None,
         created_by_user_id=str(version.created_by_user_id),
@@ -114,25 +121,6 @@ async def _get_dataset(db: AsyncSession, project_id: UUID, dataset_id: UUID) -> 
     if dataset is None:
         raise APIError(404, "NOT_FOUND", "Dataset was not found")
     return dataset
-
-
-async def _latest_versions(db: AsyncSession, dataset_ids: list[UUID]) -> dict[UUID, DatasetVersion]:
-    if not dataset_ids:
-        return {}
-    newest = (
-        select(DatasetVersion.dataset_id, func.max(DatasetVersion.version_number).label("number"))
-        .where(DatasetVersion.dataset_id.in_(dataset_ids))
-        .group_by(DatasetVersion.dataset_id)
-        .subquery()
-    )
-    rows = await db.scalars(
-        select(DatasetVersion).join(
-            newest,
-            (DatasetVersion.dataset_id == newest.c.dataset_id)
-            & (DatasetVersion.version_number == newest.c.number),
-        )
-    )
-    return {version.dataset_id: version for version in rows}
 
 
 async def _workbook_csv(file: IO[bytes], max_bytes: int) -> IO[bytes]:

@@ -38,6 +38,15 @@ class RequestProtectionMiddleware:
                 OrderedDict(),
                 "auth_code_rate_limit",
             ),
+            (
+                frozenset(
+                    {
+                        f"{settings.api_prefix.rstrip('/')}/node-auth/token",
+                    }
+                ),
+                OrderedDict(),
+                "auth_code_rate_limit",
+            ),
         ]
         prefix = re.escape(settings.api_prefix.rstrip("/"))
         # File uploads get their own, larger limit; every other route keeps the small one.

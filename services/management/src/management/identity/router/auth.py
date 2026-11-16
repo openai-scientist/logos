@@ -73,6 +73,7 @@ from management.identity.service import (
 )
 from management.infra.email_sender import EmailSender, get_email_sender
 from management.infra.file_store import FileStore, get_file_store
+from management.node_auth.models import NodeDevice, NodeToken
 from management.projects.models import (
     Notification,
     NotificationEmail,
@@ -469,6 +470,22 @@ async def delete_my_account(
         delete(NotificationPreference).where(NotificationPreference.user_id == user.id),
     ):
         await db.execute(statement.execution_options(synchronize_session=False))
+    # A Local Node the user signed in on, and its tokens, end with the account.
+    await db.execute(
+        update(NodeToken)
+        .where(
+            NodeToken.device_id.in_(select(NodeDevice.id).where(NodeDevice.user_id == user.id)),
+            NodeToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
+    await db.execute(
+        update(NodeDevice)
+        .where(NodeDevice.user_id == user.id, NodeDevice.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
     # A runner the user registered must stop working with the account.
     await db.execute(
         update(Runner)

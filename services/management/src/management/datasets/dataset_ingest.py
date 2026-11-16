@@ -28,6 +28,7 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.infra.file_store import FileStore, StoredFile, iter_file, safe_filename
 from management.projects.project_status import refresh_project_status
 from management.projects.settings_service import effective_section
+from management.integrations.dataset_supersession import warn_active_runs
 
 logger = logging.getLogger("management.datasets")
 
@@ -435,6 +436,9 @@ async def _add_version(
             **_audit_source(csv),
         },
     )
+    # Flush observers before commit so their stream invalidations reach commit subscribers.
+    await db.flush()
+    await warn_active_runs(db, version)
     return version
 
 
@@ -449,9 +453,17 @@ async def register_local_version(
 ) -> tuple[Dataset, DatasetVersion]:
     """Record a file that stays on a runner's machine as a new dataset or a new version, and commit.
 
-    Only what the runner reported is stored: the name, size, digest, row count and column names.
-    A dataset of another project is as unknown as one that does not exist.
+    Only what the runner reported is stored: the name, size, digest, row count, column names and,
+    when sent, the column dictionary (kept in ``source_details``). A dataset of another project is
+    as unknown as one that does not exist.
     """
+    dictionary = registration.dictionary
+    if dictionary is not None and len(dictionary.columns) != len(registration.column_names):
+        raise APIError(
+            422,
+            "VALIDATION_ERROR",
+            "The column dictionary needs one entry per column, in the same order.",
+        )
     await lock_project_scope(db, project_id)
     project = await get_project(db, project_id, lock=True)
     ensure_writable_project(project)
@@ -507,6 +519,8 @@ async def register_local_version(
             csv=csv,
             request_id=request_id,
         )
+    if dictionary is not None:
+        version.source_details = {"dictionary": dictionary.model_dump(mode="json")}
     await refresh_project_status(db, project)
     await db.commit()
     return dataset, version

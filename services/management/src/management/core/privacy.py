@@ -52,6 +52,18 @@ SECTIONS = [
         ],
     ),
     PrivacySection(
+        heading="Local data card releases",
+        paragraphs=[
+            "A Local Node releases a signed data card with column positions, types, fixed flags "
+            "and rounded aggregate counts. Some releases contain only fixed bands. A data card "
+            "may include a rounded mean and standard deviation when its disclosure floor permits.",
+            "The card withholds category values, category labels, user-missing codes, "
+            "multi-response separators, quantiles and extremes. Names may be positional aliases. "
+            "The Platform uses the column names or aliases already shared at registration when "
+            "it displays the released card.",
+        ],
+    ),
+    PrivacySection(
         heading="Where it goes",
         paragraphs=["Each item goes only to the service that needs it:"],
         points=[

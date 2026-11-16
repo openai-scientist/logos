@@ -63,6 +63,8 @@ async def submit(env, client, **more):
 
 
 async def test_a_job_sets_its_disclosure_from_the_version_and_only_its_runner_claims_it(local):
+    local.stage.step_key = "work"
+    await local.db.commit()
     async with local.harness.client() as client:
         sent = await submit(local, client)
         assert sent.status_code == 201, sent.text
@@ -74,6 +76,14 @@ async def test_a_job_sets_its_disclosure_from_the_version_and_only_its_runner_cl
         assert claimed.status_code == 200
         assert claimed.json()["job_id"] == job_id
         assert claimed.json()["request"]["disclosure"] == "strict"
+        assert claimed.json()["request"]["context"] == {
+            "run_id": str(local.run.id),
+            "stage": local.stage.stage_key,
+            "step_key": "work",
+            "step_index": 1,
+            "steps_total": 1,
+            "step_label": "Work",
+        }
 
         # Result ownership: the cloud worker and another runner see no such job.
         other = await add_runner(
@@ -142,6 +152,31 @@ async def test_the_first_stage_of_a_local_run_gets_no_file_to_download(local):
         "b" * 64,
     )
     assert inputs.artifacts == []
+    assert dataset["runner_capabilities"] is None
+
+
+async def test_a_local_stage_gets_the_manifest_of_the_runner_that_registered_its_version(local):
+    manifest = {
+        "contract_version": "1", "node_version": "0.1.0", "families": [],
+        "floors": {"min_cell": 5, "k_min": 5}, "isolation": "none",
+        "runtime_pin_sha256": None,
+    }
+    local.runner.capabilities = manifest
+    await add_runner(local.db, local.runner.project_id, local.runner.created_by_user_id, "other")
+    await local.db.commit()
+    await local.db.refresh(local.run)
+    inputs = await first_stage_inputs(local.db, local.harness.app.state, local.run)
+    assert inputs.params["dataset"]["runner_capabilities"] == manifest
+
+
+async def test_a_local_stage_without_a_registered_runner_gets_a_null_manifest(local, monkeypatch):
+    await local.db.refresh(local.run)
+    version = await local.db.get(DatasetVersion, local.version_id)
+    # An unresolved owner can be read defensively without persisting an invalid local version.
+    monkeypatch.setattr(local.db, "autoflush", False)
+    version.runner_id = None
+    inputs = await first_stage_inputs(local.db, local.harness.app.state, local.run)
+    assert inputs.params["dataset"]["runner_capabilities"] is None
 
 
 async def test_the_sweep_resumes_a_stage_paused_for_an_offline_runner_once_it_is_back(tmp_path):

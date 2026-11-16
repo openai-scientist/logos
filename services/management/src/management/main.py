@@ -56,6 +56,8 @@ from management.monitoring.router.admin_overview import router as admin_overview
 from management.monitoring.router.admin_usage import router as admin_usage_router
 from management.monitoring.stream import MonitoringHub
 from management.monitoring.webhook import AlertWebhook
+from management.node_auth.router import devices as node_devices_router
+from management.node_auth.router import web as node_auth_router
 from management.notifications.email_dispatch import dispatch_forever
 from management.notifications.notification_stream import NotificationHub
 from management.notifications.preferences_router import router as notification_preferences_router
@@ -114,6 +116,8 @@ v1_router.include_router(connections_router)
 v1_router.include_router(integrations_router)
 v1_router.include_router(datasets_router)
 v1_router.include_router(runners_router)
+v1_router.include_router(node_auth_router)
+v1_router.include_router(node_devices_router)
 v1_router.include_router(project_files_router)
 v1_router.include_router(runs_router)
 v1_router.include_router(run_artifacts_router)

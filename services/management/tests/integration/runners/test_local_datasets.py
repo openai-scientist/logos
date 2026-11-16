@@ -1,3 +1,5 @@
+from uuid import UUID
+
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import select
@@ -65,6 +67,50 @@ async def test_a_runner_registers_a_new_dataset_and_a_new_version(harness: Harne
         audit = await client.get("/api/v1/audit", params={"project_id": project["id"]})
         actions = {item["action"] for item in audit.json()["data"]}
         assert {"dataset.created", "dataset.version_added"} <= actions
+
+
+@pytest.mark.asyncio
+async def test_a_column_dictionary_is_kept_by_alias_and_refused_when_misaligned(
+    harness: Harness,
+) -> None:
+    async with harness.client() as client:
+        _, _, token = await _signed_in_runner(harness, client)
+        dictionary = {
+            "unit_of_observation": "person",
+            "columns": [
+                {"alias": "v1", "kind": "identifier", "role": "exclude", "sensitivity": "personal"},
+                {"alias": "v2", "kind": "continuous", "role": "outcome", "sensitivity": "none"},
+            ],
+        }
+        # One column's real name was not shared: it arrives as its alias.
+        body = registration(column_names=["v1", "score"], dictionary=dictionary)
+        done = await client.post(DATASETS, json=body, headers=bearer(token))
+        assert done.status_code == 201, done.text
+        async with harness.factory() as db:
+            version = await db.get(DatasetVersion, UUID(done.json()["dataset_version_id"]))
+        assert version.column_names == ["v1", "score"]
+        assert version.source_details == {"dictionary": dictionary}
+
+        short = registration(
+            name="Short", dictionary=dictionary | {"columns": dictionary["columns"][:1]}
+        )
+        refused = await client.post(DATASETS, json=short, headers=bearer(token))
+        assert refused.status_code == 422, refused.text
+        for bad in (
+            {"alias": "age", "kind": "continuous", "role": "outcome", "sensitivity": "none"},
+            {"alias": "v2", "kind": "free text", "role": "outcome", "sensitivity": "none"},
+            {
+                "alias": "v2",
+                "kind": "continuous",
+                "role": "outcome",
+                "sensitivity": "none",
+                "note": "x",
+            },
+        ):
+            columns = [dictionary["columns"][0], bad]
+            body = registration(name="Bad", dictionary=dictionary | {"columns": columns})
+            refused = await client.post(DATASETS, json=body, headers=bearer(token))
+            assert refused.status_code == 422, bad
 
 
 @pytest.mark.asyncio

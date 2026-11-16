@@ -468,8 +468,12 @@ async def list_dataset_versions(
             .offset(offset)
         )
     ).all()
+    latest = await _latest_versions(db, [dataset.id])
     return paginated(
-        [_version_item(version) for version in versions], total=total, limit=limit, offset=offset
+        [_version_item(version, latest.get(dataset.id)) for version in versions],
+        total=total,
+        limit=limit,
+        offset=offset,
     )
 
 

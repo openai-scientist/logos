@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
+from logos_contract.jobs import ProfileResult
 from pydantic import BaseModel, Field, field_validator
 
 from management.connections.connectors.base import (
@@ -14,6 +15,7 @@ class DatasetVersionItem(BaseModel):
     id: str
     dataset_id: str
     version_number: int
+    superseded_by_version: int | None = None
     original_filename: str
     size_bytes: int
     sha256: str = Field(description="SHA-256 of the stored file, as lowercase hex.")
@@ -42,6 +44,10 @@ class DatasetVersionItem(BaseModel):
             "How much of a local file's summary may leave the runner. "
             "`standard` for a Platform file."
         )
+    )
+    local_card: ProfileResult | None = Field(
+        default=None,
+        description="Verified rounded data card released by the Local Node; else null.",
     )
     runner_id: str | None = Field(description="The runner that holds a local file; else null.")
     created_by_user_id: str

@@ -56,7 +56,7 @@ async def test_a_runner_is_created_listed_and_revoked_and_its_token_is_shown_onc
         listed = (await client.get(base)).json()["data"]
         assert (listed[0]["revoked"], listed[0]["online"]) == (True, False)
         refused = await client.post(CLAIM, headers=bearer(token))
-        assert refused.status_code == 401 and refused.json()["code"] == "SERVICE_KEY_INVALID"
+        assert refused.status_code == 401 and refused.json()["code"] == "RUNNER_REVOKED"
 
         audit = await client.get("/api/v1/audit", params={"project_id": project["id"]})
         actions = {item["action"] for item in audit.json()["data"]}

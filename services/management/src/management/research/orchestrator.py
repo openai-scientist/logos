@@ -144,7 +144,7 @@ from management.research.stage_runs import (
     sync_run_status,
 )
 from management.runners.models import Runner
-from management.runners.service import is_online
+from management.runners.service import is_online, local_dataset_params
 
 logger = logging.getLogger(__name__)
 
@@ -318,6 +318,7 @@ async def first_stage_inputs(db, app_state, run) -> Inputs:
             **connection_provenance(version.source_type, version.source_details),
         },
     }
+    params["dataset"].update(await local_dataset_params(db, version))
     validation = (
         await db.get(DatasetVersion, run.validation_dataset_version_id)
         if run.validation_dataset_version_id is not None
