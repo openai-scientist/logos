@@ -112,14 +112,24 @@ def near_copies_of(ws: Workspace, outcomes: set[str]) -> set[str]:
     return found
 
 
+def changed_by_exposure(ws: Workspace, program: dict[str, Any]) -> list[str]:
+    """The dictionary columns the researcher said an exposure of ``program`` could have changed,
+    in dictionary order."""
+    said = (ws.get("timing") or {}).get("after") or []
+    exposure = set(program.get("exposure") or [])
+    later = {column for first, column in said if first in exposure}
+    return [name for name in variables_of(ws) if name in later]
+
+
 def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
     """The covariates of ``program``, then every other dictionary column that may adjust: not the
     exposure, an outcome of the plan or a source of its score, a near copy of an outcome (a wide
     set that holds the outcome's copy measures nothing), a copy of the exposure (one that holds it
     leaves the exposure no variation of its own), a row identifier or a column whose role is a
-    filter, a date, a column measured after the outcome, or a column a population filter holds at
-    one value. The dictionary holds no count of levels or of non-missing rows, so no column is
-    left out for either."""
+    filter, a date, a column measured after the exposure or the outcome (on the dataset's
+    timeline or by the researcher's answer), or a column a population filter holds at one value.
+    The dictionary holds no count of levels or of non-missing rows, so no column is left out for
+    either."""
     own = list(program.get("covariates") or [])
     outcomes = programs.outcome_names(ws, program)
     held = programs.fixed_variables(program)
@@ -202,6 +212,12 @@ def comparison_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     wanted = {NO_ADJUSTMENT: [], WIDE_ADJUSTMENT: wide_set(ws, program)}
     copies = sorted(exposure_copies_of(ws, program.get("exposure") or []) - set(main))
     left_out = f" Left out: {', '.join(copies)}, because {COPY_REASON}." if copies else ""
+    if later := changed_by_exposure(ws, program):
+        left_out += (
+            f" Left out: {', '.join(later)}, because the researcher said the exposure could have "
+            "changed them: adjusting for a column the exposure changed takes away part of its "
+            "effect."
+        )
     changes = {
         NO_ADJUSTMENT: "Comparison added by code: every covariate taken out.",
         WIDE_ADJUSTMENT: (

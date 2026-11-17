@@ -194,11 +194,21 @@ def test_a_typed_reason_is_recorded_and_treated_as_not_knowing(at_timing):
 def test_the_alternative_takes_a_default_column_out_and_confirms_it(at_timing):
     ctx, ws = at_timing
     limit(ws, 1)
+    # positive control: before the answer the wide comparison holds the column
+    assert "Country" in adjustment.wide_set(ws, mapping(ws, "programs")["H1"])
     asked(ctx, ws, world.timing_reply(ws, flip=True, columns=["Country"]))
     for hid in ("H1", "H2"):
         assert "Country" not in mapping(ws, "programs")[hid]["covariates"]
     assert "Country" not in mapping(ws, "dags")["H1"]["adjustment_set"]
-    assert "Country" in adjustment.wide_set(ws, mapping(ws, "programs")["H1"])
+    # a column the researcher said the exposure could have changed is in no adjustment set of the
+    # plan: a wide comparison that held it would differ from the plan by the exposure's own
+    # effect, and the result would be marked as depending on the adjustment for that alone
+    for hid in ("H1", "H2"):
+        program = mapping(ws, "programs")[hid]
+        assert "Country" not in adjustment.wide_set(ws, program)
+        assert adjustment.changed_by_exposure(ws, program) == ["Country"]
+    wide = next(f for f in adjustment.comparison_forks(ws, "H2") if f["name"] == "wide_adjustment")
+    assert "Left out: Country, because the researcher said" in wide["change"]
     assert ws.get("timing")["removed"] == {"H1": ["Country"], "H2": ["Country"]}
     assert "timing_Country" not in fork_names(ws)
     assert "Country" in timing.settled(ws, "H2")

@@ -563,8 +563,11 @@ def _record(
     ranked += [Ranked(column, 0.0, hids) for column, hids in named.items()]
     budget = limits_of(ws).max_questions
     lines = _under_bar_lines(ws)
+    # an outcome's order with its exposure is asked in a row of its own, never read off a column
+    outcomes = {name for h in ws.get("hypotheses") or [] for name in h.get("outcome") or []}
     answers: dict[str, dict[str, str]] = {}
     placed: list[list[str]] = []
+    after: list[list[str]] = []
     given: dict[str, dict[str, str]] = {}
     removed: dict[str, list[str]] = {}
     added: dict[str, list[str]] = {}
@@ -654,6 +657,14 @@ def _record(
                 for hid in item.hypotheses
                 for exposure in (hypothesis_of(ws, hid) or {}).get("exposure") or []
             ]
+        if word == CHANGED and item.column not in outcomes:
+            # the researcher's order of the exposure and this column: no adjustment set of the
+            # plan, a comparison design's included, holds a column the exposure could have changed
+            after += [
+                [exposure, item.column]
+                for hid in item.hypotheses
+                for exposure in (hypothesis_of(ws, hid) or {}).get("exposure") or []
+            ]
         if word == UNKNOWN:
             said = "" if item.column in carried else text
             answers[item.column] = {"by": "researcher", "choice": "unknown", "text": said}
@@ -688,6 +699,7 @@ def _record(
             "asked": asked,
             "answers": answers,
             "placed": placed,
+            "after": after,
             "words": given,
             "removed": removed,
             "added": added,

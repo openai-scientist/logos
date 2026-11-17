@@ -148,10 +148,13 @@ def dataset_timeline(ws: Workspace) -> Timeline:
 
 def timeline_of(ws: Workspace) -> Timeline:
     """The timeline every reading of an order uses: what the dataset stage confirmed plus what the
-    researcher answered. Nothing else confirms an order, a model's proposed tier least of all."""
-    placed = (ws.get(TIMING) or {}).get("placed") or []
+    researcher answered, a column they placed before an exposure and a column they said the
+    exposure could have changed. Nothing else confirms an order, a model's proposed tier least of
+    all."""
+    timing = ws.get(TIMING) or {}
+    said = [*(timing.get("placed") or []), *(timing.get("after") or [])]
     return _AnsweredTimeline(
-        **dataset_timeline(ws).model_dump(), answered=frozenset((a, b) for a, b in placed)
+        **dataset_timeline(ws).model_dump(), answered=frozenset((a, b) for a, b in said)
     )
 
 
