@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 from logos_hypothesis import (
     column_logic,
     coverage,
+    earlier,
     exposure_listing,
     gaps,
     snapshot_view,
@@ -1389,9 +1390,10 @@ def describe_selection(args: SelectArgs) -> str:
     """The selection in plain words for the researcher who approves it: each selected hypothesis
     from its stored fields (exposure, outcome, expected direction, claim kind, covariates, prior
     art label) with at most one short model sentence, then each one left out with the agent's
-    reason, then the targets the review did not study and the columns code lists as candidates or
-    leaves out. A selection that reads none of the outcome
-    the researcher approved says so first. Long text is cut so the question stays short."""
+    reason, what the researcher's earlier runs on this file found for each selected claim and the
+    earlier answers code used, then the targets the review did not study and the columns code
+    lists as candidates or leaves out. A selection that reads none of the outcome the researcher
+    approved says so first. Long text is cut so the question stays short."""
     from logos_hypothesis import exploration  # the scan reads this module, so it loads late
 
     ws = current_workspace()
@@ -1417,6 +1419,8 @@ def describe_selection(args: SelectArgs) -> str:
         if mismatch
         else []
     )
+    seen = earlier.selection_lines(ws, [by_id[i] for i in ids if i in by_id])
+    carried = earlier.carried_lines(ws)
     text = ""
     for limit in (140, 80, 0):
         chosen = [
@@ -1446,6 +1450,8 @@ def describe_selection(args: SelectArgs) -> str:
                     *note,
                     *chosen,
                     *kept,
+                    *seen,
+                    *carried,
                     *([f"Left out ({len(left_out)}):", *rows] if left_out else []),
                     *([studied_head, *studied] if studied_rows else []),
                     *listed,

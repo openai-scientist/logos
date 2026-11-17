@@ -117,6 +117,12 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "as a replication. The hypothesis stays.",
         risk="The search can miss a paper, or find one that does not really test the same thing.",
     ),
+    "hypothesis.ask_again": Checkpoint(
+        decides="Ask you again a question this run answered with your answer from an earlier run.",
+        why="Your earlier answer was used so you were not asked twice; you said to change it.",
+        if_approved="Code forgets the earlier answer and asks you, showing what you said before.",
+        risk="A changed claim or choice of gaps can change the hypotheses the agent proposed.",
+    ),
     "hypothesis.select_set": Checkpoint(
         idea=(
             "A claim fixed in advance is a confirmatory test; a claim found while looking at "

@@ -93,9 +93,9 @@ async def _claim_of_columns(db, app_state, run: ResearchRun) -> dict[str, str]:
     return {h.pair_key: h.claim_key for h in found if h.pair_key}
 
 
-async def prior_unseals(db, app_state, run: ResearchRun) -> list[PriorUnseal]:
-    """The earlier unsealed claims on this run's data; empty on a first run. Runs of the same owner
-    are listed by id; runs of other owners only add to a count."""
+async def unsealed_on_same_data(db, run: ResearchRun) -> list[tuple[UUID, UUID | None]]:
+    """The other runs on this run's data (the same file sha256 or the same content hash) whose
+    envelope was unsealed, oldest first, each with its owner; empty when the run has no data."""
     if run.dataset_version_id is None:
         return []
     # The stage before this one is accepted in the same transaction that starts this one, and the
@@ -115,10 +115,20 @@ async def prior_unseals(db, app_state, run: ResearchRun) -> list[PriorUnseal]:
         )
         .order_by(ResearchRun.created_at, ResearchRun.id)
     )
+    return [(run_id, owner_id) for run_id, owner_id in earlier.all()]
+
+
+async def prior_unseals(db, app_state, run: ResearchRun) -> list[PriorUnseal]:
+    """The earlier unsealed claims on this run's data; empty on a first run. Runs of the same owner
+    are listed by id; runs of other owners only add to a count."""
+    earlier = await unsealed_on_same_data(db, run)
+    if not earlier:
+        return []
+    version = await db.get(DatasetVersion, run.dataset_version_id)
     own: dict[tuple[str, str], list[str]] = {}
     others: dict[tuple[str, str], int] = {}
     earlier_key: dict[tuple[str, str], str] = {}
-    for run_id, owner_id in earlier.all():
+    for run_id, owner_id in earlier:
         claims = await _claims(db, app_state, run_id)
         for group in sorted(claims):
             earlier_key.setdefault(group, claims[group])

@@ -183,6 +183,7 @@ from .runners import LocalDatasetRegistered, LocalDatasetRegistration
 from .runs import (
     ArtifactRef,
     Decisions,
+    EarlierResult,
     FailureInfo,
     Gate,
     GateAnswer,
@@ -307,6 +308,7 @@ __all__ = [
     "StepInfo",
     "ArtifactRef",
     "Decisions",
+    "EarlierResult",
     "FailureInfo",
     "Gate",
     "GateAnswer",

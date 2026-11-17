@@ -83,6 +83,41 @@ class PriorUnseal(ContractModel):
     content_sha256: str | None = None
 
 
+class EarlierResult(ContractModel):
+    """One claim an earlier run of the same owner tested on the same data, with what its unsealed
+    result found, for the stage that chooses what to study next. Only a run whose envelope was
+    unsealed is told, and only a run of the viewing run's owner: other owners' runs stay counts
+    in ``prior_unseals``. The numbers are the earlier run's computed result, copied; the
+    verdict fields are None when no report of that run holds a result."""
+
+    run_id: str
+    hypothesis_id: str
+    claim_key: str
+    exposure: list[str] = Field(default_factory=list)
+    outcome: list[str] = Field(default_factory=list)
+    claim_scope: str = ""
+    #: The row filters of the locked program: who the claim spoke for.
+    population: list[dict[str, Any]] = Field(default_factory=list)
+    statement: str | None = None
+    #: The statistical verdict and the claim assessment, as the execution report gave them.
+    verdict: str | None = None
+    assessment: str | None = None
+    metric: str | None = None
+    estimate: float | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+    #: The headline the report gave: what the result shows, then the strongest reason to
+    #: distrust it.
+    headline: str | None = None
+    #: The next step the result named (``NextStepKind``) and its note.
+    next_step: str | None = None
+    next_step_note: str | None = None
+    #: True when its confirmation rows are the rows the viewing run's split holds (the same split
+    #: digest), False when they differ, None when either split is unknown.
+    same_rows: bool | None = None
+    unsealed_at: datetime | None = None
+
+
 class StageModelUse(ContractModel):
     """The model one role of one stage ran on. Provider and model id only: never a key, a gateway
     address or any other setting."""
@@ -107,6 +142,9 @@ class Inputs(ContractModel):
     prior_unseals: list[PriorUnseal] = Field(default_factory=list)
     # The models of the run's stages, filled for the execution stage so its package names them.
     stage_models: list[StageModelUse] = Field(default_factory=list)
+    # Filled for the hypothesis stage: the claims the owner's earlier unsealed runs on the same
+    # data tested, with their results. Absent or empty on a first run.
+    earlier_results: list[EarlierResult] = Field(default_factory=list)
 
     def earlier_runs(self, claim_key: str) -> PriorUnseal | None:
         """The earlier unsealing runs of one claim key, over every scope; None when there is none.

@@ -8,6 +8,7 @@ it fails is a known gap on its record, shown in the selection question."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from logos_contract.actions import CATALOGUE, ActionGroup, ActionType, Presence
@@ -20,6 +21,7 @@ from logos_engine.harness.checkpoint import render
 from logos_engine.harness.permissions import policy_for
 from pydantic import BaseModel
 
+from logos_hypothesis import earlier
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.falsification import falsification, sesoi_suggestion
@@ -54,8 +56,9 @@ _SHOWN_COLUMNS = 60
 RECORD_TOOL = "record_student_claim"
 
 
-def question(dictionary: dict[str, dict[str, Any]], refusal: str = "") -> str:
-    """The question in the frame of a decision. The columns come from the dictionary by code."""
+def question(dictionary: dict[str, dict[str, Any]], refusal: str = "", before: str = "") -> str:
+    """The question in the frame of a decision. The columns come from the dictionary by code;
+    ``before`` is the researcher's earlier answer when it is asked again so they can change it."""
     names = list(dictionary)
     shown = ", ".join(names[:_SHOWN_COLUMNS])
     if (more := len(names) - _SHOWN_COLUMNS) > 0:
@@ -63,6 +66,7 @@ def question(dictionary: dict[str, dict[str, Any]], refusal: str = "") -> str:
     directions = "; ".join(f"{key} ({words})" for key, words in DIRECTION_WORDS.items())
     content = (
         (f"Your last answer was refused: {refusal}. " if refusal else "")
+        + (f"{before} It is asked again so you can keep it or change it. " if before else "")
         + f"The dataset has {len(names)} columns: {shown}. To state a claim, choose State a "
         "claim and send six answers: topic (what the study is about), question (what you want "
         "to know), why (why it matters), outcome (a column), exposure (a column) and direction "
@@ -90,11 +94,71 @@ def claim_refusal(claim: dict[str, Any], dictionary: dict[str, dict[str, Any]]) 
     return None
 
 
+def claim_word(claim: dict[str, Any]) -> str:
+    """The stated claim as the word the project keeps: its six parts, so a later run can use it."""
+    parts = (*QUESTION_PARTS, "outcome", "exposure", "direction")
+    return json.dumps({k: claim[k] for k in parts}, sort_keys=True, ensure_ascii=False)
+
+
+def claim_words(claim: dict[str, Any]) -> str:
+    """The stated claim in a few words."""
+    return (
+        f"exposure {claim['exposure']}, outcome {claim['outcome']}, expects "
+        f"{DIRECTION_WORDS.get(claim['direction'], claim['direction'])}"
+    )
+
+
+#: The words of a skipped claim, as the researcher reads it back.
+SKIPPED_WORDS = "no claim stated (you skipped it)"
+
+
+def _carried(ctx: RunContext, ws: Workspace, dictionary: dict[str, dict[str, Any]]) -> bool:
+    """Use the researcher's earlier answer to the same research question on this file in place of
+    the question; False when there is none or it no longer fits the dictionary."""
+    found = earlier.earlier_answer(ctx, ws, earlier.CLAIM_TOPIC)
+    if found is None:
+        return False
+    if found.word == SKIP:
+        ws.put(KEY, {"status": "skipped", "reason": "your earlier answer: no claim"}, Actor.code)
+        earlier.note_carried(ctx, ws, earlier.CLAIM_TOPIC, found, SKIPPED_WORDS)
+        return True
+    try:
+        claim = json.loads(found.word)
+    except ValueError:
+        return False
+    if not isinstance(claim, dict) or claim_refusal(claim, dictionary) is not None:
+        return False
+    ws.put(KEY, {"status": "stated", **claim}, Actor.user)
+    earlier.note_carried(ctx, ws, earlier.CLAIM_TOPIC, found, claim_words(claim))
+    return True
+
+
+def _take(
+    ctx: RunContext, ws: Workspace, answer: Any, dictionary: dict[str, dict[str, Any]]
+) -> str | None:
+    """Store one answer and keep the researcher's own for later runs; the reason when the claim
+    is refused, else None."""
+    if answer.by != "researcher" or answer.option_id != STATE:
+        if answer.by == "researcher" and answer.option_id == SKIP:
+            earlier.keep(ctx, ws, earlier.CLAIM_TOPIC, SKIP)
+        ws.put(KEY, {"status": "skipped", "reason": "no claim stated"}, Actor.code)
+        return None
+    claim = {k: answer.params.get(k) for k in (*QUESTION_PARTS, "outcome", "exposure", "direction")}
+    claim = {
+        k: v.strip() if k in QUESTION_PARTS and isinstance(v, str) else v for k, v in claim.items()
+    }
+    if (refusal := claim_refusal(claim, dictionary)) is None:
+        ws.put(KEY, {"status": "stated", **claim}, Actor.user)
+        earlier.keep(ctx, ws, earlier.CLAIM_TOPIC, claim_word(claim))
+    return refusal
+
+
 def ask_claim(ctx: RunContext, ws: Workspace) -> None:
-    """Ask for the claim once. It runs in the prelude, off the event loop, as a question does."""
+    """Ask for the claim once, unless the researcher answered the same research question on this
+    file before. It runs in the prelude, off the event loop, as a question does."""
     snapshot = ws.get("snapshot")
     dictionary = dictionary_rows(snapshot) if snapshot is not None else {}
-    if not dictionary:
+    if not dictionary or _carried(ctx, ws, dictionary):
         return
     if policy_for(ctx.request).presence is Presence.away:
         # nobody is there to answer: go on with no claim and record that it was assumed
@@ -109,18 +173,21 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
     refusal = ""
     for _ in range(MAX_REFUSALS + 1):
         answer = ctx.ask(question(dictionary, refusal), _OPTIONS, SKIP, _WHY, counted=False)
-        if answer.by != "researcher" or answer.option_id != STATE:
-            ws.put(KEY, {"status": "skipped", "reason": "no claim stated"}, Actor.code)
+        if (refusal := _take(ctx, ws, answer, dictionary)) is None:
             return
-        claim = {
-            k: answer.params.get(k) for k in (*QUESTION_PARTS, "outcome", "exposure", "direction")
-        }
-        claim = {
-            k: v.strip() if k in QUESTION_PARTS and isinstance(v, str) else v
-            for k, v in claim.items()
-        }
-        if (refusal := claim_refusal(claim, dictionary)) is None:
-            ws.put(KEY, {"status": "stated", **claim}, Actor.user)
+    ws.put(KEY, {"status": "refused", "reason": refusal}, Actor.code)
+
+
+async def ask_claim_again(ctx: RunContext, ws: Workspace, before: str) -> None:
+    """Put the question again because the researcher said to change the earlier answer, shown as
+    ``before``."""
+    snapshot = ws.get("snapshot")
+    dictionary = dictionary_rows(snapshot) if snapshot is not None else {}
+    refusal = ""
+    for _ in range(MAX_REFUSALS + 1):
+        asked = question(dictionary, refusal, before)
+        answer = await ctx.ask_async(asked, _OPTIONS, SKIP, _WHY, counted=False)
+        if (refusal := _take(ctx, ws, answer, dictionary)) is None:
             return
     ws.put(KEY, {"status": "refused", "reason": refusal}, Actor.code)
 
