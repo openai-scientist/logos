@@ -26,7 +26,7 @@ from logos_experiment_design.science.diagnosis import (
 
 N = 2_000
 SESOI = 1.5
-SETTINGS = DiagnosisSettings(power_reps=200, min_permutations=200)
+SETTINGS = DiagnosisSettings(power_reps=200)
 
 
 def program(**changes) -> IndexedExperiment:
@@ -135,7 +135,14 @@ def test_result_has_the_keys_of_the_plan_entry():
         "interval",
     }
     assert set(result()["power"]) == {"value", "reps", "mcse", "n"}
-    assert set(result()["null"]) == {"permutations", "false_positive_rate"}
+    assert set(result()["null"]) == {
+        "measured_on",
+        "replicates",
+        "false_positive_rate",
+        "mcse",
+        "permutations",
+    }
+    assert result()["null"]["permutations"] == 0, "no exposure is shuffled any more"
     assert result()["metric"] == "linear_coefficient"
     assert result()["stopped_by_time_cap"] is False
     assert result()["program_sha256"] == program_sha256(program())
@@ -207,14 +214,34 @@ def test_sensitivity_power_matches_the_noncentral_t_reference(factor):
     assert point["standardized_sesoi"] == pytest.approx(factor * SESOI / sd, rel=0.05)
 
 
-def test_permuted_exposure_is_rarely_significant():
-    null = result()["null"]
-    assert null["permutations"] == SETTINGS.min_permutations
+def test_the_false_positive_rate_is_the_significant_share_of_the_null_replicates():
+    entry = result()
+    null = entry["null"]
+    assert null["measured_on"] == diagnosis.NULL_REPLICATES
+    # every replicate twin computed with no effect, the same twins the power was measured on
+    assert null["replicates"] == entry["power"]["reps"] == SETTINGS.power_reps
     assert 0.02 <= null["false_positive_rate"] <= 0.08
+    rate = null["false_positive_rate"]
+    assert null["mcse"] == pytest.approx(math.sqrt(rate * (1 - rate) / null["replicates"]))
+
+
+def test_the_null_replicates_see_an_effect_when_the_twin_holds_one():
+    # positive control: the same count on twins whose outcome follows the exposure is not a
+    # false-positive rate but a power, so the count can move away from the level
+    def related(n: int, seed: int) -> pd.DataFrame:
+        frame = draw(n, seed)
+        shift = np.where(frame["group"] == "treated", 4 * SESOI, 0.0)
+        frame["hours"] = pd.to_numeric(frame["hours"]) + shift
+        return frame
+
+    small = DiagnosisSettings(power_reps=30)
+    entry = diagnose(program(), card(), related, N, SESOI, "> 0", small)
+    assert entry["null"]["false_positive_rate"] > 0.5
+    assert result()["null"]["false_positive_rate"] < 0.1
 
 
 def test_diagnosis_is_repeatable():
-    small = DiagnosisSettings(power_reps=20, min_permutations=20)
+    small = DiagnosisSettings(power_reps=20)
     first = diagnose(program(), card(), draw, N, SESOI, "> 0", small)
     second = diagnose(program(), card(), draw, N, SESOI, "> 0", small)
     for key in ("planted", "power", "null", "golden", "closed_form"):
@@ -245,12 +272,12 @@ class Clock:
 
 def test_time_cap_stops_the_work_and_reports_the_counts(monkeypatch):
     monkeypatch.setattr(diagnosis.time, "monotonic", Clock())
-    settings = DiagnosisSettings(power_reps=500, min_permutations=500, seconds=16.0)
+    settings = DiagnosisSettings(power_reps=500, seconds=16.0)
     capped = diagnose(program(), card(), draw, 500, SESOI, "> 0", settings)
     assert capped["stopped_by_time_cap"] is True
     assert 0 < capped["power"]["reps"] < 500
     assert capped["planted"]["reps"] == capped["power"]["reps"]
-    assert capped["null"]["permutations"] < 500
+    assert capped["null"]["replicates"] == capped["power"]["reps"]
     assert capped["golden"]["sha256"]  # the golden output is always made
 
 
@@ -258,13 +285,13 @@ def test_time_cap_before_any_work_still_reports_zero_counts():
     capped = diagnose(program(), card(), draw, 500, SESOI, "> 0", DiagnosisSettings(seconds=0.0))
     assert capped["stopped_by_time_cap"] is True
     assert capped["power"]["reps"] == 0
-    assert capped["null"]["permutations"] == 0
+    assert capped["null"]["replicates"] == 0 and capped["null"]["mcse"] == 0.0
     assert capped["power"]["value"] == 0.0
 
 
 def _heard(sesoi: float) -> tuple[dict, list[tuple[str, int, int]]]:
     heard: list[tuple[str, int, int]] = []
-    settings = DiagnosisSettings(power_reps=8, min_permutations=8)
+    settings = DiagnosisSettings(power_reps=8)
     entry = diagnose(
         program(), card(), draw, 500, sesoi, "> 0", settings, progress=lambda *a: heard.append(a)
     )
@@ -277,10 +304,9 @@ def test_progress_names_each_part_in_order_and_the_loops_at_a_coarse_step():
         (diagnosis.TWIN, 0, 1),
         (diagnosis.STRENGTH, 0, SETTINGS.bisection_max + 1),
         *[(diagnosis.REPLICATES, i, 8) for i in (0, 2, 4, 6)],
-        *[(diagnosis.PERMUTATIONS, i, 8) for i in (0, 2, 4, 6)],
         (diagnosis.GOLDEN, 0, 1),
     ]
-    assert entry["power"]["reps"] == 8 and entry["null"]["permutations"] == 8
+    assert entry["power"]["reps"] == 8 and entry["null"]["replicates"] == 8
 
 
 def test_progress_holds_counts_of_work_and_no_value_of_a_result():
@@ -295,7 +321,7 @@ def test_progress_holds_counts_of_work_and_no_value_of_a_result():
 
 
 def test_negative_direction_plants_a_negative_effect():
-    small = DiagnosisSettings(power_reps=40, min_permutations=10)
+    small = DiagnosisSettings(power_reps=40)
     negative = diagnose(program(), card(), draw, N, SESOI, "< 0", small)
     assert negative["planted"]["gamma"] < 0
     assert negative["planted"]["theta"] == pytest.approx(-SESOI, rel=0.02)
@@ -303,13 +329,13 @@ def test_negative_direction_plants_a_negative_effect():
 
 
 def test_two_sided_direction_plants_a_positive_effect():
-    small = DiagnosisSettings(power_reps=10, min_permutations=10)
+    small = DiagnosisSettings(power_reps=10)
     two_sided = diagnose(program(), card(), draw, N, SESOI, "!= 0", small)
     assert two_sided["planted"]["theta"] == pytest.approx(SESOI, rel=0.02)
 
 
 def test_unreachable_sesoi_reports_the_strongest_effect_it_could_plant():
-    small = DiagnosisSettings(power_reps=5, min_permutations=5)
+    small = DiagnosisSettings(power_reps=5)
     huge = diagnose(program(), card(), draw, 500, 1e6, "> 0", small)
     assert huge["planted"]["theta"] < 1e6
 
@@ -446,7 +472,7 @@ def test_a_positive_strength_raises_the_event_rate_when_the_event_is_the_majorit
         1_500,
         sesoi,
         "> 0",
-        DiagnosisSettings(power_reps=5, min_permutations=5),
+        DiagnosisSettings(power_reps=5),
     )
     assert entry["planted"]["gamma"] > 0
     assert entry["planted"]["theta"] == pytest.approx(sesoi, rel=0.05)
@@ -461,12 +487,12 @@ def test_an_estimate_without_an_interval_is_diagnosed_on_power_and_false_positiv
         1_000,
         0.3,
         "> 0",
-        DiagnosisSettings(power_reps=10, min_permutations=10),
+        DiagnosisSettings(power_reps=10),
     )
     assert entry["planted"]["interval"] is False
     assert "no interval: coverage and bias not diagnosed" in entry["notes"]
     assert entry["planted"]["coverage"] == 0.0 and entry["planted"]["bias"] == 0.0
-    assert entry["null"]["permutations"] == 10 and entry["power"]["reps"] == 10
+    assert entry["null"]["replicates"] == 10 and entry["power"]["reps"] == 10
     assert entry["sesoi_sensitivity"] is None
     assert any("half and double" in note for note in entry["notes"])
 
@@ -491,14 +517,16 @@ def test_equivalence_power_counts_null_intervals_inside_the_band():
     assert abs(entry["power"]["value"] - expected) <= 3 * entry["power"]["mcse"] + 0.01
     # with the effect at the SESOI the upper end of the interval is above it 97.5 % of the time
     assert entry["null"]["false_positive_rate"] <= 0.08
-    assert entry["null"]["permutations"] == 0
+    # measured on the replicates at the SESOI, not on the null ones
+    assert entry["null"]["measured_on"] == diagnosis.AT_SESOI
+    assert entry["null"]["replicates"] == entry["planted"]["reps"]
     assert entry["closed_form"] is None
     assert entry["planted"]["theta"] == pytest.approx(SESOI, rel=0.02)
     assert any("equivalence" in note for note in entry["notes"])
 
 
 def test_the_diagnosis_records_the_level_it_tested_at():
-    small = DiagnosisSettings(alpha=0.01, power_reps=40, min_permutations=20)
+    small = DiagnosisSettings(alpha=0.01, power_reps=40)
     entry = diagnose(program(), card(), draw, N, SESOI, "> 0", small)
     assert entry["alpha"] == 0.01
     assert entry["closed_form"]["power"] < result()["closed_form"]["power"]
@@ -562,7 +590,7 @@ def test_a_slow_program_returns_within_the_cap_and_reports_the_counts(monkeypatc
         return real(analysis)
 
     monkeypatch.setattr(diagnosis, "estimate_program", slow)
-    settings = DiagnosisSettings(power_reps=500, min_permutations=500, seconds=3.0)
+    settings = DiagnosisSettings(power_reps=500, seconds=3.0)
     started = time.monotonic()
     entry = diagnose(program(), card(), draw, 500, SESOI, "> 0", settings)
     # the cap stops new work; a loaded machine stretches the last fits, so the overrun is counted
@@ -588,7 +616,7 @@ def test_the_big_twin_has_only_the_rows_the_search_share_of_the_cap_affords():
 UNITS = RepeatedUnits(n_units=300, icc_exposure=1.0, icc_outcome=0.6)
 UNIT_ROWS = 2_400  # 300 units of 8 rows
 UNIT_SESOI = 2.7
-FEW = DiagnosisSettings(power_reps=200, min_permutations=20)
+FEW = DiagnosisSettings(power_reps=200)
 
 
 def reference_power_at(rows: float, sesoi: float) -> float:
@@ -644,7 +672,7 @@ def _table(direction: str = "> 0") -> list[dict]:
 
 
 def test_the_outcome_shares_sum_to_one_and_a_larger_n_makes_supported_more_likely():
-    small = DiagnosisSettings(power_reps=60, min_permutations=5)
+    small = DiagnosisSettings(power_reps=60)
     few = diagnose(program(), card(), draw, 150, SESOI, "> 0", small, table=_table())
     many = diagnose(program(), card(), draw, N, SESOI, "> 0", small, table=_table())
     for entry in (few, many):
@@ -668,9 +696,11 @@ def test_a_diagnosis_without_a_table_has_no_outcomes():
         300,
         SESOI,
         "> 0",
-        DiagnosisSettings(power_reps=5, min_permutations=5),
+        DiagnosisSettings(power_reps=5),
     )
     assert "outcomes" not in entry
+    # the null replicates still run: they measure the false-positive rate
+    assert entry["null"]["replicates"] == 5
 
 
 def test_the_null_row_is_not_computed_when_no_replicate_time_is_left():
@@ -681,14 +711,14 @@ def test_the_null_row_is_not_computed_when_no_replicate_time_is_left():
         300,
         SESOI,
         "> 0",
-        DiagnosisSettings(power_reps=5, min_permutations=5, seconds=0.0),
+        DiagnosisSettings(power_reps=5, seconds=0.0),
         table=_table(),
     )
     assert capped["outcomes"]["at_null"] == {"replicates": 0, "shares": {}}
 
 
 def test_an_equivalence_plan_reads_at_least_its_power_as_supported():
-    small = DiagnosisSettings(power_reps=40, min_permutations=5)
+    small = DiagnosisSettings(power_reps=40)
     entry = diagnose(program(), card(), draw, N, SESOI, "≈ 0", small, table=_table("≈ 0"))
     shares = entry["outcomes"]["at_null"]["shares"]
     # the verdict reads the interval of level 1 - 2 alpha, power the 95% interval

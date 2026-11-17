@@ -321,7 +321,8 @@ with read_object only the objects the item at hand needs; contract_status tells 
   it keeps the rows at or below the 99th percentile of the exposure. Unlike a comparison fork it
   can raise not_robust, and you do not write it.
 - Design diagnosis: run_diagnosis builds a twin from aggregates the data host releases, then
-  measures planted-effect recovery, the permutation false-positive rate, power at the SESOI, bias
+  measures planted-effect recovery, the false-positive rate (the share of fresh twins with no
+  effect whose p is below the level), power at the SESOI, bias
   (which counts against the plan only past its tolerance by more than power_mcse_factor Monte Carlo
   errors),
   coverage and the golden output. Every hypothesis is diagnosed at alpha divided by the number

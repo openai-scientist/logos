@@ -32,7 +32,7 @@ def test_the_preview_shows_two_results_and_the_no_effect_one_rejects_near_alpha(
     assert "| No effect | about 0 |" in text
     rate = entry["null"]["false_positive_rate"]
     assert f"rejects no effect at level {entry['alpha']:g} in {rate:.1%}" in text
-    # the permutations of the diagnosis reject a null twin at about the level of the test
+    # the null replicates of the diagnosis reject no effect at about the level of the test
     assert abs(entry["null"]["false_positive_rate"] - entry["alpha"]) <= 0.04
     assert text.count("| No effect |") == 3 and text.count("| Effect equal to the margin") == 3
 

@@ -9,7 +9,6 @@ class ExperimentDesignSettings(BaseModel):
     alpha: float = Field(0.05, gt=0, lt=1)  # level of every test of the plan
     min_power: float = Field(0.8, gt=0, lt=1)  # below it a hypothesis is labelled exploratory
     power_reps: int = Field(200, ge=1)  # fresh twins run to measure power, bias and coverage
-    min_permutations: int = Field(200, ge=1)  # permutations that measure the false-positive rate
     fpr_low: float = Field(0.02, ge=0, lt=1)  # lowest false-positive rate the diagnosis accepts
     fpr_high: float = Field(0.08, gt=0, le=1)  # highest false-positive rate the diagnosis accepts
     coverage_min: float = Field(

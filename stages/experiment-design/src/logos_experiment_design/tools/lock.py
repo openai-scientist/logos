@@ -16,7 +16,6 @@ from logos_experiment_design import covariates, items, programs
 from logos_experiment_design.earlier import carried_lines
 from logos_experiment_design.plan import assemble, current_diagnosis, lock_for
 from logos_experiment_design.preview import preview_words
-from logos_experiment_design.science.diagnosis import EQUIVALENCE
 from logos_experiment_design.timing import UNCONFIRMED_NOTE, adjusting_ids, timing_of
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
@@ -284,22 +283,18 @@ def plan_words(ws: Workspace) -> str:
 
 def capped_lines(ws: Workspace) -> list[str]:
     """One sentence per hypothesis whose design diagnosis stopped at its time cap: how many of
-    the simulated tables and shuffles the stage asks for ran, and what follows for the power."""
+    the simulated tables the stage asks for ran, and what follows for the power and the
+    false-positive rate, which both come from those tables."""
     limits = limits_of(ws)
     lines = []
     for h in hypotheses_of(ws):
         entry = current_diagnosis(ws, h["id"])
         if not entry or not entry.get("stopped_by_time_cap"):
             continue
-        power, null = entry["power"], entry["null"]
-        shuffled = (
-            ""
-            if entry.get("direction") == EQUIVALENCE
-            else f" and {null['permutations']} of {limits.min_permutations} shuffled exposures"
-        )
+        power = entry["power"]
         lines.append(
             f"{h['id']}: the simulation that measures what the design can detect stopped at its "
-            f"time cap after {power['reps']} of {limits.power_reps} simulated tables{shuffled}. "
+            f"time cap after {power['reps']} of {limits.power_reps} simulated tables. "
             f"The power {power['value']:.2f} (Monte Carlo error {power['mcse']:.2f}) and the "
             "false-positive rate rest on fewer runs than planned, so they are less certain."
         )
