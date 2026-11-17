@@ -246,6 +246,14 @@ def test_report_md_shows_the_flags_of_a_record_in_words():
     assert "adjustment_dependent" not in markdown
 
 
+def test_report_md_words_adjustment_flips_by_the_place_against_the_margin():
+    data = _report("run-1")
+    data["records"][0] |= {"flags": ["adjustment_flips"]}
+    markdown = render_report(PIReport.model_validate(data))
+    assert "places the effect elsewhere against the margin than the planned set" in markdown
+    assert "lies outside the interval of the planned set" not in markdown
+
+
 def test_report_md_gives_one_plain_line_to_e_value_e_bh_and_grade():
     data = _report("run-1")
     data["claims"][0] |= {"e_product": 40.0, "e_bh_groups": 3, "e_bh_alpha": 0.05}
