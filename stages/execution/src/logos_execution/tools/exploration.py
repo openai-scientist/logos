@@ -229,10 +229,12 @@ def _numbers(value: Any) -> list[float]:
 
 def _from_entry(entry: dict[str, Any], texts: list[str], statement: str) -> Callable[[str], bool]:
     """Whether a number of ``statement`` is a whole numeric token of a name the entry holds
-    ("18-24" holds 18 and 24, "H1" holds 1), or a number of the entry rounded as written, with
-    its sign."""
+    ("18-24" holds 18 and 24, "H1" holds 1, the level "3.0" holds 3.0), or a number of the entry
+    rounded as written, with its sign."""
     values = _numbers(entry)
     tokens = {t for text in texts for t in re.split(r"\D+", text) if t}
+    # a level written as a decimal is one name, not two numbers
+    tokens |= {t for text in texts for t in re.findall(r"\d+(?:\.\d+)+", text)}
 
     def allowed(number: str) -> bool:
         clean = number.replace(",", "")
