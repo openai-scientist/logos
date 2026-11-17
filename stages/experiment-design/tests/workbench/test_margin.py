@@ -258,3 +258,17 @@ def test_a_stage_run_measures_the_power_of_each_design_once_and_for_the_design_i
     # the same designs are not measured again
     assert world.call(ctx, ws, "measure_power")["measured"] == []
     assert sorted(calls) == ["H1", "H2"]
+    # positive control: a design changed after it was measured is not measured, and the lock
+    # waits for it again
+    hid, family = next(
+        (h, option["family"])
+        for h in ("H1", "H2")
+        for option in ws.get(state.MENU)[h]
+        if option["family"] != ws.get("programs")[h]["family"]
+    )
+    assert world.call(ctx, ws, "change_family", hypothesis_id=hid, family=family)["ok"]
+    assert ws.get("diagnosis")[hid].get("light")
+    with bound_workspace(ws):
+        assert hid in (lock_refusal(ws) or "")
+    assert world.call(ctx, ws, "measure_power")["measured"] == [hid]
+    assert sorted(calls) == sorted(["H1", "H2", hid])

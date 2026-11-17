@@ -309,6 +309,43 @@ def test_progress_names_each_part_in_order_and_the_loops_at_a_coarse_step():
     assert entry["power"]["reps"] == 8 and entry["null"]["replicates"] == 8
 
 
+def _fits_by_part(monkeypatch, reps: int) -> dict[str, int]:
+    """How many times each part of a diagnosis runs the program, read from the part progress
+    last named when the fit starts."""
+    counted: dict[str, int] = {}
+    part = [""]
+    real = diagnosis.estimate_program
+
+    def counting(analysis):
+        counted[part[0]] = counted.get(part[0], 0) + 1
+        return real(analysis)
+
+    monkeypatch.setattr(diagnosis, "estimate_program", counting)
+    diagnose(
+        program(),
+        card(),
+        draw,
+        500,
+        SESOI,
+        "> 0",
+        DiagnosisSettings(power_reps=reps),
+        progress=lambda name, *_: part.__setitem__(0, name),
+    )
+    return counted
+
+
+def test_a_replicate_runs_the_program_twice_and_no_part_shuffles_the_exposure(monkeypatch):
+    eight = _fits_by_part(monkeypatch, 8)
+    # one fit with no effect (the false-positive rate) and one with the effect (power) per table
+    assert eight[diagnosis.REPLICATES] == 2 * 8
+    assert set(eight) <= {diagnosis.TWIN, diagnosis.STRENGTH, diagnosis.REPLICATES}
+    assert eight[diagnosis.STRENGTH] <= SETTINGS.bisection_max + 1
+    # positive control: the counter sees the work grow with the replicates the settings ask for
+    sixteen = _fits_by_part(monkeypatch, 16)
+    assert sixteen[diagnosis.REPLICATES] == 2 * 16
+    assert sixteen[diagnosis.STRENGTH] == eight[diagnosis.STRENGTH]
+
+
 def test_progress_holds_counts_of_work_and_no_value_of_a_result():
     weak, heard_weak = _heard(0.2)
     strong, heard_strong = _heard(6.0)
