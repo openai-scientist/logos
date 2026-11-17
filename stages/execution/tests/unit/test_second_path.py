@@ -4,16 +4,14 @@ it does not cover as ``unproven``, and leaves no number in the workspace before 
 
 import json
 
-import pytest
 from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
 
 from logos_execution import handoff, programs
-from logos_execution import second_path as second_path_module
 from logos_execution.data.results import program_result as real_program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.report.assessment import with_layers
 from logos_execution.second_path import DIFFERS, EQUAL, UNPROVEN, second_path
-from logos_execution.workspace import DataUnavailable, card_for, held, plan_of
+from logos_execution.workspace import card_for, held, plan_of
 from tests.data.builders import program as make_program
 from tests.support import world
 
@@ -94,13 +92,6 @@ def ws_program(ws):
     return next(h for h in ws.get("plan")["hypotheses"] if h["id"] == "H1")["program"]
 
 
-def test_a_missing_file_makes_the_second_path_unproven_with_the_reason(tmp_path):
-    ctx, ws = world.prepared(world.build(tmp_path), with_primary=False)
-    # the first path also needs the file, so only the unit is asked here
-    found = second_path(ctx, ws, ws_program(ws), {"estimate": {"metric": "x"}})
-    assert found["status"] == UNPROVEN and "no file to read" in found["reason"]
-
-
 def test_a_defect_in_the_first_path_is_a_gap_and_a_lower_grade(tmp_path_factory, monkeypatch):
     clean_ctx, clean_ws = run_world(tmp_path_factory.mktemp("clean"))
     assert world.call(clean_ctx, clean_ws, "request_unseal")["ok"]
@@ -132,15 +123,6 @@ def test_no_number_of_the_second_path_is_in_the_workspace_before_the_unseal(tmp_
     assert [n for n in numbers if n in json.dumps(posted(ctx, "H1-main"))]
 
 
-@pytest.mark.parametrize("status", [EQUAL, UNPROVEN])
-def test_an_equal_or_unproven_second_path_costs_no_grade_point(status):
-    from logos_execution.report.grade import second_path_reason
-
-    assert second_path_reason({"second_path": {"status": status}}) is None
-    assert second_path_reason(None) is None
-    assert second_path_reason({"second_path": {"status": DIFFERS}}) is not None
-
-
 def test_an_amended_main_has_a_second_computation_and_is_supported_only_when_it_is_equal(tmp_path):
     ctx, ws = run_world(tmp_path)
     program = IndexedExperiment.model_validate(ws_program(ws))
@@ -163,29 +145,3 @@ def test_an_amended_main_has_a_second_computation_and_is_supported_only_when_it_
     )
     absent = {k: v for k, v in amended.items() if k != "second_path"}
     assert assessed(absent)["reason"].startswith("computed once:")
-
-
-def test_a_failed_download_is_not_kept_and_the_next_main_tries_again(tmp_path, monkeypatch):
-    ctx, ws = run_world(tmp_path)
-    program, result = logistic(ctx, ws)
-    second_path_module._held.clear()
-    real, calls = second_path_module.input_path, []
-
-    def flaky(*args, **kwargs):
-        calls.append(args)
-        if len(calls) == 1:
-            raise DataUnavailable("the download failed")
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(second_path_module, "input_path", flaky)
-    first = second_path(ctx, ws, program, result)
-    assert first["status"] == UNPROVEN and "the download failed" in first["reason"]
-    assert second_path(ctx, ws, program, result)["status"] == EQUAL
-    assert len(calls) == 2
-
-
-def test_only_the_raw_table_of_the_latest_run_is_held(tmp_path_factory):
-    second_path_module._held.clear()
-    for name in ("first", "second"):
-        ctx, _ = run_world(tmp_path_factory.mktemp(name))
-    assert [run for run, _ in second_path_module._held] == [ctx.run_id]

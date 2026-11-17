@@ -224,15 +224,13 @@ def build(
     *,
     reserve: float = 0.3,
     exploration: float = 0.2,
-    comparison: bool = False,
     extra: str | None = None,
     if_then: list[dict[str, Any]] | None = None,
     power: float = 1.0,
 ) -> World:
     """The world; ``reserve`` is the share of rows held back (0 gives a split with no reserve) and
     ``exploration`` the share the scan reads (0 with no reserve gives a split of kind none).
-    With ``comparison`` the plan holds the two adjustment-set forks that the design stage adds to
-    H1; ``extra`` adds the column ``pilot`` (see ``make_frame``). ``if_then`` is the tree of the
+    ``extra`` adds the column ``pilot`` (see ``make_frame``). ``if_then`` is the tree of the
     plan and ``power`` the diagnosed power of every hypothesis."""
     folder.mkdir(parents=True, exist_ok=True)
     frame = make_frame(extra=extra)
@@ -388,23 +386,6 @@ def build(
         for hid in mains
     }
     robustness["H1"]["negative_control"] = {"variable": "w", "reason": "noise"}
-    if comparison:
-        for name, covariates in (("no_adjustment", []), ("wide_adjustment", ["age", "site"])):
-            fork = make_program(
-                f"H1-fork-{name}",
-                hypothesis_ids=["H1"],
-                covariates=covariates,
-                role="exploratory",
-                rows="confirmation",
-            )
-            robustness["H1"]["forks"].append(
-                {
-                    "name": name,
-                    "change": "comparison added by code",
-                    "program": fork.model_dump(mode="json"),
-                    "comparison": "adjustment_set",
-                }
-            )
     plan = AnalysisPlan(
         id="analysis-plan",
         version=1,

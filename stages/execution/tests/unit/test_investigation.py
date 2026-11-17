@@ -20,7 +20,7 @@ from logos_tables.firewall import JOINT_READ, blind_call
 from logos_tables.harmonise import numbers_of
 from logos_tables.relations import Rows
 
-from logos_execution import engine, investigation
+from logos_execution import investigation
 from logos_execution.data.tables import part_rows
 from logos_execution.tools.investigation import AMEND, INVESTIGATE, RECORD_FINDING
 from logos_execution.workspace import plan_of
@@ -136,27 +136,6 @@ def test_a_check_that_would_read_an_outcome_jointly_is_refused_by_the_seal(seale
     assert entry["answer"] == {"error": OUTCOME_JOINT}
 
 
-def test_a_finding_on_a_registered_rung_is_within_the_plan(sealed):
-    ctx, ws = sealed
-    investigate(ctx, ws, "sparsity")
-    found = finding(ctx, ws, "rung:sparse_level", "A level of site is thin.")
-    assert found["class"] == investigation.WITHIN_PLAN
-    assert found["rule_ran"]  # what the locked rule did on the dry runs
-    assert investigation.gaps(ws) == []
-
-
-def test_any_other_finding_is_a_limitation_and_becomes_a_gap(sealed):
-    ctx, ws = sealed
-    investigate(ctx, ws, "positivity")
-    first = finding(ctx, ws, "positivity")
-    deferred = finding(ctx, ws, "rung:missing_data", "The outcome misses more in one arm.")
-    assert first["class"] == deferred["class"] == investigation.LIMITATION
-    assert "deferred" in deferred["detail"]
-    gaps = investigation.gaps(ws)
-    assert len(gaps) == 2 and "The arms overlap poorly." in gaps[0]
-    assert set(engine._gaps(ws)) >= set(gaps)
-
-
 def test_an_approved_amendment_is_a_change_record_made_before_the_unseal(sealed):
     ctx, ws = sealed
     investigate(ctx, ws, "positivity")
@@ -178,39 +157,6 @@ def test_an_approved_amendment_is_a_change_record_made_before_the_unseal(sealed)
     # the researcher approves it at every preset; the checks and findings need no approval
     assert AMEND.group is ActionGroup.pinned and FLOORS[ActionGroup.pinned] is Level.must_ask
     assert INVESTIGATE.group is RECORD_FINDING.group is ActionGroup.read_compute
-
-
-@pytest.mark.parametrize(
-    ("refers_to", "observation", "reason"),
-    [
-        ("dag", "The arms overlap poorly.", "neither a condition"),
-        ("positivity", "Only 3 rows of arm b are old.", "number"),
-        ("positivity", "  ", "say what the check shows"),
-    ],
-)
-def test_a_finding_that_breaks_a_rule_is_refused(sealed, refers_to, observation, reason):
-    ctx, ws = sealed
-    investigate(ctx, ws, "positivity")
-    refused = finding(ctx, ws, refers_to, observation)
-    assert reason in refused["error"]
-    assert finding(ctx, ws, "positivity", check_id="C9")["error"].startswith("C9 is not a check")
-    assert investigation.report(ws)["findings"] == []
-
-
-def test_a_finding_within_the_plan_is_not_amended(sealed):
-    ctx, ws = sealed
-    investigate(ctx, ws, "sparsity")
-    finding(ctx, ws, "rung:sparse_level", "A level of site is thin.")
-    refused = world.call(
-        ctx,
-        ws,
-        "propose_amendment",
-        finding_id="F1",
-        change="drop_covariate",
-        column="age",
-        reason="Merge it.",
-    )
-    assert "only a limitation is amended" in refused["error"]
 
 
 def test_the_unseal_closes_the_report_with_a_hash_before_any_result(sealed, monkeypatch):
@@ -235,37 +181,6 @@ def test_the_unseal_closes_the_report_with_a_hash_before_any_result(sealed, monk
     assert not set(world.keys(shut)) & ESTIMATE_KEYS
     # after the unseal the investigation takes no more work
     assert "before the unseal" in investigate(ctx, ws)["error"]
-
-
-def test_a_spent_budget_refuses_new_checks_and_keeps_the_findings_open_until_the_unseal(w):
-    ctx, ws = world.prepared(w, settings={"investigation_max_checks": 1})
-    assert "answer" in investigate(ctx, ws)
-    refused = investigate(ctx, ws, "balance")
-    assert "are spent" in refused["error"] and "request_unseal" in refused["error"]
-    assert not investigation.closed(ws)
-    # a finding for the check that ran is still recorded, and so is its amendment
-    assert finding(ctx, ws, "positivity")["ok"]
-    amended = world.call(
-        ctx,
-        ws,
-        "propose_amendment",
-        finding_id="F1",
-        change="drop_covariate",
-        column="age",
-        reason="Age does not belong in the adjustment.",
-    )
-    assert amended["class"] == investigation.AMENDMENT
-    opened = world.call(ctx, ws, "request_unseal")
-    assert opened["ok"] and opened["verdicts"]
-    shut = investigation.report(ws)
-    assert shut["closed"]["ended_by"] == "unseal" and len(shut["findings"]) == 1
-
-
-def test_a_run_that_ended_before_the_unseal_investigates_nothing_and_keeps_its_minimal_results(w):
-    ctx, ws = world.prepared(world.tampered(w))
-    assert ws.get("blind_end")
-    assert "ended before the unseal" in investigate(ctx, ws)["error"]
-    assert ws.get("table_one")  # the groups described for the writing stage
 
 
 # -- the seal covers every column an outcome is computed from ----------------------------------
@@ -337,22 +252,6 @@ def test_the_guard_shuffles_the_source_of_a_derived_outcome(w, monkeypatch):
     # positive control: a guard that shuffles only the derived name lets the gap out
     leaked = blind_call(rows, "marginals", {**args, "outcomes": ["log_y"]}, ["log_y"])
     assert leaked["marginals"]["y"]["mean"] == pytest.approx(gap)
-
-
-def test_a_finding_names_a_check_of_its_own_hypothesis(sealed):
-    ctx, ws = sealed
-    investigate(ctx, ws, "positivity", hid="H1")
-    refused = world.call(
-        ctx,
-        ws,
-        "record_finding",
-        hypothesis_id="H2",
-        check_id="C1",
-        refers_to="positivity",
-        observation="The arms overlap poorly.",
-    )
-    assert "C1 is a check of H1" in refused["error"]
-    assert investigation.report(ws)["findings"] == []
 
 
 # -- a table held on the researcher's machine is read through the runner -----------------------

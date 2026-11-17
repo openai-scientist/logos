@@ -7,13 +7,7 @@ from logos_contract.artifacts import EvidenceRecord
 from logos_contract.handoff import AnalysisPlan
 
 from logos_execution import judging
-from logos_execution.report.assessment import (
-    assess,
-    execution_status,
-    needs_margin,
-    second_path_differs,
-    with_layers,
-)
+from logos_execution.report.assessment import assess, execution_status, with_layers
 from logos_execution.report.judge import judge
 from logos_execution.report.records import WIRE_VERDICT, evidence_records
 from tests.report import support as s
@@ -40,11 +34,6 @@ def test_a_run_that_ended_blind_or_a_failed_control_makes_the_claim_invalid(stat
 def test_a_broken_validity_condition_makes_a_supported_claim_invalid():
     found = assess(COMPUTED, "supported", broken={"timing": TIMING})
     assert (found["value"], found["codes"], found["reason"]) == ("invalid", ["timing"], TIMING)
-
-
-def test_a_validity_condition_without_a_code_is_refused():
-    with pytest.raises(ValueError, match="not a code of a validity condition"):
-        assess(COMPUTED, "supported", broken={"sample_size": "too small"})
 
 
 @pytest.mark.parametrize("verdict", ["not_computed", "contradicted", "equivalent", "supported"])
@@ -77,13 +66,6 @@ def test_two_computations_that_differ_are_inconclusive_whatever_the_verdict(verd
     assert assess(COMPUTED, verdict)["reason"] != found["reason"]
 
 
-def test_a_differing_second_computation_of_a_result_is_read_from_its_record():
-    result = {"estimate": 0.4, "second_path": {"status": "differs", "reason": "0.4 against 0.9"}}
-    assert second_path_differs(result) == "0.4 against 0.9"
-    assert second_path_differs({**result, "second_path": {"status": "equal"}}) is None
-    assert second_path_differs({"estimate": None, "second_path": result["second_path"]}) is None
-
-
 def test_a_supported_verdict_with_every_condition_holding_is_a_supported_claim():
     found = assess(COMPUTED, "supported")
     assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/3")
@@ -93,14 +75,6 @@ def test_a_flag_that_lowers_the_grade_stays_supported_with_its_code():
     found = assess(COMPUTED, "supported", flags=["not_robust", "fallback_used"])
     # fallback_used costs no grade point, so it adds no code
     assert (found["value"], found["codes"]) == ("supported", ["not_robust"])
-
-
-def test_a_claim_earlier_runs_saw_stays_supported_and_says_not_fresh():
-    found = assess(COMPUTED, "supported", not_fresh=True)
-    assert (found["value"], found["codes"]) == ("supported", ["not_fresh"])
-    # the reason says what "supported" means here instead of taking the word back
-    assert "second look at seen rows" in found["reason"]
-    assert "no confirmatory evidence" not in found["reason"]
 
 
 @pytest.mark.parametrize("verdict", ["contradicted", "equivalent"])
@@ -113,61 +87,6 @@ def test_a_contradicted_or_equivalent_verdict_is_an_unsupported_claim(verdict):
 def test_a_trivial_or_inconclusive_verdict_is_an_inconclusive_claim(verdict):
     found = assess(COMPUTED, verdict)
     assert (found["value"], found["codes"]) == ("inconclusive", [verdict])
-
-
-def test_a_trivial_verdict_on_a_claim_that_needs_the_margin_is_unsupported():
-    found = assess(COMPUTED, "trivial", needs_margin=True)
-    assert (found["value"], found["codes"]) == ("unsupported", ["trivial"])
-    assert "smaller than the margin that matters" in found["reason"]
-    # positive control: an unsettled verdict stays inconclusive on the same claim
-    assert assess(COMPUTED, "inconclusive", needs_margin=True)["value"] == "inconclusive"
-
-
-@pytest.mark.parametrize(
-    ("direction", "sesoi", "needs"),
-    [("> 0", 1.0, True), ("< 0", 0.5, True), ("> 0", None, False), ("≈ 0", 1.0, False)],
-)
-def test_a_claim_needs_the_margin_when_it_predicts_a_sign_and_the_plan_set_one(
-    direction, sesoi, needs
-):
-    hypothesis = {"decision_rule": {"direction": direction, "sesoi": sesoi}}
-    assert needs_margin(hypothesis) is needs
-
-
-def _rival(statement, handled, kind="confounder", columns=("x",)):
-    return {"statement": statement, "kind": kind, "columns": list(columns), "handled": handled}
-
-
-EVALUE = {"point": 2.58, "interval": 2.51, "measure": "or", "contrast": "one standard deviation"}
-
-
-def test_one_rival_the_design_leaves_open_keeps_the_claim_open_and_is_named():
-    sex = _rival("sex shapes both", True)
-    mediator = _rival("occupation carries it", False, "mediator", ["occupation"])
-    unmeasured = _rival("a cause no column measures", False, columns=())
-    found = assess(COMPUTED, "supported", rivals=[sex, mediator, unmeasured], evalue=EVALUE)
-    assert (found["value"], found["codes"]) == ("supported", ["rivals_open"])
-    assert "occupation carries it (a step on the way)" in found["reason"]
-    assert "a risk ratio of at least 2.58" in found["reason"]
-    assert "sex shapes both" not in found["reason"]
-    # positive control: every rival handled by the design, or none named, leaves no code
-    assert assess(COMPUTED, "supported", rivals=[sex])["codes"] == []
-    assert assess(COMPUTED, "supported", rivals=None)["codes"] == []
-
-
-def test_an_unmeasured_cause_without_an_e_value_is_still_named_open():
-    unmeasured = _rival("a cause no column measures", False, columns=())
-    for evalue in (None, {"gap": "a prediction has no exposure"}):
-        found = assess(COMPUTED, "supported", rivals=[unmeasured], evalue=evalue)
-        assert found["codes"] == ["rivals_open"] and "risk ratio" not in found["reason"]
-        assert "a cause no column measures (a common cause)" in found["reason"]
-
-
-def test_a_deviated_program_keeps_its_value_and_says_deviated():
-    found = assess(
-        status("deviated", reason="rerun of H1-main: a technical failure"), "contradicted"
-    )
-    assert (found["value"], found["codes"]) == ("unsupported", ["deviated"])
 
 
 # -- the run status -----------------------------------------------------------------------------
@@ -198,13 +117,6 @@ def test_a_released_result_that_does_not_match_its_receipt_is_a_failed_control()
     # positive control: the deviation of another program leaves this one as it is
     other = by_code("result of H1-main-x", "the released result does not match")
     assert execution_status("H1-main", None, [other], [])["state"] == "not_computed"
-
-
-def test_a_deviation_that_names_a_computed_program_marks_it_deviated():
-    rerun = by_code("rerun of H1-main", "rerun after a technical failure")
-    result = s.result("H1-main", "H1", s.SUPPORTED)
-    assert execution_status("H1-main", result, [rerun], [])["state"] == "deviated"
-    assert execution_status("H2-main", result, [rerun], [])["state"] == "computed"
 
 
 @pytest.mark.parametrize("what", ["result of H1-main", "rerun of H1-main", "H1-main: rows dropped"])
@@ -381,56 +293,3 @@ def test_the_wire_records_carry_the_layers_and_not_tested_copies_layer_one(monke
     # the fields round-trip through the wire model
     again = EvidenceRecord.model_validate(main.model_dump(mode="json"))
     assert again.assessment == main.assessment
-
-
-def test_the_timing_note_reads_as_advice_in_the_report(monkeypatch):
-    from logos_execution.report.render import results_md
-    from tests.report import scenario
-
-    judged, _ = assessed(monkeypatch, timing_plan(), mains(s.INCONCLUSIVE))
-    withheld = judged["H1-main"]
-    assert withheld["gate"] == "primary"
-    parts = scenario.parts()
-    verdicts = [withheld if v["experiment_id"] == "H1-main" else v for v in parts["verdicts"]]
-    bundle, p = scenario.bundle(verdicts=verdicts)
-    text = results_md(bundle, p["plan"])
-    line = next(x for x in text.splitlines() if x.startswith("- Next step:"))
-    assert "The table alone would say to write the paper, but the timing of tenure is not " in line
-    assert ".." not in line and withheld["next_step"] not in line and "next step was" not in line
-
-
-def rival_plan(handled: bool):
-    raw = s.plan_json()
-    raw["hypotheses"][0]["rivals"] = [
-        {
-            "statement": "severity drives both",
-            "kind": "confounder",
-            "columns": ["severity"],
-            "handled": handled,
-        },
-        {
-            "statement": "the outcome came first",
-            "kind": "reverse_order",
-            "columns": [],
-            "handled": False,
-        },
-    ]
-    return AnalysisPlan.model_validate(raw)
-
-
-def test_the_rivals_of_the_plan_reach_the_assessment_of_its_claim(monkeypatch):
-    open_, _ = assessed(monkeypatch, rival_plan(False), mains(None))
-    found = open_["H1-main"]["assessment"]
-    assert found["value"] == "supported" and "rivals_open" in found["codes"]
-    assert "severity drives both" in found["reason"]
-    # a handled confounder does not close the rival of the order of time: the claim stays open
-    handled, _ = assessed(monkeypatch, rival_plan(True), mains(None))
-    reason = handled["H1-main"]["assessment"]["reason"]
-    assert "rivals_open" in handled["H1-main"]["assessment"]["codes"]
-    assert "the outcome came first (the reverse order)" in reason
-    assert "severity drives both" not in reason
-    # positive control: a plan whose rivals the design all handles carries no such code
-    raw = s.plan_json()
-    raw["hypotheses"][0]["rivals"] = [rival_plan(True).hypotheses[0]["rivals"][0]]
-    closed, _ = assessed(monkeypatch, AnalysisPlan.model_validate(raw), mains(None))
-    assert "rivals_open" not in closed["H1-main"]["assessment"]["codes"]

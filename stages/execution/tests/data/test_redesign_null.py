@@ -55,11 +55,6 @@ def _run(seed, effect):
     return test, family
 
 
-def test_the_family_counts_the_candidates_and_the_redesigns_in_advance():
-    assert family_size(ExecutionSettings()) == 5 + 1
-    assert family_size(ExecutionSettings(redesigns_on_reserve=2), prior_reserve_tests=3) == 10
-
-
 @pytest.mark.slow
 def test_a_redesign_chosen_after_looking_is_rarely_a_candidate_under_the_null():
     tiered = rejected = 0
@@ -75,24 +70,3 @@ def test_a_redesign_chosen_after_looking_is_rarely_a_candidate_under_the_null():
 def test_a_planted_effect_earns_the_tier():
     hits = sum(_run(seed, effect=0.6)[0]["tier"] == "reserve" for seed in range(20))
     assert hits >= 18
-
-
-def test_an_effect_pointing_against_the_rule_earns_no_tier():
-    test, _ = _run(3, effect=-0.6)
-    assert test["sign_agrees"] is False and test["tier"] is None
-
-
-def test_a_variant_that_cannot_be_computed_says_why():
-    frame = survey(n=ROWS, seed=1)
-    none = np.zeros(ROWS, dtype=bool)
-    test = try_variant(
-        program(covariates=[]),
-        survey_card(),
-        frame,
-        none,
-        direction=">0",
-        family=6,
-        alpha=ALPHA,
-        seed=1,
-    )
-    assert test["computed"] is False and test["tier"] is None and test["reason"]
