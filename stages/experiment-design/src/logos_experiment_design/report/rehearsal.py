@@ -101,7 +101,6 @@ PLAN_MAPPING: dict[str, tuple[str, Callable[[AnalysisPlan], bool]]] = {
 }
 
 _EXECUTION_ITEMS = {"13b", "13c", "14a", "14b", "15", "16a", "16b", "16c", "17"}
-_PAPER_ITEMS = {"1a", "1b", "2", "3", "5", "18", "19", "20", "21", "22"}
 
 
 def _contrast_groups(plan: AnalysisPlan) -> list[str]:

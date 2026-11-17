@@ -34,7 +34,6 @@ NEEDS_EVENT = frozenset({"logistic_regression"})
 REVIEW_FINDING_OPEN = "review_finding_open"
 NO_EXPLORATION_ROWS = "no_exploration_rows"
 FAMILY_NOT_CHOSEN = "family_not_chosen"
-READY_TO_LOCK = "ready_to_lock_plan"
 #: The researcher was not asked which columns came before the exposure.
 TIMING_NOT_ASKED = "timing_not_asked"
 #: The design of a hypothesis gave no first answer on the exploration rows.

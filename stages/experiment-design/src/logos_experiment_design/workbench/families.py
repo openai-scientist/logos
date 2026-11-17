@@ -106,10 +106,6 @@ def menu(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     )
 
 
-def write_menus(ws: Workspace) -> None:
-    ws.put(state.MENU, {h["id"]: menu(ws, h["id"]) for h in hypotheses_of(ws)}, Actor.code)
-
-
 def _schema(menus: dict[str, list[dict[str, Any]]], events: dict[str, list[str]]) -> dict[str, Any]:
     return {
         "type": "object",

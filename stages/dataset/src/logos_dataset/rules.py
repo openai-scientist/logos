@@ -6,30 +6,6 @@ function that enforces the rule; a rule marked ``content`` becomes a concern, ne
 
 from logos_engine.harness.rules import Boundary, MethodCard, Requirement, Rule
 
-DESCRIBE = (
-    Rule("Use only the variable names given in the card.", "describe.field_errors: unknown name"),
-    Rule("description: at most 300 characters.", "describe.field_errors: description length"),
-    Rule("concept: at most 60 characters.", "describe.field_errors: concept length"),
-    Rule("label: only for a variable that has no label.", "describe.apply_model: keeps a label"),
-    Rule("unit: at most 40 characters.", "describe.field_errors: unit length"),
-    Rule(
-        "Propose measure ordinal only for a text variable that is nominal, single, "
-        "and has no many_levels flag.",
-        "describe.field_errors: measure case",
-    ),
-    Rule(
-        "order must list every listed non-missing value exactly once",
-        "describe.check_order: permutation",
-    ),
-    Rule("role: input, target or none.", "describe.field_errors: role value"),
-    Rule("Do not change a field listed in locked", "describe.apply_model: skips locked fields"),
-)
-
-DESCRIBE_DATASET = (
-    Rule("unit_of_observation: what one row is, at most 120 characters", "describe.check_dataset"),
-    Rule("description: what the dataset holds, at most 500 characters", "describe.check_dataset"),
-)
-
 PROPOSE = (
     Rule("Write at most {{max_questions}} questions.", "propose.ask_questions: truncates"),
     Rule("ids are Q1, Q2, ... each used once.", "propose.check_question: unique ids"),

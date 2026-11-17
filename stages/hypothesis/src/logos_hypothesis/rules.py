@@ -321,61 +321,6 @@ ENGINE = (
     ),
 )
 
-CARDS = (
-    Rule(
-        "population, setting, design and sample_size each have a value and a quote.",
-        "evidence.cards:card_problems",
-    ),
-    Rule(
-        "A quote is copied from the abstract word for word.",
-        "evidence.cards:card_problems",
-    ),
-    Rule(
-        "value, ci_low and ci_high are numbers that appear in that effect's quote.",
-        "evidence.cards:card_problems",
-    ),
-    Rule(
-        "use no other key.",
-        "evidence.cards:card_problems",
-    ),
-    Rule(
-        "value is the effect itself, never a sample size, a year or a p-value.",
-        "evidence.cards:_reported_numbers",
-    ),
-    Rule(
-        "ci_low is not above ci_high, and value lies between them.",
-        "evidence.cards:_interval_and_sign_problems",
-    ),
-    Rule(
-        "the sign of value matches the direction and the words of the quote.",
-        "evidence.cards:_interval_and_sign_problems",
-    ),
-    Rule(
-        "a value above 1 is positive and a value below 1 is negative.",
-        "evidence.cards:_interval_and_sign_problems",
-    ),
-    Rule(
-        "copied from the abstract word for word. Each effect has both.",
-        "evidence.cards:_meaning_problems",
-    ),
-    Rule("Each effect has a kind", "evidence.cards:_meaning_problems"),
-    Rule("Each effect has an outcome_good", "evidence.cards:_meaning_problems"),
-    Rule("never give a column that is not listed.", "evidence.cards:_meaning_problems"),
-)
-
-APPRAISAL = (
-    Rule(
-        "The appraisals have exactly the card_ids of the task",
-        "evidence.appraisal:_id_problems",
-    ),
-    Rule("design is one of", "evidence.models:Appraisal"),
-    Rule("risk_of_bias is low, some_concerns or high.", "evidence.models:Appraisal"),
-    Rule(
-        "population_match is true only when the study's population is the review population",
-        "content",
-    ),
-)
-
 SCREENING = (
     Rule(
         "Answer with one decision for every record shown, and no other record",
@@ -386,36 +331,6 @@ SCREENING = (
         "evidence.screening:_problems",
     ),
     Rule("When include is true, reason must be null.", "evidence.screening:_problems"),
-)
-
-SUPPORT = (
-    Rule(
-        "The judgments have exactly the ids of the task",
-        "evidence.support:_problems",
-    ),
-    Rule("verdict is supports, partial or no.", "evidence.support:_Judgment"),
-    Rule("of at most", "evidence.support:_Judgment"),
-)
-
-CONCEPT = (
-    Rule(
-        "The judgments have exactly the ids of the task",
-        "evidence.concept:_problems",
-    ),
-    Rule("verdict is same, narrower or different.", "evidence.concept:_Judgment"),
-    Rule("of at most", "evidence.concept:_Judgment"),
-)
-
-PRIOR_ART = (
-    Rule("quote is a passage of at least four words", "hypotheses:_prior_art"),
-    Rule("copied word for word from that paper's abstract", "hypotheses:_prior_art"),
-    Rule("paper_id is the id of one paper of the task", "hypotheses:_prior_art"),
-)
-
-GAP_ANATOMY = (
-    Rule("Neither is empty.", "gaps:anatomy_problems"),
-    Rule("Write no number in either sentence.", "gaps:anatomy_problems"),
-    Rule("Every tag cites a card.", "gaps:tag_problems"),
 )
 
 # Levels. The Cochrane rapid review guidance (Garritty 2024) words every item as a
