@@ -1,7 +1,12 @@
+import asyncio
 import io
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
+import asyncpg
 import openpyxl
 from httpx import AsyncClient
 from openpyxl.chart import BarChart, Reference
@@ -296,3 +301,59 @@ DAY = datetime(2026, 10, 1, tzinfo=UTC)
 def at(hours: float = 0, **more: float) -> int:
     """A moment of the day the tests read, in milliseconds as a sample carries it."""
     return round((DAY + timedelta(hours=hours, **more)).timestamp() * 1000)
+
+
+Handler = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]
+
+
+@asynccontextmanager
+async def tcp_server(handler: Handler) -> AsyncIterator[int]:
+    server = await asyncio.start_server(handler, "127.0.0.1", 0)
+    try:
+        yield server.sockets[0].getsockname()[1]
+    finally:
+        server.close()
+
+
+@asynccontextmanager
+async def direct(url) -> AsyncIterator[asyncpg.Connection]:
+    """A connection of the test's own, to set a scene and to look at what is left of it."""
+    connection = await asyncpg.connect(
+        host=url.host,
+        port=url.port or 5432,
+        user=url.username,
+        password=url.password,
+        database=url.database,
+    )
+    try:
+        yield connection
+    finally:
+        await connection.close()
+
+
+@asynccontextmanager
+async def sample_schema(url) -> AsyncIterator[str]:
+    schema = f"conn_test_{uuid4().hex}"
+    async with direct(url) as admin:
+        await admin.execute(
+            f"""
+            CREATE SCHEMA {schema};
+            SET search_path = {schema};
+            CREATE TABLE orders (
+                id integer PRIMARY KEY, note text, amount numeric(10, 2), tags text[],
+                payload jsonb, placed_on date
+            );
+            INSERT INTO orders
+            SELECT n, 'note ' || n, n * 1.5, ARRAY['a', 'b'], '{{"k": 1}}', DATE '2026-01-01' + n
+            FROM generate_series(1, 250) AS n;
+            CREATE VIEW big_orders AS SELECT id, amount FROM orders WHERE amount > 100;
+            CREATE MATERIALIZED VIEW order_totals AS SELECT count(*) AS orders FROM orders;
+            CREATE TABLE order_100_percent (id integer);
+            """
+        )
+        await admin.execute('CREATE TABLE "we""ird name" ("the ""col""" text)')
+        await admin.execute("""INSERT INTO "we""ird name" VALUES ('found')""")
+        try:
+            yield schema
+        finally:
+            await admin.execute(f"DROP SCHEMA {schema} CASCADE")

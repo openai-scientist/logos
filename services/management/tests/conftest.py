@@ -1,5 +1,6 @@
 import asyncio
 import dataclasses
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -27,6 +28,19 @@ def pytest_collection_modifyitems(items):
         lane = item.path.relative_to(Path(__file__).parent).parts[0]
         if lane in LANES:
             item.add_marker(getattr(pytest.mark, lane))
+
+
+# Production runs on uvloop and the rest of the suite on asyncio. TLS, timeouts and the
+# hand-over between a thread and the loop depend on the loop, so a test that asks for this is
+# a coroutine run once on each.
+if sys.platform == "win32":
+    _uvloop_runner = pytest.param(
+        None, marks=pytest.mark.skip(reason="uvloop is not supported on Windows"), id="uvloop"
+    )
+else:
+    import uvloop
+
+    _uvloop_runner = pytest.param(uvloop.run, id="uvloop")
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -105,6 +119,16 @@ def _release_apps():
     """
     yield
     clear_fastapi_callable_caches()
+
+
+# Production runs on uvloop, so the asyncio run is the second loop: the quick lanes leave it out
+# with `-m "not second_loop"` and the full suite runs both.
+_asyncio_runner = pytest.param(asyncio.run, marks=pytest.mark.second_loop, id="asyncio")
+
+
+@pytest.fixture(params=[_asyncio_runner, _uvloop_runner])
+def run(request):
+    return request.param
 
 
 @pytest_asyncio.fixture

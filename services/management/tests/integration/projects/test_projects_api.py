@@ -221,3 +221,23 @@ async def test_archived_project_is_read_only_and_restorable(harness: Harness) ->
         assert restored.json()["data"]["status"] == "draft"
         renamed = await client.patch(url, json={"name": "Renamed"}, headers=headers)
         assert renamed.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_completed_project_is_reopened_to_the_status_its_data_shows(harness: Harness) -> None:
+    async with harness.client() as client:
+        session = await login(harness, client, uid="manager", email="manager@example.com")
+        headers = mutation_headers(session["csrf_token"])
+        project = await create_project(client, session)
+        url = f"{PROJECTS}/{project['id']}"
+        assert project["status"] == "draft"
+
+        completed = await client.post(f"{url}/complete", headers=headers)
+        assert completed.status_code == 200
+        assert completed.json()["data"]["status"] == "completed"
+        assert (await client.get(url)).json()["data"]["status"] == "completed"
+
+        reopened = await client.post(f"{url}/reopen", headers=headers)
+        assert reopened.status_code == 200
+        assert reopened.json()["data"]["status"] == "draft"
+        assert (await client.get(url)).json()["data"]["status"] == "draft"
