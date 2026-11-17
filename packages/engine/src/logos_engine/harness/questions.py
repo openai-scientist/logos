@@ -93,6 +93,9 @@ class Question:
     science: bool = False
     #: Rewrites the question in plainer words: (ctx, ask) -> ask. Optional and never waited for.
     reword: Callable[[Any, Ask], Awaitable[Ask]] | None = None
+    #: The agent chose to ask it (its words, not a question code puts): it counts against the
+    #: questions an agent may ask in a step (``ask_limit``). A stage checks the room left first.
+    counted: bool = False
 
 
 def _no_words(ask: Ask) -> str | None:
@@ -337,7 +340,7 @@ class Questions:
             list(shown.options),
             shown.recommended,
             shown.why or why or WHY,
-            counted=False,
+            counted=question.counted,
             header=shown.header,
             **({"sealed": True} if shown.sealed else {}),
         )
@@ -493,7 +496,7 @@ def ask_question(ctx: Any, question: Question) -> Answer:
         list(ask.options),
         ask.recommended,
         ask.why or WHY,
-        counted=False,
+        counted=question.counted,
         header=ask.header,
         **({"sealed": True} if ask.sealed else {}),
     )

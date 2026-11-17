@@ -236,6 +236,10 @@ class ContractItem:
     #: computed the item gets no repair task, and a check that cannot read its new version says
     #: the item is not judged yet, never that it is met.
     needs: tuple[str, ...] = ()
+    #: The opening of the agent's task for this red item, written by the stage from the workspace:
+    #: what the task is and how it ends, in place of the repair words every item gets. Empty or
+    #: ``None``: the task asks for a repair of the item, as for every other item.
+    task: Callable[[Workspace], str] | None = None
 
     @property
     def plain_label(self) -> str:
