@@ -362,6 +362,22 @@ def _outcome_not_population(
     return None
 
 
+def _population_column_names_people(
+    r: Requirement, listed: dict[str, list[str]], outcomes: set[str]
+) -> str | None:
+    """A number or an identifier has no level that says who a row is: as a population it names no
+    rows, and the column is then lost to the adjustment."""
+    if r.kind != "population":
+        return None
+    if bare := [c for c in r.columns if c in listed and not listed[c]]:
+        return (
+            f"{r.label}: {', '.join(bare)} lists no levels, so it cannot say who the question is "
+            "about: name a column whose levels do, mark the population a gap with no column, or "
+            "write no population requirement when every row of the table is one of them"
+        )
+    return None
+
+
 def _levels_on_card(r: Requirement, listed: dict[str, list[str]], outcomes: set[str]) -> str | None:
     if r.levels and len(r.columns) == 1 and not listed.get(r.columns[0]):
         return f"{r.label}: {r.columns[0]} lists no levels on the data card, so none can be named"
@@ -470,6 +486,11 @@ MAP_RULES = (
         "The outcome cannot say who the question is about.",
         _over_requirements(_outcome_not_population),
         "define the population by another column",
+    ),
+    ToolRule(
+        "A population column lists levels on the data card.",
+        _over_requirements(_population_column_names_people),
+        "name a column with levels, mark the population a gap, or write none",
     ),
     ToolRule(
         "A column whose levels are named lists levels on the data card.",
