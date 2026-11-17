@@ -265,7 +265,11 @@ def interpretation(
         },
         {
             "verdict": "trivial",
-            "condition": {"p_below_adjusted_alpha": True, "tost_p_below_adjusted_alpha": True},
+            "condition": {
+                "p_below_adjusted_alpha": True,
+                "sign": "predicted",
+                "tost_p_below_adjusted_alpha": True,
+            },
             "statement": (
                 f"{lead}The estimate is {estimate} with interval {interval}. It differs from "
                 f"zero, but the equivalence test, adjusted for the family, shows the {thing} "
