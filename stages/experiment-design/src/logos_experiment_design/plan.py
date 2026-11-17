@@ -30,9 +30,10 @@ from logos_experiment_design.report.figures import figure_slots
 from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.report.structure import family_structure
 from logos_experiment_design.science.noncentrality import detectable_effect
+from logos_experiment_design.speaks_for import speaks_for
 from logos_experiment_design.timing import code_forks, timing_entry, unadjusted_notes
 from logos_experiment_design.workbench import state as workbench
-from logos_experiment_design.workbench.choices import not_filtered
+from logos_experiment_design.workbench.choices import applied_population, not_filtered
 from logos_experiment_design.workspace import (
     aside_of,
     diagnosis_alpha,
@@ -263,6 +264,18 @@ def rivals_of(h: dict[str, Any], program: dict[str, Any] | None) -> list[dict[st
     return found
 
 
+def _estimand(ws: Workspace, hid: str, said: dict[str, Any] | None) -> dict[str, Any]:
+    """The estimand of ``hid``. When code states what the result speaks for, its population is
+    those words; the words the hypothesis gave are kept beside them as ``population_described``,
+    since they explain and are not the source."""
+    estimand = dict(mapping(ws, "estimands").get(hid) or {})
+    if said is None or not estimand or not (said["asked"] or said["rows"]):
+        return estimand
+    described = estimand.get("population")
+    population = said["rows_words"][0].upper() + said["rows_words"][1:]
+    return {**estimand, "population": population, "population_described": described}
+
+
 def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
     hid = h["id"]
     rule = mapping(ws, "decision_rules").get(hid)
@@ -270,6 +283,13 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
     program = programs.current(ws, hid)
     units = programs.unit_limitations(ws, hid, program.model_dump(mode="json")) if program else []
     breaks = programs.break_limitations(ws, hid, program.model_dump(mode="json")) if program else []
+    chosen = applied_population(ws, hid)
+    said = speaks_for(
+        ws,
+        program.model_dump(mode="json") if program else None,
+        chosen["reason"] if chosen else None,
+        h,
+    )
     piled = floor_ceiling_limitations(ws, h["outcome"])
     doubts = sensitivity_requests_for(ws, program.model_dump(mode="json")) if program else []
     return {
@@ -300,7 +320,10 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
             *(not_filtered(ws, hid) if workbench.on(ws) else []),
         ],
         "prior_knowledge": prior_knowledge_of(ws),
-        "estimand": mapping(ws, "estimands").get(hid) or {},
+        "estimand": _estimand(ws, hid, said),
+        # what the result speaks for, stated by code from the program; left out when the question
+        # names no population and the program keeps every row, so those plans keep their hash
+        **({"speaks_for": said} if said else {}),
         "protocol": mapping(ws, "protocols").get(hid) or {},
         "dag": mapping(ws, "dags").get(hid),
         "tail_choices": mapping(ws, "tail_choices").get(hid) or {},

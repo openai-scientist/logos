@@ -701,6 +701,8 @@ def render_sap(plan: AnalysisPlan) -> str:
                 "Execution runs the analysis both ways and reports both."
                 for r in item.get("sensitivity_requests") or []
             ],
+            # what the result speaks for, stated by code from the program
+            *([f"- Speaks for: {item['speaks_for']['words']}"] if item.get("speaks_for") else []),
             *[
                 f"- Limitation: the question map sets the population ({r['requirement']}) through "
                 f"{r['column']}, "

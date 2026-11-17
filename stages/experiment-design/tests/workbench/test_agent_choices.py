@@ -161,8 +161,8 @@ def test_the_lock_question_states_the_rows_and_whose_choice_they_are(tmp_path):
     assert "H1 rows: only Country in US, DE" in words and WHY_ROWS in words
     # positive control: the rows of H2 nobody chose are every row, said in words
     assert (
-        f"Rows: every row. The question names {WHO} through Country and no level of it was "
-        "chosen, so the result speaks for every row of the table." in plan
+        f"Rows: every row of the table. It differs from the question: the question asks about "
+        f"{WHO} (Country), and no level of the column was chosen, so no filter keeps them." in plan
     )
     assert "H2 rows:" not in words
 
@@ -314,3 +314,58 @@ def test_the_tiers_gap_closes_after_a_lock_and_rehearsal_and_opens_when_a_design
     why = "the agent adjusts for nothing to show that a changed design is rehearsed again"
     assert world.call(ctx, ws, "set_adjustment", hypothesis_id=hid, covariates=[], reason=why)["ok"]
     assert "tiers_not_done" in _kinds(ws, "tiers")
+
+
+def test_the_plan_states_the_rows_from_the_program_and_keeps_the_estimand_words_beside(tmp_path):
+    """The estimand words of a hypothesis may name the people the question names while its
+    program runs every row: the plan's population is what the program keeps."""
+    ctx, ws, _ = _asked_about_us(tmp_path)
+    assert _rows(ctx, ws)["ok"]
+    described = ws.get("estimands")["H2"]["population"]
+    with bound_workspace(ws):
+        plan = assemble(ws)
+        sap = render_sap(plan)
+    by_id = {h["id"]: h for h in plan.hypotheses}
+    unfiltered = by_id["H2"]
+    assert unfiltered["estimand"]["population"] == "Every row of the table"
+    assert unfiltered["estimand"]["population_described"] == described
+    (differs,) = unfiltered["speaks_for"]["differs"]
+    assert differs["kind"] == "not_filtered" and differs["column"] == "Country"
+    assert f"- Speaks for: {unfiltered['speaks_for']['words']}" in sap
+    # positive control: the rows the agent chose are the plan's population, with nothing to say
+    chosen = by_id["H1"]
+    assert chosen["estimand"]["population"] == "The rows where Country is one of US, DE"
+    assert chosen["speaks_for"]["differs"] == []
+
+
+def test_a_population_the_researcher_did_not_confirm_is_said_in_the_lock_question(tmp_path):
+    snapshot = _snapshot()
+    snapshot["question_map"] = [{"column": "Country", "kind": "population", "requirement": WHO}]
+    _, ws, _ = _built(tmp_path, snapshot=snapshot)
+    with bound_workspace(ws):
+        plan = plan_words(ws)
+    assert (
+        f"Rows: every row of the table. It differs from the question: the question asks about "
+        f"{WHO} (Country), and the researcher did not confirm which rows they are, so no filter "
+        "keeps them." in plan
+    )
+
+
+def test_a_concept_the_hypothesis_measures_by_a_proxy_reaches_the_plan_and_the_lock(tmp_path):
+    """The hypothesis stage writes how each concept is measured; the design states a proxy."""
+    body = world.set_dict()
+    first = body["hypotheses"][0]
+    proxy = {"concept": "job satisfaction", "variable": first["outcome"][0], "fit": "proxy"}
+    first["construct_fit"] = [proxy]
+    _, ws, _ = _built(tmp_path, hypothesis_set=body)
+    with bound_workspace(ws):
+        plan = assemble(ws)
+        words = plan_words(ws)
+    by_statement = {h["statement"]: h for h in plan.hypotheses}
+    said = by_statement[first["statement"]]["speaks_for"]
+    assert said["measures"] == [proxy]
+    stands = f"The column {proxy['variable']} stands in for job satisfaction (a proxy)"
+    assert stands in said["words"] and stands in words
+    # positive control: the hypotheses that carry no proxy state none
+    others = [h for h in plan.hypotheses if h["statement"] != first["statement"]]
+    assert others and not any((h.get("speaks_for") or {}).get("measures") for h in others)
