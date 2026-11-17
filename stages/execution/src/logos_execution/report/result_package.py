@@ -31,7 +31,12 @@ from logos_execution import handoff
 from logos_execution.data.tables import column_facts, primary_source
 from logos_execution.programs import MAIN, slots
 from logos_execution.report.assessment import second_path_unproven
-from logos_execution.report.claims import data_limits, held_claim_of
+from logos_execution.report.claims import (
+    NOT_FILTERED,
+    data_limits,
+    every_row_words,
+    held_claim_of,
+)
 from logos_execution.report.contribution import contribution, contribution_findings, differences
 from logos_execution.report.flags import ROBUSTNESS_FLAGS, words_of
 from logos_execution.report.sensitivity import confounding_sensitivity
@@ -1180,7 +1185,9 @@ def _conditions(plan: AnalysisPlan, snapshot: DatasetSnapshot) -> list[str]:
     for h in plan.hypotheses:
         hid = h["id"]
         found += [
-            f"{hid} population: {p.get('column')}: {p.get('requirement')}"
+            f"{hid} population: {every_row_words(p)}"
+            if p.get("why") == NOT_FILTERED
+            else f"{hid} population: {p.get('column')}: {p.get('requirement')}"
             for p in h.get("population_limitations") or []
         ]
         found += [

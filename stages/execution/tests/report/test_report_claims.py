@@ -11,6 +11,7 @@ from logos_execution.report.claims import (
     DATASET_FITNESS,
     EMULATION_NOT_HELD,
     POPULATION_LIMITED,
+    POPULATION_NOT_FILTERED,
     PRIOR_KNOWLEDGE_NOT_RECORDED,
     FailedMust,
     _reads,
@@ -76,6 +77,10 @@ EMULATION = {
     ]
 }
 POPULATION = [{"column": "JobSat_score", "requirement": "Population: developers in US"}]
+# the question names a population that no filter of the plan applies
+UNFILTERED = [
+    {"column": "Country", "requirement": "Population: developers in US", "why": "not_filtered"}
+]
 WAIVED = {"Age": 'the researcher wrote: "drop the last variable"'}
 NOT_RECORDED = {"status": "not_recorded", "text": "", "reason": "the researcher chose not to say"}
 
@@ -84,6 +89,7 @@ KINDS = {
     DATASET_FITNESS: {"snapshot": UNFIT},
     EMULATION_NOT_HELD: {"item": {"dag": EMULATION}},
     POPULATION_LIMITED: {"item": {"population_limitations": POPULATION}},
+    POPULATION_NOT_FILTERED: {"item": {"population_limitations": UNFILTERED}},
     PRIOR_KNOWLEDGE_NOT_RECORDED: {"item": {"prior_knowledge": NOT_RECORDED}},
     COVARIATE_WAIVED: {"item": {"waived_covariates": WAIVED}},
 }
@@ -342,7 +348,11 @@ def test_an_assumed_measure_is_a_note_and_fails_no_requirement():
 
 
 def test_all_kinds_together_are_one_failure_each():
-    both = {k: v for change in KINDS.values() for k, v in change.get("item", {}).items()}
+    both: dict = {}
+    for change in KINDS.values():
+        for k, v in change.get("item", {}).items():
+            # two kinds read rows of the same list: the item holds the rows of both
+            both[k] = [*both[k], *v] if isinstance(v, list) and k in both else v
     assert len(failed_musts(UNFIT, item(**both))) == len(KINDS)
 
 
@@ -419,3 +429,15 @@ def test_a_failed_must_shared_by_hypotheses_opens_the_report_once():
     text = render.results_md(bundle.model_copy(update={"grade": grades}), s.plan())
     assert text.count("- dataset_fitness (dataset): one cross-section") == 1
     assert text.index("one cross-section") < text.index("## Summary")
+
+
+def test_a_population_the_plan_did_not_filter_fails_and_says_what_the_result_speaks_for():
+    (must,) = failed_musts(FIT, item(population_limitations=UNFILTERED))
+    assert (must.kind, must.source) == (POPULATION_NOT_FILTERED, "experiment_design")
+    assert must.reason == (
+        "the question names Population: developers in US through Country and no level of it was "
+        "chosen, so the result speaks for every row of the table"
+    )
+    # positive control: the same column under a filter the researcher did not approve is a limit
+    unconfirmed = [{**UNFILTERED[0], "why": "unconfirmed"}]
+    assert failed_musts(FIT, item(population_limitations=unconfirmed)) == []

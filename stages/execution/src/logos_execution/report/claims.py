@@ -26,6 +26,20 @@ from logos_execution.data.tables import column_facts
 DATASET_FITNESS = "dataset_fitness"
 EMULATION_NOT_HELD = "emulation_not_held"
 POPULATION_LIMITED = "population_limited"
+#: The question names a population through a column and the plan filters no level of it: the
+#: result speaks for every row of the table, not for the people the question names.
+POPULATION_NOT_FILTERED = "population_not_filtered"
+NOT_FILTERED = "not_filtered"
+
+
+def every_row_words(row: dict[str, Any]) -> str:
+    """What a result speaks for when the plan did not filter the population the question names."""
+    return (
+        f"the question names {row['requirement']} through {row['column']} and no level of it "
+        "was chosen, so the result speaks for every row of the table"
+    )
+
+
 PRIOR_KNOWLEDGE_NOT_RECORDED = "prior_knowledge_not_recorded"
 COVARIATE_WAIVED = "covariate_waived"
 
@@ -217,6 +231,18 @@ def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[
                 "experiment_design",
                 "the population requirement on the outcome cannot be a filter and stays a "
                 "limitation: " + "; ".join(f"{r['column']}: {r['requirement']}" for r in named),
+            )
+        )
+    if unfiltered := [
+        row
+        for row in hypothesis.get("population_limitations") or []
+        if row.get("why") == NOT_FILTERED and row["column"] not in outcomes
+    ]:
+        found.append(
+            FailedMust(
+                POPULATION_NOT_FILTERED,
+                "experiment_design",
+                "; ".join(every_row_words(row) for row in unfiltered),
             )
         )
     if waived := hypothesis.get("waived_covariates") or {}:

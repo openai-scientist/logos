@@ -44,7 +44,7 @@ from logos_experiment_design.tools.estimands import (
 )
 from logos_experiment_design.tools.program import constant_covariate_problems
 from logos_experiment_design.tools.protocol import protocol_problems
-from logos_experiment_design.workbench import state
+from logos_experiment_design.workbench import choices, state
 from logos_experiment_design.workspace import (
     DIRECTIONS,
     diagnosis_alpha,
@@ -52,6 +52,7 @@ from logos_experiment_design.workspace import (
     limits_of,
     mapping,
     margin_said,
+    population_choice,
     put,
     variables_of,
 )
@@ -66,9 +67,6 @@ NOT_MEASURED_YET = (
     "is labelled exploratory"
 )
 EXPLORATION = "exploration"
-#: The snapshot requirements a program should turn into population filters; a filter needs the
-#: levels the population names, which only the researcher or the model can say.
-_REQUIREMENT_SIGNS = ("the snapshot requires for", "the question map of the snapshot sets")
 
 
 def _single(h: dict[str, Any]) -> tuple[str, str] | None:
@@ -256,13 +254,45 @@ def _choice(
     return choice
 
 
+def _program(
+    ws: Workspace,
+    hid: str,
+    option: dict[str, Any],
+    ends: tuple[str, str],
+    contrast: Any,
+    covs: list[str],
+    event: str | None,
+    rows: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The program code builds for ``option``, with the agent's population filter when ``rows``
+    holds one. A covariate the filter holds at one level adjusts for nothing and leaves the
+    program (the filter already holds it fixed); the diagram keeps it."""
+    exposure, outcome = ends
+    if rows is not None and len(rows["filter"].get("levels") or []) == 1:
+        covs = [c for c in covs if c != rows["filter"]["variable"]]
+
+    def choice() -> dict[str, Any]:
+        made = _choice(option, exposure, outcome, contrast, covs, event)
+        if rows is not None:
+            made["population"] = [*made.get("population", []), rows["filter"]]
+        return made
+
+    row = programs.build(ws, hid, choice())
+    converges = option["family"] not in {f.value for f in programs.CONVERGENCE_FAMILIES}
+    if not converges and (others := programs._other_families(ws, hid, row)):
+        # a family that may not converge names the family code falls back on; code knows which fit
+        fallback = [{"when": "not_converged", "use": others[0]}]
+        row = programs.build(ws, hid, {**choice(), "fallbacks": fallback})
+    return row
+
+
 def program_problems(ws: Workspace, hid: str, row: dict[str, Any]) -> tuple[list[str], list[str]]:
     """The problems that make the program invalid, and the requirement problems that become gaps."""
     found = releases.level_problems(ws, hid, row) or programs.problems(
         ws, hid, row, None
     ) + programs.measure_problems(ws, hid, row)
     found = [*found, *constant_covariate_problems(hid, row)]
-    required = [p for p in found if any(s in p for s in _REQUIREMENT_SIGNS)]
+    required = [p for p in found if choices.requirement(p)]
     return [p for p in found if p not in required], required
 
 
@@ -794,26 +824,37 @@ def build_hypothesis(
             f"{', '.join(covs)}",
         )
     event = (ws.get(state.EVENTS) or {}).get(hid)
-
-    def choice() -> dict[str, Any]:
-        return _choice(option, exposure, outcome, contrast, program_covs, event)
-
-    row = programs.build(ws, hid, choice())
-    converges = family not in {f.value for f in programs.CONVERGENCE_FAMILIES}
-    if not converges and (others := programs._other_families(ws, hid, row)):
-        # a family that may not converge names the family code falls back on; code knows which fit
-        fallback = [{"when": "not_converged", "use": others[0]}]
-        row = programs.build(ws, hid, {**choice(), "fallbacks": fallback})
+    # the rows the agent chose: every computation of the design (the first answer, the twin, the
+    # comparison designs, the negative control, the confirmation run, the second path) reads them
+    # from the program
+    rows = population_choice(ws, hid)
+    row = _program(ws, hid, option, (exposure, outcome), contrast, program_covs, event, rows)
+    if rows is not None and (why := choices.population_problem(ws, hid, row)):
+        bare = _program(ws, hid, option, (exposure, outcome), contrast, program_covs, event, None)
+        if choices.population_problem(ws, hid, bare) is None:
+            # the agent's rows do not hold on this design: it is built on every row and the
+            # record stays, so a later rebuild on which they hold applies them again
+            state.add_gap(
+                ws,
+                state.CHOICE_NOT_APPLIED,
+                f"{hid}.population",
+                f"{hid}: the rows the agent chose do not hold on the design as it now stands "
+                f"({why}), so the design reads every row; set_population chooses again",
+            )
+            row = bare
     invalid, required = program_problems(ws, hid, row)
     for problem in required:
-        state.add_gap(ws, "population_not_filtered", hid, problem)
+        state.add_gap(
+            ws, "population_not_filtered", hid, f"{problem}; in this run set_population sets it"
+        )
     if invalid:
         state.add_gap(ws, "design_not_built", hid, invalid[0])
         return
     put(ws, "programs", {**mapping(ws, "programs"), hid: row}, Actor.code)
     # with an entry code adds its comparison designs to the plan (no adjustment, every column that
-    # may adjust, a column of unconfirmed timing moved) and the plan states the timing limit
-    put(ws, "robustness", {**mapping(ws, "robustness"), hid: {"forks": []}}, Actor.code)
+    # may adjust, a column of unconfirmed timing moved) and the plan states the timing limit; the
+    # entry holds the agent's own forks and negative control that hold on this program
+    choices.apply_robustness(ws, hid)
     _rule(ws, h, option)
     made = _light_diagnosis(ctx, ws, hid)
     if made is not None:
@@ -853,7 +894,7 @@ def clear(ws: Workspace, hid: str) -> None:
         state.GAPS,
         [
             g
-            for g in state.gaps_of(ws)
+            for g in state.stored_gaps(ws)
             if not (g["field"] == hid or g["field"].startswith(f"{hid}."))
         ],
         Actor.code,
