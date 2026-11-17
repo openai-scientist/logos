@@ -845,7 +845,11 @@ def build_hypothesis(
     invalid, required = program_problems(ws, hid, row)
     for problem in required:
         state.add_gap(
-            ws, "population_not_filtered", hid, f"{problem}; in this run set_population sets it"
+            ws,
+            "population_not_filtered",
+            hid,
+            f"{problem}; in this run set_population sets it. Left as it is, the plan locks and "
+            "says that the result speaks for every row",
         )
     if invalid:
         state.add_gap(ws, "design_not_built", hid, invalid[0])

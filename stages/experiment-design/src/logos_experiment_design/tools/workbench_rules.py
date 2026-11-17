@@ -181,14 +181,21 @@ def _population_kind(call: Call) -> str | None:
 def _population_levels(call: Call) -> str | None:
     if not _designed(call) or not call.levels or call.column not in variables_of(call.ws):
         return None
-    listed = (shown_levels(call.ws, call.column) or {}).get("levels") or []
-    shown = [str(x["label"]) for x in listed]
+    column = shown_levels(call.ws, call.column) or {}
+    shown = [str(x["label"]) for x in column.get("levels") or []]
     if not shown:
         return f"the levels of {call.column} could not be listed, so none can be kept"
     if unknown := [name for name in call.levels if name not in shown]:
         return f"{unknown[0]!r} is not a level of {call.column}; its levels are {shown}"
-    if set(shown) <= set(call.levels):
-        return f"the levels keep every row of {call.column}, so they choose no population"
+    # Keeping every listed level still leaves out the rows with no value and the rows of the rare
+    # levels the release merged: that is a population, and often the one the question names.
+    others = int((column.get("merged") or {}).get("count") or 0) + int(column.get("n_missing") or 0)
+    if set(shown) <= set(call.levels) and not others:
+        return (
+            f"every row has one of these levels of {call.column}, so they leave no row out: the "
+            "table holds only this population already, the plan needs no filter on it and says "
+            "that the result speaks for every row"
+        )
     return None
 
 
@@ -275,7 +282,8 @@ POPULATION_KIND = ToolRule(
 )
 POPULATION_LEVELS = ToolRule(
     "Every level kept is a level of the column as show_levels lists it (the rows before the "
-    "lock), and at least one level is left out.",
+    "lock), and the levels leave at least one row out (a row of another level, of a merged rare "
+    "level or with no value).",
     _population_levels,
     "take the levels from the list the refusal gives, and keep only those the question names",
 )
@@ -318,6 +326,7 @@ MARGIN_RULES = (
     KNOWN,
     MARGIN_DESIGNED,
 )
+MEASURE_RULES = (workbench_only("outside a workbench run run_diagnosis measures the power"),)
 
 
 def call_of(ws: Workspace, args: Any) -> Call:

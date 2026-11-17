@@ -101,11 +101,32 @@ def test_rows_that_name_no_population_are_refused_with_the_rule(tmp_path):
     assert "rows chosen by the outcome decide the result" in refused["outcome"]["error"]
     assert "set_comparison sets the groups" in refused["exposure"]["error"]
     assert "'Mars' is not a level of Country" in refused["level"]["error"]
-    assert "choose no population" in refused["every level"]["error"]
+    assert "they leave no row out" in refused["every level"]["error"]
     assert "not both and not none" in refused["both kinds"]["error"]
     assert ws.get("programs")["H1"] == before and ws.get(state.POPULATION) is None
     # positive control: the rows the question names are taken
     assert _rows(ctx, ws)["ok"]
+
+
+def test_every_listed_level_is_a_population_when_the_column_has_other_rows(tmp_path):
+    """Keeping every level the release lists leaves out the rows with no value and the rows of
+    the rare levels it merged, so it names a population (the people who have one of them)."""
+    ctx, ws, _ = _asked_about_us(tmp_path)
+    every = ["US", "DE", "IN", "BR"]
+    # positive control: with no other row, every level keeps the whole table and is refused
+    assert "they leave no row out" in _rows(ctx, ws, levels=every)["error"]
+    answers = ws.get("release_answers")
+    found = [
+        key for key, answer in answers.items() if list(answer.get("columns") or {}) == ["Country"]
+    ]
+    assert found, "the levels of Country were released"
+    column = {**answers[found[0]]["columns"]["Country"], "n_missing": 7}
+    patched = {**answers[found[0]], "columns": {"Country": column}}
+    ws.put("release_answers", {**answers, found[0]: patched}, state.Actor.code)
+    result = _rows(ctx, ws, levels=every)
+    assert result["ok"], result
+    assert result["rows"]["left_out"] == 7
+    assert "population_not_filtered" not in _kinds(ws, "H1")
 
 
 def test_rows_that_stop_holding_become_a_gap_and_come_back_when_they_hold(tmp_path):
