@@ -43,7 +43,6 @@ FAST = {
     "permutation_k": 12,
     "explore_permutations": 40,
     "min_cell": 5,
-    "explore_min_procedures": 1,
 }
 TWIN_N, TWIN_SEED = 400, 7
 SESOI = {"H1": 0.2, "H2": 0.2}

@@ -115,11 +115,13 @@ Order of work:
   standard deviations of the outcome as a candidate while the settings leave room, and you cannot
   drop one. Read the object "screen" and its candidates first. Its candidates take the same
   confirm_candidates test as the others, and they are post hoc: never a verdict.
-- After the unseal, explore. Scan each hypothesis once without modifiers first: code then scans
+- After the unseal, explore. Scan each hypothesis of a linear family once without modifiers
+  first (a hypothesis of another family has no scan): code then scans
   up to explore_max_modifiers categorical covariates of its main program (not its exposure,
   outcome or population filters), and the streak rule below does not end the exploration before
-  every hypothesis has a scan. Then name other modifiers where the plan or the
-  first scans give a reason. Each explore call scans one hypothesis for subgroups: the signal is
+  every hypothesis has a scan. Then name other modifiers only where the plan or the first
+  scans give a reason: no number of scans is required, and each further scan is another look at
+  the same rows. Each explore call scans one hypothesis for subgroups: the signal is
   the largest interaction of the exposure with a level of the modifiers, and the noise bar is
   what the same scan finds when the outcome carries no signal. Only a scan whose signal passes its
   bar is a surprise. Modifiers are categorical columns that are not the exposure, the outcome or a

@@ -18,7 +18,6 @@ class ExecutionSettings(BaseModel):
     sensitivity_imputations: int = Field(20, ge=2)  # imputed tables behind the sensitivity pool
     # shifts of the imputed outcome, in standard deviations of the observed outcome
     sensitivity_deltas: list[float] = [-1.0, -0.5, -0.25, 0.25, 0.5, 1.0]
-    explore_min_procedures: int = Field(3, ge=0)  # procedures that make the exploration complete
     explore_max_procedures: int = Field(12, ge=1)  # most procedures of the exploration
     explore_permutations: int = Field(100, ge=1)  # outcome permutations behind a noise bar
     explore_max_failed_share: float = Field(0.2, ge=0, le=1)  # failed permuted fits that void a bar

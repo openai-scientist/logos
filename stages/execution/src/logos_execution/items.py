@@ -15,7 +15,7 @@ from logos_execution import exploration, handoff, programs
 from logos_execution.data.subgroups import LINEAR_FAMILIES
 from logos_execution.tools import acceptance
 from logos_execution.tools.interpret import check_interpretation, interpretation_call
-from logos_execution.workspace import limits_of, listing, mapping, plan_of
+from logos_execution.workspace import listing, mapping, plan_of
 
 _SHOWN = 3
 
@@ -131,14 +131,9 @@ def check_exploration(ws: Workspace) -> CheckResult:
             + ")",
             not_applicable=True,
         )
-    ledger, limits = listing(ws, "ledger"), limits_of(ws)
+    ledger = listing(ws, "ledger")
     stopped = exploration.stop_reason(ws)
     problems: list[str] = []
-    if len(ledger) < limits.explore_min_procedures and not stopped:
-        problems.append(
-            f"{len(ledger)} exploration procedures are done, at least "
-            f"{limits.explore_min_procedures} are needed; call explore"
-        )
     if (missing := exploration.unscanned(ws)) and not stopped:
         problems.append(
             "hypotheses "
