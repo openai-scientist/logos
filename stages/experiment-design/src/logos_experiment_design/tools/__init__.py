@@ -25,6 +25,11 @@ from logos_experiment_design.tools.forecast import RECORD_FORECASTS, forecast_to
 from logos_experiment_design.tools.levels import SHOW_LEVELS, VARIABLE_ROWS, levels_tools
 from logos_experiment_design.tools.lock import lock_tools
 from logos_experiment_design.tools.margin import ASK_MARGIN, MEASURE_POWER, margin_tools
+from logos_experiment_design.tools.own_question import (
+    ASK_RESEARCHER,
+    KEEP_DESIGN,
+    own_question_tools,
+)
 from logos_experiment_design.tools.premortem import RECORD_PREMORTEM, premortem_tools
 from logos_experiment_design.tools.prior import RECORD_PRIOR_KNOWLEDGE, prior_tools
 from logos_experiment_design.tools.program import SET_PROGRAM, program_tools
@@ -75,6 +80,8 @@ ACTIONS = {
         SET_POPULATION,
         SET_NEGATIVE_CONTROL,
         SET_FORK,
+        ASK_RESEARCHER,
+        KEEP_DESIGN,
     )
 }
 
@@ -101,5 +108,6 @@ def design_tools() -> list[HarnessTool]:
         *family_tools(),
         *design_choice_tools(),
         *margin_tools(),
+        *own_question_tools(),
         *lock_tools(),
     ]

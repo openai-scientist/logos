@@ -41,7 +41,9 @@ Questions only the researcher can answer: which columns were measured before the
 (confirm_timing), the smallest effect that would matter (ask_margin, the primary hypothesis
 first; you pass no value and never suggest one), what could explain a result opposite to the
 prediction (record_premortem), and their forecasts (record_student_forecasts). A researcher who
-does not know gives a fair answer, and the plan says so.
+does not know gives a fair answer, and the plan says so. Another decision that is theirs and that
+no tool asks, you put in your own words with ask_researcher; a stage has few such questions. When
+you weigh another choice for a part and keep it as code built it, record that with keep_design.
 
 What a design can detect. Code measures the power of a design at its stated margin only for the
 design that is locked, not after each answer: until then every view says the power is not

@@ -703,6 +703,13 @@ def test_the_lock_is_not_given_up_while_the_plan_is_ready_and_nobody_was_asked(t
     assert "call lock_plan" in items.lock_give_up_refusal(ws)
     lock = next(i for i in items.CONTRACT if i.key == "lock")
     assert lock.give_up_refusal is items.lock_give_up_refusal
+    # a question of the agent's own that nobody answered asked no one: still refused
+    ws.put("own_questions", [{"status": "not_answered"}], Actor.code)
+    assert "call lock_plan" in items.lock_give_up_refusal(ws)
+    # the researcher answered the agent's own question (they may have said not to lock): lifted
+    ws.put("own_questions", [{"status": "answered"}], Actor.user)
+    assert items.lock_give_up_refusal(ws) == ""
+    ws.put("own_questions", [], Actor.code)
     # once the researcher was asked, their answer stands and the agent may stop
     asked = [SimpleNamespace(action=items.LOCK_ACTION)]
     ws.decision_entries = lambda: asked  # type: ignore[method-assign]

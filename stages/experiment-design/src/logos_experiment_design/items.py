@@ -30,6 +30,7 @@ from logos_experiment_design.tools.decision import rule_problems
 from logos_experiment_design.tools.diagnosis import DiagnosisArgs
 from logos_experiment_design.tools.estimands import estimand_problems
 from logos_experiment_design.tools.forecast import forecasts_problems
+from logos_experiment_design.tools.own_question import OWN_QUESTIONS
 from logos_experiment_design.tools.premortem import premortem_pending
 from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.program import constant_covariate_problems, fixed_variables
@@ -40,6 +41,7 @@ from logos_experiment_design.tools.timing import timing_pending
 from logos_experiment_design.tools.validation import validation_problems
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workbench.build import program_problems as workbench_program_problems
+from logos_experiment_design.workbench.task import lock_task
 from logos_experiment_design.workspace import (
     digest,
     hypotheses_of,
@@ -532,10 +534,14 @@ def lock_give_up_refusal(ws: Workspace) -> str:
     """Why the agent may not give the lock up: the plan is ready and the researcher has not been
     asked to lock it in this stage. A gap that stays open is a limit the plan states, and the
     researcher decides on it at the lock; it is no reason to end without asking them. Empty once
-    lock_plan was called, or while the plan is not ready."""
+    the researcher was asked: lock_plan was called, or they answered a question the agent put in
+    its own words (they may have said the design should not be locked), or while the plan is not
+    ready."""
     if check_lock(ws).reason != READY:
         return ""
     if any(entry.action == LOCK_ACTION for entry in ws.decision_entries()):
+        return ""
+    if any(e.get("status") == "answered" for e in ws.get(OWN_QUESTIONS) or []):
         return ""
     return (
         "the plan can be locked as it stands: call lock_plan, which asks the researcher. A gap "
@@ -645,6 +651,7 @@ CONTRACT = [
             "forecasts",
         ),
         give_up_refusal=lock_give_up_refusal,
+        task=lock_task,
     ),
 ]
 
