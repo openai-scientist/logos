@@ -203,8 +203,8 @@ ask_again with that topic.
   queries all ran before is refused. A query that ran before is not sent again. Every exposure
   x outcome cell has a search string from its labels, composed by code. A cell with no study is a
   true_gap only when at least two sources returned hits for it, no page of them was full (hits at
-  the limit) and no card without an effect exists; otherwise it is search_limited, which says the
-  search was too narrow to show a gap.
+  the limit), every record they returned was screened and no card without an effect exists;
+  otherwise it is search_limited, which says the search did not read enough to show a gap.
   Coverage: after each round code counts, for the whole search and for each cell, the hits of
   every source, the eligible records of every source and the eligible records each pair of
   sources both returned, in the object "prisma" (coverage). Only a screened, included record is

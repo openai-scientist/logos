@@ -155,6 +155,22 @@ def test_a_data_hypothesis_has_only_the_mde():
     assert "exploration rows" in found.sign_error_note
 
 
+def test_an_empty_cell_the_search_did_not_read_states_no_change_of_knowledge():
+    # Records returned for the cell were never screened, so the empty cell shows no absence of
+    # prior studies; "a result changes nothing known with a chance of 0%" would rest on nothing.
+    unread = _cell(study_count=0, gaps=[GapType.no_studies], sources_answered=2, unscreened=359)
+    found = stakes.stakes(_hypothesis(), unread, 800, 3)
+    assert found.mde == pytest.approx(0.114, abs=0.001)
+    assert found.scenarios == [] and found.p_no_change is None
+    assert "359 records for it that were never screened" in found.sign_error_note
+    assert "changes nothing known" not in stakes.line(found)
+    # positive control: a cell the search read in full keeps the scenarios and the chance
+    read = _cell(study_count=0, gaps=[GapType.no_studies], sources_answered=2, unscreened=0)
+    kept = stakes.stakes(_hypothesis(), read, 800, 3)
+    assert len(kept.scenarios) == 6 and kept.p_no_change is not None
+    assert "changes nothing known" in stakes.line(kept)
+
+
 def test_without_a_published_row_count_nothing_is_computed():
     found = stakes.stakes(_hypothesis(), None, None, 3)
     assert found.mde is None and found.scenarios == []

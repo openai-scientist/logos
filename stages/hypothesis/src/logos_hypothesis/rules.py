@@ -72,8 +72,8 @@ ENGINE = (
     Rule(
         (
             "A cell with no study is a true_gap only when at least two sources returned hits "
-            "for it, no page of them was full (hits at the limit) and no card without an effect "
-            "exists"
+            "for it, no page of them was full (hits at the limit), every record they returned "
+            "was screened and no card without an effect exists"
         ),
         "evidence.evidence_map:contribution_type",
     ),

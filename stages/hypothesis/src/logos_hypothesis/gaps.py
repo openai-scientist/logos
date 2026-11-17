@@ -19,6 +19,7 @@ from logos_hypothesis.evidence.evidence_map import (
     GAP_REASON_WORDS,
     contribution_type,
     gap_reasons,
+    not_read,
     pair_view,
 )
 from logos_hypothesis.evidence.models import ColumnPair, GapType, MapCell
@@ -38,13 +39,22 @@ TAG_KINDS = (GapType.measurement, GapType.heterogeneity, GapType.theory)
 
 #: What each contribution type means for a gap, in plain words.
 KIND_WORDS = {
-    "true_gap": "no study was found, and at least two sources answered the search",
+    "true_gap": "no study was found among the records the search read: at least two sources "
+    "answered, no page was full and every record they returned was screened",
     "search_limited": "no study was placed here, but the search cannot show that none exists",
     "conflict_resolution": "studies disagree about the direction of the effect",
     "extension": "studies exist but are weak or are about other populations",
     "replication": "studies exist and a new study would repeat them",
     "user_defined": "the claim you stated",
 }
+
+
+def kind_words(gap: dict[str, Any]) -> str:
+    """The meaning of a gap's contribution type, with why the search did not read an empty cell
+    when it did not."""
+    words = KIND_WORDS[gap["kind"]]
+    return f"{words} ({gap['not_read']})" if gap.get("not_read") else words
+
 
 _DIGIT = re.compile(r"\d")
 
@@ -129,6 +139,11 @@ def candidates(
                     "feasibility_why": why,
                     "reasons": gap_reasons(view),
                     "kind": contribution_type(view).value,
+                    **(
+                        {"not_read": why}
+                        if not view.study_count and (why := not_read(view))
+                        else {}
+                    ),
                     "studies": view.study_count,
                     "directions": dict(view.directions),
                     "certainty": cell.certainty,
@@ -165,7 +180,7 @@ def _feasibility_words(gap: dict[str, Any]) -> str:
 def line(gap: dict[str, Any]) -> str:
     """One gap for the question, from its stored fields."""
     studies = f"{gap['studies']} stud{'y' if gap['studies'] == 1 else 'ies'}"
-    text = f"- {gap['id']}: {gap['label']}; {studies}; {KIND_WORDS[gap['kind']]}."
+    text = f"- {gap['id']}: {gap['label']}; {studies}; {kind_words(gap)}."
     if words := _feasibility_words(gap):
         text += f" {words}"
     if reasons := gap.get("reasons"):
@@ -260,7 +275,7 @@ def _known(gap: dict[str, Any]) -> str:
 
 
 def _why(gap: dict[str, Any]) -> str:
-    parts = [KIND_WORDS[gap["kind"]], *(GAP_REASON_WORDS[r] for r in gap.get("reasons") or [])]
+    parts = [kind_words(gap), *(GAP_REASON_WORDS[r] for r in gap.get("reasons") or [])]
     return f"The gap is open because {'; '.join(parts)}."
 
 
