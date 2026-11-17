@@ -1039,13 +1039,16 @@ def recompute_program(
             else FAMILIES[family](frame, program, units)
         )
         fields = compare(family, published, found)
+        # the rows this script's own fit used: a fit may leave out the rows of a covariate level
+        # that separates, so the count is the fit's, not the frame's
+        used = found.get("n_used", len(frame))
         fields.append(
             {
                 "field": "record_n_used",
                 "published": record.get("n_used"),
-                "recomputed": len(frame),
+                "recomputed": used,
                 "tolerance": "exact",
-                "status": MATCH if record.get("n_used") == len(frame) else MISMATCH,
+                "status": MATCH if record.get("n_used") == used else MISMATCH,
             }
         )
         entry["fields"] = fields
