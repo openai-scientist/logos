@@ -7,8 +7,9 @@ SECONDARY_CORRECTION = "holm"
 
 
 def family_structure(hypotheses: list[dict[str, Any]], alpha: float) -> dict[str, Any]:
-    """Holm across the whole family: no hypothesis waits for another, and the primary is the one
-    reported first. ``secondary_power_alpha`` is the level every hypothesis is diagnosed at."""
+    """Holm across the whole family, the margin tests in the same step-down: no hypothesis waits
+    for another, and the primary is the one reported first. ``secondary_power_alpha`` is the level
+    every hypothesis is diagnosed at."""
     primary = [item["id"] for item in hypotheses if item.get("role") == "primary"]
     secondary = [item["id"] for item in hypotheses if item.get("role") != "primary"]
     return {
@@ -21,13 +22,16 @@ def family_structure(hypotheses: list[dict[str, Any]], alpha: float) -> dict[str
         "rule": (
             "Every hypothesis of the family, the primary included, is tested with the Holm "
             "correction at the same alpha, so no hypothesis waits for another and the order of "
-            "the family does not change a verdict. Equivalence inside a margin is shown by two "
-            "one-sided tests at alpha, and their p values are adjusted by the Holm correction "
-            "over the hypotheses that have a margin. These are two families, each held at alpha, "
-            "so a plan that mixes both kinds of claim can reach twice alpha for any false claim "
-            "across them. The primary hypothesis is the one reported "
-            "first. The design diagnosis measures the power of every hypothesis at alpha divided "
-            "by the number of hypotheses, the level of the worst Holm step."
+            "the family does not change a verdict. The tests that an effect lies inside the "
+            "margin (two one-sided tests) or at or beyond it join the tests against no effect "
+            "in that one Holm step-down. For one hypothesis no effect, an effect inside the "
+            "margin and an effect at or beyond it cannot be true together, so each step divides "
+            "alpha by the number of hypotheses still holding a test not yet rejected, not by the "
+            "number of tests; the chance of any false claim across the whole family, a wrong "
+            "effect, a wrong inside or a wrong beyond, stays at alpha. The primary hypothesis is "
+            "the one reported first. The design diagnosis measures the power of every hypothesis "
+            "at alpha divided by the number of hypotheses, the level of the first step, which "
+            "no test of the family meets below."
         ),
     }
 

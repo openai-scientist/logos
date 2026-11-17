@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from logos_analysis.equivalence import tost_p
+from logos_analysis.equivalence import outside_p, tost_p
 
 #: Rows that are never matched by their conditions: the first two are fallbacks, the third is the
 #: row of a result without an estimate.
@@ -44,20 +44,33 @@ def tost_p_value(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> float 
     return tost_p(estimate["value"], se, sesoi, estimate.get("df"))
 
 
+def outside_p_value(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> float | None:
+    """The p value of the test that the effect lies outside the margin of the rule, from the
+    standard error of the estimate; None when the rule has no margin or the result has no
+    standard error."""
+    sesoi, se = rule.get("sesoi"), estimate.get("se")
+    if sesoi is None or se is None:
+        return None
+    return outside_p(estimate["value"], se, sesoi, estimate.get("df"))
+
+
 def facts(
     estimate: Mapping[str, Any],
     rule: Mapping[str, Any],
     p_below: bool,
     tost_below: bool | None = None,
+    outside_below: bool | None = None,
 ) -> dict[str, Any]:
     """The facts a table row can name. ``tost_below`` says whether the equivalence p value, adjusted
-    for the family, is below alpha; with none (the result has no standard error) the interval of
-    level 1 - 2 alpha decides, which is the same test without the adjustment."""
+    for the family, is below alpha, and ``outside_below`` whether the p value of the test that the
+    effect lies outside the margin is; with none (the result has no standard error) the interval
+    of level 1 - 2 alpha decides, which is the same test without the adjustment."""
     low, high = estimate["ci_low"], estimate["ci_high"]
     low90, high90 = estimate["ci90_low"], estimate["ci90_high"]
     sesoi = rule.get("sesoi")
     has_margin = sesoi is not None
     equivalence_within = has_margin and -sesoi < low90 and high90 < sesoi
+    equivalence_outside = has_margin and (low90 > sesoi or high90 < -sesoi)
     return {
         "p_below_adjusted_alpha": p_below,
         "sign": sign_fact(estimate["value"], direction_of(rule)),
@@ -66,7 +79,8 @@ def facts(
         "tost_p_below_adjusted_alpha": has_margin
         and (equivalence_within if tost_below is None else tost_below),
         "interval_outside_sesoi": has_margin and (low > sesoi or high < -sesoi),
-        "equivalence_interval_outside_sesoi": has_margin and (low90 > sesoi or high90 < -sesoi),
+        "equivalence_interval_outside_sesoi": has_margin
+        and (equivalence_outside if outside_below is None else outside_below),
     }
 
 
@@ -91,7 +105,7 @@ def verdict_at_alpha(
     """The verdict of ``estimate`` at the level ``rule["alpha"]`` with no adjustment for a family
     (a family of one); ``inconclusive`` when no row holds, as the judge reads it."""
     alpha = rule["alpha"]
-    tost = tost_p_value(estimate, rule)
+    tost, outside = tost_p_value(estimate, rule), outside_p_value(estimate, rule)
     index = row_index(
         table,
         facts(
@@ -99,6 +113,7 @@ def verdict_at_alpha(
             rule,
             estimate["p_value"] < alpha,
             None if tost is None else tost < alpha,
+            None if outside is None else outside < alpha,
         ),
     )
     return table[index]["verdict"] if index is not None else "inconclusive"

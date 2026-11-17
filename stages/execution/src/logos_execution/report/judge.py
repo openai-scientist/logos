@@ -1,20 +1,27 @@
 """The verdict of each hypothesis, by the locked interpretation table and fixed rules.
 
 Every function is pure: it reads the plan and the result dicts and computes no statistic except
-the Holm adjustment and the equivalence p value. The wording and the next step of a verdict come
+the family adjustment and the margin p values. The wording and the next step of a verdict come
 from the table row that holds; code only decides which row that is.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from statistics import NormalDist
 from typing import Any
 
-from logos_analysis.multiplicity import holm
+from logos_analysis.multiplicity import holm_by_group
 from logos_analysis.registry.core import CI_LEVEL
-from logos_analysis.verdict import direction_of, facts, row_index, sign_fact, tost_p_value
+from logos_analysis.verdict import (
+    direction_of,
+    facts,
+    outside_p_value,
+    row_index,
+    sign_fact,
+    tost_p_value,
+)
 from logos_contract.artifacts import claim_id
 from logos_contract.handoff import AnalysisPlan
 from scipy.stats import beta
@@ -35,7 +42,10 @@ def p_text(p: float) -> str:
     return f"< {P_FLOOR}" if p < P_FLOOR else f"{p:.3g}"
 
 
-HOLM = "Holm across the family of {n} hypotheses adjusts this p value"
+HOLM = (
+    "Holm across the family of {n} hypotheses adjusts this p value, in one step-down with the "
+    "margin tests"
+)
 NO_ADJUSTMENT = "judged by its own p value, with no Holm adjustment"
 #: A flag that changes a ``write_paper`` next step, strongest first (see ``report.flags``).
 _FLAG_NEXT_STEP = NEXT_STEP_FLAGS
@@ -45,11 +55,14 @@ _FLAG_NEXT_STEP = NEXT_STEP_FLAGS
 #: verdict: a fork with no covariates differs by design when the adjustment matters, so the flag
 #: changes neither the next step nor the grade.
 ADJUSTMENT_DEPENDENT = "adjustment_dependent"
-#: The flag for a comparison fork whose estimate lies outside the interval of the planned set, so
-#: the planned result may not hold. It costs a grade point and still never changes the verdict.
-#: When the planned interval and the fork's interval both lie wholly inside the margin, both sets
-#: say the difference is smaller than the margin, so the move is not a flip (GRADE judges
-#: inconsistency against the decision threshold: Hultcrantz et al. 2017).
+#: The flag for a comparison fork whose verdict places the effect elsewhere against the margin (or
+#: against zero when the plan states none) than the planned set does, so the planned claim may not
+#: hold. It costs a grade point and still never changes the verdict. A fork whose estimate moves
+#: but whose verdict leaves the effect where the planned set places it makes the same claim: the
+#: move is stated in words and costs nothing (GRADE judges inconsistency against the decision
+#: threshold, not against the width of an interval: Hultcrantz et al. 2017). With many rows any
+#: covariate that matters moves the point out of a narrow interval, so the point alone would
+#: measure the sample size, not whether the answer depends on the adjustment.
 ADJUSTMENT_FLIPS = "adjustment_flips"
 
 #: Where each verdict word places the effect against the margin. Two words with one place make the
@@ -247,6 +260,7 @@ def _verdict(
     gate: str,
     reason: str,
     tost_below: bool | None = None,
+    outside_below: bool | None = None,
     unreadable: str | None = None,
 ) -> dict[str, Any]:
     rule = hypothesis["decision_rule"]
@@ -262,7 +276,7 @@ def _verdict(
         why = (result or {}).get("not_computed") or "no result was posted for this program"
         reason = f"no estimate: {why}"
     else:
-        index = row_index(table, facts(estimate, rule, p_below, tost_below))
+        index = row_index(table, facts(estimate, rule, p_below, tost_below, outside_below))
         verdict = table[index]["verdict"] if index is not None else "inconclusive"
         if index is None:
             reason = f"{reason}; no row of the interpretation table holds"
@@ -295,16 +309,66 @@ def _family_size(plan: AnalysisPlan) -> int:
     return len(plan.family_structure["order"])
 
 
+#: The tests of one hypothesis, by the claim each lets the verdict make: the effect differs from
+#: zero (with its sign), it lies inside the margin, it lies outside the margin.
+DIFFERS, INSIDE, OUTSIDE = "differs", "inside", "outside"
+#: The fact of a table row each margin test decides; a hypothesis whose table names no such fact
+#: makes no claim with that test, so the test is not in the family.
+_FACT_OF = {INSIDE: "tost_p_below_adjusted_alpha", OUTSIDE: "equivalence_interval_outside_sesoi"}
+
+
+def _read_facts(hypothesis: Mapping[str, Any]) -> set[str]:
+    """The facts the rows of the hypothesis's table can hold on."""
+    return {
+        key
+        for row in hypothesis.get("interpretation") or []
+        if not (row.get("condition") or {}).get("never")
+        for key in row.get("condition") or {}
+    }
+
+
+def family_tests(
+    plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]
+) -> dict[tuple[str, str], float]:
+    """Every test the verdicts of the family rest on, by hypothesis and claim, with its own p
+    value: the p value against no effect of each hypothesis (1 when it has none), and the margin
+    tests its table reads when the result has a standard error."""
+    hypotheses = _hypotheses(plan)
+    tests: dict[tuple[str, str], float] = {}
+    for hid in plan.family_structure["order"]:
+        hypothesis = hypotheses[hid]
+        result = results.get(hypothesis["program"]["experiment_id"]) or {}
+        estimate, rule = result.get("estimate"), hypothesis["decision_rule"]
+        tests[(hid, DIFFERS)] = 1.0 if estimate is None else estimate["p_value"]
+        if estimate is None:
+            continue
+        read = _read_facts(hypothesis)
+        margin_p = {INSIDE: tost_p_value(estimate, rule), OUTSIDE: outside_p_value(estimate, rule)}
+        for claim, p in margin_p.items():
+            if p is not None and _FACT_OF[claim] in read:
+                tests[(hid, claim)] = p
+    return tests
+
+
 def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
     """One verdict per hypothesis of the family, in family order.
 
-    Holm adjusts the p value of every hypothesis, the primary included, so no verdict depends on
-    the order of the family. The primary only carries the gate label ``primary`` and is reported
-    first; every other hypothesis carries ``open``. A hypothesis without a p keeps its place in the
-    Holm family with p = 1. The equivalence p values (two one-sided tests against each margin) of
-    the hypotheses that have a margin and a standard error form a second Holm family, so that
-    the chance of declaring any equivalence falsely stays at alpha however many hypotheses the
-    plan holds.
+    Every test a verdict rests on is in one family: the p value against no effect of every
+    hypothesis, the primary included, and the margin tests its table reads (two one-sided tests
+    that the effect lies inside the margin, and the test that it lies at or beyond it). The nulls
+    whose rejection a table turns into a claim exclude each other within a hypothesis: no effect
+    or an effect at or beyond the margin for a directional table, inside or at or beyond the
+    margin for a table of no effect (a partition of the parameter: Finner and Strassburger 2002;
+    Goeman, Solari and Stijnen 2010). Holm's step-down then divides the level by the number of
+    hypotheses that still hold a test not yet rejected (``holm_by_group``, Shaffer 1986): when the
+    first true claim-null is rejected, every hypothesis holding one is still open, so the chance
+    of any false claim across the family stays at alpha. The test against no effect of a table of
+    no effect makes no claim, so it may be true with its inside null without breaking this. A
+    wrong sign after a true rejection of no effect is the directional error of Holm's procedure,
+    held at alpha for independent tests (Shaffer 1980) and not proven under every dependence. The
+    first step divides by the number of hypotheses, as Holm does. No verdict depends on the order of
+    the family; the primary only carries the gate label ``primary`` and is reported first, every
+    other hypothesis ``open``. A hypothesis without a p keeps its place with p = 1.
     """
     structure = plan.family_structure
     order = list(structure["order"])
@@ -314,23 +378,20 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
     def result_of(hid: str) -> Mapping[str, Any] | None:
         return results.get(hypotheses[hid]["program"]["experiment_id"])
 
-    def own_p(hid: str) -> float | None:
-        estimate = (result_of(hid) or {}).get("estimate")
-        return None if estimate is None else estimate["p_value"]
-
-    raw = [own_p(hid) if own_p(hid) is not None else 1.0 for hid in order]
-    adjusted = dict(zip(order, holm(raw), strict=True))
+    tests = family_tests(plan, results)
+    adjusted = dict(
+        zip(tests, holm_by_group(list(tests.values()), [hid for hid, _ in tests]), strict=True)
+    )
     reason = HOLM.format(n=len(order))
-    equivalence = {
-        hid: p
-        for hid in order
-        if (estimate := (result_of(hid) or {}).get("estimate")) is not None
-        and (p := tost_p_value(estimate, hypotheses[hid]["decision_rule"])) is not None
-    }
-    equivalence_adjusted = dict(zip(equivalence, holm(list(equivalence.values())), strict=True))
+
+    def below(hid: str, claim: str) -> bool | None:
+        found = adjusted.get((hid, claim))
+        return None if found is None else found < hypotheses[hid]["decision_rule"]["alpha"]
+
     verdicts: dict[str, dict[str, Any]] = {}
     for hid in order:
-        p_adj = adjusted[hid] if own_p(hid) is not None else None
+        has_p = (result_of(hid) or {}).get("estimate") is not None
+        p_adj = adjusted[(hid, DIFFERS)] if has_p else None
         verdicts[hid] = _verdict(
             hypotheses[hid],
             hypotheses[hid]["program"]["experiment_id"],
@@ -339,11 +400,8 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
             p_below=p_adj is not None and p_adj < hypotheses[hid]["decision_rule"]["alpha"],
             gate="primary" if hid == primary else "open",
             reason=reason,
-            tost_below=(
-                equivalence_adjusted[hid] < hypotheses[hid]["decision_rule"]["alpha"]
-                if hid in equivalence_adjusted
-                else None
-            ),
+            tost_below=below(hid, INSIDE),
+            outside_below=below(hid, OUTSIDE),
             unreadable=(
                 metric_mismatch(estimate, hypotheses[hid]["decision_rule"])
                 if (estimate := (result_of(hid) or {}).get("estimate")) is not None
@@ -424,17 +482,19 @@ def sesoi_sensitivity(
     return found
 
 
-def _tost_below(
+def _margin_below(
+    p_of: Callable[[Mapping[str, Any], Mapping[str, Any]], float | None],
     estimate: Mapping[str, Any] | None,
     hypothesis: Mapping[str, Any],
     own_scale: bool,
     adjustment: float,
 ) -> bool | None:
-    """Whether the equivalence p value of a fork, times the adjustment of its main program, is
-    below alpha; None when no margin can be read (no estimate, another scale, no standard error)."""
+    """Whether the margin test ``p_of`` of a fork (``tost_p_value`` or ``outside_p_value``), times
+    the adjustment of its main program, is below alpha; None when no margin can be read (no
+    estimate, another scale, no standard error)."""
     if estimate is None or own_scale:
         return None
-    p = tost_p_value(estimate, hypothesis["decision_rule"])
+    p = p_of(estimate, hypothesis["decision_rule"])
     return None if p is None else min(1.0, p * adjustment) < hypothesis["decision_rule"]["alpha"]
 
 
@@ -471,7 +531,8 @@ def fork_verdict(
         p_below=adjusted is not None and adjusted < alpha,
         gate="open" if adjusts else "none",
         reason=HOLM.format(n=_family_size(plan)) if adjusts else NO_ADJUSTMENT,
-        tost_below=_tost_below(estimate, hypothesis, own_scale, adjustment),
+        tost_below=_margin_below(tost_p_value, estimate, hypothesis, own_scale, adjustment),
+        outside_below=_margin_below(outside_p_value, estimate, hypothesis, own_scale, adjustment),
     )
     if _is_comparison(plan, result):
         verdict[COMPARISON] = True
@@ -562,28 +623,6 @@ def depends_on_adjustment(
     )
 
 
-def other_sign_forks(
-    plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
-) -> list[str]:
-    """The names of the comparison forks of ``hid`` whose estimate has the other sign than the
-    planned one, except a fork whose interval lies inside the margin with the planned interval and
-    the ``no_adjustment`` fork. A fork outside the planned interval is already the
-    ``adjustment_flips`` flag, so the caller counts these only when that flag is absent."""
-    hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
-    main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
-    planned = main.get("estimate")
-    if hypothesis is None or planned is None:
-        return []
-    sesoi = hypothesis["program"].get("sesoi")
-    return [
-        name
-        for name, result in _flip_comparisons(plan, hid, results)
-        if (other := result.get("estimate")) is not None
-        and other["value"] * planned["value"] < 0
-        and not both_inside_margin(planned, other, sesoi)
-    ]
-
-
 def _interval(estimate: Mapping[str, Any]) -> str:
     return (
         f"{estimate['value']:.4g}, interval [{estimate['ci_low']:.4g}, {estimate['ci_high']:.4g}] "
@@ -595,48 +634,145 @@ def _set_words(covariates: Sequence[str]) -> str:
     return ", ".join(covariates) if covariates else "no covariates"
 
 
+#: The parts of the line an interval can reach against a margin, and against zero without one.
+_BELOW, _INSIDE, _ABOVE = "below", "inside", "above"
+
+
+def margin_place(estimate: Mapping[str, Any], sesoi: float | None) -> frozenset[str]:
+    """Where the interval of ``estimate`` places the effect: the parts of the line it reaches,
+    below minus the margin, inside the margin and above the margin; without a margin, below and
+    above zero. Two estimates with the same place make the same claim about the margin."""
+    low, high = estimate["ci_low"], estimate["ci_high"]
+    if not sesoi:
+        reached = ((_BELOW, low < 0), (_ABOVE, high > 0))
+    else:
+        reached = (
+            (_BELOW, low < -sesoi),
+            (_INSIDE, low < sesoi and high > -sesoi),
+            (_ABOVE, high > sesoi),
+        )
+    return frozenset(part for part, hit in reached if hit)
+
+
+def _place_words(place: frozenset[str], sesoi: float | None) -> str:
+    """A place in words: above, below, inside or across the margin (or zero)."""
+    what = f"the margin of {sesoi:.4g}" if sesoi else "zero"
+    if place == {_ABOVE}:
+        return f"above {what}"
+    if place == {_BELOW}:
+        return f"below minus {what}" if sesoi else "below zero"
+    if place == {_INSIDE}:
+        return f"inside {what}"
+    return f"across {what}"
+
+
+def _compared(
+    plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
+) -> tuple[Mapping[str, Any], Mapping[str, Any], list[tuple[str, Mapping[str, Any], bool]]] | None:
+    """The program and the estimate of the planned set of ``hid``, and each comparison fork that
+    can cost a point (every one but ``no_adjustment``) that computed, with its estimate and
+    whether its number can be held against the margin (False on another scale, where only zero
+    is read); None without a planned estimate."""
+    hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
+    main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
+    if hypothesis is None or main.get("estimate") is None:
+        return None
+    found = [
+        (name, result["estimate"], not _on_another_scale(plan, hypothesis, result))
+        for name, result in _flip_comparisons(plan, hid, results)
+        if result.get("estimate") is not None
+    ]
+    return hypothesis["program"], main["estimate"], found
+
+
+def _covariates_of(plan: AnalysisPlan, hid: str, name: str) -> str:
+    forks = (plan.robustness.get(hid) or {}).get("forks") or []
+    fork = next(f for f in forks if f["name"] == name)
+    return _set_words(fork["program"].get("covariates") or [])
+
+
+def _moves_the_claim(
+    planned: Mapping[str, Any], other: Mapping[str, Any], sesoi: float | None, same_scale: bool
+) -> bool:
+    margin = sesoi if same_scale else None
+    return margin_place(planned, margin) != margin_place(other, margin)
+
+
 def adjustment_flip_note(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> str | None:
-    """The sentence for a hypothesis whose comparison fork has an estimate outside the interval of
-    the planned set (the other sign, or the same sign and further out): the planned set and each
-    such fork with their covariates, estimates and intervals, and the advice that the planned
-    result may not hold. None when no fork lies outside, or when every fork that does keeps its
-    interval inside the margin with the planned interval. The ``no_adjustment`` fork is left out:
-    it shows the confounding the planned set removes. Every number comes from the results."""
-    hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
-    main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
-    planned = main.get("estimate")
-    if hypothesis is None or planned is None:
+    """The sentence for a hypothesis whose comparison fork places the effect elsewhere against the
+    margin than the planned set (``margin_place`` of the two intervals; against zero when the plan
+    states no margin or the fork is on another scale): the planned set and each such fork with
+    their covariates, estimates, intervals and places, and the advice that the planned result may
+    not hold. None when every comparison leaves the claim where it was. The ``no_adjustment``
+    fork is left out: it shows the confounding the planned set removes. Every number comes from
+    the results."""
+    compared = _compared(plan, hid, results)
+    if compared is None:
         return None
-    forks = {
-        f["name"]: f["program"]
-        for f in (plan.robustness.get(hid) or {}).get("forks") or []
-        if f.get(COMPARISON)
-    }
-    outside = [
-        (name, result["estimate"])
-        for name, result in _flip_comparisons(plan, hid, results)
-        if depends_on_adjustment(main, [(name, result)], hypothesis["program"].get("sesoi"))
-    ]
-    if not outside:
+    program, planned, found = compared
+    sesoi = program.get("sesoi")
+    moved = [(n, e, same) for n, e, same in found if _moves_the_claim(planned, e, sesoi, same)]
+    if not moved:
         return None
-    program = hypothesis["program"]
     parts = [
         f"The planned set ({_set_words(program.get('covariates') or [])}) gives "
-        f"{_interval(planned)}."
+        f"{_interval(planned)}, {_place_words(margin_place(planned, sesoi), sesoi)}."
     ]
-    for name, estimate in outside:
-        side = "the other sign and " if estimate["value"] * planned["value"] < 0 else ""
+    for name, estimate, same in moved:
+        margin = sesoi if same else None
+        side = ", the other sign" if estimate["value"] * planned["value"] < 0 else ""
+        where = _place_words(margin_place(estimate, margin), margin)
         parts.append(
-            f"The comparison set {name} ({_set_words(forks[name].get('covariates') or [])}) gives "
-            f"{_interval(estimate)}, {side}outside the planned interval."
+            f"The comparison set {name} ({_covariates_of(plan, hid, name)}) gives "
+            f"{_interval(estimate)}{side}, {where}: it places the effect elsewhere than the "
+            "planned set."
         )
     exposure = ", ".join(program.get("exposure") or [])
     parts.append(
         "The planned result may not hold. Decide which of these variables were measured before "
         f"{exposure}; the verdict of the planned set stands as the locked table gave it."
     )
+    return " ".join(parts)
+
+
+def adjustment_move_note(
+    plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
+) -> str | None:
+    """The sentence for a hypothesis whose comparison fork moves the estimate out of the planned
+    interval (``depends_on_adjustment``) but leaves the effect where the planned set places it:
+    both estimates, where the effect stays, and that the move costs nothing. None when no fork
+    moves, or when one changes the claim (``adjustment_flip_note`` speaks then). Two intervals
+    inside the margin are no move, as before. ``no_adjustment`` is left out."""
+    compared = _compared(plan, hid, results)
+    if compared is None:
+        return None
+    program, planned, found = compared
+    sesoi = program.get("sesoi")
+    if any(_moves_the_claim(planned, e, sesoi, same) for _, e, same in found):
+        return None
+    main = {"estimate": planned}
+    stayed = [
+        (name, estimate, same)
+        for name, estimate, same in found
+        if depends_on_adjustment(main, [(name, {"estimate": estimate})], sesoi)
+    ]
+    if not stayed:
+        return None
+    parts = [
+        f"The planned set ({_set_words(program.get('covariates') or [])}) gives "
+        f"{_interval(planned)}."
+    ]
+    for name, estimate, same in stayed:
+        margin = sesoi if same else None
+        where = _place_words(margin_place(estimate, margin), margin)
+        parts.append(
+            f"The comparison set {name} ({_covariates_of(plan, hid, name)}) gives "
+            f"{_interval(estimate)}: the estimate moves from {planned['value']:.4g} to "
+            f"{estimate['value']:.4g} and stays {where}."
+        )
+    parts.append("The claim does not change with the adjustment, so the move costs no grade point.")
     return " ".join(parts)
 
 

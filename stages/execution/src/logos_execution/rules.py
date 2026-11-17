@@ -452,13 +452,21 @@ METHOD_CARDS = (
                 "check",
                 "report.judge:judge",
             ),
-            # (level assigned)
+            # (level assigned) Two Holm families, one per kind of test, each held at alpha, let a
+            # plan that mixes both kinds of claim make a false claim with chance near twice alpha.
+            # One step-down over every test, with the nulls of one hypothesis as cells of a
+            # partition of its parameter (Finner and Strassburger 2002; Goeman, Solari and
+            # Stijnen 2010), divides by the hypotheses that can still hold a true null (Shaffer
+            # 1986, doi:10.1080/01621459.1986.10478341), which is closed testing with Bonferroni
+            # tests and holds the familywise error at alpha.
             Requirement(
-                "A verdict that rests on a margin, not on a p value, is adjusted like the others: "
-                "the equivalence p values (two one-sided tests against the margin) of the "
-                "hypotheses that have a margin and a standard error form a second Holm family, "
-                "and the verdict reads the adjusted value. Without a standard error, the interval "
-                "of level 1 - 2 alpha decides, the same test unadjusted.",
+                "A verdict that rests on a margin, not on a p value, is adjusted in the same "
+                "family: the two one-sided tests that the effect lies inside the margin and the "
+                "test that it lies at or beyond it, for each hypothesis whose table reads them and "
+                "whose result has a standard error, join the tests against no effect in one "
+                "step-down that divides the level by the number of hypotheses still holding a test "
+                "not yet rejected. Without a standard error, the interval of level 1 - 2 alpha "
+                "decides, the same test unadjusted.",
                 "must",
                 "check",
                 "report.judge:judge",
@@ -478,7 +486,7 @@ METHOD_CARDS = (
         (
             # (level assigned) Lakens: to conclude equivalence, the 90% interval at alpha 0.05
             # must lie inside the bounds. That is the same test as the two one-sided tests at
-            # alpha; the fact below reads the Holm-adjusted p value of those tests, and the
+            # alpha; the fact below reads the family-adjusted p value of those tests, and the
             # interval only when the result has no standard error.
             Requirement(
                 "The fact that an equivalent verdict reads is whether the adjusted p value of the "
