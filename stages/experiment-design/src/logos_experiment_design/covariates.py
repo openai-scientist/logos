@@ -31,6 +31,7 @@ from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import adjustment, programs, releases
 from logos_experiment_design.families import MANY_LEVEL_EXPOSURE
+from logos_experiment_design.workbench.state import ADJUSTMENT as ADJUSTMENT_CHOICES
 from logos_experiment_design.workspace import (
     dated_before,
     hypothesis_of,
@@ -477,6 +478,18 @@ def question_tag(ws: Workspace, hid: str) -> str:
     return f" ({', '.join(parts)})"
 
 
+def named_confounders_in_plan(ws: Workspace, hid: str) -> list[str]:
+    """The columns the program of ``hid`` adjusts for that neither the default screen nor the
+    diagram chose and no agent set: code took each from a confounder the hypothesis stage named,
+    once the timeline placed it before the exposure. Without a sentence for them the plan would
+    adjust for columns it gives no reason for."""
+    if hid in (ws.get(ADJUSTMENT_CHOICES) or {}):
+        return []  # the gap of the agent's choice states the whole set and its reason
+    held = (mapping(ws, "programs").get(hid) or {}).get("covariates") or []
+    told = {*default_of(ws, hid), *extra_in_diagram(ws, hid)}
+    return [name for name in held if name not in told]
+
+
 def limitation_texts(ws: Workspace, hid: str) -> list[str]:
     """What the plan says of the covariates of ``hid``, written by code: the columns code chose and
     why, the candidates left out and why, what an agent named that was ignored, and what the
@@ -538,6 +551,12 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
         lines.append(
             f"The researcher said {exposure} did not change "
             f"{', '.join(record['added_by_researcher'])}; code added them to the planned set."
+        )
+    if named := named_confounders_in_plan(ws, hid):
+        lines.append(
+            f"The planned set also holds {', '.join(named)}: the hypothesis stage named each as "
+            f"the column of a confounder of this hypothesis, and the timeline places each before "
+            f"{exposure}."
         )
     if record.get("ignored"):
         lines.append(

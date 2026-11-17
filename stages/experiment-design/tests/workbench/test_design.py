@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from logos_engine.harness import Actor, bound_workspace
 
-from logos_experiment_design import items
+from logos_experiment_design import covariates, items
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.report.render import render_sap
 from logos_experiment_design.tools.lock import lock_refusal
@@ -184,6 +184,11 @@ def test_the_rival_column_joins_the_covariates_and_a_rival_with_no_column_is_a_n
     }
     _, ws, _ = _built(tmp_path, hypothesis_set=body, drop_default=("H2",))
     assert ws.get("programs")["H2"]["covariates"] == ["Age"]
+    # the plan says why it adjusts for a column the default screen did not choose
+    said = " ".join(covariates.limitation_texts(ws, "H2"))
+    assert "The planned set also holds Age" in said and "confounder" in said
+    # positive control: a hypothesis with no such column has no such sentence
+    assert "The planned set also holds" not in " ".join(covariates.limitation_texts(ws, "H1"))
     gaps = [g for g in state.gaps_of(ws) if g["kind"] == "rival_without_column"]
     assert [g["field"] for g in gaps] == ["H2.rival2"]
     assert "who answers the survey" in gaps[0]["text"]
