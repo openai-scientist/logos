@@ -1,5 +1,3 @@
-import copy
-
 import pytest
 
 from tests.support import world
@@ -23,8 +21,3 @@ def locked():
     result = world.call(ctx, ws, "lock_plan")
     assert result.get("ok"), result
     return ctx, ws
-
-
-@pytest.fixture
-def snapshot():
-    return copy.deepcopy(world.snapshot_dict())

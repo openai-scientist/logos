@@ -19,13 +19,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_contract import PLATFORM_DATASET, Inputs, JobRequest, JobResult, PriorUnseal
-from logos_contract.actions import Level, Presence
 from logos_contract.base import InteractionMode
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot, HypothesisSet
 from logos_contract.runs import ArtifactRef
 from logos_engine import Answer, InputFile
-from logos_engine.harness import Actor, Outcome, Workspace, bound_workspace
-from logos_engine.harness.actions import DecisionEntry
+from logos_engine.harness import Actor, Workspace, bound_workspace
 from logos_engine.harness.journal import Journal
 from logos_engine.store import encode
 from logos_tables.firewall import answer_gated
@@ -505,28 +503,6 @@ def open_timeline(ws: Workspace, *names: str) -> None:
     _reclaim(ws, dict.fromkeys(names, {"source": "code", "status": "unknown"}))
 
 
-def place_tier(ws: Workspace, column: str, tier: str, status: str = "confirmed") -> None:
-    """The published timeline holds ``column`` in ``tier``; a tier a model proposed is not
-    confirmed."""
-    source = "codebook" if status == "confirmed" else "model"
-    _reclaim(ws, {column: {"value": tier, "source": source, "status": status}})
-
-
-def near_copy(*columns: str) -> dict[str, Any]:
-    """The finding of the dataset stage that ``columns`` move almost together."""
-    return {
-        "id": f"near_copy:{'+'.join(columns)}",
-        "check_id": "near_copy",
-        "category": "plausibility",
-        "columns": list(columns),
-    }
-
-
-def add_finding(ws: Workspace, finding: dict[str, Any]) -> None:
-    """A finding of the snapshot that the prelude copied to the workspace."""
-    put(ws, "findings", [*(ws.get("findings") or []), finding], Actor.code)
-
-
 def _prelude_covariates_of_the_world(ctx: StubCtx, ws: Workspace) -> None:
     prelude_covariates(ctx, ws)  # type: ignore[arg-type]
     clear_default(ws, "H3")
@@ -536,23 +512,6 @@ def _prelude_covariates_of_the_world(ctx: StubCtx, ws: Workspace) -> None:
 PRELUDE_WITHOUT_H3_DEFAULT = [
     _prelude_covariates_of_the_world if step is prelude_covariates else step for step in PRELUDE
 ]
-
-
-def refused_with(journal: Journal, action: str, typed: str) -> None:
-    """The researcher refused ``action`` and typed ``typed``, as the decision log records it."""
-    journal.state.entries.append(
-        DecisionEntry(
-            action=action,
-            level=Level.must_ask,
-            policy_version="v",
-            actor=Actor.agent,
-            presence=Presence.present,
-            args_digest="d",
-            outcome=Outcome.refused,
-            reason=f'the researcher did not approve this and wrote: "{typed}"',
-            typed=typed,
-        )
-    )
 
 
 def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
@@ -744,18 +703,6 @@ FORECASTS = {
 
 
 MODEL_FORMS = [{"hypothesis_id": p["hypothesis_id"], "family": p["family"]} for p in PROGRAMS]
-
-
-def lock_tiers(ctx: StubCtx, ws: Workspace) -> None:
-    """Pin the covariate set, rehearse every program and choose each model form."""
-    for tool, calls in (
-        ("lock_covariates", [{}]),
-        ("rehearse", [{}]),
-        ("choose_model_form", MODEL_FORMS),
-    ):
-        for args in calls:
-            result = call(ctx, ws, tool, **args)
-            assert "error" not in result, (tool, result)
 
 
 def decline_convention(ctx: StubCtx, ws: Workspace, hid: str) -> None:

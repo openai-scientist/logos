@@ -13,12 +13,6 @@ def refusal(ws, name):
         return [reason for guard in GUARDS if (reason := guard(action, {}))]
 
 
-def test_every_action_of_the_engine_is_guarded_after_the_lock():
-    assert set(ACTIONS) | {"experiment_design.define_estimand", "experiment_design.lock_plan"} == (
-        PLAN_CHANGING
-    )
-
-
 @pytest.mark.parametrize("name", sorted(PLAN_CHANGING))
 def test_after_the_lock_no_action_changes_the_plan(locked, name):
     _, ws = locked

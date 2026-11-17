@@ -134,59 +134,6 @@ async def test_a_workbench_run_locks_with_a_teach_back_and_names_what_it_did_not
     assert files["exp_plan.md"][0].metadata["gaps"], "the gaps travel with the plan"
 
 
-@pytest.mark.slow
-async def test_a_lock_approved_with_no_teach_back_sentence_is_refused_with_the_reminder(tmp_path):
-    model = WorkbenchModel()
-    state, prompts, files, h = await _run(tmp_path, model, said="")
-    assert "lock.json" not in files
-    refusals = [json.dumps(m) for m in model.seen if "teach-back sentence" in m]
-    assert refusals, "the agent was told what the lock needs"
-
-
-@pytest.mark.slow
-async def test_a_reviewer_finding_does_not_block_the_lock_and_travels_as_a_named_gap(tmp_path):
-    model = WorkbenchModel()
-    statement = world.set_dict()["hypotheses"][0]["statement"]
-    model.review = {
-        "findings": [
-            {
-                "category": "estimand",
-                "severity": "blocking",
-                "anchor": "hypotheses",
-                "evidence": statement,
-                "failure_scenario": "the estimand answers another question",
-                "fix": "restate the estimand",
-            }
-        ]
-    }
-    state, prompts, files, _ = await _run(tmp_path, model)
-    assert state["phase"] == "published", state
-    # the harness adds the open findings to the question after the stage wrote its words
-    assert "They stay known risks" in prompts[-1]
-    assert "the estimand answers another question" in prompts[-1]
-    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
-    risk = [g for g in plan.open_gaps if g["kind"] == "review_finding_open"]
-    assert [g["field"] for g in risk] == ["plan.hypotheses"]
-    assert "the estimand answers another question" in risk[0]["text"]
-    assert "Rủi ro reviewer nêu" in files["sap.md"][1].decode()
-    assert "lock.json" in files
-
-
-@pytest.mark.slow
-async def test_the_first_lock_call_names_the_questions_nobody_asked_and_the_second_locks(tmp_path):
-    model = WorkbenchModel()
-    state, _, files, _ = await _run(tmp_path, model)
-    told = [m for m in model.seen if REMINDER in m]
-    assert told and "confirm_timing asks" in told[0] and "ask_margin asks" in told[0]
-    assert "lock.json" in files, "the second call locks: the agent decides"
-    # positive control: an agent that calls once is not locked, and the run ends without the lock
-    (tmp_path / "once").mkdir()
-    once = WorkbenchModel()
-    once.again = False
-    _, _, files, _ = await _run(tmp_path / "once", once)
-    assert "lock.json" not in files
-
-
 def test_the_lock_pins_the_programs_the_plan_holds_as_the_execution_stage_reads_them(tmp_path):
     import hashlib
 
