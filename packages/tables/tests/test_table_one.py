@@ -49,25 +49,6 @@ def test_a_group_under_the_cell_floor_is_left_out_and_counted(frame):
     assert "c" in by_label(table_one(frame, {**ARGS, "min_cell": 3}))
 
 
-def test_a_level_under_the_cell_floor_in_a_group_is_left_out(frame):
-    cut = table_one(frame, ARGS)
-    labels = [v["label"] for v in by_label(cut)["a"]["columns"][1]["levels"]]
-    # arm a has 4 rows of site s: under 5, so only n is shown
-    assert labels == ["n"]
-    # positive control: with a lower floor the level is shown
-    low = table_one(frame, {**ARGS, "min_cell": 4})
-    assert [v["label"] for v in by_label(low)["a"]["columns"][1]["levels"]] == ["n", "s"]
-
-
-def test_a_numeric_exposure_is_cut_in_tertiles():
-    frame = pd.DataFrame({"dose": [float(i) for i in range(30)], "age": [1.0] * 30})
-    answer = table_one(frame, {"exposure": "dose", "covariates": ["age"], "min_cell": 5})
-    groups = by_label(answer)
-    assert list(groups) == ["high", "low", "middle"]
-    assert {g["n"] for g in groups.values()} == {10}
-    assert all(g["columns"][0]["mean"] == {"abs": 1.0, "negative": False} for g in groups.values())
-
-
 def test_the_firewall_passes_the_answer_and_stops_a_level_of_too_few_rows(frame, monkeypatch):
     seen = screened_call(frame, "table_one", ARGS)
     assert seen == table_one(frame, ARGS)

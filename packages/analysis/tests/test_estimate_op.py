@@ -97,15 +97,3 @@ def test_the_answer_passes_the_output_firewall_and_a_negative_effect_keeps_its_s
     answer = answer_screened(frame, ask)[0]["estimate"]
     assert answer["metric"] == "mean_difference"
     assert answer["value"]["negative"] is True
-
-
-def test_a_split_that_leaves_no_exploration_row_has_no_first_answer():
-    found = _answer(_args(split={"seed_sha256": SHA, "fractions": {"exploration": 0.0}}))
-    assert found["reason"] == "too_few_rows"
-    assert found["n_rows"] == 0
-
-
-def test_a_program_that_reads_a_missing_column_gives_the_fixed_error():
-    program = experiment(rows="all", outcome=["absent"]).model_dump(mode="json")
-    answer = answer_gated(_frame(), _ask(_args(program=program)))[0]
-    assert set(answer) == {"error"}

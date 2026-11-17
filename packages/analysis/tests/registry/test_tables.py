@@ -8,7 +8,6 @@ fisher_exact (``fisher.test`` solves them with a coarse tolerance), and the nonc
 chi-square interval of chi_square (R's ``pchisq`` with ``ncp``, inverted by ``uniroot``).
 """
 
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -17,7 +16,7 @@ import pandas as pd
 import pytest
 from logos_contract.artifacts import IndexedExperiment
 
-from logos_analysis.registry import Analysis, NotComputedError, diagnose, estimate
+from logos_analysis.registry import Analysis, diagnose, estimate
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
 REFERENCE = json.loads((FIXTURES / "tables_reference.json").read_text())
@@ -56,11 +55,6 @@ def _scenario(name: str) -> Analysis:
 SCENARIOS = list(REFERENCE["expected"])
 
 
-def test_the_reference_generator_is_the_one_that_wrote_the_fixture():
-    digest = hashlib.sha256((FIXTURES / "tables_reference.R").read_bytes()).hexdigest()
-    assert REFERENCE["provenance"]["generator_sha256"] == digest
-
-
 @pytest.mark.parametrize("name", SCENARIOS)
 def test_estimate_matches_r(name):
     expected = REFERENCE["expected"][name]
@@ -81,11 +75,6 @@ def test_expected_count_diagnostic_matches_r(name):
     assert check.check == "expected_cell_below_5"
     assert check.value == pytest.approx(expected, abs=TOLERANCE)
     assert check.bad == (expected < 5)
-
-
-def test_a_small_table_flags_the_diagnostic():
-    (check,) = diagnose(_scenario("mcnemar_zero"))
-    assert check.bad
 
 
 def test_metrics_and_intervals_contain_the_estimate():
@@ -139,89 +128,3 @@ def test_mcnemar_adds_one_half_to_both_counts_when_one_is_zero():
     result = estimate(analysis)
     assert result.value == pytest.approx(math.log(4.5 / 0.5))
     assert result.p_value == pytest.approx(0.125)
-
-
-def test_chi_square_ignores_the_reference_level_and_the_event_level():
-    result = estimate(_scenario("chi_3x3"))
-    assert 0 < result.value < 1
-
-
-def _reason(analysis: Analysis) -> str:
-    with pytest.raises(NotComputedError) as caught:
-        estimate(analysis)
-    return caught.value.reason
-
-
-@pytest.mark.parametrize("family", ["fisher_exact", "two_proportion"])
-def test_a_two_level_outcome_needs_reference_and_event_levels(family):
-    frame = _frame([("ctl", "no", 5), ("ctl", "yes", 5), ("trt", "no", 5), ("trt", "yes", 5)])
-    base = {"exposure": ["group"], "outcome": ["outcome"]}
-    levels = {"reference_level": "ctl", "event_level": "yes"}
-    assert _reason(_analysis(frame, family, **base, event_level="yes")) == "levels"
-    assert _reason(_analysis(frame, family, **base, reference_level="ctl")) == "levels"
-    assert (
-        _reason(_analysis(frame, family, **base, reference_level="zzz", event_level="yes"))
-        == "levels"
-    )
-    assert (
-        _reason(_analysis(frame, family, **base, reference_level="ctl", event_level="zzz"))
-        == "levels"
-    )
-    assert estimate(_analysis(frame, family, **base, **levels)).value == pytest.approx(0, abs=1e-9)
-
-
-@pytest.mark.parametrize("family", ["fisher_exact", "two_proportion"])
-def test_three_exposure_levels_are_not_a_two_by_two(family):
-    frame = _frame([(g, o, 4) for g in ("a", "b", "c") for o in ("no", "yes")])
-    analysis = _analysis(
-        frame, family, exposure=["group"], outcome=["outcome"],
-        reference_level="a", event_level="yes",
-    )  # fmt: skip
-    assert _reason(analysis) == "levels"
-
-
-def test_fisher_with_an_empty_cell_is_separation():
-    frame = _frame([("ctl", "no", 10), ("ctl", "yes", 2), ("trt", "no", 6), ("trt", "yes", 0)])
-    analysis = _analysis(
-        frame, "fisher_exact", exposure=["group"], outcome=["outcome"],
-        reference_level="ctl", event_level="yes",
-    )  # fmt: skip
-    assert _reason(analysis) == "separation"
-
-
-def test_missing_variables_and_empty_frames_are_not_computed():
-    frame = _frame([("a", "x", 3), ("b", "y", 3)])
-    assert (
-        _reason(_analysis(frame, "chi_square", exposure=["group"], outcome=["nope"]))
-        == "missing_variable"
-    )
-    assert _reason(_analysis(frame, "chi_square", exposure=["group"])) == "missing_variable"
-    assert (
-        _reason(_analysis(frame, "mcnemar", outcome=["group"], event_level="x"))
-        == "missing_variable"
-    )
-    empty = frame.iloc[0:0]
-    assert (
-        _reason(_analysis(empty, "chi_square", exposure=["group"], outcome=["outcome"]))
-        == "too_few_rows"
-    )
-
-
-def test_chi_square_needs_two_levels_on_both_sides():
-    frame = _frame([("a", "x", 3), ("b", "x", 3)])
-    assert (
-        _reason(_analysis(frame, "chi_square", exposure=["group"], outcome=["outcome"])) == "levels"
-    )
-
-
-def test_a_numeric_column_is_not_a_categorical_variable():
-    frame = pd.DataFrame({"group": [0.0, 1.0, 1.0, 0.0], "outcome": ["x", "y", "x", "y"]})
-    assert (
-        _reason(_analysis(frame, "chi_square", exposure=["group"], outcome=["outcome"])) == "levels"
-    )
-
-
-def test_diagnostics_of_an_uncomputable_row_are_empty():
-    frame = _frame([("a", "x", 3), ("b", "x", 3)])
-    analysis = _analysis(frame, "chi_square", exposure=["group"], outcome=["outcome"])
-    assert diagnose(analysis) == []

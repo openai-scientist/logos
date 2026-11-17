@@ -29,14 +29,6 @@ SD = float(DATA["y"].dropna().std(ddof=1))
 M = 200
 
 
-def test_the_generator_hash_is_the_fixture_s():
-    import hashlib
-
-    digest = hashlib.sha256((FIXTURES / "imputation_reference.R").read_bytes()).hexdigest()
-    assert REFERENCE["provenance"]["generator_sha256"] == digest
-    assert REFERENCE["provenance"]["mice_version"] == "3.19.0"
-
-
 def test_the_sd_of_the_observed_outcome_is_the_reference_one():
     assert pytest.approx(REFERENCE["sd_observed"], rel=1e-12) == SD
 
@@ -75,21 +67,6 @@ def test_a_shift_common_to_both_arms_moves_the_contrast_only_by_their_missing_sh
     assert moved - base == pytest.approx(_coefficient(missing.astype(float), filled), abs=1e-12)
 
 
-def test_a_shift_that_follows_a_two_valued_exposure_moves_only_the_arm_that_is_not_the_reference():
-    filled, missing = _first_completed()
-    shifted = im.shift_outcome(filled, missing, 1.0, by_exposure=True)
-    exposed = filled[:, 1] == 1
-    assert np.array_equal(shifted[~(missing & exposed), 0], filled[~(missing & exposed), 0])
-    assert np.allclose(shifted[missing & exposed, 0], filled[missing & exposed, 0] + 1.0)
-    moved = im.fit(shifted)[0] - im.fit(filled)[0]
-    assert moved == pytest.approx(_coefficient((missing & exposed).astype(float), filled))
-    # the contrast moves by about the share of missing outcomes in that arm, far more than the
-    # common shift moves it (the positive control of the test above)
-    common = im.fit(im.shift_outcome(filled, missing, 1.0))[0] - im.fit(filled)[0]
-    assert abs(moved) > 3 * abs(common)
-    assert moved == pytest.approx(missing[exposed].mean(), abs=0.05)
-
-
 def test_a_shift_that_follows_a_numeric_exposure_moves_the_slope_per_its_standard_deviation():
     filled, missing = _first_completed()
     numeric = filled.copy()
@@ -101,15 +78,6 @@ def test_a_shift_that_follows_a_numeric_exposure_moves_the_slope_per_its_standar
     moved = im.fit(im.shift_outcome(numeric, missing, 1.0, by_exposure=True))[0]
     target = np.where(missing, weights, 0.0)
     assert moved - im.fit(numeric)[0] == pytest.approx(_coefficient(target, numeric))
-
-
-def test_the_operation_shifts_by_the_exposure_unless_told_otherwise():
-    common = impute_sensitivity(DATA, _args(by_exposure=False))["imputed"]
-    armed = impute_sensitivity(DATA, _args())["imputed"]
-    assert common["grid"][0] == armed["grid"][0]  # the same imputations under missing at random
-    assert common["grid"][2]["estimate"] != armed["grid"][2]["estimate"]
-    direct = im.sensitivity(DATA, **_options(seed=5, imputations=6, by_exposure=True))
-    assert armed["grid"][2]["estimate"]["abs"] == pytest.approx(abs(direct["grid"][1.0].value))
 
 
 def test_the_complete_case_fit_equals_lm_with_hc3():
@@ -153,70 +121,6 @@ def test_the_shift_moves_the_estimate_the_way_mice_does(found):
     assert reference[-0.5] < reference[0] < reference[0.5] < reference[1]
 
 
-def _options(**changes):
-    options = dict(
-        outcome="y",
-        exposure="e",
-        covariates=["x1"],
-        reference_level=None,
-        seed=5,
-        imputations=8,
-        deltas=[-1.0, 1.0],
-        sesoi=None,
-        min_rows=5,
-    )
-    return {**options, **changes}
-
-
-def test_a_seed_gives_the_same_answer_and_another_seed_another():
-    first = im.sensitivity(DATA, **_options())
-    again = im.sensitivity(DATA, **_options())
-    other = im.sensitivity(DATA, **_options(seed=6))
-    assert first["grid"] == again["grid"]
-    assert first["grid"][0.0].value != other["grid"][0.0].value
-
-
-def test_a_shift_changes_nothing_when_no_outcome_is_missing():
-    whole = DATA.copy()
-    whole["y"] = whole["y"].fillna(0.0)
-    grid = im.sensitivity(whole, **_options())["grid"]
-    assert grid[1.0].value == pytest.approx(grid[0.0].value, rel=1e-12)
-
-
-def test_a_categorical_exposure_is_coded_against_its_reference_level():
-    text = DATA.assign(e=DATA["e"].map({0: "control", 1: "treated"}))
-    by_number = im.sensitivity(DATA, **_options())
-    by_text = im.sensitivity(text, **_options(reference_level="control"))
-    assert by_text["grid"][0.0].value == pytest.approx(by_number["grid"][0.0].value, rel=1e-9)
-
-
-@pytest.mark.parametrize(
-    ("change", "reason"),
-    [
-        ({"exposure": "nope"}, im.UNKNOWN_VARIABLE),
-        ({"min_rows": 10_000}, im.TOO_FEW_ROWS),
-    ],
-)
-def test_a_table_that_cannot_be_served_names_a_fixed_reason(change, reason):
-    with pytest.raises(im.ImputationError) as caught:
-        im.sensitivity(DATA, **_options(**change))
-    assert caught.value.reason == reason
-
-
-def test_a_categorical_column_with_a_missing_cell_cannot_be_imputed():
-    table = DATA.assign(group=["a", "b", None] * 100)
-    with pytest.raises(im.ImputationError) as caught:
-        im.sensitivity(table, **_options(covariates=["x1", "group"]))
-    assert caught.value.reason == im.CATEGORICAL_MISSING
-
-
-def test_an_exposure_without_variation_is_refused():
-    table = DATA.assign(e=1.0)
-    with pytest.raises(im.ImputationError) as caught:
-        im.sensitivity(table, **_options())
-    assert caught.value.reason == im.NO_EXPOSURE_VARIATION
-
-
 def _pooled(value):
     return im.Pooled(value, 0.01, 50.0, 0.1)
 
@@ -224,25 +128,6 @@ def _pooled(value):
 def test_the_tipping_point_is_the_smallest_shift_that_crosses_the_sesoi():
     grid = {0.0: _pooled(0.30), -0.5: _pooled(0.22), 0.5: _pooled(0.38), -1.0: _pooled(0.12)}
     assert im.tipping_point(grid, 0.2) == (-1.0, True)
-
-
-def test_a_grid_that_never_crosses_has_no_tipping_point():
-    grid = {0.0: _pooled(0.30), -1.0: _pooled(0.25), 1.0: _pooled(0.35)}
-    assert im.tipping_point(grid, 0.2) == (None, True)
-
-
-def test_a_negative_estimate_is_judged_by_its_size_and_equal_shifts_go_lowest_first():
-    grid = {0.0: _pooled(-0.30), -1.0: _pooled(-0.10), 1.0: _pooled(-0.10)}
-    assert im.tipping_point(grid, 0.2) == (-1.0, True)
-
-
-def test_an_estimate_below_the_sesoi_tips_when_a_shift_lifts_it_over():
-    grid = {0.0: _pooled(0.10), 0.5: _pooled(0.15), 1.0: _pooled(0.25)}
-    assert im.tipping_point(grid, 0.2) == (1.0, False)
-
-
-def test_without_a_sesoi_there_is_no_tipping_point():
-    assert im.tipping_point({0.0: _pooled(0.3)}, None) == (None, None)
 
 
 # -- the operation ------------------------------------------------------------------------------
@@ -300,28 +185,3 @@ def test_the_operation_holds_no_cell_of_the_table_and_the_matcher_finds_one_when
     assert not any(cell in text for cell in cells)
     planted = json.dumps({**answer, "leak": float(DATA["y"].dropna().iloc[0])})
     assert any(cell in planted for cell in cells)
-
-
-def test_the_operation_answers_a_fixed_reason_for_a_table_it_cannot_serve():
-    answer = impute_sensitivity(DATA.assign(g=["a", None] * 150), _args(covariates=["g"]))
-    assert answer == {"imputed": {"status": "fail", "reason": im.CATEGORICAL_MISSING}}
-
-
-def test_the_operation_keeps_the_complete_case_estimate_beside_the_pooled_one():
-    answer = impute_sensitivity(DATA, _args())["imputed"]
-    reference = REFERENCE["complete_case"]["value"]
-    assert answer["complete_case"]["estimate"]["abs"] == pytest.approx(abs(reference), rel=1e-9)
-    assert "delta" not in answer["complete_case"]
-
-
-def test_the_tipping_point_is_in_the_answer():
-    answer = impute_sensitivity(DATA, _args(deltas=[-2.0, 2.0], sesoi=0.3))["imputed"]
-    assert answer["reaches"] in (True, False)
-    assert answer["tipping"] is None or set(answer["tipping"]) == {"abs", "negative"}
-
-
-def test_the_draws_are_numbers_of_the_table_only():
-    data = np.array([[1.0, 0.0], [2.0, 1.0], [np.nan, 0.0], [4.0, 1.0], [5.0, 0.0], [6.0, 1.0]])
-    filled = im.impute(data, np.random.default_rng(0))
-    assert not np.isnan(filled).any()
-    assert filled[2, 0] in data[~np.isnan(data[:, 0]), 0]

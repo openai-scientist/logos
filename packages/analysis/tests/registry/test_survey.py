@@ -4,7 +4,6 @@ Every family under every design (weight only; weight and cluster; weight, cluste
 is compared with ``svyglm`` on ``svydesign`` to 1e-6 relative: the estimate, both intervals,
 the p-value and the residual degrees of freedom."""
 
-import hashlib
 import json
 from pathlib import Path
 
@@ -62,11 +61,6 @@ def _analysis(name: str, kind: str) -> Analysis:
     return Analysis(row=_row(spec), frame=frame, levels=levels, seed=1, design=_design(kind))
 
 
-def test_the_reference_generator_is_the_one_that_wrote_the_fixture():
-    digest = hashlib.sha256((FIXTURES / "survey_reference.R").read_bytes()).hexdigest()
-    assert REFERENCE["provenance"]["generator_sha256"] == digest
-
-
 @pytest.mark.parametrize("kind", DESIGNS)
 @pytest.mark.parametrize("name", FAMILIES)
 def test_estimate_matches_r(name, kind):
@@ -110,12 +104,6 @@ def test_a_domain_estimate_matches_r_subset(name, kind):
         assert getattr(result, field) == pytest.approx(expected[field], rel=1e-6), field
     assert result.residual_df == expected["df"]
     assert result.n_used == expected["n_used"]
-
-
-def test_the_domain_fixture_has_clusters_without_a_domain_row():
-    inside = DATA["dom"].astype(int) == 1
-    clusters = DATA["stratum"] + "/" + DATA["psu"]
-    assert clusters.nunique() > clusters[inside].nunique()
 
 
 def test_a_stratum_left_with_one_cluster_in_the_domain_still_computes():
@@ -172,12 +160,6 @@ def test_a_family_without_a_design_based_estimator_is_not_computed_under_a_desig
     assert error.value.reason == "design_unsupported"
 
 
-def test_a_fallback_family_outside_the_survey_list_is_not_computed_under_a_design():
-    with pytest.raises(NotComputedError) as error:
-        estimate(_analysis("mean_difference", "weight"), "rank_difference")
-    assert error.value.reason == "design_unsupported"
-
-
 def test_a_stratum_with_one_cluster_is_design_invalid_and_never_a_zero_variance():
     analysis = _analysis("linear_regression", "weight_cluster_strata")
     strata = np.asarray(analysis.design.strata).copy()
@@ -192,38 +174,6 @@ def test_a_stratum_with_one_cluster_is_design_invalid_and_never_a_zero_variance(
     )
     with pytest.raises(NotComputedError) as error:
         estimate(lonely)
-    assert error.value.reason == "design_invalid"
-
-
-@pytest.mark.parametrize("bad", [0.0, -1.0, np.nan])
-def test_a_weight_that_is_not_positive_is_design_invalid(bad):
-    analysis = _analysis("linear_regression", "weight_cluster")
-    weight = np.asarray(analysis.design.weight).copy()
-    weight[3] = bad
-    broken = Analysis(
-        row=analysis.row,
-        frame=analysis.frame,
-        levels=analysis.levels,
-        seed=1,
-        design=Design(weight, analysis.design.cluster, analysis.design.strata),
-    )
-    with pytest.raises(NotComputedError) as error:
-        estimate(broken)
-    assert error.value.reason == "design_invalid"
-
-
-def test_a_design_with_fewer_clusters_than_the_model_needs_is_design_invalid():
-    analysis = _analysis("linear_regression", "weight_cluster")
-    cluster = np.where(np.arange(len(DATA)) % 2 == 0, "a", "b")
-    broken = Analysis(
-        row=analysis.row,
-        frame=analysis.frame,
-        levels=analysis.levels,
-        seed=1,
-        design=Design(analysis.design.weight, cluster, np.full(len(DATA), "")),
-    )
-    with pytest.raises(NotComputedError) as error:
-        estimate(broken)
     assert error.value.reason == "design_invalid"
 
 

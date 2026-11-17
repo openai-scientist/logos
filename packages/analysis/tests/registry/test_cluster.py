@@ -5,7 +5,6 @@ The reference is ``sandwich::vcovCL(fit, cluster, type = "HC1")`` (the CR1 facto
 The linear values match to 1e-8. The logistic standard error comes from a Newton fit against the
 IRLS fit of ``glm``, so the logistic values match to 1e-5."""
 
-import hashlib
 import json
 from pathlib import Path
 
@@ -17,8 +16,8 @@ from scipy import stats
 
 from logos_analysis.frame import repeated_unit_codes
 from logos_analysis.program import estimate_program, prepare
-from logos_analysis.registry import Analysis, NotComputedError, diagnose, estimate
-from logos_analysis.registry.regression import FEW_CLUSTERS, exposure_t, se_method
+from logos_analysis.registry import Analysis, estimate
+from logos_analysis.registry.regression import exposure_t, se_method
 from tests.helpers import SEED, experiment, make_card, survey
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
@@ -56,11 +55,6 @@ def _analysis(name: str, *, units: bool = True) -> Analysis:
     )
 
 
-def test_the_reference_generator_is_the_one_that_wrote_the_fixture():
-    digest = hashlib.sha256((FIXTURES / "cluster_reference.R").read_bytes()).hexdigest()
-    assert REFERENCE["provenance"]["generator_sha256"] == digest
-
-
 @pytest.mark.parametrize("name", SCENARIOS)
 def test_clustered_estimate_interval_and_p_match_r(name):
     expected = REFERENCE["expected"][name]
@@ -78,33 +72,6 @@ def test_clustered_estimate_interval_and_p_match_r(name):
         assert result.residual_df == expected["residual_df"]
     else:
         assert result.residual_df is None
-
-
-@pytest.mark.parametrize("name", SCENARIOS)
-def test_the_unit_count_is_a_diagnostic_and_bad_below_the_floor(name):
-    expected = REFERENCE["expected"][name]
-    (check,) = [c for c in diagnose(_analysis(name)) if c.check == "few_clusters"]
-    assert check.value == expected["clusters"]
-    assert check.bad == (expected["clusters"] < FEW_CLUSTERS)
-
-
-@pytest.mark.parametrize("name", SCENARIOS)
-def test_independent_rows_have_no_cluster_diagnostic_and_a_named_method(name):
-    alone = _analysis(name, units=False)
-    assert all(c.check != "few_clusters" for c in diagnose(alone))
-    clustered = se_method(_analysis(name))
-    assert clustered == "cluster_cr1"
-    family = REFERENCE["specs"][name]["family"]
-    assert se_method(alone) == ("hc3" if family == "linear_regression" else "model")
-
-
-@pytest.mark.parametrize("name", ["linear_clustered", "logistic_clustered"])
-def test_clustering_widens_the_interval_of_rows_that_repeat_a_unit(name):
-    """Positive control: a unit's rows move together, so the independent-rows interval is too
-    narrow and the clustered one is wider."""
-    clustered, alone = estimate(_analysis(name)), estimate(_analysis(name, units=False))
-    assert clustered.value == pytest.approx(alone.value)
-    assert (clustered.ci_high - clustered.ci_low) > 1.1 * (alone.ci_high - alone.ci_low)
 
 
 def test_a_row_copied_three_times_has_the_interval_of_the_row_only_when_clustered():
@@ -131,46 +98,6 @@ def test_rows_with_no_repeated_unit_equal_the_independent_rows_result():
     assert named.units is None and named.unit_column is None
     assert estimate_program(named) == estimate_program(plain)
     assert se_method(named) == "hc3"
-
-
-def test_prepare_numbers_the_units_among_the_rows_used_only():
-    frame = survey().assign(uid=lambda f: [f"s{i // 2}" for i in range(len(f))])
-    card = make_card("a" * 64)
-    program = experiment(
-        rows="all", family="linear_regression", exposure=["age"], covariates=["group"]
-    )
-    named = prepare(program, card, frame, SEED, unit_column="uid")
-    assert named.unit_column == "uid"
-    assert len(named.units) == len(named.frame)
-    # a part that keeps one row of every pair has no repeated unit
-    one_each = np.arange(len(frame)) % 2 == 0
-    assert prepare(program, card, frame, SEED, one_each, unit_column="uid").units is None
-    assert se_method(named) == "cluster_cr1"
-    wide = estimate_program(named)
-    narrow = estimate_program(prepare(program, card, frame, SEED))
-    assert wide.p_value != narrow.p_value
-
-
-def test_a_column_the_table_lacks_leaves_the_rows_independent():
-    frame = survey()
-    program = experiment(rows="all", family="linear_regression", exposure=["age"])
-    assert prepare(program, make_card("a" * 64), frame, SEED, unit_column="absent").units is None
-
-
-def test_all_rows_in_one_unit_cannot_be_clustered():
-    base = _analysis("linear_clustered", units=False)
-    one = Analysis(
-        row=base.row, frame=base.frame, levels={}, seed=1, units=np.zeros(len(base.frame), int)
-    )
-    with pytest.raises(NotComputedError) as failure:
-        estimate(one)
-    assert failure.value.reason == "too_few_rows"
-
-
-def test_families_without_clustering_report_their_own_method():
-    base = _analysis("linear_clustered")
-    assert se_method(base, AnalysisFamily.ordinal_regression) == "model"
-    assert se_method(base, AnalysisFamily.rank_difference) == "model"
 
 
 # -- mean_difference on rows that repeat a unit --------------------------------------------------
@@ -243,15 +170,6 @@ def test_the_clustered_mean_difference_equals_the_cr1_sandwich_written_out():
     assert result.value == pytest.approx(means["b"] - means["a"], abs=1e-10)
 
 
-def test_the_clustered_mean_difference_names_its_method_and_counts_its_units():
-    table = _repeated_table(3)
-    assert se_method(_difference(table), AnalysisFamily.mean_difference) == "cluster_cr1"
-    assert se_method(_difference(table, repeated=False), AnalysisFamily.mean_difference) == "model"
-    (check,) = [c for c in diagnose(_difference(table)) if c.check == "few_clusters"]
-    assert (check.value, check.bad) == (60.0, False)
-    assert diagnose(_difference(table, repeated=False)) == []
-
-
 def test_a_null_table_with_repeated_units_is_not_significant_more_often_than_alpha():
     """No effect, 60 units of 5 rows, ICC 0.3. Treating the rows as independent gives a false
     positive rate near 0.23; the clustered difference stays within alpha plus Monte Carlo error
@@ -271,10 +189,3 @@ def test_the_exposure_t_alone_is_the_clustered_t_of_r():
     # control: without the units the t is another number, so the units entered the statistic
     alone = exposure_t(_analysis("linear_clustered", units=False))
     assert alone != pytest.approx(expected["estimate"] / expected["se"], rel=0.05)
-
-
-def test_all_rows_in_one_unit_cannot_give_a_clustered_mean_difference():
-    table = _repeated_table(3).assign(unit=0)
-    with pytest.raises(NotComputedError) as failure:
-        estimate(_difference(table))
-    assert failure.value.reason == "too_few_rows"

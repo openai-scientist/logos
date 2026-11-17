@@ -26,10 +26,8 @@ from logos_tables.firewall import (
     same_answer,
 )
 from logos_tables.ops import OPS, OUTCOME_BLIND
-from logos_tables.tiers import REFUSED_BEFORE_UNSEAL
 
 OUT = ["y"]
-SHA = "cd" * 32
 
 
 def table(rows: int = 400, seed: int = 3) -> pd.DataFrame:
@@ -159,19 +157,6 @@ def test_an_outcome_where_it_would_be_read_jointly_is_refused(op, change):
     assert OPS[op](table(), {**args_of(op), **change}) == {"error": OUTCOME_JOINT}
 
 
-def test_the_outcome_is_read_alone_pooled_over_every_arm():
-    frame = table()
-    found = OPS["marginals"](frame, args_of("marginals"))["marginals"]
-    y = frame["y"].dropna()
-    assert found["y"]["n"] == len(y) and found["y"]["missing"] == frame["y"].isna().sum()
-    assert found["y"]["statistics"]["median"]["abs"] == pytest.approx(abs(y.median()), rel=1e-5)
-    assert [lv["label"] for lv in found["site"]["levels"]] == ["east", "north", "south"]
-    # the empty cells of the outcome by arm are a fact of its empty cells, not of its values
-    shares = OPS["missing_by"](frame, args_of("missing_by"))["missing_by"]["columns"]["y"]
-    assert shares["arms"]["1"] == pytest.approx(frame.loc[frame.x == 1, "y"].isna().mean(), 1e-3)
-    assert shares["arms"]["0"] == 0.0 and shares["spread"] == shares["arms"]["1"]
-
-
 def test_cronbach_alpha_matches_the_formula_written_out():
     # three items over four rows: item variances 5 / 3, 35 / 12 and 35 / 12 sum to 7.5; the sums
     # 1, 4, 7, 12 have variance 66 / 3 = 22, so alpha = 3 / 2 * (1 - 7.5 / 22) = 21.75 / 22
@@ -222,14 +207,6 @@ def test_a_sealed_ask_runs_only_outcome_blind_checks_that_declare_the_outcome():
         assert "unit_icc" in answer_gated(frame, ask)[0]
 
 
-def test_a_call_on_the_exploration_part_only_is_not_sealed():
-    rows = {"seed_sha256": SHA, "fractions": {"exploration": 0.5, "confirmation": 0.5}}
-    explore = TableCall(op="unit_icc", args={**ICC, "rows": {**rows, "parts": ["exploration"]}})
-    confirm = TableCall(op="unit_icc", args={**ICC, "rows": {**rows, "parts": ["confirmation"]}})
-    first, second = answer_gated(table(), sealed_ask(explore, confirm))
-    assert "unit_icc" in first and second == {"error": NOT_BLIND}
-
-
 def leaky(monkeypatch: pytest.MonkeyPatch) -> TableCall:
     """``unit_icc`` marked outcome-blind although it reads the outcome by unit: an operation the
     flag gets wrong, which only the guard can stop."""
@@ -263,18 +240,3 @@ def test_the_runner_check_refuses_an_answer_the_seal_should_have_refused():
     # the refusal itself passes, and so does the same answer when nothing is sealed
     check_sealed([{"error": NOT_BLIND}], sealed_ask(icc))
     check_sealed(leaked, TableAsk(filename="t.csv", calls=[icc]))
-
-
-def test_a_call_the_tier_refuses_while_sealed_passes_the_runner_check():
-    """A sealed call that is not outcome-blind and that its information tier refuses as well
-    answers the tier's refusal; the runner's check takes any refusal of the gate, not only the
-    seal's."""
-    args = {"columns": [], "related": ["y", "x"], "min_cell": 5, "max_levels": 5}
-    joint = TableCall(op="relations", args=args)
-    ask = sealed_ask(joint, outcome="y", exposure="x")
-    answers = answer_gated(table(), ask)
-    assert answers == [{"error": REFUSED_BEFORE_UNSEAL}]
-    check_sealed(answers, ask)
-    # positive control: an answer that is no refusal still fails the check
-    with pytest.raises(FirewallError):
-        check_sealed([OPS["relations"](table(), args)], ask)

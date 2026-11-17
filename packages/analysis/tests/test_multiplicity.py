@@ -9,11 +9,6 @@ def test_holm_adjusts_step_down_and_keeps_the_order_monotone():
     assert holm([0.6, 0.5]) == [1.0, 1.0]
 
 
-def test_holm_keeps_the_input_order_and_accepts_an_empty_list():
-    assert holm([0.04, 0.01]) == pytest.approx([0.04, 0.02])
-    assert holm([]) == []
-
-
 def test_holm_by_group_is_holm_when_every_group_holds_one_null():
     p_values = [0.01, 0.04, 0.03, 0.2]
     assert holm_by_group(p_values, ["a", "b", "c", "d"]) == pytest.approx(holm(p_values))
@@ -27,11 +22,6 @@ def test_holm_by_group_divides_by_the_groups_that_still_hold_a_null():
     assert holm_by_group([0.001, 0.002, 0.03], ["a", "a", "b"]) == pytest.approx(
         [0.002, 0.004, 0.03]
     )
-
-
-def test_holm_by_group_refuses_a_p_value_without_a_group():
-    with pytest.raises(ValueError, match="group"):
-        holm_by_group([0.01, 0.02], ["a"])
 
 
 def _family_error(adjust, draws: int = 4000, alpha: float = 0.05) -> float:

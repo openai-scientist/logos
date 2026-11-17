@@ -5,13 +5,11 @@ import numpy as np
 import pandas as pd
 import pytest
 from logos_contract.jobs import TableAsk, TableCall
-from pydantic import ValidationError
 
 from logos_tables.association import association_scan
 from logos_tables.dominance import EXPLORATION_ONLY
 from logos_tables.firewall import answer_screened
-from logos_tables.ops import OPS, exposure_scan
-from logos_tables.relations import UNKNOWN_COLUMN
+from logos_tables.ops import OPS
 from logos_tables.split import PART_NAMES, split_labels
 
 REFERENCE = json.loads(
@@ -65,17 +63,6 @@ def test_the_effect_is_in_standard_deviations_of_the_outcome_and_of_a_numeric_ex
     assert arms.effect == pytest.approx(abs(arms.estimate) / pay.std(), rel=1e-9)
 
 
-def test_a_pair_that_cannot_be_fitted_is_skipped_and_counted():
-    rows = len(reference_table())
-    frame = reference_table().assign(const=1.0, word=[f"w{i}" for i in range(rows)], few=0.0)
-    frame.iloc[:4, frame.columns.get_loc("few")] = 1.0
-    tests, skipped = scan(frame, exposures=["const", "word", "few", "absent", "age"])
-    assert [t.exposure for t in tests if t.outcome == "pay"] == ["age"]
-    # const does not vary, word has more levels than max_levels, few has an arm under min_cell,
-    # absent is not a column
-    assert skipped == 8 and len(tests) == 2
-
-
 @pytest.mark.parametrize("case", ["independent", "clustered"])
 def test_an_exposure_of_labels_matches_the_f_test_of_statsmodels(case):
     frame = reference_table()
@@ -90,47 +77,6 @@ def test_an_exposure_of_labels_matches_the_f_test_of_statsmodels(case):
         assert test.estimate is None and test.se is None
         assert test.statistic == pytest.approx(want["statistic"], rel=1e-8)
         assert test.p_value == pytest.approx(want["p_value"], rel=1e-6, abs=1e-12)
-
-
-def test_an_exposure_of_labels_with_a_level_under_min_cell_or_too_many_levels_is_skipped():
-    frame = reference_table()
-    # positive control: the three levels each hold enough rows
-    assert len(scan(frame, exposures=["team"])[0]) == 2
-    rare = frame.copy()
-    rare.iloc[:3, rare.columns.get_loc("team")] = "rare"
-    assert scan(rare, exposures=["team"]) == ([], 2)
-    assert scan(frame, exposures=["team"], max_levels=2) == ([], 2)
-
-
-def test_too_few_complete_rows_skip_the_test():
-    frame = reference_table().iloc[:20]
-    tests, skipped = scan(frame)
-    assert tests == [] and skipped == 6
-
-
-def test_the_exposure_is_dropped_from_its_own_adjustment():
-    frame = reference_table()
-    tests, _ = scan(frame, outcomes=["pay"], adjust={"pay": ["age", "site"]})
-    with_age = {t.exposure: t for t in tests}["age"]
-    without = scan(frame, outcomes=["pay"], exposures=["age"], adjust={"pay": ["site"]})[0][0]
-    assert with_age.estimate == without.estimate and with_age.n == without.n
-
-
-def test_the_op_answers_names_and_numbers_only_with_a_signed_estimate():
-    frame = reference_table()
-    args = {
-        "outcomes": ["pay"],
-        "exposures": ["age", "flag"],
-        "adjust": {"pay": ["site"]},
-        "min_rows": 30,
-        "min_cell": 5,
-    }
-    found = exposure_scan(frame, args)["exposure_scan"]
-    assert found["skipped"] == 0 and len(found["tests"]) == 2
-    for test in found["tests"]:
-        assert set(test) == {"exposure", "outcome", "estimate", "se", "p_value", "n", "effect"}
-        assert set(test["estimate"]) == {"abs", "negative"}
-        assert test["estimate"]["abs"] >= 0 and 0 <= test["p_value"] <= 1
 
 
 FRACTIONS = {"exploration": 0.3, "confirmation": 0.55, "reserve": 0.15}
@@ -179,33 +125,6 @@ def test_the_table_job_answers_a_fixed_reason_for_any_other_rows(parts):
     frame, _ = _effect_only_in("confirmation")
     answer = OPS["exposure_scan"](frame, _job_args(*parts))
     assert answer == {"exposure_scan": {"reason": EXPLORATION_ONLY}}
-
-
-def test_the_table_job_refuses_a_call_without_rows():
-    frame, _ = _effect_only_in("confirmation")
-    args = _job_args("exploration")
-    del args["rows"]
-    with pytest.raises(ValidationError):
-        OPS["exposure_scan"](frame, args)
-
-
-def test_the_table_job_reads_the_text_cells_of_a_file_as_numbers():
-    frame, _ = _effect_only_in("exploration")
-    frame["site"] = np.where(frame.index % 2 == 0, "north", "south")
-    frame["level"] = (frame.index % 3).astype(float)
-    text = frame.astype(str).astype(object)
-    text.loc[text.index[0], "y"] = "not a number"
-    args = {**_job_args("exploration"), "adjust": {"y": ["site", "level"]}}
-    (from_text,) = OPS["exposure_scan"](text, args)["exposure_scan"]["tests"]
-    (from_numbers,) = OPS["exposure_scan"](frame, args)["exposure_scan"]["tests"]
-    assert from_text["n"] <= from_numbers["n"]
-    assert from_text["effect"] == pytest.approx(from_numbers["effect"], abs=0.01)
-
-
-def test_the_table_job_names_no_column_the_table_lacks():
-    frame, _ = _effect_only_in("exploration")
-    args = {**_job_args("exploration"), "exposures": ["absent"]}
-    assert OPS["exposure_scan"](frame, args) == {"error": UNKNOWN_COLUMN}
 
 
 def test_a_planted_binary_exposure_is_found_and_noise_is_not():

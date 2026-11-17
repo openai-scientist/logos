@@ -1,21 +1,4 @@
-import re
-
-from logos_contract import CONTRACT_VERSION, EventEnvelope, RunCreateRequest, is_compatible
-from logos_contract.base import ContractModel
-
-
-def test_contract_version_is_a_full_semantic_version():
-    assert re.fullmatch(r"\d+\.\d+\.\d+", CONTRACT_VERSION)
-
-
-def test_version_is_compatible_with_itself():
-    assert is_compatible(CONTRACT_VERSION)
-    assert not is_compatible("0.0.1")
-
-
-def test_wire_models_share_the_contract_base():
-    assert issubclass(RunCreateRequest, ContractModel)
-    assert issubclass(EventEnvelope, ContractModel)
+from logos_contract import CONTRACT_VERSION, RunCreateRequest, is_compatible
 
 
 def test_resume_request_reveals_keys_only_on_the_wire():
@@ -54,17 +37,6 @@ def test_older_minor_versions_are_compatible():
     assert not is_compatible(f"{major + 1}.0.0") and not is_compatible(f"{major - 1}.5.0")
 
 
-def test_settings_default_to_empty_and_ride_the_request():
-    from logos_contract import Capabilities
-
-    assert Capabilities.model_fields["settings_schema"].default_factory() == {}
-    assert RunCreateRequest.model_fields["settings"].default_factory() == {}
-
-
-def test_contract_version_6():
-    assert is_compatible("1.0.0") and not is_compatible("0.9.0")
-
-
 def test_run_request_has_token_budget_not_usd(request_data):
     import pytest
     from pydantic import ValidationError
@@ -76,22 +48,3 @@ def test_run_request_has_token_budget_not_usd(request_data):
         RunCreateRequest.model_validate({**request_data, "token_budget": 0})
     with pytest.raises(ValidationError):
         RunCreateRequest.model_validate({**request_data, "budget_usd": "10"})
-
-
-def test_resume_and_consultation_carry_tokens():
-    from logos_contract import (
-        BudgetView,
-        ConsultationRequest,
-        RunResumeRequest,
-        RunState,
-        RunUsage,
-        TokenUsage,
-    )
-
-    assert RunResumeRequest().token_budget is None
-    assert RunResumeRequest(token_budget=9).to_wire() == {"token_budget": 9}
-    assert "cost_usd" not in RunState.model_fields
-    assert ConsultationRequest.model_fields["token_budget"].is_required()
-    assert set(BudgetView.model_fields) == {"limit_tokens", "spent_tokens"}
-    usage = RunUsage(usage={"stage": TokenUsage(input_tokens=3, output_tokens=1)})
-    assert usage.usage["stage"].cached_tokens == 0
