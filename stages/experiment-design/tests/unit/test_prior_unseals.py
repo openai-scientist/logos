@@ -45,7 +45,20 @@ def test_the_note_says_what_not_fresh_means_and_counts_the_runs_without_naming_t
     assert note.count("Not fresh:") == 1
     assert "earlier runs already saw this result on this file" in note
     assert "H1 (remote work and job satisfaction): 3 earlier runs" in note
-    assert "run-" not in note and "->" not in note and "_" not in note and "H2" not in note
+    assert "run-" not in note and "->" not in note and "_" not in note
+    # H2 tests none of those claims, but it was chosen after the researcher's four runs unsealed
+    assert note.endswith(
+        "Chosen after earlier results: 4 earlier runs of yours on this file unsealed results on "
+        "the same rows before H2, H3 were chosen, so they are exploratory too."
+    )
+
+
+def test_runs_of_other_owners_name_no_claim_chosen_after_them(tmp_path):
+    theirs = PriorUnseal(claim_key=KEY, claim_scope="a1b2c3d4e5f6", count=2, other_owner_count=2)
+    _, ws = world.world(tmp_path, prior_unseals=[theirs])
+    note = not_fresh_note(ws)
+    assert "H1 (remote work and job satisfaction): 2 earlier runs" in note
+    assert "Chosen after" not in note and "H2" not in note
 
 
 def test_one_earlier_run_is_said_in_the_singular(tmp_path):

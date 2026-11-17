@@ -15,7 +15,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
-from logos_contract import Inputs
+from logos_contract import Inputs, PriorUnseal
 from logos_contract.handoff_dataset import Finding, SensitivityRequest, Timeline
 from logos_engine.harness import Actor, Workspace
 
@@ -203,10 +203,22 @@ def premortem_of(ws: Workspace) -> list[dict[str, Any]]:
     return [dict(item) for item in (ws.get("premortem") or {}).get("items") or []]
 
 
+def own_earlier_runs(ws: Workspace) -> list[str]:
+    """The researcher's own earlier runs on this file that unsealed results, whatever their
+    claims: the researcher saw those results before this run chose its claims."""
+    return sorted({run_id for p in prior_unseals_of(ws) for run_id in p.run_ids})
+
+
+def prior_unseals_of(ws: Workspace) -> list[PriorUnseal]:
+    return Inputs(prior_unseals=ws.get("prior_unseals") or []).prior_unseals
+
+
 def seen_limits(ws: Workspace, hid: str) -> list[str]:
     """The reasons the result of ``hid`` may already be known, which keep its label exploratory:
-    the researcher said they looked at the data, or an earlier run on this file unsealed the same
-    claim. A claim that is not fresh cannot be a test of what the data do not yet show."""
+    the researcher said they looked at the data, an earlier run on this file unsealed the same
+    claim, or the researcher's earlier runs on this file unsealed other results before this claim
+    was chosen. A claim that is not fresh cannot be a test of what the data do not yet show; one
+    chosen after results on the same rows were seen is chosen with them in view."""
     found: list[str] = []
     prior = prior_knowledge_of(ws)
     if prior["status"] == "recorded":
@@ -220,6 +232,12 @@ def seen_limits(ws: Workspace, hid: str) -> list[str]:
     ):
         runs = f"{earlier.count} earlier run" + ("" if earlier.count == 1 else "s")
         found.append(f"the claim is not fresh: {runs} on this file already saw its result")
+    elif own := own_earlier_runs(ws):
+        runs = f"{len(own)} earlier run" + ("" if len(own) == 1 else "s")
+        found.append(
+            f"the claim is not fresh: it was chosen after {runs} of the researcher on this file "
+            "unsealed results on the same rows"
+        )
     return found
 
 

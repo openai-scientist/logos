@@ -55,17 +55,30 @@ def test_none_seen_and_no_reply_leave_the_label_alone(tmp_path):
         assert label_for(ws, "H1", entry) == "confirmatory"
 
 
-def test_a_claim_an_earlier_run_unsealed_is_exploratory_and_another_claim_is_not(tmp_path):
+def test_a_claim_an_earlier_run_unsealed_is_exploratory_and_so_is_one_chosen_after_it(tmp_path):
     _, ws, entry = _diagnosed(tmp_path, prior_unseals=[_prior(KEY, "run-a")])
     assert label_for(ws, "H1", entry) == "exploratory"
     assert _label(ws) == "exploratory"
+    # H2 is another claim, but it was chosen after the researcher's run-a unsealed its results on
+    # the same rows: it is not fresh either
     other = ws.get("diagnosis")["H2"]
-    assert label_for(ws, "H2", other) == "confirmatory"
+    assert label_for(ws, "H2", other) == "exploratory"
+    reason = next(h["label_reason"] for h in assemble(ws).hypotheses if h["id"] == "H2")
+    assert "chosen after 1 earlier run of the researcher on this file" in reason
 
 
-def test_a_claim_whose_earlier_run_could_not_be_read_keeps_its_label(tmp_path):
+def test_runs_of_other_owners_leave_a_claim_they_did_not_test_confirmatory(tmp_path):
+    """Positive control of the rule above: the researcher saw none of another owner's results, so
+    only the claim those runs tested is not fresh."""
+    theirs = PriorUnseal(claim_key=KEY, claim_scope="a1b2c3d4e5f6", count=2, other_owner_count=2)
+    _, ws, entry = _diagnosed(tmp_path, prior_unseals=[theirs])
+    assert label_for(ws, "H1", entry) == "exploratory"
+    assert label_for(ws, "H2", ws.get("diagnosis")["H2"]) == "confirmatory"
+
+
+def test_a_run_of_the_researcher_whose_claims_could_not_be_read_still_was_seen(tmp_path):
     _, ws, entry = _diagnosed(tmp_path, prior_unseals=[_prior("", "run-x")])
-    assert label_for(ws, "H1", entry) == "confirmatory"
+    assert label_for(ws, "H1", entry) == "exploratory"
 
 
 def test_the_decision_rule_is_refused_with_the_seen_reason(tmp_path):

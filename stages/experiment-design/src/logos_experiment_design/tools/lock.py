@@ -33,6 +33,7 @@ from logos_experiment_design.workspace import (
     limits_of,
     mapping,
     margin_said,
+    own_earlier_runs,
     prior_knowledge_of,
     put,
     split_of,
@@ -118,13 +119,22 @@ def not_fresh_note(ws: Workspace) -> str:
     runs and not their ids, in words for the lock question. Empty on a first run. It labels the
     plan and refuses nothing."""
     prior = Inputs(prior_unseals=ws.get("prior_unseals") or [])
-    lines = []
+    lines, chosen_after = [], []
     for h in hypotheses_of(ws):
         if earlier := prior.earlier_runs(h["claim_key"]):
             lines.append(f"{h['id']} ({claim_words(h['claim_key'])}): {_runs(earlier.count)}.")
+        else:
+            chosen_after.append(h["id"])
     if lines:
         lines.insert(
             0, "Not fresh: earlier runs already saw this result on this file. Hypotheses affected:"
+        )
+    if chosen_after and (own := own_earlier_runs(ws)):
+        lines.append(
+            f"Chosen after earlier results: {_runs(len(own))} of yours on this file unsealed "
+            f"results on the same rows before {', '.join(chosen_after)} "
+            f"{'was' if len(chosen_after) == 1 else 'were'} chosen, so "
+            f"{'it is' if len(chosen_after) == 1 else 'they are'} exploratory too."
         )
     if unreadable := prior.earlier_runs(""):
         lines.append(
