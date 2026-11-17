@@ -5,6 +5,7 @@ import pytest
 from logos_engine.harness import Actor, Workspace, bound_workspace
 from pydantic import ValidationError
 
+from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.evidence.protocol import (
     PROTOCOL_DRAFT,
     WriteProtocolArgs,
@@ -277,9 +278,43 @@ def test_an_edit_after_screening_is_an_amendment_that_keeps_every_version() -> N
         "write_protocol",
         **_args(year_min=2020, amendment_reason="screening kept nothing from before 2020"),
     )
-    assert result["version"] == 2 and "screens every record again" in result["note"]
+    assert result["version"] == 2
+    assert "changes the eligibility criteria (year_min)" in result["note"]
+    assert "the 1 screened records are screened again" in result["note"]
     assert [p["version"] for p in run.ws.versions("protocol")] == [1, 2]
     assert run.ws.get("protocol")["amendment_reason"] == "screening kept nothing from before 2020"
+
+
+def test_an_amendment_that_leaves_the_criteria_out_keeps_them_and_the_screening() -> None:
+    from logos_hypothesis.evidence.screening import valid_versions
+
+    run = Run()
+    run.call("write_protocol", **_args())
+    run.call("lock_protocol")
+    run.ws.put("screening", [{"record_id": "p-1"}], Actor.agent)
+    terms = {"key": "ai_use", "label": "AI use", "terms": ["copilot"], "columns": ["AIUsage"]}
+    kept = {k: v for k, v in _args().items() if k not in ("question", "peco", "inclusion",
+                                                             "exclusion")}  # fmt: skip
+    result = run.call(
+        "write_protocol", **{**kept, "exposures": [terms], "amendment_reason": "a new term"}
+    )
+    assert result["version"] == 2 and "keeps the eligibility criteria" in result["note"]
+    run.call("lock_protocol")
+    now = Protocol.model_validate(run.ws.get("protocol"))
+    assert now.peco.population == "developers" and now.inclusion == ["empirical study"]
+    assert valid_versions(run.ws, now) == {1, 2}, "the screening of version 1 stays valid"
+    # positive control: a reworded population is a new criterion, and version 1 is no longer valid
+    reworded = _args(amendment_reason="reworded")
+    reworded["peco"] = {**reworded["peco"], "population": "software developers"}
+    run.call("write_protocol", **reworded)
+    run.call("lock_protocol")
+    again = Protocol.model_validate(run.ws.get("protocol"))
+    assert valid_versions(run.ws, again) == {3}
+
+
+def test_a_first_version_without_its_criteria_is_refused() -> None:
+    first = {k: v for k, v in _args().items() if k != "inclusion"}
+    assert "inclusion are missing" in Run().call("write_protocol", **first)["error"]
 
 
 @pytest.mark.parametrize("reason", ["", "   "])

@@ -108,15 +108,22 @@ def query_cells(protocols: list[dict[str, Any]]) -> dict[str, list[tuple[str, st
     return cells
 
 
+#: The fields of the eligibility criteria that an amendment may leave out to keep them as they are.
+_KEPT_WHEN_LEFT_OUT = ("question", "peco", "inclusion", "exclusion", "year_min")
+
+
 class WriteProtocolArgs(BaseModel):
-    question: str
-    peco: Peco
+    #: The eligibility criteria (question, peco, inclusion, exclusion, year_min): the first
+    #: version states them; an amendment that leaves one out keeps the earlier version's, so the
+    #: records screened against it stay screened.
+    question: str | None = None
+    peco: Peco | None = None
     exposures: list[Concept] = Field(min_length=1)
     outcomes: list[Concept] = Field(min_length=1)
-    inclusion: list[str] = Field(min_length=1)
-    exclusion: list[str] = Field(min_length=1)
+    inclusion: list[str] | None = Field(None, min_length=1)
+    exclusion: list[str] | None = Field(None, min_length=1)
     sources: list[str] = Field(min_length=1)
-    year_min: int = 0
+    year_min: int | None = None
     amendment_reason: str = Field(
         "",
         description="Why this version differs from the one before, in a plain sentence. Required "
@@ -141,7 +148,32 @@ def _lost_concepts(previous: dict[str, Any], concepts: list[Concept]) -> list[st
     return lost
 
 
+def completed(args: WriteProtocolArgs, previous: dict[str, Any] | None) -> WriteProtocolArgs:
+    """``args`` with each eligibility field it leaves out taken from ``previous``, the version
+    before; a first version keeps its gaps, which ``_refusal`` names (``year_min`` is then 0)."""
+    if previous is None:
+        return args if args.year_min is not None else args.model_copy(update={"year_min": 0})
+    kept = {name: previous.get(name) for name in _KEPT_WHEN_LEFT_OUT if getattr(args, name) is None}
+    return WriteProtocolArgs.model_validate({**args.model_dump(mode="json"), **kept})
+
+
+def _criteria_changed(previous: dict[str, Any], args: WriteProtocolArgs) -> list[str]:
+    """The eligibility fields of ``args`` that differ from ``previous``."""
+    now = args.model_dump(mode="json")
+    return [name for name in _KEPT_WHEN_LEFT_OUT if now.get(name) != previous.get(name)]
+
+
 def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | None:
+    missing = [
+        name for name in ("question", "peco", "inclusion", "exclusion") if not getattr(args, name)
+    ]
+    if missing:
+        return (
+            "the first version of the protocol states the eligibility criteria: "
+            + ", ".join(missing)
+            + " are missing; an amendment may leave them out to keep them"
+        )
+    assert args.peco is not None
     empty = [name for name, text in args.peco.model_dump().items() if not text.strip()]
     if empty:
         return (
@@ -253,10 +285,11 @@ def protocol_call(ws: Workspace) -> tuple[str, BaseModel] | None:
 
 def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
     ws = current_workspace()
+    previous = ws.get("protocol")
+    args = completed(args, previous)
     reason = _refusal(ws, ctx, args)
     if reason:
         return {"error": reason}
-    previous = ws.get("protocol")
     version = (previous["version"] if previous else 0) + 1
     queries = compose_queries(args.exposures, args.outcomes, ws.get("snapshot") is not None)
     protocol = Protocol(**dict(args), search_strings=queries, version=version, locked=False)
@@ -267,10 +300,16 @@ def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
         "locked": False,
         "search_strings": queries,
     }
-    if ws.get("screening"):
+    if screened := ws.get("screening"):
+        changed = _criteria_changed(previous or {}, args)
         result["note"] = (
-            "an amendment: lock it, then screen the new records; a change of the eligibility "
-            "criteria screens every record again"
+            f"an amendment that changes the eligibility criteria ({', '.join(changed)}): once it "
+            f"is locked, the {len(screened)} screened records are screened again, and their "
+            "cards wait for that screening; leave these fields out to keep the criteria and the "
+            "screening"
+            if changed
+            else "an amendment that keeps the eligibility criteria: lock it, then screen the new "
+            "records; the records screened so far stay screened"
         )
     return result
 
@@ -300,8 +339,9 @@ def protocol_tools() -> list[HarnessTool]:
         "concepts (a label, up to two other terms, and dataset columns when a dataset is given), "
         "inclusion and exclusion criteria and sources. Code composes the search strings from the "
         "labels and terms of the concepts and returns them. After screening it is an amendment: "
+        "leave out question, peco, inclusion, exclusion and year_min to keep them as they are; "
         "once it is locked, new terms or sources keep the screening done so far, and a change of "
-        "the eligibility criteria screens every record again.",
+        "the eligibility criteria (even a reworded phrase) screens every record again.",
         WriteProtocolArgs,
         _write_protocol,
         mutates=True,
