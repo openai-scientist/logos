@@ -1223,6 +1223,10 @@ BOUNDARIES = (
     # The shape of a construct (fit is a closed set, unmeasured exactly without a variable) is
     # enforced by the model of the proposal. The variable is not checked against the dictionary.
     Boundary("hypotheses.constructs", "bound", "hypotheses:ProposeArgs"),
+    # Code copies the construct of each concept (its column and its fit) and the population rows
+    # of the question map into the hand-off; no model writes either.
+    Boundary("hypotheses.construct_fit", "derive", "handoff:_entry"),
+    Boundary("hypotheses.population", "derive", "handoff:population_of"),
     # Each confounder cites cards of its cell or names a covariate column, and code writes which;
     # that those cards report it is not tested. The Skeptic looks for a confounder the cards name
     # and the hypothesis leaves out.

@@ -328,6 +328,7 @@ READABLE = (
     "findings", "forecasts",
     "hypotheses", "hypothesis_variables", "inputs", "limits", "lock", "lock_renders", "measures",
     "not_studied", "plan_requirements", "population_limitations", "population_requirements",
+    "question_population",
     "premortem", "prior_knowledge", "prior_unseals", "programs", "protocols", "releases",
     "robustness", "sensitivity_requests", "sesoi_declines", "sesoi_statements", "set_aside",
     "snapshot", "split", "student_forecasts", "tail_choices", "timing", "unit_breaks",
