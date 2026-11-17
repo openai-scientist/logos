@@ -134,6 +134,19 @@ def _not_computed_index(table: Sequence[Mapping[str, Any]]) -> int | None:
     return None
 
 
+def _margin_words(rule: Mapping[str, Any]) -> str:
+    """The margin of a decision rule as a statement prints it: the number on the test's scale and,
+    when code converted it from the researcher's unit, the value the researcher stated."""
+    said, words = rule.get("sesoi_stated"), f"{rule['sesoi']:.3g}"
+    if not said or said.get("unit") != POINTS:
+        return words
+    scale = str(rule.get("metric") or "test's").replace("_", " ")
+    return (
+        f"{words} on the {scale} scale (converted from the {said['value']:g} {POINTS} on the "
+        f"share of {said['event']} the researcher stated)"
+    )
+
+
 def _fill(
     text: str, hypothesis_id: str, estimate: Mapping[str, Any] | None, rule: Mapping[str, Any]
 ) -> tuple[str, list[str]]:
@@ -143,7 +156,7 @@ def _fill(
 
     def number(field: str) -> str | None:
         if field == "sesoi":
-            return None if rule.get("sesoi") is None else f"{rule['sesoi']:.3g}"
+            return None if rule.get("sesoi") is None else _margin_words(rule)
         if estimate is None:
             return None
         if field == "estimate":
