@@ -62,6 +62,8 @@ DEFAULT_MAX_TOKENS = 8192  # charged for a call whose provider reports no usage 
 LOG_VERSION = 2
 NO_PROGRESS_STREAK = 3  # identical rejections, or turns of only repeated calls, before stopping
 _SUMMARY_CHARS = 200
+#: The characters of an agent's words a turn event keeps.
+_NOTE_CHARS = 2000
 #: The answer to a reply in words: it stays in the conversation as the agent's note.
 _PLAIN_TEXT = (
     "Your note is kept. Act on it with a tool, or call {tool} with your final answer when you "
@@ -1373,6 +1375,8 @@ class _Agent[T: BaseModel]:
                 "projected_prompt": turn.projected,
                 "finish_reason": turn.reply.finish_reason,
                 "tools": [c.name for c in turn.reply.tool_calls],
+                # what the agent wrote in words this turn: its reasoning, for the researcher
+                "note": turn.reply.content.strip()[:_NOTE_CHARS],
                 "result_chars": turn.result_chars,
                 # the wait for the model and the time of this turn's tools, in milliseconds
                 "model_ms": getattr(self, "_model_ms", 0),
