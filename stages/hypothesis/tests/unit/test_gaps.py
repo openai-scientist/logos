@@ -541,6 +541,21 @@ def test_code_says_when_no_study_reports_a_pair():
     assert gaps.built_sentences(_gap(1))[0].startswith("No included study reports")
 
 
+def test_an_empty_gap_the_search_did_not_read_says_why_and_claims_no_absence():
+    unread = {
+        **_gap(1),
+        "kind": "search_limited",
+        "not_read": "the search returned 359 records for it that were never screened",
+    }
+    assert "359 records for it that were never screened" in gaps.line(unread)
+    assert "359 records" in gaps.built_sentences(unread)[1]
+    assert "cannot show that none exists" in gaps.kind_words(unread)
+    # control: a gap without the reason reads its kind alone, and a true gap names what was read
+    assert "not_read" not in _gap(1)
+    assert gaps.kind_words({"kind": "true_gap"}) == gaps.KIND_WORDS["true_gap"]
+    assert "every record they returned was screened" in gaps.KIND_WORDS["true_gap"]
+
+
 def test_code_says_why_the_gap_exists_from_its_kind_and_reasons():
     why = gaps.built_sentences(_gap(0))[1]
     assert "studies disagree" in why and "the results disagree" in why

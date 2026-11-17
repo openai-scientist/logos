@@ -434,6 +434,9 @@ class MapCell(_Record):
     #: True when one of those pages was full, so the search saw only part of the literature; None
     #: when no search log was given.
     search_capped: bool | None = None
+    #: Records those pages returned that have no screening (left out by the round cap or the token
+    #: budget); None when the log or the build holds no record ids.
+    unscreened: int | None = None
     gaps: list[GapType] = Field(default_factory=list)
     #: A ceiling the cell's evidence cannot rise above, set by code from the strongest design and
     #: the downgrades named in ``certainty_reasons``; None for a cell with no study. It is not a

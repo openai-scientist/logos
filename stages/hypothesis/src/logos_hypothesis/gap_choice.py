@@ -318,7 +318,7 @@ def _task(ws: Workspace, gap: dict[str, Any], nonce: str) -> dict[str, Any]:
     return {
         "gap": {
             "label": gap["label"],
-            "meaning": gaps.KIND_WORDS[gap["kind"]],
+            "meaning": gaps.kind_words(gap),
             "studies": gap["studies"],
             "certainty_ceiling": gap["certainty"],
         },

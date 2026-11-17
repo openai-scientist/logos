@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from logos_contract.actions import CATALOGUE, Level, PermissionPolicy, Presence, Preset
-from logos_contract.handoff import ContributionType
+from logos_contract.handoff import ContributionType, MapLabel
 from logos_engine import UsageMeter
 from logos_engine.agent import Reply
 from logos_engine.budget import TokenBudget
@@ -1818,3 +1818,27 @@ def test_the_selection_line_shows_the_certainty_ceiling_and_the_high_risk_count_
     text = _describe(ws, SelectArgs(ids=["H1"], primary="H1"))
     assert "Cell: certainty at most very low" in text
     assert "opposite directions" in text and "0 of 2 appraised cards high risk" in text
+
+
+def test_the_map_words_of_an_empty_cell_the_search_did_not_read_claim_no_absence():
+    from logos_hypothesis.hypotheses import MAP_WORDS, map_words
+
+    def words(unscreened: int) -> str:
+        ws = Workspace(_Ctx())  # type: ignore[arg-type]
+        cell = {
+            "exposure": "remote",
+            "outcome": "satisfaction",
+            "study_count": 0,
+            "gaps": ["no_studies"],
+            "sources_answered": 2,
+            "search_capped": False,
+            "unscreened": unscreened,
+        }
+        ws.put("evidence_map", {"cells": [cell]}, Actor.code)
+        return map_words(ws, {"exposure": "remote", "outcome": "satisfaction"})
+
+    unread = words(400)
+    assert "no prior study" not in unread
+    assert "cannot show none exists" in unread and "400 records" in unread
+    # positive control: a cell whose returned records were all screened keeps the label's words
+    assert words(0) == MAP_WORDS[MapLabel.no_prior] == "no prior study"

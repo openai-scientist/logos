@@ -213,13 +213,14 @@ MIN_SOURCES_FOR_GAP = 2
 
 def _search_of_cell(
     search_log: list[dict[str, Any]] | None, exposure: Concept, outcome: Concept
-) -> tuple[int | None, bool | None]:
+) -> tuple[int | None, bool | None, set[str] | None]:
     """How many sources returned hits, without an error, for a search string that names the cell,
-    and whether any of those pages was full (hits at the limit, so more papers exist than the page
-    shows). A source with zero hits did not show the cell has literature, so it does not count.
-    Both are None when no search log was given."""
+    whether any of those pages was full (hits at the limit, so more papers exist than the page
+    shows), and the ids of the records those pages returned. A source with zero hits did not show
+    the cell has literature, so it does not count. All are None when no search log was given; the
+    ids are None when the log records none."""
     if search_log is None:
-        return None, None
+        return None, None, None
     entries = [
         e
         for e in search_log
@@ -229,7 +230,12 @@ def _search_of_cell(
         and names_cell(e["query"], exposure, outcome)
     ]
     capped = any(e["hits"] >= e.get("limit", e["hits"] + 1) for e in entries)
-    return len({e["source"] for e in entries}), capped
+    returned = (
+        {i for e in entries for i in e.get("record_ids") or []}
+        if any("record_ids" in e for e in search_log)
+        else None
+    )
+    return len({e["source"] for e in entries}), capped, returned
 
 
 def _may_belong(
@@ -326,7 +332,10 @@ def build_map(
     conflict_minority_share: float = HypothesisSettings().conflict_minority_share,
     search_log: list[dict[str, Any]] | None = None,
     outcome_sides: Mapping[str, str] | None = None,
+    screened: set[str] | None = None,
 ) -> EvidenceMap:
+    """``screened`` holds the ids of the records that have a screening; with a search log that
+    records ids, each cell counts the records its search returned that were never screened."""
     appraisal_of = {a.card_id: a for a in appraisals}
     no_effect = [c for c in cards if not c.effects]
     unplaced = sorted(c.card_id for c in no_effect)
@@ -396,6 +405,11 @@ def build_map(
                     testable=_testable(protocol, exposure.key, outcome.key, snapshot),
                     sources_answered=searched[0],
                     search_capped=searched[1],
+                    unscreened=(
+                        len(searched[2] - screened)
+                        if searched[2] is not None and screened is not None
+                        else None
+                    ),
                     gaps=gaps,
                     certainty=certainty,
                     certainty_reasons=reasons,
@@ -428,6 +442,21 @@ GAP_REASON_WORDS = {
 }
 
 
+def not_read(cell: MapCell) -> str:
+    """Why the search did not read the literature of a cell with no study, in plain words; empty
+    when it did (a true gap). Each reason is a fact of the cell, never a threshold of taste."""
+    if GapType.no_studies not in cell.gaps:
+        return "a card with no placed effect may belong here"
+    answered = cell.sources_answered
+    if answered is not None and answered < MIN_SOURCES_FOR_GAP:
+        return f"{answered} source returned records for it, and a gap needs two"
+    if cell.unscreened:
+        return f"the search returned {cell.unscreened} records for it that were never screened"
+    if cell.search_capped:
+        return "a page of its search was full, so records beyond the page were never seen"
+    return ""
+
+
 def gap_reasons(cell: MapCell) -> list[str]:
     """Why a cell or column pair stays open. Every reason is read from the gaps code set."""
     gaps = set(cell.gaps)
@@ -446,14 +475,14 @@ def gap_reasons(cell: MapCell) -> list[str]:
 
 
 def contribution_type(cell: MapCell) -> ContributionType:
-    """What a study on this cell or column pair would add. True gap: no study and at least two
-    sources answered the search. Search limited: no study, but a card may belong here or too few
-    sources answered. A full page says nothing, because every page of a wide search is full."""
+    """What a study on this cell or column pair would add. True gap: no study, at least two
+    sources answered the search, no page of theirs was full, and every record they returned was
+    screened. Search limited: no study, but the search did not read the cell's literature - a card
+    may belong here, too few sources answered, a full page left records unseen, or records it
+    returned were never screened. A study is only absent from what the search read."""
     gaps = set(cell.gaps)
     if GapType.no_studies in gaps or cell.study_count == 0:
-        unplaced = GapType.no_studies not in gaps
-        answered = cell.sources_answered
-        if unplaced or (answered is not None and answered < MIN_SOURCES_FOR_GAP):
+        if not_read(cell):
             return ContributionType.search_limited
         return ContributionType.true_gap
     if GapType.conflicting in gaps:
@@ -711,6 +740,7 @@ def _from_workspace(ws: Workspace) -> EvidenceMap | str:
         share,
         ws.get("search_log"),
         ws.get("outcome_sides"),
+        {s["record_id"] for s in ws.get("screening") or []},
     )
 
 

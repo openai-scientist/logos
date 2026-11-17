@@ -21,7 +21,9 @@ scenarios of the chance of a verdict whose label changes nothing. It ranks hypot
 blocks one.
 
 A hypothesis from the exploration rows has the resolution only: an estimate of those rows never
-sets a prior, a published range or a smallest effect of interest."""
+sets a prior, a published range or a smallest effect of interest. So does a claim whose cell holds
+no study but whose literature the search did not read (``evidence_map.not_read``): an empty cell
+then shows nothing of what is known, and a change of knowledge read from it would be invented."""
 
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ from logos_analysis.verdict import facts, row_index
 from logos_contract.handoff import Stakes, StakesScenario
 from scipy.stats import norm, truncnorm
 
+from logos_hypothesis.evidence.evidence_map import not_read
 from logos_hypothesis.evidence.models import GapType, MapCell
 
 ALPHA = 0.05
@@ -300,6 +303,16 @@ def stakes(h: dict[str, Any], cell: MapCell | None, rows: int | None, family: in
             confirmation_rows=rows,
             sign_error_note="from the exploration rows: only the smallest detectable effect is "
             "given, since an estimate of those rows never sets a prior range",
+        )
+    if cell is not None and not cell.study_count and (why := not_read(cell)):
+        # An empty cell the search did not read says nothing of what is known, so no change of
+        # knowledge is computed from it.
+        return Stakes(
+            mde=mde,
+            mde_scale=MDE_SCALE,
+            confirmation_rows=rows,
+            sign_error_note=f"no study is placed in the claim's cell, but {why}, so what a "
+            "result would change is not known: only the smallest detectable effect is given",
         )
     sesoi, sesoi_source = _sesoi(h)
     state = cell_state(cell)

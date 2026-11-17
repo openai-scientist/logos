@@ -49,6 +49,7 @@ from logos_hypothesis.evidence.evidence_map import (
     cell_for_columns,
     cell_sentence,
     contribution_type,
+    not_read,
     prediction_is_shared,
     prior_effect_range,
 )
@@ -1244,6 +1245,21 @@ MAP_WORDS = {
     MapLabel.unmapped: "off the map",
 }
 
+
+def map_words(ws: Workspace, h: dict[str, Any]) -> str:
+    """The map label of ``h`` in plain words; an empty cell whose literature the search did not
+    read says so, since it shows no absence of prior studies."""
+    label = map_label(ws, h)
+    cell = _cell(ws, h["exposure"], h["outcome"])
+    if (
+        label is MapLabel.no_prior
+        and cell is not None
+        and (why := not_read(cell_for_columns(cell, h.get("variables"))))
+    ):
+        return f"none placed, and the search cannot show none exists: {why}"
+    return MAP_WORDS[label]
+
+
 #: What the selection says of the covariates: the design stage's code chooses them, whatever this
 #: stage's agent named, so the selection never reads an empty list as a fact about the analysis.
 COVARIATES_WORDS = "covariates chosen by code at design"
@@ -1284,7 +1300,7 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, family: int =
         line += f" Evidence: {sentence(support)}."
     if basis := BASIS_WORDS.get(h.get("basis")):
         line += f" Basis: {basis}."
-    line += f" Map: {MAP_WORDS[map_label(current_workspace(), h)]}."
+    line += f" Map: {map_words(current_workspace(), h)}."
     if cell := _cell(current_workspace(), h["exposure"], h["outcome"]):
         line += f" Cell: {cell_sentence(cell)}."
         if cell.direction_unclear:

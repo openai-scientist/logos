@@ -18,6 +18,7 @@ from logos_hypothesis.evidence.evidence_map import (
     literature_summary,
     map_tools,
     measure_family,
+    not_read,
     pair_view,
     prior_effect_range,
 )
@@ -498,12 +499,49 @@ def test_a_log_of_one_source_at_the_cap_and_one_empty_is_search_limited():
     assert contribution_type(cell) == ContributionType.search_limited
 
 
-def test_a_full_page_does_not_stop_a_true_gap_because_every_page_of_a_wide_search_is_full():
+def test_a_full_page_keeps_an_empty_cell_search_limited_as_the_prompt_and_rules_say():
+    # A full page means records exist beyond what the search returned and nobody read them, so
+    # the search cannot show that no study exists. The rule table and the prompt say so; the
+    # code once read a full page as nothing, and the researcher saw "no prior study".
     log = _log((QUERY, "openalex", ""), (QUERY, "arxiv", ""))
     log[0]["hits"] = log[0]["limit"]
     cell = _size_hours(log)
     assert cell.sources_answered == 2 and cell.search_capped is True
-    assert contribution_type(cell) == ContributionType.true_gap
+    assert contribution_type(cell) == ContributionType.search_limited
+    assert "page of its search was full" in not_read(cell)
+    # positive control: the same log one hit below the limit is a true gap
+    log[0]["hits"] = log[0]["limit"] - 1
+    below = _size_hours(log)
+    assert below.search_capped is False and contribution_type(below) == ContributionType.true_gap
+    assert not_read(below) == ""
+
+
+def _screened_cell(screened: set[str]) -> MapCell:
+    log = _log((QUERY, "openalex", ""), (QUERY, "arxiv", ""))
+    log[0]["record_ids"], log[1]["record_ids"] = ["r-a", "r-b"], ["r-b", "r-c"]
+    built = build_map(PROTOCOL, CARDS, APPRAISALS, None, search_log=log, screened=screened)
+    return cell_of(built, "size", "hours")
+
+
+def test_records_returned_and_never_screened_keep_an_empty_cell_search_limited():
+    # The search found records for the cell and none was read into the map: that is not a gap of
+    # the literature, whatever the number of sources that answered.
+    none_read = _screened_cell(set())
+    assert none_read.unscreened == 3
+    assert contribution_type(none_read) == ContributionType.search_limited
+    assert "3 records for it that were never screened" in not_read(none_read)
+    one_left = _screened_cell({"r-a", "r-b"})
+    assert one_left.unscreened == 1
+    assert contribution_type(one_left) == ContributionType.search_limited
+    # positive control: every returned record screened (and none placed) is a true gap
+    all_read = _screened_cell({"r-a", "r-b", "r-c", "r-other"})
+    assert all_read.unscreened == 0
+    assert contribution_type(all_read) == ContributionType.true_gap
+
+
+def test_a_build_without_screening_ids_does_not_count_unscreened_records():
+    cell = _size_hours(_log((QUERY, "openalex", ""), (QUERY, "arxiv", "")))
+    assert cell.unscreened is None and contribution_type(cell) == ContributionType.true_gap
 
 
 def _unplaced_card_of(record_id: str) -> Card:
