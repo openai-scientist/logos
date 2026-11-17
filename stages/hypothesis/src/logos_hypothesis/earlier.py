@@ -155,6 +155,33 @@ def repeats(ws: Workspace, hypothesis: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def evidence_draft(ws: Workspace) -> str:
+    """For the agent about to propose hypotheses: what the newest earlier claim on each pair of
+    columns found, so a prediction is weighed against the evidence before it is written; empty on
+    a first run."""
+    newest: dict[tuple[frozenset[str], frozenset[str]], dict[str, Any]] = {}
+    for r in results_of(ws):
+        newest[(_columns(r.get("exposure")), _columns(r.get("outcome")))] = r
+    if not newest:
+        return ""
+    lines = [
+        _clip(
+            f"- {', '.join(sorted(exposure))} -> {', '.join(sorted(outcome))}: run "
+            f"{r['run_id'][:_SHORT]} found {found_words(r)}; its claim: "
+            f'"{r.get("statement") or "?"}"'
+        )
+        for (exposure, outcome), r in newest.items()
+    ]
+    return "\n".join(
+        [
+            "Code proposes no hypothesis. What your earlier runs on this file found:",
+            *lines,
+            "Weigh it before you predict a direction: a claim the evidence points against needs "
+            "its reason in the hypothesis. " + SEEN_WORDS,
+        ]
+    )
+
+
 def _clip(text: str) -> str:
     text = " ".join(text.split())
     return text if len(text) <= _LINE else text[: _LINE - 3].rstrip() + "..."

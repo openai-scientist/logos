@@ -1010,9 +1010,15 @@ def _draft(
         return {"error": "; ".join(problems)}
     if refusal := _column_risks(ws, stored, user):
         return {"error": refusal}
-    same = next((h["id"] for h in found if _distinct_key(h) == stored["pair_key"]), None)
-    if same:
-        return {"error": f"{same} already makes the claim on {stored['pair_key']}; propose another"}
+    same = next((h for h in found if _distinct_key(h) == stored["pair_key"]), None)
+    if same is not None:
+        if user or same.get("origin") in ("user", STUDENT):
+            return {
+                "error": f"{same['id']} already makes the claim on {stored['pair_key']}; "
+                "propose another"
+            }
+        # the agent proposes again on the same columns: a revision of its own claim, same id
+        stored["id"] = same["id"]
     return stored
 
 
@@ -1028,8 +1034,17 @@ def record_hypothesis(
     stored = _draft(ws, args, actor, verdicts)
     if "error" in stored:
         return stored
-    ws.put("hypotheses", [*_hypotheses(ws), stored], actor)
+    found = _hypotheses(ws)
+    if any(_is_revised(h, stored) for h in found):
+        ws.put("hypotheses", [stored if _is_revised(h, stored) else h for h in found], actor)
+        return {"id": stored["id"], "claim_key": stored["claim_key"], "revised": True}
+    ws.put("hypotheses", [*found, stored], actor)
     return {"id": stored["id"], "claim_key": stored["claim_key"]}
+
+
+def _is_revised(h: dict[str, Any], stored: dict[str, Any]) -> bool:
+    """Whether ``stored`` is the agent's revision of ``h``: the same id on the same columns."""
+    return h["id"] == stored["id"] and _distinct_key(h) == stored["pair_key"]
 
 
 async def _propose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
@@ -1658,7 +1673,10 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         "cited effects by direction against your prediction and checks each quote against your "
         "claim. The contribution type is search_limited when every cited quote contradicts the "
         "claim, and the prior effect range holds only quotes that support it. It is refused when "
-        "the cell, the cards, the dataset columns or the confounders do not hold. Name no "
+        "the cell, the cards, the dataset columns or the confounders do not hold. A claim per "
+        "pair of columns: proposing again on the columns of your own hypothesis revises it under "
+        "the same id (after a review finding or evidence against it); the researcher's own "
+        "hypothesis is never replaced. Name no "
         "covariates: code chooses them in the design stage and ignores any named here; a column "
         "that a confirmed tier puts after the outcome is refused as a covariate.",
         ProposeArgs,

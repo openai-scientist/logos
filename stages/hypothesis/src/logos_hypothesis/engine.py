@@ -269,8 +269,11 @@ ask_again with that topic.
   stand on one, call cannot_repair with the reason, which the researcher sees. Read
   selected_gaps first: for each chosen cell it holds the columns of both concepts and the
   effects its cards report, so you need not page through cards. A pair is an exposure column
-  and an outcome column. Every column pair of a chosen cell counts toward it, and code
-  refuses a second claim on the same column pair, whichever way it predicts.
+  and an outcome column. Every column pair of a chosen cell counts toward it, and a column pair
+  holds one claim: proposing again on the pair of your own hypothesis revises it under the same
+  id, whichever way it predicts. Revise when a review finding or the earlier results show the
+  claim is wrong, rather than defend it to the researcher; the researcher's own claim is never
+  replaced.
   Call cannot_repair when the question names one exposure and one outcome and no other pair
   fits. Use propose_hypothesis; each one:
   - has a basis, and code checks it. gap: it sits on a chosen gap cell and cites at least one
@@ -624,6 +627,7 @@ CONTRACT = [
         check_hypotheses,
         by_code=claim_call,
         label="the hypotheses",
+        draft=earlier.evidence_draft,
     ),
     ContractItem(
         "selected_set",

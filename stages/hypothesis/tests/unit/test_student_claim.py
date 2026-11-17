@@ -164,6 +164,47 @@ def test_the_claim_is_never_dropped_even_when_the_agent_drops_it():
         assert guard(CATALOGUE["hypothesis.select_set"], args) is None
 
 
+def remote_claim(ws: Workspace) -> dict[str, Any]:
+    """An agent's claim on the student's pair, the opposite way."""
+    return record_hypothesis(
+        ws,
+        ProposeArgs.model_validate(
+            {
+                "statement": "Remote workers are less satisfied.",
+                "claim_type": "association",
+                "basis": "theory",
+                "mechanism": "Isolation lowers satisfaction.",
+                "exposure": "remote",
+                "outcome": "satisfaction",
+                "variables": {"exposure": ["RemoteWork"], "outcome": ["JobSat"], "covariates": []},
+                "draft_estimand": {
+                    "population": "developers",
+                    "exposure_contrast": "remote versus office",
+                    "outcome": "satisfaction",
+                    "summary_measure": "mean difference",
+                },
+                "prediction": "< 0",
+                "confounders": [{"name": "age", "column": "Age"}],
+            }
+        ),
+    )
+
+
+def test_the_agent_revises_its_own_claim_and_never_replaces_the_students():
+    # positive control: without the student's claim, the agent's claim on that pair is stored
+    alone = workspace()
+    assert "error" not in remote_claim(alone)
+    ws = two_claims()
+    before = ws.get("hypotheses")
+    assert "error" in remote_claim(ws)
+    assert ws.get("hypotheses") == before
+    # its own claim on the size pair is revised under the same id, nothing added
+    revised = agent_claim(ws)
+    hypotheses = ws.get("hypotheses")
+    assert revised["id"] == "H2" and len(hypotheses) == 2
+    assert hypotheses[0] == before[0]
+
+
 def test_the_hand_off_carries_the_origin_student():
     ws = two_claims()
     select(ws, ["H2"], "H1")
