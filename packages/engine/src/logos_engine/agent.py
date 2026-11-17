@@ -27,8 +27,10 @@ import contextvars
 import hashlib
 import inspect
 import json
+import logging
 import threading
 import time
+import traceback
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -364,6 +366,16 @@ def _error_text(result: Any, record: dict[str, Any]) -> Any:
     if isinstance(result, dict) and "error" in result:
         return result["error"]
     return record.get("problems") or result
+
+
+_LOG = logging.getLogger(__name__)
+
+
+def _where(exc: Exception) -> str:
+    """The code path of an exception: the file, line and function of each frame, innermost last.
+    It holds no message and no source line, so no cell of the table can be in it."""
+    frames = traceback.extract_tb(exc.__traceback__)
+    return " > ".join(f"{f.filename.rsplit('logos_', 1)[-1]}:{f.lineno} {f.name}" for f in frames)
 
 
 def _exception_failure(exc: Exception) -> tuple[str, str]:
@@ -1221,6 +1233,10 @@ class _Agent[T: BaseModel]:
                 result, ok = {"error": scrub(f"{type(exc).__name__}: {exc}")}, False
                 if not cause:
                     cause, error = _exception_failure(exc)
+                if cause == "tool_exception":
+                    _LOG.error(
+                        "tool %s raised %s at %s", call.name, type(exc).__name__, _where(exc)
+                    )
             if isinstance(result, dict) and "error" in result:
                 ok = False
                 cause = cause or "refused"

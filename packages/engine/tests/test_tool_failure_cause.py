@@ -42,6 +42,17 @@ async def test_an_unexpected_exception_is_named_by_class_and_its_message_stays_i
     assert CELL in json.dumps(logs.read("a"))
 
 
+async def test_the_service_log_names_where_an_unexpected_exception_was_raised(caplog):
+    with caplog.at_level("ERROR", logger="logos_engine.agent"):
+        await _run(
+            [step(("boom", {"q": "x"})), accept()], [_raises(ValueError(f"cannot parse {CELL}"))]
+        )
+    (line,) = [r.getMessage() for r in caplog.records if "raised" in r.getMessage()]
+    assert "tool boom raised ValueError at " in line and " run" in line
+    assert "test_tool_failure_cause.py:" in line, "the frame that raised is named"
+    assert CELL not in line, "the message of the exception is not in the service log"
+
+
 async def test_an_outside_service_that_fails_is_external_source():
     host, _ = await _run(
         [step(("boom", {"q": "x"})), accept()], [_raises(httpx.ConnectError("source down"))]
