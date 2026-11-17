@@ -1394,7 +1394,8 @@ async def _repairs(
                     status[key] = before.model_copy(
                         update={"spent_tokens": before.spent_tokens + spent}
                     )
-                    spent_so_far, limit = status[key].spent_tokens, allowance
+                    spent_so_far = status[key].spent_tokens
+                    limit = _item_allowance(ctx, allowance, items[key])
                 else:
                     spent_so_far = state.spent.get(key, 0) + spent
                     limit = _outcome_allowance(ctx, allowance, len(members))
@@ -1586,8 +1587,8 @@ def _start(
     words = ws.researcher_words()
     if outcome is None:
         task = _task(spec, scope[0], status[key], ws, notes, _guidance(ctx), words, nonce)
-        budget = allowance - status[key].spent_tokens
-        turns = spec.repair_turns
+        budget = _item_allowance(ctx, allowance, scope[0]) - status[key].spent_tokens
+        turns = scope[0].turns or spec.repair_turns
     else:
         task = _outcome_task(
             spec, outcome, scope, status, ws, notes, _guidance(ctx), words, nonce, state.limited
@@ -1609,6 +1610,14 @@ def _start(
         "max_turns": turns,
         "used_before": ctx.budget.used,
     }
+
+
+def _item_allowance(ctx: RunContext, allowance: int, item: ContractItem) -> int:
+    """The tokens one item may spend: ``allowance``, or the item's own share of the same stage
+    budget."""
+    if item.budget_share is None:
+        return allowance
+    return max(1, int(allowance * item.budget_share / ctx.settings.item_budget_share))
 
 
 def _outcome_allowance(ctx: RunContext, allowance: int, items: int) -> int:

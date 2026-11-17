@@ -656,6 +656,11 @@ CONTRACT = [
 ]
 
 
+#: The share of the stage budget and the turns of one task of the lock.
+LOCK_BUDGET_SHARE = 0.6
+LOCK_TURNS = 40
+
+
 def workbench_contract(items: list[ContractItem]) -> list[ContractItem]:
     """The contract of a workbench run: the items of ``WORKBENCH_ITEMS`` read the checks of the
     design code built, the others pass as not applicable, and the lock keeps its own check. In any
@@ -663,7 +668,10 @@ def workbench_contract(items: list[ContractItem]) -> list[ContractItem]:
 
     def wrapped(item: ContractItem) -> ContractItem:
         if item.key == "lock":
-            return item
+            # In a workbench run the task of the lock is the whole design: reading it, the
+            # researcher's questions, the rehearsal, the power and the lock, about twenty calls
+            # that each send the conversation again. It gets the budget of that work.
+            return replace(item, budget_share=LOCK_BUDGET_SHARE, turns=LOCK_TURNS)
 
         def check(ws: Workspace) -> CheckResult:
             if not workbench.on(ws):

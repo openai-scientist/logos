@@ -240,6 +240,11 @@ class ContractItem:
     #: what the task is and how it ends, in place of the repair words every item gets. Empty or
     #: ``None``: the task asks for a repair of the item, as for every other item.
     task: Callable[[Workspace], str] | None = None
+    #: The share of the stage budget the tasks of this item may spend, in place of the setting
+    #: ``item_budget_share``, for an item that is the main work of its stage. ``None``: the setting.
+    budget_share: float | None = None
+    #: The most turns of one task of this item. ``None``: the stage's ``repair_turns``.
+    turns: int | None = None
 
     @property
     def plain_label(self) -> str:
