@@ -258,6 +258,28 @@ def shown_levels(ws: Workspace, name: str) -> dict[str, Any] | None:
     return None
 
 
+def population_choice(ws: Workspace, hid: str) -> dict[str, Any] | None:
+    """The rows the agent chose for ``hid`` (``{filter, reason}``), or None."""
+    return (ws.get("population_choices") or {}).get(hid)
+
+
+def population_rows(ws: Workspace, hid: str) -> dict[str, int] | None:
+    """The rows a chosen levels filter of ``hid`` keeps and leaves out, counted over the rows the
+    releases read (none of the confirmation part): ``{kept, left_out}``; a cell that is missing or
+    in the merged rare levels is left out. None for a range or when no release lists the levels."""
+    rows = (population_choice(ws, hid) or {}).get("filter") or {}
+    column = shown_levels(ws, rows.get("variable", "")) if rows.get("levels") else None
+    if column is None:
+        return None
+    kept = set(rows["levels"])
+    counts = {str(x["label"]): int(x["count"]) for x in column.get("levels") or []}
+    inside = sum(n for label, n in counts.items() if label in kept)
+    other = sum(n for label, n in counts.items() if label not in kept)
+    other += int((column.get("merged") or {}).get("count") or 0)
+    other += int(column.get("n_missing") or 0)
+    return {"kept": inside, "left_out": other}
+
+
 def word_labels(ws: Workspace, name: str) -> list[str]:
     """The released labels of ``name`` when they are known and not all numbers (the merged
     rare-levels group is not a label here); else an empty list."""
@@ -295,7 +317,7 @@ READABLE = (
     "unit_breaks_kept", "unit_shifts", "unit_waivers", "validation_sources", "variables", "waivers",
     "carried_answers", "family_menu", "first_answers", "lock_reminded", "teach_back",
     "tried_designs", "workbench",
-    "workbench_gaps",
+    "workbench_gaps", "population_choices", "negative_control_choices", "fork_choices",
 )  # fmt: skip
 
 
@@ -303,4 +325,12 @@ def _as_stored(_ws: Workspace, value: Any) -> Any:
     return value
 
 
-AGENT_VIEWS = dict.fromkeys(READABLE, _as_stored)
+def _open_gaps(ws: Workspace, _value: Any) -> Any:
+    """The gaps that stand now: a gap the agent closed stays recorded, because a rebuild may open
+    it again, and is not shown while it is closed."""
+    from logos_experiment_design.workbench.state import gaps_of  # noqa: PLC0415
+
+    return gaps_of(ws)
+
+
+AGENT_VIEWS = {**dict.fromkeys(READABLE, _as_stored), "workbench_gaps": _open_gaps}

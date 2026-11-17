@@ -6,6 +6,12 @@ from logos_experiment_design.tools.aside import SET_ASIDE, aside_tools
 from logos_experiment_design.tools.comparison import ASK_COMPARISON, comparison_tools
 from logos_experiment_design.tools.dag import SET_DAG, dag_tools
 from logos_experiment_design.tools.decision import SET_DECISION_RULE, decision_tools
+from logos_experiment_design.tools.design_choices import (
+    SET_FORK,
+    SET_NEGATIVE_CONTROL,
+    SET_POPULATION,
+    design_choice_tools,
+)
 from logos_experiment_design.tools.diagnosis import RUN_DIAGNOSIS, diagnosis_tools
 from logos_experiment_design.tools.estimands import estimand_tools
 from logos_experiment_design.tools.family import (
@@ -65,6 +71,9 @@ ACTIONS = {
         TRY_ADJUSTMENT,
         SET_ADJUSTMENT,
         SET_COMPARISON,
+        SET_POPULATION,
+        SET_NEGATIVE_CONTROL,
+        SET_FORK,
     )
 }
 
@@ -89,6 +98,7 @@ def design_tools() -> list[HarnessTool]:
         *premortem_tools(),
         *tier_tools(),
         *family_tools(),
+        *design_choice_tools(),
         *margin_tools(),
         *lock_tools(),
     ]

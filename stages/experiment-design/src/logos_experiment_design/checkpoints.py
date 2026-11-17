@@ -231,6 +231,48 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         otherwise="The plan keeps the adjustment code built.",
         header="Adjustment",
     ),
+    "experiment_design.set_population": Checkpoint(
+        idea=(
+            "A result speaks for the rows it was computed on; a question about some people is "
+            "answered only on their rows."
+        ),
+        decides="Set the rows one hypothesis is tested on, with a reason.",
+        why="Computed on every row, the result speaks for people the question did not name.",
+        if_approved="Code builds the design again on these rows, and every computation of it, up "
+        "to the confirmation run, reads them.",
+        risk="Rows chosen because the estimate looks better on them are a forking path; the "
+        "rows, the counts kept and left out and the reason are in the lock question.",
+        otherwise="The design reads every row, and the plan says the question named fewer.",
+        header="Population",
+    ),
+    "experiment_design.set_negative_control": Checkpoint(
+        idea=(
+            "A column the exposure cannot change should show no relation to it; a relation there "
+            "points to a bias the main result shares."
+        ),
+        decides="Choose the negative control of one hypothesis, or say why none exists.",
+        why="Without one, a bias in the design has no check of its own.",
+        if_approved="The execution stage runs the design of the plan with the control as its "
+        "outcome, on the same rows.",
+        risk="A control the exposure does change raises a false alarm; code refuses the columns "
+        "it can tell are not controls.",
+        otherwise="The plan has no negative control and says so.",
+        header="Negative control",
+    ),
+    "experiment_design.set_fork": Checkpoint(
+        idea=(
+            "A result that holds under another reasonable design is sturdier than one that holds "
+            "under one design only."
+        ),
+        decides="Add, change or remove a comparison design of one hypothesis.",
+        why="It shows how much the result rests on one choice of the design.",
+        if_approved="The execution stage runs it beside the design of the plan; the test of the "
+        "claim does not change.",
+        risk="Many designs invite picking the one that agrees; each is in the plan before any "
+        "result, and none replaces the plan's.",
+        otherwise="The plan carries the comparison designs code adds.",
+        header="Comparison design",
+    ),
     "experiment_design.try_adjustment": Checkpoint(
         idea=(
             "An estimate that moves when a column is adjusted for shows that the column is tied "

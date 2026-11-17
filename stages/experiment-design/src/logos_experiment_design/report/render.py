@@ -687,6 +687,9 @@ def render_sap(plan: AnalysisPlan) -> str:
                 + (
                     "but the researcher has not approved it, so no filter applies it."
                     if r.get("why") == "unconfirmed"
+                    else "and no level of it was chosen, so the result speaks for every row of "
+                    "the table."
+                    if r.get("why") == "not_filtered"
                     else "a column with no levels, so no filter applies it."
                 )
                 for r in item.get("population_limitations") or []

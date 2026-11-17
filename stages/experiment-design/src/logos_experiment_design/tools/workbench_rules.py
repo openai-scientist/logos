@@ -37,6 +37,10 @@ class Call:
     covariates: tuple[str, ...] = ()
     compared: str = ""
     reference: str = ""
+    column: str = ""
+    levels: tuple[str, ...] = ()
+    low: float | None = None
+    high: float | None = None
 
 
 def _known(call: Call) -> bool:
@@ -143,6 +147,60 @@ def _differ(call: Call) -> str | None:
     return None
 
 
+def _population_column(call: Call) -> str | None:
+    if not _designed(call) or call.column in variables_of(call.ws):
+        return None
+    return f"{call.column} is not a column of the table"
+
+
+def _population_not_ends(call: Call) -> str | None:
+    if not _designed(call):
+        return None
+    hypothesis = hypothesis_of(call.ws, call.hypothesis_id) or {}
+    if call.column in hypothesis["outcome"]:
+        return (
+            f"{call.column} is the outcome of {call.hypothesis_id}: rows chosen by the outcome "
+            "decide the result"
+        )
+    if call.column in hypothesis["exposure"]:
+        return f"{call.column} is the exposure: set_comparison sets the groups it compares"
+    return None
+
+
+def _population_kind(call: Call) -> str | None:
+    if not _designed(call):
+        return None
+    bounded = call.low is not None or call.high is not None
+    if bool(call.levels) == bounded:
+        return "give either the levels kept or a numeric range (min, max), not both and not none"
+    if call.low is not None and call.high is not None and call.low > call.high:
+        return "the range needs min no larger than max"
+    return None
+
+
+def _population_levels(call: Call) -> str | None:
+    if not _designed(call) or not call.levels or call.column not in variables_of(call.ws):
+        return None
+    listed = (shown_levels(call.ws, call.column) or {}).get("levels") or []
+    shown = [str(x["label"]) for x in listed]
+    if not shown:
+        return f"the levels of {call.column} could not be listed, so none can be kept"
+    if unknown := [name for name in call.levels if name not in shown]:
+        return f"{unknown[0]!r} is not a level of {call.column}; its levels are {shown}"
+    if set(shown) <= set(call.levels):
+        return f"the levels keep every row of {call.column}, so they choose no population"
+    return None
+
+
+def _control(call: Call) -> str | None:
+    if not _designed(call) or not call.column:
+        return None
+    from logos_experiment_design.tools.robustness import control_problems  # noqa: PLC0415
+
+    found = control_problems(call.ws, call.hypothesis_id, {"variable": call.column, "reason": "-"})
+    return found[0] if found else None
+
+
 def workbench_only(fix: str) -> ToolRule:
     return ToolRule("The run is a workbench run.", _workbench, fix)
 
@@ -200,11 +258,61 @@ MARGIN_DESIGNED = ToolRule(
     "ask the margin of a hypothesis that has a design",
 )
 
+POPULATION_COLUMN = ToolRule(
+    "The column is a column of the table.",
+    _population_column,
+    "take the column from the population the question map names, or from the columns of the table",
+)
+POPULATION_NOT_ENDS = ToolRule(
+    "The column is neither the outcome nor the exposure of the hypothesis.",
+    _population_not_ends,
+    "choose rows by a column that says who the question is about",
+)
+POPULATION_KIND = ToolRule(
+    "The call gives either the levels kept or a numeric range, with min no larger than max.",
+    _population_kind,
+    "send levels for a column of groups, or min and max for a numeric column",
+)
+POPULATION_LEVELS = ToolRule(
+    "Every level kept is a level of the column as show_levels lists it (the rows before the "
+    "lock), and at least one level is left out.",
+    _population_levels,
+    "take the levels from the list the refusal gives, and keep only those the question names",
+)
+
+CONTROL = ToolRule(
+    "The column can be a negative control: it is no key, no outcome of a hypothesis or near copy "
+    "of one, not the exposure, not in the adjustment, not a known cause of the exposure, and the "
+    "exposure screen tested it.",
+    _control,
+    "choose another column, or send none with the reason no column can be one",
+)
+
 _REPAIR = "outside a workbench run the agent repairs the plan with set_program"
 FAMILY_RULES = (workbench_only(_REPAIR), KNOWN, ON_MENU)
 TRY_RULES = (workbench_only(_REPAIR), KNOWN, COLUMNS, NOT_ENDS, NOT_BARRED)
 ADJUSTMENT_RULES = (*TRY_RULES, DESIGNED)
 COMPARISON_RULES = (workbench_only(_REPAIR), KNOWN, DESIGNED, HAS_GROUPS, GROUPS, DIFFER)
+POPULATION_RULES = (
+    workbench_only(_REPAIR),
+    KNOWN,
+    DESIGNED,
+    POPULATION_COLUMN,
+    POPULATION_NOT_ENDS,
+    POPULATION_KIND,
+    POPULATION_LEVELS,
+)
+CONTROL_RULES = (
+    workbench_only("outside a workbench run the agent sets it with set_robustness"),
+    KNOWN,
+    DESIGNED,
+    CONTROL,
+)
+FORK_RULES = (
+    workbench_only("outside a workbench run the agent sets it with set_robustness"),
+    KNOWN,
+    DESIGNED,
+)
 MARGIN_RULES = (
     workbench_only("outside a workbench run the agent proposes a margin itself"),
     KNOWN,
@@ -221,4 +329,8 @@ def call_of(ws: Workspace, args: Any) -> Call:
         covariates=tuple(dict.fromkeys(getattr(args, "covariates", ()))),
         compared=getattr(args, "compared", ""),
         reference=getattr(args, "reference", ""),
+        column=getattr(args, "column", "") or "",
+        levels=tuple(dict.fromkeys(getattr(args, "levels", ()))),
+        low=getattr(args, "min", None),
+        high=getattr(args, "max", None),
     )

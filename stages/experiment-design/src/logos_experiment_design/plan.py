@@ -32,6 +32,7 @@ from logos_experiment_design.report.structure import family_structure
 from logos_experiment_design.science.noncentrality import detectable_effect
 from logos_experiment_design.timing import timing_entry, timing_forks, unadjusted_notes
 from logos_experiment_design.workbench import state as workbench
+from logos_experiment_design.workbench.choices import not_filtered
 from logos_experiment_design.workspace import (
     aside_of,
     diagnosis_alpha,
@@ -287,7 +288,12 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
             for r in ws.get("plan_requirements") or []
             if r["column"] in h["outcome"]
         ],
-        "population_limitations": ws.get("population_limitations") or [],
+        # a population the question names and the program does not filter: the result speaks for
+        # every row, and the plan says so (a workbench run may lock such a design)
+        "population_limitations": [
+            *(ws.get("population_limitations") or []),
+            *(not_filtered(ws, hid) if workbench.on(ws) else []),
+        ],
         "prior_knowledge": prior_knowledge_of(ws),
         "estimand": mapping(ws, "estimands").get(hid) or {},
         "protocol": mapping(ws, "protocols").get(hid) or {},

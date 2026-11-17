@@ -1,0 +1,293 @@
+"""set_population, set_negative_control and set_fork: the narrow forms of the repair tools in a
+workbench run. The agent states one part of the design and its reason; code fills the rest,
+checks it as the repair mode does, keeps the choice and applies it again on every rebuild
+(``workbench.choices``). The lock question shows each choice with its reason."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.artifacts import AnalysisFamily, RowFilter
+from logos_engine import Tool
+from logos_engine.context import RunContext
+from logos_engine.harness import Actor, HarnessTool, current_workspace
+from logos_engine.harness.tool_rules import accepted, describe, observation, violations
+from pydantic import BaseModel, Field
+
+from logos_experiment_design import releases
+from logos_experiment_design.tools.common import refuse
+from logos_experiment_design.tools.workbench_rules import (
+    CONTROL_RULES,
+    FORK_RULES,
+    POPULATION_RULES,
+    call_of,
+)
+from logos_experiment_design.workbench import build, choices, state
+from logos_experiment_design.workspace import (
+    hypothesis_of,
+    mapping,
+    population_rows,
+    variables_of,
+)
+
+SET_POPULATION = ActionType(
+    name="experiment_design.set_population", group=ActionGroup.object_drafting
+)
+SET_NEGATIVE_CONTROL = ActionType(
+    name="experiment_design.set_negative_control", group=ActionGroup.object_drafting
+)
+SET_FORK = ActionType(name="experiment_design.set_fork", group=ActionGroup.object_drafting)
+
+_REASON = (
+    "in one plain sentence the researcher reads in the lock question. Never a reason about the "
+    "size of an estimate."
+)
+
+
+def _gaps(ws: Any, hid: str) -> list[str]:
+    return [
+        g["text"]
+        for g in state.gaps_of(ws)
+        if g["field"] == hid or g["field"].startswith(f"{hid}.")
+    ]
+
+
+def _not_applied(ws: Any, field: str) -> str | None:
+    return next(
+        (
+            g["text"]
+            for g in state.gaps_of(ws)
+            if g["kind"] == state.CHOICE_NOT_APPLIED and g["field"] == field
+        ),
+        None,
+    )
+
+
+def _put(ws: Any, key: str, hid: str, value: Any) -> None:
+    held = {k: v for k, v in (ws.get(key) or {}).items() if k != hid}
+    ws.put(key, {**held, **({hid: value} if value is not None else {})}, Actor.code)
+
+
+class PopulationArgs(BaseModel):
+    hypothesis_id: str
+    column: str = Field(
+        "",
+        description="The column that says who the question is about, usually the one a gap or "
+        "the question map names for the population.",
+    )
+    levels: list[str] = Field(
+        default_factory=list,
+        description="The levels kept, spelled as show_levels lists them; empty for a range.",
+    )
+    min: float | None = Field(None, description="The lowest value kept, for a numeric range.")
+    max: float | None = Field(None, description="The highest value kept, for a numeric range.")
+    reason: str = Field(
+        min_length=20,
+        description="Why these rows are the people the question names, " + _REASON,
+    )
+    remove: bool = Field(
+        False, description="True takes the agent's rows away: the design reads every row again."
+    )
+
+
+def _population(ctx: RunContext, args: PopulationArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    hid = args.hypothesis_id
+    before = (ws.get(state.POPULATION) or {}).get(hid)
+    if args.remove:
+        if found := violations(POPULATION_RULES[:3], call_of(ws, args)):
+            return observation(found)
+        _put(ws, state.POPULATION, hid, None)
+    else:
+        if args.levels and args.column in variables_of(ws):
+            # the labels of the column over the rows before the lock: no outcome is read
+            releases.release_missing(ctx, ws, [releases.levels_args(ws, args.column)])
+        if found := violations(POPULATION_RULES, call_of(ws, args)):
+            return observation(found)
+        kept = list(dict.fromkeys(args.levels))
+        # held as the program holds a filter, so the two compare equal
+        rows = RowFilter(
+            variable=args.column,
+            levels=kept,
+            min=None if kept else args.min,
+            max=None if kept else args.max,
+        ).model_dump(mode="json")
+        _put(ws, state.POPULATION, hid, {"filter": rows, "reason": args.reason.strip()})
+    hypothesis = hypothesis_of(ws, hid)
+    assert hypothesis is not None
+    build.rebuild(ctx, ws, hypothesis)
+    if not args.remove and (unheld := _not_applied(ws, f"{hid}.population")):
+        # rows that do not make a valid design are refused, and the design goes back to before
+        _put(ws, state.POPULATION, hid, before)
+        build.rebuild(ctx, ws, hypothesis)
+        return refuse(unheld)
+    return accepted(
+        hypothesis_id=hid,
+        population=(mapping(ws, "programs").get(hid) or {}).get("population"),
+        rows=population_rows(ws, hid),
+        first_answer=(ws.get(state.FIRST_ANSWERS) or {}).get(hid),
+        gaps=_gaps(ws, hid),
+        note="every computation of this design reads these rows, up to the confirmation run and "
+        "its second path; the lock question states them with your reason, and the researcher "
+        "can decline and say what to change",
+    )
+
+
+class ControlArgs(BaseModel):
+    hypothesis_id: str
+    column: str | None = Field(
+        None,
+        description="A column the exposure should not change; none when you judge that no "
+        "column can be one.",
+    )
+    reason: str = Field(
+        min_length=20,
+        description="The mechanism: why the exposure should show no relation to the column, or "
+        "why no column can be a control, " + _REASON,
+    )
+
+
+def _control(ctx: RunContext, args: ControlArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    hid = args.hypothesis_id
+    if found := violations(CONTROL_RULES, call_of(ws, args)):
+        return observation(found)
+    reason = args.reason.strip()
+    chosen = {"variable": args.column, "reason": reason} if args.column else {"none_reason": reason}
+    _put(ws, state.CONTROL, hid, chosen)
+    choices.apply_robustness(ws, hid)
+    return accepted(
+        hypothesis_id=hid,
+        negative_control=(mapping(ws, "robustness").get(hid) or {}).get("negative_control"),
+        gaps=_gaps(ws, hid),
+        note="the execution stage runs the design of the plan with this column as its outcome, "
+        "on the same rows; a relation there warns that the main result may be bias",
+    )
+
+
+class ForkArgs(BaseModel):
+    hypothesis_id: str
+    name: str = Field(min_length=1, max_length=40, description="A short name of the design.")
+    change: str = Field(
+        "", description="What the design changes against the design of the plan, in words."
+    )
+    family: str | None = Field(None, description="Another registry family, when it changes it.")
+    covariates: list[str] | None = Field(
+        None, description="The columns it adjusts for, when it changes them (empty for none)."
+    )
+    population: list[RowFilter] | None = Field(
+        None,
+        description="The row filters it uses beside the groups of the exposure the plan "
+        "compares, when it changes them (empty for every row).",
+    )
+    reason: str = Field("", description="What this comparison tells the researcher, " + _REASON)
+    remove: bool = Field(False, description="True removes the design of this name.")
+
+
+def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    hid = args.hypothesis_id
+    if found := violations(FORK_RULES, call_of(ws, args)):
+        return observation(found)
+    held = choices.fork_choices(ws, hid)
+    if args.remove:
+        held.pop(args.name, None)
+    else:
+        overrides: dict[str, Any] = {}
+        if args.family is not None:
+            if args.family not in {f.value for f in AnalysisFamily}:
+                return refuse(f"{args.family} is not a registry family")
+            overrides["family"] = args.family
+        if args.covariates is not None:
+            overrides["covariates"] = list(dict.fromkeys(args.covariates))
+        if args.population is not None:
+            overrides["population"] = [f.model_dump(mode="json") for f in args.population]
+            named = [f["variable"] for f in overrides["population"] if f.get("levels")]
+            known = [n for n in dict.fromkeys(named) if n in variables_of(ws)]
+            if known:
+                releases.release_missing(ctx, ws, [releases.levels_args(ws, n) for n in known])
+        if not overrides:
+            return refuse("say what the design changes: a family, the covariates or the rows")
+        if len(args.change.strip()) < 10 or len(args.reason.strip()) < 20:
+            return refuse("give the change in words and the reason, each in a plain sentence")
+        index = sorted([*held, args.name]).index(args.name) + 1
+        row = choices.fork_row(ws, hid, index, overrides)
+        if why := choices.fork_problem(ws, hid, args.name, row):
+            return refuse(why)
+        held[args.name] = {
+            "change": args.change.strip(),
+            "reason": args.reason.strip(),
+            "overrides": overrides,
+        }
+    _put(ws, state.FORKS, hid, held or None)
+    choices.apply_robustness(ws, hid)
+    return accepted(
+        hypothesis_id=hid,
+        forks=[f["name"] for f in (mapping(ws, "robustness").get(hid) or {}).get("forks") or []],
+        gaps=_gaps(ws, hid),
+        note="the execution stage runs it beside the design of the plan; it never changes the "
+        "test of the claim, and the lock question lists it with your reason",
+    )
+
+
+def design_choice_tools() -> list[HarnessTool]:
+    return [
+        HarnessTool(
+            Tool(
+                "set_population",
+                describe(
+                    "Set, before the lock, the rows one hypothesis is tested on: the people the "
+                    "question names, as levels of a column (read them with show_levels) or a "
+                    "numeric range. Code builds the design again on those rows, and keeps them "
+                    "through every later rebuild; the lock question states them, the rows kept "
+                    "and left out, and your reason. remove takes them away. Never choose rows by "
+                    "an estimate.",
+                    POPULATION_RULES,
+                ),
+                PopulationArgs,
+                _population,
+                memo=False,
+                mutates=True,
+            ),
+            SET_POPULATION.name,
+        ),
+        HarnessTool(
+            Tool(
+                "set_negative_control",
+                describe(
+                    "Choose, before the lock, a negative control of one hypothesis: a column the "
+                    "exposure should not change. The execution stage runs the design of the plan "
+                    "with it as the outcome, on the same rows; a relation there warns of bias. "
+                    "Send no column, with the reason, when you judge none can be one. Code checks "
+                    "the column as the repair mode does and keeps the choice through every "
+                    "rebuild.",
+                    CONTROL_RULES,
+                ),
+                ControlArgs,
+                _control,
+                memo=False,
+                mutates=True,
+            ),
+            SET_NEGATIVE_CONTROL.name,
+        ),
+        HarnessTool(
+            Tool(
+                "set_fork",
+                describe(
+                    "Add, change or remove, before the lock, a comparison design of your own for "
+                    "one hypothesis: the design of the plan with another family, other "
+                    "covariates or other rows. It runs beside the design of the plan and never "
+                    "changes its test. Code builds its program from the plan's, checks it as the "
+                    "repair mode checks a fork, and keeps it through every rebuild; a fork that "
+                    "no longer holds stays recorded and a gap says why.",
+                    FORK_RULES,
+                ),
+                ForkArgs,
+                _fork,
+                memo=False,
+                mutates=True,
+            ),
+            SET_FORK.name,
+        ),
+    ]
