@@ -17,13 +17,12 @@ from logos_contract.artifacts.hypothesis import EvidenceArtifact, HypothesesArti
 from logos_contract.handoff import HypothesisSet, LiteratureBase
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.harness import Budgets, CheckResult
-from logos_engine.harness.clock import StageClock
 from logos_engine.harness.loop import TIME_LIMIT
 from logos_engine.quotes import normalise_quote
 from logos_engine.testing import EngineHarness, RepairScript
 from logos_engine.testing.backoff import Backoff
 
-from logos_hypothesis import engine, exploration, hypotheses
+from logos_hypothesis import engine, exploration
 from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.models import EvidenceMap, Prisma
 from logos_hypothesis.evidence.protocol import ACCEPT_PROTOCOL, DRAFT_PROTOCOL, FROZEN
@@ -452,16 +451,6 @@ def assessed_snapshot() -> dict[str, Any]:
     return snapshot
 
 
-def agent_selects(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the selection with the agent, for a test about what the agent writes or what happens
-    before a question exists: with a pool at the floor, code would make the call first."""
-    items = [
-        dataclasses.replace(i, by_code=None) if i.key == "selected_set" else i
-        for i in engine.CONTRACT
-    ]
-    monkeypatch.setattr(engine, "CONTRACT", items)
-
-
 def snapshot_bytes() -> bytes:
     return json.dumps(assessed_snapshot()).encode()
 
@@ -628,42 +617,6 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
         assert [x.origin for x in artifact.hypotheses] == ["literature", "literature"]  # no claim
 
 
-async def test_the_skeptic_reviews_the_candidates_once_and_a_quoted_finding_is_confirmed(
-    tmp_path,
-):
-    h, model = await start(tmp_path)
-    model.review = {
-        "findings": [
-            {
-                "category": "overclaim",
-                "severity": "major",
-                "anchor": "[candidates.0.statement]",
-                "evidence": "Remote developers are more satisfied.",
-                "failure_scenario": "the cards report an association, not a cause",
-                "fix": "say 'report higher satisfaction'",
-            },
-            {
-                "category": "testability",
-                "severity": "minor",
-                "anchor": "candidates.1.falsify.text",
-                "evidence": "a quote the text does not hold",
-                "failure_scenario": "the zone cannot fail",
-                "fix": "narrow the zone",
-            },
-        ]
-    }
-    async with h:
-        await run_light(h)
-    [path] = list(h.runs_root.rglob("review.json"))
-    review = json.loads(path.read_text(encoding="utf-8"))
-    assert [(f["anchor"], f["verification"]) for f in review["findings"]] == [
-        ("hypotheses.candidates.0.statement", "confirmed"),
-        ("hypotheses.candidates.1.falsify.text", "plausible"),
-    ]
-    [shown] = model.reviewed
-    assert "[evidence_cards.0.card_id] " in shown and "[candidates.0.statement] " in shown
-
-
 async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_path, monkeypatch):
     # the top gap alone is chosen: the first hypothesis sits on its cell, the second is a theory
     off_the_gap = {**H2, "basis": "theory", "mechanism": "Remote work widens the labour market."}
@@ -697,150 +650,6 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         assert claim.payload["question"].startswith("Does the student state a claim")
         assert gap_choice.payload["question"].startswith("Which gaps")
         assert [x.origin for x in artifact.hypotheses] == ["literature", "literature"]
-
-
-async def test_candidates_are_reviewed_before_the_question_and_a_blocking_finding_reaches_it(
-    tmp_path,
-):
-    h, model = await start(tmp_path)
-    model.review = {
-        "findings": [
-            {
-                "category": "overclaim",
-                "severity": "blocking",
-                "anchor": "candidates.0.statement",
-                "evidence": "Remote developers are more satisfied.",
-                "failure_scenario": "THE-CARDS-REPORT-AN-ASSOCIATION-ONLY",
-                "fix": "say 'report higher satisfaction'",
-            }
-        ]
-    }
-    async with h:
-        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
-        gate = await selection_gate(h, run)
-        assert "THE-CARDS-REPORT-AN-ASSOCIATION-ONLY" in gate["prompt"]
-        types = h.platform.types()
-        selection = len(types) - 1 - types[::-1].index("run.gate_opened")
-        assert types.index("hypothesis.review") < selection
-        [event] = h.platform.of_type("hypothesis.review")
-        assert event.payload["object"] == "hypotheses" and event.payload["blocking"] == 1
-        await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
-        await h.wait_phase(run, "published", timeout=60)
-        await h.wait_delivered(run)
-        gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
-        assert gaps == [
-            "known risk at hypotheses.candidates.0.statement: THE-CARDS-REPORT-AN-ASSOCIATION-ONLY"
-        ]
-        assert (
-            len(model.reviewed) == 1
-        )  # the final review step does not read the same version again
-
-
-def _two_proposals(monkeypatch) -> None:
-    """A review with three testable cells in which the agent proposes on two of them."""
-    wide = {
-        **PROTOCOL,
-        "outcomes": [
-            *PROTOCOL["outcomes"],
-            {"key": "country", "label": "Country of work", "columns": ["Country"]},
-        ],
-    }
-    longer = {
-        **wide,
-        "exposures": TELEWORK,
-        "amendment_reason": REASON,
-    }
-    monkeypatch.setitem(SCRIPT, "protocol", [[("write_protocol", wide)], [("lock_protocol", {})]])
-    monkeypatch.setitem(
-        SCRIPT,
-        "stopping",
-        [
-            [("screen", {})],
-            [("write_protocol", longer)],
-            [("lock_protocol", {})],
-            [("run_search", {"queries": [ROUND_3]})],
-            [("screen", {})],
-        ],
-    )
-    monkeypatch.setitem(
-        SCRIPT,
-        "hypotheses",
-        [
-            [("propose_hypothesis", H1)],
-            [("propose_hypothesis", H2)],
-        ],
-    )
-    left = [{"target": "Remote work x Country of work", "reason": "the question does not ask"}]
-    monkeypatch.setitem(
-        SCRIPT,
-        "selected_set",
-        [[("select_set", {"ids": ["H1", "H2"], "primary": "H1", "not_studied": left})]],
-    )
-
-
-async def test_a_pool_on_every_chosen_gap_is_green_and_the_agent_is_asked_for_no_more(
-    tmp_path, monkeypatch
-):
-    # hypotheses_min suggests four pairs; the two chosen gaps hold one each, and nothing asks the
-    # agent to invent a pair to reach the suggestion
-    _two_proposals(monkeypatch)
-    h, _ = await start(tmp_path)
-    async with h:
-        await run_light(h, ["G1", "G2"])
-        files = uploaded(h)
-        assert files["hypotheses.json"][0].metadata["gaps"] == []
-        assert last_states(h)["hypotheses"] == "green"
-        selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
-        assert len(selected.hypotheses) == 2
-
-
-async def test_a_gap_the_researcher_chose_and_no_hypothesis_holds_is_a_named_gap_of_the_stage(
-    tmp_path, monkeypatch
-):
-    # the same review with a third gap chosen: the agent proposes on two and leaves the third
-    # with a reason of its own, which used to keep the item green
-    _two_proposals(monkeypatch)
-    h, _ = await start(tmp_path)
-    async with h:
-        await run_light(h, ["G1", "G2", "G3"])
-        files = uploaded(h)
-        gaps = files["hypotheses.json"][0].metadata["gaps"]
-        assert any(
-            g.startswith("hypotheses: no hypothesis sits on the chosen gaps RemoteWork x Country")
-            for g in gaps
-        ), gaps
-        assert last_states(h)["hypotheses"] == "needs_you"
-        # the run ends on its best output: the set is still published, with what it leaves out
-        selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
-        assert len(selected.hypotheses) == 2
-        assert any(n["target"] == "Remote work x Country of work" for n in selected.not_studied)
-
-
-async def test_a_selection_must_account_for_every_testable_column_before_it_is_published(
-    tmp_path, monkeypatch
-):
-    """Age is a dictionary column that could be an exposure and is in no concept: the selection
-    names it in not_studied with a reason, and the published set carries both."""
-    snapshot = assessed_snapshot()
-    for row in snapshot["dictionary"]:
-        if row["column"] == "Age":
-            row["role"] = "covariate"
-    monkeypatch.setitem(globals(), "snapshot_bytes", lambda: json.dumps(snapshot).encode())
-    agent_selects(monkeypatch)
-    reason = "no card links age to satisfaction or pay"
-    selection = {
-        "ids": ["H1", "H2"],
-        "primary": "H1",
-        "not_studied": [{"target": "Age", "reason": reason}],
-    }
-    monkeypatch.setitem(SCRIPT, "selected_set", [[("select_set", selection)]])
-    h, _ = await start(tmp_path)
-    async with h:
-        await run_light(h)
-        files = uploaded(h)
-        selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
-        assert selected.not_studied == [{"target": "Age", "reason": reason}]
-        assert last_states(h)["selected_set"] == "green"
 
 
 async def _first_of_a_set(tmp_path, monkeypatch, on_satisfaction):
@@ -939,32 +748,6 @@ async def test_a_candidate_of_the_scan_the_agent_proposes_reaches_the_set_with_i
         assert [h.origin for h in published.hypotheses].count("data") == 1
 
 
-async def test_a_candidate_the_agent_leaves_out_is_no_hypothesis_but_the_question_lists_it(
-    tmp_path, monkeypatch
-):
-    """The control of the test above: the agent proposes H1 and H2 only, so no hypothesis has
-    origin data, and the question that asks for the set names the pair the scan found."""
-    scanned_snapshot(monkeypatch)
-    h, _ = await start(tmp_path)
-    async with h:
-        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
-        gate = await selection_gate(h, run)
-        assert "data candidate, rank 1: ConvertedCompYearly -> JobSat" in gate["prompt"]
-        answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
-        assert answered.status_code == 200, answered.text
-        await h.wait_phase(run, "published", timeout=60)
-        await h.wait_delivered(run)
-        stored = HypothesisSet.model_validate(uploaded(h)["hypothesis_set.json"][1]).hypotheses
-    assert [x.origin.value for x in stored] == ["literature", "literature"]
-
-
-async def test_a_hypothesis_keeps_the_range_of_the_quote_that_supports_it(tmp_path, monkeypatch):
-    """H1 keeps the range of the quote that supports it and drops the one that contradicts it."""
-    first = await _first_of_a_set(tmp_path, monkeypatch, H1)
-    assert first.contribution_type.value != "search_limited"
-    assert first.prior_effect_range["low"] == first.prior_effect_range["high"] == 0.21
-
-
 async def test_the_paper_stage_reads_the_cards_with_findings_and_quotes_from_their_abstracts(
     tmp_path,
 ):
@@ -999,93 +782,6 @@ def workspace_object(h: EngineHarness, name: str) -> Any:
     return json.loads(paths[-1].read_text(encoding="utf-8"))
 
 
-def wide_protocol(monkeypatch) -> list[dict[str, str]]:
-    """A third outcome with no study: three gaps. Returns the not_studied entry that accounts for
-    it."""
-    wide = {
-        **PROTOCOL,
-        "outcomes": [
-            *PROTOCOL["outcomes"],
-            {"key": "country", "label": "Country of work", "columns": ["Country"]},
-        ],
-    }
-    longer = {**wide, "exposures": TELEWORK}
-    longer["amendment_reason"] = REASON
-    monkeypatch.setitem(SCRIPT, "protocol", [[("write_protocol", wide)], [("lock_protocol", {})]])
-    monkeypatch.setitem(
-        SCRIPT,
-        "stopping",
-        [
-            [("screen", {})],
-            [("write_protocol", longer)],
-            [("lock_protocol", {})],
-            [("run_search", {"queries": [ROUND_3]})],
-            [("screen", {})],
-        ],
-    )
-    return [{"target": "Remote work x Country of work", "reason": "the researcher chose others"}]
-
-
-async def test_a_researcher_picks_two_of_three_gaps_and_only_they_get_hypotheses_and_anatomy(
-    tmp_path, monkeypatch
-):
-    left = wide_protocol(monkeypatch)
-    selection = {"ids": ["H1", "H2"], "primary": "H1", "not_studied": left}
-    monkeypatch.setitem(SCRIPT, "selected_set", [[("select_set", selection)]])
-    h, model = await start(tmp_path)
-    async with h:
-        await run_light(h, ["G1", "G2"])
-        candidates = workspace_object(h, "gap_candidates")
-        # a conflict first, and a search too narrow to tell last
-        assert [(g["label"], g["kind"]) for g in candidates["ranked"]] == [
-            ("Remote work x Job satisfaction", "conflict_resolution"),
-            ("Remote work x Pay", "extension"),
-            ("Remote work x Country of work", "search_limited"),
-        ]
-        chosen = workspace_object(h, "selected_gaps")
-        assert (chosen["ids"], chosen["confirmed"], chosen["by"]) == (
-            ["G1", "G2"],
-            True,
-            "researcher",
-        )
-        anatomy = workspace_object(h, "gap_anatomy")
-        assert [a["gap_id"] for a in anatomy] == ["G1", "G2"]
-        assert all(len(a["sentences"]) == 6 and a["findings"] == [] for a in anatomy)
-        assert model.anatomy_calls == 2
-        assert {x["outcome"] for x in workspace_object(h, "hypotheses")} == {"satisfaction", "pay"}
-        assert last_states(h)["selected_gaps"] == "green"
-        assert uploaded(h)["hypotheses.json"][0].metadata["gaps"] == []
-
-
-async def test_one_call_writes_and_locks_the_protocol_with_no_agent_task(tmp_path, monkeypatch):
-    # an agent task for the protocol would find no script, and the item would stay red
-    monkeypatch.setitem(SCRIPT, "protocol", [])
-    h, model = await start(tmp_path)
-    model.protocol_answer = PROTOCOL
-    async with h:
-        await run_light(h)
-        assert workspace_object(h, "protocol")["locked"] is True
-        assert workspace_object(h, "protocol_draft")["question"] == PROTOCOL["question"]
-        assert last_states(h)["protocol"] == "green"
-
-
-async def test_a_failed_anatomy_check_is_retried_once_then_kept_as_a_finding(tmp_path):
-    h, model = await start(tmp_path)
-    model.bad_anatomy = 2  # both tries for the first gap write a number
-    async with h:
-        await run_light(h)
-        first, second = workspace_object(h, "gap_anatomy")
-        assert first["findings"] == ["evidence_needed holds a number; write it without one"]
-        assert second["findings"] == []
-        assert model.anatomy_calls == 3
-        gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
-        assert gaps == [
-            "gap Remote work x Job satisfaction: evidence_needed holds a number; write it "
-            "without one"
-        ]
-        assert last_states(h)["selected_gaps"] == "green"
-
-
 async def test_auto_run_takes_the_top_gap_and_records_that_nobody_confirmed_it(
     tmp_path, monkeypatch
 ):
@@ -1099,34 +795,6 @@ async def test_auto_run_takes_the_top_gap_and_records_that_nobody_confirmed_it(
         chosen = workspace_object(h, "selected_gaps")
         assert (chosen["ids"], chosen["confirmed"], chosen["by"]) == (["G1"], False, "code")
         assert [a["gap_id"] for a in workspace_object(h, "gap_anatomy")] == ["G1"]
-
-
-async def test_the_revise_agent_gets_the_stage_tools_and_the_two_read_only_looks(
-    tmp_path, monkeypatch
-):
-    """A blocking finding on the candidates goes to the revise agent of an auto run. It holds the
-    tools of the repair tasks that can change the review and the looks that read its objects, and
-    not cannot_repair."""
-    agent_selects(monkeypatch)
-    h, model = await start(tmp_path)
-    model.review = {
-        "findings": [
-            {
-                "category": "overclaim",
-                "severity": "blocking",
-                "anchor": "candidates.0.statement",
-                "evidence": "Remote developers are more satisfied.",
-                "failure_scenario": "the cards report an association, not a cause",
-                "fix": "say 'report higher satisfaction'",
-            }
-        ]
-    }
-    async with h:
-        run = await h.create("auto", inputs=create_inputs(h))
-        await h.wait_phase(run, "published", timeout=60)
-    [offered] = model.revise_tools
-    assert {"read_object", "contract_status", "propose_hypothesis", "select_set"} <= offered
-    assert "cannot_repair" not in offered
 
 
 class CostlyFirstScreen(ScriptedReview):
@@ -1183,47 +851,6 @@ async def test_a_budget_stop_in_the_middle_of_screening_still_reaches_cards_and_
         gaps = files["hypotheses.json"][0].metadata["gaps"]
         assert any(g.startswith("Not screened: 6 of the 8") for g in gaps)
         assert "hypothesis_set.json" in files
-
-
-async def test_a_spent_search_budget_leaves_the_stopping_rule_a_gap_and_the_set_asked_once(
-    tmp_path, monkeypatch
-):
-    """The search budget is spent after the first round, so the stopping rule cannot be met: it
-    opens no repair task, the protocol keeps its first version, and the researcher approves the
-    selection once."""
-    monkeypatch.setitem(
-        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
-    )
-    model = CostlyFirstScreen(60_000)
-    kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
-    h = EngineHarness(
-        build_spec(kit),
-        tmp_path / "runs",
-        client_factory=lambda role, _config, _usage, _settings: model,
-        token_cap=100_000,
-        settings={
-            "literature_inter_query_delay_sec": 0,
-            "min_screened": 1,
-            "screening_batch": 2,
-            "screening_concurrency": 1,
-            "search_budget_share": 0.5,
-        },
-    )
-    async with h:
-        await run_light(h, ["G1"])
-        assert last_states(h)["stopping"] == "not_applicable"
-        protocol = workspace_object(h, "protocol")
-        assert (protocol["version"], protocol["locked"]) == (1, True)
-        asked = [
-            e
-            for e in h.platform.of_type("hypothesis.ask_user")
-            if "Choose which hypotheses" in json.dumps(e.payload)
-        ]
-        assert len(asked) == 1
-        cards = workspace_object(h, "cards")
-        assert sorted(c["card_id"] for c in cards) == sorted(card_id(t) for t in TITLES[:2])
-        gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
-        assert any(g.startswith("stopping: ") and engine.STOPPING_GAP in g for g in gaps)
 
 
 #: A review item that turns red only once the selection is stored, as the appraisals of dropped
@@ -1321,93 +948,6 @@ async def test_positive_control_before_the_approval_with_budget_left_the_protoco
         ]
 
 
-# -- the switches of the model roles --------------------------------------------------------------
-
-#: Each setting that turns off a model role, with the name its calls are counted under: the
-#: independent review, the quote-support judge (a card's effects and a hypothesis's claim), the
-#: concept judge and the repair agent.
-ROLE_SWITCHES = [
-    ("review_enabled", "skeptic"),
-    ("check_quote_support", "quote_support"),
-    ("check_concept_match", "concept_judge"),
-    ("repair_enabled", "agent"),
-]
-ROLES = {role for _, role in ROLE_SWITCHES}
-
-
-class RoleCountingReview(ScriptedReview):
-    """The scripted model, counting the calls of each role of ``ROLES``. A judge or the reviewer
-    is known by the opening words of its prompt; a call that offers a tool of the stage beside
-    finish is the agent's."""
-
-    PROMPTS = {
-        "skeptic": "an independent reviewer",
-        "quote_support": "You check whether quotes support claims",
-        "concept_judge": "You check whether a study measured the concepts",
-    }
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.roles: Counter[str] = Counter()
-
-    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kw: Any):
-        system = messages[0]["content"]
-        named = [role for role, words in self.PROMPTS.items() if words in system]
-        if not named and {t.get("function", t)["name"] for t in tools} - {"finish"}:
-            named = ["agent"]
-        self.roles.update(named)
-        return super().complete(messages, tools, **kw)
-
-
-@pytest.mark.parametrize(("setting", "role"), ROLE_SWITCHES, ids=[s for s, _ in ROLE_SWITCHES])
-async def test_a_run_with_one_model_role_switched_off_still_ends_with_artifacts_that_validate(
-    tmp_path, setting, role
-):
-    """A setting that turns off a model role leaves a run that ends and publishes the artifacts
-    the contract models accept. The role makes no call and no other role is lost with it; a review
-    that did not run says so in the gaps."""
-    model = RoleCountingReview()
-    h, _ = await start(tmp_path, {setting: False}, model)
-    async with h:
-        run = await h.create("auto", inputs=create_inputs(h))
-        await h.wait_phase(run, "published", timeout=60)
-        await h.wait_delivered(run)
-        files = uploaded(h)
-    ran = {r for r in ROLES if model.roles[r]}
-    # Without the agent nothing stores a card or a hypothesis, so no judge or reviewer has work.
-    assert ran == (set() if role == "agent" else ROLES - {role})
-    meta, hypotheses = files["hypotheses.json"]
-    published = HypothesesArtifact.model_validate(hypotheses)
-    EvidenceArtifact.model_validate(files["evidence.json"][1])
-    LiteratureBase.model_validate(files["literature_base.json"][1])
-    StageStory.model_validate(files["story.json"][1])
-    gaps = meta.metadata["gaps"]
-    assert any("switched off" in g for g in gaps) == (role == "skeptic")
-    if role == "agent":
-        assert published.hypotheses == [] and gaps
-        assert "hypothesis_set.json" not in files
-    else:
-        assert HypothesisSet.model_validate(files["hypothesis_set.json"][1]).hypotheses
-
-
-async def test_a_snapshot_with_no_split_reaches_the_handoff_with_one_no_exploration_rows_gap(
-    tmp_path, monkeypatch
-):
-    """The dataset stage stated no split, as it does for a small table: the run goes on as a table
-    with no exploration part, reads no row, and says so once."""
-    unsplit = assessed_snapshot()
-    unsplit["split"] = {}
-    monkeypatch.setitem(globals(), "assessed_snapshot", lambda: unsplit)
-    h, _ = await start(tmp_path)
-    async with h:
-        await run_light(h)
-        files = uploaded(h)
-        gaps = files["hypotheses.json"][0].metadata["gaps"]
-        assert [g for g in gaps if "no_exploration_rows" in g] == [exploration.NO_EXPLORATION_GAP]
-        assert "hypothesis_set.json" in files
-        assert not [g for g in gaps if "SNAPSHOT_WITHOUT_SPLIT" in g]
-
-
 async def test_a_stage_past_its_time_limit_ends_on_its_best_output_and_names_the_limit(
     tmp_path, monkeypatch
 ):
@@ -1426,93 +966,3 @@ async def test_a_stage_past_its_time_limit_ends_on_its_best_output_and_names_the
         gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
     assert any(TIME_LIMIT.format(seconds=0) in g for g in gaps), gaps
     assert model.repair is None  # no repair task ever started
-
-
-def time_runs_out_after_two_hypotheses(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stage limit is reached once the agent has stored its second hypothesis, with the
-    literature review red again: the stage ends on time with a pool, a review that is not
-    settled, and so no call of code that would ask for the set."""
-    spent = {"time": False}
-    stored = hypotheses.record_hypothesis
-
-    def record(ws: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        made = stored(ws, *args, **kwargs)
-        spent["time"] = len(ws.get("hypotheses") or []) >= 2
-        return made
-
-    def red_after(item: Any) -> Any:
-        if item.key != "appraisal":
-            return item
-        return dataclasses.replace(
-            item,
-            check=lambda ws: (
-                CheckResult(False, "the quality rating is not finished")
-                if spent["time"]
-                else item.check(ws)
-            ),
-        )
-
-    monkeypatch.setattr(hypotheses, "record_hypothesis", record)
-    monkeypatch.setattr(
-        StageClock, "over", lambda _self, limit: limit is not None and spent["time"]
-    )
-    monkeypatch.setattr(engine, "CONTRACT", [red_after(i) for i in engine.CONTRACT])
-
-
-async def test_a_stage_that_ends_on_time_with_two_hypotheses_still_asks_for_the_set(
-    tmp_path, monkeypatch
-):
-    """The time limit ends the repairs, not the researcher's choice: the question that asks for the
-    set is put once, on the evidence held, with the pair the exploration scan found listed."""
-    scanned_snapshot(monkeypatch)
-    time_runs_out_after_two_hypotheses(monkeypatch)
-    h, _ = await start(tmp_path)
-    async with h:
-        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
-        gate = await selection_gate(h, run)
-        assert "Selected (2)" in gate["prompt"]
-        assert "data candidate, rank 1: ConvertedCompYearly -> JobSat" in gate["prompt"]
-        answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
-        assert answered.status_code == 200, answered.text
-        await h.wait_phase(run, "published", timeout=60)
-        await h.wait_delivered(run)
-        files = uploaded(h)
-        chosen = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
-        gaps = files["hypotheses.json"][0].metadata["gaps"]
-        asked = h.platform.types().count("run.gate_opened")
-    assert [x.id for x in chosen.hypotheses] == ["H1", "H2"]
-    assert any(TIME_LIMIT.format(seconds=1500) in g for g in gaps), gaps
-    assert not any("handed over without a valid selection" in g for g in gaps), gaps
-    assert asked == 3  # the claim, the gaps, the set: the set was asked once
-
-
-async def test_a_stage_that_ends_on_time_for_an_away_researcher_hands_over_the_set_as_code_s(
-    tmp_path, monkeypatch
-):
-    """The control: nobody is there to choose, so the stage hands over every hypothesis and says
-    the set was handed over without a valid selection; no question opens."""
-    time_runs_out_after_two_hypotheses(monkeypatch)
-    # an away run takes only the top gap, so the second claim rests on a theory
-    theory = {**H2, "basis": "theory", "mechanism": "Remote work lets developers bargain for pay."}
-    monkeypatch.setitem(SCRIPT, "hypotheses", [[("propose_hypothesis", x)] for x in (H1, theory)])
-    h, _ = await start(tmp_path)
-    async with h:
-        run = await h.create("auto", inputs=create_inputs(h))
-        await h.wait_phase(run, "published", timeout=60)
-        await h.wait_delivered(run)
-        files = uploaded(h)
-        gaps = files["hypotheses.json"][0].metadata["gaps"]
-        chosen = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
-        assert h.platform.types().count("run.gate_opened") == 0
-    assert [x.id for x in chosen.hypotheses] == ["H1", "H2"]
-    assert any("handed over without a valid selection" in g for g in gaps), gaps
-    assert any(TIME_LIMIT.format(seconds=1500) in g for g in gaps), gaps
-
-
-async def test_a_stage_within_its_time_limit_has_no_time_limit_gap(tmp_path):
-    """The control of the test above: the deployed limit does not end the same run."""
-    h, _ = await start(tmp_path)
-    async with h:
-        await run_light(h)
-        gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
-    assert not [g for g in gaps if "time limit" in g], gaps

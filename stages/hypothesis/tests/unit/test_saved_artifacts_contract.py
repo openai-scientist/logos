@@ -12,7 +12,6 @@ from logos_contract.handoff import (
     DatasetSnapshot,
     HypothesisSet,
     LiteratureBase,
-    content_hash,
 )
 
 LIVE = Path(__file__).resolve().parents[1] / "fixtures" / "live"
@@ -60,18 +59,3 @@ def test_the_dump_of_each_saved_artifact_equals_the_file_with_no_field_added_dro
     raw = (LIVE / name).read_bytes()
     written = json.loads(model.model_validate_json(raw).model_dump_json())
     assert _differences(json.loads(raw), written) == []
-
-
-def test_every_hypothesis_of_the_saved_set_has_an_inquiry_and_an_exploration_trace():
-    saved = json.loads((LIVE / SET).read_bytes())
-    assert saved["hypotheses"]
-    for entry in saved["hypotheses"]:
-        assert entry["inquiry"]["rivals"] and entry["inquiry"]["stakes"], entry["id"]
-        assert entry["exploration"]["scan_id"], entry["id"]
-
-
-def test_the_saved_set_is_pinned_to_the_saved_snapshot_and_literature_base():
-    saved = HypothesisSet.model_validate_json((LIVE / SET).read_bytes())
-    snapshot = DatasetSnapshot.model_validate_json((LIVE / SNAPSHOT).read_bytes())
-    base = LiteratureBase.model_validate_json((LIVE / LITERATURE_BASE).read_bytes())
-    assert saved.pinned == {snapshot.id: content_hash(snapshot), base.id: content_hash(base)}

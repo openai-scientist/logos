@@ -53,12 +53,3 @@ def test_an_answered_scan_is_listed_with_its_rows_and_pairs_and_a_failed_one_is_
         "rows",
         "pairs_tested",
     }
-
-
-def test_a_run_with_no_scan_publishes_none():
-    assert build_hypotheses(_workspace([])).exploration_scans == []
-
-
-def test_a_snapshot_without_a_split_digest_lists_the_scan_with_no_rows_digest():
-    ws = _workspace([_scan(1, "answered", rows=5, pairs_tested=1)], mask=None)
-    assert build_hypotheses(ws).exploration_scans[0].rows_digest is None

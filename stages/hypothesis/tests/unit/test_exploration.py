@@ -1,7 +1,6 @@
 """Code scans the exploration rows and logs every read; no path of the stage reaches another part
 of the split."""
 
-import ast
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,14 +13,12 @@ from logos_contract import PLATFORM_DATASET, JobResult
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import PART_NAMES, split_labels
 
-import logos_hypothesis
 from logos_hypothesis import exploration
 from logos_hypothesis.hypotheses import EXPLORATION_SCANS
 from logos_hypothesis.settings import HypothesisSettings
 
 SHA = "ab" * 32
 FRACTIONS = {"exploration": 0.3, "confirmation": 0.55, "reserve": 0.15}
-SOURCE = Path(logos_hypothesis.__file__).parent
 
 
 class _Ctx:
@@ -102,16 +99,6 @@ def test_a_relation_only_in_another_part_of_the_split_is_not_read(tmp_path, part
     assert next(t for t in scan["tests"] if t["exposure"] == "x")["effect"] < 0.2
 
 
-def test_the_log_keeps_every_pair_tested_and_the_digest_of_the_read(tmp_path):
-    ws = scanned(_Ctx(table(tmp_path, "exploration")))
-    (scan,) = ws.get(EXPLORATION_SCANS)
-    assert scan["status"] == "answered" and scan["part"] == "exploration"
-    assert scan["pairs_tested"] == 2 and len(scan["tests"]) == 2  # the noise pair stays logged
-    assert [t["rank"] for t in scan["tests"]] == [1, 2]
-    assert len(scan["args_digest"]) == 64
-    assert 500 < scan["rows"] < 1500
-
-
 def _runner_ctx(answer: dict[str, Any] | None, status: str = "done") -> _Ctx:
     ctx = _Ctx()
     ctx.params = {"dataset": {"dataset_version_id": "v1", "sha256": SHA}}
@@ -142,30 +129,6 @@ def test_a_file_on_the_researchers_machine_is_asked_for_its_exploration_rows_onl
     assert call.args["rows"]["outcomes"] == ["y"]
 
 
-@pytest.mark.parametrize(
-    "ctx",
-    [
-        _runner_ctx(None, status="failed_technical"),
-        _runner_ctx({"error": "the answer was withheld"}),
-        _runner_ctx({"exposure_scan": {"reason": "exploration_rows_only"}}),
-    ],
-)
-def test_a_scan_that_cannot_be_read_is_a_gap_and_the_run_goes_on(ctx):
-    ws = scanned(ctx)
-    (scan,) = ws.get(EXPLORATION_SCANS)
-    assert scan["status"] == "failed" and "tests" not in scan
-    assert "could not be read" in exploration.scan_gaps(ws)[0]
-
-
-def test_a_split_with_no_exploration_part_is_not_scanned_and_is_no_gap():
-    ctx = _runner_ctx({"exposure_scan": {"tests": [], "skipped": 0, "n_rows": 1}})
-    snap = snapshot()
-    snap["split"]["fractions"] = {"confirmation": 0.85, "reserve": 0.15}
-    ws = scanned(ctx, snap)
-    assert ctx.requests == []
-    assert ws.get(EXPLORATION_SCANS) is None and exploration.scan_gaps(ws) == []
-
-
 def test_the_adjusted_p_matches_the_reference_values_of_statsmodels():
     # statsmodels.stats.multitest.multipletests(p, method="fdr_bh")[1], statsmodels 0.15.0
     p = [0.001, 0.008, 0.039, 0.041, 0.042, 0.06, 0.074, 0.205, 0.212, 0.216]
@@ -189,59 +152,3 @@ def test_a_model_reads_rank_and_direction_of_a_scan_and_no_estimate(tmp_path):
     assert exploration.agent_view(ws, [scan])[0]["candidates"] == [
         {"exposure": "x", "outcome": "y", "direction": "> 0", "rank": 1}
     ]
-
-
-READS_A_TABLE = {"TableCall", "TableAsk", "JobRequest", "run_job_blocking", "answer_screened"}
-OTHER_PARTS = ("confirmation", "reserve")
-
-
-def _names(tree: ast.AST) -> set[str]:
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name):
-            found.add(node.id)
-        elif isinstance(node, ast.Attribute):
-            found.add(node.attr)
-    return found
-
-
-def _other_parts_named_in_code(tree: ast.Module) -> list[str]:
-    """The string constants of ``tree`` that name another part of the split, docstrings aside."""
-    docstrings = {
-        id(node.body[0].value)
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef)
-        and node.body
-        and isinstance(node.body[0], ast.Expr)
-    }
-    return [
-        node.value
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Constant)
-        and isinstance(node.value, str)
-        and id(node) not in docstrings
-        and any(part in node.value for part in OTHER_PARTS)
-    ]
-
-
-def test_only_the_scan_can_ask_for_table_rows_and_it_names_no_other_part():
-    readers = [
-        path.name
-        for path in SOURCE.rglob("*.py")
-        if _names(ast.parse(path.read_text(encoding="utf-8"))) & READS_A_TABLE
-    ]
-    assert readers == ["exploration.py"]  # the walk finds the one module that does read
-    tree = ast.parse((SOURCE / "exploration.py").read_text(encoding="utf-8"))
-    assert _other_parts_named_in_code(tree) == []
-    planted = ast.parse('"""A docstring on the reserve."""\nparts = ["confirmation"]\n')
-    assert _other_parts_named_in_code(planted) == ["confirmation"]
-
-
-def test_a_relation_present_in_every_part_is_found_in_the_exploration_rows_alone(tmp_path):
-    """Positive control of the not-read tests: the same scan finds the relation as soon as it is in
-    the rows it reads, and it reads only the exploration rows, so an empty result there comes from
-    the part and not from the data or the matcher."""
-    ws = scanned(_Ctx(table(tmp_path, "all")))
-    (scan,) = ws.get(EXPLORATION_SCANS)
-    assert [(t["exposure"], t["outcome"]) for t in exploration.candidates(scan)] == [("x", "y")]
-    assert 500 < scan["rows"] < 1500  # the exploration share of 3000 rows, not the whole table

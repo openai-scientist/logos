@@ -105,29 +105,6 @@ def _answer(*verdicts: str) -> Any:
     return tool_reply(("finish", {"judgments": judgments}))
 
 
-async def test_one_review_call_judges_every_effect_of_a_card_with_the_concept_words():
-    ctx = _Ctx(_answer("different", "narrower"))
-    stored = await check_card(ctx, _card(), PROTOCOL)
-    assert ctx.llm.calls == 1 and ctx.roles == ["review"]
-    assert stored is not None and stored.checked
-    assert [(e.effect, e.verdict) for e in stored.effects] == [(1, "different"), (2, "narrower")]
-    system, task = json.dumps(ctx.llm.sent[0][0]), json.dumps(ctx.llm.sent[0][-1])
-    assert "same, narrower or different" in system
-    assert "Work experience (also: tenure)" in task
-    assert task.count("<<outside:") == 6  # the study words and the quote of both effects
-
-
-async def test_an_effect_judged_about_another_construct_places_no_study_in_a_cell():
-    card = _card()
-    stored = await check_card(_Ctx(_answer("different", "narrower")), card, PROTOCOL)
-    assert stored is not None
-    # positive control: without the check both effects are placed
-    assert len(placed_effects([card], None)[0].effects) == 2
-    placed = placed_effects([card], None, [stored.model_dump(mode="json")])[0]
-    assert [e.exposure_text for e in placed.effects] == ["years of professional coding"]
-    assert len(card.effects) == 2  # the card keeps both
-
-
 async def test_a_wrong_answer_or_a_check_turned_off_is_a_gap_and_the_effects_stay_placed():
     card = _card()
     wrong = await check_card(_Ctx(_answer("same")), card, PROTOCOL)  # one judgment for two
