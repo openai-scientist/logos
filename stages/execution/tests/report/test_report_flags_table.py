@@ -12,6 +12,7 @@ def test_each_flag_costs_its_literal_points_and_sets_its_literal_next_step():
     assert got == {
         "negative_control_associated": (1, True, "revise_plan"),
         "bad_diagnostic": (1, True, "revise_plan"),
+        "scales_disagree": (1, False, "revise_plan"),
         "not_robust": (1, True, "replicate"),
         "permutation_disagrees": (1, False, "replicate"),
         "fallback_used": (0, False, ""),
@@ -22,6 +23,7 @@ def test_each_flag_costs_its_literal_points_and_sets_its_literal_next_step():
     assert [step[:2] for step in flags.NEXT_STEP_FLAGS] == [
         ("negative_control_associated", "revise_plan"),
         ("bad_diagnostic", "revise_plan"),
+        ("scales_disagree", "revise_plan"),
         ("not_robust", "replicate"),
         ("permutation_disagrees", "replicate"),
     ]

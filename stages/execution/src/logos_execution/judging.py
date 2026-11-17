@@ -47,6 +47,7 @@ from logos_execution.report.judge import (
     ADJUSTMENT_DEPENDENT,
     ADJUSTMENT_FLIPS,
     COMPARISON,
+    SCALES_DISAGREE,
     UNCONFIRMED_TIMING,
     adjustment_comparisons,
     adjustment_flip_note,
@@ -61,6 +62,7 @@ from logos_execution.report.judge import (
     next_step_after_flags,
     realised_power,
     same_margin_claim,
+    scale_disagreement,
     sesoi_sensitivity,
     verdict_moves,
     withhold_for_timing,
@@ -382,6 +384,10 @@ def judge_results(
             verdict["adjustment_note"] = note
         elif note := adjustment_move_note(plan, hid, results):
             verdict["adjustment_note"] = note
+        rule = (hypothesis_of(plan, hid) or {}).get("decision_rule") or {}
+        if note := scale_disagreement(rule, results.get(verdict["experiment_id"])):
+            verdict["flags"].append(SCALES_DISAGREE)
+            verdict["scale_note"] = note
         raised[hid] = verdict["flags"]
         next_step_after_flags(verdict)
         next_step_after_failed_musts(verdict, unmet[hid])
@@ -452,9 +458,15 @@ def judge_results(
             ]
             if verdict["experiment_id"] in mains
             else (),
-            flag_reasons={ADJUSTMENT_FLIPS: verdict["adjustment_note"]}
-            if verdict.get("adjustment_note")
-            else None,
+            flag_reasons={
+                flag: verdict[key]
+                for flag, key in (
+                    (ADJUSTMENT_FLIPS, "adjustment_note"),
+                    (SCALES_DISAGREE, "scale_note"),
+                )
+                if verdict.get(key)
+            }
+            or None,
             weaknesses=weaknesses,
         )
         if margin is not None:

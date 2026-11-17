@@ -666,6 +666,60 @@ def _place_words(place: frozenset[str], sesoi: float | None) -> str:
     return f"across {what}"
 
 
+#: The flag for a result whose interval places the effect elsewhere against the margin on the scale
+#: the researcher stated the margin in than on the scale the test reads. Code converted the margin
+#: (percentage points on the share of an event into a log odds ratio at the share), so the verdict
+#: word rests on the conversion; the flag costs a grade point, the headline says both places and
+#: never that the effect reaches the margin, and the verdict word stays the locked table's.
+SCALES_DISAGREE = "scales_disagree"
+#: The unit of a margin stated as a change in the share of an event.
+POINTS = "percentage points"
+
+
+def stated_scale(
+    rule: Mapping[str, Any], result: Mapping[str, Any] | None
+) -> dict[str, Any] | None:
+    """The estimate and the margin on the scale the researcher stated the margin in, in that
+    unit, when code converted it (``sesoi_stated``) and the result has an estimate on that scale:
+    the average marginal effect of the event's probability, for a margin in percentage points.
+    ``{"value", "ci_low", "ci_high", "margin", "said"}``; None otherwise. The average marginal
+    effect has no second computation, so a reader of it is told so."""
+    said, effect = rule.get("sesoi_stated"), (result or {}).get("marginal_effect")
+    if not said or said.get("unit") != POINTS or not effect:
+        return None
+    if any(effect.get(k) is None for k in ("value", "ci_low", "ci_high")):
+        return None
+    return {
+        **{k: 100 * effect[k] for k in ("value", "ci_low", "ci_high")},
+        "margin": float(said["value"]),
+        "said": f"{said['value']:g} {POINTS} on the share of {said['event']}",
+    }
+
+
+def scale_disagreement(rule: Mapping[str, Any], result: Mapping[str, Any] | None) -> str | None:
+    """The note when the interval of the test's scale and the interval of the researcher's scale
+    place the effect differently against the margin (``margin_place``); None when they agree or
+    when there is no second scale to compare."""
+    estimate, other, sesoi = (result or {}).get("estimate"), stated_scale(rule, result), None
+    if estimate is not None and not metric_mismatch(estimate, rule):
+        sesoi = rule.get("sesoi")
+    if other is None or not sesoi:
+        return None
+    planned, stated = margin_place(estimate, sesoi), margin_place(other, other["margin"])
+    if planned == stated:
+        return None
+    metric = str(estimate["metric"]).replace("_", " ")
+    return (
+        f"On the {metric} scale the test reads, the {CI_LEVEL:.0%} interval "
+        f"[{estimate['ci_low']:.3g}, {estimate['ci_high']:.3g}] lies "
+        f"{_place_words(planned, sesoi)}; on the scale the researcher stated the margin in "
+        f"({other['said']}), the average marginal effect is {other['value']:.3g} points, "
+        f"{CI_LEVEL:.0%} interval [{other['ci_low']:.3g}, {other['ci_high']:.3g}] (computed once), "
+        f"and it lies {_place_words(stated, other['margin'])} points. The two scales disagree "
+        "about the size, so the claim does not say where the effect lies against the margin."
+    )
+
+
 def _compared(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> tuple[Mapping[str, Any], Mapping[str, Any], list[tuple[str, Mapping[str, Any], bool]]] | None:

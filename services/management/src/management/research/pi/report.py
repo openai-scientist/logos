@@ -28,6 +28,7 @@ _FLAG_WORDS = {
     "adjustment_flips": (
         "a comparison set places the effect elsewhere against the margin than the planned set"
     ),
+    "scales_disagree": "the answer about the size depends on the scale the margin is read on",
 }
 
 

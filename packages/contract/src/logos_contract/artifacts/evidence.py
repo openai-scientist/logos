@@ -154,7 +154,8 @@ class EvidenceRecord(ContractModel):
     verdict: Verdict
     reason: str
     # under ``verdict/5`` a failed requirement of an earlier stage sets the step that can meet it
-    # (collect data, revise the plan or replicate) in place of replicate for every kind
+    # (collect data, revise the plan or replicate) in place of replicate for every kind, and a
+    # result whose scales disagree about the margin (``scales_disagree``) revises the plan
     rule_id: Literal["verdict/2", "verdict/3", "verdict/4", "verdict/5"] = "verdict/2"
     flags: list[Flag] = []
     negative_control: NegativeControl | None = None
@@ -166,8 +167,12 @@ class EvidenceRecord(ContractModel):
     grade: Grade
     # under ``grade/4`` observational data is a note that costs no point, and only a program that
     # is not a main program loses the exploratory point; under ``grade/5`` a comparison set costs
-    # a point only when its interval places the effect elsewhere against the margin
-    grade_rule: Literal["grade/1", "grade/2", "grade/3", "grade/4", "grade/5"] = "grade/1"
+    # a point only when its interval places the effect elsewhere against the margin; under
+    # ``grade/6`` so does the scale the researcher stated a converted margin in
+    # (``scales_disagree``)
+    grade_rule: Literal["grade/1", "grade/2", "grade/3", "grade/4", "grade/5", "grade/6"] = (
+        "grade/1"
+    )
     grade_reasons: list[str] = []
     seal_id: str
     spec_sha256: str

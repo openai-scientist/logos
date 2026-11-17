@@ -16,7 +16,7 @@ from typing import Any
 from logos_analysis.registry.core import CI_LEVEL
 
 from logos_execution.report.claims import EMULATION_NOT_HELD, held_claim
-from logos_execution.report.judge import metric_mismatch
+from logos_execution.report.judge import metric_mismatch, scale_disagreement, stated_scale
 from logos_execution.report.rivals import evalue_words, name_of
 
 #: Below this power at the margin, an unsettled result is said to come from too little data.
@@ -81,13 +81,24 @@ def reading(estimate: Mapping[str, Any], program: Mapping[str, Any]) -> str:
     return ""
 
 
-def _numbers(estimate: Mapping[str, Any], program: Mapping[str, Any]) -> str:
+def _numbers(
+    estimate: Mapping[str, Any],
+    program: Mapping[str, Any],
+    stated: Mapping[str, Any] | None = None,
+) -> str:
     said = (
         f"estimate {_num(estimate['value'])}, {CI_LEVEL:.0%} interval "
         f"[{_num(estimate['ci_low'])}, {_num(estimate['ci_high'])}]"
     )
     plain = reading(estimate, program)
-    return f"{said}; read as {plain}" if plain else said
+    said = f"{said}; read as {plain}" if plain else said
+    if stated:
+        said += (
+            f"; on the scale of the margin ({stated['said']}), the average marginal effect is "
+            f"{_num(stated['value'])} points, {CI_LEVEL:.0%} interval "
+            f"[{_num(stated['ci_low'])}, {_num(stated['ci_high'])}] (computed once)"
+        )
+    return said
 
 
 def _margin(sesoi: float, estimate: Mapping[str, Any]) -> str:
@@ -122,18 +133,24 @@ def size_of(
     estimate: Mapping[str, Any] | None,
     program: Mapping[str, Any] | None = None,
     thing: str = "effect",
+    result: Mapping[str, Any] | None = None,
 ) -> tuple[str, str]:
     """What the data show about the size against the margin: one of ``SIZES`` and its sentence.
     ``word`` is the verdict; ``rule`` the decision rule of the hypothesis; ``program`` its main
     program, which gives the plain reading of the estimate; ``thing`` the word for what was
-    estimated (``thing_of``)."""
+    estimated (``thing_of``); ``result`` the main result, whose estimate on the scale the
+    researcher stated the margin in (``stated_scale``) is shown too. When the two scales place the
+    effect differently against the margin (``scale_disagreement``), the size is not settled and
+    the sentence says both places."""
     if estimate is None or word == "not_computed":
         return "no_estimate", "No estimate: the program gave no number, so the data say nothing."
-    numbers = _numbers(estimate, program or {})
+    the = f"The {thing}"
+    if word != "contradicted" and (note := scale_disagreement(rule, result)):
+        return "not_settled", f"The data do not settle the size of the {thing}. {note}"
+    numbers = _numbers(estimate, program or {}, stated_scale(rule, result))
     sesoi = rule.get("sesoi")
     if sesoi is not None and metric_mismatch(estimate, rule):
         sesoi = None
-    the = f"The {thing}"
     if word == "contradicted":
         return "opposite", f"{the} runs opposite to the prediction ({numbers})."
     if word in ("trivial", "equivalent") and sesoi is not None:
@@ -212,20 +229,42 @@ def _association_limit(
     )
 
 
+def _margin_moves(verdict: Mapping[str, Any]) -> str:
+    """The verdicts at half and at double the margin that differ from the verdict, in words, from
+    the sensitivity code computed (``sesoi_sensitivity``); empty when the word holds at both."""
+    found = verdict.get("sesoi_sensitivity") or {}
+    if found.get("stable") is not False:
+        return ""
+    word = verdict.get("verdict")
+    moved = [
+        f"at {name} the margin ({_num(found[f'{key}_sesoi'])}) it would be {found[key]}"
+        for key, name in (("half", "half"), ("double", "double"))
+        if found.get(key) not in (None, word) and found.get(f"{key}_sesoi") is not None
+    ]
+    return " and ".join(moved)
+
+
 def strongest_limit(
     verdict: Mapping[str, Any],
     hypothesis: Mapping[str, Any],
     evalue: Mapping[str, Any] | None = None,
 ) -> tuple[str, str]:
     """The single strongest reason to distrust the headline, as a kind and a sentence. The first
-    that holds: the claim is invalid; one computation gave the number, or two disagree; an
-    unsettled result had too little power at the margin (the likeliest reason it is unsettled);
-    earlier runs already saw the claim on these rows; a deviation names the program; otherwise the
-    reason an association stays one."""
+    that holds: the claim is invalid; the verdict word changes at half or at double the margin
+    (the word then rests on where the margin was put); one computation gave the number, or two
+    disagree; an unsettled result had too little power at the margin (the likeliest reason it is
+    unsettled); earlier runs already saw the claim on these rows; a deviation names the program;
+    otherwise the reason an association stays one."""
     assessment = verdict.get("assessment") or {}
     codes: Sequence[str] = assessment.get("codes") or []
     if assessment.get("value") == "invalid":
         return "invalid", f"Not valid: {assessment.get('reason')}."
+    if moved := _margin_moves(verdict):
+        return (
+            "margin_sensitive",
+            f"The verdict rests on the margin: {moved}, so where the margin was put decides the "
+            "word.",
+        )
     if "not_computed" in codes and verdict.get("verdict") != "not_computed":
         return "second_path", f"Not confirmed: {assessment.get('reason')}."
     power = verdict.get("realised_power") or {}
@@ -276,6 +315,7 @@ def headline(
         (result or {}).get("estimate"),
         hypothesis.get("program") or {},
         thing_of(verdict, hypothesis),
+        result,
     )
     limit, why = strongest_limit(verdict, hypothesis, evalue)
     return {"size": size, "limit": limit, "text": f"{said} {why}"}
