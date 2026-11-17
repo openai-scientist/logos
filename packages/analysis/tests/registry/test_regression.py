@@ -323,3 +323,22 @@ def test_a_constant_covariate_is_refused_and_named(name, value):
 def test_a_varying_covariate_is_not_reported_as_constant():
     analysis = _analysis("linear_numeric")
     assert constant_covariates(analysis) == []
+
+
+def test_the_indicator_columns_are_those_get_dummies_gives():
+    from types import SimpleNamespace
+
+    from logos_analysis.registry.regression import _dummies, _ordered_levels
+
+    series = pd.Series(["b", "a", "z", "c", "a"], index=[7, 3, 9, 1, 4])
+    card = SimpleNamespace(levels={"v": ["c", "a", "b"]})  # "z" is not on the card: it comes last
+    built = _dummies(card, "v", series, "cov:v")
+    levels = _ordered_levels(card, "v", series)
+    coded = pd.Categorical(series, categories=levels)
+    expected = pd.get_dummies(coded, prefix="cov:v", prefix_sep="=", dtype=float)
+    expected.index = series.index
+    pd.testing.assert_frame_equal(built, expected.iloc[:, 1:])
+    assert list(built.columns) == ["cov:v=a", "cov:v=b", "cov:v=z"]
+    # positive control: another card order gives other columns, so the comparison can fail
+    other = _dummies(SimpleNamespace(levels={"v": ["a", "b", "c"]}), "v", series, "cov:v")
+    assert list(other.columns) != list(built.columns)
