@@ -535,6 +535,74 @@ def test_a_changed_row_count_is_a_mismatch(tmp_path, world):
     assert code == 1
 
 
+def _pipeline_n_used(world: dict[str, Any], prog: dict[str, Any], tmp_path: Path) -> int:
+    """The rows the execution stage's confirmation computation uses for ``prog``: the table read
+    as the stage reads it, the split it draws, the twin card of the plan's release."""
+    from types import SimpleNamespace
+
+    from logos_analysis.twin import twin_card
+    from logos_contract.artifacts import IndexedExperiment
+    from logos_execution.data.results import program_result
+    from logos_execution.data.tables import load_primary, part_rows
+    from logos_tables.relations import relations
+    from logos_tables.split import split_labels
+
+    csv = tmp_path / "table.csv"
+    csv.write_bytes(world["raw"])
+    no_recipe = SimpleNamespace(
+        cleaning_recipe=world["snapshot"]["cleaning_recipe"], data_checks=[]
+    )
+    frame = load_primary(csv, "table.csv", no_recipe)
+    sha = world["snapshot"]["sources"][0]["sha256"]
+    labels = split_labels(len(frame), sha, world["snapshot"]["split"]["fractions"], None, frame)
+    measures = {"Sat": "scale", "Exp": "scale", "Pay": "scale"}
+    dictionary = [{"column": c, "measure": measures.get(c, "nominal")} for c in frame.columns]
+    card = twin_card(relations(frame, release_args()), dictionary, MIN_CELL)
+    indexed = IndexedExperiment.model_validate(
+        {**prog, "baselines": [], "metrics": [], "plan_section": "main"}
+    )
+    result = program_result(indexed, card, frame, part_rows(labels, "confirmation"), 1, 19)
+    assert result["not_computed"] is None
+    return int(result["n_used"])
+
+
+def _recomputed_n_used(report: dict[str, Any], experiment_id: str) -> int:
+    entry = next(p for p in report["programs"] if p["experiment_id"] == experiment_id)
+    return next(f["recomputed"] for f in entry["fields"] if f["field"] == "n_used")
+
+
+def test_a_levels_filter_on_another_column_reaches_both_computations_with_the_same_rows(
+    tmp_path, world
+):
+    """The population of H3 names Emp (a column that is neither its exposure nor its outcome) at
+    one level. The execution stage and the second path keep the same rows under that filter."""
+    prog = next(p for p in PROGRAMS if p["experiment_id"] == "H3-main")
+    assert {"variable": "Emp", "levels": ["Employed"], "min": None, "max": None} in prog[
+        "population"
+    ]
+    (tmp_path / "pipeline").mkdir()
+    filtered = _pipeline_n_used(world, prog, tmp_path / "pipeline")
+    _, report = execute(tmp_path, world)
+    assert status_of(report, "H3-main") == "match"
+    assert (
+        filtered == _recomputed_n_used(report, "H3-main") == record_of(world, "H3-main")["n_used"]
+    )
+    # Positive control: without the Emp filter both paths keep the students too, alike, and the
+    # published count of the filtered program no longer matches.
+    wide = copy.deepcopy(world)
+    hypothesis = next(h for h in wide["plan"]["hypotheses"] if h["id"] == "H3")
+    hypothesis["program"]["population"] = [
+        r for r in hypothesis["program"]["population"] if r["variable"] != "Emp"
+    ]
+    (tmp_path / "wide").mkdir()
+    (tmp_path / "wide" / "pipeline").mkdir()
+    unfiltered = _pipeline_n_used(wide, hypothesis["program"], tmp_path / "wide" / "pipeline")
+    _, wide_report = execute(tmp_path / "wide", wide)
+    assert unfiltered > filtered
+    assert _recomputed_n_used(wide_report, "H3-main") == unfiltered
+    assert status_of(wide_report, "H3-main") == "mismatch"
+
+
 def expected_with_site(frame):
     """A logistic fit adjusted for Site, on the rows of the sites that hold both outcome levels."""
     d = frame.dropna(subset=["Exp"])
