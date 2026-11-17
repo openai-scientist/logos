@@ -37,8 +37,9 @@ async def test_create_read_rename_test_and_delete(harness: Harness) -> None:
         assert response.status_code == 201, response.text
         created = response.json()["data"]
         assert created["name"] == "Warehouse"
-        assert created["kind"] == "postgres"
+        assert created["kind"] == "database"
         assert created["config"] == {
+            "engine": "postgres",
             "host": "db.example.com",
             "port": 5432,
             "database": "analytics",
@@ -117,9 +118,10 @@ async def test_create_read_rename_test_and_delete(harness: Harness) -> None:
     ]
     failed = next(event for event in events if event.action == "connection.test_failed")
     assert failed.details == {
-        "kind": "postgres",
+        "kind": "database",
         "host": "db.example.com",
         "port": 5432,
+        "engine": "postgres",
         "reason": "auth_failed",
     }
     assert SECRET not in json.dumps([event.details for event in every_event])
@@ -146,7 +148,13 @@ async def test_a_failed_first_test_saves_nothing_but_is_audited(harness: Harness
 
     failures = await audit_events(harness, "connection.test_failed")
     assert [event.details for event in failures] == [
-        {"kind": "postgres", "host": "db.example.com", "port": 5432, "reason": "auth_failed"}
+        {
+            "kind": "database",
+            "host": "db.example.com",
+            "port": 5432,
+            "engine": "postgres",
+            "reason": "auth_failed",
+        }
     ]
     assert str(failures[0].project_id) == project["id"]
     assert await audit_events(harness, "connection.created") == []
@@ -178,6 +186,15 @@ async def test_only_the_name_can_change_and_bodies_are_strict(harness: Harness) 
         bad_bodies = [
             {**connection_body(name="Bad"), "kind": "oracle"},
             {**connection_body(name="Bad"), "dsn": "postgresql://u:p@h/d"},
+            # The port is asked for, never guessed from the engine.
+            {
+                **connection_body(name="Bad"),
+                "config": {
+                    key: value
+                    for key, value in connection_body()["config"].items()
+                    if key != "port"
+                },
+            },
             connection_body(name="Bad", port=0),
             connection_body(name="Bad", port=70000),
             connection_body(name="Bad", ssl="prefer"),
@@ -398,7 +415,7 @@ async def test_text_pasted_into_the_host_is_refused_and_never_recorded(harness: 
         assert response.json()["error"]["code"] == "VALIDATION_ERROR"
         # The kind is part of the path, as the type of a source is in a preview or an import.
         assert [detail["field"] for detail in response.json()["error"]["details"]] == [
-            "body.postgres.config.host"
+            "body.database.config.host"
         ]
         assert SECRET not in response.text
         assert harness.connectors.tests_started == 0
@@ -516,19 +533,22 @@ async def test_internal_hosts_are_refused_by_the_real_connector_factory(harness:
 
 
 @pytest.mark.asyncio
-async def test_a_mysql_connection_is_created_with_its_own_defaults(harness: Harness) -> None:
+async def test_a_connection_whose_engine_is_mysql_is_created_and_built_as_a_database(
+    harness: Harness,
+) -> None:
     async with harness.client() as client:
         session = await login(harness, client, uid="owner", email="owner@example.com")
         project = await create_project(client, session)
         base = f"{PROJECTS}/{project['id']}/connections"
         headers = mutation_headers(session["csrf_token"])
-        body = {**connection_body(name="Rfam"), "kind": "mysql"}
+        body = connection_body(name="Rfam", engine="mysql", port=3306)
 
         response = await client.post(base, json=body, headers=headers)
         assert response.status_code == 201, response.text
         created = response.json()["data"]
-        assert created["kind"] == "mysql"
+        assert created["kind"] == "database"
         assert created["config"] == {
+            "engine": "mysql",
             "host": "db.example.com",
             "port": 3306,
             "database": "analytics",
@@ -537,7 +557,8 @@ async def test_a_mysql_connection_is_created_with_its_own_defaults(harness: Harn
         }
         assert SECRET not in response.text
         built = harness.connectors.built[-1]
-        assert (built["kind"], built["secret"]) == ("mysql", {"password": SECRET})
+        assert (built["kind"], built["secret"]) == ("database", {"password": SECRET})
+        assert built["config"]["engine"] == "mysql"
 
         # A public server may have no password at all, but there is always a database.
         open_to_all = {
@@ -575,12 +596,18 @@ async def test_the_real_factory_guards_and_builds_a_mysql_connection(harness: Ha
         return {"internal.example.com": ["10.0.0.5"], "db.example.com": ["93.184.216.34"]}[host]
 
     factory = build_connector_factory(harness.settings, resolver)
-    config = {"host": "internal.example.com", "port": 3306, "database": "d", "username": "u"}
+    config = {
+        "engine": "mysql",
+        "host": "internal.example.com",
+        "port": 3306,
+        "database": "d",
+        "username": "u",
+    }
     with pytest.raises(ConnectorError) as raised:
-        await factory("mysql", config, {"password": ""})
+        await factory("database", config, {"password": ""})
     assert raised.value.reason == "host_not_allowed"
 
-    connector = await factory("mysql", {**config, "host": "db.example.com"}, {"password": ""})
+    connector = await factory("database", {**config, "host": "db.example.com"}, {"password": ""})
     assert type(connector).__name__ == "MysqlConnector"
     # The app keeps one set of threads for every blocking driver, apart from the default ones.
     assert harness.app.state.connector_executor._max_workers == (
@@ -775,8 +802,14 @@ async def test_a_source_is_connected_once_and_a_broken_one_takes_new_credentials
         assert theirs.json()["data"]["id"] == connection_id
         assert harness.connectors.tests_started == tests_before
 
-        # Another port, database or user is another source.
-        for change in ({"port": 6543}, {"database": "other"}, {"username": "writer"}):
+        # Another port, database, user or engine is another source: one host can serve both
+        # engines, so the same address under a different engine is not the same data.
+        for change in (
+            {"port": 6543},
+            {"database": "other"},
+            {"username": "writer"},
+            {"engine": "mysql"},
+        ):
             other = await create_connection(
                 client, session, project["id"], name=f"Other {list(change)[0]}", **change
             )
@@ -802,9 +835,14 @@ async def test_a_source_is_connected_once_and_a_broken_one_takes_new_credentials
 
     async with harness.factory() as db:
         rows = list(await db.scalars(select(DataConnection)))
-    assert len(rows) == 4
+    assert len(rows) == 5
     (row,) = [row for row in rows if str(row.id) == connection_id]
     assert row.name == "Warehouse"
     assert SecretBox(CONNECTION_KEY).open(row.secret_ciphertext) == {"password": "a-new-password"}
     (event,) = await audit_events(harness, "connection.reauthorized")
-    assert event.details == {"kind": "postgres", "host": "db.example.com", "port": 5432}
+    assert event.details == {
+        "kind": "database",
+        "host": "db.example.com",
+        "port": 5432,
+        "engine": "postgres",
+    }

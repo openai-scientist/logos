@@ -39,9 +39,11 @@ SECRET = "s3cret-pass-w0rd"
 def connection_body(name: str = "Warehouse", **config: object) -> dict:
     return {
         "name": name,
-        "kind": "postgres",
+        "kind": "database",
         "config": {
+            "engine": "postgres",
             "host": "db.example.com",
+            "port": 5432,
             "database": "analytics",
             "username": "reader",
             **config,

@@ -1,0 +1,57 @@
+{
+  "$id": "urn:research-contract:SourceKind",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One entry of the source registry: what the core knows about a kind of source before it\ntalks to one.",
+  "properties": {
+    "checksum": {
+      "enum": [
+        "sha256",
+        "md5",
+        "none"
+      ],
+      "title": "Checksum",
+      "type": "string"
+    },
+    "family": {
+      "enum": [
+        "repository",
+        "file_storage",
+        "database",
+        "api",
+        "time_series",
+        "mcp"
+      ],
+      "title": "Family",
+      "type": "string"
+    },
+    "key": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "needs_credential": {
+      "title": "Needs Credential",
+      "type": "boolean"
+    },
+    "runs_on": {
+      "enum": [
+        "platform",
+        "node",
+        "both"
+      ],
+      "title": "Runs On",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "family",
+    "runs_on",
+    "needs_credential",
+    "checksum"
+  ],
+  "title": "SourceKind",
+  "type": "object"
+}

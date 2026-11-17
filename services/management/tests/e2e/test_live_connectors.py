@@ -70,8 +70,9 @@ needs_google_client = pytest.mark.skipif(
 
 RNACENTRAL = {
     "name": "RNAcentral",
-    "kind": "postgres",
+    "kind": "database",
     "config": {
+        "engine": "postgres",
         "host": "hh-pgsql-public.ebi.ac.uk",
         "port": 5432,
         "database": "pfmegrnargs",
@@ -82,8 +83,9 @@ RNACENTRAL = {
 }
 RFAM = {
     "name": "Rfam",
-    "kind": "mysql",
+    "kind": "database",
     "config": {
+        "engine": "mysql",
         "host": "mysql-rfam-public.ebi.ac.uk",
         "port": 4497,
         "database": "Rfam",

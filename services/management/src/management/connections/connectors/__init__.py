@@ -118,7 +118,8 @@ class _DefaultConnectorFactory:
                 )
         except TimeoutError:
             raise ConnectorError("timeout") from None
-        if kind == "postgres":
+        engine = config.get("engine")
+        if engine == "postgres":
             return PostgresConnector(
                 host,
                 config,
@@ -126,7 +127,7 @@ class _DefaultConnectorFactory:
                 connect_timeout=self._settings.connection_connect_timeout_seconds,
                 query_timeout=self._settings.connection_query_timeout_seconds,
             )
-        if kind == "mysql":
+        if engine == "mysql":
             return MysqlConnector(
                 host,
                 config,
@@ -158,6 +159,10 @@ class _DefaultConnectorFactory:
             if kind == "prometheus":
                 return PrometheusConnector(http)
             return InfluxConnector(http, config["database"])
+        # A database connection names its engine in its config, so an unknown engine is what
+        # is unsupported here, not the kind.
+        if kind == "database":
+            raise ValueError(f"Unsupported database engine: {config.get('engine')!r}")
         raise ValueError(f"Unsupported connection kind: {kind}")
 
 

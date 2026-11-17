@@ -17,7 +17,7 @@ from .artifacts.dataset import (
 )
 from .base import ContractModel
 
-JobKind = Literal["profile", "table"]
+JobKind = Literal["profile", "table", "describe"]
 JobStatus = Literal["done", "not_computed", "snapshot_changed", "failed_technical"]
 NotComputed = Literal[
     "missing_variable",

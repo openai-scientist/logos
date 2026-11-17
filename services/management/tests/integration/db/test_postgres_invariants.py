@@ -745,8 +745,9 @@ async def test_a_real_table_is_imported_and_a_run_starts_from_it(
             f"{PROJECTS}/{project['id']}/connections",
             json={
                 "name": "Test database",
-                "kind": "postgres",
+                "kind": "database",
                 "config": {
+                    "engine": "postgres",
                     "host": url.host,
                     "port": url.port or 5432,
                     "database": url.database,

@@ -329,7 +329,11 @@ def _import_source(
     details = {
         "connection_id": str(connection_id),
         "connection_name": saved.name,
-        "connection_kind": saved.kind,
+        # A database connection names its engine in its config, and provenance keeps the engine
+        # rather than the kind: which server answered is what a later reader needs to know.
+        "connection_kind": saved.config.get("engine", saved.kind)
+        if saved.kind == "database"
+        else saved.kind,
         # As JSON: the times of a time series are stored as text.
         "source": source.model_dump(mode="json", by_alias=True),
         "fetched_at": fetched_at.isoformat().replace("+00:00", "Z"),
@@ -356,17 +360,18 @@ async def _import_csv(
     version_id = uuid4()
     key = storage_key(project_id, dataset_id, version_id)
     fetched_at = datetime.now(UTC)
+    filename = _import_filename(body.source)
     handle = await _fetch_csv(
         request, db, gate, factory, project_id, principal, body.connection_id, saved, body.source
     )
     with handle:
         summary, stored = await store_csv(handle, store, key)
-        digest = await content_hash_of(handle, ".csv")
+        digest = await content_hash_of(handle, filename)
     details, audit = _import_source(body.connection_id, saved, body.source, fetched_at)
     return StoredCsv(
         version_id,
         key,
-        _import_filename(body.source),
+        filename,
         summary,
         stored,
         source_type="connection",

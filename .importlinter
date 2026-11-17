@@ -12,6 +12,8 @@ root_packages =
     logos_engine
     logos_tables
     logos_analysis
+    logos_discovery
+    logos_connectors
 
 [importlinter:contract:projects-independent]
 name = Services and stages never import each other (they talk over HTTP)
@@ -60,6 +62,35 @@ forbidden_modules =
     logos_hypothesis
     logos_experiment_design
     logos_dataset
+    logos_oversight
+    logos_engine
+
+; Discovery runs inside the dataset stage engine, so it may import the engine skeleton; the
+; connector core must reach no further than the contract.
+[importlinter:contract:discovery-is-a-leaf]
+name = The discovery package imports no service or stage
+type = forbidden
+source_modules =
+    logos_discovery
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_dataset
+    logos_writing
+    logos_oversight
+
+[importlinter:contract:connectors-is-a-leaf]
+name = The connector core imports no service, stage or engine skeleton
+type = forbidden
+source_modules =
+    logos_connectors
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_dataset
+    logos_writing
     logos_oversight
     logos_engine
 
