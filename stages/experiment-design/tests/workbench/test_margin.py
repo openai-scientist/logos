@@ -155,3 +155,21 @@ def test_a_design_measured_once_is_not_measured_again_and_a_changed_one_is(tmp_p
         build._power_diagnosis(ctx, ws, "H1")
         assert calls == ["H1"] and ws.get("diagnosis")["H1"]["sesoi"] == 0.7
         assert len([k for k, _ in ctx.events if k == build.PROGRESS]) == 2 * len(said)
+
+
+def test_the_workbench_lock_question_says_a_diagnosis_stopped_at_its_time_cap(tmp_path):
+    from logos_experiment_design.tools.lock import workbench_question_words
+
+    ctx, ws, _ = _built(tmp_path)
+    ctx.reply = ("researcher", OTHER_OPTION.id, "0.5")
+    assert world.call(ctx, ws, "ask_margin", hypothesis_id="H1")["stated"]
+    said = "stopped at its time cap"
+    # positive control: the diagnosis ran to its end, so no cap is named
+    assert said not in workbench_question_words(ws, "")
+    stored = ws.get("diagnosis")
+    capped = {**stored["H1"], "stopped_by_time_cap": True}
+    ws.put("diagnosis", {**stored, "H1": capped}, state.Actor.code)
+    assert any(
+        line.startswith("H1:") and said in line
+        for line in workbench_question_words(ws, "").splitlines()
+    )

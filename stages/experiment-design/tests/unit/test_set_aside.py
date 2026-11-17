@@ -235,6 +235,25 @@ def test_code_sets_aside_a_hypothesis_whose_finished_test_fails_a_check(diagnose
     assert "did not pass" in aside_lines({"id": "H3", **record})
 
 
+def test_the_lock_question_and_the_plan_say_a_diagnosis_stopped_at_its_time_cap(diagnosed):
+    ctx, ws = diagnosed
+    call(ctx, ws, "run_diagnosis")
+    said = "stopped at its time cap"
+    # positive control: a diagnosis that ran to the end says nothing of a cap
+    assert said not in lock_question_words(ws)
+    assert said not in render_sap(assemble(ws))
+    stored = ws.get("diagnosis")
+    capped = {**stored["H2"], "stopped_by_time_cap": True}
+    capped["power"] = {**capped["power"], "reps": 37}
+    capped["null"] = {**capped["null"], "permutations": 12}
+    put(ws, "diagnosis", {**stored, "H2": capped})
+    words = lock_question_words(ws)
+    line = next(line for line in words.splitlines() if said in line)
+    assert line.lstrip("- ").startswith("H2:")
+    assert "37 of" in line and "12 of" in line and "less certain" in line
+    assert "larger Monte Carlo error" in render_sap(assemble(ws))
+
+
 def test_code_sets_nothing_aside_when_no_hypothesis_would_stay(diagnosed, monkeypatch):
     ctx, ws = diagnosed
     failing(monkeypatch, "H1", "H2", "H3")
