@@ -156,6 +156,30 @@ def test_the_equivalence_p_value_is_adjusted_over_the_hypotheses_with_a_margin()
     assert _verdict_of(plan, [strong, strong]) == ["equivalent", "equivalent"]
 
 
+def test_an_effect_beyond_the_margin_is_adjusted_over_the_family_with_the_other_tests():
+    # 0.1376 with standard error 0.02 lies beyond the margin with a one-sided p of .030: alone it
+    # contradicts no effect; in a family of two its level is .025, so it no longer does.
+    beyond = _estimate(0.1376, 0.02)
+    assert _verdict_of(_plan(1, NO_EFFECT_TOST, "≈ 0"), [beyond]) == ["contradicted"]
+    two = _plan(2, NO_EFFECT_TOST, "≈ 0")
+    assert _verdict_of(two, [beyond, _estimate(0.0, 0.2)]) == ["inconclusive", "inconclusive"]
+    # Positive control: far beyond the margin it stands in the family too.
+    far = _estimate(0.2, 0.02)
+    assert _verdict_of(two, [far, _estimate(0.0, 0.2)]) == ["contradicted", "inconclusive"]
+
+
+def test_a_hypothesis_whose_every_test_rejects_frees_its_share_of_the_level():
+    # The first is clearly trivial: it differs from zero and lies inside the margin, so it holds
+    # no null that can still be true, and the second meets the level of a family of one.
+    near = _estimate(0.08, 0.012)  # equivalence p .0478: trivial alone, not at half the level
+    trivial = _estimate(0.05, 0.005)
+    assert _verdict_of(_plan(2, TOST_TABLE), [trivial, near]) == ["trivial", "trivial"]
+    # Positive control: an effect far beyond the margin still holds its inside null, which cannot
+    # be rejected, so the second stays at half the level.
+    clear = _estimate(0.5, 0.01)
+    assert _verdict_of(_plan(2, TOST_TABLE), [clear, near]) == ["supported", "supported"]
+
+
 def _family_error(count: int, table: list[dict], draws: int = 2400, direction="> 0") -> float:
     """The share of draws in which at least one hypothesis, each with its true effect at the
     margin, is declared equivalent: ``supported`` for a no-effect hypothesis, ``trivial`` or
@@ -192,6 +216,83 @@ def test_the_family_error_test_finds_the_unadjusted_error_when_it_is_there():
     # Positive control: the table that reads the interval at alpha with no adjustment fails the
     # same bound at four hypotheses, so the bound above can fail.
     assert _family_error(4, NO_EFFECT_INTERVAL, direction="≈ 0") > 0.10
+
+
+def _two_family_verdicts(plan: AnalysisPlan, results: dict) -> list[str]:
+    """The rule the judge had before one family: Holm over the p values against no effect, a
+    second Holm over the equivalence p values, and the 90% interval unadjusted for an effect
+    beyond the margin."""
+    from logos_analysis.multiplicity import holm
+    from logos_analysis.verdict import facts, row_index, tost_p_value
+
+    estimates = [results[h["program"]["experiment_id"]]["estimate"] for h in plan.hypotheses]
+    rules = [h["decision_rule"] for h in plan.hypotheses]
+    p_adjusted = holm([e["p_value"] for e in estimates])
+    tost = holm([tost_p_value(e, r) for e, r in zip(estimates, rules, strict=True)])
+    verdicts = []
+    for h, e, p, t in zip(plan.hypotheses, estimates, p_adjusted, tost, strict=True):
+        table = h["interpretation"]
+        verdicts.append(table[row_index(table, facts(e, h["decision_rule"], p < ALPHA, t < ALPHA))])
+    return [row["verdict"] for row in verdicts]
+
+
+#: A true effect just inside the margin.
+JUST_INSIDE = 0.999 * MARGIN
+
+#: Per table, two true effects that make the two kinds of claim false, and the verdicts that are
+#: false at each. A directional hypothesis at zero has no effect to support, contradict or call
+#: trivial, and one at the margin is not inside it. A hypothesis of no effect just inside the
+#: margin does not lie at or beyond it, and one at the margin does not lie inside it.
+MIXED = {
+    "> 0": {
+        0.0: {"supported", "contradicted", "trivial"},
+        MARGIN: {"trivial", "equivalent", "contradicted"},
+    },
+    "≈ 0": {JUST_INSIDE: {"contradicted"}, MARGIN: {"supported"}},
+}
+
+
+def _mixed_family_error(direction: str, rule, draws: int = 2000) -> float:
+    """The share of draws in which any of four hypotheses gets a false verdict, two at each true
+    effect of ``MIXED``, each estimated far more precisely than the margin. The tests that are
+    not true reject at once, so the true ones of both kinds meet at the full level: the worst
+    case of a plan that mixes claims of an effect and claims about the margin."""
+    table = NO_EFFECT_TOST if direction == "≈ 0" else TOST_TABLE
+    plan = _plan(4, table, direction)
+    first, second = MIXED[direction]
+    truths = [first, first, second, second]
+    false = [MIXED[direction][t] for t in truths]
+    rng = np.random.default_rng(20261117)
+    se = MARGIN / 6
+    wrong = 0
+    for _ in range(draws):
+        noise = rng.standard_normal(4)
+        estimates = [
+            _estimate(float(t + se * z), se, df=200) for t, z in zip(truths, noise, strict=True)
+        ]
+        verdicts = rule(plan, _results(plan, estimates))
+        wrong += any(v in f for v, f in zip(verdicts, false, strict=True))
+    return wrong / draws
+
+
+def _one_family_verdicts(plan: AnalysisPlan, results: dict) -> list[str]:
+    return [v["verdict"] for v in judge(plan, results)]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("direction", ["> 0", "≈ 0"])
+def test_a_plan_that_mixes_both_kinds_of_claim_holds_the_familywise_error_at_alpha(direction):
+    assert _mixed_family_error(direction, _one_family_verdicts) <= ALPHA + 0.015
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("direction", ["> 0", "≈ 0"])
+def test_the_family_error_test_finds_two_families_each_held_at_alpha(direction):
+    # Positive control: the rule with a Holm family per kind of test, and the 90% interval
+    # unadjusted for an effect beyond the margin, makes a false claim in about 1 - 0.95 ** 2 =
+    # 0.0975 of the same draws for the directional plan (0.0925 here) and more for the plan of no
+    # effect, whose beyond claims are not adjusted at all (0.121 here), so the bound can fail.
+    assert _mixed_family_error(direction, _two_family_verdicts) > 0.08
 
 
 def test_the_shared_verdict_rule_gives_the_verdict_of_the_judge_for_a_family_of_one():

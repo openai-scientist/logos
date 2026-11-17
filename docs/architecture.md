@@ -835,7 +835,7 @@ repair (a failed lock check or rehearsal) ends the run on its best output with t
 **Outputs**: `evidence_bundle.json` (`execution.bundle/v1`, primary: results, verdicts, grades,
 diagnostics, robustness, deviations, the tried ledger, candidates, figure data per plan slot, the
 replication package, the replicator report, the envelope log and the next step), `records.json`
-(`evidence.records/v1`, rule `verdict/3` and `grade/3`, one record per main program, fork,
+(`evidence.records/v1`, rule `verdict/4` and `grade/3`, one record per main program, fork,
 replication and candidate; the bundle verdict maps onto the record verdict: `contradicted` and
 `equivalent` are `not_supported`, `inconclusive` is `insufficient`, `not_computed` is
 `not_tested`) and `results.md` (besides the results, it teaches the researcher from fixed words

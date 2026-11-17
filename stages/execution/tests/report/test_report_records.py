@@ -47,7 +47,7 @@ def test_records_validate_and_cover_mains_forks_replications_and_candidates():
     ids = [r.analysis_id for r in out.records]
     assert ids == ["H1-main", "H2-main", "H3-main", "H1-fork-1", "H1-validation", "C1", "C2"]
     assert all(r.record_id == f"run-1/{r.analysis_id}" for r in out.records)
-    assert {r.rule_id for r in out.records} == {"verdict/3"}
+    assert {r.rule_id for r in out.records} == {"verdict/4"}
     assert {r.grade_rule for r in out.records} == {"grade/4"}
     assert {r.computed_by for r in out.records} == {"registry"}
     assert {r.seal_id for r in out.records} == {s.lock().id}

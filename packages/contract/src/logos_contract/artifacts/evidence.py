@@ -153,7 +153,7 @@ class EvidenceRecord(ContractModel):
     sesoi: float | None = None
     verdict: Verdict
     reason: str
-    rule_id: Literal["verdict/2", "verdict/3"] = "verdict/2"
+    rule_id: Literal["verdict/2", "verdict/3", "verdict/4"] = "verdict/2"
     flags: list[Flag] = []
     negative_control: NegativeControl | None = None
     diagnostics: list[DiagnosticResult] = []
