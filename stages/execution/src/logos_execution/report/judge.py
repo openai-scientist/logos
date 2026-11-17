@@ -1071,15 +1071,17 @@ def next_step_after_flags(verdict: dict[str, Any]) -> None:
 def next_step_after_failed_musts(verdict: dict[str, Any], failed: Sequence[FailedMust]) -> None:
     """Change ``next_step`` of a main verdict when a requirement of an earlier stage failed.
 
-    Only a ``write_paper`` step changes, to ``replicate``: a step that the flags already changed
-    stays. ``next_step_note`` names the kinds that failed. The verdict word, the statement and
-    the gate do not change, and the run still ends."""
+    Only a ``write_paper`` step changes, to the step that can meet the first failed requirement
+    (``FailedMust.next_step``): a step that the flags already changed stays. ``next_step_note``
+    names the kinds that failed and why the step meets the first. The verdict word, the statement
+    and the gate do not change, and the run still ends."""
     if not failed or verdict.get("next_step") != "write_paper":
         return
     kinds = ", ".join(must.kind for must in failed)
+    step, why = failed[0].next_step()
     verdict["next_step_note"] = (
         f"the table of the hypothesis gives write_paper; the failed requirement {kinds} changes "
-        "it to replicate: the claim rests on a requirement of an earlier stage that was not met, "
-        "so only a new test that meets it can settle the claim"
+        f"it to {step}: the claim rests on a requirement of an earlier stage that was not met, "
+        f"and {why}"
     )
-    verdict["next_step"] = "replicate"
+    verdict["next_step"] = step

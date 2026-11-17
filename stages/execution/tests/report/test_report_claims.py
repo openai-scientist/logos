@@ -336,7 +336,9 @@ def test_a_near_copy_with_both_columns_read_still_fails_the_requirement(monkeypa
     assert found.kind == DATASET_FITNESS and found.reason == EXAM_COPY["text"]
     assert assumption_notes(snapshot, both) == []
     verdict, _ = judged(monkeypatch, snapshot, {"program": both["program"]})
-    assert verdict["next_step"] == "replicate"
+    # the plan can repair the column or read another, so the step revises the plan
+    assert verdict["next_step"] == "revise_plan"
+    assert "an anomaly of a column the hypothesis reads" in verdict["next_step_note"]
 
 
 def test_an_assumed_measure_is_a_note_and_fails_no_requirement():
@@ -356,6 +358,17 @@ def test_all_kinds_together_are_one_failure_each():
     assert len(failed_musts(UNFIT, item(**both))) == len(KINDS)
 
 
+#: The step that can meet each failed requirement: other rows, another plan, or unseen rows.
+STEPS = {
+    DATASET_FITNESS: "collect_more_data",
+    EMULATION_NOT_HELD: "revise_plan",
+    POPULATION_LIMITED: "collect_more_data",
+    POPULATION_NOT_FILTERED: "revise_plan",
+    PRIOR_KNOWLEDGE_NOT_RECORDED: "replicate",
+    COVARIATE_WAIVED: "revise_plan",
+}
+
+
 @pytest.mark.parametrize("kind", list(KINDS))
 def test_each_kind_lowers_the_grade_and_the_next_step_and_leaves_the_verdict(monkeypatch, kind):
     before, grade_before = judged(monkeypatch)
@@ -365,7 +378,8 @@ def test_each_kind_lowers_the_grade_and_the_next_step_and_leaves_the_verdict(mon
     assert len(grade_after["reasons"]) == len(grade_before["reasons"]) + 1
     assert grade_after["failed_musts"][0]["kind"] == kind
     assert before["next_step"] == "write_paper"
-    assert after["next_step"] == "replicate" and kind in after["next_step_note"]
+    assert after["next_step"] == STEPS[kind] and kind in after["next_step_note"]
+    assert f"changes it to {STEPS[kind]}:" in after["next_step_note"]
     for key in ("verdict", "statement", "gate", "reason", "p", "alpha"):
         assert after[key] == before[key], key
 
@@ -381,6 +395,30 @@ def test_a_step_that_a_flag_changed_stays(monkeypatch):
     verdict, _ = judged(monkeypatch, change["snapshot"], extra={"H1-negative-control": control})
     assert verdict["next_step"] == "revise_plan"
     assert "dataset_fitness" not in verdict["next_step_note"]
+
+
+def test_an_unfiltered_population_sends_the_claim_back_to_choose_its_rows(monkeypatch):
+    # the question names workclass and the plan chose no level: replicating the same plan would
+    # speak for every row again, so the step is to choose the rows
+    change = KINDS[POPULATION_NOT_FILTERED]
+    verdict, _ = judged(monkeypatch, FIT, change["item"])
+    assert verdict["next_step"] == "revise_plan"
+    assert "the next plan chooses its rows" in verdict["next_step_note"]
+    # positive control: when the first failed requirement is one only unseen rows meet, the
+    # step is a replication
+    prior = KINDS[PRIOR_KNOWLEDGE_NOT_RECORDED]
+    assert judged(monkeypatch, FIT, prior["item"])[0]["next_step"] == "replicate"
+
+
+def test_the_first_failed_requirement_sets_the_step_and_the_note_names_them_all():
+    verdict = {"next_step": "write_paper"}
+    failed = [
+        FailedMust(POPULATION_NOT_FILTERED, "experiment_design", "x"),
+        FailedMust(PRIOR_KNOWLEDGE_NOT_RECORDED, "experiment_design", "y"),
+    ]
+    next_step_after_failed_musts(verdict, failed)
+    assert verdict["next_step"] == "revise_plan"
+    assert "population_not_filtered, prior_knowledge_not_recorded" in verdict["next_step_note"]
 
 
 @pytest.mark.parametrize("step", ["collect_more_data", "replicate", "revise_plan"])

@@ -153,7 +153,9 @@ class EvidenceRecord(ContractModel):
     sesoi: float | None = None
     verdict: Verdict
     reason: str
-    rule_id: Literal["verdict/2", "verdict/3", "verdict/4"] = "verdict/2"
+    # under ``verdict/5`` a failed requirement of an earlier stage sets the step that can meet it
+    # (collect data, revise the plan or replicate) in place of replicate for every kind
+    rule_id: Literal["verdict/2", "verdict/3", "verdict/4", "verdict/5"] = "verdict/2"
     flags: list[Flag] = []
     negative_control: NegativeControl | None = None
     diagnostics: list[DiagnosticResult] = []
