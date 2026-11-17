@@ -39,6 +39,7 @@ from logos_experiment_design.tools.decision import (
     _sealed_margin_lines,
     _typed_margin,
 )
+from logos_experiment_design.tools.lock import LOCK_PLAN
 from logos_experiment_design.tools.workbench_rules import MARGIN_RULES, call_of
 from logos_experiment_design.workbench import build, state
 from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping, put
@@ -225,9 +226,18 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
         return observation(found)
     hid = args.hypothesis_id
     stated = (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi")
-    # a margin taken from an earlier answer is asked again: the researcher wants to change it
     if stated is not None and hid not in carried_of(ws, MARGIN):
         return accepted(hypothesis_id=hid, stated=True, note="asked already")
+    # a margin taken from an earlier answer is asked again when the researcher wants to change
+    # it: the lock question shows it and says how, so they say so there, not the agent for them
+    if stated is not None and not ws.researcher_words(LOCK_PLAN):
+        return accepted(
+            hypothesis_id=hid,
+            stated=True,
+            note="the plan uses the researcher's earlier answer and the lock question shows it "
+            "with where it was given; it is asked again once the researcher, at the lock, says "
+            "to change it",
+        )
     if hid in (ws.get(state.MARGIN_NOT_KNOWN) or []):
         return accepted(hypothesis_id=hid, stated=False, note="asked already")
     event = event_share(ctx, ws, hid)

@@ -10,7 +10,7 @@ from logos_engine.harness import bound_workspace
 
 import logos_experiment_design.tools.margin as margin_tool
 from logos_experiment_design.earlier import carried_lines, carried_of
-from logos_experiment_design.tools.lock import plan_words, workbench_question_words
+from logos_experiment_design.tools.lock import LOCK_PLAN, plan_words, workbench_question_words
 from logos_experiment_design.tools.margin import carry_margins, pair_of
 from logos_experiment_design.workbench import state
 from tests.support import world
@@ -81,6 +81,12 @@ def test_a_used_margin_is_asked_again_and_a_new_value_replaces_it(tmp_path):
     ctx, ws = _restarted(tmp_path, _earlier(_given(tmp_path)))
     assert _carry(ctx, ws) == ["H1"]
     ctx.reply = ("researcher", "unknown", "")
+    unasked = world.call(ctx, ws, "ask_margin", hypothesis_id="H1")
+    assert not ctx.asked and unasked["stated"], "the agent alone puts no question answered before"
+    assert "says to change it" in unasked["note"]
+    # the researcher declines the lock and says so (this world keeps no decision log to hold it)
+    said = {LOCK_PLAN: ["change the margin of H1"]}
+    ws.researcher_words = lambda action=None: said.get(action, [])
     result = world.call(ctx, ws, "ask_margin", hypothesis_id="H1")
     assert len(ctx.asked) == 1, "the researcher who wants to change it is asked"
     assert result["stated"] and "earlier answer stays" in result["note"]
