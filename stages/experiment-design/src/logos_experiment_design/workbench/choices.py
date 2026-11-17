@@ -1,0 +1,300 @@
+"""The agent's choices in a workbench run: the design of a hypothesis is code's default plus the
+parts the agent set, each with its reason.
+
+A choice is a record in the workspace (``state.ADJUSTMENT``, ``state.COMPARISON``,
+``state.POPULATION``, ``state.CONTROL``, ``state.FORKS``; the family is ``state.KEY``). Code
+applies each one again on every rebuild of the design, so an answer of the researcher that
+rebuilds it never loses what the agent chose. A choice that does not hold on the design as it now
+stands is not applied and not dropped: the record stays, a gap says why, and the next rebuild on
+which it holds applies it again. The checks are those of the repair mode (``fork_problems``,
+``control_problems``, ``programs.problems``); none is new and none blocks the lock."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from logos_engine.harness import Actor, Workspace
+
+from logos_experiment_design import programs, releases
+from logos_experiment_design.workbench import state
+from logos_experiment_design.workspace import (
+    hypotheses_of,
+    mapping,
+    population_choice,
+    population_rows,
+    put,
+)
+
+#: The words of a program problem that a population filter answers: in a workbench run they are
+#: gaps the agent can close with set_population, not a reason to refuse a design.
+REQUIREMENT_SIGNS = ("the snapshot requires for", "the question map of the snapshot sets")
+#: The record of the plan that names the adjustment the agent set, with the columns it leaves out;
+#: the lock question shows it among the agent's choices.
+ADJUSTMENT_CHOSEN = "adjustment_chosen"
+
+
+def requirement(problem: str) -> bool:
+    return any(sign in problem for sign in REQUIREMENT_SIGNS)
+
+
+def control_choice(ws: Workspace, hid: str) -> dict[str, Any] | None:
+    return (ws.get(state.CONTROL) or {}).get(hid)
+
+
+def fork_choices(ws: Workspace, hid: str) -> dict[str, dict[str, Any]]:
+    return dict((ws.get(state.FORKS) or {}).get(hid) or {})
+
+
+def fork_row(ws: Workspace, hid: str, index: int, overrides: dict[str, Any]) -> dict[str, Any]:
+    """The program of an agent's fork: the main program with the parts the fork changes. A fork's
+    population filters are added to the filters the main program puts on the exposure, because
+    every fork is computed on the main program's groups."""
+    main = dict(mapping(ws, "programs")[hid])
+    exposure = set(main.get("exposure") or [])
+    row = {
+        **main,
+        **{k: v for k, v in overrides.items() if k != "population"},
+        "experiment_id": f"{hid}-fork-{index}",
+        "plan_section": f"Hypothesis {hid} robustness",
+        "role": "exploratory",
+    }
+    if "population" in overrides:
+        on_exposure = [f for f in main.get("population") or [] if f["variable"] in exposure]
+        row["population"] = [*on_exposure, *overrides["population"]]
+    if overrides.get("family", main["family"]) != main["family"]:
+        # a fallback of the main family may name the fork's own family
+        row["fallbacks"] = []
+    return programs.versioned(row)
+
+
+def fork_problem(ws: Workspace, hid: str, name: str, row: dict[str, Any]) -> str | None:
+    """Why the fork ``name`` does not hold on the design as it stands, or None."""
+    from logos_experiment_design.tools.robustness import fork_problems  # noqa: PLC0415
+
+    # the names of the agent's forks are distinct: they are the keys of its record
+    found = fork_problems(ws, hid, [{"name": name, "program": row}])
+    found = [p for p in found if not requirement(p)] + releases.level_problems(ws, hid, row)
+    return found[0] if found else None
+
+
+def control_problem(ws: Workspace, hid: str, control: dict[str, Any]) -> str | None:
+    """Why the negative control the agent chose does not hold on the design as it stands."""
+    from logos_experiment_design.tools.robustness import control_problems  # noqa: PLC0415
+
+    found = control_problems(ws, hid, control)
+    return found[0] if found else None
+
+
+def _control_entry(chosen: dict[str, Any]) -> dict[str, Any]:
+    if "variable" in chosen:
+        return {"variable": chosen["variable"], "reason": chosen["reason"]}
+    return {"none_reason": chosen["none_reason"]}
+
+
+def _drop_choice_gaps(ws: Workspace, hid: str, part: str) -> None:
+    kept = [
+        g
+        for g in state.stored_gaps(ws)
+        if not (g["kind"] == state.CHOICE_NOT_APPLIED and g["field"].startswith(f"{hid}.{part}"))
+    ]
+    if len(kept) != len(state.stored_gaps(ws)):
+        ws.put(state.GAPS, kept, Actor.code)
+
+
+def apply_robustness(ws: Workspace, hid: str) -> None:
+    """Write the robustness entry of ``hid`` from the agent's forks and negative control that
+    hold on its program; code adds its own comparison designs to the plan beside them. A choice
+    that does not hold leaves a gap and stays recorded."""
+    _drop_choice_gaps(ws, hid, "fork.")
+    _drop_choice_gaps(ws, hid, "control")
+    forks = []
+    for index, (name, chosen) in enumerate(sorted(fork_choices(ws, hid).items()), start=1):
+        row = fork_row(ws, hid, index, chosen["overrides"])
+        if why := fork_problem(ws, hid, name, row):
+            state.add_gap(
+                ws,
+                state.CHOICE_NOT_APPLIED,
+                f"{hid}.fork.{name}",
+                f"{hid}: the comparison design '{name}' the agent chose does not hold on the "
+                f"design as it now stands ({why}), so the plan leaves it out; it applies again "
+                "once it holds, and set_fork changes or removes it",
+            )
+            continue
+        forks.append({"name": name, "change": chosen["change"], "program": row})
+    entry: dict[str, Any] = {"forks": forks}
+    if (chosen := control_choice(ws, hid)) is not None:
+        made = _control_entry(chosen)
+        if why := control_problem(ws, hid, made):
+            state.add_gap(
+                ws,
+                state.CHOICE_NOT_APPLIED,
+                f"{hid}.control",
+                f"{hid}: the negative control the agent chose does not hold on the design as it "
+                f"now stands ({why}), so the plan has none; set_negative_control chooses again",
+            )
+        else:
+            entry["negative_control"] = made
+    put(ws, "robustness", {**mapping(ws, "robustness"), hid: entry}, Actor.code)
+
+
+def population_problem(ws: Workspace, hid: str, row: dict[str, Any]) -> str | None:
+    """Why a program with the agent's population filter is not valid, or None."""
+    from logos_experiment_design.workbench.build import program_problems  # noqa: PLC0415
+
+    invalid, _ = program_problems(ws, hid, row)
+    return invalid[0] if invalid else None
+
+
+def not_filtered(ws: Workspace, hid: str) -> list[dict[str, Any]]:
+    """The population the question names that the program of ``hid`` does not filter: each
+    requirement of the question map the researcher approved whose column no filter of the
+    program names. The result then speaks for every row, and the plan says so."""
+    program = mapping(ws, "programs").get(hid)
+    if program is None:
+        return []
+    filtered = {f["variable"] for f in program.get("population") or []}
+    return [
+        {"column": r["column"], "requirement": r["requirement"], "why": "not_filtered"}
+        for r in ws.get("population_requirements") or []
+        if r["column"] not in filtered
+    ]
+
+
+def every_row_words(row: dict[str, Any]) -> str:
+    return (
+        f"the question names {row['requirement']} through {row['column']} and no level of it "
+        "was chosen, so the result speaks for every row of the table"
+    )
+
+
+def _rows_words(rows: dict[str, Any]) -> str:
+    if rows.get("levels"):
+        return f"only {rows['variable']} in {', '.join(map(str, rows['levels']))}"
+    low, high = rows.get("min"), rows.get("max")
+    if low is not None and high is not None:
+        return f"only {rows['variable']} from {low:g} to {high:g}"
+    if low is not None:
+        return f"only {rows['variable']} of at least {low:g}"
+    return f"only {rows['variable']} of at most {high:g}"
+
+
+def _counted(ws: Workspace, hid: str) -> str:
+    counts = population_rows(ws, hid)
+    if counts is None:
+        return "the rows kept are counted when the design runs"
+    read = counts["kept"] + counts["left_out"]
+    return (
+        f"{counts['kept']} of the {read} rows read before the lock kept, "
+        f"{counts['left_out']} left out"
+    )
+
+
+def applied_population(ws: Workspace, hid: str) -> dict[str, Any] | None:
+    """The agent's population filter of ``hid`` when the program holds it."""
+    chosen = population_choice(ws, hid)
+    program = mapping(ws, "programs").get(hid) or {}
+    if chosen is None or not any(
+        _same(chosen["filter"], f) for f in program.get("population") or []
+    ):
+        return None
+    return chosen
+
+
+def _same(one: dict[str, Any], other: dict[str, Any]) -> bool:
+    return (one.get("levels") or []) == (other.get("levels") or []) and all(
+        one.get(k) == other.get(k) for k in ("variable", "min", "max")
+    )
+
+
+def rows_line(ws: Workspace, hid: str) -> str | None:
+    """The rows the result of ``hid`` speaks for, for the plan in the lock question: the agent's
+    filter with the rows it keeps, or every row when the question names a population nobody
+    chose; None when the question names none."""
+    if (chosen := applied_population(ws, hid)) is not None:
+        return (
+            f"  Rows: {_rows_words(chosen['filter'])} ({_counted(ws, hid)}); the agent chose "
+            "them, and its reason is below."
+        )
+    if unmet := not_filtered(ws, hid):
+        said = "; ".join(every_row_words(r) for r in unmet)
+        return f"  Rows: every row. {said[0].upper()}{said[1:]}."
+    return None
+
+
+def choice_lines(ws: Workspace) -> list[str]:
+    """Each choice of the agent that the design applies, with its reason and what it does to the
+    rows or the claim, for the lock question. A researcher's answer and what code decided are
+    not here; a choice that does not hold is a gap."""
+    said = {
+        hid
+        for hid, entry in ((ws.get("comparison") or {}).get("hypotheses") or {}).items()
+        if entry.get("contrast")
+    }
+    lines = []
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        program = mapping(ws, "programs").get(hid)
+        if program is None:
+            continue
+        if (chosen := applied_population(ws, hid)) is not None:
+            lines.append(
+                f"{hid} rows: {_rows_words(chosen['filter'])} ({_counted(ws, hid)}). The result "
+                f"speaks for these rows only. Reason: {chosen['reason']}"
+            )
+        lines += [
+            g["text"]
+            for g in state.gaps_of(ws)
+            if g["kind"] == ADJUSTMENT_CHOSEN and g["field"] == hid
+        ]
+        compared = (ws.get(state.COMPARISON) or {}).get(hid)
+        if compared is not None and hid not in said:
+            reference, group = compared["contrast"]
+            lines.append(
+                f"{hid} comparison: {group} against {reference}, so a positive estimate means "
+                f"{group} is higher. Reason: {compared['reason']}"
+            )
+        entry = mapping(ws, "robustness").get(hid) or {}
+        control = entry.get("negative_control") or {}
+        if "variable" in control:
+            lines.append(
+                f"{hid} negative control: {control['variable']}, which the exposure should not "
+                "change; the same design is run on it, and a relation there warns of bias. "
+                f"Reason: {control['reason']}"
+            )
+        elif control.get("none_reason") and control_choice(ws, hid) is not None:
+            lines.append(f"{hid} no negative control. Reason: {control['none_reason']}")
+        for fork in entry.get("forks") or []:
+            chosen_fork = fork_choices(ws, hid).get(fork["name"]) or {}
+            lines.append(
+                f"{hid} comparison design '{fork['name']}': {fork['change']}. It runs beside the "
+                f"design of the plan and does not change its test. Reason: "
+                f"{chosen_fork.get('reason', '')}"
+            )
+    return lines
+
+
+def _robustness_made(ws: Workspace) -> bool:
+    """Every designed hypothesis has a negative control (or a stated reason for none) or a
+    comparison design of the agent's own."""
+    built = [h["id"] for h in hypotheses_of(ws) if h["id"] in mapping(ws, "programs")]
+    entries = mapping(ws, "robustness")
+    return bool(built) and all(
+        (entries.get(hid) or {}).get("negative_control") or (entries.get(hid) or {}).get("forks")
+        for hid in built
+    )
+
+
+def _tiers_made(ws: Workspace) -> bool:
+    """The covariate set is locked and each current program was rehearsed under it."""
+    from logos_experiment_design.tools.tiers import tiers_pending  # noqa: PLC0415
+
+    return bool(mapping(ws, "programs")) and tiers_pending(ws) is None
+
+
+#: The gaps of a part the agent can make, each with what makes it: the gap is not shown while
+#: that holds, and shows again when a rebuild makes it stale.
+DONE_WHEN: dict[str, Callable[[Workspace], bool]] = {
+    "robustness_not_done": _robustness_made,
+    "tiers_not_done": _tiers_made,
+}

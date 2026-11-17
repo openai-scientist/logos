@@ -63,9 +63,10 @@ def prior_pending(ws: Workspace) -> str | None:
 
 def _store(ws: Workspace, status: str, text: str, reason: str, actor: Actor) -> dict[str, Any]:
     put(ws, KEY, {"status": status, "text": text, "reason": reason}, actor)
-    # a reply that says the researcher looked at the data can take the label of a diagnosed claim
+    # a reply that says the researcher looked at the data can take the label of a diagnosed claim;
+    # a light diagnosis holds no power yet, and the label is settled when the power is measured
     for hid, entry in mapping(ws, "diagnosis").items():
-        if current_diagnosis(ws, hid) is not None:
+        if not entry.get("light") and current_diagnosis(ws, hid) is not None:
             settle_label(ws, hid, entry)
     return {"ok": True, "status": status}
 

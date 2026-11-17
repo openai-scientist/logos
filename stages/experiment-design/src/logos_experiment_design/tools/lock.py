@@ -25,7 +25,7 @@ from logos_experiment_design.tools.premortem import premortem_pending
 from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.tiers import tiers_pending
 from logos_experiment_design.tools.timing import timing_pending
-from logos_experiment_design.workbench import risks
+from logos_experiment_design.workbench import choices, risks
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import (
     diagnosis_alpha,
@@ -53,6 +53,10 @@ class LockArgs(BaseModel):
     )
 
 
+AGENT_CHOICES = (
+    "What the agent chose in this design, each with its reason. These are not your answers: to "
+    "change one, answer no and type which."
+)
 AGENT_READING = (
     "How the agent reads this design, in its own words. Code did not check these sentences; "
     "where they differ from the lines above, the lines above are the plan:"
@@ -274,6 +278,7 @@ def plan_words(ws: Workspace) -> str:
             ],
             *_unit_lines(ws, hid),
             *_break_lines(ws, hid),
+            *([rows] if (rows := choices.rows_line(ws, hid)) else []),
             f"  Smallest effect that matters: {margin}.",
             f"  Tested at level {diagnosis_alpha(ws, hid):.4g}.",
         ]
@@ -432,14 +437,19 @@ def power_lines(ws: Workspace) -> list[str]:
 
 
 def workbench_question_words(ws: Workspace, explanation: str) -> str:
-    """The question of a workbench lock: the design in words, as code reads the plan, then the
-    agent's reading under its own name (a sentence of the agent is not a fact of the plan), the
-    first answers, what was not done before the lock, the risks the reviewer raised, and the
-    request for the teach-back sentence."""
-    gaps = [g["text"] for g in workbench.gaps_of(ws) if g["kind"] != workbench.REVIEW_FINDING_OPEN]
+    """The question of a workbench lock: the design in words, as code reads the plan, then each
+    choice of the agent with its reason, apart from what code decided and what the researcher
+    answered, the hypotheses set aside, the agent's reading under its own name (a sentence of the
+    agent is not a fact of the plan), the first answers, what was not done before the lock, the
+    risks the reviewer raised, and the request for the teach-back sentence."""
+    shown_elsewhere = {workbench.REVIEW_FINDING_OPEN, choices.ADJUSTMENT_CHOSEN}
+    gaps = [g["text"] for g in workbench.gaps_of(ws) if g["kind"] not in shown_elsewhere]
     reading = explanation.strip()
+    chosen = choices.choice_lines(ws)
     parts = [
         plan_words(ws),
+        "\n".join([AGENT_CHOICES, *[f"- {line}" for line in chosen]]) if chosen else "",
+        "\n".join(f"Set aside: {line}" for line in set_aside_words(ws)),
         "\n".join(power_lines(ws)),
         "\n".join([AGENT_READING, reading]) if reading else "",
         "\n".join(carried_lines(ws)),

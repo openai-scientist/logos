@@ -170,6 +170,25 @@ def test_a_not_knowing_holds_the_claim_at_an_association_and_adds_the_fork(timed
     assert any(line["kind"] == "order" for line in entry["code_decided"])
 
 
+def test_the_plan_computes_each_comparison_set_once(timed):
+    from logos_experiment_design import adjustment
+
+    ctx, ws = timed
+    relate(ws)
+    reply(ctx, ws, {ORDER: "unknown", AI_ORDER: "unknown", "AISelect": "unknown"})
+
+    def sets(forks):
+        return [sorted(f["program"].covariates) for f in forks if f.get(adjustment.COMPARISON)]
+
+    # positive control: the wide comparison and the fork of the unconfirmed columns are one set
+    apart = sets([*adjustment.code_forks(ws, "H1"), *timing.timing_forks(ws, "H1")])
+    assert len(apart) > len({tuple(s) for s in apart})
+    planned = sets(timing.code_forks(ws, "H1"))
+    assert len(planned) == len({tuple(s) for s in planned})
+    names = {f["name"] for f in assemble(ws).robustness["H1"]["forks"]}
+    assert "timing_unconfirmed_set" in names and adjustment.WIDE_ADJUSTMENT not in names
+
+
 def test_the_researchers_answer_alone_makes_the_order_true(timed):
     ctx, ws = timed
     relate(ws)

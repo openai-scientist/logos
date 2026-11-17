@@ -50,6 +50,20 @@ ADJUSTMENT = "adjustment_choices"
 #: ``{hypothesis: {"contrast": [reference, compared], "reason": "..."}}``. A reply of the
 #: researcher to ask_comparison comes first.
 COMPARISON = "comparison_choices"
+#: The rows each hypothesis is tested on, when the agent chose them: ``{hypothesis: {"filter":
+#: {"variable": ..., "levels": [...]} or {"variable": ..., "min": ..., "max": ...}, "reason":
+#: "..."}}``.
+POPULATION = "population_choices"  # workspace.population_choice reads it
+#: The negative control the agent chose for each hypothesis: ``{hypothesis: {"variable": ...,
+#: "reason": ...}}``, or ``{"none_reason": ...}`` when it judged that no column can be one.
+CONTROL = "negative_control_choices"
+#: The comparison designs of the agent's own, by hypothesis and name: ``{hypothesis: {name:
+#: {"change": ..., "reason": ..., "overrides": {...}}}}``; the overrides are the parts of the
+#: main program the fork changes (family, covariates, population).
+FORKS = "fork_choices"
+#: A choice of the agent that does not hold on the design as it now stands: the record stays and
+#: applies again once it holds, and the gap says why it does not apply.
+CHOICE_NOT_APPLIED = "choice_not_applied"
 
 
 def note_margin_not_known(ws: Workspace, hid: str) -> None:
@@ -68,24 +82,37 @@ ASKED_SINCE = {"premortem_not_done": "premortem", "forecasts_not_done": "student
 
 def gaps_of(ws: Workspace) -> list[dict[str, Any]]:
     """The gaps of the design as it stands: a part recorded as not done leaves the list once the
-    researcher was asked, because the plan then holds their reply, or that they gave none."""
+    researcher was asked, because the plan then holds their reply, or that they gave none; a part
+    the agent can make leaves it while what it made holds (``choices.DONE_WHEN``), and comes back
+    when a rebuild makes it stale."""
+    from logos_experiment_design.workbench.choices import DONE_WHEN  # noqa: PLC0415
+
     return [
         gap
         for gap in ws.get(GAPS) or []
-        if gap["kind"] not in ASKED_SINCE or ws.get(ASKED_SINCE[gap["kind"]]) is None
+        if (gap["kind"] not in ASKED_SINCE or ws.get(ASKED_SINCE[gap["kind"]]) is None)
+        and not (gap["kind"] in DONE_WHEN and DONE_WHEN[gap["kind"]](ws))
     ]
+
+
+def stored_gaps(ws: Workspace) -> list[dict[str, Any]]:
+    """Every gap recorded, with those that are met for now: a change of the design may open one
+    again, so recording another gap keeps them."""
+    return list(ws.get(GAPS) or [])
 
 
 def add_gap(ws: Workspace, kind: str, field: str, text: str) -> None:
     """Record a gap once for a kind and field; a second call for the same pair replaces the text."""
-    kept = [g for g in gaps_of(ws) if (g["kind"], g["field"]) != (kind, field)]
+    kept = [g for g in stored_gaps(ws) if (g["kind"], g["field"]) != (kind, field)]
     ws.put(GAPS, [*kept, {"kind": kind, "field": field, "text": text}], Actor.code)
 
 
 def drop_gaps(ws: Workspace, kind: str, field: str | None = None) -> None:
     """Remove the gaps of ``kind`` (of one field when named): the part they name got made."""
     kept = [
-        g for g in gaps_of(ws) if g["kind"] != kind or (field is not None and g["field"] != field)
+        g
+        for g in stored_gaps(ws)
+        if g["kind"] != kind or (field is not None and g["field"] != field)
     ]
-    if len(kept) != len(gaps_of(ws)):
+    if len(kept) != len(stored_gaps(ws)):
         ws.put(GAPS, kept, Actor.code)
