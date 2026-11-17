@@ -153,7 +153,7 @@ class EvidenceRecord(ContractModel):
     sesoi: float | None = None
     verdict: Verdict
     reason: str
-    rule_id: Literal["verdict/2", "verdict/3"] = "verdict/2"
+    rule_id: Literal["verdict/2", "verdict/3", "verdict/4"] = "verdict/2"
     flags: list[Flag] = []
     negative_control: NegativeControl | None = None
     diagnostics: list[DiagnosticResult] = []
@@ -163,8 +163,9 @@ class EvidenceRecord(ContractModel):
     deviations: list[str] = []
     grade: Grade
     # under ``grade/4`` observational data is a note that costs no point, and only a program that
-    # is not a main program loses the exploratory point
-    grade_rule: Literal["grade/1", "grade/2", "grade/3", "grade/4"] = "grade/1"
+    # is not a main program loses the exploratory point; under ``grade/5`` a comparison set costs
+    # a point only when its interval places the effect elsewhere against the margin
+    grade_rule: Literal["grade/1", "grade/2", "grade/3", "grade/4", "grade/5"] = "grade/1"
     grade_reasons: list[str] = []
     seal_id: str
     spec_sha256: str

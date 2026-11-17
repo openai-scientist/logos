@@ -40,7 +40,6 @@ from logos_execution.report.grade import (
     identification,
     identification_reason,
     imprecision_reason,
-    inconsistency_reason,
     lose_not_fresh_point,
     second_path_reason,
 )
@@ -51,6 +50,7 @@ from logos_execution.report.judge import (
     UNCONFIRMED_TIMING,
     adjustment_comparisons,
     adjustment_flip_note,
+    adjustment_move_note,
     depends_on_adjustment,
     flags,
     fork_verdict,
@@ -59,7 +59,6 @@ from logos_execution.report.judge import (
     metric_mismatch,
     next_step_after_failed_musts,
     next_step_after_flags,
-    other_sign_forks,
     realised_power,
     same_margin_claim,
     sesoi_sensitivity,
@@ -293,17 +292,14 @@ def _weaknesses(
     """The reasons of the grade points a main program loses beyond its flags: an interval that
     crosses the margin, a timing label the plan leaves unconfirmed for an adjusted program when the
     timing fork reaches another verdict than the main program (without that, the label is a note,
-    see ``_assumed``), a comparison fork with the other sign, and, for a causal claim, an
-    identification that is fragile. A fork that ``adjustment_flips`` already costs is not counted
-    again."""
+    see ``_assumed``), and, for a causal claim, an identification that is fragile. A comparison
+    fork costs a point only through ``adjustment_flips``."""
     hid = verdict["hypothesis_id"]
     found: list[str | None] = []
     if margin is not None and sesoi is not None:
         found.append(imprecision_reason(margin, sesoi))
     if _label_unconfirmed(plan, hid) and _timing_fork_disagrees(plan, verdict, forks):
         found.append(UNCONFIRMED_LABEL_REASON)
-    if ADJUSTMENT_FLIPS not in (verdict.get("flags") or []):
-        found.append(inconsistency_reason(other_sign_forks(plan, hid, results)))
     found.append(
         identification_reason(
             verdict.get("identification"), (hypothesis_of(plan, hid) or {}).get("claim_type", "")
@@ -376,6 +372,8 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
             verdict["flags"].append(ADJUSTMENT_DEPENDENT)
         if note := adjustment_flip_note(plan, hid, results):
             verdict["flags"].append(ADJUSTMENT_FLIPS)
+            verdict["adjustment_note"] = note
+        elif note := adjustment_move_note(plan, hid, results):
             verdict["adjustment_note"] = note
         raised[hid] = verdict["flags"]
         next_step_after_flags(verdict)

@@ -149,17 +149,6 @@ def imprecision_reason(estimate: Mapping[str, Any], sesoi: float) -> str | None:
     )
 
 
-def inconsistency_reason(forks: Sequence[str]) -> str | None:
-    """The reason that comparison forks (named in ``forks``) estimate the other sign than the
-    planned set; None for no fork."""
-    if not forks:
-        return None
-    return (
-        "inconsistent: the comparison set " + ", ".join(forks) + " gives the other sign than the "
-        "planned set"
-    )
-
-
 def second_path_reason(result: Mapping[str, Any] | None) -> str | None:
     """The reason of the grade point that a main result loses when its second computation gave
     another number than the first; None for a result whose two paths agree or whose second path

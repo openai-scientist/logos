@@ -285,6 +285,20 @@ def test_e2e_a_changed_verdict_fails_the_judge_recompute(tmp_path: Path) -> None
     assert found.status == checks.FAIL and "H1-main.verdict" in found.detail["diff"][0]
 
 
+def test_e2e_a_comparison_sentence_of_another_rule_fails_the_judge_recompute(
+    tmp_path: Path,
+) -> None:
+    objects = fixture_objects()
+    assert saved_checks(write_out(tmp_path / "same", objects))["verdicts"].status == checks.PASS
+    # a sentence the judge would not write: the replay writes the comparison rule again
+    objects[HANDOFF_SCHEMAS[EvidenceBundle]]["verdicts"][0]["adjustment_note"] = (
+        "The comparison set wide_adjustment lies outside the planned interval."
+    )
+    found = saved_checks(write_out(tmp_path / "other", objects))["verdicts"]
+    assert found.status == checks.FAIL
+    assert any("H1-main.adjustment_note" in d for d in found.detail["diff"])
+
+
 def test_e2e_the_recompute_withholds_an_equivalent_verdict_a_timing_fork_contradicts(
     tmp_path: Path,
 ) -> None:

@@ -73,9 +73,11 @@ FLAGS: dict[str, Flag] = {
         words="this result depends on the adjustment set",
         plain="the answer changes with the variables adjusted for",
     ),
-    # a comparison set lies outside the planned interval; its reason is the flip note
+    # a comparison set places the effect elsewhere against the margin; its reason is the flip note
     "adjustment_flips": Flag(
-        points=1, words="a comparison set lies outside the interval of the planned set"
+        points=1,
+        words="a comparison set places the effect elsewhere against the margin than the planned "
+        "set",
     ),
 }
 

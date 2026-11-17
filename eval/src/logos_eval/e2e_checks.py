@@ -490,9 +490,14 @@ def replayed_verdicts(
     the next step changed by the flags of the bundle and by a requirement of an earlier stage
     that failed, read from the saved snapshot, then the claim of a ``supported`` or
     ``equivalent`` verdict withheld (the verdict stays) when a fork of unconfirmed timing, judged
-    again from the saved robustness results, reaches another verdict."""
+    again from the saved robustness results, reaches another verdict. The sentence on the
+    comparison adjustment sets (``adjustment_note``: one that places the effect elsewhere against
+    the margin, else one that only moves the estimate, else None) is written again from the saved
+    results, so a bundle judged by another comparison rule differs here."""
     from logos_execution.report.claims import failed_musts
     from logos_execution.report.judge import (
+        adjustment_flip_note,
+        adjustment_move_note,
         fork_verdict,
         judge,
         main_adjustment,
@@ -531,6 +536,12 @@ def replayed_verdicts(
         if withhold_for_timing(plan, verdict, forks):
             settle()
             next_step_after_failed_musts(verdict, failed)
+    every = {**results, **{r.get("experiment_id"): r for r in bundle.robustness}}
+    for verdict in recomputed:
+        hid = verdict["hypothesis_id"]
+        verdict["adjustment_note"] = adjustment_flip_note(plan, hid, every) or adjustment_move_note(
+            plan, hid, every
+        )
     return recomputed
 
 

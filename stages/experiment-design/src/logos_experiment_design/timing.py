@@ -455,6 +455,23 @@ def unconfirmed_fork(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     ]
 
 
+def code_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
+    """Every fork code adds to ``hid``, each set computed once: the wide comparison is left out
+    when the fork of the unconfirmed columns adjusts for the same set, which execution finds by
+    its kind."""
+    timed = timing_forks(ws, hid)
+    same = [sorted(f["program"].covariates) for f in timed if f["name"] == UNCONFIRMED_FORK]
+    return [
+        *(
+            f
+            for f in adjustment.code_forks(ws, hid)
+            if f["name"] != adjustment.WIDE_ADJUSTMENT
+            or sorted(f["program"].covariates) not in same
+        ),
+        *timed,
+    ]
+
+
 def _fork_names(ws: Workspace, hid: str) -> set[str]:
     return {fork["name"] for fork in timing_forks(ws, hid)}
 

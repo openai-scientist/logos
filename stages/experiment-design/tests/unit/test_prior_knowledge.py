@@ -144,3 +144,17 @@ def test_after_the_lock_the_question_cannot_be_asked_again(locked):
     _, ws = locked
     with bound_workspace(ws):
         assert LOCKED in [r for guard in GUARDS if (r := guard(ACTIONS[NAME], {}))]
+
+
+def test_a_reply_before_the_power_is_measured_is_recorded(tmp_path):
+    """A workbench run measures the power once, before the lock question, so the reply can come
+    while the diagnosis holds no power; the label is settled when the power is measured."""
+    from tests.workbench.test_design import _built
+
+    ctx, ws, _ = _built(tmp_path)
+    light = ws.get("diagnosis")
+    assert light and all(
+        entry["light"] and "value" not in (entry.get("power") or {}) for entry in light.values()
+    ), "no power yet"
+    assert asked(ctx, ws, "researcher", "approve")["status"] == "none_seen"
+    assert prior_pending(ws) is None

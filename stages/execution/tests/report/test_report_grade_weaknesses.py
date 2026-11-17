@@ -1,5 +1,6 @@
-"""The three weaknesses that cost a grade point (imprecision, an unconfirmed timing label, a
-comparison fork with the other sign) and the word table for a grade and an interval position."""
+"""The weaknesses that cost a grade point (imprecision, an unconfirmed timing label, a comparison
+fork that places the effect elsewhere against the margin) and the word table for a grade and an
+interval position."""
 
 import re
 
@@ -112,15 +113,31 @@ def test_an_unconfirmed_label_whose_fork_disagrees_costs_a_point(monkeypatch):
     assert UNCONFIRMED_LABEL_NOTE not in got.get("notes", [])
 
 
-def test_a_fork_with_the_other_sign_inside_the_interval_costs_one_point(monkeypatch):
-    # the fork's interval reaches past the margin of 0.5, so its other sign is a real disagreement
+def test_a_fork_whose_interval_reaches_past_the_margin_costs_one_point(monkeypatch):
+    # the planned set is equivalent; the fork's interval reaches past the margin of 0.5, so it
+    # moves the claim from inside the margin to across it, inside the planned interval or not
     same = s.estimate(0.05, -0.4, 0.4, 0.5)
     other = s.estimate(-0.05, -0.6, 0.5, 0.5)
     _, base = judged(monkeypatch, NARROW, plan_with(fork=True), fork=same)
     verdict, got = judged(monkeypatch, NARROW, plan_with(fork=True), fork=other)
-    assert "adjustment_flips" not in verdict["flags"]
+    assert "adjustment_flips" in verdict["flags"]
     assert got["points"] == base["points"] - 1
-    assert any(r.startswith("inconsistent") and "wide_adjustment" in r for r in got["reasons"])
+    assert got["reasons"][-1] == verdict["adjustment_note"]
+
+
+def test_a_fork_with_the_other_sign_that_keeps_the_claim_costs_no_point(monkeypatch):
+    # both sets are inconclusive, their intervals across zero and the margin: the point estimate
+    # changes sign, the claim does not, so nothing is lost
+    planned = s.estimate(0.2, -0.7, 1.1, 0.4)
+    other = s.estimate(-0.1, -1.0, 0.8, 0.8)
+    _, base = judged(monkeypatch, planned, plan_with(fork=True), fork=planned)
+    verdict, got = judged(monkeypatch, planned, plan_with(fork=True), fork=other)
+    assert verdict["verdict"] == "inconclusive" and "adjustment_flips" not in verdict["flags"]
+    assert got["points"] == base["points"]
+    # positive control: a fork with the other sign that is contradicted moves the claim
+    verdict, got = judged(monkeypatch, planned, plan_with(fork=True), fork=s.CONTRADICTED)
+    assert "adjustment_flips" in verdict["flags"]
+    assert got["points"] == base["points"] - 1
 
 
 def test_a_fork_with_the_other_sign_inside_the_margin_costs_no_point(monkeypatch):
@@ -128,9 +145,9 @@ def test_a_fork_with_the_other_sign_inside_the_margin_costs_no_point(monkeypatch
     same = s.estimate(0.05, -0.4, 0.4, 0.5)
     other = s.estimate(-0.05, -0.4, 0.4, 0.5)
     _, base = judged(monkeypatch, NARROW, plan_with(fork=True), fork=same)
-    _, got = judged(monkeypatch, NARROW, plan_with(fork=True), fork=other)
+    verdict, got = judged(monkeypatch, NARROW, plan_with(fork=True), fork=other)
     assert got["points"] == base["points"]
-    assert not any(r.startswith("inconsistent") for r in got["reasons"])
+    assert "adjustment_flips" not in verdict["flags"]
 
 
 def test_a_flip_is_counted_once(monkeypatch):
@@ -141,7 +158,7 @@ def test_a_flip_is_counted_once(monkeypatch):
     )
     assert "adjustment_flips" in verdict["flags"]
     assert got["points"] == base["points"] - 1
-    assert not any(r.startswith("inconsistent") for r in got["reasons"])
+    assert got["reasons"].count(verdict["adjustment_note"]) == 1
 
 
 @pytest.mark.parametrize(

@@ -1,15 +1,13 @@
 """The comparison fork that takes every covariate out shows the confounding the planned set
-removes: it keeps the adjustment_dependent flag but never costs a grade point, neither as
-adjustment_flips nor as an inconsistent fork with the other sign."""
+removes: it keeps the adjustment_dependent flag but never costs a grade point as
+adjustment_flips, whatever verdict it reaches."""
 
 from logos_contract.handoff import AnalysisPlan
 
 from logos_execution import judging
 from logos_execution.report.judge import (
     ADJUSTMENT_FLIPS,
-    adjustment_flip_note,
     fork_verdict,
-    other_sign_forks,
 )
 from tests.report import support as s
 
@@ -79,24 +77,23 @@ def test_a_no_adjustment_fork_with_the_other_sign_inside_the_interval_costs_no_p
         monkeypatch, results_of(NARROW, no_adjustment=other), plan_with("no_adjustment")
     )
     assert got["points"] == grade0["points"]
-    assert not any(r.startswith("inconsistent") for r in got["reasons"])
-    # positive control: another comparison fork with the same estimate is inconsistent
-    _, got = judged(
+    # positive control: another comparison fork with the same estimate moves the claim from
+    # inside the margin to across it, and costs the point
+    verdict, got = judged(
         monkeypatch, results_of(NARROW, wide_adjustment=other), plan_with("wide_adjustment")
     )
-    assert any(r.startswith("inconsistent") and "wide_adjustment" in r for r in got["reasons"])
+    assert ADJUSTMENT_FLIPS in verdict["flags"]
+    assert got["points"] == grade0["points"] - 1
 
 
-def test_the_note_and_the_other_sign_list_leave_out_only_no_adjustment():
+def test_the_note_leaves_out_only_no_adjustment(monkeypatch):
     far = s.estimate(-0.4, -0.9, 0.1, 0.2)
     plan = plan_with("no_adjustment", "wide_adjustment")
     both = results_of(s.SUPPORTED, no_adjustment=far, wide_adjustment=far)
-    assert other_sign_forks(plan, "H1", both) == ["wide_adjustment"]
-    note = adjustment_flip_note(plan, "H1", both)
+    note = judged(monkeypatch, both, plan)[0]["adjustment_note"]
     assert "wide_adjustment" in note and "no_adjustment" not in note
-    alone = results_of(s.SUPPORTED, no_adjustment=far)
-    assert other_sign_forks(plan, "H1", alone) == []
-    assert adjustment_flip_note(plan, "H1", alone) is None
+    alone = judged(monkeypatch, results_of(s.SUPPORTED, no_adjustment=far), plan)[0]
+    assert "adjustment_note" not in alone
 
 
 def test_a_result_judged_without_holm_gives_the_plain_reason_and_a_fork_of_the_family_holm():

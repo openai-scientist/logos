@@ -30,7 +30,7 @@ from logos_experiment_design.report.figures import figure_slots
 from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.report.structure import family_structure
 from logos_experiment_design.science.noncentrality import detectable_effect
-from logos_experiment_design.timing import timing_entry, timing_forks, unadjusted_notes
+from logos_experiment_design.timing import code_forks, timing_entry, unadjusted_notes
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workbench.choices import not_filtered
 from logos_experiment_design.workspace import (
@@ -362,10 +362,7 @@ def _robustness(ws: Workspace) -> dict[str, Any]:
                 }
                 for f in entry.get("forks") or []
             ]
-            + [
-                {**f, "program": f["program"].model_dump(mode="json")}
-                for f in [*adjustment.code_forks(ws, hid), *timing_forks(ws, hid)]
-            ],
+            + [{**f, "program": f["program"].model_dump(mode="json")} for f in code_forks(ws, hid)],
         }
     return result
 
@@ -416,10 +413,7 @@ def program_hashes(ws: Workspace) -> list[str]:
         if main is not None:
             found.append(program_sha256(main))
         found += [program_sha256(p) for _, p in programs.fork_programs(ws, h["id"])]
-        found += [
-            program_sha256(f["program"])
-            for f in [*adjustment.code_forks(ws, h["id"]), *timing_forks(ws, h["id"])]
-        ]
+        found += [program_sha256(f["program"]) for f in code_forks(ws, h["id"])]
     return sorted(found)
 
 
