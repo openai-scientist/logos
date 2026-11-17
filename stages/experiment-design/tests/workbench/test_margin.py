@@ -68,9 +68,16 @@ def test_a_typed_margin_becomes_the_rule_of_the_researcher_and_the_gap_goes(tmp_
     assert rule["sesoi"] == 0.5 and rule["sesoi_source_kind"] == "researcher"
     gaps = {(g["kind"], g["field"]) for g in state.gaps_of(ws)}
     assert ("sesoi_not_set", "H1") not in gaps and ("sesoi_not_set", "H2") in gaps
-    # with a stated effect code measures what the design can do at it
+    # with a stated effect the power waits for the design that is locked, and says so
+    assert ws.get("diagnosis")["H1"].get("light")
+    assert "not measured yet" in ws.get("decision_rules")["H1"]["label_reason"]
+    waiting = next(g for g in state.gaps_of(ws) if g["kind"] == "diagnosis_not_done")
+    assert "for H1 the power at the stated effect is not measured yet" in waiting["text"]
+    # measure_power measures what the design can do at it
+    assert world.call(ctx, ws, "measure_power")["measured"] == ["H1"]
     diagnosis = ws.get("diagnosis")
     assert "light" not in diagnosis["H1"] and 0 <= diagnosis["H1"]["power"]["value"] <= 1
+    assert "not measured" not in ws.get("decision_rules")["H1"]["label_reason"]
     assert diagnosis["H1"]["golden"]["sha256"]
     assert diagnosis["H2"].get("light"), "positive control: no stated effect, no measured power"
     light = next(g for g in state.gaps_of(ws) if g["kind"] == "diagnosis_not_done")
@@ -124,6 +131,8 @@ def test_a_design_measured_once_is_not_measured_again_and_a_changed_one_is(tmp_p
     ctx, ws, _ = _built(tmp_path)
     ctx.reply = ("researcher", OTHER_OPTION.id, "0.5")
     assert world.call(ctx, ws, "ask_margin", hypothesis_id="H1")["stated"]
+    assert not [k for k, _ in ctx.events if k == build.PROGRESS], "an answer measures nothing"
+    assert world.call(ctx, ws, "measure_power")["measured"] == ["H1"]
     said = [payload for kind, payload in ctx.events if kind == build.PROGRESS]
     started = [p for p in said if "part" not in p]
     assert [(p["phase"], p["hypothesis_id"]) for p in started] == [("power", "H1")]
@@ -163,6 +172,7 @@ def test_the_workbench_lock_question_says_a_diagnosis_stopped_at_its_time_cap(tm
     ctx, ws, _ = _built(tmp_path)
     ctx.reply = ("researcher", OTHER_OPTION.id, "0.5")
     assert world.call(ctx, ws, "ask_margin", hypothesis_id="H1")["stated"]
+    assert world.call(ctx, ws, "measure_power")["measured"] == ["H1"]
     said = "stopped at its time cap"
     # positive control: the diagnosis ran to its end, so no cap is named
     assert said not in workbench_question_words(ws, "")
@@ -173,3 +183,78 @@ def test_the_workbench_lock_question_says_a_diagnosis_stopped_at_its_time_cap(tm
         line.startswith("H1:") and said in line
         for line in workbench_question_words(ws, "").splitlines()
     )
+
+
+def test_a_stage_run_measures_the_power_of_each_design_once_and_for_the_design_it_locks(
+    tmp_path, monkeypatch
+):
+    """The prelude uses an earlier margin of H2, the timing answer puts Age into H2, the
+    researcher states the margin of H1, and the agent asks for the lock. Power is measured once
+    for each design, at the lock, on the design the researcher locks."""
+    from logos_contract.artifacts import ANSWER_KEPT, PROJECT_VIEWS, EarlierAnswer, ProjectViews
+
+    from logos_experiment_design.tools.lock import lock_refusal, workbench_question_words
+    from logos_experiment_design.workbench import build
+    from tests.support.world import input_file
+    from tests.workbench.test_design import _aged_rival
+
+    first_ctx, first_ws, _ = _aged_rival(tmp_path / "first")
+    first_ctx.reply = ("researcher", OTHER_OPTION.id, "0.1")
+    assert world.call(first_ctx, first_ws, "ask_margin", hypothesis_id="H2")["stated"]
+    (kept,) = [p for t, p in first_ctx.events if t == f"experiment_design.{ANSWER_KEPT}"]
+    earlier = EarlierAnswer(**{**kept, "run_id": "this-run", "record_id": "rec-1"})
+    views = ProjectViews(run_id="this-run", earlier_answers=[earlier])
+    body = views.model_dump(mode="json", by_alias=True)
+    real_world, real_diagnose = world.world, build._diagnose_one
+    calls: list[str] = []
+
+    def with_views(folder, **kwargs):
+        ctx, ws = real_world(folder, **kwargs)
+        ctx.inputs = [*ctx.inputs, input_file(folder, PROJECT_VIEWS, "views.json", body)]
+        return ctx, ws
+
+    def counted(ctx, ws, hid, rows):
+        calls.append(hid)
+        return real_diagnose(ctx, ws, hid, rows)
+
+    monkeypatch.setattr(world, "world", with_views)
+    monkeypatch.setattr(build, "_diagnose_one", counted)
+    ctx, ws, _ = _aged_rival(tmp_path / "again")
+    assert ws.get("decision_rules")["H2"]["sesoi"] == 0.1, "the prelude used the earlier margin"
+    seen = {"prelude": list(calls)}
+    ctx.reply = ("researcher", "answer", "", {"Age": "before"})
+    assert world.call(ctx, ws, "confirm_timing")["ok"]
+    assert "Age" in ws.get("programs")["H2"]["covariates"], "the timing answer changed H2"
+    seen["timing"] = calls[len(seen["prelude"]) :]
+    ctx.reply = ("researcher", OTHER_OPTION.id, "0.5")
+    assert world.call(ctx, ws, "ask_margin", hypothesis_id="H1")["stated"]
+    seen["margin"] = calls[len(seen["prelude"]) + len(seen["timing"]) :]
+    assert seen == {"prelude": [], "timing": [], "margin": []}
+    # until it is measured every view says so in words, and no label says confirmatory
+    with bound_workspace(ws):
+        hypotheses = {h["id"]: h for h in assemble(ws).hypotheses}
+        for hid in ("H1", "H2"):
+            rule = ws.get("decision_rules")[hid]
+            assert rule["label"] == "exploratory" and "not measured" in rule["label_reason"]
+            assert hypotheses[hid]["label"] == "exploratory"
+        refused = lock_refusal(ws) or ""
+        assert "measure_power" in refused and "H1" in refused and "H2" in refused
+        assert "not measured" in workbench_question_words(ws, "")
+    assert any("not measured" in g["text"] for g in state.gaps_of(ws))
+    result = world.call(ctx, ws, "measure_power")
+    assert sorted(result["measured"]) == ["H1", "H2"]
+    assert sorted(calls) == ["H1", "H2"], "each design measured once, at the lock"
+    with bound_workspace(ws):
+        # the measured design is the one the timing answer made, the one locked
+        locked = build.programs.sha(build.programs.current(ws, "H2"))
+        assert ws.get("diagnosis")["H2"]["program_sha256"] == locked
+        assert "measure_power" not in (lock_refusal(ws) or "")
+        words = workbench_question_words(ws, "")
+    for hid in ("H1", "H2"):
+        entry, rule = ws.get("diagnosis")[hid], ws.get("decision_rules")[hid]
+        assert "light" not in entry and result["power"][hid]["value"] == entry["power"]["value"]
+        assert f"{hid}: power {entry['power']['value']:.2f}" in words
+        assert f"labelled {rule['label']}" in words
+    # the same designs are not measured again
+    assert world.call(ctx, ws, "measure_power")["measured"] == []
+    assert sorted(calls) == ["H1", "H2"]

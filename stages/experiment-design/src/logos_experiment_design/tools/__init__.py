@@ -18,7 +18,7 @@ from logos_experiment_design.tools.family import (
 from logos_experiment_design.tools.forecast import RECORD_FORECASTS, forecast_tools
 from logos_experiment_design.tools.levels import SHOW_LEVELS, VARIABLE_ROWS, levels_tools
 from logos_experiment_design.tools.lock import lock_tools
-from logos_experiment_design.tools.margin import ASK_MARGIN, margin_tools
+from logos_experiment_design.tools.margin import ASK_MARGIN, MEASURE_POWER, margin_tools
 from logos_experiment_design.tools.premortem import RECORD_PREMORTEM, premortem_tools
 from logos_experiment_design.tools.prior import RECORD_PRIOR_KNOWLEDGE, prior_tools
 from logos_experiment_design.tools.program import SET_PROGRAM, program_tools
@@ -62,6 +62,7 @@ ACTIONS = {
         CHOOSE_MODEL_FORM,
         CHANGE_FAMILY,
         ASK_MARGIN,
+        MEASURE_POWER,
         TRY_ADJUSTMENT,
         SET_ADJUSTMENT,
         SET_COMPARISON,
