@@ -333,12 +333,17 @@ def _repeated_rows_pair() -> PairFitness:
     )
 
 
+UNFILTERED_AGE = {"column": "age", "requirement": "adults only", "why": "not_filtered"}
+
+
 def test_the_conditions_hold_the_limits_of_the_plan_and_of_the_data(done):
     _, ws = done
     plan, lock, snapshot, bundle, record = parts(ws)
     hypotheses = [
         {**h, "population_limitations": [{"column": "age", "requirement": "adults only"}]}
         if h["id"] == "H1"
+        else {**h, "population_limitations": [{**UNFILTERED_AGE}]}
+        if h["id"] == "H2"
         else h
         for h in plan.hypotheses
     ]
@@ -350,6 +355,10 @@ def test_the_conditions_hold_the_limits_of_the_plan_and_of_the_data(done):
     conditions = package.quality.assurance.conditions
     assert "rows of one unit repeat" in conditions
     assert "H1 population: age: adults only" in conditions
+    assert (
+        "H2 population: the question names adults only through age and no level of it was "
+        "chosen, so the result speaks for every row of the table" in conditions
+    )
     assert package.quality.assurance.target is None and package.quality.assurance.achieved is None
 
 
