@@ -161,6 +161,20 @@ def dated_before(timeline: Timeline, name: str, exposure: Sequence[str]) -> bool
     return bool(exposure) and all(timeline.precedes(name, first) for first in exposure)
 
 
+def margin_said(ws: Workspace, hid: str) -> str | None:
+    """The margin of ``hid`` as the researcher typed it and what code made of it, when code
+    converted it: "5 percentage points on the share of >50K, which is a log odds ratio of 0.2565
+    at a share of 24.1%". None when the value the test reads is the value typed."""
+    statement = mapping(ws, "sesoi_statements").get(hid) or {}
+    said, value = statement.get("stated"), statement.get("sesoi")
+    if not said or not isinstance(value, int | float):
+        return None
+    return (
+        f"{said['value']:g} {said['unit']} on the share of {said['event']}, which is a log odds "
+        f"ratio of {value:.4g} at a share of {100 * said['share']:.3g}%"
+    )
+
+
 def split_of(ws: Workspace) -> dict[str, Any]:
     return mapping(ws, "split")
 
