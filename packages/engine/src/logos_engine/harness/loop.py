@@ -714,11 +714,18 @@ def _task(
     nonce: str = "",
 ) -> str:
     obj = item.covers.partition(".")[0]
+    # an item that states its own task replaces the repair words with it, and the item it is the
+    # task of still stands on a line of its own; the parts below stay
+    own = item.task(ws).strip() if item.task is not None else ""
+    opening = (
+        f"{own}\nTask of contract item {item.key}.\n"
+        if own
+        else f"Repair contract item {item.key}.\n{_RULES}"
+    )
     # The text that is the same in every task comes first, so a provider that caches the start of
     # a prompt serves it from the cache; what differs per item follows.
     return (
-        f"Repair contract item {item.key}.\n"
-        f"{_RULES}"
+        f"{opening}"
         f"{_shared(spec, ws, guidance, standing)}"
         f"Reason it is not met: {status.reason or 'no reason given'}\n"
         f"Field it covers: {item.covers}\n"

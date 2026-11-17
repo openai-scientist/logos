@@ -259,6 +259,35 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         otherwise="The plan has no negative control and says so.",
         header="Neg. control",
     ),
+    "experiment_design.ask_researcher": Checkpoint(
+        idea=(
+            "Some decisions of a design are the researcher's and no fixed question asks them: who "
+            "counts as the people the question names, whether a coarse code may stand for the "
+            "exposure."
+        ),
+        decides="Put a question the agent wrote to the researcher, with its options.",
+        why="Without it the agent can only decide alone or give the design up.",
+        if_approved="The researcher answers; the agent acts on the answer with its tools, and the "
+        "lock question shows the question and the answer.",
+        risk="A question can lean on the agent's suggestion; it comes first and is marked, the "
+        "numbers it shows come from a release, and a stage has few such questions.",
+        otherwise="The agent decides with its tools and says in the lock explanation what the "
+        "researcher should decide.",
+        header="Own question",
+    ),
+    "experiment_design.keep_design": Checkpoint(
+        idea=(
+            "A part kept as code built it after another was weighed is a choice too; its reason "
+            "belongs beside the choices that were made."
+        ),
+        decides="Record an alternative the agent weighed for one part, and why it kept the part.",
+        why="Without it the lock question shows only what changed, never what was weighed.",
+        if_approved="The lock question shows what was weighed and why the part stays.",
+        risk="A record changes nothing of the plan; a reason about the size of an estimate would "
+        "be a forking path, and the tool asks for none.",
+        otherwise="The lock question shows the choices the agent made only.",
+        header="Kept design",
+    ),
     "experiment_design.set_fork": Checkpoint(
         idea=(
             "A result that holds under another reasonable design is sturdier than one that holds "

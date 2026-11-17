@@ -47,6 +47,7 @@ def ask_researcher(
     feeds: tuple[str, ...] = (),
     *,
     suggestion_last: bool = True,
+    counted: bool = False,
 ) -> Answer:
     """Put a question of a tool to the researcher, in the tool's own call, and return the answer.
 
@@ -54,16 +55,19 @@ def ask_researcher(
     checked against the frame of a question first, it waits its turn at the gate, and the work
     that reads the objects it ``feeds`` waits while it is open. A question that breaks a rule is
     never asked: ``QuestionRefused`` says why, and the tool gives the reason back to the agent.
-    The question is never counted against the agent's own questions: the lock waits for it.
+    A question code puts is never counted against the agent's own questions (the lock waits for
+    it); ``counted`` marks a question in the agent's own words, which is.
 
     With the setting off the question is asked as it was before the frame existed: the options
     carry no description and, when ``suggestion_last`` is set, the suggestion stands last."""
     if getattr(ctx.settings, "question_checks", True):
-        return ask_question(ctx, Question(key, build, kept_by_the_tool, feeds=feeds))
+        return ask_question(
+            ctx, Question(key, build, kept_by_the_tool, feeds=feeds, counted=counted)
+        )
     ask = build(current_workspace())
     if ask is None:
         raise QuestionRefused(key, ["what the question needs is not known yet"])
     options = [o.model_copy(update={"description": ""}) for o in ask.options]
     if suggestion_last:
         options.sort(key=lambda o: o.id == ask.recommended)
-    return ctx.ask(ask.text, options, ask.recommended, ask.why, counted=False, sealed=ask.sealed)
+    return ctx.ask(ask.text, options, ask.recommended, ask.why, counted=counted, sealed=ask.sealed)

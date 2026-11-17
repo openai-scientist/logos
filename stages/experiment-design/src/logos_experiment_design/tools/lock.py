@@ -21,6 +21,7 @@ from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.comparison import comparison_pending
 from logos_experiment_design.tools.decision import margin_source_words
+from logos_experiment_design.tools.own_question import considered_lines, own_question_lines
 from logos_experiment_design.tools.premortem import premortem_pending
 from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.tiers import tiers_pending
@@ -86,15 +87,9 @@ def lock_refusal(ws: Workspace) -> str | None:
     if found := items.build_problems(ws):
         return first(found)
     if workbench.on(ws):
-        from logos_experiment_design.workbench import build
+        from logos_experiment_design.workbench.task import unmeasured_words
 
-        if pending := build.unmeasured(ws):
-            return (
-                f"the power of {', '.join(pending)} at the stated smallest effect is not measured "
-                "yet, and the lock question shows it with the label it allows: call "
-                "measure_power (it takes minutes for each design), then lock_plan"
-            )
-        return None
+        return unmeasured_words(ws) or None
     return (
         comparison_pending(ws)
         or timing_pending(ws)
@@ -459,6 +454,8 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
     parts = [
         plan_words(ws),
         "\n".join([AGENT_CHOICES, *[f"- {line}" for line in chosen]]) if chosen else "",
+        "\n".join(considered_lines(ws)),
+        "\n".join(own_question_lines(ws)),
         "\n".join(f"Set aside: {line}" for line in set_aside_words(ws)),
         "\n".join(power_lines(ws)),
         "\n".join([AGENT_READING, reading]) if reading else "",

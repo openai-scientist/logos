@@ -18,8 +18,8 @@ from logos_experiment_design.tools.program import SET_PROGRAM
 from logos_experiment_design.tools.protocol import SET_PROTOCOL
 from logos_experiment_design.tools.robustness import SET_ROBUSTNESS
 from logos_experiment_design.tools.tiers import CHOOSE_MODEL_FORM
-from logos_experiment_design.workbench import choices
 from logos_experiment_design.workbench import state as workbench
+from logos_experiment_design.workbench.task import still_open, unmeasured_words
 
 #: Every action that changes the plan or what the plan is judged on.
 PLAN_CHANGING = frozenset({DEFINE_ESTIMAND, LOCK_PLAN, *ACTIONS})
@@ -73,39 +73,9 @@ def _reminded(ws: Workspace) -> list[str]:
 
 
 def _unasked(ws: Workspace) -> dict[str, str]:
-    """What can still be put right before the lock and the agent was not yet reminded of, by name:
-    a question nobody put to the researcher, a design that gave no answer on real rows, a
-    population the question names and no design reads. It informs and orders nothing: the agent
-    decides, the reminder comes once for each, and the next lock_plan passes."""
-    found = {}
-    if any(g["kind"] == workbench.TIMING_NOT_ASKED for g in workbench.gaps_of(ws)):
-        found["timing"] = (
-            "nobody asked which columns came before the exposure, so the design adjusts for none "
-            "of the columns whose timing is open (confirm_timing asks)"
-        )
-    known = ws.get(workbench.MARGIN_NOT_KNOWN) or []
-    for gap in workbench.gaps_of(ws):
-        if gap["kind"] == "sesoi_not_set" and gap["field"] not in known:
-            found[f"margin {gap['field']}"] = (
-                f"nobody asked the smallest effect that matters for {gap['field']}, so its result "
-                "will say a direction only and no power is measured (ask_margin asks)"
-            )
-        if gap["kind"] == "population_not_filtered" and (
-            unmet := choices.not_filtered(ws, gap["field"])
-        ):
-            found[f"population {gap['field']}"] = (
-                f"for {gap['field']} "
-                + "; ".join(choices.every_row_words(r) for r in unmet)
-                + " (set_population chooses the rows; the plan says it when nobody does)"
-            )
-        if gap["kind"] == workbench.FIRST_ANSWER_NOT_COMPUTED:
-            found[f"first answer {gap['field']}"] = (
-                f"the design of {gap['field']} gave no answer on the exploration rows, so its "
-                "confirmation run is likely to fail too and the test would be spent with no "
-                "result (the gap says what makes it compute; set_adjustment or change_family "
-                "changes the design)"
-            )
-    return {name: text for name, text in found.items() if name not in _reminded(ws)}
+    """What can still be put right before the lock (``task.still_open``) and the agent was not
+    yet reminded of, by name. The reminder comes once for each, and the next lock_plan passes."""
+    return {name: text for name, text in still_open(ws).items() if name not in _reminded(ws)}
 
 
 def workbench_guard(action: ActionType, args: dict[str, Any]) -> str | None:
@@ -123,11 +93,14 @@ def workbench_guard(action: ActionType, args: dict[str, Any]) -> str | None:
         )
     if action.name == LOCK_PLAN and (unasked := _unasked(ws)):
         ws.put(workbench.LOCK_REMINDED, sorted({*_reminded(ws), *unasked}), Actor.code)
+        # everything open at once, so the order of the work is the agent's, not the refusals'
+        waits = unmeasured_words(ws)
         return (
             "these can still be put right, and a locked plan cannot be: "
             + "; ".join(unasked[name] for name in sorted(unasked))
             + ". Act on them now, or call lock_plan again to lock as it is: the plan then keeps "
             "each as a gap"
+            + (f". Before lock_plan can ask the researcher, also: {waits}" if waits else "")
         )
     return WORKBENCH_REFUSED.get(action.name)
 

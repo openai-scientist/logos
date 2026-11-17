@@ -9,6 +9,7 @@ from logos_engine.harness import ActionPipeline, ItemState, ItemStatus, Workspac
 from logos_engine.harness.journal import AttemptNote, HarnessState, Journal
 from logos_engine.harness.loop import _EARLIER, _task
 from logos_engine.testing import tool_reply
+from logos_engine.testing.repair_script import task_items
 
 from .test_loop import _selection_spec
 from .toy_engine import GOOD_REPLIES, TOY, ToyCtx
@@ -140,3 +141,19 @@ async def test_the_notes_survive_a_save_and_reopen():
     assert reopened.state.notes["greeting"] == [
         AttemptNote(attempt=1, tools=["set_greeting"], state_after="green", note="done")
     ]
+
+
+def test_an_item_that_states_its_own_task_opens_with_it_and_keeps_the_rest():
+    ws = Workspace(ToyCtx([]))
+    own = replace(TOY.contract[0], task=lambda _ws: "Judge the greeting with the researcher.")
+    task = _task(TOY, own, replace_status(ws), ws)
+    assert task.startswith("Judge the greeting with the researcher.\n")
+    assert "Repair contract item" not in task and "Contract status:" in task
+    assert "\nTask of contract item greeting.\n" in task, "the item still stands on its own line"
+    assert task_items(task) == ["greeting"], "a scripted agent still finds the item"
+    assert "Reason it is not met: greeting is missing" in task
+    # positive control: an item with no task of its own, or an empty one, keeps the repair words
+    for item in (TOY.contract[0], replace(TOY.contract[0], task=lambda _ws: "  ")):
+        assert _task(TOY, item, replace_status(ws), ws).startswith(
+            "Repair contract item greeting.\n"
+        )
