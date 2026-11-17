@@ -567,3 +567,17 @@ def test_the_headline_says_a_concept_a_column_only_stands_in_for_and_charges_no_
     assert headline(verdict, hypothesis, {"estimate": estimate})["text"].endswith(f" {proxy}")
     # the dataset stage's measurement check grades the pair; the proxy is stated, not charged
     assert failed_musts(FIT, item(speaks_for=said)) == []
+
+
+def test_rows_other_than_the_question_names_send_the_claim_back_to_the_plan(monkeypatch):
+    # replicating the same plan would speak for the same other rows, so the step is the plan
+    before, grade_before = judged(monkeypatch)
+    rows = "the rows where workclass is one of Self-emp"
+    after, grade_after = judged(monkeypatch, FIT, {"speaks_for": _said(OTHER, rows=rows)})
+    assert grade_after["points"] == grade_before["points"] - 1
+    assert grade_after["failed_musts"][0]["kind"] == POPULATION_DIFFERS
+    assert after["next_step"] == "revise_plan" and POPULATION_DIFFERS in after["next_step_note"]
+    assert "keeps other rows than the question names" in after["next_step_note"]
+    assert after["verdict"] == before["verdict"]
+    # positive control: a kind with no step of its own falls back to a replication
+    assert FailedMust("no_such_kind", "x", "y").next_step()[0] == "replicate"

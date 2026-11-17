@@ -106,6 +106,12 @@ MUST_STEPS: dict[str, tuple[str, str]] = {
         "the question names a population that the plan did not choose, so the next plan chooses "
         "its rows; a new test of the same plan would speak for every row again",
     ),
+    POPULATION_DIFFERS: (
+        "revise_plan",
+        "the plan keeps other rows than the question names, so the next plan keeps the rows the "
+        "question names or the question names the rows the agent chose; a new test of the same "
+        "plan would speak for the same other rows",
+    ),
     COVARIATE_WAIVED: (
         "revise_plan",
         "the estimate is not adjusted for covariates the requirement asks for, so a new test of "
