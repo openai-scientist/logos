@@ -14,9 +14,8 @@ from pydantic import BaseModel, Field
 
 from logos_experiment_design import covariates, items, programs
 from logos_experiment_design.earlier import carried_lines
-from logos_experiment_design.plan import assemble, current_diagnosis, lock_for
+from logos_experiment_design.plan import assemble, current_diagnosis, label_reason, lock_for
 from logos_experiment_design.preview import preview_words
-from logos_experiment_design.science.diagnosis import EQUIVALENCE
 from logos_experiment_design.timing import UNCONFIRMED_NOTE, adjusting_ids, timing_of
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
@@ -82,6 +81,14 @@ def lock_refusal(ws: Workspace) -> str | None:
     if found := items.build_problems(ws):
         return first(found)
     if workbench.on(ws):
+        from logos_experiment_design.workbench import build
+
+        if pending := build.unmeasured(ws):
+            return (
+                f"the power of {', '.join(pending)} at the stated smallest effect is not measured "
+                "yet, and the lock question shows it with the label it allows: call "
+                "measure_power (it takes minutes for each design), then lock_plan"
+            )
         return None
     return (
         comparison_pending(ws)
@@ -284,22 +291,18 @@ def plan_words(ws: Workspace) -> str:
 
 def capped_lines(ws: Workspace) -> list[str]:
     """One sentence per hypothesis whose design diagnosis stopped at its time cap: how many of
-    the simulated tables and shuffles the stage asks for ran, and what follows for the power."""
+    the simulated tables the stage asks for ran, and what follows for the power and the
+    false-positive rate, which both come from those tables."""
     limits = limits_of(ws)
     lines = []
     for h in hypotheses_of(ws):
         entry = current_diagnosis(ws, h["id"])
         if not entry or not entry.get("stopped_by_time_cap"):
             continue
-        power, null = entry["power"], entry["null"]
-        shuffled = (
-            ""
-            if entry.get("direction") == EQUIVALENCE
-            else f" and {null['permutations']} of {limits.min_permutations} shuffled exposures"
-        )
+        power = entry["power"]
         lines.append(
             f"{h['id']}: the simulation that measures what the design can detect stopped at its "
-            f"time cap after {power['reps']} of {limits.power_reps} simulated tables{shuffled}. "
+            f"time cap after {power['reps']} of {limits.power_reps} simulated tables. "
             f"The power {power['value']:.2f} (Monte Carlo error {power['mcse']:.2f}) and the "
             "false-positive rate rest on fewer runs than planned, so they are less certain."
         )
@@ -401,6 +404,33 @@ def tried_lines(tried: list[dict[str, Any]] | None) -> list[str]:
     return lines
 
 
+def power_lines(ws: Workspace) -> list[str]:
+    """What each design can detect, as the lock question shows it: the measured power at the
+    smallest effect that matters and the label it allows, or in words that no power is measured
+    and why."""
+    rules = mapping(ws, "decision_rules")
+    lines = []
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        rule = rules.get(hid)
+        if rule is None:
+            continue
+        entry = current_diagnosis(ws, hid) or {}
+        power = entry.get("power") or {}
+        if entry.get("light") or "value" not in power:
+            measured = "power not measured"
+        else:
+            measured = (
+                f"power {power['value']:.2f} (Monte Carlo error {power['mcse']:.2f}) at the "
+                "smallest effect that matters"
+            )
+        lines.append(
+            f"{hid}: {measured}, so the result is labelled {rule['label']}. "
+            f"{label_reason(ws, hid, rule)}"
+        )
+    return ["What each design can detect:", *lines] if lines else []
+
+
 def workbench_question_words(ws: Workspace, explanation: str) -> str:
     """The question of a workbench lock: the design in words, as code reads the plan, then the
     agent's reading under its own name (a sentence of the agent is not a fact of the plan), the
@@ -410,6 +440,7 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
     reading = explanation.strip()
     parts = [
         plan_words(ws),
+        "\n".join(power_lines(ws)),
         "\n".join([AGENT_READING, reading]) if reading else "",
         "\n".join(carried_lines(ws)),
         "\n".join(_first_answer_lines(ws)),

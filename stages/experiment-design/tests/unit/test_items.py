@@ -296,7 +296,7 @@ def test_the_diagnosis_counts_must_reach_the_limits_and_the_time_cap_is_named(tm
     ctx, ws = world.world(tmp_path, settings={"diagnosis_seconds": 0.01})
     world.fill(ctx, ws, until="external_validation")
     reason = items.check_design_diagnosis(ws).reason
-    assert "repetitions ran" in reason or "permutations ran" in reason
+    assert "repetitions ran" in reason or "no simulated table with no effect" in reason
     assert "time cap" in reason
 
 
@@ -451,19 +451,24 @@ def test_the_diagnosis_of_a_family_of_four_uses_alpha_divided_by_four():
     assert diagnosis_alpha(Stub(), "H1") == 0.05
 
 
-def test_equivalence_checks_the_inside_share_and_asks_for_no_permutations(planned):
+def test_equivalence_checks_the_inside_share_and_asks_for_no_null_replicate(planned):
     _, ws = planned
 
     def equivalence(rule, entry):
         rule["direction"] = entry["direction"] = "≈ 0"
         entry["planted"]["theta"] = rule["sesoi"]
-        entry["null"] = {"permutations": 0, "false_positive_rate": 0.01}
+        entry["null"] = {
+            "measured_on": "replicates_at_sesoi",
+            "replicates": entry["planted"]["reps"],
+            "false_positive_rate": 0.01,
+            "mcse": 0.007,
+        }
 
     restore = edited_diagnosis(ws, "H1", equivalence)
     limits = ws.get("limits")
     ws.put("limits", {**limits, "fpr_high": 0.08}, Actor.code)
     try:
-        assert problems_of(ws, "H1", "permutations ran") == []
+        assert problems_of(ws, "H1", "no simulated table with no effect") == []
         assert problems_of(ws, "H1", "inside the SESOI band") == []
         diagnosis = copy.deepcopy(ws.get("diagnosis"))
         diagnosis["H1"]["null"]["false_positive_rate"] = 0.5
@@ -496,17 +501,23 @@ def test_the_false_positive_window_of_a_secondary_allows_its_monte_carlo_error(p
 
     secondary = next(h["id"] for h in ws.get("hypotheses") if not h["primary"])
     saved, limits = ws.get("diagnosis"), ws.get("limits")
-    # the default window and counts, not the test world's wide ones
-    window = {"fpr_low": 0.02, "fpr_high": 0.08, "min_permutations": 200}
+    # the default window, not the test world's wide one
+    window = {"fpr_low": 0.02, "fpr_high": 0.08}
     put(ws, "limits", {**limits, **window})
     try:
         for rate, red in ((0.035, False), (0.09, True)):
             diagnosis = copy.deepcopy(saved)
-            # tested at 0.05 / 3 over 200 permutations: 0.035 is within three standard errors
-            diagnosis[secondary]["null"] = {"permutations": 200, "false_positive_rate": rate}
+            # tested at 0.05 / 3 over 200 null replicates: 0.035 is within three standard errors
+            diagnosis[secondary]["null"] = {
+                "measured_on": "null_replicates",
+                "replicates": 200,
+                "false_positive_rate": rate,
+                "mcse": (rate * (1 - rate) / 200) ** 0.5,
+            }
             put(ws, "diagnosis", diagnosis)
             reason = items.check_design_diagnosis(ws).reason
             assert ("false-positive rate" in reason) is red, (rate, reason)
+            assert not red or "over 200 simulated tables with no effect" in reason
     finally:
         put(ws, "diagnosis", saved)
         put(ws, "limits", limits)
@@ -548,7 +559,12 @@ def test_the_inside_share_window_of_a_secondary_equivalence_test_is_centred_on_0
         def change(rule, entry):
             rule["direction"] = entry["direction"] = "≈ 0"
             entry["planted"].update(theta=rule["sesoi"], reps=1000)
-            entry["null"] = {"permutations": 0, "false_positive_rate": rate}
+            entry["null"] = {
+                "measured_on": "replicates_at_sesoi",
+                "replicates": 1000,
+                "false_positive_rate": rate,
+                "mcse": (rate * (1 - rate) / 1000) ** 0.5,
+            }
 
         return change
 

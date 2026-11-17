@@ -244,7 +244,9 @@ def null_count(entry: dict[str, Any]) -> int:
     """The replicates the false-positive rate of a diagnosis entry was counted over."""
     if entry["direction"] == "≈ 0":
         return int(entry["planted"]["reps"])
-    return int(entry["null"]["permutations"])
+    null = entry["null"]
+    # an entry stored before the rate came from the null replicates counted permutations
+    return int(null["replicates"] if "replicates" in null else null.get("permutations", 0))
 
 
 def tail_problems(ws: Workspace, hid: str, entry: dict[str, Any], program: Any) -> list[str]:
@@ -312,30 +314,31 @@ def _diagnosis_problems(ws: Workspace, hid: str) -> list[str]:
         )
     null = entry["null"]
     equivalence = rule["direction"] == "≈ 0"
-    # the permutation false-positive rate is about alpha, so its window moves with the level; the
-    # share of 95 % intervals inside the band with the effect at the SESOI is about 0.025 whatever
-    # the level. Neither window is narrower than three Monte Carlo standard errors of the rate on
-    # either side, or a correct test would fail by chance alone
+    # the false-positive rate on the simulated tables with no effect is about alpha, so its window
+    # moves with the level; the share of 95 % intervals inside the band with the effect at the
+    # SESOI is about 0.025 whatever the level. Neither window is narrower than three Monte Carlo
+    # standard errors of the rate on either side, or a correct test would fail by chance alone
     level = EQUIVALENCE_RATE if equivalence else entry["alpha"]
     scale = 1.0 if equivalence else level / limits.alpha
-    spread = 3 * math.sqrt(level * (1 - level) / max(1, null_count(entry)))
+    counted = null_count(entry)
+    spread = 3 * math.sqrt(level * (1 - level) / max(1, counted))
     fpr_low = max(0.0, min(limits.fpr_low * scale, level - spread))
     fpr_high = max(limits.fpr_high * scale, level + spread)
-    if equivalence:  # no permutations run: the rate is the share of intervals inside the band
+    if equivalence:  # the rate is the share of intervals inside the band at the SESOI
         if null["false_positive_rate"] > fpr_high:
             found.append(
                 f"{hid}: the share of intervals inside the SESOI band when the effect is at the "
                 f"SESOI is {null['false_positive_rate']:.3f}, above {fpr_high:.4g}"
             )
-    elif null["permutations"] < limits.min_permutations:
+    elif counted < 1:
         found.append(
-            f"{hid}: {null['permutations']} permutations ran, {limits.min_permutations} are "
-            f"needed{cap}"
+            f"{hid}: the program computed on no simulated table with no effect, so its "
+            f"false-positive rate is not measured{cap}"
         )
     elif not fpr_low <= null["false_positive_rate"] <= fpr_high:
         found.append(
-            f"{hid}: the permutation false-positive rate {null['false_positive_rate']:.3f} is "
-            f"outside [{fpr_low:.4g}, {fpr_high:.4g}]"
+            f"{hid}: the false-positive rate {null['false_positive_rate']:.3f} over {counted} "
+            f"simulated tables with no effect is outside [{fpr_low:.4g}, {fpr_high:.4g}]"
         )
     planted = entry["planted"]
     if planted["reps"] < 1 or entry["power"]["reps"] < limits.power_reps:

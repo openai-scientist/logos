@@ -137,7 +137,12 @@ def _diagnosis_entry(program: dict[str, Any], sesoi: float, power: float) -> dic
             "mean_estimate": sesoi + 0.00123,
         },
         "power": {"value": power, "reps": 200, "mcse": 0.0141, "n": 4200},
-        "null": {"permutations": 500, "false_positive_rate": 0.048},
+        "null": {
+            "measured_on": "null_replicates",
+            "replicates": 200,
+            "false_positive_rate": 0.048,
+            "mcse": 0.0151,
+        },
         "closed_form": {"calculator": "two_sample_t", "power": power - 0.01},
         "golden": {"sha256": "b" * 64, "estimate": {"estimate": 0.4}},
         "split": {"kind": "random", "n_confirmation": 4200, "agrees": True, "reason": "same size"},

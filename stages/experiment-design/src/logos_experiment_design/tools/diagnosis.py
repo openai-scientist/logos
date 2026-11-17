@@ -49,8 +49,7 @@ PROGRESS = f"{names.ENGINE_KEY}.progress"
 _PART_WORDS = {
     science.TWIN: "drawing a simulated table and timing one fit",
     science.STRENGTH: "finding the planted effect that equals the stated effect",
-    science.REPLICATES: "running the design on fresh simulated tables",
-    science.PERMUTATIONS: "running the design with the exposure shuffled",
+    science.REPLICATES: "running the design on fresh simulated tables, with no effect and with it",
     science.GOLDEN: "fixing the reference output",
 }
 #: The share of the time cap after which the remaining robustness forks are not compiled.
@@ -248,8 +247,7 @@ def _say_progress(ctx: RunContext, hid: str) -> science.Progress:
     the event holds counts of rounds, never an estimate or whether a round computed."""
 
     def say(part: str, done: int, total: int) -> None:
-        looped = part in (science.REPLICATES, science.PERMUTATIONS)
-        where = f" ({done} of {total})" if looped else ""
+        where = f" ({done} of {total})" if part == science.REPLICATES else ""
         ctx.emit(
             PROGRESS,
             {"phase": "power", "hypothesis_id": hid, "part": part, "done": done, "total": total},
@@ -329,7 +327,6 @@ def _diagnose_one(
     diagnosis_settings = science.DiagnosisSettings(
         alpha=diagnosis_alpha(ws, hid),
         power_reps=settings.power_reps,
-        min_permutations=settings.min_permutations,
         big_factor=settings.big_factor,
         max_rows=settings.max_rows,
         seconds=max(0.0, settings.diagnosis_seconds - (time.monotonic() - started)),
@@ -415,6 +412,8 @@ def _summary(entry: dict[str, Any], label: str) -> dict[str, Any]:
     return {
         "power": round(entry["power"]["value"], 3),
         "false_positive_rate": round(entry["null"]["false_positive_rate"], 3),
+        "false_positive_mcse": round(entry["null"]["mcse"], 3),
+        "false_positive_tables": entry["null"]["replicates"],
         "planted_effect": round(entry["planted"]["theta"], 4),
         "coverage": round(entry["planted"]["coverage"], 3),
         "bias": round(entry["planted"]["bias"], 4),
@@ -479,7 +478,8 @@ def diagnosis_tools() -> list[HarnessTool]:
                 "Diagnose the program of each hypothesis (all when none is named) on a twin "
                 "built only from aggregates the data host releases from the rows outside the "
                 "confirmation part (every row when the run has no split): planted-effect recovery, "
-                "the false-positive rate on permutations, power at the SESOI, bias, coverage and "
+                "the false-positive rate on simulated tables with no effect, power at the SESOI, "
+                "bias, coverage and "
                 "the golden output. It also compiles the robustness forks. It can take minutes. "
                 "The result tells which label each hypothesis must have.",
                 DiagnosisArgs,

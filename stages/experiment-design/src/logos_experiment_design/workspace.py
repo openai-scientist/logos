@@ -46,7 +46,6 @@ LIMIT_FIELDS = (
     "alpha",
     "min_power",
     "power_reps",
-    "min_permutations",
     "fpr_low",
     "fpr_high",
     "coverage_min",

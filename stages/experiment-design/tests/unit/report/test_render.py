@@ -71,6 +71,30 @@ def test_sap_has_every_section_and_the_plan_content() -> None:
     assert "a deviation recorded by the execution stage" in text
 
 
+def test_the_plan_says_how_the_false_positive_rate_was_measured_and_its_error() -> None:
+    from logos_experiment_design.report.render import false_positive_words
+
+    text = render_sap(build_plan())
+    assert (
+        "False-positive rate: 0.048 (Monte Carlo error 0.0151), the share of 200 simulated tables "
+        "with no effect" in text
+    )
+    assert "Permutation" not in text and "permutations" not in text
+    assert "Monte Carlo error 0.0151" in render_preregistration(build_plan())
+    # positive control: an equivalence test and an entry stored with permutations say otherwise
+    at_sesoi = {
+        "measured_on": "replicates_at_sesoi",
+        "replicates": 150,
+        "false_positive_rate": 0.02,
+        "mcse": 0.0114,
+    }
+    assert "with the effect at the SESOI whose interval lies inside" in false_positive_words(
+        at_sesoi
+    )
+    stored = {"permutations": 500, "false_positive_rate": 0.05}
+    assert false_positive_words(stored) == "False-positive rate: 0.05 over 500 permutations"
+
+
 @pytest.mark.parametrize("render", [render_sap, render_preregistration])
 def test_the_rendered_plan_states_holm_across_the_family_and_no_gate(render) -> None:
     text = render(build_plan())
