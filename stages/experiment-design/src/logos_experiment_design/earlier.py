@@ -2,11 +2,12 @@
 earlier stage run of this run, used again.
 
 The Platform sends them in the project views (``earlier_answers``). An answer is the researcher's
-own: when this run puts the same question on the same file, code takes the earlier answer as the
+own: when this run asks the same thing on the same file, code takes the earlier answer as the
 answer, says so in the plan and in the lock question with where it was given, and the researcher
-can still change it. A different question, or a column the earlier answer did not cover, is asked;
-the earlier word is then shown beside it. A column whose answer changed between runs says so, so
-the researcher sees the change."""
+can still change it. A timing answer is about one column and the exposures it was asked against,
+so it is used column by column: a column never asked, or asked against other exposures, is asked,
+with the earlier word shown beside it. A column whose answer changed between runs says so, so the
+researcher sees the change."""
 
 from __future__ import annotations
 
@@ -15,6 +16,8 @@ from typing import Any
 from logos_contract.artifacts import EarlierAnswer
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace, earlier_answers_of, where_answered
+
+from logos_experiment_design.workspace import margin_said
 
 TIMING = "timing"
 MARGIN = "margin"
@@ -33,9 +36,16 @@ def earlier_margins(ctx: RunContext) -> dict[str, EarlierAnswer]:
     return earlier_answers_of(ctx, MARGIN)
 
 
-def offered(ctx: RunContext, answer: EarlierAnswer | None) -> str:
-    """The words that show one earlier answer beside a question that is asked again, or nothing
-    without one."""
+#: Why a column with an earlier answer is asked: the earlier question was about something else.
+OTHER_QUESTION = "That question asked about other exposures, so answer again."
+#: Why it is asked although the earlier answer fits: the agent put the question again to let the
+#: researcher change it.
+ASKED_TO_CHANGE = "It is asked again so you can keep it or change it."
+
+
+def offered(ctx: RunContext, answer: EarlierAnswer | None, why: str = OTHER_QUESTION) -> str:
+    """The words that show one earlier answer beside a question that is asked again, with
+    ``why`` it is asked, or nothing without one."""
     if answer is None:
         return ""
     asked = f' to "{answer.question}"' if answer.question else ""
@@ -44,10 +54,7 @@ def offered(ctx: RunContext, answer: EarlierAnswer | None) -> str:
         if answer.earlier_words
         else ""
     )
-    return (
-        f" You answered {answer.word}{asked} {where_answered(ctx, answer)}. The question or the "
-        f"columns differ now, so answer again.{changed}"
-    )
+    return f" You answered {answer.word}{asked} {where_answered(ctx, answer)}. {why}{changed}"
 
 
 def note_carried(
@@ -91,8 +98,10 @@ def carried_lines(ws: Workspace) -> list[str]:
             "question on this file"
         )
     for subject, entry in sorted(carried_of(ws, MARGIN).items()):
+        # the value as the researcher typed it, with its unit when code converted it
+        said = margin_said(ws, subject) or entry["word"]
         lines.append(
-            f"- smallest effect that matters for {subject}: {entry['word']}, your answer "
+            f"- smallest effect that matters for {subject}: {said}, your answer "
             f"{entry['where']} to the same question on this file"
         )
     if not lines:
