@@ -160,7 +160,9 @@ does with each and say why: replicate a claim (its result is unsettled, weak, or
 as its next step), sharpen it (a subgroup, a mechanism, a rival the earlier run left open), or ask
 a new question. Do not propose an earlier claim again only because the review finds it again. A
 claim chosen now is chosen after those results were seen on the same rows, so the design stage
-labels it exploratory; never present it as a fresh confirmatory test. When the researcher rejects
+labels it exploratory; never present it as a fresh confirmatory test. Code labels and states that;
+the statement of a hypothesis says what would be true of the people studied, never what kind of
+test this run is. When the researcher rejects
 the set and says to change an earlier answer code used (their claim or their gaps), call
 ask_again with that topic.
 
@@ -546,14 +548,22 @@ def _set_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
 
 
 #: The items of the literature review: one repair task owns them, so a red item whose repair needs
-#: another item's object (a new search term for a thin cell) is reachable. The gaps, the
-#: hypotheses and the set stay alone: they are the researcher's or code's choice.
+#: another item's object (a new search term for a thin cell) is reachable. The gaps stay alone:
+#: they are the researcher's or code's choice.
 REVIEW = "evidence_review"
+#: The hypotheses and the set: one task proposes, hears the review of the set, revises its own
+#: claims and selects, so a finding of the review reaches the author of the claim.
+CLAIMS = "hypothesis_set"
 OUTCOMES = (
     ContractOutcome(
         REVIEW,
         "a locked protocol, a search that stopped by the rule, screened records, appraised cards "
         "and the evidence map",
+    ),
+    ContractOutcome(
+        CLAIMS,
+        "hypotheses that stand against the evidence and the review, and the set the researcher "
+        "approves",
     ),
 )
 CONTRACT = [
@@ -628,6 +638,7 @@ CONTRACT = [
         by_code=claim_call,
         label="the hypotheses",
         draft=earlier.evidence_draft,
+        outcome=CLAIMS,
     ),
     ContractItem(
         "selected_set",
@@ -636,6 +647,7 @@ CONTRACT = [
         by_code=_set_by_code,
         at_time_limit=selection_at_limit,
         label="the choice of hypotheses",
+        outcome=CLAIMS,
     ),
 ]
 ACTIONS = {

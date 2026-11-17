@@ -44,6 +44,8 @@ SEEN_WORDS = (
 )
 _SHORT = 8
 _LINE = 260
+#: The most earlier tests of one pair of columns the hypothesis task lists.
+_HISTORY = 6
 
 
 def prelude_earlier(ctx: RunContext, ws: Workspace) -> None:
@@ -156,22 +158,29 @@ def repeats(ws: Workspace, hypothesis: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def evidence_draft(ws: Workspace) -> str:
-    """For the agent about to propose hypotheses: what the newest earlier claim on each pair of
-    columns found, so a prediction is weighed against the evidence before it is written; empty on
-    a first run."""
-    newest: dict[tuple[frozenset[str], frozenset[str]], dict[str, Any]] = {}
+    """For the agent about to propose hypotheses: every earlier claim on each pair of columns and
+    what it found, oldest first (the newest ``_HISTORY``), so a prediction is weighed against the
+    whole record, not its last line, before it is written; empty on a first run."""
+    by_pair: dict[tuple[frozenset[str], frozenset[str]], list[dict[str, Any]]] = {}
     for r in results_of(ws):
-        newest[(_columns(r.get("exposure")), _columns(r.get("outcome")))] = r
-    if not newest:
+        by_pair.setdefault((_columns(r.get("exposure")), _columns(r.get("outcome"))), []).append(r)
+    if not by_pair:
         return ""
-    lines = [
-        _clip(
-            f"- {', '.join(sorted(exposure))} -> {', '.join(sorted(outcome))}: run "
-            f"{r['run_id'][:_SHORT]} found {found_words(r)}; its claim: "
-            f'"{r.get("statement") or "?"}"'
+    lines = []
+    for (exposure, outcome), found in by_pair.items():
+        lines.append(
+            f"- {', '.join(sorted(exposure))} -> {', '.join(sorted(outcome))}: {len(found)} "
+            f"earlier test{'s' if len(found) != 1 else ''}"
+            + (f", the newest {_HISTORY}:" if len(found) > _HISTORY else ":")
         )
-        for (exposure, outcome), r in newest.items()
-    ]
+        lines += [
+            "  "
+            + _clip(
+                f"run {r['run_id'][:_SHORT]} found {found_words(r)}; its claim: "
+                f'"{r.get("statement") or "?"}"'
+            )
+            for r in found[-_HISTORY:]
+        ]
     return "\n".join(
         [
             "Code proposes no hypothesis. What your earlier runs on this file found:",
