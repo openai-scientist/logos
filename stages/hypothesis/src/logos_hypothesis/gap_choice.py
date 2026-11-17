@@ -20,7 +20,7 @@ from logos_engine.harness.checkpoint import render
 from logos_engine.harness.permissions import policy_for
 from pydantic import BaseModel, Field
 
-from logos_hypothesis import gaps, hypotheses, snapshot_view, time_order
+from logos_hypothesis import earlier, gaps, hypotheses, snapshot_view, time_order
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.framing import RULE, frame, nonce_for
@@ -197,11 +197,67 @@ def _selection(
     }
 
 
+#: The start of a kept choice of named gaps: their column pairs, since a gap's id belongs to one
+#: run and its columns do not.
+_PAIRS = "pairs:"
+
+
+def _pairs_word(ranked: list[dict[str, Any]], picked: list[str]) -> str | None:
+    """The gaps picked by name as the word the project keeps, by their column pairs; None when a
+    gap holds no columns (a run without a dataset)."""
+    by_id = {g["id"]: g for g in ranked}
+    pairs = []
+    for gap_id in picked:
+        gap = by_id.get(gap_id) or {}
+        if not all(gap.get(k) for k in _COLUMN_KEYS):
+            return None
+        pairs.append(f"{gap['exposure_column']}|{gap['outcome_column']}")
+    return _PAIRS + ";".join(pairs) if pairs else None
+
+
+#: The earlier choice in words, as the researcher reads it back.
+_CHOICE_WORDS = {TOP: "the top-ranked gap", QUESTION: "every gap your question asks about"}
+
+
+def carried_choice(
+    ctx: RunContext, ws: Workspace, ranked: list[dict[str, Any]], asked: list[str]
+) -> list[str] | None:
+    """The gaps of the researcher's earlier answer to the same research question on this file,
+    noted as used; None when there is none or it does not fit the gaps this run found."""
+    found = earlier.earlier_answer(ctx, ws, earlier.GAPS_TOPIC)
+    if found is None or not ranked:
+        return None
+    if found.word == TOP:
+        picked = [ranked[0]["id"]]
+    elif found.word == QUESTION and asked:
+        picked = list(asked)
+    elif found.word.startswith(_PAIRS):
+        wanted = [p for p in found.word[len(_PAIRS) :].split(";") if p]
+        by_pair = {f"{g.get('exposure_column')}|{g.get('outcome_column')}": g["id"] for g in ranked}
+        if not wanted or any(p not in by_pair for p in wanted):
+            return None
+        picked = [by_pair[p] for p in wanted]
+    else:
+        return None
+    said = _CHOICE_WORDS.get(found.word) or "the gaps on " + ", ".join(
+        p.replace("|", " -> ") for p in found.word[len(_PAIRS) :].split(";")
+    )
+    earlier.note_carried(ctx, ws, earlier.GAPS_TOPIC, found, said)
+    return picked
+
+
+def _keep_choice(ctx: RunContext, ws: Workspace | None, word: str | None) -> None:
+    """Tell the Platform the researcher's choice, so a later run on this file can use it."""
+    if ws is not None and word:
+        earlier.keep(ctx, ws, earlier.GAPS_TOPIC, word)
+
+
 async def _decide(
     ctx: RunContext,
     found: dict[str, Any],
     own: dict[str, list[str]] | None = None,
     asked: list[str] | None = None,
+    ws: Workspace | None = None,
 ) -> tuple[list[str], bool, str]:
     """The ids picked, whether the researcher confirmed them, and who decided. When the question
     names column pairs that are gaps (``asked``), the recommended choice is all of them: the
@@ -228,8 +284,10 @@ async def _decide(
         if answer.by != "researcher":
             return default, False, "code"  # an auto run applies the recommended option
         if answer.option_id == TOP:
+            _keep_choice(ctx, ws, TOP)
             return [top], True, "researcher"
         if answer.option_id == QUESTION and asked:
+            _keep_choice(ctx, ws, QUESTION)
             return list(asked), True, "researcher"
         if answer.option_id != CHOOSE:
             refusal = f"choose one of the {len(options)} options"
@@ -238,6 +296,7 @@ async def _decide(
         if isinstance(picked, str):
             picked = [p.strip() for p in picked.split(",") if p.strip()]
         if (refusal := gaps.pick_refusal(picked, ranked) or "") == "":
+            _keep_choice(ctx, ws, _pairs_word(ranked, list(picked)))
             return list(picked), True, "researcher"
     return default, False, "code"
 
@@ -371,7 +430,11 @@ async def _choose(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
         if ranked:
             own = _outcome_gaps(ws, ranked)
             asked = _question_gaps(ws, ranked)
-            picked, confirmed, by = await _decide(ctx, found, own, asked)
+            carried = carried_choice(ctx, ws, ranked, asked)
+            if carried is not None:
+                picked, confirmed, by = carried, True, "researcher"
+            else:
+                picked, confirmed, by = await _decide(ctx, found, own, asked, ws)
             chosen = _selection(ranked, picked, confirmed, by, own)
         else:
             chosen = {"ids": [], "cells": [], "confirmed": False, "by": "code"}

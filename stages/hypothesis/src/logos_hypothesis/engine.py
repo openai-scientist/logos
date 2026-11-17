@@ -36,7 +36,8 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel
 
-from logos_hypothesis import __version__, exploration, inquiry, names, snapshot_view
+from logos_hypothesis import __version__, earlier, exploration, inquiry, names, snapshot_view
+from logos_hypothesis.ask_again import ASK_AGAIN, ask_again_tools
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.appraisal import (
     APPRAISE,
@@ -153,6 +154,15 @@ The project brief may list next research from the last run's close: those are pr
 the last run, and the researcher picks. Never treat a proposal as the researcher's question; the
 question is the object "question", and code refuses a hypothesis with basis gap off the chosen
 gaps.
+When the object "earlier_results" exists, the researcher's earlier runs on this file already
+tested claims and their results are unsealed: read it before you propose. Decide what this run
+does with each and say why: replicate a claim (its result is unsettled, weak, or named replicate
+as its next step), sharpen it (a subgroup, a mechanism, a rival the earlier run left open), or ask
+a new question. Do not propose an earlier claim again only because the review finds it again. A
+claim chosen now is chosen after those results were seen on the same rows, so the design stage
+labels it exploratory; never present it as a fresh confirmatory test. When the researcher rejects
+the set and says to change an earlier answer code used (their claim or their gaps), call
+ask_again with that topic.
 
 - Protocol: write it, then lock it. Each of the four PECO elements (population, exposure,
   comparator, outcome) needs a phrase; an empty or blank one is refused. Search and screening
@@ -636,6 +646,7 @@ ACTIONS = {
         RECORD_CLAIM,
         SELECT_GAPS,
         RECORD_GAPS,
+        ASK_AGAIN,
     )
 }
 
@@ -675,6 +686,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
             _prelude_question,
             _prelude_snapshot,
             exploration_scan,
+            earlier.prelude_earlier,
             ask_claim,
             _prelude_protocol,
         ],
@@ -687,6 +699,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
             *map_tools(),
             *student_tools(),
             *gap_tools(),
+            *ask_again_tools(),
             *hypothesis_tools(literature),
         ],
         actions=ACTIONS,
@@ -714,6 +727,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
             EXPLORATION_SCANS: exploration.agent_view,
             OBJECT: hypotheses_view,
             SELECTED_GAPS: selected_gaps_view,
+            earlier.EARLIER: earlier.agent_view,
         },
         # the candidates are reviewed before the researcher picks the set from them
         reviewed_actions={SELECT_SET: OBJECT},
