@@ -43,7 +43,7 @@ def test_a_precise_effect_below_the_margin_reads_smaller_than_what_matters_and_s
     layered, found = _read("trivial", _estimate(0.672, 0.599, 0.744), _hypothesis(), not_fresh=SEEN)
     assert layered["assessment"]["value"] == "unsupported"
     assert found["size"] == "below_margin" and found["limit"] == "seen_before"
-    assert found["text"].startswith("The effect is smaller than what matters.")
+    assert found["text"].startswith("The association is smaller than what matters.")
     assert "0.672" in found["text"] and "[0.599, 0.744]" in found["text"]
     assert "Seen before: 1 earlier run" in found["text"]
     # positive control: the headline and the assessment never disagree on the word inconclusive
@@ -83,7 +83,7 @@ def test_a_supported_effect_names_the_open_common_cause_first():
     ]  # fmt: skip
     _, found = _read("supported", _estimate(2.3, 1.9, 2.7), _hypothesis(0.5, rivals=rivals))
     assert found["size"] == "above_margin" and found["limit"] == "association"
-    assert "The effect is larger than the margin of 0.5 that matters" in found["text"]
+    assert "The association is larger than the margin of 0.5 that matters" in found["text"]
     assert "the design leaves open Income drives both (a common cause)" in found["text"]
     assert "Age drives both" not in found["text"]
 
@@ -119,6 +119,63 @@ def test_the_report_puts_the_headline_under_the_verdict_before_any_table():
     shown = render.results_md(bundle, s.plan())
     assert shown.index(f"  {text}") < shown.index("## Summary")
     assert shown.index("## What this study found") < shown.index(f"  {text}")
+
+
+def test_a_log_odds_ratio_reads_as_an_odds_ratio_per_one_unit_of_the_exposure():
+    # cont10 H2: education_num on income >50K, an association claim, a margin of 0.2565
+    estimate = {
+        "metric": "log_odds_ratio", "value": 0.3617, "ci_low": 0.3439, "ci_high": 0.3796,
+    }  # fmt: skip
+    hypothesis = _hypothesis(0.2565)
+    hypothesis["decision_rule"]["metric"] = "log_odds_ratio"
+    hypothesis["program"] = {
+        "exposure": ["education_num"], "outcome": ["income"], "event_level": ">50K",
+        "reference_level": None, "transforms": [],
+    }  # fmt: skip
+    _, found = _read("supported", estimate, hypothesis)
+    assert found["size"] == "above_margin"
+    assert found["text"].startswith(
+        "The association is larger than the margin of 0.257 (an odds ratio of 1.29) that "
+        "matters: the whole interval lies beyond it (estimate 0.362, 95% interval "
+        "[0.344, 0.38]; read as the odds of income >50K are 1.44 times as high per one unit of "
+        "education_num (95% interval [1.41, 1.46]))."
+    )
+    # positive control: without the program the numbers stay bare
+    del hypothesis["program"]
+    _, bare = _read("supported", estimate, hypothesis)
+    assert "read as" not in bare["text"] and "1.44" not in bare["text"]
+
+
+@pytest.mark.parametrize(
+    ("program", "words"),
+    [
+        ({}, "0.71 units of hours per one unit of education"),
+        (
+            {"transforms": [{"kind": "zscore", "variables": ["education"]}]},
+            "0.71 units of hours per one standard deviation of education",
+        ),
+        (
+            {"reference_level": "no"},
+            "0.71 units of hours for rows with education other than no against rows with no",
+        ),
+    ],
+)
+def test_a_linear_coefficient_reads_in_outcome_units_per_step_of_the_exposure(program, words):
+    hypothesis = _hypothesis()
+    hypothesis["program"] = {"exposure": ["education"], "outcome": ["hours"], **program}
+    _, found = _read("trivial", _estimate(0.71, 0.633, 0.787), hypothesis)
+    assert f"read as {words} (95% interval [0.633, 0.787])" in found["text"]
+
+
+def test_only_a_causal_claim_whose_emulation_holds_is_called_an_effect():
+    causal = {**_hypothesis(0.5), "claim_type": "causal"}
+    _, found = _read("supported", _estimate(2.3, 1.9, 2.7), causal)
+    assert found["text"].startswith("The effect is larger than the margin of 0.5")
+    held = {"limitations": [{"kind": "emulation_not_held", "text": "no baseline"}]}
+    _, emulation = _read("supported", _estimate(2.3, 1.9, 2.7), {**causal, "dag": held})
+    assert emulation["text"].startswith("The association is larger")
+    _, capped = _read("supported", _estimate(2.3, 1.9, 2.7), causal, claim_ceiling="association")
+    assert capped["text"].startswith("The association is larger")
 
 
 @pytest.mark.parametrize(

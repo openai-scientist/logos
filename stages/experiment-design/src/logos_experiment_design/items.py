@@ -524,6 +524,26 @@ def render_hashes(ws: Workspace) -> dict[str, str]:
     }
 
 
+READY = "the plan is ready; lock_plan locks it with the researcher's approval"
+LOCK_ACTION = "experiment_design.lock_plan"
+
+
+def lock_give_up_refusal(ws: Workspace) -> str:
+    """Why the agent may not give the lock up: the plan is ready and the researcher has not been
+    asked to lock it in this stage. A gap that stays open is a limit the plan states, and the
+    researcher decides on it at the lock; it is no reason to end without asking them. Empty once
+    lock_plan was called, or while the plan is not ready."""
+    if check_lock(ws).reason != READY:
+        return ""
+    if any(entry.action == LOCK_ACTION for entry in ws.decision_entries()):
+        return ""
+    return (
+        "the plan can be locked as it stands: call lock_plan, which asks the researcher. A gap "
+        "that stays open does not stop the lock; the plan and the result state it as a limit, "
+        "and the researcher decides whether that is acceptable"
+    )
+
+
 def check_lock(ws: Workspace) -> CheckResult:
     stored = ws.get("lock")
     if stored is None:
@@ -541,9 +561,7 @@ def check_lock(ws: Workspace) -> CheckResult:
             )
         ):
             return CheckResult(False, pending)
-        return CheckResult(
-            False, "the plan is ready; lock_plan locks it with the researcher's approval"
-        )
+        return CheckResult(False, READY)
     plan = assemble(ws)
     expected = lock_for(ws, plan, stored["locked_by"], stored["locked_at"])
     for field in (
@@ -626,6 +644,7 @@ CONTRACT = [
             "design_diagnosis",
             "forecasts",
         ),
+        give_up_refusal=lock_give_up_refusal,
     ),
 ]
 

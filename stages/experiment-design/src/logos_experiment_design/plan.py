@@ -128,6 +128,16 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
         shown["sesoi_unit"] = unit
     if rule.get("sesoi_carried"):
         shown["sesoi_carried"] = rule["sesoi_carried"]
+    said = (mapping(ws, "sesoi_statements").get(hid) or {}).get("stated")
+    if said and rule["sesoi_source_kind"] == "researcher":
+        # the margin on the scale the researcher stated it, before code converted it: execution
+        # compares the estimate on that scale too, when the result has one
+        shown["sesoi_stated"] = {
+            "value": said["value"],
+            "unit": said["unit"],
+            "event": said["event"],
+            "share": said["share"],
+        }
     if diagnosis is not None and not diagnosis.get("light") and rule["direction"] != "≈ 0":
         needed = limits_of(ws).min_power
         power = diagnosis["power"]

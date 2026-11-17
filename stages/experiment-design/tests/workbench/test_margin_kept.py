@@ -10,6 +10,7 @@ from logos_engine.harness import bound_workspace
 
 import logos_experiment_design.tools.margin as margin_tool
 from logos_experiment_design.earlier import carried_lines, carried_of
+from logos_experiment_design.plan import assemble
 from logos_experiment_design.tools.lock import LOCK_PLAN, plan_words, workbench_question_words
 from logos_experiment_design.tools.margin import carry_margins, pair_of
 from logos_experiment_design.workbench import state
@@ -202,6 +203,26 @@ def test_a_converted_margin_is_shown_as_typed_and_as_what_code_made_of_it(tmp_pa
         assert "Smallest effect that matters: 0.5 (researcher: the value you stated)" in (
             plan_words(ws)
         )
+
+
+def test_the_plan_keeps_a_converted_margin_on_the_scale_the_researcher_stated(
+    tmp_path, monkeypatch
+):
+    _on_a_share(monkeypatch)
+    ctx, ws, _ = _built(tmp_path)
+    ctx.reply = ("researcher", OTHER_OPTION.id, "5")
+    assert world.call(ctx, ws, "ask_margin", hypothesis_id="H1")["stated"]
+    monkeypatch.setattr(margin_tool, "event_share", lambda _ctx, _ws, hid: None)
+    ctx.reply = ("researcher", OTHER_OPTION.id, "0.5")
+    assert world.call(ctx, ws, "ask_margin", hypothesis_id="H2")["stated"]
+    with bound_workspace(ws):
+        rules = {h["id"]: h["decision_rule"] for h in assemble(ws).hypotheses}
+    assert rules["H1"]["sesoi_stated"] == {
+        "value": 5.0, "unit": "percentage points", "event": "Yes", "share": SHARE,
+    }  # fmt: skip
+    assert rules["H1"]["sesoi"] == float(f"{margin_tool.points_to_log_odds(SHARE, 5):.4g}")
+    # positive control: a margin the test reads as typed has no other scale to keep
+    assert "sesoi_stated" not in rules["H2"] and rules["H2"]["sesoi"] == 0.5
 
 
 def test_a_converted_margin_used_again_is_shown_as_typed_and_as_used_again(tmp_path, monkeypatch):
