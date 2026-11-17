@@ -489,10 +489,13 @@ def question_problems(hypothesis: Mapping[str, Any], planned: Mapping[str, Any])
     asks: other exposure or outcome columns, other rows than the confirmed population the
     question names, or rows the question did not ask for that the plan does not state
     (``speaks_for.differs``). A population the researcher did not confirm is not the question's,
-    so it is not held against the program."""
+    so it is not held against the program. A column the program derives (``transforms``) stands
+    for the columns it is derived from."""
     program, problems = planned.get("program") or {}, []
+    sources = {t["into"]: set(t.get("variables") or ()) for t in program.get("transforms") or ()}
     for role in ("exposure", "outcome"):
-        if set(hypothesis.get(role) or ()) != set(program.get(role) or ()):
+        used = set().union(*(sources.get(c, {c}) for c in program.get(role) or ()))
+        if set(hypothesis.get(role) or ()) != used:
             problems.append(
                 f"{role} {program.get(role)} is not the hypothesis's {hypothesis.get(role)}"
             )
@@ -505,24 +508,29 @@ def question_problems(hypothesis: Mapping[str, Any], planned: Mapping[str, Any])
             problems.append(
                 f"{column}: the program keeps {sorted(kept[column])}, the question {sorted(levels)}"
             )
-    stated = (planned.get("speaks_for") or {}).get("differs")
+    scope = planned.get("speaks_for")
     for column in sorted(set(kept) - set(asked)):
-        if not stated:
+        if scope is not None and not scope.get("differs"):
             problems.append(
                 f"the program filters {column}, which the question does not, and says not"
             )
     return problems
 
 
-def check_question(objects: Mapping[str, Any]) -> Check:
+def check_question(objects: Mapping[str, Any]) -> Check | None:
     """The locked programs answer the questions the hypotheses ask: the same exposure and
-    outcome, the same population, and a filter of another column stated as a difference."""
+    outcome, the same population, and a filter of another column stated as a difference. None
+    for a plan that states for no hypothesis who its result speaks for (written before
+    ``speaks_for``), whose filters cannot be read against the question."""
     title = "Each locked program answers the question of its hypothesis"
     hypotheses = (objects.get(HANDOFF_SCHEMAS[HypothesisSet]) or {}).get("hypotheses") or []
     plan = (objects.get(HANDOFF_SCHEMAS[AnalysisPlan]) or {}).get("hypotheses") or []
+    if plan and not any("speaks_for" in p for p in plan):
+        return None
     if not hypotheses or not plan:
         return Check("question", title, UNPROVEN, "the hypothesis set or the plan was not saved")
-    asked = {h["id"]: h for h in hypotheses}
+    # an entry with no id is named by its place, as the design stage names it
+    asked = {h.get("id") or f"H{n}": h for n, h in enumerate(hypotheses, start=1)}
     detail = {p["id"]: question_problems(asked[p["id"]], p) for p in plan if p.get("id") in asked}
     if not detail:
         return Check("question", title, UNPROVEN, "no planned hypothesis is in the hypothesis set")
@@ -1179,7 +1187,6 @@ def build_proof(
         check_stages(saved.run, last_stage),
         check_hash_chain(saved.objects),
         check_seal(saved.events, saved.objects, saved.run),
-        check_question(saved.objects),
         check_verdicts(saved.objects),
         check_replicator(saved.objects),
         check_recompute(out),
@@ -1189,6 +1196,8 @@ def build_proof(
     ]
     if (packaged := check_result_package_saved(saved.objects)) is not None:
         checks.append(packaged)
+    if (question := check_question(saved.objects)) is not None:
+        checks.append(question)
     if info["freeze"] != NOT_FROZEN:
         checks.append(check_freeze(info))
     return {
