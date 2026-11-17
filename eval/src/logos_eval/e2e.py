@@ -69,6 +69,7 @@ TIMING_WORDS = ("have changed each of these columns?", "come before its outcome?
 TIMING_OPTION = "answer"
 #: The opening of the question that asks the smallest effect of one hypothesis that matters.
 MARGIN_WORDS = "For {hid}: what is the smallest"
+MARGIN_QUESTION = ": what is the smallest"
 TIMING_LINE = re.compile(r"^- (\S+?)(?: \(|:)", re.MULTILINE)
 #: The decision words of the question that asks for the student's claim, and its option to state.
 STATE_CLAIM_WORDS = "State the claim you want tested"
@@ -349,8 +350,14 @@ def decide(
                 {"action": "answer", "option_id": TIMING_OPTION, "params": known},
                 "timing: the script places the columns it was given, not a student",
             )
+    decision = prompt.split("\n", 1)[0]
     for hid, value in (margins or {}).items():
-        if MARGIN_WORDS.format(hid=hid) in prompt and "other" in options:
+        # a key is a hypothesis id, or a column the question names: the ids follow the order of
+        # one run's hypotheses, a column of the outcome names the same question in every run
+        named = MARGIN_WORDS.format(hid=hid) in prompt or (
+            MARGIN_QUESTION in decision and re.search(rf"\b{re.escape(hid)}\b", decision)
+        )
+        if named and "other" in options:
             return (
                 {"action": "answer", "option_id": "other", "text": value},
                 "margin: the script types the value it was given, not a student",
@@ -817,9 +824,10 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--margin",
         action="append",
         default=[],
-        metavar="HYPOTHESIS=VALUE",
-        help="the smallest effect that matters the scripted researcher types for one hypothesis, "
-        "in the units its question names; without it the question keeps its default",
+        metavar="HYPOTHESIS_OR_COLUMN=VALUE",
+        help="the smallest effect that matters the scripted researcher types for one hypothesis "
+        "(its id, or a column its question names, such as the outcome), in the units the "
+        "question names; without it the question keeps its default",
     )
     parser.add_argument(
         "--engine-setting",

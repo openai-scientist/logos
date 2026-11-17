@@ -617,6 +617,9 @@ def test_e2e_margin_given_to_the_script_is_typed_for_its_hypothesis_only() -> No
     assert "not a student" in rule
     # a hypothesis the script was given no value for keeps the question's default
     assert "text" not in e2e.decide(question("H2"), margins={"H1": "0.5"})[0]
+    # a column the question names is a key too: the id of a hypothesis changes from run to run
+    assert e2e.decide(question("H7"), margins={"y": "2"})[0]["text"] == "2"
+    assert "text" not in e2e.decide(question("H7"), margins={"income": "2"})[0]
 
 
 def _pinned(words: str) -> dict[str, Any]:
