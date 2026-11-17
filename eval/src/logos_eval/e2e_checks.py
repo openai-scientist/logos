@@ -476,6 +476,63 @@ def check_seal(
     )
 
 
+# -- the question -------------------------------------------------------------------------------
+
+
+def _levels(rows: Iterable[Mapping[str, Any]], key: str) -> dict[str, frozenset[str]]:
+    """The levels a population keeps, by column (a range has no levels and keeps an empty set)."""
+    return {str(r[key]): frozenset(str(v) for v in r.get("levels") or ()) for r in rows}
+
+
+def question_problems(hypothesis: Mapping[str, Any], planned: Mapping[str, Any]) -> list[str]:
+    """Where the locked program of a hypothesis answers another question than the hypothesis
+    asks: other exposure or outcome columns, other rows than the confirmed population the
+    question names, or rows the question did not ask for that the plan does not state
+    (``speaks_for.differs``). A population the researcher did not confirm is not the question's,
+    so it is not held against the program."""
+    program, problems = planned.get("program") or {}, []
+    for role in ("exposure", "outcome"):
+        if set(hypothesis.get(role) or ()) != set(program.get(role) or ()):
+            problems.append(
+                f"{role} {program.get(role)} is not the hypothesis's {hypothesis.get(role)}"
+            )
+    asked = _levels((p for p in hypothesis.get("population") or () if p.get("confirmed")), "column")
+    kept = _levels(program.get("population") or (), "variable")
+    for column, levels in asked.items():
+        if column not in kept:
+            problems.append(f"the question keeps rows by {column}; the program keeps them all")
+        elif levels != kept[column]:
+            problems.append(
+                f"{column}: the program keeps {sorted(kept[column])}, the question {sorted(levels)}"
+            )
+    stated = (planned.get("speaks_for") or {}).get("differs")
+    for column in sorted(set(kept) - set(asked)):
+        if not stated:
+            problems.append(
+                f"the program filters {column}, which the question does not, and says not"
+            )
+    return problems
+
+
+def check_question(objects: Mapping[str, Any]) -> Check:
+    """The locked programs answer the questions the hypotheses ask: the same exposure and
+    outcome, the same population, and a filter of another column stated as a difference."""
+    title = "Each locked program answers the question of its hypothesis"
+    hypotheses = (objects.get(HANDOFF_SCHEMAS[HypothesisSet]) or {}).get("hypotheses") or []
+    plan = (objects.get(HANDOFF_SCHEMAS[AnalysisPlan]) or {}).get("hypotheses") or []
+    if not hypotheses or not plan:
+        return Check("question", title, UNPROVEN, "the hypothesis set or the plan was not saved")
+    asked = {h["id"]: h for h in hypotheses}
+    detail = {p["id"]: question_problems(asked[p["id"]], p) for p in plan if p.get("id") in asked}
+    if not detail:
+        return Check("question", title, UNPROVEN, "no planned hypothesis is in the hypothesis set")
+    wrong = {hid: found for hid, found in detail.items() if found}
+    if wrong:
+        reason = "; ".join(f"{hid}: {', '.join(found)}" for hid, found in wrong.items())
+        return Check("question", title, FAIL, reason, detail)
+    return Check("question", title, PASS, f"{len(detail)} programs answer their question", detail)
+
+
 # -- 4: the verdicts ----------------------------------------------------------------------------
 
 
@@ -1122,6 +1179,7 @@ def build_proof(
         check_stages(saved.run, last_stage),
         check_hash_chain(saved.objects),
         check_seal(saved.events, saved.objects, saved.run),
+        check_question(saved.objects),
         check_verdicts(saved.objects),
         check_replicator(saved.objects),
         check_recompute(out),
