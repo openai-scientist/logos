@@ -1,0 +1,25 @@
+{
+  "assessment": "supported",
+  "ci_high": 4.0,
+  "ci_low": 1.0,
+  "claim_key": "study_time|exam_score|>0",
+  "claim_scope": "",
+  "estimate": 2.5,
+  "exposure": [
+    "study_time"
+  ],
+  "headline": null,
+  "hypothesis_id": "H1",
+  "metric": "mean_difference",
+  "next_step": "replicate",
+  "next_step_note": null,
+  "outcome": [
+    "exam_score"
+  ],
+  "population": [],
+  "run_id": "r1",
+  "same_rows": true,
+  "statement": null,
+  "unsealed_at": null,
+  "verdict": "supported"
+}

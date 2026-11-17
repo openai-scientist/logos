@@ -82,11 +82,16 @@ from management.research.healing import (
     after_stage_failed,
     aware,
 )
+from management.research.jobs.earlier_results import earlier_results
 from management.research.jobs.prior_confirmations import (
     DATASET_ENGINE_KEY,
     prior_confirmations,
 )
-from management.research.jobs.prior_unseals import LABELLED_ENGINES, prior_unseals
+from management.research.jobs.prior_unseals import (
+    HYPOTHESIS_ENGINE_KEY,
+    LABELLED_ENGINES,
+    prior_unseals,
+)
 from management.research.jobs.stage_models import stage_models
 from management.research.model_profiles import load_integrations, load_models
 from management.research.models import (
@@ -519,6 +524,14 @@ async def start_stage(
     if stage.engine in LABELLED_ENGINES:
         inputs = inputs.model_copy(
             update={"prior_unseals": await prior_unseals(db, app_state, run)}
+        )
+    if stage.engine == HYPOTHESIS_ENGINE_KEY:
+        # the stage that chooses what to study reads what the owner's earlier runs found
+        inputs = inputs.model_copy(
+            update={
+                "prior_unseals": await prior_unseals(db, app_state, run),
+                "earlier_results": await earlier_results(db, app_state, run),
+            }
         )
     if stage.engine == DATASET_ENGINE_KEY and (
         earlier := await prior_confirmations(db, app_state, run)
