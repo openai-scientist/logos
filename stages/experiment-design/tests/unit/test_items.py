@@ -681,3 +681,29 @@ def test_a_bias_counts_against_the_plan_only_beyond_its_monte_carlo_error(planne
     finally:
         put(ws, "diagnosis", saved_diagnosis)
         put(ws, "limits", saved_limits)
+
+
+def test_the_lock_is_not_given_up_while_the_plan_is_ready_and_nobody_was_asked(tmp_path):
+    """A gap that stays open is a limit of the plan, not a reason to end without the lock
+    question: the agent may give the lock up only once the researcher was asked."""
+    from types import SimpleNamespace
+
+    from tests.support.world import call, fill, lock_tiers, world
+
+    ctx, ws = world(tmp_path)
+    fill(ctx, ws, until="prior_knowledge")
+    # positive control: a plan that is not ready may be given up
+    assert items.check_lock(ws).reason != items.READY
+    assert items.lock_give_up_refusal(ws) == ""
+    ctx.reply = ("researcher", "approve", "")
+    call(ctx, ws, "record_prior_knowledge")
+    assert call(ctx, ws, "record_premortem")["ok"]
+    lock_tiers(ctx, ws)
+    assert items.check_lock(ws).reason == items.READY
+    assert "call lock_plan" in items.lock_give_up_refusal(ws)
+    lock = next(i for i in items.CONTRACT if i.key == "lock")
+    assert lock.give_up_refusal is items.lock_give_up_refusal
+    # once the researcher was asked, their answer stands and the agent may stop
+    asked = [SimpleNamespace(action=items.LOCK_ACTION)]
+    ws.decision_entries = lambda: asked  # type: ignore[method-assign]
+    assert items.lock_give_up_refusal(ws) == ""
