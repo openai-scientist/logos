@@ -726,6 +726,11 @@ def _record(
         "ok": True,
         "status": RESEARCHER if by_researcher else NOT_CONFIRMED,
         **({"carried": sorted(carried)} if carried else {}),
+        # what the researcher said of each column and what it changed in the designs, so a later
+        # choice of the agent rests on the answer, not on a guess of it
+        "answers": {c: words[c] for c in asked if whose.get(c) == "researcher" and c in words},
+        **({"added": added} if added else {}),
+        **({"removed": removed} if removed else {}),
     }
 
 

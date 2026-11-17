@@ -11,6 +11,7 @@ from logos_engine.harness import Actor, HarnessTool, current_workspace
 from logos_engine.harness.tool_rules import accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
+from logos_experiment_design import timing
 from logos_experiment_design.tools.common import refuse
 from logos_experiment_design.tools.workbench_rules import (
     ADJUSTMENT_RULES,
@@ -100,6 +101,33 @@ class SetArgs(BaseModel):
     )
 
 
+def placed_before_left_out(ws: Any, hid: str, columns: list[str]) -> list[str]:
+    """The columns the researcher placed before the exposure of ``hid`` in the timing question
+    that ``columns`` leaves out: a fact code checks beside the agent's reason for the set."""
+    words = ((ws.get(timing.KEY) or {}).get("words") or {}).get(hid) or {}
+    return sorted(c for c, word in words.items() if word == timing.BEFORE and c not in columns)
+
+
+def _against_timing(left: list[str]) -> str:
+    return (
+        f"Checked by code against the timing answers: the researcher placed {', '.join(left)} "
+        "before the exposure, and this set leaves "
+        f"{'it' if len(left) == 1 else 'them'} out."
+    )
+
+
+def describe_adjustment(args: SetArgs) -> str:
+    """The call as the researcher approves it: the set, the agent's reason, and what code checked
+    of it against the researcher's own timing answers."""
+    columns = list(dict.fromkeys(args.covariates))
+    said = (
+        f"{args.hypothesis_id}: adjust for {', '.join(columns) or 'no column'}. "
+        f"The agent's reason: {args.reason.strip()}"
+    )
+    left = placed_before_left_out(current_workspace(), args.hypothesis_id, columns)
+    return f"{said} {_against_timing(left)}" if left else said
+
+
 def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     ws = current_workspace()
     hid, columns = args.hypothesis_id, list(dict.fromkeys(args.covariates))
@@ -117,6 +145,7 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     build.clear(ws, hid)
     build.build_hypothesis(ctx, ws, hypothesis, family)
     program = mapping(ws, "programs").get(hid) or {}
+    left = placed_before_left_out(ws, hid, columns)
     return accepted(
         hypothesis_id=hid,
         covariates=program.get("covariates"),
@@ -124,6 +153,7 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
         gaps=_gaps(ws, hid),
         note="the plan now adjusts for exactly these columns; a rival whose column is left "
         "out stays open and the claim says so",
+        **({"against_timing": _against_timing(left)} if left else {}),
     )
 
 
@@ -226,6 +256,7 @@ def family_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             SET_ADJUSTMENT.name,
+            describe=describe_adjustment,
         ),
         HarnessTool(
             Tool(
