@@ -48,6 +48,28 @@ _NO_SENSITIVITY = (
 _TWO_GROUP_FAMILIES = having(differs_in_outcome_units) | {AnalysisFamily.mean_difference}
 # the streams of seeds a diagnosis derives from its golden seed
 _BIG, _REPLICATE, _NULL_TWIN, _PLANT, _PERMUTE = 1, 2, 3, 4, 5
+#: The parts of a diagnosis, in the order they run, as ``progress`` names them.
+TWIN, STRENGTH, REPLICATES, PERMUTATIONS, GOLDEN = (
+    "twin",
+    "planted_strength",
+    "replicates",
+    "permutations",
+    "golden_output",
+)
+#: The loops of replicates and permutations report their place this many times.
+_PROGRESS_STEPS = 4
+
+#: ``progress(part, done, total)``: a part of the diagnosis starts (``done`` 0) or has run
+#: ``done`` of its ``total`` rounds. It carries counts of work only, never a value of a result.
+Progress = Callable[[str, int, int], None]
+
+
+def _quiet(part: str, done: int, total: int) -> None:
+    """The progress of a diagnosis no one follows."""
+
+
+def _step(total: int) -> int:
+    return max(1, -(-total // _PROGRESS_STEPS))
 
 
 class DiagnosisError(Exception):
@@ -379,6 +401,7 @@ def diagnose(
     settings: DiagnosisSettings,
     units: RepeatedUnits | None = None,
     table: Sequence[Mapping[str, Any]] | None = None,
+    progress: Progress = _quiet,
 ) -> dict:
     """The design diagnosis of ``program`` on twins of ``n`` rows (``draw(n, seed)`` gives one).
 
@@ -403,8 +426,12 @@ def diagnose(
     the share of the replicates at the SESOI and of the replicates at no effect that the verdict
     rule of the judge reads as each verdict, at the level of the diagnosis with no adjustment for
     a family. The replicates at no effect of a directional plan are run only while the replicate
-    time allows; the entry states how many ran."""
+    time allows; the entry states how many ran.
+
+    ``progress`` hears when each part starts and where the loops are: counts of rounds run,
+    never an estimate, a share or whether a round computed."""
     started = time.monotonic()
+    progress(TWIN, 0, 1)
     sign = -1 if direction == "< 0" else 1
     equivalence = direction == EQUIVALENCE
     capped = False
@@ -450,6 +477,7 @@ def diagnose(
     interval = baseline.ci_low != baseline.ci_high
     if not interval:
         notes.append(_NO_INTERVAL)
+    progress(STRENGTH, 0, settings.bisection_max + 1)
     gamma, theta, metric, stopped = _find_gamma(
         big,
         baseline,
@@ -467,6 +495,8 @@ def diagnose(
     nulls: list[Estimate] = []
     detected = replicates = 0
     for i in range(settings.power_reps):
+        if i % _step(settings.power_reps) == 0:
+            progress(REPLICATES, i, settings.power_reps)
         if time.monotonic() + unit > replicate_deadline:
             capped = True
             break
@@ -508,7 +538,9 @@ def diagnose(
     else:
         if not isinstance(twin, str):
             rng = np.random.default_rng(_seed(settings, _PERMUTE))
-            for _ in range(settings.min_permutations):
+            for i in range(settings.min_permutations):
+                if i % _step(settings.min_permutations) == 0:
+                    progress(PERMUTATIONS, i, settings.min_permutations)
                 if time.monotonic() + fit_seconds > deadline:
                     capped = True
                     break
@@ -523,6 +555,7 @@ def diagnose(
                 significant += int(result.p_value < settings.alpha)
         false_positive_rate = significant / permutations if permutations else 0.0
 
+    progress(GOLDEN, 0, 1)
     golden_seed = settings.golden_seed
     golden_frame = draw(n, golden_seed)
     reference = prepare(program, card, golden_frame, golden_seed)

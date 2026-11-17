@@ -19,11 +19,12 @@ from logos_engine import StepError
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
-from logos_experiment_design import covariates, families, names, programs, releases
+from logos_experiment_design import covariates, families, programs, releases
 from logos_experiment_design.plan import PLAN_ID  # noqa: F401  (the plan the design feeds)
 from logos_experiment_design.science.diagnosis import DiagnosisError
 from logos_experiment_design.tools.dag import NOT_PLACED, barred_reason, confounders_of
 from logos_experiment_design.tools.diagnosis import (
+    PROGRESS,
     RELATIONS_TEXT,
     _diagnose_one,
     _needed,
@@ -55,9 +56,6 @@ from logos_experiment_design.workspace import (
 #: output and no power, because no smallest effect that matters was set before the lock.
 LIGHT = "light"
 EXPLORATION = "exploration"
-#: Sent before a computation of minutes starts, so the researcher is not left with a silent run.
-#: It holds which hypothesis and which computation, and no value of any result.
-PROGRESS = f"{names.ENGINE_KEY}.progress"
 #: The snapshot requirements a program should turn into population filters; a filter needs the
 #: levels the population names, which only the researcher or the model can say.
 _REQUIREMENT_SIGNS = ("the snapshot requires for", "the question map of the snapshot sets")

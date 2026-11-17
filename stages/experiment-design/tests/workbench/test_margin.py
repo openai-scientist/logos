@@ -125,8 +125,15 @@ def test_a_design_measured_once_is_not_measured_again_and_a_changed_one_is(tmp_p
     ctx.reply = ("researcher", OTHER_OPTION.id, "0.5")
     assert world.call(ctx, ws, "ask_margin", hypothesis_id="H1")["stated"]
     said = [payload for kind, payload in ctx.events if kind == build.PROGRESS]
-    assert [(p["phase"], p["hypothesis_id"]) for p in said] == [("power", "H1")]
-    assert set(said[0]) == {"phase", "hypothesis_id", "seconds_cap"}, "no value of a result"
+    started = [p for p in said if "part" not in p]
+    assert [(p["phase"], p["hypothesis_id"]) for p in started] == [("power", "H1")]
+    assert set(started[0]) == {"phase", "hypothesis_id", "seconds_cap"}, "no value of a result"
+    # the parts of the diagnosis as it runs: which part and how many of its rounds, no value
+    parts = [p for p in said if "part" in p]
+    assert [p["part"] for p in parts][:2] == ["twin", "planted_strength"]
+    assert parts[-1]["part"] == "golden_output"
+    assert all(set(p) == {"phase", "hypothesis_id", "part", "done", "total"} for p in parts)
+    assert all(p["hypothesis_id"] == "H1" for p in parts)
     first = ws.get("diagnosis")["H1"]
     calls: list[str] = []
     real = build._diagnose_one
@@ -141,9 +148,10 @@ def test_a_design_measured_once_is_not_measured_again_and_a_changed_one_is(tmp_p
         build.rebuild(ctx, ws, h1)
         assert calls == [], "the same design, effect and level: the diagnosis made is kept"
         assert ws.get("diagnosis")["H1"] == first
-        assert len([k for k, _ in ctx.events if k == build.PROGRESS]) == 1
+        assert len([k for k, _ in ctx.events if k == build.PROGRESS]) == len(said)
         # positive control: another smallest effect is another question, so it is measured
         rules = ws.get("decision_rules")
         ws.put("decision_rules", {**rules, "H1": {**rules["H1"], "sesoi": 0.7}}, state.Actor.code)
         build._power_diagnosis(ctx, ws, "H1")
         assert calls == ["H1"] and ws.get("diagnosis")["H1"]["sesoi"] == 0.7
+        assert len([k for k, _ in ctx.events if k == build.PROGRESS]) == 2 * len(said)
