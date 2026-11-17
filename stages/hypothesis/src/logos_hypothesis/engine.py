@@ -289,7 +289,11 @@ ask_again with that topic.
     "causal" is an effect under stated assumptions, because the data are observational: it needs
     its confounders, and code refuses it without them;
   - has a draft estimand with population, exposure contrast, outcome and summary measure, none
-    empty;
+    empty. The population is part of the question: when the question map has a population row,
+    write the people it names (its requirement and levels) in the question's words, not a wider
+    group. When the claim will speak for other rows (the row is not confirmed, or names no level,
+    so the design runs every row), say so in the population and why; never widen it silently.
+    The design stage states what the result speaks for from the rows its program keeps;
   - gets its falsification from code, from the prediction and the columns, and you write none of
     it: the threshold is the smallest published effect of the cards that support the claim, at
     most the conventional small effect, or the margin the design stage sets when none gives one;
