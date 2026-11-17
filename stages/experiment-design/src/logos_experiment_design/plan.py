@@ -155,9 +155,14 @@ def label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
     if diagnosis is None:
         return "The design diagnosis has not run for the current program and SESOI."
     if diagnosis.get("light"):
+        when = (
+            "yet: code measures it for the design that is locked, before the lock question"
+            if rule.get("sesoi") is not None
+            else "because no smallest effect that matters was stated"
+        )
         return (
-            "The design diagnosis is light: it holds the twin and the golden output and no "
-            "power, so nothing here shows the design can detect the SESOI."
+            f"The power is not measured {when}. The design diagnosis is light: it holds the twin "
+            "and the golden output, so nothing here shows the design can detect the SESOI."
         )
     power, needed = diagnosis["power"]["value"], limits_of(ws).min_power
     side = "below" if power < needed else "at or above"

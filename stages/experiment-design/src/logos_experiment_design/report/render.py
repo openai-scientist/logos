@@ -7,6 +7,7 @@ from logos_contract.handoff import AnalysisPlan
 
 from logos_experiment_design import adjustment, collinearity
 from logos_experiment_design.families import EFFECT_MEASURES, measure_words
+from logos_experiment_design.science.diagnosis import AT_SESOI
 from logos_experiment_design.timing import ceiling_words, timing_words
 
 NOT_DIAGNOSED = "not diagnosed"
@@ -395,6 +396,26 @@ def _label_limits(plan: AnalysisPlan, hid: str) -> list[str]:
     return list((_diagnosis(plan, hid) or {}).get("label_limits") or [])
 
 
+def false_positive_words(null: dict[str, Any]) -> str:
+    """How the false-positive rate of a diagnosis was measured, over how many simulated tables,
+    with its Monte Carlo error. An entry stored before the rate came from the null replicates
+    says it counted permutations of one twin."""
+    rate, error = fmt(null.get("false_positive_rate")), fmt(null.get("mcse"))
+    if "replicates" not in null:
+        return f"False-positive rate: {rate} over {fmt(null.get('permutations'))} permutations"
+    if null.get("measured_on") == AT_SESOI:
+        return (
+            f"False-positive rate: {rate} (Monte Carlo error {error}), the share of "
+            f"{fmt(null.get('replicates'))} simulated tables with the effect at the SESOI whose "
+            "interval lies inside the SESOI band"
+        )
+    return (
+        f"False-positive rate: {rate} (Monte Carlo error {error}), the share of "
+        f"{fmt(null.get('replicates'))} simulated tables with no effect (fresh twins whose outcome "
+        "is independent of every other column) on which the test is significant at the level"
+    )
+
+
 def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
     if not diagnosis:
         return [NOT_DIAGNOSED]
@@ -426,8 +447,7 @@ def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
         f"(Monte Carlo error {fmt(planted.get('mcse_bias'))}), "
         f"coverage {fmt(planted.get('coverage'))}, "
         f"{fmt(planted.get('reps'))} repetitions",
-        f"- Permutation false-positive rate: {fmt(null.get('false_positive_rate'))} "
-        f"over {fmt(null.get('permutations'))} permutations",
+        f"- {false_positive_words(null)}",
         f"- Power at the SESOI {fmt(diagnosis.get('sesoi'))}: {fmt(power.get('value'))} "
         f"(Monte Carlo error {fmt(power.get('mcse'))}, {fmt(power.get('reps'))} repetitions, "
         f"{fmt(power.get('n'))} rows)",
@@ -458,8 +478,8 @@ def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
         )
     if diagnosis.get("stopped_by_time_cap"):
         lines.append(
-            "- The diagnosis stopped at its time cap: the repetitions and permutations above are "
-            "fewer than the stage asks for, so the power and the false-positive rate carry a "
+            "- The diagnosis stopped at its time cap: the repetitions and simulated tables above "
+            "are fewer than the stage asks for, so the power and the false-positive rate carry a "
             "larger Monte Carlo error than planned."
         )
     return lines
@@ -830,7 +850,8 @@ def render_preregistration(plan: AnalysisPlan) -> str:
         null = diagnosis.get("null") or {}
         out.append(
             f"- {item['id']}: power at the SESOI {fmt(power.get('value'))}, "
-            f"permutation false-positive rate {fmt(null.get('false_positive_rate'))}, "
+            f"false-positive rate {fmt(null.get('false_positive_rate'))} "
+            f"(Monte Carlo error {fmt(null.get('mcse'))}), "
             f"golden output hash {fmt((diagnosis.get('golden') or {}).get('sha256'))}"
         )
     return _finish(out)

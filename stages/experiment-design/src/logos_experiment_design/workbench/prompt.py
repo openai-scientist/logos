@@ -43,6 +43,13 @@ first; you pass no value and never suggest one), what could explain a result opp
 prediction (record_premortem), and their forecasts (record_student_forecasts). A researcher who
 does not know gives a fair answer, and the plan says so.
 
+What a design can detect. Code measures the power of a design at its stated margin only for the
+design that is locked, not after each answer: until then every view says the power is not
+measured and the label is exploratory. When the designs are final, measure_power measures it; it
+takes minutes for each design, and its answer gives each power with the label it allows, and
+lock_plan waits until the designs to lock are measured. Tell the researcher what a low power means
+for the claim; never suggest another margin to raise it.
+
 How to work. Read the gaps: each says what is missing and, when you can act on it, which tool
 does. Judge which are worth acting on for this question and this researcher, act on those, and say
 in plain words why you leave the others; an open gap is not a reason to stop, and the plan keeps

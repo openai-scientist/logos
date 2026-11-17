@@ -45,6 +45,7 @@ from logos_experiment_design.workbench import build, state
 from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping, put
 
 ASK_MARGIN = ActionType(name="experiment_design.ask_margin", group=ActionGroup.read_compute)
+MEASURE_POWER = ActionType(name="experiment_design.measure_power", group=ActionGroup.read_compute)
 NOT_KNOWN = "unknown"
 DIRECTION_ONLY = "direction_only"
 SUGGESTED = (
@@ -293,8 +294,53 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
     )
 
 
+class MeasureArgs(BaseModel):
+    pass
+
+
+def _measure(ctx: RunContext, args: MeasureArgs) -> dict[str, Any]:
+    """Measure the power of every design with a stated smallest effect that is not measured yet,
+    and answer each measured power with the label it allows and each power that could not be
+    measured with the reason."""
+    ws = current_workspace()
+    if not state.on(ws):
+        return refuse("measure_power belongs to a workbench run; run_diagnosis measures otherwise")
+    due = build.unmeasured(ws)
+    build.measure_powers(ctx, ws, due)
+    rules = mapping(ws, "decision_rules")
+    power = {
+        hid: {
+            "value": entry["power"]["value"],
+            "mcse": entry["power"]["mcse"],
+            "label": rules[hid]["label"],
+            "label_reason": rules[hid]["label_reason"],
+        }
+        for hid, entry in mapping(ws, "diagnosis").items()
+        if not entry.get(build.LIGHT) and hid in rules
+    }
+    failed = {g["field"]: g["text"] for g in state.gaps_of(ws) if g["kind"] == "power_not_measured"}
+    return accepted(measured=[hid for hid in due if hid in power], power=power, not_measured=failed)
+
+
 def margin_tools() -> list[HarnessTool]:
     return [
+        HarnessTool(
+            Tool(
+                "measure_power",
+                "Measure, on simulated tables, what each design with a stated smallest effect "
+                "can detect at that effect: its power, false-positive rate, coverage and bias. "
+                "Code measures the design as it stands now and only once; a design that changes "
+                "after it is measured again. It takes up to several minutes for each design. "
+                "lock_plan waits until the designs to lock are measured, so call it when the "
+                "designs are final. The answer gives each power with the label it allows: tell "
+                "the researcher what a low one means before the lock.",
+                MeasureArgs,
+                _measure,
+                memo=False,
+                mutates=True,
+            ),
+            MEASURE_POWER.name,
+        ),
         HarnessTool(
             Tool(
                 "ask_margin",
@@ -313,5 +359,5 @@ def margin_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             ASK_MARGIN.name,
-        )
+        ),
     ]

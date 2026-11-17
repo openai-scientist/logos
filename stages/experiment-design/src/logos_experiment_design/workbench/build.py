@@ -20,7 +20,10 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import covariates, families, programs, releases
-from logos_experiment_design.plan import PLAN_ID  # noqa: F401  (the plan the design feeds)
+from logos_experiment_design.plan import (
+    PLAN_ID,  # noqa: F401  (the plan the design feeds)
+    label_reason,
+)
 from logos_experiment_design.science.diagnosis import DiagnosisError
 from logos_experiment_design.tools.dag import NOT_PLACED, barred_reason, confounders_of
 from logos_experiment_design.tools.diagnosis import (
@@ -57,6 +60,12 @@ from logos_experiment_design.workspace import (
 #: Marks the answer and the diagnosis of the workbench: the diagnosis holds a twin and a golden
 #: output and no power, because no smallest effect that matters was set before the lock.
 LIGHT = "light"
+#: The reason of the label of a design whose power at the stated effect is not measured yet.
+NOT_MEASURED_YET = (
+    "the power at the stated effect is not measured yet: code measures it for the design that is "
+    "locked, before the lock question (measure_power measures it now), and until then the result "
+    "is labelled exploratory"
+)
 EXPLORATION = "exploration"
 
 
@@ -354,7 +363,9 @@ def _rule(ws: Workspace, h: dict[str, Any], option: dict[str, Any]) -> None:
         ),
         "direction": direction,
         "label": "exploratory",
-        "label_reason": "the design diagnosis holds no power: only the twin and the golden output",
+        "label_reason": NOT_MEASURED_YET
+        if has_margin
+        else "the power is not measured: no smallest effect that matters was stated",
     }
     put(ws, "decision_rules", {**mapping(ws, "decision_rules"), hid: rule}, Actor.code)
 
@@ -483,14 +494,55 @@ def _measured_before(ws: Workspace, hid: str) -> dict[str, Any] | None:
     return None
 
 
+def _reuse_measured(ws: Workspace, hid: str) -> bool:
+    """Put back the power this stage run already measured for the design ``hid`` has now, with the
+    label it allows; False when this design was never measured."""
+    if (entry := _measured_before(ws, hid)) is None:
+        return False
+    put(ws, "diagnosis", {**mapping(ws, "diagnosis"), hid: entry}, Actor.code)
+    _settle(ws, hid, entry)
+    return True
+
+
+def _settle(ws: Workspace, hid: str, entry: dict[str, Any]) -> None:
+    """The label the measured power allows; a label that stays exploratory still loses the reason
+    that said the power was not measured yet."""
+    settle_label(ws, hid, entry)
+    rules = mapping(ws, "decision_rules")
+    rule = rules.get(hid)
+    if rule and rule.get("label_reason") == NOT_MEASURED_YET:
+        reason = label_reason(ws, hid, rule)
+        put(ws, "decision_rules", {**rules, hid: {**rule, "label_reason": reason}}, Actor.code)
+
+
+def unmeasured(ws: Workspace) -> list[str]:
+    """The hypotheses whose design has a stated smallest effect and only a light diagnosis, and
+    whose power measure has not failed: what code measures before the lock question."""
+    rules, failed = mapping(ws, "decision_rules"), state.gaps_of(ws)
+    return [
+        hid
+        for hid, entry in mapping(ws, "diagnosis").items()
+        if entry.get(LIGHT)
+        and (rules.get(hid) or {}).get("sesoi") is not None
+        and not any(g["kind"] == "power_not_measured" and g["field"] == hid for g in failed)
+    ]
+
+
+def measure_powers(ctx: RunContext, ws: Workspace, hids: list[str]) -> None:
+    """Measure the power of the designs of ``hids`` that are not measured yet, then keep the gap
+    that names the light diagnoses in step."""
+    for hid in hids:
+        if hid in unmeasured(ws):
+            _power_diagnosis(ctx, ws, hid)
+    sync_diagnosis_gap(ws)
+
+
 def _power_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> None:
-    """Once the researcher stated a smallest effect that matters, measure what the design can do
-    at it: power, false positives, coverage and bias on fresh twins. The label of the hypothesis
-    then follows from the measured power, and the plan states the smallest effect the design
-    detects. A diagnosis that cannot run leaves the light one with the reason as a gap."""
-    if (entry := _measured_before(ws, hid)) is not None:
-        put(ws, "diagnosis", {**mapping(ws, "diagnosis"), hid: entry}, Actor.code)
-        settle_label(ws, hid, entry)
+    """Measure what the design of ``hid`` can do at the smallest effect the researcher stated:
+    power, false positives, coverage and bias on fresh twins. The label of the hypothesis then
+    follows from the measured power, and the plan states the smallest effect the design detects.
+    A diagnosis that cannot run leaves the light one with the reason as a gap."""
+    if _reuse_measured(ws, hid):
         return
     plan = _needed(ws, [hid])
     reason = _release_all(ctx, ws, plan)
@@ -512,7 +564,7 @@ def _power_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> None:
             reason = str(exc)
         else:
             put(ws, "diagnosis", {**mapping(ws, "diagnosis"), hid: entry}, Actor.code)
-            settle_label(ws, hid, entry)
+            _settle(ws, hid, entry)
             return
     state.add_gap(
         ws,
@@ -525,20 +577,39 @@ def _power_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> None:
 
 def sync_diagnosis_gap(ws: Workspace) -> None:
     """Keep the gap that says the diagnosis is light in step with the designs: it names the
-    hypotheses whose power was not measured and goes when every design has a measured power."""
+    hypotheses whose power was not measured, says why for each, and goes when every design has a
+    measured power."""
     light = [hid for hid, entry in mapping(ws, "diagnosis").items() if entry.get(LIGHT)]
     built = set(mapping(ws, "programs"))
     missing = sorted({*light, *(built - set(mapping(ws, "diagnosis")))})
     if not missing and built:
         state.drop_gaps(ws, "diagnosis_not_done", "design_diagnosis")
         return
+    due = set(unmeasured(ws))
+    later = [hid for hid in missing if hid in due]
+    unstated = [hid for hid in missing if hid not in due]
+    why = [
+        *(
+            [
+                f"for {', '.join(later)} the power at the stated effect is not measured yet: code "
+                "measures it for the design that is locked, before the lock question"
+            ]
+            if later
+            else []
+        ),
+        *(
+            [f"for {', '.join(unstated)} no power was measured: no smallest effect was stated"]
+            if unstated
+            else []
+        ),
+    ]
     state.add_gap(
         ws,
         "diagnosis_not_done",
         "design_diagnosis",
         f"the diagnosis of {', '.join(missing) or 'every hypothesis'} is light: the twin and the "
-        "golden output exist, and power, false positives, coverage and bias were not measured "
-        "because no smallest effect that matters was stated",
+        "golden output exist, and power, false positives, coverage and bias were not measured; "
+        + "; ".join(why or ["no smallest effect that matters was stated"]),
     )
 
 
@@ -792,7 +863,9 @@ def build_hypothesis(
             # the same design with no adjustment, so the researcher sees what adjusting changes
             try_adjustment(ctx, ws, hid, [], "code")
         if (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi") is not None:
-            _power_diagnosis(ctx, ws, hid)
+            # the power is measured for the design that is locked, not after every answer; a
+            # design this stage run measured already keeps its power
+            _reuse_measured(ws, hid)
     sync_diagnosis_gap(ws)
 
 

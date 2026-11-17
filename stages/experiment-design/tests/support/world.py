@@ -45,7 +45,6 @@ N_ROWS = 3000
 #: Settings that keep a diagnosis fast in a test; the thresholds the small run cannot meet are open.
 FAST = {
     "power_reps": 12,
-    "min_permutations": 12,
     "fpr_low": 0.0,
     "fpr_high": 1.0,
     "coverage_min": 0.0,

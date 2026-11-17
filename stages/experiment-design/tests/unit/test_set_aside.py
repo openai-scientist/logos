@@ -227,11 +227,12 @@ def test_code_sets_aside_a_hypothesis_whose_finished_test_fails_a_check(diagnose
     call(ctx, ws, "run_diagnosis")
     stored = ws.get("diagnosis")
     capped = {**stored["H3"], "stopped_by_time_cap": True}
-    capped["null"] = {**capped["null"], "permutations": 0}
+    capped["null"] = {**capped["null"], "replicates": 0, "false_positive_rate": 0.0, "mcse": 0.0}
     put(ws, "diagnosis", {**stored, "H3": capped})
     assert items.set_aside_undiagnosed(ws) is True
     record = aside_of(ws)["H3"]
-    assert "permutations ran" in record["reason"] and "time cap" in record["reason"]
+    assert "no simulated table with no effect" in record["reason"]
+    assert "time cap" in record["reason"]
     assert "did not pass" in aside_lines({"id": "H3", **record})
 
 
@@ -245,12 +246,12 @@ def test_the_lock_question_and_the_plan_say_a_diagnosis_stopped_at_its_time_cap(
     stored = ws.get("diagnosis")
     capped = {**stored["H2"], "stopped_by_time_cap": True}
     capped["power"] = {**capped["power"], "reps": 37}
-    capped["null"] = {**capped["null"], "permutations": 12}
+    capped["null"] = {**capped["null"], "replicates": 37}
     put(ws, "diagnosis", {**stored, "H2": capped})
     words = lock_question_words(ws)
     line = next(line for line in words.splitlines() if said in line)
     assert line.lstrip("- ").startswith("H2:")
-    assert "37 of" in line and "12 of" in line and "less certain" in line
+    assert "37 of" in line and "simulated tables" in line and "less certain" in line
     assert "larger Monte Carlo error" in render_sap(assemble(ws))
 
 
