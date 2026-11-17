@@ -8,8 +8,9 @@ from logos_contract.artifacts import ANSWER_KEPT, PROJECT_VIEWS, EarlierAnswer, 
 from logos_engine.context import OTHER_OPTION
 from logos_engine.harness import bound_workspace
 
+import logos_experiment_design.tools.margin as margin_tool
 from logos_experiment_design.earlier import carried_lines, carried_of
-from logos_experiment_design.tools.lock import workbench_question_words
+from logos_experiment_design.tools.lock import plan_words, workbench_question_words
 from logos_experiment_design.tools.margin import carry_margins, pair_of
 from logos_experiment_design.workbench import state
 from tests.support import world
@@ -149,3 +150,71 @@ def test_other_words_for_the_unit_of_the_exposure_are_the_same_question():
     assert same_question(_asked_about(first), _asked_about(again.replace("H1", "H2")))
     # positive control: another outcome is another question
     assert not same_question(_asked_about(first), _asked_about(again.replace("hours", "income")))
+
+
+SHARE = 0.241
+
+
+def _on_a_share(monkeypatch) -> None:
+    """H1 reads an event, ``Yes`` on 24.1% of the rows: its margin is asked in percentage
+    points and the test reads a log odds ratio."""
+    monkeypatch.setattr(margin_tool, "event_share", lambda _ctx, _ws, hid: ("Yes", SHARE))
+
+
+def _converted(points: float) -> str:
+    value = float(f"{margin_tool.points_to_log_odds(SHARE, points):.4g}")
+    return (
+        f"{points:g} percentage points on the share of Yes, which is a log odds ratio of "
+        f"{value:.4g} at a share of 24.1%"
+    )
+
+
+def test_a_converted_margin_is_shown_as_typed_and_as_what_code_made_of_it(tmp_path, monkeypatch):
+    _on_a_share(monkeypatch)
+    ctx, ws, _ = _built(tmp_path)
+    ctx.reply = ("researcher", OTHER_OPTION.id, "5")
+    assert world.call(ctx, ws, "ask_margin", hypothesis_id="H1")["stated"]
+    rule = ws.get("decision_rules")["H1"]
+    assert rule["sesoi"] != 5, "the test reads the converted value"
+    with bound_workspace(ws):
+        words = plan_words(ws)
+    assert f"Smallest effect that matters: {_converted(5)} (researcher: the value you stated)" in (
+        words
+    )
+    assert f"the researcher stated {_converted(5)}" == rule["sesoi_source"]
+    # a margin nobody stated is not called the researcher's
+    assert (
+        "Smallest effect that matters: none (nobody stated one, so the result says a direction "
+        "only)" in words
+    )
+    assert "None (researcher" not in words
+    # positive control: a margin the test reads as typed is shown as typed
+    monkeypatch.setattr(margin_tool, "event_share", lambda _ctx, _ws, hid: None)
+    ctx.reply = ("researcher", OTHER_OPTION.id, "0.5")
+    assert world.call(ctx, ws, "ask_margin", hypothesis_id="H2")["stated"]
+    with bound_workspace(ws):
+        assert "Smallest effect that matters: 0.5 (researcher: the value you stated)" in (
+            plan_words(ws)
+        )
+
+
+def test_a_converted_margin_used_again_is_shown_as_typed_and_as_used_again(tmp_path, monkeypatch):
+    _on_a_share(monkeypatch)
+    ctx, ws, _ = _built(tmp_path / "first")
+    ctx.reply = ("researcher", OTHER_OPTION.id, "5")
+    assert world.call(ctx, ws, "ask_margin", hypothesis_id="H1")["stated"]
+    (kept,) = [p for t, p in ctx.events if t == KEPT]
+    assert kept["word"] == "5", "the project keeps what the researcher typed"
+    ctx, ws = _restarted(tmp_path, _earlier(kept))
+    assert _carry(ctx, ws) == ["H1"]
+    with bound_workspace(ws):
+        words = plan_words(ws)
+    assert (
+        f"Smallest effect that matters: {_converted(5)} (researcher: your answer earlier in this "
+        "run, used again without asking)"
+    ) in words
+    assert any(
+        f"smallest effect that matters for H1: {_converted(5)}, your answer earlier in this run"
+        in line
+        for line in carried_lines(ws)
+    )

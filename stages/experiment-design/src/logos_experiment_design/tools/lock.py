@@ -32,6 +32,7 @@ from logos_experiment_design.workspace import (
     hypotheses_of,
     limits_of,
     mapping,
+    margin_said,
     prior_knowledge_of,
     put,
     split_of,
@@ -246,7 +247,9 @@ def plan_words(ws: Workspace) -> str:
         exposure = (estimand.get("exposure") or {}).get("variable") or ", ".join(h["exposure"])
         outcome = (estimand.get("outcome") or {}).get("variable") or ", ".join(h["outcome"])
         rule = rules.get(hid)
-        margin = f"{rule['sesoi']} ({margin_source_words(ws, hid, rule)})" if rule else "not set"
+        # what the researcher typed when code converted it, never only the converted number
+        value = margin_said(ws, hid) or (rule or {}).get("sesoi") or "none"
+        margin = f"{value} ({margin_source_words(ws, hid, rule)})" if rule else "not set"
         lines += [
             f"{hid}{' (primary)' if h['primary'] else ''}: {exposure} -> {outcome}",
             f"  Adjusts for: {_adjustment_words(dags.get(hid), _covariates(ws, hid))}"

@@ -47,6 +47,7 @@ from logos_experiment_design.workspace import (
     hypotheses_of,
     limits_of,
     mapping,
+    margin_said,
     put,
     variables_of,
 )
@@ -314,7 +315,7 @@ def _rule(ws: Workspace, h: dict[str, Any], option: dict[str, Any]) -> None:
     rule = {
         "sesoi": float(stated) if has_margin else None,
         "sesoi_source_kind": "researcher" if has_margin else "not_stated",
-        "sesoi_source": _margin_source(statement)
+        "sesoi_source": _margin_source(ws, hid)
         if has_margin
         else "the researcher stated no smallest effect that matters",
         # where the researcher gave the margin when it is an earlier answer used again
@@ -330,22 +331,19 @@ def _rule(ws: Workspace, h: dict[str, Any], option: dict[str, Any]) -> None:
     put(ws, "decision_rules", {**mapping(ws, "decision_rules"), hid: rule}, Actor.code)
 
 
-def _margin_source(statement: dict[str, Any]) -> str:
-    """Where the margin comes from, in words: the researcher's value, and the conversion when
-    they stated it in another unit than the one the test reads."""
-    said = statement.get("stated")
+def _margin_source(ws: Workspace, hid: str) -> str:
+    """Where the margin comes from, in words: the researcher's value, and what code made of it
+    when they stated it in another unit than the one the test reads (the share is of the rows
+    read before the lock)."""
+    statement = mapping(ws, "sesoi_statements").get(hid) or {}
     again = (
         f"; it is their answer {statement['carried']}, used again without asking"
         if statement.get("carried")
         else ""
     )
-    if not said:
-        return f"the value the researcher stated{again}"
-    return (
-        f"the researcher stated {said['value']:g} {said['unit']} on the share of "
-        f"{said['event']} ({100 * said['share']:.3g}% of the rows read before the lock); code "
-        f"converted it to a log odds ratio at that share{again}"
-    )
+    if said := margin_said(ws, hid):
+        return f"the researcher stated {said}{again}"
+    return f"the value the researcher stated{again}"
 
 
 def _without_one(program: Any, card: Any, frame: Any, seed: int) -> str:

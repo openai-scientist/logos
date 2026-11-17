@@ -360,6 +360,10 @@ def margin_source_words(ws: Workspace, hid: str, rule: dict[str, Any]) -> str:
         return "literature: a value the assistant took from the card; code did not compute it"
     if kind == "instrument":
         return "instrument: the scale of the outcome gives it its meaning"
+    if kind == "not_stated" or rule.get("sesoi") is None:
+        return "nobody stated one, so the result says a direction only"
+    if carried := (mapping(ws, "sesoi_statements").get(hid) or {}).get("carried"):
+        return f"researcher: your answer {carried}, used again without asking"
     return "researcher: the value you stated"
 
 
