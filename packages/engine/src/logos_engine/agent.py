@@ -13,7 +13,7 @@ The loop is a reducer over an append-only log (``host.agent_logs()``): every mod
 call and context decision is a record, and the state (messages, trace, counters) changes only by
 applying records. A rerun folds the log and goes on where the last run stopped: no finished model
 call or tool call runs twice, and an accepted answer is returned without a model call. The same
-log is the agent's transcript and the input of trajectory evals (``logos_eval.trajectory``).
+log is the agent's transcript.
 
 ``run_call`` is the same loop with no tools: one structured answer, checked by code and repaired
 at most ``repairs`` times. A step makes every model call through one of the two, so plain calls
