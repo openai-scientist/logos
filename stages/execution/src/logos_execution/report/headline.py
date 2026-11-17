@@ -9,11 +9,13 @@ the decision rule or a layer code computed."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_analysis.registry.core import CI_LEVEL
 
+from logos_execution.report.claims import EMULATION_NOT_HELD, held_claim
 from logos_execution.report.judge import metric_mismatch
 from logos_execution.report.rivals import evalue_words, name_of
 
@@ -30,11 +32,79 @@ def _num(value: float) -> str:
     return f"{value:.3g}"
 
 
-def _numbers(estimate: Mapping[str, Any]) -> str:
-    return (
+def _changed(program: Mapping[str, Any], name: str) -> str | None:
+    """The kind of the last transform of the program that touches ``name``, or None."""
+    kinds = [
+        t.get("kind")
+        for t in program.get("transforms") or []
+        if name in (t.get("variables") or []) or t.get("into") == name
+    ]
+    return kinds[-1] if kinds else None
+
+
+def _per(program: Mapping[str, Any], exposure: str) -> str:
+    """What one step of the exposure is, as the registry contrasts it: one unit of a number (in
+    the scale a transform gave it), or the other level against the reference level."""
+    if reference := program.get("reference_level"):
+        return f"for rows with {exposure} other than {reference} against rows with {reference}"
+    return {
+        "zscore": f"per one standard deviation of {exposure}",
+        "log": f"per one unit of the logarithm of {exposure}",
+        None: f"per one unit of {exposure}",
+    }.get(_changed(program, exposure), f"per one unit of {exposure} as the plan recoded it")
+
+
+def reading(estimate: Mapping[str, Any], program: Mapping[str, Any]) -> str:
+    """The estimate in words a researcher reads without the metric's name, from the program:
+    a log odds ratio as an odds ratio of the outcome event, a linear coefficient in the units of
+    the outcome, each per step of the exposure. Every number is the estimate or its interval,
+    turned by arithmetic; empty for another metric or a program that does not name its columns."""
+    exposure, outcome = (program.get("exposure") or [""])[0], (program.get("outcome") or [""])[0]
+    if not exposure or not outcome:
+        return ""
+    per = _per(program, exposure)
+    low, value, high = estimate["ci_low"], estimate["value"], estimate["ci_high"]
+    if estimate.get("metric") == "log_odds_ratio":
+        event = program.get("event_level")
+        odds = f"the odds of {outcome} {event}" if event else f"the odds of the event of {outcome}"
+        return (
+            f"{odds} are {_num(math.exp(value))} times as high {per} ({CI_LEVEL:.0%} interval "
+            f"[{_num(math.exp(low))}, {_num(math.exp(high))}])"
+        )
+    if estimate.get("metric") == "linear_coefficient":
+        unit = {
+            "zscore": f"standard deviations of {outcome}",
+            "log": f"units of the logarithm of {outcome}",
+            None: f"units of {outcome}",
+        }.get(_changed(program, outcome), f"units of {outcome} as the plan recoded it")
+        return f"{_num(value)} {unit} {per} ({CI_LEVEL:.0%} interval [{_num(low)}, {_num(high)}])"
+    return ""
+
+
+def _numbers(estimate: Mapping[str, Any], program: Mapping[str, Any]) -> str:
+    said = (
         f"estimate {_num(estimate['value'])}, {CI_LEVEL:.0%} interval "
         f"[{_num(estimate['ci_low'])}, {_num(estimate['ci_high'])}]"
     )
+    plain = reading(estimate, program)
+    return f"{said}; read as {plain}" if plain else said
+
+
+def _margin(sesoi: float, estimate: Mapping[str, Any]) -> str:
+    """The margin, with its odds ratio for a log odds ratio."""
+    if estimate.get("metric") == "log_odds_ratio":
+        return f"{_num(sesoi)} (an odds ratio of {_num(math.exp(abs(sesoi)))})"
+    return _num(sesoi)
+
+
+def thing_of(verdict: Mapping[str, Any], hypothesis: Mapping[str, Any]) -> str:
+    """``effect`` only for a causal claim that the locked plan lets stand as one and whose target
+    trial emulation holds; ``association`` for any other claim, whose headline would otherwise
+    read as a cause."""
+    held = held_claim(hypothesis.get("claim_type") or "association", verdict.get("claim_ceiling"))
+    limits = (hypothesis.get("dag") or {}).get("limitations") or []
+    emulated = not any(limit.get("kind") == EMULATION_NOT_HELD for limit in limits)
+    return "effect" if held == "causal" and emulated else "association"
 
 
 def _sign(rule: Mapping[str, Any], estimate: Mapping[str, Any]) -> int:
@@ -47,24 +117,31 @@ def _sign(rule: Mapping[str, Any], estimate: Mapping[str, Any]) -> int:
 
 
 def size_of(
-    word: str, rule: Mapping[str, Any], estimate: Mapping[str, Any] | None
+    word: str,
+    rule: Mapping[str, Any],
+    estimate: Mapping[str, Any] | None,
+    program: Mapping[str, Any] | None = None,
+    thing: str = "effect",
 ) -> tuple[str, str]:
     """What the data show about the size against the margin: one of ``SIZES`` and its sentence.
-    ``word`` is the verdict; ``rule`` the decision rule of the hypothesis."""
+    ``word`` is the verdict; ``rule`` the decision rule of the hypothesis; ``program`` its main
+    program, which gives the plain reading of the estimate; ``thing`` the word for what was
+    estimated (``thing_of``)."""
     if estimate is None or word == "not_computed":
         return "no_estimate", "No estimate: the program gave no number, so the data say nothing."
-    numbers = _numbers(estimate)
+    numbers = _numbers(estimate, program or {})
     sesoi = rule.get("sesoi")
     if sesoi is not None and metric_mismatch(estimate, rule):
         sesoi = None
+    the = f"The {thing}"
     if word == "contradicted":
-        return "opposite", f"The effect runs opposite to the prediction ({numbers})."
+        return "opposite", f"{the} runs opposite to the prediction ({numbers})."
     if word in ("trivial", "equivalent") and sesoi is not None:
         differs = "It differs from zero, but it" if word == "trivial" else "It"
         return (
             "below_margin",
-            f"The effect is smaller than what matters. {differs} lies inside the margin of "
-            f"{_num(sesoi)} on either side of zero ({numbers}).",
+            f"{the} is smaller than what matters. {differs} lies inside the margin of "
+            f"{_margin(sesoi, estimate)} on either side of zero ({numbers}).",
         )
     if word == "supported" and sesoi is None:
         return (
@@ -78,12 +155,14 @@ def size_of(
         if near > abs(sesoi):
             return (
                 "above_margin",
-                f"The effect is larger than the margin of {_num(sesoi)} that matters ({numbers}).",
+                f"{the} is larger than the margin of {_margin(sesoi, estimate)} that matters: "
+                f"the whole interval lies beyond it ({numbers}).",
             )
         return (
             "not_settled",
-            f"The effect differs from zero in the predicted direction, but the data do not settle "
-            f"whether it reaches the margin of {_num(sesoi)} that matters ({numbers}).",
+            f"{the} differs from zero in the predicted direction, but the data do not settle "
+            f"whether it reaches the margin of {_margin(sesoi, estimate)} that matters "
+            f"({numbers}).",
         )
     if sesoi is None:
         return (
@@ -93,8 +172,8 @@ def size_of(
         )
     return (
         "not_settled",
-        f"The data do not settle the size against the margin of {_num(sesoi)} that matters "
-        f"({numbers}): the interval holds both no effect and effects that matter.",
+        f"The data do not settle the size against the margin of {_margin(sesoi, estimate)} "
+        f"that matters ({numbers}): the interval holds both no {thing} and sizes that matter.",
     )
 
 
@@ -195,6 +274,8 @@ def headline(
         str(verdict.get("verdict")),
         hypothesis.get("decision_rule") or {},
         (result or {}).get("estimate"),
+        hypothesis.get("program") or {},
+        thing_of(verdict, hypothesis),
     )
     limit, why = strongest_limit(verdict, hypothesis, evalue)
     return {"size": size, "limit": limit, "text": f"{said} {why}"}
