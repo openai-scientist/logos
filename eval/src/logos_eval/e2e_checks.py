@@ -486,8 +486,8 @@ def _levels(rows: Iterable[Mapping[str, Any]], key: str) -> dict[str, frozenset[
 
 def question_problems(hypothesis: Mapping[str, Any], planned: Mapping[str, Any]) -> list[str]:
     """Where the locked program of a hypothesis answers another question than the hypothesis
-    asks: other exposure or outcome columns, other rows than the confirmed population the
-    question names, or rows the question did not ask for that the plan does not state
+    asks: other exposure or outcome columns, or other rows than the confirmed population the
+    question names, or rows the question did not ask for, that the plan does not state
     (``speaks_for.differs``). A population the researcher did not confirm is not the question's,
     so it is not held against the program. A column the program derives (``transforms``) stands
     for the columns it is derived from."""
@@ -501,14 +501,17 @@ def question_problems(hypothesis: Mapping[str, Any], planned: Mapping[str, Any])
             )
     asked = _levels((p for p in hypothesis.get("population") or () if p.get("confirmed")), "column")
     kept = _levels(program.get("population") or (), "variable")
+    scope = planned.get("speaks_for")
+    stated = {d.get("column") for d in (scope or {}).get("differs") or ()}
     for column, levels in asked.items():
+        if column in stated:
+            continue  # the plan says the rows differ from the question's, and how
         if column not in kept:
             problems.append(f"the question keeps rows by {column}; the program keeps them all")
         elif levels != kept[column]:
             problems.append(
                 f"{column}: the program keeps {sorted(kept[column])}, the question {sorted(levels)}"
             )
-    scope = planned.get("speaks_for")
     for column in sorted(set(kept) - set(asked)):
         if scope is not None and not scope.get("differs"):
             problems.append(
