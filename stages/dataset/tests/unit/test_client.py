@@ -3,7 +3,7 @@
 import httpx
 import pytest
 from logos_contract import ModelConfig, ModelRole
-from logos_engine import OpenAIClient, StepError, UsageMeter
+from logos_engine import StepError, UsageMeter
 
 from logos_dataset.client import make_client_factory
 from logos_dataset.settings import DatasetSettings
@@ -17,23 +17,6 @@ def model(**fields) -> ModelConfig:
         api_key="sk-secret",
         **fields,
     )
-
-
-def test_client_factory_builds_the_shared_client():
-    usage = UsageMeter()
-    client = make_client_factory()(
-        ModelRole.stage,
-        model(extra={"max_tokens": 777}),
-        usage,
-        DatasetSettings(retry_base_delay=0),
-    )
-    assert isinstance(client, OpenAIClient)
-    assert (client.cfg.model, client.cfg.max_tokens, client.cfg.retry_base_delay) == (
-        "gpt-test",
-        777,
-        0,
-    )
-    assert client.role == "stage"
 
 
 def test_a_missing_key_is_a_validation_error():

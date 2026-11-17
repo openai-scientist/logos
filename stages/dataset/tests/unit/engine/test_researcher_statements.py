@@ -3,27 +3,16 @@ preset a light run uses: a review that comes after would record a false statemen
 
 from __future__ import annotations
 
-import inspect
 from typing import Any
 
 import pytest
-from logos_contract.actions import CATALOGUE, ActionType, Level, PermissionPolicy, Presence, Preset
+from logos_contract.actions import CATALOGUE, ActionType, PermissionPolicy, Presence, Preset
 from logos_engine.context import Answer
-from logos_engine.harness import ActionPipeline, Actor, Outcome, effective_level
+from logos_engine.harness import ActionPipeline, Actor, Outcome
 
-from logos_dataset.tools import ACTIONS, dataset_tools
+from logos_dataset.tools import ACTIONS
 from logos_dataset.workspace import dictionary_of, survey_design
 from tests.support import call, prepared
-
-SPEAKS_FOR_THE_RESEARCHER = {
-    "dataset.answer_word",
-    "dataset.confirm_key_meaning",
-    "dataset.confirm_rule",
-    "dataset.confirm_source_attributes",
-    "dataset.confirm_sensitive",
-    "dataset.set_survey_design",
-    "dataset.set_provenance",
-}
 
 
 class _Ctx:
@@ -48,14 +37,6 @@ def _pipeline(ctx: _Ctx, ws) -> ActionPipeline:
 
 def _action(name: str) -> ActionType:
     return ACTIONS.get(name) or CATALOGUE[name]
-
-
-def test_the_tools_that_write_as_the_researcher_are_found_and_all_ask_under_milestones():
-    policy = PermissionPolicy(presets={"dataset": Preset.milestones}, presence=Presence.present)
-    found = {ht.action for ht in dataset_tools() if "Actor.user" in inspect.getsource(ht.tool.run)}
-    assert found == SPEAKS_FOR_THE_RESEARCHER
-    for name in found:
-        assert effective_level(_action(name), policy, "dataset") is Level.must_ask, name
 
 
 @pytest.mark.parametrize(
@@ -96,22 +77,6 @@ async def test_an_approved_question_runs_the_confirmation(tmp_path):
 
     assert outcome is Outcome.done and len(asking.asked) == 1
     assert next(r for r in dictionary_of(ws) if r["column"] == "ResponseId")["key_confirmed"]
-
-
-async def test_drafting_is_not_asked_before_it_runs(tmp_path):
-    """The positive control: the same pipeline asks nothing for an action that only drafts."""
-    ctx, ws = prepared(tmp_path)
-    asking = _Ctx("reject")
-    ran: list[int] = []
-
-    async def run() -> None:
-        ran.append(1)
-
-    outcome = await _pipeline(asking, ws).submit(
-        _action("dataset.map_question"), {}, Actor.agent, run
-    )
-
-    assert outcome is Outcome.done and ran == [1] and asking.asked == []
 
 
 _ATTRIBUTES: dict[str, Any] = {

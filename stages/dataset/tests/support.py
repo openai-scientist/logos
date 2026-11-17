@@ -20,7 +20,6 @@ from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.harness.actions import _answered_by
 from logos_engine.store import encode
 from logos_tables import ops
-from logos_tables.profiling import is_merged
 from logos_tables.profiling import profile as profile_columns
 from logos_tables.reading import read_dataset
 from logos_tables.split import make_split
@@ -303,19 +302,6 @@ def one_row(ctx: StubCtx, ws: Workspace, **fields: Any) -> Any:
 def one_check(ctx: StubCtx, ws: Workspace, **fields: Any) -> Any:
     """``propose_check`` with a single entry."""
     return call(ctx, ws, "propose_check", checks=[fields])
-
-
-def held_values(ws: Workspace, column: str) -> list[str]:
-    """The values the data card lists for ``column``, without missing codes or merged levels."""
-    found = next(v for v in ws.get("data_card")["variables"] if v["name"] == column)
-    return [
-        x["value"] for x in found["values"] if not x.get("missing") and not is_merged(x["value"])
-    ]
-
-
-def one_no_rule(ctx: StubCtx, ws: Workspace, **fields: Any) -> Any:
-    """``record_no_rule`` with a single entry."""
-    return call(ctx, ws, "record_no_rule", entries=[fields])
 
 
 def with_codebook(ws) -> None:
