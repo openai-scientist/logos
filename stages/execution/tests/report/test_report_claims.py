@@ -99,7 +99,7 @@ def item(**over):
     return {**copy.deepcopy(s.plan_json()["hypotheses"][0]), **over}
 
 
-def judged(monkeypatch, snapshot=FIT, over=None, extra=None):
+def judged(monkeypatch, snapshot=FIT, over=None, extra=None, dry_runs=None):
     """The stored verdicts and grades of H1, judged from a supported result."""
     body = s.plan_json()
     body["hypotheses"][0] = {**body["hypotheses"][0], **(over or {})}
@@ -114,7 +114,7 @@ def judged(monkeypatch, snapshot=FIT, over=None, extra=None):
     monkeypatch.setattr(judging, "snapshot_of", lambda _ws: snapshot)
     monkeypatch.setattr(judging.handoff, "all_results", lambda _ws: results)
     monkeypatch.setattr(judging, "put", lambda _ws, name, value: stored.update({name: value}))
-    judging.judge_results(None)
+    judging.judge_results(None, None, dry_runs)
     h1 = next(v for v in stored["verdicts"] if v["experiment_id"] == "H1-main")
     return h1, stored["grades"]["H1-main"]
 
@@ -419,6 +419,29 @@ def test_the_first_failed_requirement_sets_the_step_and_the_note_names_them_all(
     next_step_after_failed_musts(verdict, failed)
     assert verdict["next_step"] == "revise_plan"
     assert "population_not_filtered, prior_knowledge_not_recorded" in verdict["next_step_note"]
+
+
+def _dry_run(differs):
+    """The dry run of H1-main as cont10 saw it: 313 incomplete rows against 17444 complete."""
+    check = {"complete_rows": 17444, "incomplete_rows": 313, "differs": differs, "variables": []}
+    return {"H1-main": {"missingness": {"complete_vs_incomplete": check}}}
+
+
+def test_incomplete_rows_that_differ_reach_the_grade_notes_and_cost_nothing(monkeypatch):
+    plain, plain_grade = judged(monkeypatch, dry_runs=_dry_run([]))
+    verdict, got = judged(monkeypatch, dry_runs=_dry_run(["education_num", "race"]))
+    note = (
+        "313 rows with a missing value were left out, and they differ from the 17444 complete "
+        "rows on education_num, race: the estimate describes the complete rows and may not hold "
+        "for the rows left out"
+    )
+    assert note in got["notes"]
+    # positive control: rows left out that differ on nothing add no note
+    assert not any("rows with a missing value" in n for n in plain_grade["notes"])
+    # a note: no point, no gate, no other step
+    assert got["points"] == plain_grade["points"] and got["grade"] == plain_grade["grade"]
+    assert verdict["next_step"] == plain["next_step"] == "write_paper"
+    assert verdict["verdict"] == plain["verdict"]
 
 
 @pytest.mark.parametrize("step", ["collect_more_data", "replicate", "revise_plan"])

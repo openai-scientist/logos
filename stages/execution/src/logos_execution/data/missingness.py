@@ -351,3 +351,18 @@ def sensitivity_result(
 def limitation_of(result: dict[str, Any] | None) -> str | None:
     """The limitation a sensitivity result records, which costs the grade one point, or None."""
     return ((result or {}).get("sensitivity") or {}).get("limitation")
+
+
+def incomplete_rows_notes(dry_run: dict[str, Any] | None) -> list[str]:
+    """A note on the grade of a main program when the rows its dry run left out for a missing
+    value differ from the complete rows on a variable (``complete_vs_incomplete``): the estimate
+    then describes the complete rows only. It names the counts and the variables, costs no point
+    and gates nothing; nothing when no variable differs or the dry run has no check."""
+    found = ((dry_run or {}).get("missingness") or {}).get("complete_vs_incomplete") or {}
+    if not found.get("differs"):
+        return []
+    return [
+        f"{found['incomplete_rows']} rows with a missing value were left out, and they differ "
+        f"from the {found['complete_rows']} complete rows on {', '.join(found['differs'])}: the "
+        "estimate describes the complete rows and may not hold for the rows left out"
+    ]

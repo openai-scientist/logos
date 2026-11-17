@@ -20,7 +20,7 @@ from logos_engine.harness import Actor, Workspace
 
 from logos_execution import branches, handoff, investigation, names, programs, rivals
 from logos_execution.data.controls import control_problem
-from logos_execution.data.missingness import limitation_of
+from logos_execution.data.missingness import incomplete_rows_notes, limitation_of
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
@@ -309,10 +309,17 @@ def _weaknesses(
     return [reason for reason in found if reason]
 
 
-def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = None) -> None:
+def judge_results(
+    ws: Workspace,
+    contrasts: dict[str, Contrast | None] | None = None,
+    dry_runs: dict[str, Any] | None = None,
+) -> None:
     """Verdicts of the main programs, the forks and the validations; flags; grades; E-values.
     ``contrasts`` holds the exposure contrast of each causal hypothesis (``exposure_contrasts``);
-    a hypothesis without one gets an E-value gap."""
+    a hypothesis without one gets an E-value gap. ``dry_runs`` are the dry runs by program: the
+    rows a main program left out for a missing value, when they differ from the complete rows,
+    become a note on its grade."""
+    dry_runs = dry_runs or {}
     plan = plan_of(ws)
     results = handoff.all_results(ws)
     verdicts = judge(plan, results)
@@ -441,6 +448,7 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
                 *assumption_notes(snapshot, hypothesis),
                 *_assumed(plan, verdict, forks),
                 *ceiling_notes(hypothesis.get("claim_type", ""), verdict.get("claim_ceiling")),
+                *incomplete_rows_notes(dry_runs.get(verdict["experiment_id"])),
             ]
             if verdict["experiment_id"] in mains
             else (),
@@ -588,7 +596,7 @@ def derive(ctx: RunContext, ws: Workspace) -> None:
     if ws.get("evalues") is None:  # the last object ``judge_results`` saves
         branches.record_fallbacks(ws, handoff.all_results(ws))
         branches.record_separation_merges(ws, handoff.all_results(ws))
-        judge_results(ws, exposure_contrasts(ctx, ws))
+        judge_results(ws, exposure_contrasts(ctx, ws), mapping(ws, "dry_runs"))
     label_not_fresh(ctx, ws)
     if ws.get("replicator") is None:
         rerun(ctx, ws)
