@@ -62,8 +62,10 @@ DEFAULT_MAX_TOKENS = 8192  # charged for a call whose provider reports no usage 
 LOG_VERSION = 2
 NO_PROGRESS_STREAK = 3  # identical rejections, or turns of only repeated calls, before stopping
 _SUMMARY_CHARS = 200
+#: The answer to a reply in words: it stays in the conversation as the agent's note.
 _PLAIN_TEXT = (
-    "Plain-text replies are discarded. Use the tools, or call {tool} with your final answer."
+    "Your note is kept. Act on it with a tool, or call {tool} with your final answer when you "
+    "are done."
 )
 _CUT = (
     "your reply was cut at the output limit (max_tokens), so the arguments are incomplete; "
@@ -1066,6 +1068,9 @@ class _Agent[T: BaseModel]:
             send_tools = [self.tools[-1]]
             if self.can_choose:
                 choice = rules.forced_choice(self.finish_name)
+        elif self.by_name and self.can_choose:
+            # the agent may reason in words before it acts; its notes stay in the conversation
+            choice = rules.turn_choice(messages)
         kwargs = dict(self.options)
         allowed = self.limits.max_attempts
         if allowed is not None and _accepts(self.llm.complete, "max_attempts"):

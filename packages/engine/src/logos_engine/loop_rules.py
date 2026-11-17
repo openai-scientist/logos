@@ -47,6 +47,29 @@ def forced_choice(tool: str) -> dict[str, Any]:
     return {"type": "function", "function": {"name": tool}}
 
 
+#: Replies in words in a row after which the next turn must call a tool.
+MAX_NOTES_IN_A_ROW = 2
+
+
+def notes_in_a_row(messages: list[dict[str, Any]]) -> int:
+    """How many of the last assistant replies, counted back to the last tool call, hold words and
+    no tool call: the agent's notes since it last acted."""
+    count = 0
+    for message in reversed(messages):
+        if message.get("role") != "assistant":
+            continue
+        if message.get("tool_calls"):
+            break
+        count += 1
+    return count
+
+
+def turn_choice(messages: list[dict[str, Any]]) -> str:
+    """The ``tool_choice`` of a turn that is not the last: the agent may think in words before it
+    acts (``auto``), until it has written ``MAX_NOTES_IN_A_ROW`` notes in a row; then it acts."""
+    return "required" if notes_in_a_row(messages) >= MAX_NOTES_IN_A_ROW else "auto"
+
+
 def cap_result(text: str, max_chars: int = MAX_RESULT_CHARS) -> str:
     return text if len(text) <= max_chars else text[:max_chars] + TRUNCATED.format(n=len(text))
 
