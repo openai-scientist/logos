@@ -245,6 +245,21 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         otherwise="Nothing is computed and the plan stays as it is.",
         header="Try design",
     ),
+    "experiment_design.measure_power": Checkpoint(
+        idea=(
+            "Power is the chance that a design detects an effect of the size that matters, if "
+            "that effect is real; it belongs to one design and one size."
+        ),
+        decides="Measure what each design with a stated smallest effect can detect.",
+        why="The label of a result rests on its power, and a design that changed since it was "
+        "measured has no power yet.",
+        if_approved="Code runs each design on simulated tables, with no effect and with the "
+        "effect, and writes the power and the label it allows.",
+        risk="It takes minutes for each design. A design changed afterwards is measured again "
+        "before the lock.",
+        otherwise="The power stays not measured, and the lock waits for it.",
+        header="Power",
+    ),
     "experiment_design.change_family": Checkpoint(
         idea=(
             "A family is the statistical method that turns the two columns into one effect. "
