@@ -43,6 +43,7 @@ from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import ACTIONS, design_tools
 from logos_experiment_design.tools.aside import aside_gaps
 from logos_experiment_design.tools.lock import LOCK_PLAN
+from logos_experiment_design.workbench import build
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workbench.prelude import prelude_workbench
 from logos_experiment_design.workbench.prompt import WORKBENCH_PROMPT
@@ -450,6 +451,7 @@ def harness_spec() -> HarnessSpec:
         agent_views=AGENT_VIEWS,
         views_only=True,
         budgets=BUDGETS,
+        activity_types=[build.PROGRESS],
         version=_version(),
         contract=workbench_contract(CONTRACT),
         outcomes=OUTCOMES,

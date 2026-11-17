@@ -133,3 +133,19 @@ def test_the_lock_question_puts_the_plan_first_and_names_the_agents_reading_as_i
         assert words.index("It uses no covariate adjustment.") > words.index(AGENT_READING)
         # positive control: with no reading the label is not shown
         assert AGENT_READING not in workbench_question_words(ws, "")
+
+
+def test_other_words_for_the_unit_of_the_exposure_are_the_same_question():
+    """A model writes the unit of a column in the dictionary, and writes it otherwise in the next
+    run; the step of the stored numbers is the same on one file."""
+    from logos_engine.harness.project import same_question
+
+    from logos_experiment_design.tools.margin import _asked_about
+
+    asked = "For H1: what is the smallest change in hours for each extra unit of edu{} worth it?"
+    first, again = asked.format(" (one unit is level code)"), asked.format(" (one unit is code)")
+    assert not same_question(first, again), "the words differ"
+    assert same_question(_asked_about(first), _asked_about(again))
+    assert same_question(_asked_about(first), _asked_about(again.replace("H1", "H2")))
+    # positive control: another outcome is another question
+    assert not same_question(_asked_about(first), _asked_about(again.replace("hours", "income")))

@@ -116,3 +116,34 @@ def test_percentage_points_convert_to_the_log_odds_ratio_at_the_share():
     assert math.isclose(points_to_log_odds(0.97, 5), math.log((0.97 / 0.03) / (0.92 / 0.08)))
     # positive control: a step with room neither way, and a step of nothing, give no margin
     assert points_to_log_odds(0.5, 60) is None and points_to_log_odds(0.5, 0) is None
+
+
+def test_a_design_measured_once_is_not_measured_again_and_a_changed_one_is(tmp_path, monkeypatch):
+    from logos_experiment_design.workbench import build
+
+    ctx, ws, _ = _built(tmp_path)
+    ctx.reply = ("researcher", OTHER_OPTION.id, "0.5")
+    assert world.call(ctx, ws, "ask_margin", hypothesis_id="H1")["stated"]
+    said = [payload for kind, payload in ctx.events if kind == build.PROGRESS]
+    assert [(p["phase"], p["hypothesis_id"]) for p in said] == [("power", "H1")]
+    assert set(said[0]) == {"phase", "hypothesis_id", "seconds_cap"}, "no value of a result"
+    first = ws.get("diagnosis")["H1"]
+    calls: list[str] = []
+    real = build._diagnose_one
+
+    def counted(ctx, ws, hid, rows):
+        calls.append(hid)
+        return real(ctx, ws, hid, rows)
+
+    monkeypatch.setattr(build, "_diagnose_one", counted)
+    h1 = next(h for h in ws.get("hypotheses") if h["id"] == "H1")
+    with bound_workspace(ws):
+        build.rebuild(ctx, ws, h1)
+        assert calls == [], "the same design, effect and level: the diagnosis made is kept"
+        assert ws.get("diagnosis")["H1"] == first
+        assert len([k for k, _ in ctx.events if k == build.PROGRESS]) == 1
+        # positive control: another smallest effect is another question, so it is measured
+        rules = ws.get("decision_rules")
+        ws.put("decision_rules", {**rules, "H1": {**rules["H1"], "sesoi": 0.7}}, state.Actor.code)
+        build._power_diagnosis(ctx, ws, "H1")
+        assert calls == ["H1"] and ws.get("diagnosis")["H1"]["sesoi"] == 0.7

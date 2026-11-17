@@ -143,6 +143,14 @@ def _unnamed(question: str) -> str:
     return re.sub(r"^For [^:\s]+: ", "", question)
 
 
+def _asked_about(question: str) -> str:
+    """What a margin question asks, for telling whether an earlier answer replied to it: without
+    the hypothesis id and without the words for the unit of the exposure. Those words are a
+    model's reading of the dictionary and change from run to run; the answers are matched on one
+    file, where a unit of the column is the same step of the same stored numbers."""
+    return re.sub(r" \(one unit is [^)]*\)", "", _unnamed(question))
+
+
 def _apply(
     ctx: RunContext,
     ws: Any,
@@ -194,8 +202,8 @@ def carry_margins(ctx: RunContext, ws: Any) -> list[str]:
         if found is None or not NUMBER.fullmatch(found.word.strip()):
             continue
         event = event_share(ctx, ws, hid)
-        question = _unnamed(_question_lines(ctx, ws, hid, event)[0])
-        if not same_question(_unnamed(found.question or ""), question):
+        question = _asked_about(_question_lines(ctx, ws, hid, event)[0])
+        if not same_question(_asked_about(found.question or ""), question):
             continue
         where = where_answered(ctx, found)
         said = Answer(

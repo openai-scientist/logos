@@ -19,7 +19,7 @@ from logos_engine import StepError
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
-from logos_experiment_design import covariates, families, programs, releases
+from logos_experiment_design import covariates, families, names, programs, releases
 from logos_experiment_design.plan import PLAN_ID  # noqa: F401  (the plan the design feeds)
 from logos_experiment_design.science.diagnosis import DiagnosisError
 from logos_experiment_design.tools.dag import NOT_PLACED, barred_reason, confounders_of
@@ -55,6 +55,9 @@ from logos_experiment_design.workspace import (
 #: output and no power, because no smallest effect that matters was set before the lock.
 LIGHT = "light"
 EXPLORATION = "exploration"
+#: Sent before a computation of minutes starts, so the researcher is not left with a silent run.
+#: It holds which hypothesis and which computation, and no value of any result.
+PROGRESS = f"{names.ENGINE_KEY}.progress"
 #: The snapshot requirements a program should turn into population filters; a filter needs the
 #: levels the population names, which only the researcher or the model can say.
 _REQUIREMENT_SIGNS = ("the snapshot requires for", "the question map of the snapshot sets")
@@ -432,14 +435,51 @@ def _signed(part: dict[str, Any]) -> float:
     return -float(part["abs"]) if part["negative"] else float(part["abs"])
 
 
+def _measured_before(ws: Workspace, hid: str) -> dict[str, Any] | None:
+    """The power diagnosis this stage run already made of the design ``hid`` has now: the same
+    program, smallest effect, direction and level. The rows, the seed and the settings of a stage
+    run do not change, so measuring again would give the same entry after the same minutes. None
+    when the design or what it is judged on differs from every diagnosis made."""
+    program = programs.current(ws, hid)
+    rule = mapping(ws, "decision_rules").get(hid) or {}
+    if program is None:
+        return None
+    now = (programs.sha(program), rule.get("sesoi"), rule.get("direction"))
+    for earlier in reversed(ws.versions("diagnosis")):
+        entry = (earlier or {}).get(hid)
+        if (
+            entry
+            and not entry.get(LIGHT)
+            and (entry.get("program_sha256"), entry.get("sesoi"), entry.get("direction")) == now
+            and entry.get("alpha") == diagnosis_alpha(ws, hid)
+        ):
+            return entry
+    return None
+
+
 def _power_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> None:
     """Once the researcher stated a smallest effect that matters, measure what the design can do
     at it: power, false positives, coverage and bias on fresh twins. The label of the hypothesis
     then follows from the measured power, and the plan states the smallest effect the design
     detects. A diagnosis that cannot run leaves the light one with the reason as a gap."""
+    if (entry := _measured_before(ws, hid)) is not None:
+        put(ws, "diagnosis", {**mapping(ws, "diagnosis"), hid: entry}, Actor.code)
+        settle_label(ws, hid, entry)
+        return
     plan = _needed(ws, [hid])
     reason = _release_all(ctx, ws, plan)
     if reason is None:
+        ctx.emit(
+            PROGRESS,
+            {
+                "phase": "power",
+                "hypothesis_id": hid,
+                "seconds_cap": ctx.settings.diagnosis_seconds,
+            },
+            f"Measuring on simulated tables what the design of {hid} can detect at the stated "
+            f"effect; this takes up to {round(ctx.settings.diagnosis_seconds / 60)} minutes",
+            check=False,
+        )
         try:
             entry = _diagnose_one(ctx, ws, hid, plan[hid])
         except (DiagnosisError, StepError) as exc:
