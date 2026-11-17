@@ -89,11 +89,14 @@ def _ordered_levels(analysis: Analysis, name: str, series: pd.Series) -> list[st
 
 
 def _dummies(analysis: Analysis, name: str, series: pd.Series, prefix: str) -> pd.DataFrame:
+    """One 0/1 column per level after the first (``prefix=level``), in the level order; the
+    columns ``pd.get_dummies`` gives, built from the level codes at once."""
     levels = _ordered_levels(analysis, name, series)
-    coded = pd.Categorical(series, categories=levels)
-    frame = pd.get_dummies(coded, prefix=prefix, prefix_sep="=", dtype=float)
-    frame.index = series.index
-    return frame.iloc[:, 1:]
+    codes = pd.Categorical(series, categories=levels).codes
+    values = np.zeros((len(codes), len(levels)), dtype=float)
+    values[np.arange(len(codes))[codes >= 0], codes[codes >= 0]] = 1.0
+    columns = [f"{prefix}={level}" for level in levels]
+    return pd.DataFrame(values[:, 1:], index=series.index, columns=columns[1:])
 
 
 def _design(analysis: Analysis, *, multi_level_exposure: bool = False) -> _Design:
@@ -340,7 +343,9 @@ def _fit_ols(analysis: Analysis):
     if not _is_numeric(outcome):
         raise NotComputedError("levels")
     exog = np.column_stack([np.ones(len(design.x)), design.x.to_numpy()])
-    if len(outcome) - np.linalg.matrix_rank(exog) < 1:
+    # the rank never exceeds the columns, so with more rows than columns a residual is left; the
+    # rank, a decomposition of the whole matrix, is needed only when the rows do not exceed them
+    if len(outcome) <= exog.shape[1] and len(outcome) - np.linalg.matrix_rank(exog) < 1:
         raise NotComputedError("too_few_rows")
     groups = cluster_groups(analysis)
     model = OLS(outcome.astype(float).to_numpy(), exog)
@@ -445,19 +450,26 @@ def informative_rows(analysis: Analysis) -> Analysis:
     nothing to fit: ``separation``."""
     if "logit_rows" in analysis.fits:
         return analysis.fits["logit_rows"]
-    event = _event(analysis, _outcome(analysis))
+    events = _event(analysis, _outcome(analysis)).to_numpy(dtype=float)
     frame = analysis.frame
-    keep = pd.Series(True, index=frame.index)
+    keep = np.ones(len(frame), dtype=bool)
     categorical = [
         name
         for name in analysis.row.covariates
         if name in frame.columns and not _is_numeric(frame[name])
     ]
+    coded = [pd.factorize(frame[name])[0] for name in categorical]
     while True:
-        single = pd.Series(False, index=frame.index)
-        for name in categorical:
-            share = event[keep].groupby(frame.loc[keep, name]).mean()
-            single |= frame[name].isin(share.index[(share == 0) | (share == 1)])
+        single = np.zeros(len(frame), dtype=bool)
+        for codes in coded:
+            # a missing cell (code -1) belongs to no level, as in a group-by
+            level = codes >= 0
+            size = int(codes.max()) + 1 if len(codes) else 0
+            used = keep & level
+            rows = np.bincount(codes[used], minlength=size)
+            hits = np.bincount(codes[used], weights=events[used], minlength=size)
+            one = (rows > 0) & ((hits == 0) | (hits == rows))
+            single[level] |= one[codes[level]]
         if not (single & keep).any():
             break
         keep &= ~single
@@ -471,7 +483,7 @@ def informative_rows(analysis: Analysis) -> Analysis:
         kept = dataclasses.replace(
             analysis,
             frame=used.reset_index(drop=True),
-            units=None if units is None else units[keep.to_numpy()],
+            units=None if units is None else units[keep],
         )
     analysis.fits["logit_rows"] = kept
     return kept
@@ -484,8 +496,12 @@ def _fit_logit(analysis: Analysis):
     exog = np.column_stack([np.ones(len(design.x)), design.x.to_numpy()])
     groups = cluster_groups(analysis)
     cov = {} if groups is None else {"cov_type": "cluster", "cov_kwds": {"groups": groups, **_CR1}}
+    # the rank check, a decomposition of the whole matrix, sets only the degrees of freedom of
+    # the model, which neither the Wald test, the covariance nor any reader of the fit uses
     result = _fit_quietly(
-        lambda: Logit(event.to_numpy(), exog).fit(method="newton", maxiter=_MAX_ITER, disp=0, **cov)
+        lambda: Logit(event.to_numpy(), exog, check_rank=False).fit(
+            method="newton", maxiter=_MAX_ITER, disp=0, **cov
+        )
     )
     largest_coefficient = float(np.max(np.abs(result.params)))
     if float(np.max(result.bse)) > _SEPARATION_SE or largest_coefficient > _SEPARATION_COEF:

@@ -262,6 +262,38 @@ def test_time_cap_before_any_work_still_reports_zero_counts():
     assert capped["power"]["value"] == 0.0
 
 
+def _heard(sesoi: float) -> tuple[dict, list[tuple[str, int, int]]]:
+    heard: list[tuple[str, int, int]] = []
+    settings = DiagnosisSettings(power_reps=8, min_permutations=8)
+    entry = diagnose(
+        program(), card(), draw, 500, sesoi, "> 0", settings, progress=lambda *a: heard.append(a)
+    )
+    return entry, heard
+
+
+def test_progress_names_each_part_in_order_and_the_loops_at_a_coarse_step():
+    entry, heard = _heard(SESOI)
+    assert heard == [
+        (diagnosis.TWIN, 0, 1),
+        (diagnosis.STRENGTH, 0, SETTINGS.bisection_max + 1),
+        *[(diagnosis.REPLICATES, i, 8) for i in (0, 2, 4, 6)],
+        *[(diagnosis.PERMUTATIONS, i, 8) for i in (0, 2, 4, 6)],
+        (diagnosis.GOLDEN, 0, 1),
+    ]
+    assert entry["power"]["reps"] == 8 and entry["null"]["permutations"] == 8
+
+
+def test_progress_holds_counts_of_work_and_no_value_of_a_result():
+    weak, heard_weak = _heard(0.2)
+    strong, heard_strong = _heard(6.0)
+    # positive control: the two diagnoses measure different things
+    assert weak["planted"]["theta"] != strong["planted"]["theta"]
+    assert weak["planted"]["mean_estimate"] != strong["planted"]["mean_estimate"]
+    # what progress said depends on the settings only, never on what was measured
+    assert heard_weak == heard_strong
+    assert all(isinstance(done, int) and isinstance(total, int) for _, done, total in heard_weak)
+
+
 def test_negative_direction_plants_a_negative_effect():
     small = DiagnosisSettings(power_reps=40, min_permutations=10)
     negative = diagnose(program(), card(), draw, N, SESOI, "< 0", small)

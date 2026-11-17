@@ -457,7 +457,11 @@ def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
             f"agrees with the twin: {fmt(split.get('agrees'))}. {fmt(split.get('reason'))}"
         )
     if diagnosis.get("stopped_by_time_cap"):
-        lines.append("- The diagnosis stopped at its time cap.")
+        lines.append(
+            "- The diagnosis stopped at its time cap: the repetitions and permutations above are "
+            "fewer than the stage asks for, so the power and the false-positive rate carry a "
+            "larger Monte Carlo error than planned."
+        )
     return lines
 
 

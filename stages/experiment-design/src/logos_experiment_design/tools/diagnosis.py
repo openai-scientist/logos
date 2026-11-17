@@ -21,7 +21,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import programs, releases
+from logos_experiment_design import names, programs, releases
 from logos_experiment_design.plan import current_diagnosis
 from logos_experiment_design.plan import label_reason as plan_label_reason
 from logos_experiment_design.report.interpretation import interpretation
@@ -41,6 +41,18 @@ from logos_experiment_design.workspace import (
     variables_of,
 )
 
+#: Sent before a computation of minutes starts and as it goes, so the researcher is not left
+#: with a silent run. It holds which hypothesis, which computation and how many of its rounds
+#: ran, and no value of any result.
+PROGRESS = f"{names.ENGINE_KEY}.progress"
+#: What each part of a diagnosis does, in the words of a progress event.
+_PART_WORDS = {
+    science.TWIN: "drawing a simulated table and timing one fit",
+    science.STRENGTH: "finding the planted effect that equals the stated effect",
+    science.REPLICATES: "running the design on fresh simulated tables",
+    science.PERMUTATIONS: "running the design with the exposure shuffled",
+    science.GOLDEN: "fixing the reference output",
+}
 #: The share of the time cap after which the remaining robustness forks are not compiled.
 FORK_SHARE = 0.2
 #: The fewest rows of the twin whose R squared of the exposure is compared with the release's.
@@ -230,6 +242,24 @@ def _exposure_share(program: Any, sent: Any, card: Any, frame: Any, seed: int) -
     return len(full.frame) / len(rest.frame)
 
 
+def _say_progress(ctx: RunContext, hid: str) -> science.Progress:
+    """The progress of the diagnosis of ``hid`` as activity events: the part that runs and the
+    rounds of it done. A diagnosis reads stand-in rows drawn from released aggregates only, and
+    the event holds counts of rounds, never an estimate or whether a round computed."""
+
+    def say(part: str, done: int, total: int) -> None:
+        looped = part in (science.REPLICATES, science.PERMUTATIONS)
+        where = f" ({done} of {total})" if looped else ""
+        ctx.emit(
+            PROGRESS,
+            {"phase": "power", "hypothesis_id": hid, "part": part, "done": done, "total": total},
+            f"{hid}: {_PART_WORDS[part]}{where}",
+            check=False,
+        )
+
+    return say
+
+
 def _diagnose_one(
     ctx: RunContext,
     ws: Workspace,
@@ -316,6 +346,7 @@ def _diagnose_one(
         diagnosis_settings,
         units,
         interpretation(hid, rule, rule.get("label", "")),
+        _say_progress(ctx, hid),
     )
     if unit_note is not None:
         entry["notes"].append(unit_note)
