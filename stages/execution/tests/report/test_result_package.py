@@ -362,6 +362,44 @@ def test_the_conditions_hold_the_limits_of_the_plan_and_of_the_data(done):
     assert package.quality.assurance.target is None and package.quality.assurance.achieved is None
 
 
+SPEAKS = {
+    "asked": ["adults (age)"],
+    "rows": [],
+    "rows_words": "every row of the table",
+    "differs": [
+        {"kind": "unconfirmed", "column": "age", "words": "the question asks about adults"}
+    ],
+    "reason": None,
+    "words": "The result speaks for every row of the table: the question asks about adults.",
+}
+
+
+def test_what_code_said_the_rows_speak_for_is_the_population_of_the_package(done):
+    _, ws = done
+    plan, lock, snapshot, bundle, record = parts(ws)
+    before = built(ws).protocol.specification.population
+    hypotheses = [
+        {
+            **h,
+            "speaks_for": SPEAKS,
+            "estimand": {**(h.get("estimand") or {}), "population": "Adults in the dataset"},
+            "population_limitations": [{**UNFILTERED_AGE}],
+        }
+        for h in plan.hypotheses
+    ]
+    package = built(ws, plan=plan.model_copy(update={"hypotheses": hypotheses}))
+    # a noun phrase, since a reader writes "the study population was ..."
+    assert package.protocol.specification.population == (
+        "Every row of the table (the question asks about adults)"
+    )
+    conditions = package.quality.assurance.conditions
+    assert f"H1 population: {SPEAKS['words']}" in conditions
+    # the old not-filtered line is not said twice beside code's statement
+    assert not any("no level of it was chosen" in c for c in conditions)
+    # positive control: without the statement the package keeps the words it had
+    assert before and not before.startswith("Every row of the table")
+
+
 def test_a_plan_without_hypotheses_has_no_package(done):
     _, ws = done
     plan, lock, snapshot, bundle, record = parts(ws)

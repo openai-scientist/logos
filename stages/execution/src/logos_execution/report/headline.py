@@ -190,11 +190,28 @@ def headline(
 ) -> dict[str, str]:
     """The headline of one main verdict that already carries its assessment: ``size`` (one of
     ``SIZES``), ``limit`` (the kind of the strongest reason to distrust it) and ``text`` (the
-    two sentences the researcher reads)."""
+    two sentences the researcher reads, then whom the result speaks for when the rows the plan
+    ran differ from the people the question named, and each concept a column only stands in
+    for)."""
     size, said = size_of(
         str(verdict.get("verdict")),
         hypothesis.get("decision_rule") or {},
         (result or {}).get("estimate"),
     )
     limit, why = strongest_limit(verdict, hypothesis, evalue)
-    return {"size": size, "limit": limit, "text": f"{said} {why}"}
+    return {"size": size, "limit": limit, "text": f"{said} {why}{scope_words(hypothesis)}"}
+
+
+def scope_words(hypothesis: Mapping[str, Any]) -> str:
+    """The sentences that say whom and what the result speaks for, from the plan's
+    ``speaks_for``: the rows when they differ from the people the question named, and each
+    concept a column only stands in for or none measures. Empty when there is neither."""
+    said = hypothesis.get("speaks_for") or {}
+    differs = said.get("differs") or []
+    rows = (
+        f" It speaks for {said['rows_words']}: " + "; ".join(d["words"] for d in differs) + "."
+        if differs
+        else ""
+    )
+    measured = said.get("measures_words") or ""
+    return rows + (f" {measured}" if measured else "")
