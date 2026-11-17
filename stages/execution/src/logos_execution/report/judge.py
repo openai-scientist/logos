@@ -55,11 +55,14 @@ _FLAG_NEXT_STEP = NEXT_STEP_FLAGS
 #: verdict: a fork with no covariates differs by design when the adjustment matters, so the flag
 #: changes neither the next step nor the grade.
 ADJUSTMENT_DEPENDENT = "adjustment_dependent"
-#: The flag for a comparison fork whose estimate lies outside the interval of the planned set, so
-#: the planned result may not hold. It costs a grade point and still never changes the verdict.
-#: When the planned interval and the fork's interval both lie wholly inside the margin, both sets
-#: say the difference is smaller than the margin, so the move is not a flip (GRADE judges
-#: inconsistency against the decision threshold: Hultcrantz et al. 2017).
+#: The flag for a comparison fork whose verdict places the effect elsewhere against the margin (or
+#: against zero when the plan states none) than the planned set does, so the planned claim may not
+#: hold. It costs a grade point and still never changes the verdict. A fork whose estimate moves
+#: but whose verdict leaves the effect where the planned set places it makes the same claim: the
+#: move is stated in words and costs nothing (GRADE judges inconsistency against the decision
+#: threshold, not against the width of an interval: Hultcrantz et al. 2017). With many rows any
+#: covariate that matters moves the point out of a narrow interval, so the point alone would
+#: measure the sample size, not whether the answer depends on the adjustment.
 ADJUSTMENT_FLIPS = "adjustment_flips"
 
 #: Where each verdict word places the effect against the margin. Two words with one place make the
@@ -620,28 +623,6 @@ def depends_on_adjustment(
     )
 
 
-def other_sign_forks(
-    plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
-) -> list[str]:
-    """The names of the comparison forks of ``hid`` whose estimate has the other sign than the
-    planned one, except a fork whose interval lies inside the margin with the planned interval and
-    the ``no_adjustment`` fork. A fork outside the planned interval is already the
-    ``adjustment_flips`` flag, so the caller counts these only when that flag is absent."""
-    hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
-    main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
-    planned = main.get("estimate")
-    if hypothesis is None or planned is None:
-        return []
-    sesoi = hypothesis["program"].get("sesoi")
-    return [
-        name
-        for name, result in _flip_comparisons(plan, hid, results)
-        if (other := result.get("estimate")) is not None
-        and other["value"] * planned["value"] < 0
-        and not both_inside_margin(planned, other, sesoi)
-    ]
-
-
 def _interval(estimate: Mapping[str, Any]) -> str:
     return (
         f"{estimate['value']:.4g}, interval [{estimate['ci_low']:.4g}, {estimate['ci_high']:.4g}] "
@@ -653,48 +634,145 @@ def _set_words(covariates: Sequence[str]) -> str:
     return ", ".join(covariates) if covariates else "no covariates"
 
 
+#: The parts of the line an interval can reach against a margin, and against zero without one.
+_BELOW, _INSIDE, _ABOVE = "below", "inside", "above"
+
+
+def margin_place(estimate: Mapping[str, Any], sesoi: float | None) -> frozenset[str]:
+    """Where the interval of ``estimate`` places the effect: the parts of the line it reaches,
+    below minus the margin, inside the margin and above the margin; without a margin, below and
+    above zero. Two estimates with the same place make the same claim about the margin."""
+    low, high = estimate["ci_low"], estimate["ci_high"]
+    if not sesoi:
+        reached = ((_BELOW, low < 0), (_ABOVE, high > 0))
+    else:
+        reached = (
+            (_BELOW, low < -sesoi),
+            (_INSIDE, low < sesoi and high > -sesoi),
+            (_ABOVE, high > sesoi),
+        )
+    return frozenset(part for part, hit in reached if hit)
+
+
+def _place_words(place: frozenset[str], sesoi: float | None) -> str:
+    """A place in words: above, below, inside or across the margin (or zero)."""
+    what = f"the margin of {sesoi:.4g}" if sesoi else "zero"
+    if place == {_ABOVE}:
+        return f"above {what}"
+    if place == {_BELOW}:
+        return f"below minus {what}" if sesoi else "below zero"
+    if place == {_INSIDE}:
+        return f"inside {what}"
+    return f"across {what}"
+
+
+def _compared(
+    plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
+) -> tuple[Mapping[str, Any], Mapping[str, Any], list[tuple[str, Mapping[str, Any], bool]]] | None:
+    """The program and the estimate of the planned set of ``hid``, and each comparison fork that
+    can cost a point (every one but ``no_adjustment``) that computed, with its estimate and
+    whether its number can be held against the margin (False on another scale, where only zero
+    is read); None without a planned estimate."""
+    hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
+    main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
+    if hypothesis is None or main.get("estimate") is None:
+        return None
+    found = [
+        (name, result["estimate"], not _on_another_scale(plan, hypothesis, result))
+        for name, result in _flip_comparisons(plan, hid, results)
+        if result.get("estimate") is not None
+    ]
+    return hypothesis["program"], main["estimate"], found
+
+
+def _covariates_of(plan: AnalysisPlan, hid: str, name: str) -> str:
+    forks = (plan.robustness.get(hid) or {}).get("forks") or []
+    fork = next(f for f in forks if f["name"] == name)
+    return _set_words(fork["program"].get("covariates") or [])
+
+
+def _moves_the_claim(
+    planned: Mapping[str, Any], other: Mapping[str, Any], sesoi: float | None, same_scale: bool
+) -> bool:
+    margin = sesoi if same_scale else None
+    return margin_place(planned, margin) != margin_place(other, margin)
+
+
 def adjustment_flip_note(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> str | None:
-    """The sentence for a hypothesis whose comparison fork has an estimate outside the interval of
-    the planned set (the other sign, or the same sign and further out): the planned set and each
-    such fork with their covariates, estimates and intervals, and the advice that the planned
-    result may not hold. None when no fork lies outside, or when every fork that does keeps its
-    interval inside the margin with the planned interval. The ``no_adjustment`` fork is left out:
-    it shows the confounding the planned set removes. Every number comes from the results."""
-    hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
-    main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
-    planned = main.get("estimate")
-    if hypothesis is None or planned is None:
+    """The sentence for a hypothesis whose comparison fork places the effect elsewhere against the
+    margin than the planned set (``margin_place`` of the two intervals; against zero when the plan
+    states no margin or the fork is on another scale): the planned set and each such fork with
+    their covariates, estimates, intervals and places, and the advice that the planned result may
+    not hold. None when every comparison leaves the claim where it was. The ``no_adjustment``
+    fork is left out: it shows the confounding the planned set removes. Every number comes from
+    the results."""
+    compared = _compared(plan, hid, results)
+    if compared is None:
         return None
-    forks = {
-        f["name"]: f["program"]
-        for f in (plan.robustness.get(hid) or {}).get("forks") or []
-        if f.get(COMPARISON)
-    }
-    outside = [
-        (name, result["estimate"])
-        for name, result in _flip_comparisons(plan, hid, results)
-        if depends_on_adjustment(main, [(name, result)], hypothesis["program"].get("sesoi"))
-    ]
-    if not outside:
+    program, planned, found = compared
+    sesoi = program.get("sesoi")
+    moved = [(n, e, same) for n, e, same in found if _moves_the_claim(planned, e, sesoi, same)]
+    if not moved:
         return None
-    program = hypothesis["program"]
     parts = [
         f"The planned set ({_set_words(program.get('covariates') or [])}) gives "
-        f"{_interval(planned)}."
+        f"{_interval(planned)}, {_place_words(margin_place(planned, sesoi), sesoi)}."
     ]
-    for name, estimate in outside:
-        side = "the other sign and " if estimate["value"] * planned["value"] < 0 else ""
+    for name, estimate, same in moved:
+        margin = sesoi if same else None
+        side = ", the other sign" if estimate["value"] * planned["value"] < 0 else ""
+        where = _place_words(margin_place(estimate, margin), margin)
         parts.append(
-            f"The comparison set {name} ({_set_words(forks[name].get('covariates') or [])}) gives "
-            f"{_interval(estimate)}, {side}outside the planned interval."
+            f"The comparison set {name} ({_covariates_of(plan, hid, name)}) gives "
+            f"{_interval(estimate)}{side}, {where}: it places the effect elsewhere than the "
+            "planned set."
         )
     exposure = ", ".join(program.get("exposure") or [])
     parts.append(
         "The planned result may not hold. Decide which of these variables were measured before "
         f"{exposure}; the verdict of the planned set stands as the locked table gave it."
     )
+    return " ".join(parts)
+
+
+def adjustment_move_note(
+    plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
+) -> str | None:
+    """The sentence for a hypothesis whose comparison fork moves the estimate out of the planned
+    interval (``depends_on_adjustment``) but leaves the effect where the planned set places it:
+    both estimates, where the effect stays, and that the move costs nothing. None when no fork
+    moves, or when one changes the claim (``adjustment_flip_note`` speaks then). Two intervals
+    inside the margin are no move, as before. ``no_adjustment`` is left out."""
+    compared = _compared(plan, hid, results)
+    if compared is None:
+        return None
+    program, planned, found = compared
+    sesoi = program.get("sesoi")
+    if any(_moves_the_claim(planned, e, sesoi, same) for _, e, same in found):
+        return None
+    main = {"estimate": planned}
+    stayed = [
+        (name, estimate, same)
+        for name, estimate, same in found
+        if depends_on_adjustment(main, [(name, {"estimate": estimate})], sesoi)
+    ]
+    if not stayed:
+        return None
+    parts = [
+        f"The planned set ({_set_words(program.get('covariates') or [])}) gives "
+        f"{_interval(planned)}."
+    ]
+    for name, estimate, same in stayed:
+        margin = sesoi if same else None
+        where = _place_words(margin_place(estimate, margin), margin)
+        parts.append(
+            f"The comparison set {name} ({_covariates_of(plan, hid, name)}) gives "
+            f"{_interval(estimate)}: the estimate moves from {planned['value']:.4g} to "
+            f"{estimate['value']:.4g} and stays {where}."
+        )
+    parts.append("The claim does not change with the adjustment, so the move costs no grade point.")
     return " ".join(parts)
 
 

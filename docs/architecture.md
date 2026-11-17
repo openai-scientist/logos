@@ -773,8 +773,10 @@ a fork is judged at the same Holm factor as its main program, so
 `not_robust` sees only the analysis choice the fork varies. A comparison fork (the key
 `comparison`, from experiment design) is a comparison, not a robustness check: its flag says that
 the result moves under another adjustment set, loses no point of the grade, and never changes the
-verdict. When a comparison estimate lies outside the planned interval, `adjustment_flips` (off the
-wire) states both sets and estimates and loses one point; the verdict still stands.
+verdict. When a comparison interval places the effect elsewhere against the margin (against zero
+without one) than the planned interval, `adjustment_flips` (off the wire) states both sets and
+estimates and loses one point; the verdict still stands. A comparison estimate that leaves the
+planned interval but keeps the effect where it was is stated in words and loses nothing.
 `permutation_disagrees` is not raised
 when `1 / (permutation_k + 1)` is not below alpha, and only when the exact binomial (Clopper-Pearson,
 95%) interval of the permutation p, from the draws that fitted, lies wholly on the other side of
@@ -835,7 +837,7 @@ repair (a failed lock check or rehearsal) ends the run on its best output with t
 **Outputs**: `evidence_bundle.json` (`execution.bundle/v1`, primary: results, verdicts, grades,
 diagnostics, robustness, deviations, the tried ledger, candidates, figure data per plan slot, the
 replication package, the replicator report, the envelope log and the next step), `records.json`
-(`evidence.records/v1`, rule `verdict/4` and `grade/3`, one record per main program, fork,
+(`evidence.records/v1`, rule `verdict/4` and `grade/5`, one record per main program, fork,
 replication and candidate; the bundle verdict maps onto the record verdict: `contradicted` and
 `equivalent` are `not_supported`, `inconclusive` is `insufficient`, `not_computed` is
 `not_tested`) and `results.md` (besides the results, it teaches the researcher from fixed words

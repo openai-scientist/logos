@@ -31,7 +31,7 @@ def test_the_words_of_each_flag_are_the_literal_report_lines():
     assert words_of("not_robust") == "a robustness fork reaches a different verdict"
     assert words_of("fallback_used") == "a declared fallback was used"
     assert words_of("adjustment_flips") == (
-        "a comparison set lies outside the interval of the planned set"
+        "a comparison set places the effect elsewhere against the margin than the planned set"
     )
     assert plain_of("not_robust") == "another reasonable analysis reaches a different answer"
     assert plain_of("adjustment_dependent") == "the answer changes with the variables adjusted for"
