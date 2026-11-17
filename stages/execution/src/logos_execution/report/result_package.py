@@ -39,6 +39,7 @@ from logos_execution.report.claims import (
 )
 from logos_execution.report.contribution import contribution, contribution_findings, differences
 from logos_execution.report.flags import ROBUSTNESS_FLAGS, words_of
+from logos_execution.report.judge import ADJUSTMENT_FLIPS, SCALES_DISAGREE
 from logos_execution.report.sensitivity import confounding_sensitivity
 from logos_execution.report.strobe import strobe_coverage
 from logos_execution.report.student_loops import forecast_scores, next_study
@@ -52,6 +53,8 @@ PACKAGE_SCHEMA = PLATFORM_EXPERIMENT_RESULT
 _SPLIT_ID = "confirmation"
 _NOT_PROVIDED = "not provided"
 _SHA = re.compile(r"^[0-9a-f]{64}$")
+#: The verdict field holding the judge's note on one result, for the flags that have one.
+_NOTE_OF = {ADJUSTMENT_FLIPS: "adjustment_note", SCALES_DISAGREE: "scale_note"}
 #: The verdicts of the execution stage the package keeps by name; every other one (an interval
 #: that settles nothing, a program with no number) is "not shown".
 _KEPT_VERDICTS = frozenset({"supported", "contradicted", "equivalent", "trivial"})
@@ -985,7 +988,9 @@ def result_package(
                         *([v["experiment_id"]] if v["experiment_id"] in compared else []),
                     ],
                     "severity": "warning",
-                    "rationale": words_of(flag),
+                    # the judge's note for this result, in the researcher's units, over the
+                    # general line of the flag
+                    "rationale": v.get(_NOTE_OF.get(flag, "")) or words_of(flag),
                 }
             )
 
