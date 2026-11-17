@@ -177,7 +177,9 @@ class Requirement(BaseModel):
         default_factory=list,
         description="For a population or an exposure with one column: the labels of that column "
         "this requirement uses, spelled as the data card lists them. A population says who the "
-        "question is about with them.",
+        "question is about with them. A population requirement is for a part of the rows: when "
+        "every row of the table is one of the people the question names, write none, and never "
+        "name an identifier as its column.",
     )
     note: str = ""
 
@@ -338,7 +340,8 @@ def _population_says_who(
     if r.kind == "population" and r.coverage in ("exact", "derived") and not r.levels:
         return (
             f"{r.label}: an exact or derived population says who it is: give the levels of its "
-            "column, or mark it a proxy or a gap"
+            "column, or mark it a proxy or a gap; when every row of the table is one of the "
+            "people the question names, write no population requirement"
         )
     return None
 
