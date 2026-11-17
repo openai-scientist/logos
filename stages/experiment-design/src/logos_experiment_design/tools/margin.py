@@ -36,7 +36,9 @@ from logos_experiment_design.tools.decision import (
     MARGIN_MATTERS,
     NUMBER,
     _record_statement,
+    _release_spread,
     _sealed_margin_lines,
+    _spread_columns,
     _typed_margin,
 )
 from logos_experiment_design.tools.lock import LOCK_PLAN
@@ -135,7 +137,13 @@ def _question_lines(
 ) -> list[str]:
     """The margin question of ``hid``: its decision line first, in the units the test reads."""
     if event is not None:
-        return _points_lines(ws, hid, *event)
+        lines = _points_lines(ws, hid, *event)
+        # "each extra unit" of a numeric exposure means little without its spread
+        if not _release_spread(ctx, ws, hid):
+            for name in _spread_columns(ws, hid):
+                if spread := releases.released_sd(ws, name):
+                    lines.append(f"For scale: {name} has a standard deviation of {spread:.3g}.")
+        return lines
     return _sealed_margin_lines(ctx, ws, hid)
 
 
