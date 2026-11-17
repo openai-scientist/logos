@@ -40,7 +40,7 @@ from logos_experiment_design.tools.decision import (
     _typed_margin,
 )
 from logos_experiment_design.tools.lock import LOCK_PLAN
-from logos_experiment_design.tools.workbench_rules import MARGIN_RULES, call_of
+from logos_experiment_design.tools.workbench_rules import MARGIN_RULES, MEASURE_RULES, Call, call_of
 from logos_experiment_design.workbench import build, state
 from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping, put
 
@@ -303,8 +303,8 @@ def _measure(ctx: RunContext, args: MeasureArgs) -> dict[str, Any]:
     and answer each measured power with the label it allows and each power that could not be
     measured with the reason."""
     ws = current_workspace()
-    if not state.on(ws):
-        return refuse("measure_power belongs to a workbench run; run_diagnosis measures otherwise")
+    if found := violations(MEASURE_RULES, Call(ws, "")):
+        return observation(found)
     due = build.unmeasured(ws)
     build.measure_powers(ctx, ws, due)
     rules = mapping(ws, "decision_rules")
@@ -327,13 +327,16 @@ def margin_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "measure_power",
-                "Measure, on simulated tables, what each design with a stated smallest effect "
-                "can detect at that effect: its power, false-positive rate, coverage and bias. "
-                "Code measures the design as it stands now and only once; a design that changes "
-                "after it is measured again. It takes up to several minutes for each design. "
-                "lock_plan waits until the designs to lock are measured, so call it when the "
-                "designs are final. The answer gives each power with the label it allows: tell "
-                "the researcher what a low one means before the lock.",
+                describe(
+                    "Measure, on simulated tables, what each design with a stated smallest "
+                    "effect can detect at that effect: its power, false-positive rate, coverage "
+                    "and bias. Code measures the design as it stands now and only once; a design "
+                    "that changes after it is measured again. It takes up to several minutes for "
+                    "each design. lock_plan waits until the designs to lock are measured, so "
+                    "call it when the designs are final. The answer gives each power with the "
+                    "label it allows: tell the researcher what a low one means before the lock.",
+                    MEASURE_RULES,
+                ),
                 MeasureArgs,
                 _measure,
                 memo=False,

@@ -257,7 +257,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A control the exposure does change raises a false alarm; code refuses the columns "
         "it can tell are not controls.",
         otherwise="The plan has no negative control and says so.",
-        header="Negative control",
+        header="Neg. control",
     ),
     "experiment_design.set_fork": Checkpoint(
         idea=(
@@ -271,7 +271,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="Many designs invite picking the one that agrees; each is in the plan before any "
         "result, and none replaces the plan's.",
         otherwise="The plan carries the comparison designs code adds.",
-        header="Comparison design",
+        header="Extra design",
     ),
     "experiment_design.try_adjustment": Checkpoint(
         idea=(
