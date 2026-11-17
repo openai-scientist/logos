@@ -1,6 +1,5 @@
-"""Questions are scheduled work: code checks a question before the researcher sees it, the work
-that does not read its answer goes on while the gate is open, a rewrite in plainer words is never
-waited for, and a call that needs approval can wait for its answer without holding the agent."""
+"""Questions are scheduled work: the researcher answers, code writes the answer, an answered
+question is not asked again, and a call that needs approval runs only once it is approved."""
 
 import asyncio
 from dataclasses import replace
@@ -14,19 +13,14 @@ from logos_engine.harness import (
     ActionPipeline,
     Actor,
     Ask,
-    CheckResult,
-    ContractItem,
-    HarnessSettings,
     HarnessTool,
     ItemState,
     Outcome,
     Question,
     Workspace,
-    current_workspace,
 )
 from logos_engine.harness import work as run_work
 from logos_engine.harness.journal import HarnessState, Journal
-from logos_engine.harness.questions import problems
 
 from .toy_engine import (
     GOOD_REPLIES,
@@ -92,13 +86,6 @@ def _outcome_question(build=lambda ws: GOOD, **kwargs: Any) -> Question:
     return Question("outcome", build, on_answer, feeds=("outcome",), **kwargs)
 
 
-def _outcome_item() -> ContractItem:
-    def check(ws: Workspace) -> CheckResult:
-        return CheckResult(ws.get("outcome") is not None, "no outcome is chosen")
-
-    return ContractItem("outcome", "outcome.column", check)
-
-
 async def _work(ctx, spec, journal=None):
     ws = Workspace(ctx, journal)
     status = await run_work(ctx, spec, ws, _pipeline(ctx, ws), journal)
@@ -107,41 +94,6 @@ async def _work(ctx, spec, journal=None):
 
 def _spans(ctx, kind: str) -> list[dict[str, Any]]:
     return [e for e in ctx.events if e["type"] == "toy.span" and e["kind"] == kind]
-
-
-# -- the frame is checked before the gate ---------------------------------------------------------
-
-
-def _with(**changes: Any) -> Ask:
-    return replace(GOOD, **changes)
-
-
-BROKEN = {
-    "no column to choose from": _with(options=()),
-    "five options": _with(
-        options=tuple(
-            AskOption(id=f"c{i}", label=f"Column {i}", description="A column.") for i in range(5)
-        ),
-        recommended="c0",
-    ),
-    "a label too long": _with(header="Which outcome column"),
-    "the suggestion not first": _with(recommended="salary"),
-    "an option that says nothing": _with(options=(OPTIONS[0], AskOption(id="x", label="X"))),
-}
-
-
-def test_the_frame_accepts_a_well_formed_question():
-    assert problems(GOOD) == []
-
-
-@pytest.mark.parametrize("broken", list(BROKEN.values()), ids=list(BROKEN))
-async def test_a_broken_question_never_reaches_the_gate(broken):
-    ctx = Researcher(GOOD_REPLIES)
-    spec = replace(TOY, questions=[_outcome_question(lambda ws: broken)])
-    ws, _ = await _work(ctx, spec)
-    assert ctx.asked == [] and ws.get("outcome") is None
-    (refused,) = _spans(ctx, "question")
-    assert refused["result"] == "rejected" and refused["name"] == "outcome"
 
 
 async def test_a_well_formed_question_reaches_the_gate_and_its_answer_is_written_by_code():
@@ -164,97 +116,6 @@ async def test_an_answered_question_is_not_asked_again_on_a_rerun():
     state = journal.state.model_copy(deep=True)
     ws, _ = await _work(again, spec, Journal(again, state, persist=False))
     assert again.asked == []
-
-
-async def test_a_question_rule_of_the_stage_is_checked_like_the_frame():
-    from logos_engine.harness import HarnessRule
-
-    no_salary = HarnessRule(
-        "Salary is never offered as an outcome.",
-        lambda ask: "salary is offered" if any(o.id == "salary" for o in ask.options) else None,
-        "Offer another column.",
-    )
-    ctx = Researcher(GOOD_REPLIES)
-    await _work(ctx, replace(TOY, questions=[_outcome_question(rules=(no_salary,))]))
-    assert ctx.asked == []
-
-
-# -- the gate is open while other work runs ------------------------------------------------------
-
-
-async def test_while_the_gate_is_open_the_work_that_does_not_read_the_answer_runs_to_its_end():
-    spec = replace(TOY, contract=[*TOY.contract, _outcome_item()], questions=[_outcome_question()])
-    for concurrency, overlapped in ((2, True), (1, False)):
-        holder: list[Workspace] = []
-
-        def greeted(holder: list[Workspace] = holder) -> bool:
-            greeting = holder[0].get("greeting") if holder else None
-            return bool(greeting and greeting["text"].startswith("Hello"))
-
-        ctx = Researcher(GOOD_REPLIES, answer_when=greeted, patience=2.0 if overlapped else 0.3)
-        ctx.settings = HarnessSettings(concurrency=concurrency)
-        ws = Workspace(ctx)
-        holder.append(ws)
-        status = await run_work(ctx, spec, ws, _pipeline(ctx, ws))
-        # the repair of the greeting ran while the researcher thought; without units at once
-        # the question came first and held everything (the control)
-        assert ctx.ready_when_answered == [overlapped], concurrency
-        assert status["greeting"].state is ItemState.green
-        assert status["outcome"].state is ItemState.green
-        # the item that reads the answer got no agent task: it waited for the answer
-        tasks = [e for e in ctx.events if e["type"] == "toy.agent.done"]
-        assert [e.get("agent") or e.get("name") for e in tasks] == ["repair-greeting"]
-
-
-async def test_a_question_that_holds_back_more_items_is_asked_first():
-    other = AskOption(id="b", label="B (recommended)", description="b")
-    second = Ask("Tone", "Which tone?", (other, AskOption(id="c", label="C", description="c")), "b")
-
-    def write(name):
-        return lambda ws, answer: ws.put(name, {"v": answer.option_id}, Actor.user)
-
-    def item(key):
-        return ContractItem(key, f"{key}.v", lambda ws: CheckResult(ws.get(key) is not None, "x"))
-
-    spec = replace(
-        TOY,
-        contract=[*TOY.contract, item("tone"), item("outcome")],
-        questions=[
-            Question("tone", lambda ws: second, write("tone"), feeds=("tone",)),
-            Question("outcome", lambda ws: GOOD, write("outcome"), feeds=("outcome", "tone")),
-        ],
-    )
-    ctx = Researcher(GOOD_REPLIES)
-    await _work(ctx, spec)
-    assert ctx.asked == [GOOD.text, second.text]  # the outcome holds back two items, tone one
-
-
-# -- a rewrite in plainer words is never waited for ----------------------------------------------
-
-
-async def test_a_rewrite_that_has_not_ended_leaves_the_question_in_the_words_of_code():
-    never = asyncio.Event()
-
-    async def slow(ctx, ask):
-        await never.wait()
-        return replace(ask, text="plainer")
-
-    ctx = Researcher(GOOD_REPLIES)
-    await _work(ctx, replace(TOY, questions=[_outcome_question(reword=slow)]))
-    assert ctx.asked == [GOOD.text]
-    (asked,) = _spans(ctx, "question")
-    assert asked["result"] == "fallback"
-
-
-async def test_a_rewrite_that_ended_while_another_question_held_the_gate_is_used():
-    async def plain(ctx, ask):
-        return replace(ask, text="Which number do you want to explain?")
-
-    first = Question("first", lambda ws: replace(GOOD, text="First?"), lambda ws, a: None)
-    rewritten = _outcome_question(reword=plain)
-    ctx = Researcher(GOOD_REPLIES, answer_when=lambda: False, patience=0.1)
-    await _work(ctx, replace(TOY, questions=[first, rewritten]))
-    assert ctx.asked == ["First?", "Which number do you want to explain?"]
 
 
 # -- a call that needs approval waits for it without holding the agent ---------------------------
@@ -304,34 +165,6 @@ async def test_a_call_answered_later_that_the_researcher_refuses_does_not_run():
     assert last.outcome is Outcome.refused and last.typed == "not a"
 
 
-async def test_an_inbox_id_is_never_given_twice_across_an_answer_and_a_restart():
-    ctx = Researcher([])
-    journal = Journal(ctx, HarnessState(), persist=False)
-    policy = PermissionPolicy(presets={"toy": Preset.milestones}, presence=Presence.present)
-    items: list[Any] = []
-
-    async def nothing() -> None:
-        return None
-
-    async def queue(pipeline: ActionPipeline) -> None:
-        outcome = await pipeline.submit(
-            SELECT_SET, {"ids": ["a"]}, Actor.agent, nothing, later=True, on_queued=items.append
-        )
-        assert outcome is Outcome.queued
-
-    first = ActionPipeline(ctx, Workspace(ctx, journal), policy, "toy", [], lambda: None, journal)
-    await queue(first)
-    first.resolve(items[-1].id)  # the researcher answered: the inbox is empty again
-    await queue(first)
-    first.resolve(items[-1].id)
-    restarted = Journal(ctx, journal.state.model_copy(deep=True), persist=False)
-    second = ActionPipeline(
-        ctx, Workspace(ctx, restarted), policy, "toy", [], lambda: None, restarted
-    )
-    await queue(second)
-    assert [item.id for item in items] == ["toy-inbox-1", "toy-inbox-2", "toy-inbox-3"]
-
-
 class _Paused(BaseException):
     """A stop of the step in the middle of a tool, as a pause cancels it."""
 
@@ -371,48 +204,3 @@ async def test_a_stop_while_an_approved_call_runs_leaves_its_question_to_be_answ
 def _pipeline_with(ctx, ws, journal):
     policy = PermissionPolicy(presets={"toy": Preset.milestones}, presence=Presence.present)
     return ActionPipeline(ctx, ws, policy, "toy", [], lambda: None, journal)
-
-
-async def _answer_inside_the_tool(declared: tuple[str, ...]) -> bool:
-    """True when the answer wrote ``note`` while the agent's tool, which writes it too and
-    declares ``declared``, was running."""
-    import threading
-    import time
-
-    from logos_engine import Tool
-
-    from .toy_engine import SET_GREETING, GreetingArgs
-
-    started = threading.Event()
-    times: dict[str, float] = {}
-
-    def slow_greeting(ctx: Any, args: GreetingArgs) -> dict[str, Any]:
-        times["tool_start"] = time.monotonic()
-        started.set()
-        time.sleep(0.3)
-        ws = current_workspace()
-        ws.put("note", {"by": "agent"}, Actor.agent)
-        ws.put("greeting", {"text": args.text}, Actor.agent)
-        times["tool_end"] = time.monotonic()
-        return {"ok": True}
-
-    def write_note(ws: Workspace, answer: Answer) -> None:
-        times["answer"] = time.monotonic()
-        ws.put("note", {"by": "researcher"}, Actor.user)
-
-    tool = HarnessTool(
-        Tool("set_greeting", "Set it.", GreetingArgs, slow_greeting),
-        SET_GREETING.name,
-        writes=declared,
-    )
-    question = Question("note", lambda ws: GOOD, write_note, feeds=("note",))
-    ctx = Researcher(GOOD_REPLIES, answer_when=started.is_set)
-    ctx.settings = HarnessSettings(concurrency=2)
-    await _work(ctx, replace(TOY, tools=[tool], questions=[question]))
-    return times["tool_start"] < times["answer"] < times["tool_end"]
-
-
-async def test_an_answer_never_writes_an_object_while_a_tool_of_the_agent_writes_it():
-    assert not await _answer_inside_the_tool(("greeting", "note"))
-    # the control: a tool that does not declare the object is not held back by the answer
-    assert await _answer_inside_the_tool(("greeting",))

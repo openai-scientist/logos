@@ -169,7 +169,6 @@ def judged_review(fix: Any) -> HarnessSpec:
     )
 
 
-TOY_REVIEW_FIXED = judged_review(_fix)
 TOY_REVIEW_LEFT_OPEN = judged_review(_fail_to_fix)
 
 

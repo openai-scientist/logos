@@ -75,10 +75,5 @@ def pipeline(ctx, ws):
 
 
 @pytest.fixture
-def pipeline_milestones(ctx, ws):
-    return build_pipeline(ctx, ws, Preset.milestones, Presence.present)
-
-
-@pytest.fixture
 def pipeline_away(ctx, ws):
     return build_pipeline(ctx, ws, Preset.milestones, Presence.away)

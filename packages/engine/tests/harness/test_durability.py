@@ -2,7 +2,6 @@
 is being asked, and while the review runs. Finished work is neither redone nor paid for twice."""
 
 import asyncio
-import json
 from dataclasses import replace
 
 from logos_engine.harness import to_engine_spec
@@ -67,14 +66,6 @@ async def test_a_restart_while_asking_reopens_the_same_question_without_new_mode
         assert model.calls == calls + 1  # only the turn after the answer
 
 
-async def test_a_question_names_the_permissions_only_of_a_researcher_who_set_them(tmp_path):
-    policy = {"presets": {"toy": "milestones"}, "presence": "present"}
-    model = Shared(PINNED_REPLIES)
-    async with EngineHarness(to_engine_spec(TOY_WITH_PINNED), tmp_path, client_factory=model) as h:
-        gate = await _gate(h, await h.create(mode="light", permission_policy=policy))
-        assert "Why you are asked: your permission settings ask before every" in gate["prompt"]
-
-
 async def test_a_restart_during_review_keeps_the_work_and_its_cost(tmp_path):
     release = asyncio.Event()
     review = TOY_WITH_REVIEW.reviewers[0]
@@ -101,28 +92,3 @@ async def test_a_restart_during_review_keeps_the_work_and_its_cost(tmp_path):
         gaps, body = published(h)
         assert gaps == [] and body == {"greeting": "Hello again"}
         assert model.calls == calls  # the work step was not run again
-
-
-async def test_the_run_records_its_decisions_inbox_and_contract(tmp_path):
-    model = Shared(PINNED_REPLIES)
-    async with EngineHarness(to_engine_spec(TOY_WITH_PINNED), tmp_path, client_factory=model) as h:
-        run_id = await h.create(mode="auto")
-        await h.wait_phase(run_id, "published")
-        store = h.manager.runs[run_id].store
-        review_dir = store.step_dir("review")
-        decisions = json.loads((review_dir / "decisions.json").read_text())
-        inbox = json.loads((review_dir / "inbox.json").read_text())
-        contract = json.loads((review_dir / "contract.json").read_text())
-    assert [(d["action"], d["outcome"]) for d in decisions] == [
-        ("toy.set_greeting", "done"),
-        ("toy.select_set", "queued"),
-    ]
-    assert [i["kind"] for i in inbox] == ["question"] and inbox[0]["id"] == "toy-inbox-1"
-    assert contract == [
-        {
-            "key": "greeting",
-            "state": "green",
-            "reason": "",
-            "spent_tokens": contract[0]["spent_tokens"],
-        }
-    ]

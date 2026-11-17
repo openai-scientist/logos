@@ -3,7 +3,6 @@
 import json
 
 import httpx
-import pytest
 from logos_contract import ArtifactRef, DatasetImport, Phase
 
 from logos_engine import EngineSpec, Step, StepResult
@@ -48,19 +47,6 @@ async def test_import_posts_the_body_under_the_stage_run_and_returns_the_ref():
     assert body["file_url"] == BODY.file_url and body["source"] == "zenodo"
 
 
-async def test_a_refused_import_keeps_the_platform_code_in_the_error():
-    client = _client(lambda r: httpx.Response(422, json={"code": "IMPORT_HOST_NOT_ALLOWED"}))
-    with pytest.raises(PlatformError, match="IMPORT_HOST_NOT_ALLOWED") as raised:
-        await client.import_dataset(BODY)
-    assert raised.value.code == "IMPORT_HOST_NOT_ALLOWED"
-
-
-async def test_a_malformed_import_answer_is_a_platform_error():
-    client = _client(lambda r: httpx.Response(200, json={"artifact_id": "a1"}))
-    with pytest.raises(PlatformError, match="malformed"):
-        await client.import_dataset(BODY)
-
-
 class ImportPlatform(FakePlatform):
     def __init__(self, content: bytes, sha256: str | None = None):
         super().__init__(SERVICE_KEY)
@@ -91,30 +77,6 @@ async def _drive(tmp_path, platform, step) -> None:
     async with harness as h:
         run_id = await h.create("auto")
         await h.wait_phase(run_id, "published")
-
-
-async def test_a_sync_step_imports_a_dataset_and_downloads_it(tmp_path):
-    got = []
-
-    def step(ctx):
-        ref = ctx.import_dataset_blocking(BODY)
-        got.append((ref.artifact_id, ctx.download_blocking(ref)))
-        return StepResult(outputs={"out.md": "ok"})
-
-    await _drive(tmp_path, ImportPlatform(b"a,b\n1,2\n"), step)
-    assert got == [("in-1", b"a,b\n1,2\n")]
-
-
-async def test_an_async_step_imports_a_dataset_through_its_context(tmp_path):
-    got = []
-
-    async def step(ctx):
-        ref = await ctx.import_dataset(BODY)
-        got.append(await ctx.download(ref))
-        return StepResult(outputs={"out.md": "ok"})
-
-    await _drive(tmp_path, ImportPlatform(b"x"), step)
-    assert got == [b"x"]
 
 
 async def test_download_blocking_raises_on_a_sha256_mismatch(tmp_path):

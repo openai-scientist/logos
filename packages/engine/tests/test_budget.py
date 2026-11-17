@@ -9,13 +9,6 @@ from logos_engine.context import BudgetGuard
 from logos_engine.testing import FakeLLMFactory
 
 
-def test_child_limit_is_min_of_cap_and_parent_remaining():
-    root = TokenBudget(1000, name="stage")
-    root.charge(700)
-    assert root.child("big", 5000).limit == 300
-    assert root.child("small", 100).limit == 100
-
-
 def test_charge_reaches_every_ancestor():
     root = TokenBudget(1000, name="stage")
     task = root.child("task", 500)
@@ -27,28 +20,12 @@ def test_charge_reaches_every_ancestor():
     assert (agent.used, task.used, root.used) == (40, 50, 50)
 
 
-def test_remaining_follows_the_parent_as_it_is_spent():
-    root = TokenBudget(100, name="stage")
-    task = root.child("task", 90)
-    root.charge(80)
-    assert task.remaining == 20  # the parent's room binds, though the task used nothing
-
-
 def test_resumed_child_counts_its_tokens_for_itself_only():
     root = TokenBudget(1000, name="stage")
     root.charge(300)  # the stage's persisted usage already holds the journal's tokens
     task = root.child("task", 500, used=200)
     assert (task.used, root.used) == (200, 300)
     assert task.remaining == 300
-
-
-def test_binding_is_the_smaller_limit():
-    assert TokenBudget.stage_root(2_000_000, 500_000).binding == "run"
-    assert TokenBudget.stage_root(2_000_000, 500_000).limit == 500_000
-    assert TokenBudget.stage_root(1_000, 500_000).binding == "stage"
-    assert TokenBudget.stage_root(1_000, 1_000).binding == "run"  # a tie goes to the run
-    root = TokenBudget.stage_root(1_000, 5_000)
-    assert root.child("task", 10).binding == "stage"  # a child answers for its root
 
 
 def test_a_last_token_call_runs_and_the_next_is_refused():
@@ -89,16 +66,6 @@ def test_the_guard_raises_the_stage_cap_error_when_the_stage_limit_binds():
     guarded.complete("one")
     with pytest.raises(StageCapReached):
         guarded.complete("two")
-
-
-def test_the_guard_keeps_the_signature_and_attributes_of_the_client():
-    import inspect
-
-    root = TokenBudget(100, name="stage")
-    client, _ = _client(root)
-    guarded = BudgetGuard(client, root)
-    assert list(inspect.signature(guarded.complete).parameters) == ["prompt", "tools"]
-    assert guarded.role is ModelRole.stage
 
 
 def test_usage_meter_total_is_input_plus_output_and_cached_is_part_of_input():

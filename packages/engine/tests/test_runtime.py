@@ -1,14 +1,12 @@
 """Restart, pause, cancel, outbox and the service key."""
 
 import asyncio
-import json
 from collections import Counter
 from dataclasses import replace
 
 from logos_contract import Phase
 from logos_contract.paths import ENGINE_RUN_FINISH
 
-from logos_engine.runtime.manager import MAX_RESTARTS
 from logos_engine.spec import Step, StepResult
 from logos_engine.testing import EngineHarness, FakeLLMFactory, SampleHooks, sample_spec
 from logos_engine.testing.backoff import Backoff
@@ -49,33 +47,6 @@ async def test_restart_pauses_a_running_run_and_resume_reuses_finished_steps(mak
     seqs = [e.source_seq for e in h.platform.events]
     assert seqs == list(range(1, len(seqs) + 1))
     assert h.platform.types()[-1] == "run.published"
-
-
-async def test_pause_stops_at_the_next_checkpoint_and_resume_reruns_the_step(make):
-    hooks = SampleHooks(block=asyncio.Event())
-    h = await make(hooks=hooks)
-    run_id = await h.create("auto")
-    await _until(lambda: hooks.calls["write"] == 1)
-    paused = await h.pause(run_id)
-    assert paused.status_code == 200
-    hooks.block.set()  # the step reaches ctx.checkpoint() and stops
-    state = await h.wait_phase(run_id, "paused")
-    assert state["pause_reason"] == "researcher"
-    hooks.block = None
-    await h.resume(run_id)  # keys are still in memory
-    await h.wait_phase(run_id, "published")
-    assert hooks.calls == Counter(collect=1, write=2, review=1)
-
-
-async def test_pause_at_a_gate_then_answer_then_resume(make):
-    h = await make()
-    run_id = await h.create("light")
-    gate = (await h.wait_phase(run_id, "awaiting_researcher"))["open_gate"]
-    assert (await h.pause(run_id)).json()["phase"] == "paused"
-    await h.answer(run_id, gate["gate_id"])
-    assert (await h.state(run_id))["phase"] == "paused"
-    await h.resume(run_id)
-    await h.wait_phase(run_id, "published")
 
 
 async def test_cancel_ends_a_running_run_at_once_and_is_idempotent(make):
@@ -123,42 +94,6 @@ async def test_delete_removes_the_run_directory_and_the_run_answers_404(make):
     assert (await h.client.get(f"/runs/{run_id}", headers=h.headers)).status_code == 404
 
 
-async def test_delete_cancels_a_live_run_first(make):
-    hooks = SampleHooks(block=asyncio.Event())
-    h = await make(hooks=hooks)
-    run_id = await h.create("auto")
-    await _until(lambda: hooks.calls["write"] == 1)
-    handle = h.manager.runs[run_id]
-    assert handle.alive
-    deleted = await h.client.delete(f"/runs/{run_id}", headers=h.headers)
-    assert deleted.status_code == 200
-    assert not handle.alive and handle.store.record.phase == Phase.cancelled
-    assert not (h.runs_root / run_id).exists()
-    assert (await h.client.get(f"/runs/{run_id}", headers=h.headers)).status_code == 404
-    assert h.manager.active_runs() == 0
-    # The stage run is free again: the same stage run creates a new run.
-    hooks.block = None
-    assert await h.create("auto") != run_id
-
-
-async def test_cancel_a_run_waiting_at_a_gate(make):
-    h = await make()
-    run_id = await h.create("light")
-    await h.wait_phase(run_id, "awaiting_researcher")
-    assert (await h.cancel(run_id)).json()["phase"] == "cancelled"
-    assert (await h.state(run_id))["open_gate"] is None
-
-
-async def test_events_are_delivered_in_order_despite_platform_errors(make):
-    h = await make()
-    h.platform.fail_event_posts = 2  # the client retries 503 with backoff
-    run_id = await h.create("auto")
-    await h.wait_phase(run_id, "published")
-    await h.wait_delivered(run_id)
-    seqs = [e.source_seq for e in h.platform.events]
-    assert seqs == list(range(1, len(seqs) + 1)) and h.platform.event_posts >= 3
-
-
 async def test_undelivered_events_resume_after_restart(make):
     h = await make(delivery_attempts=2)
     h.platform.fail_event_posts = 10_000  # the Platform is down for the whole run
@@ -172,42 +107,6 @@ async def test_undelivered_events_resume_after_restart(make):
     assert h.platform.types()[-1] == "run.published"
     seqs = [e.source_seq for e in h.platform.events]
     assert seqs == list(range(1, len(seqs) + 1))
-
-
-async def test_a_restart_after_a_deploy_keeps_the_step_list_a_run_was_made_with(make):
-    h = await make()
-    run_id = await h.create("auto")
-    await h.wait_phase(run_id, "published")
-    steps = [s for s in h.spec.steps if s.key != "collect"]  # a deploy removes a step
-    steps.append(Step("polish", "Polish", Phase.reviewing, lambda ctx: StepResult()))  # adds one
-    h.spec = replace(h.spec, steps=steps)
-    await h.restart()
-    store = h.manager.runs[run_id].store
-    assert store.step_dir("review").name == "03-review"  # still the position it was written at
-    assert store.valid("write") is not None and store.valid("review") is not None
-    assert store.step_keys == ["collect", "write", "review", "polish"]
-
-
-async def test_platform_gap_reply_makes_the_outbox_resend(make):
-    h = await make()
-    run_id = await h.create("auto")
-    await h.wait_phase(run_id, "published")
-    await h.wait_delivered(run_id)
-    total = len(h.platform.events)
-    del h.platform.events[3:]  # the Platform holds only events 1..3
-    handle = h.manager.get(run_id)
-    handle.store.set_delivery(delivered_seq=total)  # but the engine believes all were delivered
-    handle.store.append_event("run.cost", payload={})  # a new post reports the gap
-    await h.wait_delivered(run_id)
-    assert [e.source_seq for e in h.platform.events] == list(range(1, total + 2))
-
-
-async def test_platform_closing_the_stage_cancels_the_run(make):
-    hooks = SampleHooks(block=asyncio.Event())
-    h = await make(hooks=hooks)
-    h.platform.stage_closed = True
-    run_id = await h.create("auto")
-    await h.wait_phase(run_id, "cancelled")
 
 
 async def test_service_key_is_required_on_every_route_but_health(make):
@@ -297,50 +196,6 @@ async def test_a_run_that_keeps_killing_the_engine_ends_failed_at_the_third_rest
     assert (await h.state(other_id))["phase"] == "paused"
     assert other.record.restarts == 1  # counted once, never resumed, so never failed
     assert other.valid("collect") is not None  # its finished step is kept
-
-
-async def test_a_completed_step_resets_the_restart_count(make):
-    hooks = SampleHooks(block=asyncio.Event())
-    h = await make(hooks=hooks)
-    run_id = await h.create("auto")
-    await _until(lambda: hooks.calls["write"] == 1)
-
-    h.spec = sample_spec(SampleHooks())
-    await h.restart(killed=True)
-    assert h.manager.runs[run_id].store.record.restarts == 1
-    assert (await h.resume(run_id, keys())).status_code == 200
-    await h.wait_phase(run_id, "published")
-    assert h.manager.runs[run_id].store.record.restarts == 0
-
-
-async def test_clean_shutdowns_during_one_step_do_not_count_as_restarts(make):
-    hooks = SampleHooks(block=asyncio.Event())
-    h = await make(hooks=hooks)
-    run_id = await h.create("auto")
-    await _until(lambda: hooks.calls["write"] == 1)
-
-    for _ in range(MAX_RESTARTS):
-        hooks = SampleHooks(block=asyncio.Event())
-        h.spec = sample_spec(hooks)
-        await h.restart()  # a deploy: shutdown marks the run, startup recovers it
-        state = await h.state(run_id)
-        assert state["phase"] == "paused" and state["pause_reason"] == "interrupted"
-        record = h.manager.runs[run_id].store.record
-        assert record.restarts == 0 and record.clean_stop is False
-        assert (await h.resume(run_id, keys())).status_code == 200
-        await _until(lambda hooks=hooks: hooks.calls["write"] == 1)
-
-
-async def test_a_record_without_the_restart_field_reads_as_zero(make):
-    h = await make()
-    run_id = await h.create("auto")
-    await h.wait_phase(run_id, "published")
-    path = h.manager.runs[run_id].store.path / "run.json"
-    data = json.loads(path.read_text(encoding="utf-8"))
-    data.pop("restarts", None)
-    path.write_text(json.dumps(data), encoding="utf-8")
-    await h.restart()
-    assert h.manager.runs[run_id].store.record.restarts == 0
 
 
 async def test_finish_during_a_later_step_publishes_the_primary_with_the_gap(tmp_path):

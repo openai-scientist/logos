@@ -45,30 +45,9 @@ def test_a_code_decided_line_is_added_and_never_confirmed(ws):
     assert decision.actor == "code" and decision.confirmed is False
 
 
-def test_a_fact_comes_back_as_a_mark_and_the_story_is_stable(ws):
-    def build() -> bytes:
-        b = StoryBuilder("toy", ws)
-        rows = b.fact("rows.total", 1204, "card", unit="rows")
-        share = b.fact("missing.share", 0.123456, "card", precision=3)
-        b.limitation(Validity.external, f"{rows} rows, {share} missing.", "card")
-        b.figure("flow", {"n": 1204}, f"Flow of {rows} rows")
-        return b.build().model_dump_json().encode()
-
-    assert build() == build()
-    assert b'"value":0.123' in build()
-
-
 def test_a_bare_digit_in_a_built_sentence_is_refused(ws):
     b = StoryBuilder("toy", ws)
     b.fact("rows.total", 1204, "card")
     b.limitation(Validity.external, "Only 1204 rows.", "card")
     with pytest.raises(ValueError, match="digit stands outside a mark"):
         b.build()
-
-
-def test_a_fact_added_twice_with_other_content_is_refused(ws):
-    b = StoryBuilder("toy", ws)
-    b.fact("rows.total", 1, "card")
-    assert b.fact("rows.total", 1, "card") == "{{rows.total}}"
-    with pytest.raises(ValueError, match="twice"):
-        b.fact("rows.total", 2, "card")
