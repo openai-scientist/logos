@@ -47,6 +47,14 @@ def test_the_power_level_of_every_hypothesis_is_alpha_divided_by_the_family_size
     assert family_structure(HYPOTHESES[:1], 0.05)["secondary_power_alpha"] == 0.05
 
 
+def test_the_rule_puts_the_margin_tests_in_the_one_step_down_and_states_its_level() -> None:
+    rule = family_structure(HYPOTHESES, 0.05)["rule"]
+    assert "join the tests against no effect in that one Holm step-down" in rule
+    assert "stays at alpha" in rule
+    # The judge holds one level over every claim, so the plan no longer says it can reach two.
+    assert "twice alpha" not in rule and "two families" not in rule
+
+
 def test_a_structure_that_gates_the_family_is_a_problem() -> None:
     structure = {**family_structure(HYPOTHESES, 0.05), "gatekeeping": "fixed_sequence"}
     assert any("no gatekeeping" in problem for problem in structure_problems(structure, HYPOTHESES))
