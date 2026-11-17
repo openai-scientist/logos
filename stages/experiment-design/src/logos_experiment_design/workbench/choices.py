@@ -17,9 +17,11 @@ from typing import Any
 from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import programs, releases
+from logos_experiment_design.speaks_for import speaks_for
 from logos_experiment_design.workbench import state
 from logos_experiment_design.workspace import (
     hypotheses_of,
+    hypothesis_of,
     mapping,
     population_choice,
     population_rows,
@@ -208,18 +210,30 @@ def _same(one: dict[str, Any], other: dict[str, Any]) -> bool:
 
 
 def rows_line(ws: Workspace, hid: str) -> str | None:
-    """The rows the result of ``hid`` speaks for, for the plan in the lock question: the agent's
-    filter with the rows it keeps, or every row when the question names a population nobody
-    chose; None when the question names none."""
-    if (chosen := applied_population(ws, hid)) is not None:
+    """The rows the result of ``hid`` speaks for, for the plan in the lock question, as code
+    states them from the program (``speaks_for``): the agent's filter with the rows it keeps,
+    each way the rows differ from the population the question names, and each concept a column
+    only stands in for. None when there is nothing to state."""
+    chosen = applied_population(ws, hid)
+    program = mapping(ws, "programs").get(hid)
+    said = speaks_for(ws, program, chosen["reason"] if chosen else None, hypothesis_of(ws, hid))
+    if said is None:
+        return None
+    measured = f" {said['measures_words']}" if said["measures_words"] else ""
+    if not (said["asked"] or said["rows"]):
+        return f"  Measures:{measured}"
+    differs = "; ".join(d["words"] for d in said["differs"])
+    differs = f" It differs from the question: {differs}." if differs else ""
+    if chosen is not None:
         return (
             f"  Rows: {_rows_words(chosen['filter'])} ({_counted(ws, hid)}); the agent chose "
-            "them, and its reason is below."
+            f"them, and its reason is below.{differs}{measured}"
         )
-    if unmet := not_filtered(ws, hid):
-        said = "; ".join(every_row_words(r) for r in unmet)
-        return f"  Rows: every row. {said[0].upper()}{said[1:]}."
-    return None
+    if not said["rows"]:
+        return f"  Rows: every row of the table.{differs}{measured}"
+    if differs:
+        return f"  Rows: {said['rows_words']}.{differs}{measured}"
+    return f"  Rows: {said['rows_words']}, the people the question asks about.{measured}"
 
 
 def choice_lines(ws: Workspace) -> list[str]:

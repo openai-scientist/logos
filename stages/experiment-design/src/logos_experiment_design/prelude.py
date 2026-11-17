@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from logos_experiment_design import families, names
 from logos_experiment_design.collinearity import prelude_collinearity, prelude_exposure_copies
 from logos_experiment_design.covariates import prelude_covariates
+from logos_experiment_design.speaks_for import QUESTION_POPULATION
 from logos_experiment_design.workspace import CLAIM_TYPES, LIMIT_FIELDS, findings_of, put
 
 INVALID_PARAMS = "INVALID_PARAMS"
@@ -40,9 +41,11 @@ _HYPOTHESIS_FIELDS = (
     "origin",
 )
 #: What the hypothesis stage adds to an entry when it has it: ``inquiry`` (the rivals, each a named
-#: alternative explanation, and the stakes) and ``exploration`` (the scan trace of an
-#: exploration-derived hypothesis). Kept as given when present, left out when absent.
-_HYPOTHESIS_WHEN_PRESENT = ("inquiry", "exploration")
+#: alternative explanation, and the stakes), ``exploration`` (the scan trace of an
+#: exploration-derived hypothesis), ``population`` (who it is about, the question map's population
+#: rows) and ``construct_fit`` (how each concept is measured). Kept as given when present, left
+#: out when absent.
+_HYPOTHESIS_WHEN_PRESENT = ("inquiry", "exploration", "population", "construct_fit")
 
 
 def _read[M: (DatasetSnapshot, HypothesisSet)](
@@ -231,11 +234,19 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         for row in body["dictionary"] or []
         if row.get("measure") in NUMERIC_MEASURES or row.get("role") == "key"
     }
-    required, limited = [], []
+    required, limited, asked = [], [], []
     for row in body["question_map"] or []:
         if row.get("kind") != "population" or not row.get("column"):
             continue
         entry = {"column": row["column"], "requirement": row["requirement"]}
+        asked.append(
+            {
+                **entry,
+                "levels": list(row.get("levels") or []),
+                "confirmed": row.get("coverage_by") == "researcher",
+                "no_levels": row["column"] in no_levels,
+            }
+        )
         if row["column"] in no_levels:
             limited.append(entry)
         elif row.get("coverage_by") != "researcher":
@@ -244,6 +255,8 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
             required.append(entry)
     put(ws, "population_requirements", required, Actor.code)
     put(ws, "population_limitations", limited, Actor.code)
+    # who the question is about, as the question map names it: what the rows run are compared with
+    put(ws, QUESTION_POPULATION, asked, Actor.code)
 
 
 #: The copies of an exposure are found before the default covariates, which leave them out.

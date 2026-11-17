@@ -30,6 +30,44 @@ POPULATION_LIMITED = "population_limited"
 #: result speaks for every row of the table, not for the people the question names.
 POPULATION_NOT_FILTERED = "population_not_filtered"
 NOT_FILTERED = "not_filtered"
+#: The plan keeps rows the question does not name, or other levels than it names: the result
+#: speaks for other people than the question asked about.
+POPULATION_DIFFERS = "population_differs"
+#: The kinds of difference (the plan's ``speaks_for``) after which no filter keeps the people the
+#: question names, so the result speaks for every row.
+EVERY_ROW = ("unconfirmed", "no_levels", "not_filtered")
+
+
+def population_musts(hypothesis: dict[str, Any]) -> list[FailedMust]:
+    """Each way the rows the plan runs differ from the population the question names, from the
+    plan's ``speaks_for``, which code stated from the program. A plan saved before it existed
+    gives the not-filtered rows of its population limitations."""
+    said = hypothesis.get("speaks_for")
+    outcomes = set((hypothesis.get("program") or {}).get("outcome") or [])
+    if said is None:
+        rows = [
+            row
+            for row in hypothesis.get("population_limitations") or []
+            if row.get("why") == NOT_FILTERED and row["column"] not in outcomes
+        ]
+        if not rows:
+            return []
+        words = "; ".join(every_row_words(row) for row in rows)
+        return [FailedMust(POPULATION_NOT_FILTERED, "experiment_design", words)]
+    differs = said.get("differs") or []
+    found = []
+    for code, rows in (
+        (POPULATION_NOT_FILTERED, [d for d in differs if d["kind"] in EVERY_ROW]),
+        (POPULATION_DIFFERS, [d for d in differs if d["kind"] not in EVERY_ROW]),
+    ):
+        if rows:
+            words = f"the result speaks for {said['rows_words']}: " + "; ".join(
+                d["words"] for d in rows
+            )
+            if said.get("reason"):
+                words += f" (the agent's reason: {said['reason']})"
+            found.append(FailedMust(code, "experiment_design", words))
+    return found
 
 
 def every_row_words(row: dict[str, Any]) -> str:
@@ -67,6 +105,12 @@ MUST_STEPS: dict[str, tuple[str, str]] = {
         "revise_plan",
         "the question names a population that the plan did not choose, so the next plan chooses "
         "its rows; a new test of the same plan would speak for every row again",
+    ),
+    POPULATION_DIFFERS: (
+        "revise_plan",
+        "the plan keeps other rows than the question names, so the next plan keeps the rows the "
+        "question names or the question names the rows the agent chose; a new test of the same "
+        "plan would speak for the same other rows",
     ),
     COVARIATE_WAIVED: (
         "revise_plan",
@@ -287,18 +331,7 @@ def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[
                 "limitation: " + "; ".join(f"{r['column']}: {r['requirement']}" for r in named),
             )
         )
-    if unfiltered := [
-        row
-        for row in hypothesis.get("population_limitations") or []
-        if row.get("why") == NOT_FILTERED and row["column"] not in outcomes
-    ]:
-        found.append(
-            FailedMust(
-                POPULATION_NOT_FILTERED,
-                "experiment_design",
-                "; ".join(every_row_words(row) for row in unfiltered),
-            )
-        )
+    found += population_musts(hypothesis)
     if waived := hypothesis.get("waived_covariates") or {}:
         found.append(
             FailedMust(

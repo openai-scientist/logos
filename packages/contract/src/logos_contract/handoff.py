@@ -278,6 +278,18 @@ class Inquiry(ContractModel):
     evidence_requirements: list[str] = Field(default_factory=list)
 
 
+class PopulationScope(ContractModel):
+    """Who a hypothesis is about, as the question map names them: the column, the requirement in
+    the question's words, the levels that name the people (labels, never counts) and whether the
+    researcher confirmed the row."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    column: str = Field(min_length=1)
+    requirement: str = ""
+    levels: list[str] = Field(default_factory=list)
+    confirmed: bool = False
+
+
 class HypothesisEntry(ContractModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
     # Left out when unset, so a set saved without ids keeps the hash its lock pinned.
@@ -326,6 +338,18 @@ class HypothesisEntry(ContractModel):
     )
     #: Left out when unset, so a hypothesis saved before the field existed keeps its hash.
     inquiry: Inquiry | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: Who the hypothesis is about, the population rows of the question map, copied by code. The
+    #: statement and draft estimand say it in words; the design reads these rows. Left out when
+    #: unset, so a hypothesis saved before the field existed keeps its hash.
+    population: list[PopulationScope] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    #: How each concept of the hypothesis is measured: ``concept``, ``variable`` (the column, None
+    #: when unmeasured) and ``fit`` (direct, proxy or unmeasured). ``constructs`` keeps only the
+    #: concepts. Left out when unset, so a hypothesis saved before the field existed keeps its hash.
+    construct_fit: list[dict[str, Any]] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod

@@ -25,6 +25,7 @@ from logos_contract.handoff import (
     HypothesisSet,
     LiteratureBase,
     Origin,
+    PopulationScope,
     content_hash,
 )
 from logos_engine.harness import Workspace
@@ -112,6 +113,22 @@ def _pinned(ws: Workspace) -> dict[str, str]:
     return {snapshot["id"]: content_hash(DatasetSnapshot.model_validate(snapshot))}
 
 
+def population_of(ws: Workspace) -> list[PopulationScope] | None:
+    """Who the hypotheses are about: the population rows of the question map, as code read them.
+    None when the question names no population."""
+    rows = [
+        PopulationScope(
+            column=row["column"],
+            requirement=str(row.get("requirement") or ""),
+            levels=[str(level) for level in row.get("levels") or []],
+            confirmed=row.get("coverage_by") == "researcher",
+        )
+        for row in (ws.get("snapshot") or {}).get("question_map") or []
+        if row.get("kind") == "population" and row.get("column")
+    ]
+    return rows or None
+
+
 # -- hypotheses.json --------------------------------------------------------------------------
 
 
@@ -140,6 +157,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> 
         basis=h.get("basis"),
         map_label=map_label(ws, h),
         mechanism=h.get("mechanism"),
+        population=population_of(ws),
     )
 
 
@@ -393,6 +411,7 @@ def _entry(
         covariates=list(variables["covariates"]),
         prediction=h["prediction"],
         constructs=[c["concept"] for c in h["constructs"]],
+        construct_fit=[dict(c) for c in h["constructs"]] or None,
         confounders=h["confounders"],
         prior_effect_range=h["prior_effect_range"],
         sesoi_suggestion=h.get("sesoi_suggestion"),
@@ -415,6 +434,7 @@ def _entry(
         mechanism=h.get("mechanism"),
         exploration=ExplorationTrace(**h["exploration"]) if h.get("exploration") else None,
         inquiry=inquiry_of(ws, h, family),
+        population=population_of(ws),
     )
 
 

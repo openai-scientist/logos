@@ -557,3 +557,33 @@ def test_the_published_map_carries_the_listing_of_candidate_exposures():
     text = " ".join(build_literature_base(ws).evidence_map["restrictions"])
     assert "Candidates no selected hypothesis names (1): age." in text
     assert "Left out by code (1): a key: pid." in text
+
+
+def test_the_entry_carries_who_the_question_is_about_and_how_each_concept_is_measured():
+    """The structured population of the question map and the fit of each concept travel with
+    the hypothesis, so the design reads them instead of the statement's words."""
+    row = {"column": "Country", "kind": "population", "requirement": "developers in US"}
+    snapshot = {
+        **SNAPSHOT,
+        "question_map": [{**row, "levels": ["US"], "coverage_by": "researcher"}],
+    }
+    ws = selected(with_hypotheses(workspace(snapshot)), ["H1", "H2"], "H1")
+    first, other = build_hypothesis_set(ws).hypotheses
+    scope = [
+        {
+            "column": "Country",
+            "requirement": "developers in US",
+            "levels": ["US"],
+            "confirmed": True,
+        }
+    ]
+    assert [p.model_dump(mode="json") for p in first.population] == scope
+    assert first.construct_fit == [
+        {"concept": "work setting", "variable": "RemoteWork", "fit": "direct"}
+    ]
+    assert other.construct_fit is None and "construct_fit" not in other.model_dump(mode="json")
+    (shown, _) = build_hypotheses(ws).hypotheses
+    assert [p.model_dump(mode="json") for p in shown.population] == scope
+    # positive control: a question that names no population leaves the field out, hash unchanged
+    plain = build_hypothesis_set(selected(with_hypotheses(workspace()), ["H1", "H2"], "H1"))
+    assert all("population" not in e for e in plain.model_dump(mode="json")["hypotheses"])

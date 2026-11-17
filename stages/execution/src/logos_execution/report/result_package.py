@@ -136,6 +136,16 @@ def _population_rule(program: Mapping[str, Any]) -> str:
     return ", ".join(parts)
 
 
+def _spoken(said: Mapping[str, Any] | None) -> str | None:
+    """The population of the plan's ``speaks_for`` as a noun phrase (a reader writes "the study
+    population was ..."): the rows the program keeps, then how they differ from the question."""
+    if not said or not (said.get("asked") or said.get("rows")):
+        return None
+    differs = "; ".join(d["words"] for d in said.get("differs") or [])
+    rows = str(said["rows_words"])
+    return rows[0].upper() + rows[1:] + (f" ({differs})" if differs else "")
+
+
 def _outcome(hypothesis: Mapping[str, Any]) -> str:
     return _text(hypothesis["program"]["outcome"])
 
@@ -311,7 +321,9 @@ def _specification(
         "question": question,
         "objective": lead["statement"],
         "population": str(
-            (lead.get("estimand") or {}).get("population")
+            # what code stated the rows are, before any words a model wrote
+            _spoken(lead.get("speaks_for"))
+            or (lead.get("estimand") or {}).get("population")
             or (lead.get("protocol") or {}).get("population")
             or _population_rule(lead["program"])
         ),
@@ -1184,12 +1196,23 @@ def _conditions(plan: AnalysisPlan, snapshot: DatasetSnapshot) -> list[str]:
     found = data_limits(snapshot)
     for h in plan.hypotheses:
         hid = h["id"]
-        found += [
-            f"{hid} population: {every_row_words(p)}"
-            if p.get("why") == NOT_FILTERED
-            else f"{hid} population: {p.get('column')}: {p.get('requirement')}"
-            for p in h.get("population_limitations") or []
-        ]
+        if (said := h.get("speaks_for")) is not None:
+            # code's statement of the rows, which covers every population limitation but one on
+            # the outcome, which is never a filter
+            found.append(f"{hid} population: {said['words']}")
+            outcomes = set(h["program"].get("outcome") or [])
+            found += [
+                f"{hid} population: {p.get('column')}: {p.get('requirement')}"
+                for p in h.get("population_limitations") or []
+                if p.get("column") in outcomes
+            ]
+        else:
+            found += [
+                f"{hid} population: {every_row_words(p)}"
+                if p.get("why") == NOT_FILTERED
+                else f"{hid} population: {p.get('column')}: {p.get('requirement')}"
+                for p in h.get("population_limitations") or []
+            ]
         found += [
             f"{hid} outcome: {o.get('column')}: {o.get('what')}"
             for o in h.get("outcome_requirements") or []

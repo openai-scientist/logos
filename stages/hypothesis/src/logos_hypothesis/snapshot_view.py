@@ -115,13 +115,21 @@ def feasibility(snapshot: dict[str, Any], exposure: str, outcome: str) -> tuple[
     return ANSWERABLE, ""
 
 
+def _question_row(row: dict[str, Any]) -> dict[str, Any]:
+    """A row of the question map as a model reads it. A population row also gives the levels
+    that name the people (labels, never counts) and whether the researcher confirmed it: the
+    population is part of the question, and an unconfirmed one is run as every row."""
+    shown = {k: row[k] for k in _QUESTION_FIELDS if row.get(k) is not None}
+    if row.get("kind") == "population":
+        shown["levels"] = list(row.get("levels") or [])
+        shown["confirmed_by_researcher"] = row.get("coverage_by") == "researcher"
+    return shown
+
+
 def agent_view(ws: Workspace, snapshot: dict[str, Any]) -> dict[str, Any]:
     """The snapshot as a model reads it. It holds no value and no statistic of a column."""
     return {
         "dictionary": dictionary_rows(snapshot),
-        "question_map": [
-            {k: row[k] for k in _QUESTION_FIELDS if row.get(k) is not None}
-            for row in snapshot.get("question_map") or []
-        ],
+        "question_map": [_question_row(row) for row in snapshot.get("question_map") or []],
         "table_limits": list(snapshot.get("table_limits") or []),
     }

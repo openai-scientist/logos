@@ -10,6 +10,7 @@ from logos_execution.report.claims import (
     COVARIATE_WAIVED,
     DATASET_FITNESS,
     EMULATION_NOT_HELD,
+    POPULATION_DIFFERS,
     POPULATION_LIMITED,
     POPULATION_NOT_FILTERED,
     PRIOR_KNOWLEDGE_NOT_RECORDED,
@@ -21,6 +22,7 @@ from logos_execution.report.claims import (
     failed_musts,
 )
 from logos_execution.report.grade import OBSERVATIONAL_NOTE, grade, lose_not_fresh_point
+from logos_execution.report.headline import headline
 from logos_execution.report.judge import next_step_after_failed_musts
 from tests.report import scenario
 from tests.report import support as s
@@ -502,3 +504,80 @@ def test_a_population_the_plan_did_not_filter_fails_and_says_what_the_result_spe
     # positive control: the same column under a filter the researcher did not approve is a limit
     unconfirmed = [{**UNFILTERED[0], "why": "unconfirmed"}]
     assert failed_musts(FIT, item(population_limitations=unconfirmed)) == []
+
+
+def _said(*differs, reason=None, rows="every row of the table"):
+    return {"rows_words": rows, "differs": list(differs), "reason": reason, "words": "-"}
+
+
+ASKED = "the question asks about Working adults (workclass is one of Private)"
+NOT_CONFIRMED = {"kind": "unconfirmed", "column": "workclass", "words": f"{ASKED}, and not sure"}
+OTHER = {"kind": "other_levels", "column": "workclass", "words": f"{ASKED}, and other rows"}
+
+
+def test_rows_the_researcher_did_not_confirm_fail_once_the_plan_says_what_they_speak_for():
+    # cont10: the question named working adults, the row was unconfirmed and the claim was silent
+    (must,) = failed_musts(FIT, item(speaks_for=_said(NOT_CONFIRMED)))
+    assert (must.kind, must.source) == (POPULATION_NOT_FILTERED, "experiment_design")
+    assert must.reason == f"the result speaks for every row of the table: {ASKED}, and not sure"
+    # code's statement replaces the old not-filtered rows, so the same gap is not charged twice
+    both = item(speaks_for=_said(NOT_CONFIRMED), population_limitations=UNFILTERED)
+    assert [m.kind for m in failed_musts(FIT, both)] == [POPULATION_NOT_FILTERED]
+    # positive control: rows that match the question fail nothing
+    assert (
+        failed_musts(FIT, item(speaks_for=_said(rows="the rows where workclass is one of P"))) == []
+    )
+
+
+def test_other_rows_than_the_question_names_are_a_failed_must_with_the_agents_reason():
+    rows = "the rows where workclass is one of Self-emp"
+    (must,) = failed_musts(FIT, item(speaks_for=_said(OTHER, reason="few rows", rows=rows)))
+    assert must.kind == POPULATION_DIFFERS
+    assert (
+        must.reason
+        == f"the result speaks for {rows}: {ASKED}, and other rows (the agent's reason: few rows)"
+    )
+    two = failed_musts(FIT, item(speaks_for=_said(NOT_CONFIRMED, OTHER)))
+    assert [m.kind for m in two] == [POPULATION_NOT_FILTERED, POPULATION_DIFFERS]
+
+
+def test_the_headline_says_whom_the_result_speaks_for_only_when_the_rows_differ():
+    rule = {"direction": "> 0", "sesoi": 1.0, "metric": "linear_coefficient", "alpha": 0.05}
+    verdict = {"verdict": "supported", "assessment": {"value": "supported"}}
+    estimate = {"metric": "linear_coefficient", "value": 2.0, "ci_low": 1.5, "ci_high": 2.5}
+    plain = {"decision_rule": rule, "rivals": [], "claim_type": "association"}
+    said = headline(verdict, {**plain, "speaks_for": _said(NOT_CONFIRMED)}, {"estimate": estimate})
+    assert said["text"].endswith(f" It speaks for every row of the table: {ASKED}, and not sure.")
+    matched = {**plain, "speaks_for": _said(rows="the rows where workclass is one of Private")}
+    # positive control: rows that match the question add nothing to the headline
+    assert (
+        headline(verdict, matched, {"estimate": estimate})["text"]
+        == headline(verdict, plain, {"estimate": estimate})["text"]
+    )
+    assert "speaks for" not in headline(verdict, plain, {"estimate": estimate})["text"]
+
+
+def test_the_headline_says_a_concept_a_column_only_stands_in_for_and_charges_no_point():
+    rule = {"direction": "> 0", "sesoi": 1.0, "metric": "linear_coefficient", "alpha": 0.05}
+    verdict = {"verdict": "supported", "assessment": {"value": "supported"}}
+    estimate = {"metric": "linear_coefficient", "value": 2.0, "ci_low": 1.5, "ci_high": 2.5}
+    proxy = "The column hours stands in for work effort (a proxy)."
+    said = {**_said(), "measures_words": proxy}
+    hypothesis = {"decision_rule": rule, "rivals": [], "speaks_for": said}
+    assert headline(verdict, hypothesis, {"estimate": estimate})["text"].endswith(f" {proxy}")
+    # the dataset stage's measurement check grades the pair; the proxy is stated, not charged
+    assert failed_musts(FIT, item(speaks_for=said)) == []
+
+
+def test_rows_other_than_the_question_names_send_the_claim_back_to_the_plan(monkeypatch):
+    # replicating the same plan would speak for the same other rows, so the step is the plan
+    before, grade_before = judged(monkeypatch)
+    rows = "the rows where workclass is one of Self-emp"
+    after, grade_after = judged(monkeypatch, FIT, {"speaks_for": _said(OTHER, rows=rows)})
+    assert grade_after["points"] == grade_before["points"] - 1
+    assert grade_after["failed_musts"][0]["kind"] == POPULATION_DIFFERS
+    assert after["next_step"] == "revise_plan" and POPULATION_DIFFERS in after["next_step_note"]
+    assert "keeps other rows than the question names" in after["next_step_note"]
+    assert after["verdict"] == before["verdict"]
+    # positive control: a kind with no step of its own falls back to a replication
+    assert FailedMust("no_such_kind", "x", "y").next_step()[0] == "replicate"

@@ -103,3 +103,27 @@ def test_a_guard_still_reads_what_the_view_leaves_out():
     assert snapshot_view.dictionary(snapshot)["pay"]["unique"] == 812
     copy = {"findings": [{"check_id": "near_copy", "columns": ["followup", "pay"]}]}
     assert snapshot_view.near_copies(copy, ["pay"]) == {"followup": "pay"}
+
+
+def test_a_population_row_shows_the_levels_that_name_the_people_and_who_confirmed_it():
+    snapshot = _snapshot()
+    snapshot["question_map"].append(
+        {
+            "kind": "population",
+            "column": "workclass",
+            "requirement": "working adults",
+            "levels": ["Private", "Self-emp"],
+            "coverage_by": "researcher",
+        }
+    )
+    view = snapshot_view.agent_view(None, snapshot)
+    population = view["question_map"][-1]
+    assert population["levels"] == ["Private", "Self-emp"]
+    assert population["confirmed_by_researcher"] is True
+    snapshot["question_map"][-1]["coverage_by"] = "agent"
+    assert (
+        snapshot_view.agent_view(None, snapshot)["question_map"][-1]["confirmed_by_researcher"]
+        is False
+    )
+    # positive control: a row of another kind shows neither
+    assert not {"levels", "confirmed_by_researcher"} & set(view["question_map"][0])
