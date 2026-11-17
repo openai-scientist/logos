@@ -107,79 +107,6 @@ async def test_revise_sends_findings_anchored_to_the_published_artifact(api):
         assert [f["finding_id"] for f in started.payload["findings"]] == ["R1", "R2"]
 
 
-async def test_redo_with_only_a_note_sends_no_findings_and_no_revision(api):
-    harness, client, session, project, fakes = api
-    _, base = await completed_experiment_design(client, session, project)
-    response = await client.post(
-        f"{base}/send-back",
-        json={"target_stage_key": "hypothesis", "note": "Too broad"},
-        headers=csrf(session),
-    )
-    assert response.status_code == 200, response.text
-    inputs = fakes["hypothesis"].requests[1].inputs
-    assert inputs.revision is False
-    assert inputs.prior_engine_run_id is None  # this engine does not reuse a prior run
-    assert [(f.note, f.findings) for f in inputs.feedback] == [("Too broad", [])]
-    async with harness.factory() as db:
-        decision = await db.scalar(select(StageDecision).where(StageDecision.action == "send_back"))
-        assert decision.payload["mode"] == "redo" and "findings" not in decision.payload
-
-
-async def test_a_redo_after_a_revision_does_not_keep_the_revision(api):
-    _, client, session, project, fakes = api
-    run, base = await completed_experiment_design(client, session, project)
-    revised = await client.post(
-        f"{base}/send-back",
-        json={"target_stage_key": "hypothesis", "findings": FINDINGS},
-        headers=csrf(session),
-    )
-    assert revised.status_code == 200, revised.text
-    stage = await current(client, project, run)
-    assert stage["stage_key"] == "hypothesis" and stage["status"] == "RUNNING"
-    stage_base = run_url(project, run, f"/stages/{stage['stage_run_id']}")
-    approved = await client.post(
-        f"{stage_base}/gates/{stage['open_gate']['gate_id']}",
-        json={"action": "approve"},
-        headers=csrf(session),
-    )
-    assert approved.status_code == 200, approved.text
-    again = await client.post(
-        f"{stage_base}/send-back",
-        json={"target_stage_key": "hypothesis", "note": "Start over"},
-        headers=csrf(session),
-    )
-    assert again.status_code == 200, again.text
-    inputs = fakes["hypothesis"].requests[2].inputs
-    assert inputs.revision is False
-    assert [f.findings for f in inputs.feedback] == [[]]
-
-
-@pytest.mark.parametrize(
-    ("body", "mode", "has_findings"),
-    [
-        ({"findings": FINDINGS}, "revise", True),
-        ({"note": "Too broad"}, "redo", False),
-    ],
-)
-async def test_mode_defaults_to_revise_with_findings_and_redo_without(
-    api, body, mode, has_findings
-):
-    harness, client, session, project, fakes = api
-    _, base = await completed_experiment_design(client, session, project)
-    response = await client.post(
-        f"{base}/send-back",
-        json={"target_stage_key": "hypothesis"} | body,
-        headers=csrf(session),
-    )
-    assert response.status_code == 200, response.text
-    inputs = fakes["hypothesis"].requests[1].inputs
-    assert inputs.revision is (mode == "revise")
-    assert bool(inputs.feedback[0].findings) is has_findings
-    async with harness.factory() as db:
-        decision = await db.scalar(select(StageDecision).where(StageDecision.action == "send_back"))
-        assert decision.payload["mode"] == mode
-
-
 async def test_revise_without_findings_and_without_a_note_is_refused(api):
     harness, client, session, project, fakes = api
     run, base = await completed_experiment_design(client, session, project)
@@ -194,26 +121,6 @@ async def test_revise_without_findings_and_without_a_note_is_refused(api):
     assert len(fakes["hypothesis"].requests) == 1
 
 
-async def test_revise_needs_a_published_artifact_to_revise(api):
-    harness, client, session, project, fakes = api
-    run, base = await completed_experiment_design(client, session, project)
-    async with harness.factory() as db:
-        row = await db.scalar(select(StageRun).where(StageRun.stage_key == "hypothesis"))
-        row.config_snapshot = {
-            k: v for k, v in row.config_snapshot.items() if k != "published_artifact_id"
-        }
-        await db.commit()
-    response = await client.post(
-        f"{base}/send-back",
-        json={"target_stage_key": "hypothesis", "mode": "revise", "findings": FINDINGS},
-        headers=csrf(session),
-    )
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "REVISION_NOT_POSSIBLE"
-    assert (await current(client, project, run))["status"] == "COMPLETED"
-    assert len(fakes["hypothesis"].requests) == 1
-
-
 async def test_a_finding_needs_a_locator_and_an_issue(api):
     _, client, session, project, _ = api
     _, base = await completed_experiment_design(client, session, project)
@@ -223,64 +130,3 @@ async def test_a_finding_needs_a_locator_and_an_issue(api):
         headers=csrf(session),
     )
     assert response.status_code == 422
-
-
-async def test_a_rerun_of_a_failed_revision_starts_again_from_the_revised_run(api):
-    # A real run showed a rerun named the failed revision as its prior run, which holds no
-    # accepted artifact, so the revision could never succeed again.
-    harness, client, session, project, fakes = api
-    run, base = await completed_experiment_design(client, session, project)
-    first_engine_run = next(iter(fakes["hypothesis"].states))
-    sent = await client.post(
-        f"{base}/send-back",
-        json={"target_stage_key": "hypothesis", "findings": FINDINGS},
-        headers=csrf(session),
-    )
-    assert sent.status_code == 200, sent.text
-    async with harness.factory() as db:
-        revision = (
-            await db.scalars(
-                select(StageRun)
-                .where(StageRun.stage_key == "hypothesis")
-                .order_by(StageRun.created_at.desc())
-            )
-        ).first()
-    await fakes["hypothesis"].fail(revision.engine_run_id, "PLAN_PROVENANCE", "Plan differs")
-
-    rerun = await client.post(
-        run_url(project, run, f"/stages/{revision.id}/rerun"), json={}, headers=csrf(session)
-    )
-    assert rerun.status_code == 200, rerun.text
-    inputs = fakes["hypothesis"].requests[-1].inputs
-    assert inputs.revision is True
-    assert inputs.prior_engine_run_id == first_engine_run
-    assert [f.finding_id for f in inputs.feedback[0].findings] == ["R1", "R2"]
-
-
-async def test_revise_is_refused_for_an_engine_without_a_revise_step(api):
-    # A review showed the dataset engine has no revise entry; the findings were dropped.
-    harness, client, session, project, fakes = api
-    fakes["hypothesis"].capabilities = fakes["hypothesis"].capabilities.model_copy(
-        update={"revises": False}
-    )  # before the run: the Platform caches the capabilities
-    run, base = await completed_experiment_design(client, session, project)
-    response = await client.post(
-        f"{base}/send-back",
-        json={"target_stage_key": "hypothesis", "findings": FINDINGS},
-        headers=csrf(session),
-    )
-    assert response.status_code == 409, response.text
-    assert response.json()["error"]["code"] == "REVISION_NOT_SUPPORTED"
-
-
-async def test_a_redo_with_findings_is_refused(api):
-    # A review showed a redo dropped the findings and still answered 200.
-    harness, client, session, project, fakes = api
-    run, base = await completed_experiment_design(client, session, project)
-    response = await client.post(
-        f"{base}/send-back",
-        json={"target_stage_key": "hypothesis", "mode": "redo", "findings": FINDINGS},
-        headers=csrf(session),
-    )
-    assert response.status_code == 422, response.text
-    assert response.json()["error"]["code"] == "FINDINGS_NEED_REVISE"

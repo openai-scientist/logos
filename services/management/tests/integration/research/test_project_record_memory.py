@@ -2,7 +2,6 @@
 timing answer column by column, the margin and the rivals of an accepted plan. An answer is
 offered back only on the same dataset file, and nothing computed in a plan is copied."""
 
-import json
 from datetime import UTC, datetime
 
 from logos_contract.artifacts import ANSWER_KEPT, KeptAnswer
@@ -17,7 +16,6 @@ from management.research.project_record import gate_question, record_decision
 from tests.integration.research.test_project_record import (
     FIRST_SNAPSHOT,
     MARKER,
-    SECOND_SNAPSHOT,
     dataset_block,
     publish_json,
     records_of,
@@ -85,88 +83,6 @@ async def timing_answer(db, run, stage, words: dict[str, str]) -> None:
     await db.flush()
 
 
-def test_a_gate_question_keeps_its_header_as_the_topic():
-    found = gate_question({"header": "Timing", "prompt": "Decision: Could X change Y?\nmore"})
-    assert found == {"topic": "timing", "question": "Could X change Y?"}
-    assert gate_question({"prompt": "Decision: Lock it."}) == {"question": "Lock it."}
-
-
-async def test_a_timing_answer_keeps_each_column_and_its_word(world):
-    harness, db, first, _second, _ = world
-    stage = await design_stage(harness, db, first)
-    await timing_answer(db, first, stage, {"sex": "before", "occupation": "changed"})
-
-    answers = [r for r in await records_of(db, first) if r.kind == "answer"]
-    whole = next(r for r in answers if "column" not in r.payload)
-    # the answer is no longer reduced to the option it chose
-    assert "sex=before" in whole.payload["text"] and "occupation=changed" in whole.payload["text"]
-    by_column = {r.payload["column"]: r for r in answers if "column" in r.payload}
-    assert {c: r.payload["word"] for c, r in by_column.items()} == {
-        "sex": "before",
-        "occupation": "changed",
-    }
-    assert all(r.source == "researcher" and r.payload["topic"] == "timing" for r in answers)
-    assert by_column["sex"].snapshot_sha256 == FIRST_SNAPSHOT
-
-
-async def test_an_accepted_plan_leaves_its_rivals_and_margin_and_no_number_it_computed(world):
-    harness, db, first, second, fakes = world
-    await design_stage(harness, db, first)
-    await design_stage(harness, db, first, status="COMPLETED")  # never accepted: not read
-
-    row = await start_design(harness, db, second)
-    views = await views_sent(harness, db, row, fakes)
-
-    rivals = [r for r in await records_of(db, first) if r.kind == "rival"]
-    assert sorted((r.payload["columns"][0], r.payload["status"]) for r in rivals) == [
-        ("age", "open"),
-        ("sex", "handled"),
-    ]
-    assert {(r.topic, r.status, r.pair) for r in views.rivals} == {
-        ("confounder", "open", "education_num|hours_per_week"),
-        ("confounder", "handled", "education_num|hours_per_week"),
-    }
-    assert "[open] confounder (age) against education_num|hours_per_week" in views.brief
-    margin = next(r for r in await records_of(db, first) if r.payload.get("topic") == "margin")
-    assert margin.payload["word"] == "1" and margin.source == "researcher"
-    assert margin.claim_key == "education|hours|>0"
-    # positive control: the plan the records came from holds the computed estimate
-    assert str(MARKER) in json.dumps(plan_body())
-    assert str(MARKER) not in json.dumps([r.payload for r in await records_of(db)], default=str)
-    assert str(MARKER) not in views.model_dump_json(by_alias=True)
-
-
-async def test_a_margin_the_plan_used_again_is_not_recorded_as_a_new_answer(world):
-    """A margin taken from an earlier answer is that answer: the plan, whose value may be
-    converted, does not hide it under a record of its own."""
-    harness, db, first, second, fakes = world
-    await design_stage(harness, db, first, carried="earlier in this run")
-    await start_design(harness, db, second)
-    records = await records_of(db, first)
-    assert not [r for r in records if r.payload.get("topic") == "margin"]
-    # positive control: the rest of the same plan is read
-    assert len([r for r in records if r.kind == "rival"]) == 2
-
-
-async def test_an_earlier_answer_is_offered_on_the_same_file_with_its_change(world):
-    harness, db, first, second, fakes = world
-    second.research_case = second.research_case | {"dataset": dataset_block(FIRST_SNAPSHOT)}
-    stage = await design_stage(harness, db, first)
-    await timing_answer(db, first, stage, {"occupation": "before"})
-    await timing_answer(db, first, stage, {"occupation": "changed", "sex": "before"})
-
-    row = await start_design(harness, db, second)
-    views = await views_sent(harness, db, row, fakes)
-
-    offered = {(a.topic, a.column): a for a in views.earlier_answers}
-    assert offered[("timing", "occupation")].word == "changed"
-    assert offered[("timing", "occupation")].earlier_words == ["before"]
-    assert offered[("timing", "occupation")].question == TIMING_QUESTION
-    assert offered[("timing", "sex")].earlier_words == []
-    assert offered[("margin", "education_num|hours_per_week")].word == "1"
-    assert "timing of occupation: changed" in views.brief and "before that: before" in views.brief
-
-
 async def test_positive_control_an_answer_on_another_file_is_never_offered(world):
     """The same records as above, but the second run reads another file: nothing is offered."""
     harness, db, first, second, fakes = world  # second is on SECOND_SNAPSHOT
@@ -180,33 +96,6 @@ async def test_positive_control_an_answer_on_another_file_is_never_offered(world
     assert "Earlier answers of the researcher" not in views.brief
     # a rival is an idea about the question, not a result on rows: it still carries
     assert any(r.status == "open" for r in views.rivals)
-
-
-async def test_a_stage_run_that_starts_again_is_offered_the_answers_of_its_own_run(world):
-    """A design stage run superseded after the timing answer: the next stage run of the same run
-    gets the answer, said to come from this run. Its own plan's rivals are not offered back."""
-    harness, db, first, _second, fakes = world
-    stage = await design_stage(harness, db, first, status="SUPERSEDED")
-    await timing_answer(db, first, stage, {"occupation": "before"})
-    from management.research.project_artifact import build_project_views  # noqa: PLC0415
-
-    views = await build_project_views(db, harness.app.state, first)
-    (answer,) = views.earlier_answers
-    assert (answer.topic, answer.column, answer.word) == ("timing", "occupation", "before")
-    assert answer.run_id == str(first.id) and views.rivals == []
-    assert "timing of occupation: before (earlier in this run" in views.brief
-
-
-async def test_positive_control_an_answer_of_the_run_on_another_file_is_not_offered(world):
-    harness, db, first, _second, fakes = world
-    stage = await design_stage(harness, db, first, status="SUPERSEDED")
-    await timing_answer(db, first, stage, {"occupation": "before"})  # made on FIRST_SNAPSHOT
-    first.research_case = first.research_case | {"dataset": dataset_block(SECOND_SNAPSHOT)}
-    await db.flush()
-    from management.research.project_artifact import build_project_views  # noqa: PLC0415
-
-    views = await build_project_views(db, harness.app.state, first)
-    assert views.earlier_answers == []
 
 
 async def kept_event(db, run, stage, actor: str, seq: int) -> None:

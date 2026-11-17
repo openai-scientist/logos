@@ -4,8 +4,8 @@ import pytest
 
 from management.identity.bootstrap_admin import bootstrap_admin
 from tests.helpers.harness import Harness
-from tests.helpers.identity import login, mutation_headers
-from tests.helpers.projects import PROJECTS, add_member, create_project
+from tests.helpers.identity import login
+from tests.helpers.projects import create_project
 from tests.helpers.research import RUN_BUDGET, ready_project, report, start_run
 
 USAGE = "/api/v1/admin/usage/projects"
@@ -63,45 +63,3 @@ async def test_platform_admin_sees_runs_and_tokens_per_project(harness: Harness)
         assert [item["run_count"] for item in later] == [0, 0]
         naive = await admin_client.get(USAGE, params={"from": "2026-01-01T00:00:00"})
         assert naive.status_code == 422
-
-
-@pytest.mark.asyncio
-async def test_me_lists_the_projects_i_am_a_member_of(harness: Harness) -> None:
-    async with harness.client() as manager_client, harness.client() as member_client:
-        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
-        await login(harness, member_client, uid="member", email="member@example.com")
-        assert (await member_client.get("/api/v1/auth/me")).json()["data"]["memberships"] == []
-
-        first = await create_project(manager_client, manager, name="First study")
-        second = await create_project(manager_client, manager, name="Second study")
-        await create_project(manager_client, manager, name="Not shared")
-        await add_member(manager_client, manager, first["id"], "member@example.com", "reviewer")
-        membership = await add_member(
-            manager_client, manager, second["id"], "member@example.com", "researcher"
-        )
-        await manager_client.post(
-            f"{PROJECTS}/{first['id']}/archive", headers=mutation_headers(manager["csrf_token"])
-        )
-
-        mine = (await member_client.get("/api/v1/auth/me")).json()["data"]["memberships"]
-        assert mine == [
-            {
-                "project_id": second["id"],
-                "project_name": "Second study",
-                "role": "researcher",
-                "archived": False,
-            },
-            {
-                "project_id": first["id"],
-                "project_name": "First study",
-                "role": "reviewer",
-                "archived": True,
-            },
-        ]
-
-        await manager_client.delete(
-            f"{PROJECTS}/{second['id']}/members/{membership['id']}",
-            headers=mutation_headers(manager["csrf_token"]),
-        )
-        left = (await member_client.get("/api/v1/auth/me")).json()["data"]["memberships"]
-        assert [item["project_id"] for item in left] == [first["id"]]

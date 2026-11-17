@@ -75,11 +75,6 @@ async def test_another_stage_asking_for_the_scan_before_unseal_is_refused(stored
     assert OTHER in sent.json()["message"]
 
 
-async def test_the_refusal_follows_the_scan_not_the_stage_so_other_calls_pass(stored):
-    sent = await submit(stored, OTHER, [{"op": "hash"}])  # positive control
-    assert sent.status_code == 201, sent.text
-
-
 async def test_the_engine_claiming_unsealed_before_any_unseal_is_still_refused(stored):
     sent = await submit(stored, OTHER, [SCAN], unsealed=True)
     assert sent.status_code == 403

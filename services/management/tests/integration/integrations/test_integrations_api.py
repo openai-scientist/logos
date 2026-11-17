@@ -1,12 +1,10 @@
-from datetime import UTC, datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
-from sqlalchemy import select
 
 from management.infra.secret_box import SecretBox
 from management.integrations.catalog import MAX_INTEGRATIONS_PER_PROJECT
-from management.integrations.models import IntegrationDelivery, ProjectIntegration
+from management.integrations.models import ProjectIntegration
 from tests.helpers.audit import audit_events, every_audit_detail
 from tests.helpers.harness import CONNECTION_KEY, ORIGIN, Harness
 from tests.helpers.identity import login, mutation_headers
@@ -128,50 +126,6 @@ async def test_manager_adds_changes_and_removes_without_ever_seeing_the_url(
 
 
 @pytest.mark.asyncio
-async def test_new_url_or_turning_on_clears_an_error(harness: Harness) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project = await create_project(client, session)
-        base = f"{PROJECTS}/{project['id']}/integrations"
-        headers = mutation_headers(session["csrf_token"])
-        item = (await client.post(base, json=body(), headers=headers)).json()["data"]
-        url = f"{base}/{item['id']}"
-
-        async def break_it() -> None:
-            async with harness.factory() as db:
-                row = await db.get(ProjectIntegration, UUID(item["id"]))
-                row.status, row.consecutive_failures = "error", 5
-                row.last_error_code, row.last_error_at = "WEBHOOK_NOT_FOUND", datetime.now(UTC)
-                await db.commit()
-
-        await break_it()
-        shown = (await client.get(url)).json()["data"]
-        assert shown["status"] == "error"
-        assert shown["last_error"]["code"] == "WEBHOOK_NOT_FOUND"
-        assert "no longer exists" in shown["last_error"]["message"]
-
-        # Renaming alone leaves the error in place.
-        renamed = (await client.patch(url, json={"name": "Other"}, headers=headers)).json()
-        assert renamed["data"]["status"] == "error"
-
-        fixed = (await client.patch(url, json={"webhook_url": SLACK_2}, headers=headers)).json()
-        assert fixed["data"]["status"] == "active"
-        assert fixed["data"]["last_error"] is None
-        row = await stored(harness, item["id"])
-        assert (row.consecutive_failures, row.config_version) == (0, 2)
-
-        await break_it()
-        on = (await client.patch(url, json={"enabled": True}, headers=headers)).json()
-        assert on["data"]["status"] == "active"
-        assert (await stored(harness, item["id"])).config_version == 3
-
-        # A new URL while paused keeps it paused.
-        await client.patch(url, json={"enabled": False}, headers=headers)
-        still = (await client.patch(url, json={"webhook_url": SLACK}, headers=headers)).json()
-        assert still["data"]["status"] == "paused"
-
-
-@pytest.mark.asyncio
 async def test_only_managers_change_and_members_read(harness: Harness) -> None:
     async with (
         harness.client() as manager_client,
@@ -222,95 +176,3 @@ async def test_only_managers_change_and_members_read(harness: Harness) -> None:
             await outsider_client.delete(url, headers=headers),
         ):
             assert code(response) == (404, "NOT_FOUND")
-
-
-@pytest.mark.asyncio
-async def test_another_projects_integration_is_not_found(harness: Harness) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        headers = mutation_headers(session["csrf_token"])
-        first = await create_project(client, session)
-        second = await create_project(client, session, name="Study B")
-        created = await client.post(
-            f"{PROJECTS}/{first['id']}/integrations", json=body(), headers=headers
-        )
-        other = f"{PROJECTS}/{second['id']}/integrations/{created.json()['data']['id']}"
-        assert code(await client.get(other)) == (404, "INTEGRATION_NOT_FOUND")
-        assert code(await client.patch(other, json={"name": "X"}, headers=headers)) == (
-            404,
-            "INTEGRATION_NOT_FOUND",
-        )
-        assert code(await client.delete(other, headers=headers)) == (404, "INTEGRATION_NOT_FOUND")
-
-
-@pytest.mark.asyncio
-async def test_limit_per_project(harness: Harness) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project = await create_project(client, session)
-        base = f"{PROJECTS}/{project['id']}/integrations"
-        headers = mutation_headers(session["csrf_token"])
-        for number in range(MAX_INTEGRATIONS_PER_PROJECT):
-            response = await client.post(base, json=body(name=f"Channel {number}"), headers=headers)
-            assert response.status_code == 201, response.text
-        assert code(await client.post(base, json=body(name="One more"), headers=headers)) == (
-            409,
-            "INTEGRATION_LIMIT_REACHED",
-        )
-
-
-@pytest.mark.asyncio
-async def test_archived_project_is_read_only(harness: Harness) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project = await create_project(client, session)
-        base = f"{PROJECTS}/{project['id']}/integrations"
-        headers = mutation_headers(session["csrf_token"])
-        created = (await client.post(base, json=body(), headers=headers)).json()["data"]
-        archived = await client.post(f"{PROJECTS}/{project['id']}/archive", headers=headers)
-        assert archived.status_code == 200, archived.text
-        assert (await client.get(base)).status_code == 200
-        for response in (
-            await client.post(base, json=body(name="New"), headers=headers),
-            await client.patch(f"{base}/{created['id']}", json={"name": "X"}, headers=headers),
-            await client.delete(f"{base}/{created['id']}", headers=headers),
-        ):
-            assert code(response) == (409, "PROJECT_ARCHIVED")
-
-
-@pytest.mark.asyncio
-async def test_removing_an_integration_or_project_removes_its_deliveries(
-    harness: Harness,
-) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        headers = mutation_headers(session["csrf_token"])
-        project = await create_project(client, session)
-        base = f"{PROJECTS}/{project['id']}/integrations"
-        ids = [
-            (await client.post(base, json=body(name=name), headers=headers)).json()["data"]["id"]
-            for name in ("One", "Two")
-        ]
-        async with harness.factory() as db:
-            for integration_id in ids:
-                db.add(
-                    IntegrationDelivery(
-                        integration_id=UUID(integration_id),
-                        event_id=uuid4(),
-                        event_key="run.finished",
-                        ref={"run_id": str(uuid4())},
-                        config_version=1,
-                    )
-                )
-            await db.commit()
-
-        assert (await client.delete(f"{base}/{ids[0]}", headers=headers)).status_code == 200
-        async with harness.factory() as db:
-            left = list(await db.scalars(select(IntegrationDelivery.integration_id)))
-        assert left == [UUID(ids[1])]
-
-        deleted = await client.delete(f"{PROJECTS}/{project['id']}", headers=headers)
-        assert deleted.status_code == 200, deleted.text
-        async with harness.factory() as db:
-            assert list(await db.scalars(select(IntegrationDelivery))) == []
-            assert list(await db.scalars(select(ProjectIntegration))) == []

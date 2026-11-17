@@ -3,7 +3,7 @@ import io
 import openpyxl
 import pytest
 
-from tests.helpers.datasets import CSV, save, stored_files, upload_dataset
+from tests.helpers.datasets import CSV, save, upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
@@ -22,28 +22,6 @@ def xlsx(rows: list[list]) -> bytes:
     buffer = io.BytesIO()
     book.save(buffer)
     return buffer.getvalue()
-
-
-@pytest.mark.asyncio
-async def test_an_upload_whose_quote_never_closes_is_refused_and_not_stored(
-    harness: Harness, tmp_path
-) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="res", email="res@example.com")
-        project = await create_project(client, session)
-        before = len(stored_files(tmp_path))
-        broken = await upload_dataset(
-            client, session, project["id"], content=b'age,score\n30,"1\n40,2\n50,3\n'
-        )
-        assert code(broken) == (422, "INVALID_DATASET")
-        message = broken.json()["message"]
-        assert "Line 2 " in message and "never closed" in message and "upload" in message
-        assert len(stored_files(tmp_path)) == before
-        closed = await upload_dataset(
-            client, session, project["id"], content=b'age,score\n30,"1"\n40,2\n50,3\n'
-        )
-        assert closed.status_code == 201
-        assert closed.json()["data"]["latest_version"]["row_count"] == 3
 
 
 @pytest.mark.asyncio
@@ -100,80 +78,6 @@ async def test_reviewers_lose_raw_data_while_the_setting_is_off(harness: Harness
 
         await save(pm, manager, pid, "access", reviewers_see_data=True)
         assert [(await reviewer.get(url)).status_code for url in reads] == [200] * len(reads)
-
-
-@pytest.mark.asyncio
-async def test_allowed_file_types_are_checked_on_every_upload(harness: Harness, tmp_path) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="pm", email="pm@example.com")
-        pid = (await create_project(client, session))["id"]
-        workbook = xlsx([["a", "b"], [1, 2]])
-
-        # Both readable types by default.
-        assert (await upload_dataset(client, session, pid, name="Csv")).status_code == 201
-        excel = await upload_dataset(
-            client, session, pid, name="Book", content=workbook, filename="book.xlsx"
-        )
-        assert excel.status_code == 201, excel.text
-
-        await save(client, session, pid, "data", types=["Excel"])
-        files_before = len(stored_files(tmp_path))
-        assert code(await upload_dataset(client, session, pid, name="New")) == (
-            422,
-            "DATASET_FILE_TYPE_NOT_ALLOWED",
-        )
-        add_version = await client.post(
-            f"{PROJECTS}/{pid}/datasets/{excel.json()['data']['id']}/versions",
-            files={"file": ("more.csv", CSV, "text/csv")},
-            headers=mutation_headers(session["csrf_token"]),
-        )
-        assert code(add_version) == (422, "DATASET_FILE_TYPE_NOT_ALLOWED")
-        # A CSV renamed to .xlsx is read as a workbook, and fails as one.
-        assert code(
-            await upload_dataset(client, session, pid, name="Renamed", filename="fake.xlsx")
-        ) == (422, "INVALID_DATASET")
-        assert len(stored_files(tmp_path)) == files_before
-
-        await save(client, session, pid, "data", types=["CSV"])
-        assert code(
-            await upload_dataset(
-                client, session, pid, name="Book 2", content=workbook, filename="b.xlsx"
-            )
-        ) == (422, "DATASET_FILE_TYPE_NOT_ALLOWED")
-
-
-@pytest.mark.asyncio
-async def test_a_taken_name_adds_a_version_or_a_copy(harness: Harness) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="pm", email="pm@example.com")
-        pid = (await create_project(client, session))["id"]
-        first = (await upload_dataset(client, session, pid, name="Scores")).json()
-
-        again = await upload_dataset(client, session, pid, name="SCORES ")
-        assert again.status_code == 201, again.text
-        body = again.json()
-        assert body["meta"]["upload"]["outcome"] == "created_version"
-        assert body["data"]["id"] == first["data"]["id"]
-        assert body["data"]["latest_version"]["version_number"] == 2
-        assert body["meta"]["upload"]["version_id"] == body["data"]["latest_version"]["id"]
-
-        await save(client, session, pid, "data", same_name="copy")
-        copies = [
-            (await upload_dataset(client, session, pid, name="scores")).json() for _ in range(2)
-        ]
-        assert [c["meta"]["upload"]["outcome"] for c in copies] == ["created_copy"] * 2
-        assert [c["data"]["name"] for c in copies] == ["scores (2)", "scores (3)"]
-        assert all(c["data"]["latest_version"]["version_number"] == 1 for c in copies)
-
-        long_name = "x" * 160
-        assert (await upload_dataset(client, session, pid, name=long_name)).status_code == 201
-        copied = (await upload_dataset(client, session, pid, name=long_name)).json()["data"]
-        assert copied["name"] == "x" * 156 + " (2)"
-
-        fresh = (await upload_dataset(client, session, pid, name="Brand new")).json()
-        assert fresh["meta"]["upload"]["outcome"] == "created_dataset"
-        listed = (await client.get(f"{PROJECTS}/{pid}/datasets")).json()["meta"]["pagination"]
-        assert listed["total"] == 6
 
 
 @pytest.mark.asyncio

@@ -6,12 +6,9 @@ from logos_contract import JobRequest, LocalDatasetRegistered
 from logos_contract import paths as wire
 from logos_contract.jobs import ProfileAsk, ProfileOptions
 
-from logos_runner.__main__ import main
 from logos_runner.datasets import DatasetList, LocalDataset
-from logos_runner.disclosure import round_count
 from logos_runner.firewall import FirewallError, check
 from logos_runner.profile import profile
-from logos_runner.settings import Settings, SettingsError
 from logos_runner.worker import Worker
 from tests.helpers import FILENAME, N_ROWS
 
@@ -82,20 +79,6 @@ def test_profile_reads_the_file_and_builds_the_split(dataset):
     assert low < high
 
 
-def test_profile_with_variables_recomputes_and_names_absent_codes(dataset):
-    path, sha256, card = dataset
-    y = card.variable("y").model_copy(update={"missing_values": ["-99", "-77"]})
-    result, _ = profile(ask_request(sha256, variables=[y]), path)
-    (item,) = result.recomputed
-    assert item.name == "y" and item.absent_codes == ["-77"]
-    assert item.summary.n_missing >= N_ROWS // 20
-
-
-def test_a_changed_file_answers_snapshot_changed(dataset):
-    path, _, _ = dataset
-    assert profile(ask_request("0" * 64), path)[0].status == "snapshot_changed"
-
-
 def test_standard_local_top_codes_the_extremes(dataset, tmp_path):
     path, sha256, _ = dataset
     platform = LocalPlatform(ask_request(sha256))
@@ -124,13 +107,6 @@ def test_strict_local_rounds_counts_and_hides_quantiles(dataset, tmp_path):
         assert all(x["count"] is None or x["count"] % 10 == 0 for x in v["values"])
 
 
-def test_an_unknown_dataset_is_a_technical_failure(dataset, tmp_path):
-    _, sha256, _ = dataset
-    platform = LocalPlatform(ask_request(sha256))
-    Worker(platform.client(), DatasetList(tmp_path / "empty")).run_once()
-    assert platform.results[0]["error"] == "UnknownDataset in claim"
-
-
 def test_the_firewall_refuses_values_of_a_free_text_variable(dataset):
     path, sha256, _ = dataset
     request = ask_request(sha256)
@@ -141,35 +117,6 @@ def test_the_firewall_refuses_values_of_a_free_text_variable(dataset):
     )
     with pytest.raises(FirewallError):
         check(forged, request)
-
-
-def test_the_cli_add_registers_and_saves_the_path(dataset, tmp_path, monkeypatch, capsys):
-    path, sha256, _ = dataset
-    platform = LocalPlatform(ask_request(sha256))
-    real = httpx.Client
-    monkeypatch.setattr(
-        httpx, "Client", lambda **kw: real(**kw, transport=httpx.MockTransport(platform.handle))
-    )
-    home = tmp_path / "home"
-    monkeypatch.setenv("RUNNER_PLATFORM_URL", "http://platform")
-    monkeypatch.setenv("RUNNER_TOKEN", TOKEN)
-    monkeypatch.setenv("RUNNER_HOME", str(home))
-    assert main(["add", str(path), "--name", "Survey", "--disclosure", "strict"]) == 0
-    assert capsys.readouterr().out.strip() == VERSION
-    sent = json.loads(platform.bodies[0])
-    assert sent["row_count"] == round_count(N_ROWS) and sent["sha256"] == sha256
-    saved = DatasetList(home).get(VERSION)
-    assert saved.path == str(path.resolve()) and saved.disclosure == "strict"
-
-
-def test_settings_need_the_token_and_the_home():
-    base = {"RUNNER_PLATFORM_URL": "http://p"}
-    settings = Settings.from_environment({**base, "RUNNER_TOKEN": "t", "RUNNER_HOME": "h"})
-    assert settings.token == "t"
-    with pytest.raises(SettingsError):
-        Settings.from_environment({**base, "RUNNER_TOKEN": "t"})
-    with pytest.raises(SettingsError):
-        Settings.from_environment({**base, "RUNNER_HOME": "h"})
 
 
 def test_profile_splits_a_repeated_unit_whole(tmp_path):

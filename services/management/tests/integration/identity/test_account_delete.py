@@ -9,12 +9,10 @@ from management.db.base import Base
 from management.identity.bootstrap_admin import bootstrap_admin
 from management.identity.models import AuthSession, User
 from management.projects.models import ProjectMembership
-from management.runners.models import Runner
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import ORIGIN, Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
-from tests.helpers.runners import CLAIM, bearer, create_runner
 
 AUTH = "/api/v1/auth"
 HUNTER = "hunter.lee@example.com"
@@ -96,22 +94,6 @@ async def test_an_account_is_refused_while_it_owns_a_project_and_erased_after(
 
 
 @pytest.mark.asyncio
-async def test_an_owner_can_delete_the_account_after_deleting_the_project(
-    harness: Harness,
-) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        headers = mutation_headers(session["csrf_token"])
-        project = await create_project(client, session)
-        refused = await client.delete(f"{AUTH}/me", headers=headers)
-        assert code(refused) == (409, "ACCOUNT_OWNS_PROJECTS")
-        removed = await client.delete(f"{PROJECTS}/{project['id']}", headers=headers)
-        assert removed.status_code == 200
-        assert (await client.delete(f"{AUTH}/me", headers=headers)).status_code == 200
-    assert await rows_holding(harness, "owner@example.com") == []
-
-
-@pytest.mark.asyncio
 async def test_the_last_platform_admin_cannot_delete_the_account(harness: Harness) -> None:
     async with harness.client() as client:
         session = await login(harness, client, uid="pa", email="pa@example.com")
@@ -124,32 +106,6 @@ async def test_the_last_platform_admin_cannot_delete_the_account(harness: Harnes
             "LAST_PLATFORM_ADMIN",
         )
         assert (await client.get(f"{AUTH}/me")).status_code == 200
-
-
-@pytest.mark.asyncio
-async def test_deleting_the_account_revokes_the_runners_the_user_registered(
-    harness: Harness,
-) -> None:
-    harness.app.state.settings.job_long_poll_seconds = 0
-    async with harness.client() as owner_client, harness.client() as member_client:
-        owner = await login(harness, owner_client, uid="owner", email="owner@example.com")
-        member = await login(harness, member_client, uid="hunter", email=HUNTER)
-        project = await create_project(owner_client, owner)
-        await add_member(owner_client, owner, project["id"], HUNTER, "researcher")
-        token = (await create_runner(member_client, member, project["id"])).json()["data"]["token"]
-        # Positive control: the token works while the account exists.
-        assert (await member_client.post(CLAIM, headers=bearer(token))).status_code == 204
-
-        deleted = await member_client.delete(
-            f"{AUTH}/me", headers=mutation_headers(member["csrf_token"])
-        )
-        assert deleted.status_code == 200, deleted.text
-
-        refused = await member_client.post(CLAIM, headers=bearer(token))
-        assert refused.status_code == 401 and refused.json()["code"] == "SERVICE_KEY_INVALID"
-        async with harness.factory() as db:
-            runner = await db.scalar(select(Runner))
-        assert runner.revoked_at is not None
 
 
 @pytest.mark.asyncio

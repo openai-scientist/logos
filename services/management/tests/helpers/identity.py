@@ -1,14 +1,11 @@
-import base64
-import json
 import re
-import time
 
 from httpx import AsyncClient
 from sqlalchemy import select
 
 from management.identity.google_oauth import GoogleIdentity
 from management.identity.models import User
-from tests.helpers.harness import GOOGLE_CLIENT_ID, ORIGIN, Harness
+from tests.helpers.harness import ORIGIN, Harness
 
 AUTH = "/api/v1/auth"
 
@@ -118,23 +115,6 @@ DAT = GoogleIdentity(
 )
 
 
-def id_token(**changes: object) -> str:
-    claims = {
-        "iss": "https://accounts.google.com",
-        "aud": GOOGLE_CLIENT_ID,
-        "exp": int(time.time()) + 3600,
-        "sub": DAT.subject,
-        "email": GOOGLE_EMAIL,
-        "email_verified": True,
-        "name": DAT.name,
-    } | changes
-    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
-    return f"header.{payload}.signature"
-
-
 def cookies_set(response) -> dict[str, str]:
     """Each cookie the response sets, by name, with its whole Set-Cookie line."""
     return {line.split("=", 1)[0]: line for line in response.headers.get_list("set-cookie")}
-
-
-OWNER_EMAIL = "owner@example.com"
