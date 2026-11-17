@@ -368,7 +368,8 @@ def test_e2e_a_next_step_that_ignores_a_failed_requirement_fails_the_recompute(
             "claim_ceiling": "descriptive",
         }
     ]
-    verdict["next_step"] = "replicate"
+    # a pair the data can only describe needs data that can carry the claim
+    verdict["next_step"] = "collect_more_data"
     verdict["next_step_note"] = next(
         v["next_step_note"]
         for v in checks.replayed_verdicts(
@@ -383,7 +384,9 @@ def test_e2e_a_next_step_that_ignores_a_failed_requirement_fails_the_recompute(
     verdict["next_step"] = "write_paper"
     found = saved_checks(write_out(tmp_path / "ignored", objects))["verdicts"]
     assert found.status == checks.FAIL
-    assert found.detail["diff"] == ["H1-main.next_step: bundle 'write_paper', judge 'replicate'"]
+    assert found.detail["diff"] == [
+        "H1-main.next_step: bundle 'write_paper', judge 'collect_more_data'"
+    ]
 
 
 def test_e2e_a_missing_bundle_leaves_verdicts_and_replicator_unproven(tmp_path: Path) -> None:

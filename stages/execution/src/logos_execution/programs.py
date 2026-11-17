@@ -164,6 +164,40 @@ def main_program(plan: AnalysisPlan, hid: str) -> IndexedExperiment:
     return IndexedExperiment.model_validate(hypothesis["program"])
 
 
+#: The fields of a fork that may differ from its main program without changing the computation.
+_NAMING = ("experiment_id", "plan_section", "role")
+
+
+def _analysed_rows(dry_run: dict[str, Any] | None) -> int | None:
+    """The rows the dry run analysed (its last step), or None when it shows no exact count."""
+    steps = (dry_run or {}).get("steps") or []
+    rows = steps[-1].get("rows") if steps else None
+    return rows if isinstance(rows, int) else None
+
+
+def main_again(plan: AnalysisPlan, dry_runs: dict[str, Any], slot: Slot) -> str | None:
+    """Why a fork would compute its main program again, or None. It does when it differs from the
+    main program only by population filters it adds and its dry run analyses as many rows as the
+    main program's: a filter that removes no row leaves the same rows, so the fork is no
+    robustness check (a trim at a percentile that is the largest value). Only row counts of the
+    dry runs are read, never a result."""
+    main = main_program(plan, slot.hypothesis_id).model_dump(mode="json")
+    fork = IndexedExperiment.model_validate(slot.program).model_dump(mode="json")
+    added = [f for f in fork["population"] if f not in main["population"]]
+    same = all(fork[k] == main[k] for k in fork if k not in (*_NAMING, "population")) and all(
+        f in fork["population"] for f in main["population"]
+    )
+    rows = _analysed_rows(dry_runs.get(main["experiment_id"]))
+    if not added or not same or rows is None or rows != _analysed_rows(dry_runs.get(slot.entry_id)):
+        return None
+    filters = ", ".join(f["variable"] for f in added)
+    return (
+        f"{slot.entry_id} was not computed: its filter on {filters} removes none of the {rows} "
+        f"rows that {main['experiment_id']} analyses, so it is the main program again and not "
+        "a robustness check"
+    )
+
+
 def resolve(ctx: RunContext, ws: Workspace, slot: Slot) -> tuple[IndexedExperiment, DataCard]:
     """The program of the slot and the card it runs with: the card the rehearsal rebuilt for its
     hypothesis, widened by one release for a negative control and for each covariate of a fork
@@ -171,6 +205,8 @@ def resolve(ctx: RunContext, ws: Workspace, slot: Slot) -> tuple[IndexedExperime
     ``DataUnavailable`` when the tables are not there."""
     plan = plan_of(ws)
     if slot.kind == FORK:
+        if why := main_again(plan, mapping(ws, "dry_runs"), slot):
+            raise NotDerived(why)
         program = IndexedExperiment.model_validate(slot.program)
         card = card_for(ctx, ws, slot.hypothesis_id, [])
         try:

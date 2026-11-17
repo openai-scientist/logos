@@ -44,16 +44,70 @@ PRIOR_KNOWLEDGE_NOT_RECORDED = "prior_knowledge_not_recorded"
 COVARIATE_WAIVED = "covariate_waived"
 
 
+#: The next step that can meet a failed requirement, and why, by kind. A requirement that only other
+#: rows can meet collects data; one that a plan can meet (the rows it chooses, the covariates it
+#: adjusts for, the design it emulates) revises the plan, because a new test of the same plan would
+#: fail it again; one that only rows the researcher has not seen can meet is a replication.
+MUST_STEPS: dict[str, tuple[str, str]] = {
+    DATASET_FITNESS: (
+        "collect_more_data",
+        "the table cannot carry the claim, so only data that can will settle it",
+    ),
+    EMULATION_NOT_HELD: (
+        "revise_plan",
+        "the design does not emulate the target trial, so a new test of the same design would "
+        "not either",
+    ),
+    POPULATION_LIMITED: (
+        "collect_more_data",
+        "the outcome sets the population the question names and no filter can choose it, so only "
+        "rows of that population can settle the claim",
+    ),
+    POPULATION_NOT_FILTERED: (
+        "revise_plan",
+        "the question names a population that the plan did not choose, so the next plan chooses "
+        "its rows; a new test of the same plan would speak for every row again",
+    ),
+    COVARIATE_WAIVED: (
+        "revise_plan",
+        "the estimate is not adjusted for covariates the requirement asks for, so a new test of "
+        "the same plan would leave them out again",
+    ),
+    PRIOR_KNOWLEDGE_NOT_RECORDED: (
+        "replicate",
+        "what the researcher knew of these rows is not recorded, so only rows they have not seen "
+        "can settle the claim",
+    ),
+}
+#: The step of a ``dataset_fitness`` failure that comes from an anomaly of a column the hypothesis
+#: reads: a plan can repair the column or read another, and a new test of the same plan meets the
+#: anomaly again.
+ANOMALY_STEP = (
+    "revise_plan",
+    "an anomaly of a column the hypothesis reads can be repaired or avoided by the plan, and a new "
+    "test of the same plan would meet it again",
+)
+
+
 @dataclass(frozen=True)
 class FailedMust:
-    """One failed requirement: a stable ``kind``, the ``source`` stage and one plain ``reason``."""
+    """One failed requirement: a stable ``kind``, the ``source`` stage and one plain ``reason``.
+    ``step`` is the next step that can meet it with why (``MUST_STEPS`` of its kind when None)."""
 
     kind: str
     source: str
     reason: str
+    step: tuple[str, str] | None = None
 
     def as_dict(self) -> dict[str, str]:
         return {"kind": self.kind, "source": self.source, "reason": self.reason}
+
+    def next_step(self) -> tuple[str, str]:
+        """The step that can meet the requirement, and why."""
+        return self.step or MUST_STEPS.get(
+            self.kind,
+            ("replicate", "only a new test that meets the requirement can settle the claim"),
+        )
 
 
 #: Anomalies of the data that a column of a hypothesis can carry: they can be repaired, or they
@@ -215,7 +269,7 @@ def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[
     if reasons := [*_table_not_fit(snapshot), *_not_testable(snapshot, hypothesis)]:
         found.append(FailedMust(DATASET_FITNESS, "dataset", "; ".join(dict.fromkeys(reasons))))
     elif touching := _named_anomalies(snapshot, hypothesis):
-        found.append(FailedMust(DATASET_FITNESS, "dataset", "; ".join(touching)))
+        found.append(FailedMust(DATASET_FITNESS, "dataset", "; ".join(touching), ANOMALY_STEP))
     for limit in (hypothesis.get("dag") or {}).get("limitations") or []:
         if limit.get("kind") == EMULATION_NOT_HELD:
             found.append(FailedMust(EMULATION_NOT_HELD, "experiment_design", limit["text"]))

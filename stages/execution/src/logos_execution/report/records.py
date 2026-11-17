@@ -257,8 +257,8 @@ def evidence_records(
     by_hypothesis = {h["id"]: h for h in plan.hypotheses}
     primary = plan.family_structure.get("primary")
     common = {
-        "rule_id": "verdict/4",
-        "grade_rule": "grade/5",
+        "rule_id": "verdict/5",
+        "grade_rule": "grade/6",
         "seal_id": lock.id,
         "spec_sha256": lock.spec_hash,
         "snapshot_sha256": snapshot_sha256,

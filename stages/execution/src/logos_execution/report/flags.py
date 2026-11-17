@@ -47,6 +47,17 @@ FLAGS: dict[str, Flag] = {
         why="a model diagnostic is bad, so the model of the plan does not fit these data and a new "
         "test of the same model would repeat the misfit",
     ),
+    # the margin was converted from the scale the researcher stated it in; its reason is the note
+    "scales_disagree": Flag(
+        points=1,
+        words="the scale the test reads and the scale the researcher stated the margin in place "
+        "the effect differently against the margin",
+        next_step="revise_plan",
+        why="the margin was stated on one scale and tested on another, and the two place the "
+        "effect differently against it, so the next plan tests the margin on the scale the "
+        "researcher stated it in",
+        plain="the answer about the size depends on the scale the margin is read on",
+    ),
     "not_robust": Flag(
         points=1,
         words="a robustness fork reaches a different verdict",
