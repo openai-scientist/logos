@@ -1,0 +1,272 @@
+"""A simulated researcher who answers the questions of a run from what it knows.
+
+It knows its own question (the exposure, the outcome, the population and the direction it
+expects), the names of its table's columns, and, by its knowledge model, the order of some columns
+against the exposure, the origin of the data and the smallest effect that matters in standard
+deviations. It reads the structured fields of a question: its header, its option ids and labels,
+its selection. It never matches a sentence of the system. The one thing it reads inside the text of
+a question is the name of a column of its own table, an identifier it owns, because several
+questions name their columns nowhere else.
+
+When a question asks something it does not know, it says so. When a question gives no structured
+way to give an answer it holds, it falls back to the nearest option and records what it could not
+say. Every answer is logged with the knowledge it came from.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+#: Option ids and headers on the wire that this researcher reads.
+APPROVE, REJECT, OTHER = "approve", "reject", "other"
+STATE, SKIP = "state", "skip"
+TIMING, ANSWER = "Timing", "answer"
+MARGIN, NOT_KNOWN = "Margin", "unknown"
+PRIOR_LOOK, FORECAST, FINAL_CLAIM = "Prior look", "Forecast", "Final claim"
+OUTCOME = "Outcome"
+ORDER_BEFORE, ORDER_AFTER = "order_before", "order_after"
+ORIGIN_HEADERS = frozenset({"Source", "Provenance"})
+#: Questions about what a column means or how its labels are ordered: the researcher knows the
+#: answer, but the question shows the proposal only in its text.
+MEANING_HEADERS = frozenset({"Meanings", "Column", "Confirm", "Order", "Groups", "Key column"})
+I_DO_NOT_KNOW = "I do not know this."
+
+
+@dataclass
+class Knowledge:
+    """What the researcher knows beyond its question."""
+
+    #: The order of some columns against the exposure: ``before`` or ``changed`` (the exposure
+    #: could have changed it).
+    orders: dict[str, str] = field(default_factory=dict)
+    knows_origin: bool = False
+    #: The smallest effect that matters, in standard deviations of the outcome per standard
+    #: deviation of the exposure (two levels: between them); None when it has no value in mind.
+    margin_sd: float | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "orders": dict(self.orders),
+            "knows_origin": self.knows_origin,
+            "margin_sd": self.margin_sd,
+        }
+
+
+def knowledge_from(truth: dict[str, Any], orders: str, *, origin: bool, margin_sd: float | None):
+    """A knowledge model drawn from ``truth``: ``orders`` is ``none``, ``causes`` (the order of
+    every common cause), ``after`` (every column the exposure changed) or ``all``."""
+    placed = {
+        c: info["order"]
+        for c, info in truth["columns"].items()
+        if info["order"] in ("before", "changed")
+    }
+    causes = set(truth["adjustment"]["required"])
+    chosen = {
+        "none": {},
+        "causes": {c: w for c, w in placed.items() if c in causes},
+        "after": {c: w for c, w in placed.items() if w == "changed"},
+        "all": placed,
+    }[orders]
+    return Knowledge(orders=chosen, knows_origin=origin, margin_sd=margin_sd)
+
+
+@dataclass
+class Researcher:
+    question: dict[str, Any]
+    columns: list[str]
+    knowledge: Knowledge
+    origin: str
+    #: Standard deviations of the outcome and the exposure, the units the researcher thinks in.
+    outcome_sd: float
+    exposure_sd: float
+    log: list[dict[str, Any]] = field(default_factory=list)
+
+    @classmethod
+    def from_truth(cls, truth: dict[str, Any], knowledge: Knowledge) -> Researcher:
+        estimand = truth["estimand"]
+        return cls(
+            question=truth["question"],
+            columns=list(truth["columns"]),
+            knowledge=knowledge,
+            origin=truth["origin"],
+            outcome_sd=estimand["outcome_sd"],
+            exposure_sd=estimand["exposure_sd"],
+        )
+
+    # -- reading a question ------------------------------------------------------------------
+
+    def named(self, text: str) -> list[str]:
+        """The columns of the table that ``text`` names, as whole identifiers."""
+        return [c for c in self.columns if re.search(rf"(?<![\w]){re.escape(c)}(?![\w])", text)]
+
+    def _teach_back(self) -> str:
+        q = self.question
+        return (
+            f"The result tells how {q['outcome']} differs with {q['exposure']} among "
+            f"{q['population_words']}, under the plan's adjustment; it does not show that one "
+            "causes the other."
+        )
+
+    def _margin_text(self) -> str:
+        assert self.knowledge.margin_sd is not None
+        per = 1.0 if self.question["form"] == "two_groups" else self.exposure_sd
+        return f"{self.knowledge.margin_sd * self.outcome_sd / per:.3g}"
+
+    # -- answering -----------------------------------------------------------------------------
+
+    def answer(self, gate: dict[str, Any], stage: str) -> dict[str, Any]:
+        """The body of the answer to ``gate`` of ``stage``; the answer is logged."""
+        body, knowledge, could_not = self._decide(gate, stage)
+        options = [o.get("option_id") for o in gate.get("options") or []]
+        self.log.append(
+            {
+                "stage": stage,
+                "gate_id": gate.get("gate_id"),
+                "header": gate.get("header") or "",
+                "options": options,
+                "prompt_chars": len(gate.get("prompt") or ""),
+                "answer": body,
+                "knowledge": knowledge,
+                "could_not": could_not,
+            }
+        )
+        return body
+
+    def _decide(self, gate: dict[str, Any], stage: str) -> tuple[dict[str, Any], str, str | None]:
+        if gate.get("kind") != "question":
+            return {"action": "approve"}, "a review of the stage's work: approved", None
+        header = gate.get("header") or ""
+        options = {o.get("option_id"): o for o in gate.get("options") or []}
+        prompt = gate.get("prompt") or ""
+        q = self.question
+        if {STATE, SKIP} <= set(options):
+            params = {
+                "outcome": q["outcome"],
+                "exposure": q["exposure"],
+                "direction": q["direction"],
+                "topic": f"{q['exposure']} and {q['outcome']}",
+                "question": q["text"],
+                "why": "this is the question the study was set up to answer",
+            }
+            return {"action": "answer", "option_id": STATE, "params": params}, "own question", None
+        if header == TIMING and ANSWER in options:
+            known = {c: w for c, w in self.knowledge.orders.items() if c in self.named(prompt)}
+            if known:
+                return (
+                    {"action": "answer", "option_id": ANSWER, "params": known},
+                    f"orders it knows: {known}",
+                    None,
+                )
+            choice = REJECT if REJECT in options else OTHER
+            return (
+                {"action": "answer", "option_id": choice, "text": I_DO_NOT_KNOW},
+                "knows the order of none of the columns asked",
+                None,
+            )
+        if header == MARGIN:
+            pair = {q["exposure"], q["outcome"]} <= set(self.named(prompt))
+            if self.knowledge.margin_sd is None or not pair or OTHER not in options:
+                choice = NOT_KNOWN if NOT_KNOWN in options else gate.get("default_option_id")
+                return (
+                    {"action": "answer", "option_id": choice},
+                    "no margin in mind for this pair",
+                    None,
+                )
+            return (
+                {"action": "answer", "option_id": OTHER, "text": self._margin_text()},
+                f"margin {self.knowledge.margin_sd} sd converted to the question's units",
+                "the margin question states its unit only in its text: the researcher assumed "
+                "outcome units per one unit of the exposure (two levels: between them)",
+            )
+        if header == OUTCOME and APPROVE in options:
+            if q["outcome"] in self.named(prompt) or OTHER not in options:
+                return self._recommended(gate), "its outcome is named", None
+            return (
+                {"action": "answer", "option_id": OTHER, "text": f"The outcome is {q['outcome']}."},
+                "its outcome is not the one named",
+                None,
+            )
+        if header == PRIOR_LOOK and APPROVE in options:
+            return (
+                {"action": "answer", "option_id": APPROVE},
+                "has not looked at this table: its rows are new",
+                None,
+            )
+        if header == FORECAST and SKIP in options:
+            return {"action": "answer", "option_id": SKIP}, "gives no forecast", None
+        if header in ORIGIN_HEADERS:
+            if self.knowledge.knows_origin and OTHER in options:
+                return (
+                    {"action": "answer", "option_id": OTHER, "text": self.origin},
+                    "knows the origin of the data",
+                    None,
+                )
+            if OTHER in options:
+                return (
+                    {"action": "answer", "option_id": OTHER, "text": I_DO_NOT_KNOW},
+                    "does not know the origin of the data",
+                    None,
+                )
+        if {ORDER_BEFORE, ORDER_AFTER} <= {str(i).split(":", 1)[0] for i in options}:
+            return self._order_at_lock(options)
+        if header == FINAL_CLAIM and APPROVE in options:
+            return (
+                {"action": "answer", "option_id": APPROVE, "text": self._teach_back()},
+                "accepts the claim with its own teach-back",
+                "the claim question carries the claim only in its text: the researcher could not "
+                "check its direction and size against what it expects",
+            )
+        if header in MEANING_HEADERS:
+            return (
+                self._recommended(gate),
+                "nearest option: the recommended one",
+                f"the {header} question shows the proposal only in its text: the researcher "
+                "could not check it against the meaning it knows",
+            )
+        if not header and stage == "experiment_design" and APPROVE in options:
+            return (
+                {"action": "answer", "option_id": APPROVE, "text": self._teach_back()},
+                "approves an action of the agent with its own teach-back",
+                "the approval carries no structured plan: the researcher could not check the "
+                "adjustment set, the rows or the form of the exposure against what it knows",
+            )
+        return self._recommended(gate), "nearest option: the recommended one", None
+
+    def _order_at_lock(self, options: dict[str, Any]) -> tuple[dict[str, Any], str, str | None]:
+        """The lock that asks the order of the columns its answer rests on. A reply's id names
+        its columns after a colon; an id without them leaves only its label to read them from."""
+        could_not = None
+        for option_id, option in options.items():
+            head, _, tail = str(option_id).partition(":")
+            if head not in (ORDER_BEFORE, ORDER_AFTER):
+                continue
+            named = [c for c in tail.split(",") if c]
+            if not named:
+                named = self.named(str(option.get("label") or ""))
+                named = [
+                    c
+                    for c in named
+                    if c not in (self.question["exposure"], self.question["outcome"])
+                ]
+                could_not = "the lock's order reply names its columns only in its label"
+            word = "before" if head == ORDER_BEFORE else "changed"
+            if named and all(self.knowledge.orders.get(c) == word for c in named):
+                return (
+                    {"action": "answer", "option_id": option_id},
+                    f"knows {named}: {word}",
+                    could_not,
+                )
+        return (
+            {"action": "answer", "option_id": APPROVE, "text": self._teach_back()},
+            "does not know the order of every column the lock names",
+            could_not,
+        )
+
+    def _recommended(self, gate: dict[str, Any]) -> dict[str, Any]:
+        options = [o.get("option_id") for o in gate.get("options") or []]
+        choice = gate.get("default_option_id")
+        if choice not in options:
+            choice = options[0]
+        return {"action": "answer", "option_id": choice}
