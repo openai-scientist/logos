@@ -5,6 +5,8 @@ from pydantic import BaseModel, Field
 
 class ExecutionSettings(BaseModel):
     min_cell: int = Field(5, ge=1)  # a count below it is never shown
+    # a Local Node may take this long to answer a job; the job then counts as failed
+    local_job_timeout_seconds: int = Field(1800, ge=1)
     permutation_k: int = Field(100, ge=1)  # permutations behind the permutation p of a program
     drift_tolerance: float = Field(0.2, ge=0)  # share by which the rows may differ from the plan
     differential_missing_flag: float = Field(0.10, ge=0, le=1)  # gap in missing shares that flags

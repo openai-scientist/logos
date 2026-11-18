@@ -17,7 +17,7 @@ from logos_engine import EnvelopeRefused, RunContext
 from logos_engine.harness import Workspace
 from logos_engine.publish import PlatformClosed, PlatformError
 
-from logos_execution import branches, names, run_record
+from logos_execution import branches, local, names, run_record
 from logos_execution.data import doubts
 from logos_execution.data.controls import control_problem, negative_control_program
 from logos_execution.data.missingness import sensitivity_result
@@ -293,6 +293,30 @@ def no_estimate(slot: Slot, **body: Any) -> dict[str, Any]:
     }
 
 
+def compute_local(
+    ctx: RunContext, ws: Workspace, slot: Slot, program: IndexedExperiment, card: DataCard
+) -> dict[str, Any]:
+    """The slot on a Local Node: a main program, a fork or a negative control is a program job;
+    an extra analysis that needs the rows is a named gap."""
+    if slot.kind == SENSITIVITY:
+        reason = local.gap("sensitivity")
+        return no_estimate(slot, sensitivity={"status": "gap", "gap": reason, "limitation": reason})
+    if slot.kind == FREEDMAN_LANE:
+        return no_estimate(
+            slot, freedman_lane={"status": "gap", "gap": local.gap("Freedman-Lane test")}
+        )
+    if slot.kind == DATA_DOUBT:
+        return no_estimate(
+            slot,
+            data_doubt={
+                "requests": list(slot.requests),
+                "status": "gap",
+                "gap": local.gap("data doubt fork"),
+            },
+        )
+    return local.run_program_job(ctx, ws, slot, program, card)
+
+
 def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
     """The result of the slot's program on the confirmation part, without its run time."""
     program, card = resolve(ctx, ws, slot)
@@ -301,6 +325,8 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
     program = branches.merged(
         ws, slot.program["experiment_id"] if extra else slot.entry_id, program
     )
+    if local.is_local(ctx):
+        return compute_local(ctx, ws, slot, program, card)
     found = held(ctx, ws)
     if slot.kind == SENSITIVITY:
         return sensitivity(ctx, ws, slot, program, card)

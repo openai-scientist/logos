@@ -24,7 +24,7 @@ from logos_engine import RunContext, StepError
 from logos_engine.harness import Workspace, add_signal
 from pydantic import ValidationError
 
-from logos_execution import branches, names, programs, run_record
+from logos_execution import branches, local, names, programs, run_record
 from logos_execution.data import lockcheck
 from logos_execution.data.dryrun import dry_run
 from logos_execution.data.missingness import FLAG
@@ -117,6 +117,28 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
 
 def prelude_lock(ctx: RunContext, ws: Workspace) -> None:
     """Load the tables and check that the plan in hand is the plan that was locked."""
+    if local.is_local(ctx):
+        try:
+            answer = local.run_prelude_job(ctx, ws)
+        except DataUnavailable as error:
+            put(ws, "lock_check", [str(error)])
+            return
+        source = primary_source(snapshot_of(ws))
+        files = mapping(ws, "files")
+        put(
+            ws,
+            "files",
+            files
+            | {
+                str(source.get("id")): {
+                    "sha256": source.get("sha256"),
+                    "role": source.get("role"),
+                    "content_sha256": answer.get("content_sha256"),
+                }
+            },
+        )
+        put(ws, "lock_check", list(answer["lock_check"]))
+        return
     try:
         found = held(ctx, ws)
     except DataUnavailable as error:
@@ -152,6 +174,9 @@ def prelude_rehearsal(ctx: RunContext, ws: Workspace) -> None:
         put(ws, "rehearsal", [])
         _skip(ws, "rehearsal", "the lock check found problems, so the plan is not the locked plan")
         return
+    if local.is_local(ctx):
+        put(ws, "rehearsal", list(local.run_prelude_job(ctx, ws)["rehearsal"]))
+        return
     found = held(ctx, ws)
     entries = rehearse(
         plan_of(ws), snapshot_of(ws), found.primary, limits_of(ws).min_cell, found.answers
@@ -175,6 +200,9 @@ def prelude_dry_runs(ctx: RunContext, ws: Workspace) -> None:
     """Run every program once on the confirmation part to see how it runs, not what it finds."""
     if reason := _clean(ws):
         _skip(ws, "dry_runs", reason)
+        return
+    if local.is_local(ctx):
+        _skip(ws, "dry_runs", local.gap("dry run"))
         return
     plan, found, limits = plan_of(ws), held(ctx, ws), limits_of(ws)
     keep = part_rows(found.labels, names.CONFIRMATION)

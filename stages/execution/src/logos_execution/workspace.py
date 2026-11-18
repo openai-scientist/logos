@@ -31,7 +31,7 @@ from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_tables.reading import TableError
 
-from logos_execution import names
+from logos_execution import local, names
 from logos_execution.data import rehearsal, tables
 from logos_execution.settings import ExecutionSettings
 
@@ -157,6 +157,9 @@ def held(ctx: RunContext, ws: Workspace) -> Held:
     """The primary table (as the runner reads and cleans it) and its part labels, read once per
     run. ``DataUnavailable`` when the file was not sent or cannot be read."""
     snapshot = snapshot_of(ws)
+    if local.is_local(ctx):
+        # the rows stay on the researcher's machine; a step that needs them is a named gap
+        raise DataUnavailable(local.gap("analysis that needs the rows"))
     try:
         source = tables.primary_source(snapshot)
     except ValueError as error:
@@ -211,6 +214,8 @@ def validation_frame(ctx: RunContext, ws: Workspace, source_id: str) -> pd.DataF
 
 def cards_of(ctx: RunContext, ws: Workspace) -> dict[str, DataCard]:
     """The card of each hypothesis, rebuilt from its locked release."""
+    if local.is_local(ctx):
+        return local.local_cards(ctx, ws)
     found = held(ctx, ws)
     if found.cards is None:
         found.cards = rehearsal.cards(
@@ -229,6 +234,8 @@ def card_for(ctx: RunContext, ws: Workspace, hid: str, columns: list[str]) -> Da
     wanted = tuple(sorted({c for c in columns if base.variable(c) is None}))
     if not wanted:
         return base
+    if local.is_local(ctx):
+        raise DataUnavailable(local.gap("card widened by a column"))
     found = held(ctx, ws)
     if (hid, wanted) in found.extended:
         return found.extended[hid, wanted]
