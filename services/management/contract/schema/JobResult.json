@@ -856,6 +856,19 @@
       "default": null,
       "title": "Error"
     },
+    "execution": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Execution"
+    },
     "profile": {
       "anyOf": [
         {

@@ -8,6 +8,7 @@ from typing import Any, Literal, get_args
 from pydantic import ConfigDict, Field, model_validator
 
 from .artifacts.dataset import (
+    DataCard,
     DataSource,
     Disclosure,
     Measure,
@@ -15,9 +16,11 @@ from .artifacts.dataset import (
     Summary,
     Variable,
 )
+from .artifacts.experiment_design import IndexedExperiment
 from .base import ContractModel
+from .handoff import AnalysisPlan, DatasetSnapshot, Lock
 
-JobKind = Literal["profile", "table", "describe"]
+JobKind = Literal["profile", "table", "describe", "execution"]
 JobStatus = Literal["done", "not_computed", "snapshot_changed", "failed_technical"]
 NotComputed = Literal[
     "missing_variable",
@@ -52,6 +55,7 @@ __all__ = [
     "DiagnosticResult",
     "Disclosure",
     "Estimate",
+    "ExecutionAsk",
     "IngestReport",
     "JobKind",
     "JobContext",
@@ -165,12 +169,38 @@ class TableAsk(ContractModel):
     scramble_seed: int = 0
 
 
+class ExecutionAsk(ContractModel):
+    """A stage's prelude or one program, computed where the table is. The Node derives the row
+    parts from ``snapshot``; no row label travels."""
+
+    op: Literal["prelude", "program"]
+    filename: str  # the original file name; the format is detected from it
+    max_unpacked_bytes: int = Field(1_500_000_000, ge=1)
+    snapshot: DatasetSnapshot
+    plan: AnalysisPlan
+    lock: Lock | None = None
+    min_cell: int = Field(ge=1)
+    program: IndexedExperiment | None = None  # "program"
+    card: DataCard | None = None  # "program"
+    seed: int = 0
+    permutation_k: int = Field(0, ge=0)
+    kind: str = "main"
+    merge_rare_below: int | None = None
+
+    @model_validator(mode="after")
+    def _program_has_its_inputs(self) -> "ExecutionAsk":
+        if self.op == "program" and (self.program is None or self.card is None):
+            raise ValueError("a program op carries its program and card")
+        return self
+
+
 class JobRequest(ContractModel):
     kind: JobKind
     dataset_version_id: str
     snapshot_sha256: str  # the file the job must find
     profile: ProfileAsk | None = None  # "profile"
     table: TableAsk | None = None  # "table"
+    execution: ExecutionAsk | None = None  # "execution"
     disclosure: Disclosure = "standard"  # the Platform sets it from the dataset version
     limits: JobLimits = JobLimits()
     # Added by the Platform when a Local Node claims the job. Older runners ignore it.
@@ -182,6 +212,8 @@ class JobRequest(ContractModel):
             raise ValueError("a profile job carries its profile ask")
         if self.kind == "table" and self.table is None:
             raise ValueError("a table job carries its table ask")
+        if self.kind == "execution" and self.execution is None:
+            raise ValueError("an execution job carries its execution ask")
         return self
 
 
@@ -262,6 +294,9 @@ class JobResult(ContractModel):
     profile: ProfileResult | None = None  # "profile"
     recomputed: list[Recomputed] | None = None  # "profile" with variables
     table: list[dict[str, Any]] | None = None  # "table": one answer per call, in order
+    # "execution": a prelude's content_sha256, lock_check, rehearsal and cards, or exactly the
+    # program result dict, without timings.
+    execution: dict[str, Any] | None = None
     # What computed the job: the runner build, the Python and library versions it imported.
     # Absent on results of older runners.
     environment: dict[str, str] | None = None

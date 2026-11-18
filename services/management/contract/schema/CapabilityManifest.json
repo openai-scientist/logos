@@ -13,7 +13,8 @@
           "enum": [
             "profile",
             "table",
-            "describe"
+            "describe",
+            "execution"
           ],
           "title": "Kind",
           "type": "string"

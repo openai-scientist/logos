@@ -1,0 +1,38 @@
+{
+  "card": null,
+  "filename": "data.csv",
+  "kind": "main",
+  "lock": null,
+  "max_unpacked_bytes": 1500000000,
+  "merge_rare_below": null,
+  "min_cell": 5,
+  "op": "prelude",
+  "permutation_k": 0,
+  "plan": {
+    "design_diagnosis": {},
+    "external_validation": null,
+    "family_structure": {},
+    "figure_slots": [],
+    "hypotheses": [],
+    "id": "plan",
+    "pinned": {},
+    "robustness": {},
+    "set_aside": [],
+    "version": 1
+  },
+  "program": null,
+  "seed": 0,
+  "snapshot": {
+    "cleaning_recipe": {},
+    "data_checks": [],
+    "dictionary": [],
+    "id": "snapshot",
+    "pinned": {},
+    "question_map": [],
+    "sensitive_columns": {},
+    "source_roles": {},
+    "sources": [],
+    "split": {},
+    "version": 1
+  }
+}

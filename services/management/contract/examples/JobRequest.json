@@ -2,6 +2,7 @@
   "context": null,
   "dataset_version_id": "d1",
   "disclosure": "standard",
+  "execution": null,
   "kind": "table",
   "limits": {
     "max_seconds": 1800

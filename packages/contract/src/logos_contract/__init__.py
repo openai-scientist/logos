@@ -121,6 +121,7 @@ from .imports import EXTRA_SOURCES_PARAM, IMPORT_HOSTS, DatasetImport, ExtraSour
 from .jobs import (
     DiagnosticResult,
     Estimate,
+    ExecutionAsk,
     IngestReport,
     JobContext,
     JobLimits,
@@ -306,6 +307,7 @@ __all__ = [
     "Escalation",
     "EscalationReason",
     "Estimate",
+    "ExecutionAsk",
     "EventBatch",
     "EventClass",
     "EventEnvelope",

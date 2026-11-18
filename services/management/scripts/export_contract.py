@@ -431,6 +431,13 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "filename": "data.csv",
             "calls": [{"op": "complete", "args": {"groups": [["score", "group"]]}}],
         },
+        "ExecutionAsk": {
+            "op": "prelude",
+            "filename": "data.csv",
+            "snapshot": {"id": "snapshot", "version": 1},
+            "plan": {"id": "plan", "version": 1},
+            "min_cell": 5,
+        },
         "EnvelopeEntry": envelope_entry,
         "EnvelopeReceipt": {"entry_id": "H1-main", "received_at": "2026-10-14T00:00:01.000000Z"},
         "UnsealRequest": {

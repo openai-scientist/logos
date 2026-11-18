@@ -1,0 +1,2433 @@
+{
+  "$defs": {
+    "AccessRecord": {
+      "description": "Who saw what of the data before the analysis plan was locked (secondary-data disclosure).",
+      "properties": {
+        "actor": {
+          "enum": [
+            "code",
+            "llm",
+            "researcher",
+            "data_formulator"
+          ],
+          "title": "Actor",
+          "type": "string"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        },
+        "rows": {
+          "enum": [
+            "all",
+            "exploration",
+            "none"
+          ],
+          "title": "Rows",
+          "type": "string"
+        },
+        "what": {
+          "minLength": 1,
+          "title": "What",
+          "type": "string"
+        }
+      },
+      "required": [
+        "actor",
+        "what",
+        "rows"
+      ],
+      "title": "AccessRecord",
+      "type": "object"
+    },
+    "AnalysisFamily": {
+      "enum": [
+        "mean_difference",
+        "rank_difference",
+        "anova",
+        "kruskal",
+        "linear_regression",
+        "logistic_regression",
+        "ordinal_regression",
+        "multinomial_regression",
+        "chi_square",
+        "fisher_exact",
+        "two_proportion",
+        "mcnemar",
+        "pearson",
+        "spearman"
+      ],
+      "title": "AnalysisFamily",
+      "type": "string"
+    },
+    "AnalysisPlan": {
+      "additionalProperties": false,
+      "properties": {
+        "design_diagnosis": {
+          "additionalProperties": true,
+          "title": "Design Diagnosis",
+          "type": "object"
+        },
+        "external_validation": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "External Validation"
+        },
+        "family_structure": {
+          "additionalProperties": true,
+          "title": "Family Structure",
+          "type": "object"
+        },
+        "figure_slots": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Figure Slots",
+          "type": "array"
+        },
+        "hypotheses": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Hypotheses",
+          "type": "array"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "if_then": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "If Then",
+          "type": "array"
+        },
+        "not_studied": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Not Studied",
+          "type": "array"
+        },
+        "pinned": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Pinned",
+          "type": "object"
+        },
+        "premortem": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Premortem",
+          "type": "array"
+        },
+        "robustness": {
+          "additionalProperties": true,
+          "title": "Robustness",
+          "type": "object"
+        },
+        "set_aside": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Set Aside",
+          "type": "array"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "version"
+      ],
+      "title": "AnalysisPlan",
+      "type": "object"
+    },
+    "Claim": {
+      "additionalProperties": false,
+      "description": "One attribute of a table, with its origin. A model's reading is never confirmed; a claim\nthat cites a document shows the passage.",
+      "properties": {
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClaimEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "source": {
+          "enum": [
+            "file",
+            "codebook",
+            "document",
+            "researcher",
+            "code",
+            "model"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "confirmed",
+            "proposed",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "source",
+        "status"
+      ],
+      "title": "Claim",
+      "type": "object"
+    },
+    "ClaimEvidence": {
+      "additionalProperties": false,
+      "description": "The passage that backs a claim and where it stands in its source.",
+      "properties": {
+        "locator": {
+          "minLength": 1,
+          "title": "Locator",
+          "type": "string"
+        },
+        "quote": {
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "quote",
+        "locator"
+      ],
+      "title": "ClaimEvidence",
+      "type": "object"
+    },
+    "Confirmation": {
+      "additionalProperties": false,
+      "description": "An answer the researcher gave that only confirms a suggestion: what a word read as missing\nmeans in a column, what a key column means, the numbers of ordered labels. It names the file\nit was given on (``sha256`` of the primary source), so a later run on the same file reuses it\nand a run on another file asks again.",
+      "properties": {
+        "answer": {
+          "additionalProperties": true,
+          "title": "Answer",
+          "type": "object"
+        },
+        "at": {
+          "minLength": 1,
+          "title": "At",
+          "type": "string"
+        },
+        "column": {
+          "minLength": 1,
+          "title": "Column",
+          "type": "string"
+        },
+        "earlier": {
+          "default": false,
+          "title": "Earlier",
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "na_word",
+            "key_meaning",
+            "order_coding"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[a-fA-F0-9]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "column",
+        "sha256",
+        "at"
+      ],
+      "title": "Confirmation",
+      "type": "object"
+    },
+    "DataCard": {
+      "additionalProperties": true,
+      "properties": {
+        "access": {
+          "items": {
+            "$ref": "#/$defs/AccessRecord"
+          },
+          "title": "Access",
+          "type": "array"
+        },
+        "caveats": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Caveats",
+          "type": "array"
+        },
+        "dataset_id": {
+          "default": "D1",
+          "minLength": 1,
+          "title": "Dataset Id",
+          "type": "string"
+        },
+        "decisions": {
+          "items": {
+            "$ref": "#/$defs/Decision"
+          },
+          "title": "Decisions",
+          "type": "array"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "design": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SurveyDesign"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "disclosure": {
+          "anyOf": [
+            {
+              "enum": [
+                "standard",
+                "strict"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Disclosure"
+        },
+        "gaps": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Gaps",
+          "type": "array"
+        },
+        "min_cell": {
+          "default": 5,
+          "minimum": 1,
+          "title": "Min Cell",
+          "type": "integer"
+        },
+        "n_columns": {
+          "minimum": 1,
+          "title": "N Columns",
+          "type": "integer"
+        },
+        "n_rows": {
+          "minimum": 0,
+          "title": "N Rows",
+          "type": "integer"
+        },
+        "sensitive": {
+          "items": {
+            "$ref": "#/$defs/SensitiveMark"
+          },
+          "title": "Sensitive",
+          "type": "array"
+        },
+        "source": {
+          "$ref": "#/$defs/DataSource"
+        },
+        "split": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Split"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "unit_of_observation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit Of Observation"
+        },
+        "unit_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "file",
+                "codebook",
+                "code",
+                "llm",
+                "researcher"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit Source"
+        },
+        "variables": {
+          "items": {
+            "$ref": "#/$defs/Variable"
+          },
+          "minItems": 1,
+          "title": "Variables",
+          "type": "array"
+        }
+      },
+      "required": [
+        "title",
+        "n_rows",
+        "n_columns",
+        "source",
+        "variables"
+      ],
+      "title": "DataCard",
+      "type": "object"
+    },
+    "DataSource": {
+      "properties": {
+        "citation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Citation"
+        },
+        "codebook": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Codebook"
+        },
+        "connection_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Connection Kind"
+        },
+        "dataset_version_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dataset Version Id"
+        },
+        "delimiter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delimiter"
+        },
+        "encoding": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Encoding"
+        },
+        "fetched_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetched At"
+        },
+        "filename": {
+          "minLength": 1,
+          "title": "Filename",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "csv",
+            "tsv",
+            "xlsx",
+            "sav",
+            "zsav",
+            "dta",
+            "parquet"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "license": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "License"
+        },
+        "member": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Member"
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "enum": [
+                "table",
+                "query",
+                "timeseries"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selection"
+        },
+        "sha256": {
+          "pattern": "^[a-fA-F0-9]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "sheet": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sheet"
+        },
+        "size_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size Bytes"
+        }
+      },
+      "required": [
+        "filename",
+        "format",
+        "sha256"
+      ],
+      "title": "DataSource",
+      "type": "object"
+    },
+    "DatasetSnapshot": {
+      "additionalProperties": true,
+      "properties": {
+        "cleaning_recipe": {
+          "additionalProperties": true,
+          "title": "Cleaning Recipe",
+          "type": "object"
+        },
+        "confirmations": {
+          "items": {
+            "$ref": "#/$defs/Confirmation"
+          },
+          "title": "Confirmations",
+          "type": "array"
+        },
+        "data_checks": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Data Checks",
+          "type": "array"
+        },
+        "dictionary": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Dictionary",
+          "type": "array"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/Finding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "leads": {
+          "items": {
+            "$ref": "#/$defs/Lead"
+          },
+          "title": "Leads",
+          "type": "array"
+        },
+        "pair_fitness": {
+          "items": {
+            "$ref": "#/$defs/PairFitness"
+          },
+          "title": "Pair Fitness",
+          "type": "array"
+        },
+        "pinned": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Pinned",
+          "type": "object"
+        },
+        "question_map": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Question Map",
+          "type": "array"
+        },
+        "sensitive_columns": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Sensitive Columns",
+          "type": "object"
+        },
+        "sensitivity_requests": {
+          "items": {
+            "$ref": "#/$defs/SensitivityRequest"
+          },
+          "title": "Sensitivity Requests",
+          "type": "array"
+        },
+        "source_roles": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Source Roles",
+          "type": "object"
+        },
+        "sources": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "split": {
+          "additionalProperties": true,
+          "title": "Split",
+          "type": "object"
+        },
+        "table_limits": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Table Limits",
+          "type": "array"
+        },
+        "timeline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timeline"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "version"
+      ],
+      "title": "DatasetSnapshot",
+      "type": "object"
+    },
+    "Decision": {
+      "description": "A question about the data that a researcher (or, in auto mode, the agent) settled.",
+      "properties": {
+        "by": {
+          "enum": [
+            "researcher",
+            "agent"
+          ],
+          "title": "By",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        },
+        "option": {
+          "title": "Option",
+          "type": "string"
+        },
+        "question": {
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "variables": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Variables",
+          "type": "array"
+        }
+      },
+      "required": [
+        "question",
+        "option",
+        "label",
+        "by"
+      ],
+      "title": "Decision",
+      "type": "object"
+    },
+    "Fallback": {
+      "additionalProperties": false,
+      "description": "The family to use instead when the primary one cannot run.",
+      "properties": {
+        "use": {
+          "$ref": "#/$defs/AnalysisFamily"
+        },
+        "when": {
+          "enum": [
+            "not_converged",
+            "expected_cell_below_5",
+            "separation"
+          ],
+          "title": "When",
+          "type": "string"
+        }
+      },
+      "required": [
+        "when",
+        "use"
+      ],
+      "title": "Fallback",
+      "type": "object"
+    },
+    "Finding": {
+      "additionalProperties": false,
+      "description": "A fact code measured about the table. A count between 1 and ``min_cell - 1`` is None.",
+      "properties": {
+        "category": {
+          "enum": [
+            "conformance",
+            "completeness",
+            "plausibility"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "check_id": {
+          "minLength": 1,
+          "title": "Check Id",
+          "type": "string"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "counts": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Counts",
+          "type": "object"
+        },
+        "cut": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cut"
+        },
+        "explanation": {
+          "default": "",
+          "title": "Explanation",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "levels": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Levels",
+          "type": "array"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity",
+          "default": "minor"
+        },
+        "statistic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FindingStatistic"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "text": {
+          "default": "",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "check_id",
+        "category"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "FindingStatistic": {
+      "additionalProperties": false,
+      "description": "The number a check rests on: a share, an index or a test statistic.",
+      "properties": {
+        "df": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Df"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "p_value": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P Value"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "title": "FindingStatistic",
+      "type": "object"
+    },
+    "Forecast": {
+      "additionalProperties": false,
+      "description": "A model forecast, recorded before the lock: the probability that the verdict of one\nhypothesis will be ``supported``, with a one-line reason. It is a stated value of a model, not\na result, and no verdict, grade, gate or next step reads it.",
+      "properties": {
+        "hypothesis_id": {
+          "title": "Hypothesis Id",
+          "type": "string"
+        },
+        "probability": {
+          "maximum": 0.99,
+          "minimum": 0.01,
+          "title": "Probability",
+          "type": "number"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "student_probability": {
+          "anyOf": [
+            {
+              "maximum": 0.99,
+              "minimum": 0.01,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Student Probability"
+        }
+      },
+      "required": [
+        "hypothesis_id",
+        "probability",
+        "reason"
+      ],
+      "title": "Forecast",
+      "type": "object"
+    },
+    "IndexedExperiment": {
+      "additionalProperties": false,
+      "properties": {
+        "alpha": {
+          "default": 0.05,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Alpha",
+          "type": "number"
+        },
+        "baselines": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Baselines",
+          "type": "array"
+        },
+        "compute_budget": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compute Budget"
+        },
+        "controls": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Controls",
+          "type": "array"
+        },
+        "covariates": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Covariates",
+          "type": "array"
+        },
+        "datasets": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Datasets",
+          "type": "array"
+        },
+        "event_level": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event Level"
+        },
+        "experiment_id": {
+          "title": "Experiment Id",
+          "type": "string"
+        },
+        "exposure": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Exposure",
+          "type": "array"
+        },
+        "fallbacks": {
+          "items": {
+            "$ref": "#/$defs/Fallback"
+          },
+          "maxItems": 3,
+          "title": "Fallbacks",
+          "type": "array"
+        },
+        "family": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnalysisFamily"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "hypothesis_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Hypothesis Ids",
+          "type": "array"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Method"
+        },
+        "method_version": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Method Version"
+        },
+        "metric": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric"
+        },
+        "metrics": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Metrics",
+          "type": "array"
+        },
+        "missing_data": {
+          "const": "complete_case",
+          "default": "complete_case",
+          "title": "Missing Data",
+          "type": "string"
+        },
+        "outcome": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Outcome",
+          "type": "array"
+        },
+        "plan_section": {
+          "title": "Plan Section",
+          "type": "string"
+        },
+        "population": {
+          "items": {
+            "$ref": "#/$defs/RowFilter"
+          },
+          "title": "Population",
+          "type": "array"
+        },
+        "reference_level": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reference Level"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "enum": [
+                "primary",
+                "secondary",
+                "exploratory"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Role"
+        },
+        "rows": {
+          "anyOf": [
+            {
+              "enum": [
+                "confirmation",
+                "exploration",
+                "all"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows"
+        },
+        "seeds": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seeds"
+        },
+        "sesoi": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sesoi"
+        },
+        "sesoi_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sesoi Source"
+        },
+        "transforms": {
+          "items": {
+            "$ref": "#/$defs/Transform"
+          },
+          "title": "Transforms",
+          "type": "array"
+        },
+        "type": {
+          "enum": [
+            "base",
+            "comparative_benchmark",
+            "controlled_experiment",
+            "ablation",
+            "analysis"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "experiment_id",
+        "type",
+        "hypothesis_ids",
+        "datasets",
+        "baselines",
+        "metrics",
+        "controls",
+        "plan_section"
+      ],
+      "title": "IndexedExperiment",
+      "type": "object"
+    },
+    "Lead": {
+      "additionalProperties": false,
+      "description": "A relation found while exploring, for the hypothesis stage to weigh: a column whose relation\nwith the column of a finding beats the noise bar of shuffles on the exploration rows. It is\nexploratory: it changes no verdict and no value, and the confirmation rows never shaped it.\n``call`` is the table operation that computes it again from the snapshot.",
+      "properties": {
+        "call": {
+          "additionalProperties": true,
+          "title": "Call",
+          "type": "object"
+        },
+        "candidates": {
+          "minimum": 1,
+          "title": "Candidates",
+          "type": "integer"
+        },
+        "column": {
+          "minLength": 1,
+          "title": "Column",
+          "type": "string"
+        },
+        "finding_id": {
+          "minLength": 1,
+          "title": "Finding Id",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "relation",
+          "default": "relation",
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "const": "exploratory",
+          "default": "exploratory",
+          "title": "Label",
+          "type": "string"
+        },
+        "n": {
+          "minimum": 0,
+          "title": "N",
+          "type": "integer"
+        },
+        "noise_bar": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Noise Bar",
+          "type": "number"
+        },
+        "p_value": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "P Value",
+          "type": "number"
+        },
+        "target": {
+          "minLength": 1,
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "finding_id",
+        "target",
+        "column",
+        "p_value",
+        "noise_bar",
+        "n",
+        "candidates"
+      ],
+      "title": "Lead",
+      "type": "object"
+    },
+    "Lock": {
+      "additionalProperties": false,
+      "properties": {
+        "forecasts": {
+          "items": {
+            "$ref": "#/$defs/Forecast"
+          },
+          "title": "Forecasts",
+          "type": "array"
+        },
+        "golden_outputs_hash": {
+          "title": "Golden Outputs Hash",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "locked_at": {
+          "title": "Locked At",
+          "type": "string"
+        },
+        "locked_by": {
+          "title": "Locked By",
+          "type": "string"
+        },
+        "pinned": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Pinned",
+          "type": "object"
+        },
+        "program_hash": {
+          "title": "Program Hash",
+          "type": "string"
+        },
+        "snapshot_version": {
+          "minimum": 1,
+          "title": "Snapshot Version",
+          "type": "integer"
+        },
+        "spec_hash": {
+          "title": "Spec Hash",
+          "type": "string"
+        },
+        "split_digest": {
+          "title": "Split Digest",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "spec_hash",
+        "program_hash",
+        "golden_outputs_hash",
+        "snapshot_version",
+        "split_digest",
+        "locked_by",
+        "locked_at"
+      ],
+      "title": "Lock",
+      "type": "object"
+    },
+    "PairDimension": {
+      "additionalProperties": false,
+      "description": "One side of the fitness of a pair.",
+      "properties": {
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "limited",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "PairDimension",
+      "type": "object"
+    },
+    "PairFitness": {
+      "additionalProperties": false,
+      "description": "How far one exposure and outcome pair can carry a claim.",
+      "properties": {
+        "claim_ceiling": {
+          "enum": [
+            "causal",
+            "association",
+            "descriptive"
+          ],
+          "title": "Claim Ceiling",
+          "type": "string"
+        },
+        "cluster": {
+          "$ref": "#/$defs/PairDimension"
+        },
+        "exposure": {
+          "minLength": 1,
+          "title": "Exposure",
+          "type": "string"
+        },
+        "generalisation": {
+          "$ref": "#/$defs/PairDimension"
+        },
+        "measurement": {
+          "$ref": "#/$defs/PairDimension"
+        },
+        "missing": {
+          "$ref": "#/$defs/PairDimension"
+        },
+        "outcome": {
+          "minLength": 1,
+          "title": "Outcome",
+          "type": "string"
+        },
+        "positivity": {
+          "$ref": "#/$defs/PairDimension"
+        },
+        "sample_strength": {
+          "$ref": "#/$defs/PairDimension"
+        },
+        "timing": {
+          "$ref": "#/$defs/PairDimension"
+        }
+      },
+      "required": [
+        "exposure",
+        "outcome",
+        "timing",
+        "measurement",
+        "sample_strength",
+        "missing",
+        "positivity",
+        "cluster",
+        "generalisation",
+        "claim_ceiling"
+      ],
+      "title": "PairFitness",
+      "type": "object"
+    },
+    "RowFilter": {
+      "additionalProperties": false,
+      "description": "One condition on the rows of the table: a set of levels, or a numeric range.",
+      "properties": {
+        "levels": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Levels",
+          "type": "array"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "variable": {
+          "minLength": 1,
+          "title": "Variable",
+          "type": "string"
+        }
+      },
+      "required": [
+        "variable"
+      ],
+      "title": "RowFilter",
+      "type": "object"
+    },
+    "SensitiveMark": {
+      "description": "A column that may hold a sensitive attribute of a person. Code marks it from the column's\nname and values; ``confirmed`` is True once the researcher said yes. A column the researcher\nsaid no to has no mark.",
+      "properties": {
+        "column": {
+          "minLength": 1,
+          "title": "Column",
+          "type": "string"
+        },
+        "confirmed": {
+          "default": false,
+          "title": "Confirmed",
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "sex_gender",
+            "ethnicity_race",
+            "income",
+            "health",
+            "religion"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "column",
+        "kind"
+      ],
+      "title": "SensitiveMark",
+      "type": "object"
+    },
+    "SensitivityRequest": {
+      "additionalProperties": false,
+      "description": "A doubt about the values of a column that code cannot settle: the values stay, and the later\nstages run the analysis both ways.",
+      "properties": {
+        "anomaly_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Anomaly Id"
+        },
+        "column": {
+          "minLength": 1,
+          "title": "Column",
+          "type": "string"
+        },
+        "distance": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Distance"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "missing_not_at_random",
+            "suspect_code",
+            "extreme_values",
+            "unconfirmed_rule"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "rule": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rule"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "id",
+        "column",
+        "kind",
+        "reason"
+      ],
+      "title": "SensitivityRequest",
+      "type": "object"
+    },
+    "Severity": {
+      "enum": [
+        "blocking",
+        "major",
+        "minor"
+      ],
+      "title": "Severity",
+      "type": "string"
+    },
+    "Split": {
+      "description": "Rows split once, before anyone looks at relations between variables. A split by unit draws\nonce per unit of ``unit_column``, so no unit has rows in two parts.",
+      "properties": {
+        "exploration_fraction": {
+          "exclusiveMaximum": 1,
+          "minimum": 0,
+          "title": "Exploration Fraction",
+          "type": "number"
+        },
+        "mask_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mask Sha256"
+        },
+        "method": {
+          "default": "random_rows",
+          "enum": [
+            "random_rows",
+            "by_unit"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "n_confirmation": {
+          "minimum": 0,
+          "title": "N Confirmation",
+          "type": "integer"
+        },
+        "n_exploration": {
+          "minimum": 0,
+          "title": "N Exploration",
+          "type": "integer"
+        },
+        "seed": {
+          "title": "Seed",
+          "type": "integer"
+        },
+        "unit_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit Column"
+        }
+      },
+      "required": [
+        "seed",
+        "exploration_fraction",
+        "n_exploration",
+        "n_confirmation"
+      ],
+      "title": "Split",
+      "type": "object"
+    },
+    "Summary": {
+      "description": "Univariate statistics over all rows. Code computes them; a model never writes a number.",
+      "properties": {
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        },
+        "mean": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mean"
+        },
+        "median": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Median"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "n_distinct": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Distinct"
+        },
+        "n_missing": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "N Missing"
+        },
+        "n_valid": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "N Valid"
+        },
+        "p25": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P25"
+        },
+        "p75": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P75"
+        },
+        "sd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sd"
+        }
+      },
+      "required": [
+        "n_valid",
+        "n_missing"
+      ],
+      "title": "Summary",
+      "type": "object"
+    },
+    "SurveyDesign": {
+      "description": "The sampling design of a survey, named by card variables. A cluster is a primary sampling\nunit nested inside its stratum.",
+      "properties": {
+        "cluster": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cluster"
+        },
+        "strata": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strata"
+        },
+        "weight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weight"
+        }
+      },
+      "title": "SurveyDesign",
+      "type": "object"
+    },
+    "Timeline": {
+      "additionalProperties": false,
+      "description": "When each column was fixed: ``tiers`` from earliest to latest, one tier claim per column.",
+      "properties": {
+        "columns": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Claim"
+          },
+          "title": "Columns",
+          "type": "object"
+        },
+        "tiers": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Tiers",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tiers"
+      ],
+      "title": "Timeline",
+      "type": "object"
+    },
+    "Transform": {
+      "additionalProperties": false,
+      "description": "A change to variables made before the analysis.",
+      "properties": {
+        "into": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Into"
+        },
+        "kind": {
+          "enum": [
+            "reverse",
+            "collapse",
+            "binarize",
+            "scale_sum",
+            "scale_mean",
+            "log",
+            "zscore"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "levels": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Levels",
+          "type": "array"
+        },
+        "variables": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Variables",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "variables"
+      ],
+      "title": "Transform",
+      "type": "object"
+    },
+    "ValueLabel": {
+      "description": "One stored value of a categorical variable, in the order of the scale for an ordinal one.",
+      "properties": {
+        "count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Count"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "missing": {
+          "default": false,
+          "title": "Missing",
+          "type": "boolean"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "ValueLabel",
+      "type": "object"
+    },
+    "Variable": {
+      "additionalProperties": true,
+      "properties": {
+        "blank_means": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Blank Means"
+        },
+        "concept": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Concept"
+        },
+        "delimiter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delimiter"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "flags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Flags",
+          "type": "array"
+        },
+        "kind": {
+          "default": "single",
+          "enum": [
+            "single",
+            "multi_response",
+            "free_text",
+            "identifier"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "label_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "file",
+                "codebook",
+                "code",
+                "llm",
+                "researcher"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label Source"
+        },
+        "measure": {
+          "enum": [
+            "nominal",
+            "ordinal",
+            "scale",
+            "count"
+          ],
+          "title": "Measure",
+          "type": "string"
+        },
+        "measure_source": {
+          "enum": [
+            "file",
+            "codebook",
+            "code",
+            "llm",
+            "researcher"
+          ],
+          "title": "Measure Source",
+          "type": "string"
+        },
+        "missing_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "file",
+                "codebook",
+                "code",
+                "llm",
+                "researcher"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Missing Source"
+        },
+        "missing_values": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing Values",
+          "type": "array"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "position": {
+          "minimum": 0,
+          "title": "Position",
+          "type": "integer"
+        },
+        "role": {
+          "default": "input",
+          "enum": [
+            "input",
+            "target",
+            "both",
+            "none",
+            "partition",
+            "split"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/Summary"
+        },
+        "type": {
+          "enum": [
+            "numeric",
+            "string",
+            "date"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "values": {
+          "items": {
+            "$ref": "#/$defs/ValueLabel"
+          },
+          "title": "Values",
+          "type": "array"
+        },
+        "values_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "file",
+                "codebook",
+                "code",
+                "llm",
+                "researcher"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Values Source"
+        }
+      },
+      "required": [
+        "name",
+        "position",
+        "type",
+        "measure",
+        "measure_source",
+        "summary"
+      ],
+      "title": "Variable",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:ExecutionAsk",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A stage's prelude or one program, computed where the table is. The Node derives the row\nparts from ``snapshot``; no row label travels.",
+  "properties": {
+    "card": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DataCard"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "filename": {
+      "title": "Filename",
+      "type": "string"
+    },
+    "kind": {
+      "default": "main",
+      "title": "Kind",
+      "type": "string"
+    },
+    "lock": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Lock"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "max_unpacked_bytes": {
+      "default": 1500000000,
+      "minimum": 1,
+      "title": "Max Unpacked Bytes",
+      "type": "integer"
+    },
+    "merge_rare_below": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Merge Rare Below"
+    },
+    "min_cell": {
+      "minimum": 1,
+      "title": "Min Cell",
+      "type": "integer"
+    },
+    "op": {
+      "enum": [
+        "prelude",
+        "program"
+      ],
+      "title": "Op",
+      "type": "string"
+    },
+    "permutation_k": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Permutation K",
+      "type": "integer"
+    },
+    "plan": {
+      "$ref": "#/$defs/AnalysisPlan"
+    },
+    "program": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/IndexedExperiment"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "seed": {
+      "default": 0,
+      "title": "Seed",
+      "type": "integer"
+    },
+    "snapshot": {
+      "$ref": "#/$defs/DatasetSnapshot"
+    }
+  },
+  "required": [
+    "op",
+    "filename",
+    "snapshot",
+    "plan",
+    "min_cell"
+  ],
+  "title": "ExecutionAsk",
+  "type": "object"
+}
