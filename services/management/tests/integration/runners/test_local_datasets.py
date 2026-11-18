@@ -1,6 +1,7 @@
 from uuid import UUID
 
 import pytest
+from logos_contract.connectors import SnapshotManifest
 from pydantic import SecretStr
 from sqlalchemy import select
 
@@ -63,10 +64,128 @@ async def test_a_runner_registers_a_new_dataset_and_a_new_version(harness: Harne
         async with harness.factory() as db:
             rows = list(await db.scalars(select(DatasetVersion)))
         assert {row.storage_key for row in rows} == {None}
+        assert all(row.source_details is None for row in rows)
 
         audit = await client.get("/api/v1/audit", params={"project_id": project["id"]})
         actions = {item["action"] for item in audit.json()["data"]}
         assert {"dataset.created", "dataset.version_added"} <= actions
+
+
+def _snapshot_manifest(*, source_kind: str = "database", digest: str = "b" * 64) -> dict:
+    return {
+        "name": "local-snapshot",
+        "resources": [
+            {
+                "name": "snapshot",
+                "path": "snapshot.csv",
+                "format": "csv",
+                "bytes": 120,
+                "hash": f"sha256:{digest}",
+            }
+        ],
+        "sources": [{"title": "Private research database"}],
+        "source_kind": source_kind,
+        "query_digest": "d" * 64,
+        "licence_class": "unknown",
+        "checksum_state": "unverifiable",
+        "as_of": "2026-11-17T00:00:00Z",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_local_manifest_is_stored_and_returned_in_dataset_details(harness: Harness) -> None:
+    async with harness.client() as client:
+        _, project, token = await _signed_in_runner(harness, client)
+        manifest = _snapshot_manifest()
+        expected_manifest = SnapshotManifest.model_validate(manifest).model_dump(
+            mode="json", by_alias=True
+        )
+        dictionary = {
+            "unit_of_observation": "person",
+            "columns": [
+                {"alias": "v1", "kind": "unknown", "role": "unassigned", "sensitivity": "none"},
+                {"alias": "v2", "kind": "unknown", "role": "unassigned", "sensitivity": "none"},
+            ],
+        }
+        response = await client.post(
+            DATASETS,
+            json=registration(manifest=manifest, dictionary=dictionary),
+            headers=bearer(token),
+        )
+        assert response.status_code == 201, response.text
+        created = response.json()
+        async with harness.factory() as db:
+            version = await db.get(DatasetVersion, UUID(created["dataset_version_id"]))
+        assert version.source_details == {"dictionary": dictionary, "manifest": expected_manifest}
+
+        versions = await client.get(
+            f"{PROJECTS}/{project['id']}/datasets/{created['dataset_id']}/versions"
+        )
+        assert versions.status_code == 200, versions.text
+        assert versions.json()["data"][0]["source"]["manifest"]["source_kind"] == "database"
+        assert versions.json()["data"][0]["source"]["manifest"]["query_digest"] == "d" * 64
+
+
+@pytest.mark.asyncio
+async def test_a_local_manifest_must_match_its_digest_and_use_a_node_source(
+    harness: Harness,
+) -> None:
+    async with harness.client() as client:
+        _, _, token = await _signed_in_runner(harness, client)
+        mismatch = await client.post(
+            DATASETS,
+            json=registration(manifest=_snapshot_manifest(digest="c" * 64)),
+            headers=bearer(token),
+        )
+        assert flat(mismatch) == (422, "MANIFEST_HASH_MISMATCH")
+
+        platform_only = await client.post(
+            DATASETS,
+            json=registration(manifest=_snapshot_manifest(source_kind="bigquery")),
+            headers=bearer(token),
+        )
+        assert flat(platform_only) == (422, "MANIFEST_SOURCE_UNSUPPORTED")
+
+        unknown_kind = await client.post(
+            DATASETS,
+            json=registration(manifest=_snapshot_manifest(source_kind="not_registered")),
+            headers=bearer(token),
+        )
+        assert flat(unknown_kind) == (422, "MANIFEST_SOURCE_UNSUPPORTED")
+
+        extra = await client.post(
+            DATASETS,
+            json=registration(manifest=_snapshot_manifest() | {"query": "private query text"}),
+            headers=bearer(token),
+        )
+        assert extra.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_a_local_manifest_accepts_node_only_source_kinds(harness: Harness) -> None:
+    async with harness.client() as client:
+        _, _, token = await _signed_in_runner(harness, client)
+        response = await client.post(
+            DATASETS,
+            json=registration(manifest=_snapshot_manifest(source_kind="osf")),
+            headers=bearer(token),
+        )
+        assert response.status_code == 201, response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_kind", ["google_sheets", "google_drive"])
+async def test_a_local_manifest_accepts_google_files_saved_on_the_node(
+    harness: Harness, source_kind: str
+) -> None:
+    async with harness.client() as client:
+        _, _, token = await _signed_in_runner(harness, client)
+        manifest = _snapshot_manifest(source_kind=source_kind)
+        manifest["record_id"] = "1AbCdEfGh"
+        response = await client.post(
+            DATASETS, json=registration(manifest=manifest), headers=bearer(token)
+        )
+        assert response.status_code == 201, response.text
 
 
 @pytest.mark.asyncio

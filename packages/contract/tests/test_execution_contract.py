@@ -361,6 +361,26 @@ def test_runner_registration_models_and_path():
         disclosure="strict",
     )
     assert LocalDatasetRegistration.model_validate(registration).dataset_id is None
+    manifest = {
+        "name": "snapshot",
+        "resources": [
+            {
+                "name": "snapshot",
+                "path": "snapshot.csv",
+                "format": "csv",
+                "bytes": 10,
+                "hash": f"sha256:{SHA}",
+            }
+        ],
+        "source_kind": "database",
+        "checksum_state": "unverifiable",
+        "as_of": "2026-11-17T00:00:00Z",
+    }
+    assert LocalDatasetRegistration.model_validate(registration | {"manifest": manifest}).manifest
+    with pytest.raises(ValidationError):
+        LocalDatasetRegistration.model_validate(
+            registration | {"manifest": manifest | {"query": "private text"}}
+        )
     with pytest.raises(ValidationError):
         LocalDatasetRegistration.model_validate(registration | dict(disclosure="loose"))
     assert (

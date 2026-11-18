@@ -83,6 +83,258 @@
       ],
       "title": "LocalDictionary",
       "type": "object"
+    },
+    "ManifestLicence": {
+      "additionalProperties": false,
+      "description": "The terms of the data, in the Data Package licence shape.",
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        }
+      },
+      "title": "ManifestLicence",
+      "type": "object"
+    },
+    "ManifestResource": {
+      "additionalProperties": false,
+      "description": "One stored file of a snapshot, in the Data Package resource shape.",
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "format": {
+          "maxLength": 32,
+          "minLength": 1,
+          "title": "Format",
+          "type": "string"
+        },
+        "hash": {
+          "pattern": "^(sha256|md5):[0-9a-f]{32,64}$",
+          "title": "Hash",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "format",
+        "bytes",
+        "hash"
+      ],
+      "title": "ManifestResource",
+      "type": "object"
+    },
+    "ManifestSource": {
+      "additionalProperties": false,
+      "description": "Where the data came from, in the Data Package source shape.",
+      "properties": {
+        "path": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "title": "ManifestSource",
+      "type": "object"
+    },
+    "SnapshotManifest": {
+      "additionalProperties": false,
+      "description": "The provenance of one fetch, stored beside the bytes it fetched.\n\nA reader can answer from this alone: which source kind, which record of it, under which terms,\nverified or not, and when. It holds no query text and no cell value.",
+      "properties": {
+        "as_of": {
+          "format": "date-time",
+          "title": "As Of",
+          "type": "string"
+        },
+        "checksum_state": {
+          "enum": [
+            "verified",
+            "unverifiable",
+            "mismatch"
+          ],
+          "title": "Checksum State",
+          "type": "string"
+        },
+        "licence_class": {
+          "default": "unknown",
+          "enum": [
+            "open",
+            "attribution",
+            "no_redistribution",
+            "unknown"
+          ],
+          "title": "Licence Class",
+          "type": "string"
+        },
+        "licenses": {
+          "items": {
+            "$ref": "#/$defs/ManifestLicence"
+          },
+          "title": "Licenses",
+          "type": "array"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "profile": {
+          "const": "data-package",
+          "default": "data-package",
+          "title": "Profile",
+          "type": "string"
+        },
+        "published_md5": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Published Md5"
+        },
+        "published_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Published Sha256"
+        },
+        "query_digest": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Query Digest"
+        },
+        "record_id": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Record Id"
+        },
+        "resources": {
+          "items": {
+            "$ref": "#/$defs/ManifestResource"
+          },
+          "minItems": 1,
+          "title": "Resources",
+          "type": "array"
+        },
+        "source_kind": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Source Kind",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/ManifestSource"
+          },
+          "title": "Sources",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "resources",
+        "source_kind",
+        "checksum_state",
+        "as_of"
+      ],
+      "title": "SnapshotManifest",
+      "type": "object"
     }
   },
   "$id": "urn:research-contract:LocalDatasetRegistration",
@@ -125,6 +377,17 @@
       ],
       "title": "Disclosure",
       "type": "string"
+    },
+    "manifest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SnapshotManifest"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "name": {
       "title": "Name",

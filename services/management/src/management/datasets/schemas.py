@@ -30,7 +30,9 @@ class DatasetVersionItem(BaseModel):
             "The `source` of a time series holds the whole form: the metric, the fields "
             "and tags, `start` and `end` in UTC, the bucket and the aggregate. "
             "For a public dataset: `source`, `record_id`, `doi`, `source_url`, `license`, "
-            "`citation`, `file_url` and `imported_at`. Null for an upload."
+            "`citation`, `file_url` and `imported_at`. A local version may include its column "
+            "`dictionary` and a `manifest` describing the snapshot; the manifest contains no "
+            "query text. Null for an upload without source details."
         )
     )
     storage: Literal["platform", "local"] = Field(

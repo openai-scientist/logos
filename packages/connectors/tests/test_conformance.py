@@ -117,3 +117,8 @@ def test_a_registered_kind_declares_where_it_runs_and_what_it_needs():
         assert kind.key == key
         assert kind.runs_on in ("platform", "node", "both")
         assert isinstance(kind.needs_credential, bool)
+    assert KINDS["database"].runs_on == "both"
+    # A Local Node signs in to Google itself and keeps the file; the Platform flow is unchanged.
+    assert KINDS["google_sheets"].runs_on == "both"
+    assert KINDS["google_drive"].runs_on == "both"
+    assert KINDS["google"].runs_on == "platform"

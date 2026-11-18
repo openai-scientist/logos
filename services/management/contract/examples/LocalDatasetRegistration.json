@@ -15,6 +15,34 @@
     "unit_of_observation": "person"
   },
   "disclosure": "strict",
+  "manifest": {
+    "as_of": "2026-10-14T00:00:00Z",
+    "checksum_state": "unverifiable",
+    "licence_class": "unknown",
+    "licenses": [],
+    "name": "workplace-snapshot",
+    "profile": "data-package",
+    "published_md5": null,
+    "published_sha256": null,
+    "query_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "record_id": null,
+    "resources": [
+      {
+        "bytes": 4096,
+        "format": "csv",
+        "hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "name": "survey",
+        "path": "survey.csv"
+      }
+    ],
+    "source_kind": "database",
+    "sources": [
+      {
+        "path": null,
+        "title": "Workplace database"
+      }
+    ]
+  },
   "name": "Workplace survey",
   "original_filename": "data.csv",
   "project_id": null,

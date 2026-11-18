@@ -6,6 +6,7 @@ from pydantic import ConfigDict, Field
 
 from .artifacts.dataset import Disclosure
 from .base import ContractModel
+from .connectors import SnapshotManifest
 from .jobs import JobKind
 
 __all__ = [
@@ -75,6 +76,8 @@ class LocalDatasetRegistration(ContractModel):
     project_id: str | None = None
     # Sent only when the researcher described the columns; one entry per column, in order.
     dictionary: LocalDictionary | None = None
+    # Provenance for a snapshot fetched on the Local Node. It contains no query text or data rows.
+    manifest: SnapshotManifest | None = None
 
 
 class LocalDatasetRegistered(ContractModel):

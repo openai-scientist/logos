@@ -331,6 +331,24 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
                     {"alias": "v1", "kind": "continuous", "role": "outcome", "sensitivity": "none"}
                 ],
             },
+            "manifest": {
+                "name": "workplace-snapshot",
+                "resources": [
+                    {
+                        "name": "survey",
+                        "path": "survey.csv",
+                        "format": "csv",
+                        "bytes": 4096,
+                        "hash": "sha256:" + "1" * 64,
+                    }
+                ],
+                "sources": [{"title": "Workplace database"}],
+                "source_kind": "database",
+                "query_digest": "d" * 64,
+                "licence_class": "unknown",
+                "checksum_state": "unverifiable",
+                "as_of": now,
+            },
         },
         "LocalColumnEntry": {
             "alias": "v1",

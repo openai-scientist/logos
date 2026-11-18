@@ -7,7 +7,8 @@ it: a kind gains a place the day its implementation arrives.
 
 ``checksum`` is what the kind lets a fetch be verified against. ``none`` is a fact about the
 source, not a shortcoming of the connector: a database answers a query, and there is no published
-digest of an answer to compare with.
+digest of an answer to compare with. PostgreSQL and MySQL can run on either the Platform or a Local
+Node; the Node implementation keeps database credentials on the researcher's machine.
 """
 
 from logos_contract.connectors import ChecksumAlgorithm, RunsOn, SourceFamily, SourceKind
@@ -50,15 +51,17 @@ _REPOSITORIES = (
 _DATABASES = (
     # PostgreSQL and MySQL are one kind: they are reached the same way and differ only in the
     # driver the connection names in its own config.
-    _kind("database", "database", "platform", credential=True),
+    _kind("database", "database", "both", credential=True),
     _kind("bigquery", "database", "platform", credential=True),
 )
 
-#: Google's file and sheet sources. The credential is the researcher's own authorization, held by
-#: the Platform, which is why these do not run anywhere else.
+#: Google's file and sheet sources. The Platform flow keeps the researcher's authorization on the
+#: Platform. A Local Node can also sign in to Google itself and save the chosen file on its own
+#: computer (the Platform then gets metadata and a manifest only), so these two run on both. The
+#: bare ``google`` account kind has no file to fetch and stays on the Platform.
 _FILE_STORAGE = (
-    _kind("google_drive", "file_storage", "platform", credential=True),
-    _kind("google_sheets", "file_storage", "platform", credential=True),
+    _kind("google_drive", "file_storage", "both", credential=True),
+    _kind("google_sheets", "file_storage", "both", credential=True),
     _kind("google", "file_storage", "platform", credential=True),
 )
 

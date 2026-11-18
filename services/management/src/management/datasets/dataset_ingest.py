@@ -9,6 +9,7 @@ from typing import IO, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi.concurrency import run_in_threadpool
+from logos_connectors.registry import KINDS
 from logos_contract import LocalDatasetRegistration
 from logos_contract.data_content import content_sha256_of_stream
 from sqlalchemy import func, select
@@ -26,9 +27,9 @@ from management.core.sessions import Principal
 from management.datasets.csv_inspection import CsvSummary, InvalidCsv, inspect_csv
 from management.datasets.models import Dataset, DatasetVersion
 from management.infra.file_store import FileStore, StoredFile, iter_file, safe_filename
+from management.integrations.dataset_supersession import warn_active_runs
 from management.projects.project_status import refresh_project_status
 from management.projects.settings_service import effective_section
-from management.integrations.dataset_supersession import warn_active_runs
 
 logger = logging.getLogger("management.datasets")
 
@@ -454,10 +455,29 @@ async def register_local_version(
     """Record a file that stays on a runner's machine as a new dataset or a new version, and commit.
 
     Only what the runner reported is stored: the name, size, digest, row count, column names and,
-    when sent, the column dictionary (kept in ``source_details``). A dataset of another project is
-    as unknown as one that does not exist.
+    when sent, the column dictionary and snapshot manifest (kept in ``source_details``). A dataset
+    of another project is as unknown as one that does not exist.
     """
     dictionary = registration.dictionary
+    manifest = registration.manifest
+    if manifest is not None:
+        expected_hash = f"sha256:{registration.sha256}"
+        if any(resource.hash != expected_hash for resource in manifest.resources):
+            raise APIError(
+                422,
+                "MANIFEST_HASH_MISMATCH",
+                "Every manifest resource must match the registered snapshot digest.",
+            )
+        kind = KINDS.get(manifest.source_kind)
+        if not (
+            (kind is not None and kind.runs_on in ("node", "both"))
+            or manifest.source_kind in {"public_https", "osf"}
+        ):
+            raise APIError(
+                422,
+                "MANIFEST_SOURCE_UNSUPPORTED",
+                "The manifest source kind cannot be used by a Local Node.",
+            )
     if dictionary is not None and len(dictionary.columns) != len(registration.column_names):
         raise APIError(
             422,
@@ -519,8 +539,13 @@ async def register_local_version(
             csv=csv,
             request_id=request_id,
         )
+    source_details: dict[str, Any] = {}
     if dictionary is not None:
-        version.source_details = {"dictionary": dictionary.model_dump(mode="json")}
+        source_details["dictionary"] = dictionary.model_dump(mode="json")
+    if manifest is not None:
+        source_details["manifest"] = manifest.model_dump(mode="json", by_alias=True)
+    if source_details:
+        version.source_details = source_details
     await refresh_project_status(db, project)
     await db.commit()
     return dataset, version
