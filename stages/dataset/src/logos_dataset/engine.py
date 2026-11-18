@@ -280,9 +280,12 @@ withheld too.
   (possible_cluster) or a stratum (possible_strata). For every such column ask the researcher with
   set_survey_design; only their reply fills the survey design of the data card. Without a reply
   the card names the column in its gaps.
-- Provenance: ask the researcher with set_provenance when the data was collected, who made it
-  and whether the people consented; only their reply fills these. You never fill them from the
-  data card or a guess: the data card says Unknown for anything they did not say.
+- Provenance: ask the researcher once with set_provenance, in one question: who collected the
+  data, when, where and how; whether the people consented; the licence and the citation if any;
+  how the exposure and outcome columns were measured and over what period. Every part is
+  optional and nothing waits on the answer; only their reply fills these. You never fill them
+  from the data card or a guess: a part they did not say is recorded as not stated by the
+  researcher and the snapshot states it as a limit.
 - Sensitive attributes: code marks columns that may hold sex or gender, ethnicity or race, income,
   health or religion; the object sensitive lists them. For every marked column ask the researcher
   with confirm_sensitive; a column they deny loses its mark, and without a reply the mark stays and

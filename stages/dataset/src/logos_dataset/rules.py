@@ -68,7 +68,7 @@ ENGINE = (
         "tools.design:_set_survey_design",
     ),
     Rule(
-        "ask the researcher with set_provenance when the data was collected, who made it",
+        "ask the researcher once with set_provenance where the data came from, how it was measured",
         "tools.provenance:_set_provenance",
     ),
     Rule(

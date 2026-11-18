@@ -209,6 +209,15 @@ def card_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
 _SPLIT_COUNTS_WITHHELD: dict[str, Any] = {"n_complete": None, "sizes": {}, "parts": {}}
 
 
+#: What the two counts of a split count. ``parts`` is the realised draw over every row of the
+#: table, complete or not; ``sizes`` is the planned share of the rows complete on every column of
+#: the question, so the two differ by the rows with a missing cell and by the rounding of the draw.
+_SPLIT_COUNTED: dict[str, Any] = {
+    "parts": {"counts": "rows drawn into each part", "among": "n_rows"},
+    "sizes": {"counts": "planned share, rounded", "among": "n_complete"},
+}
+
+
 def published_split(split: dict[str, Any], min_cell: int) -> dict[str, Any]:
     """The split as the snapshot publishes it: the counts go when one of them is small. The parts
     stay exact otherwise, because execution and the recomputation compare them with the rows the
@@ -219,7 +228,8 @@ def published_split(split: dict[str, Any], min_cell: int) -> dict[str, Any]:
         *(split.get("parts") or {}).values(),
     ]
     small = any(n and 0 < n < min_cell for n in counted)
-    return {**split, **_SPLIT_COUNTS_WITHHELD} if small else split
+    shown = {**split, **_SPLIT_COUNTS_WITHHELD} if small else split
+    return {**shown, "counted": _SPLIT_COUNTED} if split.get("parts") else shown
 
 
 def _split_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:

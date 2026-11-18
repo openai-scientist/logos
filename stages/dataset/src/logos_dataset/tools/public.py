@@ -146,6 +146,54 @@ def search_gaps(ws: Any) -> list[str]:
     ]
 
 
+def search_record(ws: Any) -> dict[str, Any]:
+    """What each search of public data looked for and what it found, for the snapshot: the brief
+    of the search, every candidate it listed, which of them a run could import (open, with a file)
+    and the outcome, ``failed``, ``nothing_usable`` or ``found``. Empty when no search ran."""
+    state = public_data(ws)
+    done = []
+    for s in state["searches"]:
+        found = s.get("candidates") or {}
+        brief = found.get("brief") or {}
+        listed = found.get("candidates") or []
+        usable = [c["candidate_id"] for c in listed if c.get("access") == "open" and c.get("file")]
+        done.append(
+            {
+                "id": s["id"],
+                "reason": s["reason"],
+                "gaps": s.get("gaps") or [],
+                "looked_for": {
+                    "concepts": [c["name"] for c in brief.get("concepts") or []],
+                    **{k: brief.get(k) for k in ("unit", "population", "geography", "years")},
+                    "queries": brief.get("queries") or [],
+                },
+                "outcome": "failed"
+                if s.get("error")
+                else ("found" if usable else "nothing_usable"),
+                "error": s.get("error"),
+                "found": [
+                    {
+                        k: c.get(k)
+                        for k in (
+                            "candidate_id",
+                            "title",
+                            "repository",
+                            "doi",
+                            "source_url",
+                            "license",
+                            "access",
+                            "fit",
+                        )
+                    }
+                    for c in listed
+                ],
+                "importable": usable,
+            }
+        )
+    imported = state.get("imported")
+    return {"searches": done, "imported": imported} if done or imported else {}
+
+
 def latest_search(ws: Any) -> dict[str, Any] | None:
     """The last search that found datasets for a run without one."""
     done = [s for s in searches(ws, "no_dataset") if s.get("candidates") is not None]

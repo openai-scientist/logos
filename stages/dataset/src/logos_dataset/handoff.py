@@ -38,6 +38,7 @@ from logos_dataset import (
     method_notes,
     orders,
     record,
+    table_profile,
     variants,
 )
 from logos_dataset.brief import render_brief
@@ -52,9 +53,9 @@ from logos_dataset.derived import (
 )
 from logos_dataset.figure import flow_svg
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.sensitive import marks_of, standing_marks
+from logos_dataset.sensitive import answers_of, marks_of, standing_marks
 from logos_dataset.tools.fitness import signal_not_fit
-from logos_dataset.tools.public import search_gaps
+from logos_dataset.tools.public import search_gaps, search_record
 from logos_dataset.workspace import (
     DESIGN_FLAGS,
     PRIMARY,
@@ -362,6 +363,22 @@ def _data_checks(ws: Workspace) -> list[dict]:
     return listed
 
 
+def _verdict_of(
+    computed: tuple[Fitness, list[str], list[str]] | None, accepted: bool
+) -> dict[str, Any]:
+    """The verdict of the whole table for the question: what code computes now, its reasons and
+    rules, and whether the researcher accepted exactly this verdict. Empty before there is one."""
+    if computed is None:
+        return {}
+    kind, reasons, rules = computed
+    return {
+        "verdict": kind.value,
+        "reasons": reasons,
+        "rules": rules,
+        "accepted_by": "researcher" if accepted else None,
+    }
+
+
 def _with_kind(
     row: dict[str, Any], held: dict[str, dict[str, Any]], coded: dict[str, Any]
 ) -> dict[str, Any]:
@@ -388,7 +405,9 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         if harmonisation
         else {}
     )
-    accepted = _accepted(ws, verdict(ws)) is not None
+    computed = verdict(ws)
+    accepted = _accepted(ws, computed) is not None
+    answered = answers_of(ws)
     sources = [
         {
             **s,
@@ -424,7 +443,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "question_map": rows,
         "split": published_split(_standing_split(ws), min_cell),
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
-        "table_limits": computed[1] if (computed := verdict(ws)) else [],
+        "table_limits": computed[1] if computed else [],
         "data_checks": _data_checks(ws),
         "sensitive_columns": {m.column: m.kind for m in standing_marks(ws)},
         "findings": findings_of(ws),
@@ -433,6 +452,11 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "confirmations": [c.model_dump(mode="json") for c in confirmations.snapshot(ws)],
         "leads": [x.model_dump(mode="json") for x in leads.snapshot(ws)],
         "timeline": timeline.model_dump(mode="json") if (timeline := timeline_of(ws)) else None,
+        "origin": record.origin_of(ws.get("provenance")),
+        "table_profile": table_profile.published(ws, split_inputs(ws)),
+        "fitness_verdict": _verdict_of(computed, accepted),
+        "sensitive_assumed": [m.column for m in standing_marks(ws) if m.column not in answered],
+        "public_search": search_record(ws),
     }
     return DatasetSnapshot.model_validate(_scrub(to_jsonable(snapshot), min_cell))
 

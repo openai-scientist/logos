@@ -1,15 +1,18 @@
-"""Where the data came from (when it was collected, who made it, whether the people consented):
-only the researcher says, and what they did not say reads Unknown on the card."""
+"""Where the data came from (who made it, when, where and how, consent, licence, citation, how the
+question columns were measured): only the researcher says, and what they did not say reads "not
+stated by the researcher" on the card and in the snapshot, with a limit."""
 
 from __future__ import annotations
 
 from logos_dataset import handoff
+from logos_dataset.record import FIELDS, NOT_STATED
 from tests.support import as_researcher, call, mapped, prepared
 
 ANSWER = {
     "collected_when": "May to June 2025",
     "created_by": "The survey team of the site",
     "consent": "Participants accepted the terms of the survey",
+    "collected_where": "Four clinics of one city",
 }
 
 
@@ -39,7 +42,7 @@ def test_a_model_cannot_fill_the_fields(tmp_path):
     assert result["recorded"] is False
     assert ws.get("provenance") is None
     section = _section(ws)
-    assert "May to June 2025" not in section and section.count("Unknown") == 3
+    assert "May to June 2025" not in section and section.count(NOT_STATED) == len(FIELDS)
 
 
 def test_a_later_model_call_does_not_overwrite_the_researcher_answer(tmp_path):
@@ -48,3 +51,14 @@ def test_a_later_model_call_does_not_overwrite_the_researcher_answer(tmp_path):
         call(ctx, ws, "set_provenance", **ANSWER)
     call(ctx, ws, "set_provenance", collected_when="1999", created_by="x", consent="y")
     assert ws.get("provenance")["collected_when"] == "May to June 2025"
+
+
+def test_the_snapshot_states_what_the_researcher_said_and_a_limit_for_what_they_left_out(tmp_path):
+    ctx, ws = _run(tmp_path)
+    assert set(handoff.build_snapshot(ws).origin["parts"].values()) == {NOT_STATED}
+    with as_researcher():
+        call(ctx, ws, "set_provenance", **ANSWER)
+    origin = handoff.build_snapshot(ws).origin
+    assert origin["parts"]["collected_where"] == "Four clinics of one city"
+    assert origin["parts"]["licence"] == NOT_STATED
+    assert origin["limits"] and "licence" in origin["limits"][0]

@@ -29,7 +29,7 @@ from logos_tables.quality import names_small, suppress_counts
 from logos_tables.recipe import KEEP_WORD, RecipeStep, kept_words
 from logos_tables.split import PART_NAMES, coarsest_unit
 
-from logos_dataset import screen, tables
+from logos_dataset import screen, table_profile, tables
 from logos_dataset.card import after_recipe, columns_recounted, listed_levels
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.pair_fitness import (
@@ -1001,6 +1001,14 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
             "inputs": split_inputs(ws),
         },
         Actor.code,
+    )
+    table_profile.refresh(
+        ctx,
+        ws,
+        recipe_of(ws),
+        split_inputs(ws),
+        {name: v.get("kind") for name, v in variables.items()},
+        screen.no_value_names(list(variables.values())),
     )
     return None
 
