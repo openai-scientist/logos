@@ -35,6 +35,7 @@ from logos_experiment_design.timing import code_forks, timing_entry, unadjusted_
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workbench.choices import applied_population, not_filtered
 from logos_experiment_design.workspace import (
+    TIMING,
     aside_of,
     diagnosis_alpha,
     emulation_held,
@@ -253,25 +254,41 @@ def _workbench_entry(ws: Workspace, hid: str) -> dict[str, Any]:
     }
 
 
-def rivals_of(h: dict[str, Any], program: dict[str, Any] | None) -> list[dict[str, Any]]:
+def rivals_of(
+    h: dict[str, Any], program: dict[str, Any] | None, after: frozenset[str] = frozenset()
+) -> list[dict[str, Any]]:
     """Each rival explanation the hypothesis stage named, with whether the program handles it: a
     confounder is handled when every column it names is a covariate of the program. Any other
     rival, and a confounder with no column, stays open: the design has no test that tells it
-    from the hypothesis."""
+    from the hypothesis. A column in ``after`` (the researcher said the exposure could have
+    changed it) is no common cause: it is listed apart as ``after_exposure`` and the rival is
+    judged on its other columns, since adjusting for such a column would bias the estimate."""
     adjusted = set((program or {}).get("covariates") or [])
     found = []
     for rival in (h.get("inquiry") or {}).get("rivals") or []:
-        columns = [str(c) for c in rival.get("columns") or []]
-        handled = rival.get("kind") == "confounder" and bool(columns) and set(columns) <= adjusted
+        named = [str(c) for c in rival.get("columns") or []]
+        confounder = rival.get("kind") == "confounder"
+        late = [c for c in named if c in after] if confounder else []
+        columns = [c for c in named if c not in late]
+        handled = confounder and bool(columns) and set(columns) <= adjusted
         found.append(
             {
                 "statement": str(rival.get("statement") or ""),
                 "kind": str(rival.get("kind") or ""),
                 "columns": columns,
                 "handled": handled,
+                # absent when the researcher placed no column of the rival after the exposure
+                **({"after_exposure": late} if late else {}),
             }
         )
     return found
+
+
+def _changed_by_exposure(ws: Workspace, h: dict[str, Any]) -> frozenset[str]:
+    """The columns the researcher said an exposure of ``h`` could have changed."""
+    exposure = set(h.get("exposure") or [])
+    said = (ws.get(TIMING) or {}).get("after") or []
+    return frozenset(column for first, column in said if first in exposure)
 
 
 def _estimand(ws: Workspace, hid: str, said: dict[str, Any] | None) -> dict[str, Any]:
@@ -357,7 +374,13 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         # absent when the hypothesis stage named no rival, so such a plan keeps its hash
         **(
             {"rivals": found}
-            if (found := rivals_of(h, program.model_dump(mode="json") if program else None))
+            if (
+                found := rivals_of(
+                    h,
+                    program.model_dump(mode="json") if program else None,
+                    _changed_by_exposure(ws, h),
+                )
+            )
             else {}
         ),
         **_workbench_entry(ws, hid),
