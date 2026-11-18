@@ -100,6 +100,8 @@ UNSETTLED_REPLY = (
     "know when these columns were recorded. Decide what the plan should assume and say why, or "
     "tell me what you need from me."
 )
+#: The reports of a stage the driver saves beside the hand-off objects, by file name.
+REPORT_FILES = frozenset({"results.md", "student_report.md", "story.json", "records.json"})
 #: The files of the PI's close report that the driver saves.
 CLOSE_FILES = frozenset({"report.json", "report.md"})
 FINISHED = ("completed", "failed", "budget_exceeded", "stopped")
@@ -481,6 +483,19 @@ def save_objects(platform: Platform, record: Record, stage: dict[str, Any], out:
             raise PlatformError(0, "ARTIFACT_HASH", f"{schema} does not match its listed sha256")
         json.loads(body)  # a hand-off object is JSON
         (target / checks.schema_filename(schema)).write_bytes(body)
+    # what the researcher reads: the reports a stage published, by name, newest version; they
+    # hold computed results and words, never a data row
+    reports: dict[str, dict[str, Any]] = {}
+    for item in platform.artifacts(record.project_id, record.run_id, stage["stage_run_id"]):
+        name = item.get("filename")
+        if name in REPORT_FILES and (
+            name not in reports or (item["version"] or 0) >= (reports[name]["version"] or 0)
+        ):
+            reports[name] = item
+    for name, item in reports.items():
+        folder = out / "reports" / str(stage.get("stage_key") or "stage")
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(platform.download(record.project_id, record.run_id, item["id"]))
 
 
 def write_run_files(record: Record, out: Path) -> None:
