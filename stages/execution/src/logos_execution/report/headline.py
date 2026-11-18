@@ -320,7 +320,28 @@ def headline(
         result,
     )
     limit, why = strongest_limit(verdict, hypothesis, evalue)
-    return {"size": size, "limit": limit, "text": f"{said} {why}{scope_words(hypothesis)}"}
+    text = f"{said} {why}{adjustment_words(result)}{scope_words(hypothesis)}"
+    return {"size": size, "limit": limit, "text": text}
+
+
+def adjustment_words(result: Mapping[str, Any] | None) -> str:
+    """The sentence that says the estimate rests on one adjustment column: the column whose
+    removal alone moves the estimate most, when the interval without it lies wholly outside the
+    interval of the result. From the fits code already computed without each column; empty when
+    there is none or no removal moves the estimate out of its interval."""
+    estimate = (result or {}).get("estimate") or {}
+    fits = (((result or {}).get("unmeasured_confounding") or {}).get("without") or {}).get("fits")
+    if not fits or estimate.get("value") is None or estimate.get("ci_low") is None:
+        return ""
+    most = max(fits, key=lambda fit: abs(fit["value"] - estimate["value"]))
+    if most["ci_low"] <= estimate["ci_high"] and most["ci_high"] >= estimate["ci_low"]:
+        return ""
+    return (
+        f" The adjustment decides this: without {most['covariate']} alone the estimate is "
+        f"{_num(most['value'])} ({CI_LEVEL:.0%} interval [{_num(most['ci_low'])}, "
+        f"{_num(most['ci_high'])}]), so the result holds only as far as {most['covariate']} "
+        "belongs in the adjustment."
+    )
 
 
 def scope_words(hypothesis: Mapping[str, Any]) -> str:
