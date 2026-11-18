@@ -251,9 +251,10 @@ withheld too.
   and a line of the data card for the researcher; you fill no cell and write no recipe step for it.
 - Column anomalies: code reports an outside_scope anomaly for a free-text column (the stage reads
   categorical and numeric columns only) and a measure_assumed anomaly for a numeric column of
-  whole numbers read as an ordered scale, which may be codes of a nominal scale. Each carries a
-  plain reason. For a question column it is a limit in the fitness reasons and needs no recipe
-  step. Code also
+  whole numbers that code read as an ordered scale from the values alone: it may be a count, or
+  codes of a nominal scale. describe_columns judges what the numbers are from their meaning and
+  restates the anomaly with that reading and its reason. Each carries a plain reason. For a
+  question column it is a limit in the fitness reasons and needs no recipe step. Code also
   reports a possible_pii anomaly for a column that may identify a person; it needs no recipe step.
 - Distributions and duplicates: code reports a duplicate_rows anomaly when the share of rows that
   repeat an earlier row is above duplicate_share_max, and an extreme_values anomaly for a numeric

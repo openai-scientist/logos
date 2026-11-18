@@ -43,7 +43,7 @@ from logos_experiment_design.tools.decision import (
 )
 from logos_experiment_design.tools.lock import LOCK_PLAN
 from logos_experiment_design.tools.workbench_rules import MARGIN_RULES, MEASURE_RULES, Call, call_of
-from logos_experiment_design.workbench import build, state
+from logos_experiment_design.workbench import build, outlook, state
 from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping, put
 
 ASK_MARGIN = ActionType(name="experiment_design.ask_margin", group=ActionGroup.read_compute)
@@ -331,7 +331,22 @@ def _measure(ctx: RunContext, args: MeasureArgs) -> dict[str, Any]:
         if not entry.get(build.LIGHT) and hid in rules
     }
     failed = {g["field"]: g["text"] for g in state.gaps_of(ws) if g["kind"] == "power_not_measured"}
-    return accepted(measured=[hid for hid in due if hid in power], power=power, not_measured=failed)
+    low = [line for hid in power if (line := outlook.power_line(ws, hid))]
+    return accepted(
+        measured=[hid for hid in due if hid in power],
+        power=power,
+        not_measured=failed,
+        **(
+            {
+                "low_power": low,
+                "note": "before lock_plan, act on a low power or say why not: change the form of "
+                "the exposure or the rows if the question allows it, or tell the researcher the "
+                "test is unlikely to settle the question at this margin",
+            }
+            if low
+            else {}
+        ),
+    )
 
 
 def margin_tools() -> list[HarnessTool]:

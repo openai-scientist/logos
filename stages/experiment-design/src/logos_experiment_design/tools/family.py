@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
@@ -14,10 +14,12 @@ from pydantic import BaseModel, Field
 from logos_experiment_design import timing
 from logos_experiment_design.tools.common import refuse
 from logos_experiment_design.tools.dag import order_is_open
+from logos_experiment_design.tools.estimands import PER_UNIT
 from logos_experiment_design.tools.workbench_rules import (
     ADJUSTMENT_RULES,
     COMPARISON_RULES,
     FAMILY_RULES,
+    PER_STEP,
     TRY_RULES,
     call_of,
 )
@@ -196,14 +198,25 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
 
 class ComparisonArgs(BaseModel):
     hypothesis_id: str
-    compared: str = Field(
-        description="The group of the exposure the hypothesis is about, as the data names it."
+    form: Literal["two_levels", "per_step"] = Field(
+        "two_levels",
+        description="two_levels: compare two groups of the exposure, on the rows of those two "
+        "groups. per_step: for an ordered exposure whose levels are numbers (a 1-5 scale), one "
+        "step of the scale over every level and every row (a trend); it names no group.",
     )
-    reference: str = Field(description="The group it is compared with, as the data names it.")
+    compared: str = Field(
+        "",
+        description="With two_levels: the group of the exposure the hypothesis is about, as the "
+        "data names it.",
+    )
+    reference: str = Field(
+        "", description="With two_levels: the group it is compared with, as the data names it."
+    )
     reason: str = Field(
         min_length=10,
-        description="Why this order, read from the hypothesis: for example 'the hypothesis is "
-        "about having home support, so Yes is compared with No'.",
+        description="Why this form and order, read from the hypothesis: for example 'the "
+        "hypothesis is about having home support, so Yes is compared with No', or 'the question "
+        "asks whether more of it goes with more of the outcome, so one step over every level'.",
     )
 
 
@@ -212,13 +225,12 @@ def _compare(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
     hid = args.hypothesis_id
     if found := violations(COMPARISON_RULES, call_of(ws, args)):
         return observation(found)
+    per_step = args.form == PER_STEP
+    contrast = PER_UNIT if per_step else [args.reference, args.compared]
     choices = dict(ws.get(state.COMPARISON) or {})
     ws.put(
         state.COMPARISON,
-        {
-            **choices,
-            hid: {"contrast": [args.reference, args.compared], "reason": args.reason.strip()},
-        },
+        {**choices, hid: {"contrast": contrast, "reason": args.reason.strip()}},
         Actor.code,
     )
     hypothesis = hypothesis_of(ws, hid)
@@ -227,11 +239,16 @@ def _compare(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
     rebuilt = mapping(ws, "programs").get(hid) or {}
     return accepted(
         hypothesis_id=hid,
-        compares=f"{args.compared} with {args.reference}",
+        compares="one step over every level"
+        if per_step
+        else f"{args.compared} with {args.reference}",
         reference_level=rebuilt.get("reference_level"),
         first_answer=(ws.get(state.FIRST_ANSWERS) or {}).get(hid),
-        note="a positive estimate now means the compared group is higher; a reply of the "
+        note="a positive estimate now means the outcome is higher per step of the scale"
+        if per_step
+        else "a positive estimate now means the compared group is higher; a reply of the "
         "researcher to ask_comparison overrides this order",
+        **({"outlook": seen["lines"]} if (seen := outlook.outlook(ws, hid)) else {}),
     )
 
 
@@ -264,8 +281,12 @@ def family_tools() -> list[HarnessTool]:
                     "Say, in a workbench run and before the lock, which group of a categorical "
                     "exposure the hypothesis is about and which group it is compared with. Read "
                     "it from the hypothesis's words, not from the data. Code builds the design "
-                    "again, so the predicted sign is tested in the order the hypothesis means. A "
-                    "reply of the researcher to ask_comparison comes first.",
+                    "again, so the predicted sign is tested in the order the hypothesis means. "
+                    "For an ordered exposure whose levels are numbers, it also sets the form: "
+                    "per_step (one step of the scale over every level and every row, the code "
+                    "default) or two_levels (only the rows of the two groups, so the result says "
+                    "one group against the other and the other rows leave the test). A reply of "
+                    "the researcher to ask_comparison comes first.",
                     COMPARISON_RULES,
                 ),
                 ComparisonArgs,

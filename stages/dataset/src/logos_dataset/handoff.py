@@ -82,7 +82,7 @@ _SMALL = ("failing", "below", "above", "n_missing", "n_changed", "rows_checked")
 _WORKING_FIELDS = ("time_axis", "time_claim", "source_marks")
 #: The fields of a dictionary row whose source a later stage may need: the snapshot row carries
 #: ``origin``, the source mark of each (code, model, file, codebook or researcher).
-_ORIGIN_FIELDS = ("type", "meaning", "unit", "role")
+_ORIGIN_FIELDS = ("type", "meaning", "unit", "role", "measure")
 
 
 def _published_row(row: dict[str, Any]) -> dict[str, Any]:

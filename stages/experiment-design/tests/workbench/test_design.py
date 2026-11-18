@@ -54,6 +54,44 @@ def _built(tmp_path: Path, *, snapshot=None, hypothesis_set=None, pick=None, dro
     return ctx, ws, asked
 
 
+def test_an_ordered_exposure_of_several_levels_is_read_per_step_over_every_row(tmp_path):
+    # H2 asks whether more satisfaction goes with more pay: JobSat is a 0 to 10 scale of numbers
+    body = world.set_dict()
+    for h in body["hypotheses"]:  # no hypothesis has JobSat as its outcome
+        h["outcome"] = ["ConvertedCompYearly"]
+        h["variables"] = [v if v != "JobSat" else "ConvertedCompYearly" for v in h["variables"]]
+    h2 = body["hypotheses"][1]
+    h2["exposure"] = ["JobSat"]
+    h2["variables"] = ["JobSat", *[v for v in h2["variables"] if v != "RemoteWork"]]
+    snapshot = _snapshot(measures={"JobSat": "ordinal"})
+    pick = {"H1": "linear_regression", "H2": "linear_regression", "H3": "linear_regression"}
+    ctx, ws, _ = _built(tmp_path, snapshot=snapshot, hypothesis_set=body, pick=pick)
+    program = ws.get("programs")["H2"]
+    assert ws.get("estimands")["H2"]["exposure"]["contrast"] == "per unit"
+    assert program["exposure"] == ["JobSat"] and program["reference_level"] is None
+    assert [f for f in program["population"] if f["variable"] == "JobSat"] == []
+    assert {"kind": "scale_mean", "variables": ["JobSat"], "into": "JobSat", "levels": []} in (
+        program["transforms"]
+    )
+    trend = ws.get(state.FIRST_ANSWERS)["H2"]
+    # positive control: the agent's pair of two levels reads only the rows of those two
+    world.call(
+        ctx,
+        ws,
+        "set_comparison",
+        hypothesis_id="H2",
+        form="two_levels",
+        compared="8",
+        reference="7",
+        reason="the hypothesis compares a high satisfaction with the usual one",
+    )
+    pair = ws.get("programs")["H2"]
+    assert pair["reference_level"] == "7"
+    assert [f["levels"] for f in pair["population"] if f["variable"] == "JobSat"] == [["7", "8"]]
+    two = ws.get(state.FIRST_ANSWERS)["H2"]
+    assert trend["n_rows"] == two["n_rows"] and trend["n_used"] > two["n_used"]
+
+
 def test_the_first_answer_is_labelled_exploration_and_has_no_p_value(tmp_path):
     _, ws, _ = _built(tmp_path)
     answers = ws.get(state.FIRST_ANSWERS)

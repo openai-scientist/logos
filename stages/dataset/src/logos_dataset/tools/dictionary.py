@@ -35,7 +35,7 @@ from logos_engine.harness.tool_rules import (
 from logos_tables.checks import compile_dictionary
 from pydantic import BaseModel, Field
 
-from logos_dataset import confirmations, derived, describe, documents, kinds, progress
+from logos_dataset import anomalies, confirmations, derived, describe, documents, kinds, progress
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
@@ -234,7 +234,12 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
         if v.get("measure") != row.get("measure"):
             row["measure"] = v["measure"]
             row["source_marks"] = {**row["source_marks"], "measure": "model"}
+        if v.get("measure_source") == "llm" and v.get("measure_reason"):
+            # the model's reading of what whole numbers are, with its reason, as later stages read
+            row["measure_reason"] = v["measure_reason"]
+            row["source_marks"] = {**row["source_marks"], "measure": "model"}
         rows[name] = _with_time_axis(row, log)
+    anomalies.restate_measures(ws, [by_name[n] for n in names])
     waived = _unit_waived(ws)
     # a unit that was sent and refused is no statement that the values have none: it stays a gap
     no_unit = [

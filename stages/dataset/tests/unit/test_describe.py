@@ -67,6 +67,28 @@ def test_a_model_never_overwrites_a_field_the_researcher_set(data):
     assert var(data, "RemoteWork")["measure"] == "ordinal"
 
 
+def test_the_model_reads_what_whole_numbers_are_and_a_scale_item_stays_ordinal(data):
+    # code reads every column of a few whole numbers as an ordered scale, from the values alone
+    item = var(data, "JobSat")
+    assert (item["measure"], item["measure_source"]) == ("ordinal", "code")
+    sessions = {**json.loads(json.dumps(item)), "name": "Sessions", "position": 99}
+    data["variables"].append(sessions)
+    reason = "the number of physiotherapy sessions attended: a count"
+    reply = {
+        "variables": [
+            {"name": "JobSat", "measure": "ordinal", "description": "Self-rated, 1 to 10"},
+            {"name": "Sessions", "measure": "count", "measure_reason": reason},
+        ]
+    }
+    batch(ScriptedLLM(describe=lambda c: reply), data, ["JobSat", "Sessions"])
+    found = {
+        name: (var(data, name)["measure"], var(data, name)["measure_source"])
+        for name in ("JobSat", "Sessions")
+    }
+    assert found == {"JobSat": ("ordinal", "code"), "Sessions": ("count", "llm")}
+    assert var(data, "Sessions")["measure_reason"] == reason
+
+
 def test_the_model_view_has_no_data_row_and_marks_locked_fields(data):
     var(data, "JobSat")["researcher_fields"] = ["label"]
     view = describe.variable_view(var(data, "JobSat"))

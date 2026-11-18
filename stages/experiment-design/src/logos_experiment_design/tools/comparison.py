@@ -3,10 +3,12 @@ want to compare with whom.
 
 The estimand is the researcher's own question, so the plan asks it in the words of a student and
 code translates the reply into the exposure contrast. Code builds the two options from the
-released levels of the exposure: the two largest groups, each in turn the group compared. A numeric
-exposure and a plan with no such hypothesis get no question, because a question with one real
-option decides nothing; a numeric exposure is compared per unit and the approval text says so. The
-group of the estimand stays the agent's proposal and the approval text shows it.
+released levels of the exposure: the two largest groups, each in turn the group compared, and for
+an ordered exposure whose levels are numbers, first, one step over every level (a trend that reads
+every row). A numeric exposure and a plan with no such hypothesis get no question, because a
+question with one real option decides nothing; a numeric exposure is compared per unit and the
+approval text says so. The group of the estimand stays the agent's proposal and the approval text
+shows it.
 
 Only the researcher's recorded reply counts. A reply of "I don't know" and an auto answer keep the
 agent's proposal. define_estimands applies a mapped reply to the estimand it is given; a reply that
@@ -36,9 +38,11 @@ from logos_engine.harness import (
 from logos_engine.harness.permissions import policy_for
 from pydantic import BaseModel
 
+from logos_experiment_design.programs import ordered_numbers
 from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.estimands import COMPARISON_KEY as KEY
-from logos_experiment_design.tools.estimands import reapply_replies
+from logos_experiment_design.tools.estimands import PER_UNIT, reapply_replies
+from logos_experiment_design.tools.workbench_rules import PER_STEP
 from logos_experiment_design.workbench import build
 from logos_experiment_design.workbench import state as workbench_state
 from logos_experiment_design.workspace import (
@@ -112,7 +116,25 @@ def _pairs(levels: list[str]) -> list[list[str]]:
 
 
 def comparison_options(ws: Workspace, variable: str) -> list[AskOption]:
+    """The pairs of the two largest groups and, for an ordered exposure whose levels are numbers,
+    first the reading per step over every level, then the option to keep the agent's proposal."""
+    steps = (
+        [
+            AskOption(
+                id=PER_STEP,
+                label=f"Per one step of {variable}, over every level",
+                description=(
+                    "Every row counts and the answer reads 'per one more step'. A pair of two "
+                    "levels reads only the rows of those two levels and says one against the "
+                    "other."
+                ),
+            )
+        ]
+        if ordered_numbers(ws, variable)
+        else []
+    )
     return [
+        *steps,
         *(
             AskOption(
                 id=f"pair_{i}",
@@ -154,6 +176,8 @@ def _read_comparison(
     ws: Workspace, variable: str, option_id: str, text: str
 ) -> tuple[Any, str | None]:
     """``(contrast, unread)``: the contrast the reply names, and why it could not be read."""
+    if option_id == PER_STEP and ordered_numbers(ws, variable):
+        return PER_UNIT, None
     if option_id.startswith("pair_"):
         pairs = _pairs(_levels(ws, variable))
         index = option_id.removeprefix("pair_")

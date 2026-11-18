@@ -37,10 +37,15 @@ from logos_dataset.data.kind_library import prompt_list
 from logos_dataset.prompts import load, render
 from logos_dataset.workspace import TIME_AXES, variable_shown
 
-#: Every measure a variable may hold, as the contract names them. A model may send ``count`` only
-#: back unchanged: the only change it may propose is a nominal text variable to ordinal, and that
-#: proposal changes nothing but a gap of the card.
+#: Every measure a variable may hold, as the contract names them. A model may propose a nominal
+#: text variable as ordinal, which changes nothing but a gap of the card; and it judges what the
+#: whole numbers of a column the profile read by code are (``WHOLE_NUMBER_MEASURES``), with its
+#: reason, which the card then holds as the model's reading.
 MEASURES: tuple[str, ...] = get_args(Measure)
+#: What a column of whole numbers can be: an ordered scale of labels (a 1 to 5 item), a count or
+#: amount (sessions, visits, children) or codes with no order.
+WHOLE_NUMBER_MEASURES = ("ordinal", "count", "nominal")
+MAX_MEASURE_REASON = 200
 MODEL_ROLES = ("input", "target", "none")
 MAX_DESCRIPTION, MAX_CONCEPT, MAX_LABEL = 300, 60, 200
 MAX_UNIT, MAX_DATASET_DESCRIPTION = 120, 500
@@ -62,6 +67,7 @@ def variable_view(v: dict[str, Any]) -> dict[str, Any]:
             "label": v.get("label"),
             "type": v["type"],
             "measure": v["measure"],
+            "measure_source": v.get("measure_source"),
             "kind": v["kind"],
             "role": v["role"],
             "flags": v["flags"],
@@ -157,16 +163,37 @@ def _one_of(key: str, allowed: tuple[str, ...]) -> Callable[[Item], str | None]:
     return check
 
 
+def whole_numbers(v: dict[str, Any]) -> bool:
+    """A single numeric column whose measure the profile read by code as ordinal or count: its
+    values are whole numbers, and only their meaning says which they are."""
+    return (
+        v["type"] == "numeric"
+        and v["kind"] == "single"
+        and v["measure"] in ("ordinal", "count")
+        and v.get("measure_source") == "code"
+    )
+
+
 def _measure(s: Item) -> str | None:
     assert s.v is not None
     measure = s.item.get("measure")
     if measure is not None and measure not in MEASURES:
         return f"measure must be one of {list(MEASURES)}"
     changed = measure is not None and measure != s.v["measure"]
-    if changed and (measure != "ordinal" or not can_become_ordinal(s.v)):
+    if not changed:
+        return None
+    if whole_numbers(s.v):
+        if measure not in WHOLE_NUMBER_MEASURES:
+            return f"measure of a column of whole numbers is one of {list(WHOLE_NUMBER_MEASURES)}"
+        reason = s.item.get("measure_reason")
+        if not isinstance(reason, str) or not reason.strip():
+            return "a change of measure of a column of whole numbers needs measure_reason"
+        return _text_error("measure_reason", reason, MAX_MEASURE_REASON)
+    if measure != "ordinal" or not can_become_ordinal(s.v):
         return (
             "measure can change only to ordinal, for a text variable that is nominal, "
-            "single and has no many_levels flag"
+            "single and has no many_levels flag, or between ordinal, count and nominal for a "
+            "column of whole numbers"
         )
     return None
 
@@ -174,8 +201,8 @@ def _measure(s: Item) -> str | None:
 def _order(s: Item) -> str | None:
     assert s.v is not None
     measure, order = s.item.get("measure"), s.item.get("order")
-    if measure is None or measure == s.v["measure"]:
-        return None  # an order sent without a change of measure is ignored
+    if measure is None or measure == s.v["measure"] or whole_numbers(s.v):
+        return None  # an order sent without a change of measure is ignored; numbers hold theirs
     if order is None:
         return "measure ordinal needs order"
     return "; ".join(check_order(s.v, order)) or None
@@ -232,9 +259,12 @@ FIELD_RULES: tuple[tuple[str, ToolRule], ...] = (
         "measure",
         ToolRule(
             "Propose measure ordinal only for a text variable that is nominal, single, and has no "
-            "many_levels flag.",
+            "many_levels flag. For a numeric column of whole numbers whose measure code read "
+            "(ordinal or count), send the measure its meaning gives: ordinal for an ordered "
+            "scale of labels, count for a count or amount, nominal for codes with no order, "
+            f"with measure_reason (at most {MAX_MEASURE_REASON} characters) when it differs.",
             _measure,
-            "leave measure out unless the variable can become ordinal",
+            "leave measure out unless the variable can become ordinal, or give measure_reason",
         ),
     ),
     (
@@ -281,8 +311,8 @@ def field_errors(v: dict[str, Any] | None, item: dict[str, Any]) -> dict[str, st
 
 
 def valid_part(item: dict[str, Any], errors: dict[str, str]) -> dict[str, Any]:
-    """The item without its invalid fields (an invalid measure drops its order too)."""
-    bad = set(errors) | ({"order"} if "measure" in errors else set())
+    """The item without its invalid fields (an invalid measure drops its order and reason too)."""
+    bad = set(errors) | ({"order", "measure_reason"} if "measure" in errors else set())
     return {k: x for k, x in item.items() if k not in bad}
 
 
@@ -355,8 +385,15 @@ def apply_model(v: dict[str, Any], item: dict[str, Any]) -> None:
         v["label"], v["label_source"] = item["label"].strip(), "llm"
     if item.get("role") is not None and "role" not in locked:
         v["role"] = item["role"]
-    # A measure changes the number of parameters, the power and the family later stages choose,
-    # so a model's ordinal is only a proposal: the measure stays as profiled (see describe_batch).
+    # A measure changes the number of parameters, the power and the family later stages choose.
+    # A model's ordinal for text is only a proposal: the measure stays as profiled (see
+    # describe_batch). For whole numbers code could only guess from the values, so the model's
+    # reading of what they are, with its reason, is the measure, marked as the model's until the
+    # researcher confirms it.
+    measure = item.get("measure")
+    if measure not in (None, v["measure"]) and whole_numbers(v) and "measure" not in locked:
+        v["measure"], v["measure_source"] = measure, "llm"
+        v["measure_reason"] = item["measure_reason"].strip()
 
 
 # -- model calls -------------------------------------------------------------------------
@@ -375,6 +412,11 @@ VARIABLES_SCHEMA = obj(
                     "label": _TEXT,
                     "unit": _TEXT,
                     "measure": {"type": "string", "enum": list(MEASURES)},
+                    "measure_reason": {
+                        "type": "string",
+                        "description": "why the whole numbers are this measure, read from the "
+                        "name, meaning, unit and values",
+                    },
                     "order": strings(
                         "only with measure ordinal for a nominal variable: every listed "
                         "non-missing value, lowest first"
@@ -601,7 +643,7 @@ def record_batch(result: Any, data: dict[str, Any], names: list[str], log: Log) 
         v = by_name[item["name"]]
         apply_model(v, item)
         log.answered.add(item["name"])
-        if item.get("measure") not in (None, v["measure"]):
+        if item.get("measure") not in (None, v["measure"]) and item.get("order") is not None:
             proposed[item["name"]] = item["order"]
         elif "measure" in item:
             proposed.pop(item["name"], None)

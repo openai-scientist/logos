@@ -40,6 +40,13 @@ _SCALE_EXPOSURE = having(lambda c: c.exposure.scale) | {
     _F.ordinal_regression,
     _F.multinomial_regression,
 }
+
+
+def takes_number(family: str | None) -> bool:
+    """Whether ``family`` reads its exposure as a number: one estimate per unit of it."""
+    return family in {f.value for f in _SCALE_EXPOSURE}
+
+
 #: Families that can fail to converge or to separate: a program using one declares a fallback.
 CONVERGENCE_FAMILIES = having(lambda c: c.needs_fallback) | {
     _F.ordinal_regression,

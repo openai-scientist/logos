@@ -243,7 +243,13 @@ def layered_verdicts(ws: Workspace) -> list[dict[str, Any]]:
     plan, verdicts = plan_of(ws), listing(ws, "verdicts")
     deviations, blind_end = listing(ws, "deviations"), ws.get("blind_end") or []
     layered = with_layers(
-        plan, verdicts, all_results(ws), deviations, blind_end, mapping(ws, "evalues")
+        plan,
+        verdicts,
+        all_results(ws),
+        deviations,
+        blind_end,
+        mapping(ws, "evalues"),
+        mapping(ws, "dry_runs"),
     )
     return [*layered, *unposted_rows(plan, verdicts, deviations, blind_end, _unposted_reasons(ws))]
 

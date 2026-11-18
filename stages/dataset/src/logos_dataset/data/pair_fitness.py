@@ -194,9 +194,11 @@ def _summary(variable: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _measure(variable: Mapping[str, Any]) -> str:
-    """The measure the dimensions count with. A model may only turn nominal text into ordered
-    levels, and until someone confirms it the levels are counted as the profile read them."""
-    return "nominal" if variable.get("measure_source") == "llm" else variable["measure"]
+    """The measure the dimensions count with. A model's ordered levels of nominal text are a
+    proposal, and until someone confirms it the levels are counted as the profile read them; a
+    model's reading of whole numbers is the measure the later stages read."""
+    proposed = variable.get("measure_source") == "llm" and variable.get("type") == "string"
+    return "nominal" if proposed else variable["measure"]
 
 
 def _two_levels(variable: Mapping[str, Any]) -> bool:

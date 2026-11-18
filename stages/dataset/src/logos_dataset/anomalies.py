@@ -17,10 +17,11 @@ from logos_contract.handoff_dataset import (
     SCALE_SHIFT,
     UNIT_BREAK,
 )
+from logos_engine.harness import Workspace
 from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.quality import suppress_counts
 
-from logos_dataset.workspace import short_list
+from logos_dataset.workspace import anomalies_of, put_anomalies, short_list
 
 _COLUMN_REASONS = {
     OUTSIDE_SCOPE: "{name} holds free text, which is outside the supported scope: the stage "
@@ -51,6 +52,42 @@ def column_anomalies(variables: list[Variable]) -> list[dict[str, Any]]:
         for kind, reason in _COLUMN_REASONS.items()
         if kind in v.flags
     ]
+
+
+#: What each reading of whole numbers means for the analysis.
+_MEASURE_MEANS = {
+    "ordinal": "an ordered scale of labels: the analysis compares its levels with each other, "
+    "and reads one step per level only when the plan says so",
+    "count": "a count or amount: the analysis uses it as a number, so an effect reads per one more",
+    "nominal": "codes with no order: the analysis compares its groups, and no order counts",
+}
+
+
+def restate_measures(ws: Workspace, variables: list[dict[str, Any]]) -> None:
+    """The ``measure_assumed`` anomaly of each of ``variables`` whose measure a model judged,
+    restated: the model's reading with its reason, what it means for the analysis, and that the
+    researcher has not confirmed it. Nothing for another variable."""
+    judged = {
+        v["name"]: v
+        for v in variables
+        if v.get("measure_source") == "llm" and v.get("measure_reason")
+    }
+    found = [
+        {
+            **a,
+            "text": (
+                f"{name} holds whole numbers, which the agent reads as "
+                f"{_MEASURE_MEANS.get(judged[name]['measure'], judged[name]['measure'])} (the "
+                f"agent's reason: {judged[name]['measure_reason']}). Code read them from the "
+                "values alone as an ordered scale; the researcher has not confirmed either "
+                "reading, so confirm the measure before you use it"
+            ),
+        }
+        for a in anomalies_of(ws)
+        if a["kind"] == MEASURE_ASSUMED and (name := a["columns"][0]) in judged
+    ]
+    if found:
+        put_anomalies(ws, found)
 
 
 def _value_text(item: dict[str, Any]) -> str:

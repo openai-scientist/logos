@@ -42,11 +42,25 @@ def _changed(program: Mapping[str, Any], name: str) -> str | None:
     return kinds[-1] if kinds else None
 
 
+def _kept_levels(program: Mapping[str, Any], exposure: str) -> list[str]:
+    """The levels of the exposure that the program's population filters keep, or none."""
+    for condition in program.get("population") or []:
+        if condition.get("variable") == exposure and condition.get("levels"):
+            return [str(level) for level in condition["levels"]]
+    return []
+
+
 def _per(program: Mapping[str, Any], exposure: str) -> str:
     """What one step of the exposure is, as the registry contrasts it: one unit of a number (in
-    the scale a transform gave it), or the other level against the reference level."""
+    the scale a transform gave it), or the other level against the reference level, named when
+    the program keeps two levels."""
     if reference := program.get("reference_level"):
+        others = [x for x in _kept_levels(program, exposure) if x != str(reference)]
+        if len(others) == 1:
+            return f"for rows with {exposure} {others[0]} against rows with {exposure} {reference}"
         return f"for rows with {exposure} other than {reference} against rows with {reference}"
+    if _changed(program, exposure) == "scale_mean":
+        return f"per one step of {exposure}, over every level"
     return {
         "zscore": f"per one standard deviation of {exposure}",
         "log": f"per one unit of the logarithm of {exposure}",
@@ -313,12 +327,14 @@ def headline(
     result: Mapping[str, Any] | None,
     evalue: Mapping[str, Any] | None = None,
     agent_order: Mapping[str, str] | None = None,
+    steps: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, str]:
     """The headline of one main verdict that already carries its assessment: ``size`` (one of
     ``SIZES``), ``limit`` (the kind of the strongest reason to distrust it) and ``text`` (the
-    two sentences the researcher reads, then whom the result speaks for when the rows the plan
-    ran differ from the people the question named, and each concept a column only stands in
-    for)."""
+    two sentences the researcher reads, with the levels a contrast of levels compared and the
+    rows it left out, read from ``steps``, the row counts of the main program's dry run; then
+    whom the result speaks for when the rows the plan ran differ from the people the question
+    named, and each concept a column only stands in for)."""
     size, said = size_of(
         str(verdict.get("verdict")),
         hypothesis.get("decision_rule") or {},
@@ -328,10 +344,34 @@ def headline(
         result,
     )
     limit, why = strongest_limit(verdict, hypothesis, evalue)
+    compared = level_rows_words(hypothesis.get("program") or {}, steps)
     text = (
-        f"{said} {why}{adjustment_words(result)}{order_words(agent_order)}{scope_words(hypothesis)}"
+        f"{said}{compared} {why}{adjustment_words(result)}{order_words(agent_order)}"
+        f"{scope_words(hypothesis)}"
     )
     return {"size": size, "limit": limit, "text": text}
+
+
+def level_rows_words(program: Mapping[str, Any], steps: Sequence[Mapping[str, Any]] | None) -> str:
+    """The sentence that says a contrast of levels read only some rows: the levels of the
+    exposure the program keeps, the rows the test read, and the rows of its part that the filter
+    on the exposure left out. The counts are the dry run's; a count shown only as a bound is not
+    printed. Empty when the program keeps every level of its exposure."""
+    exposure = (program.get("exposure") or [""])[0]
+    kept = _kept_levels(program, exposure)
+    if not kept:
+        return ""
+    said = f" The test compared only the rows with {exposure} {' or '.join(kept)}"
+    rows = [s.get("rows") for s in steps or []]
+    names = [s.get("step") for s in steps or []]
+    at = names.index(f"filter {exposure}") if f"filter {exposure}" in names else None
+    if at is None or at == 0 or not all(isinstance(rows[i], int) for i in (0, at - 1, at)):
+        return f"{said}."
+    left = rows[at - 1] - rows[at]
+    return (
+        f"{said}: {rows[at]} of the {rows[0]} rows of its part. The other {left} rows, with "
+        f"another level of {exposure}, were not part of the test."
+    )
 
 
 def order_words(agent_order: Mapping[str, str] | None) -> str:

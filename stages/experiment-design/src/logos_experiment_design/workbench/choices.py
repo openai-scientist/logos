@@ -262,11 +262,17 @@ def choice_lines(ws: Workspace) -> list[str]:
             if g["kind"] == ADJUSTMENT_CHOSEN and g["field"] == hid
         ]
         compared = (ws.get(state.COMPARISON) or {}).get(hid)
-        if compared is not None and hid not in said:
+        if compared is not None and hid not in said and isinstance(compared["contrast"], list):
             reference, group = compared["contrast"]
             lines.append(
                 f"{hid} comparison: {group} against {reference}, so a positive estimate means "
                 f"{group} is higher. Reason: {compared['reason']}"
+            )
+        elif compared is not None and hid not in said:
+            lines.append(
+                f"{hid} comparison: one step of {program['exposure'][0]} over every level, so a "
+                f"positive estimate means the outcome is higher per step. Reason: "
+                f"{compared['reason']}"
             )
         entry = mapping(ws, "robustness").get(hid) or {}
         control = entry.get("negative_control") or {}

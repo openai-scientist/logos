@@ -12,6 +12,8 @@ from typing import Any
 from logos_engine.harness import Workspace
 from logos_engine.harness.tool_rules import ToolRule
 
+from logos_experiment_design.families import takes_number
+from logos_experiment_design.programs import ordered_numbers
 from logos_experiment_design.tools.common import unknown_hypothesis
 from logos_experiment_design.tools.dag import NOT_PLACED, barred_reason, order_is_open
 from logos_experiment_design.workbench import state
@@ -23,6 +25,8 @@ from logos_experiment_design.workspace import (
 )
 
 NOT_WORKBENCH = "this run is not a workbench run"
+#: The form of set_comparison that reads an ordered exposure per step over every level.
+PER_STEP = "per_step"
 NO_DESIGN = "has no design to change"
 
 
@@ -37,6 +41,7 @@ class Call:
     covariates: tuple[str, ...] = ()
     compared: str = ""
     reference: str = ""
+    form: str = ""
     column: str = ""
     levels: tuple[str, ...] = ()
     low: float | None = None
@@ -145,7 +150,7 @@ def _has_groups(call: Call) -> str | None:
 
 
 def _groups(call: Call) -> str | None:
-    if not _designed(call):
+    if not _designed(call) or call.form == PER_STEP:
         return None
     exposure, groups = _exposure_groups(call)
     if not groups:
@@ -157,8 +162,26 @@ def _groups(call: Call) -> str | None:
 
 
 def _differ(call: Call) -> str | None:
-    if _designed(call) and call.compared == call.reference:
+    if _designed(call) and call.form != PER_STEP and call.compared == call.reference:
         return "the compared group and the reference must differ"
+    return None
+
+
+def _steps(call: Call) -> str | None:
+    if not _designed(call) or call.form != PER_STEP:
+        return None
+    program = mapping(call.ws, "programs")[call.hypothesis_id]
+    exposure = program["exposure"][0]
+    if not ordered_numbers(call.ws, exposure):
+        return (
+            f"{exposure} is not an ordered scale of numbers with three or more levels, so it has "
+            "no trend per step to read"
+        )
+    if not takes_number(program.get("family")):
+        return (
+            f"family {program.get('family')} compares groups and cannot read {exposure} per "
+            "step; change_family to a family that takes a number first"
+        )
     return None
 
 
@@ -275,6 +298,12 @@ DIFFER = ToolRule(
     _differ,
     "name two different groups",
 )
+STEPS = ToolRule(
+    "The form per_step reads an ordered exposure whose levels are numbers (three or more) as one "
+    "step per level over every row, with a family that takes a number; it names no group.",
+    _steps,
+    "name two groups with the form two_levels",
+)
 MARGIN_DESIGNED = ToolRule(
     "The hypothesis has a design, whose effect measure names the units of the margin.",
     _margin_design,
@@ -316,7 +345,15 @@ _REPAIR = "outside a workbench run the agent repairs the plan with set_program"
 FAMILY_RULES = (workbench_only(_REPAIR), KNOWN, ON_MENU)
 TRY_RULES = (workbench_only(_REPAIR), KNOWN, COLUMNS, NOT_ENDS, NOT_BARRED)
 ADJUSTMENT_RULES = (*TRY_RULES, DESIGNED)
-COMPARISON_RULES = (workbench_only(_REPAIR), KNOWN, DESIGNED, HAS_GROUPS, GROUPS, DIFFER)
+COMPARISON_RULES = (
+    workbench_only(_REPAIR),
+    KNOWN,
+    DESIGNED,
+    HAS_GROUPS,
+    STEPS,
+    GROUPS,
+    DIFFER,
+)
 POPULATION_RULES = (
     workbench_only(_REPAIR),
     KNOWN,
@@ -354,6 +391,7 @@ def call_of(ws: Workspace, args: Any) -> Call:
         covariates=tuple(dict.fromkeys(getattr(args, "covariates", ()))),
         compared=getattr(args, "compared", ""),
         reference=getattr(args, "reference", ""),
+        form=getattr(args, "form", ""),
         column=getattr(args, "column", "") or "",
         levels=tuple(dict.fromkeys(getattr(args, "levels", ()))),
         low=getattr(args, "min", None),

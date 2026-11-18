@@ -7,7 +7,10 @@ says two things while the plan can still change. One, that the planned design's 
 wholly inside the margin, so the result will read as smaller than what matters. Two, that the
 planned design and a design that differs by a column give different readings while nobody confirmed
 the order of that column: the confirmation rows are read once, and a plan that is going to leave
-the question open spends them for nothing. The agent and the researcher read the same sentences."""
+the question open spends them for nothing. It also states the form of an exposure with an order
+(per step over every level, or two levels and only their rows) with the rows the test reads and the
+sentence the result will be able to say, and, once the power is measured, a power below the plan's
+minimum with what would raise it. The agent and the researcher read the same sentences."""
 
 from __future__ import annotations
 
@@ -15,9 +18,16 @@ from typing import Any
 
 from logos_engine.harness import Workspace
 
+from logos_experiment_design import programs
 from logos_experiment_design.timing import unconfirmed_columns
 from logos_experiment_design.workbench import state
-from logos_experiment_design.workspace import agent_orders, mapping
+from logos_experiment_design.workspace import (
+    agent_orders,
+    limits_of,
+    mapping,
+    population_choice,
+    variables_of,
+)
 
 BEYOND, INSIDE, AGAINST, UNCLEAR = "beyond", "inside", "against", "unclear"
 _WORDS = {
@@ -108,7 +118,92 @@ def outlook(ws: Workspace, hid: str) -> dict[str, Any] | None:
                 "why, or a claim that asks only what both designs can answer."
             )
         lines.append(text)
+    program = mapping(ws, "programs").get(hid) or {}
+    lines += [line for line in (form_line(ws, hid, program, answer), power_line(ws, hid)) if line]
     return {"planned": planned, "differing": differing, "lines": lines}
+
+
+def _pair_of(ws: Workspace, program: dict[str, Any]) -> tuple[str, str] | None:
+    """``(reference, compared)`` when the program compares two levels of an ordered exposure of
+    numbers on the rows of those two levels only; None otherwise."""
+    exposure = (program.get("exposure") or [""])[0]
+    reference = program.get("reference_level")
+    kept = next(
+        (f["levels"] for f in program.get("population") or [] if f["variable"] == exposure),
+        None,
+    )
+    if reference is None or not kept or not programs.ordered_numbers(ws, exposure):
+        return None
+    others = [str(x) for x in kept if str(x) != str(reference)]
+    return (str(reference), others[0]) if len(others) == 1 else None
+
+
+def form_line(
+    ws: Workspace, hid: str, program: dict[str, Any], answer: dict[str, Any]
+) -> str | None:
+    """The form of an exposure with an order and more than two levels, with what it costs: the
+    rows the test reads, and the sentence the result will be able to say."""
+    exposure = (program.get("exposure") or [""])[0]
+    if not exposure:
+        return None
+    rows = (
+        f" On the exploration rows the design reads {answer['n_used']} of {answer['n_rows']} rows."
+        if "n_used" in answer and "n_rows" in answer
+        else ""
+    )
+    row = variables_of(ws).get(exposure) or {}
+    if programs.reads_per_step(program):
+        return (
+            f"{hid}: {exposure} is read per one step of its scale over every level (a trend), so "
+            f"every row counts and the result will say what goes with one more step of "
+            f"{exposure}.{rows} It assumes each step adds the same amount; a contrast of two "
+            "levels (set_comparison with two_levels) would read only the rows of those two."
+        )
+    if (pair := _pair_of(ws, program)) is not None:
+        reference, compared = pair
+        return (
+            f"{hid}: {exposure} is compared as {compared} against {reference}: the test reads "
+            f"only the rows with {exposure} {reference} or {compared}, and the rows of its other "
+            f"levels leave it.{rows} The result will say what goes with {compared} against "
+            f"{reference}, not with one more step of {exposure}; one step over every level "
+            "(set_comparison with per_step) reads every row."
+        )
+    if row.get("type") == "numeric" and row.get("measure") == "count":
+        unit = str(row.get("unit") or "").strip() or "unit"
+        return (
+            f"{hid}: {exposure} is a count, read as a number: the result will say what goes with "
+            f"one more {unit} of {exposure}, over every row.{rows}"
+        )
+    return None
+
+
+def power_line(ws: Workspace, hid: str) -> str | None:
+    """When the measured power of the design at the margin is below the plan's minimum: what it
+    means for the result, and what would raise it. None before the power is measured."""
+    from logos_experiment_design.plan import current_diagnosis  # noqa: PLC0415
+
+    power = ((current_diagnosis(ws, hid) or {}).get("power") or {}).get("value")
+    rule = mapping(ws, "decision_rules").get(hid) or {}
+    needed = limits_of(ws).min_power
+    if power is None or power >= needed or rule.get("sesoi") is None:
+        return None
+    program = mapping(ws, "programs").get(hid) or {}
+    exposure = (program.get("exposure") or [""])[0]
+    raise_by = []
+    if _pair_of(ws, program) is not None:
+        raise_by.append(
+            f"reading {exposure} per step over every level, which takes back the rows the pair "
+            "sets aside (set_comparison with per_step)"
+        )
+    if population_choice(ws, hid) is not None:
+        raise_by.append("the rows the agent's population filter sets aside")
+    raise_by.append("more rows than this table holds")
+    return (
+        f"{hid}: the power at the margin of {rule['sesoi']:.4g} is {power:.2f}, below the plan's "
+        f"minimum of {needed:.2f}: an effect of that size would often go undetected, and the "
+        f"result is labelled exploratory. What would raise it: {'; or '.join(raise_by)}. The "
+        "margin is the researcher's and is never changed to raise the power."
+    )
 
 
 def lines(ws: Workspace) -> list[str]:

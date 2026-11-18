@@ -80,11 +80,23 @@ def _single(h: dict[str, Any]) -> tuple[str, str] | None:
     return None
 
 
-def _contrast(ctx: RunContext, ws: Workspace, hid: str, exposure: str) -> list[str] | str | None:
+def ordered_form(ws: Workspace, exposure: str, family: str | None) -> bool:
+    """Whether the exposure has an order and numbers for its levels and the family can read it
+    per one step: the form of the exposure is then a choice between a trend over every level and
+    a contrast of two levels."""
+    return programs.ordered_numbers(ws, exposure) and families.takes_number(family)
+
+
+def _contrast(
+    ctx: RunContext, ws: Workspace, hid: str, exposure: str, family: str | None = None
+) -> list[str] | str | None:
     """``per unit`` for a numeric scale exposure. For groups, ``[reference, compared]``: the order
     the researcher gave in ask_comparison, else the one the agent set with set_comparison, else the
-    two largest groups, largest first, with a gap that says nobody chose the order. ``None`` when
-    the groups cannot be released or fewer than two exist."""
+    two largest groups, largest first, with a gap that says nobody chose the order. An ordered
+    exposure of numbers that ``family`` can read per step (``ordered_form``) takes ``per unit``
+    from the researcher or the agent too, and by default: a trend over every level reads every
+    row and answers "more of it" as asked, where a pair of levels sets the other rows aside.
+    ``None`` when the groups cannot be released or fewer than two exist."""
     row = variables_of(ws).get(exposure) or {}
     if row.get("type") == "numeric" and row.get("measure") in NUMERIC_MEASURES:
         return PER_UNIT
@@ -95,11 +107,16 @@ def _contrast(ctx: RunContext, ws: Workspace, hid: str, exposure: str) -> list[s
     if len(levels) < 2:
         return None
     labels = {str(x["label"]) for x in levels}
+    ordered = ordered_form(ws, exposure, family)
     said = ((ws.get(COMPARISON_KEY) or {}).get("hypotheses") or {}).get(hid) or {}
     chosen = (ws.get(state.COMPARISON) or {}).get(hid) or {}
     for contrast in (said.get("contrast"), chosen.get("contrast")):
         if isinstance(contrast, list) and len(contrast) == 2 and set(contrast) <= labels:
             return [str(contrast[0]), str(contrast[1])]
+        if ordered and contrast == PER_UNIT:
+            return PER_UNIT
+    if ordered:
+        return PER_UNIT
     reference, compared = str(levels[0]["label"]), str(levels[1]["label"])
     state.add_gap(
         ws,
@@ -239,7 +256,9 @@ def _choice(
     contrast: Any,
     covs: list[str],
     event: str | None = None,
+    per_step: bool = False,
 ) -> dict[str, Any]:
+    """The choice of the program; ``per_step`` reads an ordered exposure as a number."""
     family = option["family"]
     choice: dict[str, Any] = {
         "family": family,
@@ -252,6 +271,8 @@ def _choice(
             {"kind": "scale_mean", "variables": [outcome], "into": f"{outcome}_score"}
         ]
         choice["outcome"] = f"{outcome}_score"
+    if per_step:
+        choice["transforms"] = [*choice.get("transforms", []), programs.per_step(exposure)]
     if isinstance(contrast, list):
         choice["reference_level"] = contrast[0]
         if family in {f.value for f in families.TWO_LEVEL_EXPOSURE}:
@@ -275,9 +296,10 @@ def _program(
     exposure, outcome = ends
     if rows is not None and len(rows["filter"].get("levels") or []) == 1:
         covs = [c for c in covs if c != rows["filter"]["variable"]]
+    per_step = contrast == PER_UNIT and ordered_form(ws, exposure, option["family"])
 
     def choice() -> dict[str, Any]:
-        made = _choice(option, exposure, outcome, contrast, covs, event)
+        made = _choice(option, exposure, outcome, contrast, covs, event, per_step)
         if rows is not None:
             made["population"] = [*made.get("population", []), rows["filter"]]
         return made
@@ -778,7 +800,7 @@ def build_hypothesis(
         )
         return
     exposure, outcome = ends
-    contrast = _contrast(ctx, ws, hid, exposure)
+    contrast = _contrast(ctx, ws, hid, exposure, family)
     if contrast is None:
         state.add_gap(
             ws, "design_not_built", hid, f"{hid}: the groups of {exposure} could not be listed"
