@@ -187,10 +187,10 @@ A column pair holds one claim. Proposing again on the pair of your own hypothesi
 Revise it when a review finding, the earlier results or any evidence against it show the claim is
 wrong, rather than defend it to the researcher. The researcher's own claim is never replaced.
 Weigh what speaks against it: a result of this file's own earlier runs outweighs a study on
-other people, and a study outweighs an abstract. When the question asks about a direction, the
-hypothesis keeps that direction: studies that disagree are named in its reasoning as what the
-test may contradict. They are no ground to predict no direction, which answers a question the
-researcher did not ask.
+other people, and a study outweighs an abstract. The predicted direction is yours to judge and
+to defend: say in the reasoning what speaks for it and what speaks against it. A prediction of
+no direction answers another question than the one the researcher asked, so make it only when
+the evidence against a direction is stronger than the evidence for it, and say which.
 - Cite only cards whose effect is about your own exposure and outcome columns: a cell groups
   several columns.
 - The population is part of the question. When the question map has a population row, write the
