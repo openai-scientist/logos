@@ -29,6 +29,7 @@ _FLAG_WORDS = {
         "a comparison set places the effect elsewhere against the margin than the planned set"
     ),
     "scales_disagree": "the answer about the size depends on the scale the margin is read on",
+    "line_poor": "one slope does not describe how the outcome changes along the exposure",
 }
 
 

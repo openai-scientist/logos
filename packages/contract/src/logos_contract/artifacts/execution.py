@@ -36,6 +36,7 @@ Flag = Literal[
     "adjustment_dependent",
     "adjustment_flips",
     "scales_disagree",
+    "line_poor",
 ]
 
 #: ``computed``: the program gave an estimate as it was locked. ``not_computed``: it gave none, and
