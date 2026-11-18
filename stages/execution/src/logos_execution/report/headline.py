@@ -166,6 +166,13 @@ def size_of(
             f"The data show the direction the hypothesis predicted ({numbers}). The plan set no "
             "margin that matters, so they do not say whether the size matters.",
         )
+    if word == "supported" and rule.get("direction") == "≈ 0":
+        # the hypothesis predicted no effect that matters, and the margin test showed it
+        return (
+            "below_margin",
+            f"As the hypothesis predicted, {the.lower()} is smaller than what matters: it lies "
+            f"inside the margin of {_margin(sesoi, estimate)} on either side of zero ({numbers}).",
+        )
     if word == "supported":
         sign = _sign(rule, estimate)
         near = estimate["ci_low"] if sign > 0 else -estimate["ci_high"]
