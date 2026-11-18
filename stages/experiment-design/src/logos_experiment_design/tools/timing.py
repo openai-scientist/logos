@@ -737,6 +737,59 @@ def _record(
     }
 
 
+def record_order(ctx: RunContext, ws: Workspace, columns: list[str], word: str) -> dict[str, Any]:
+    """Record the researcher's word for ``columns`` given in answer to the lock question:
+    ``BEFORE`` (recorded before the exposure) or ``CHANGED`` (the exposure could have changed
+    them), for each hypothesis whose design the column concerns, as an answer to the timing
+    question would. A column the exposure could have changed leaves the planned set; then code
+    builds the designs again. Returns what was recorded and what the designs now foresee."""
+    from logos_experiment_design.workspace import agent_orders  # noqa: PLC0415
+
+    held = dict(ws.get(KEY) or {})
+    words = {hid: dict(found) for hid, found in (held.get("words") or {}).items()}
+    placed, after = list(held.get("placed") or []), list(held.get("after") or [])
+    answers = dict(held.get("answers") or {})
+    recorded: dict[str, list[str]] = {}
+    for h in hypotheses_of(ws):
+        hid, exposures = h["id"], h.get("exposure") or []
+        related = set(unconfirmed_columns(ws, hid)) | set(agent_orders(ws, hid))
+        for name in columns:
+            if name not in related and not held_in_plan(ws, hid, name):
+                continue
+            words.setdefault(hid, {})[name] = word
+            answers[name] = {"by": "researcher", "choice": word}
+            recorded.setdefault(hid, []).append(name)
+            if word == BEFORE:
+                placed += [[name, e] for e in exposures if [name, e] not in placed]
+            else:
+                after += [[e, name] for e in exposures if [e, name] not in after]
+                if held_in_plan(ws, hid, name):
+                    _drop(ws, hid, [name])
+    lines = [
+        line for line in held.get("decided_by_code") or [] if line.get("column") not in columns
+    ]
+    put(
+        ws,
+        KEY,
+        {
+            **held,
+            "status": RESEARCHER,
+            "reason": "",
+            "answers": answers,
+            "placed": placed,
+            "after": after,
+            "words": words,
+            "decided_by_code": lines,
+        },
+        Actor.user,
+    )
+    _rebuild_workbench(ctx, ws)
+    return {
+        "recorded": {hid: {name: word for name in names} for hid, names in recorded.items()},
+        **({"outlook": seen} if (seen := outlook.lines(ws)) else {}),
+    }
+
+
 def _rival_columns(ws: Workspace) -> dict[str, list[str]]:
     """In a workbench run, the columns of the confounder rivals that only the order with the
     exposure keeps out of the adjustment; nothing in any other run."""

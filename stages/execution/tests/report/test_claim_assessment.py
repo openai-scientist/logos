@@ -68,7 +68,7 @@ def test_two_computations_that_differ_are_inconclusive_whatever_the_verdict(verd
 
 def test_a_supported_verdict_with_every_condition_holding_is_a_supported_claim():
     found = assess(COMPUTED, "supported")
-    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/3")
+    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/4")
 
 
 def test_a_flag_that_lowers_the_grade_stays_supported_with_its_code():
@@ -176,19 +176,24 @@ def mains(fork):
     return found
 
 
-def test_the_timing_fork_keeps_the_plan_verdict_and_assesses_the_claim_invalid(monkeypatch):
+def test_the_timing_fork_keeps_the_plan_verdict_and_makes_the_claim_conditional(monkeypatch):
     verdicts, _ = assessed(monkeypatch, timing_plan(), mains(s.INCONCLUSIVE))
     main = verdicts["H1-main"]
     assert main["verdict"] == "supported" and "planned_verdict" not in main
-    assert main["timing_withheld"] == "inconclusive"
-    assert main["assessment"]["value"] == "invalid"
-    assert main["assessment"]["codes"] == ["timing"]
-    assert "tenure" in main["assessment"]["reason"]
-    assert main["next_step"] != "write_paper" and "unconfirmed timing" in main["next_step_note"]
+    assessment = main["assessment"]
+    assert (assessment["value"], assessment["codes"]) == ("conditional", ["timing"])
+    conditional = assessment["conditional"]
+    assert (conditional["columns"], conditional["owner"]) == (["tenure"], "researcher")
+    assert [(a["experiment_id"], a["verdict"]) for a in conditional["answers"]] == [
+        ("H1-main", "supported"),
+        (FORK_ID, "inconclusive"),
+    ]
+    assert main["next_step"] == "confirm_order"
     # positive control: a timing fork that agrees leaves the claim supported
     agreeing, _ = assessed(monkeypatch, timing_plan(), mains(s.SUPPORTED))
     assert agreeing["H1-main"]["assessment"]["value"] == "supported"
-    assert "timing_withheld" not in agreeing["H1-main"]
+    assert "conditional" not in agreeing["H1-main"]["assessment"]
+    assert agreeing["H1-main"]["next_step"] != "confirm_order"
 
 
 def test_a_main_result_whose_second_computation_did_not_run_is_not_a_supported_claim(monkeypatch):
@@ -285,7 +290,8 @@ def test_the_wire_records_carry_the_layers_and_not_tested_copies_layer_one(monke
     by_id = {r.analysis_id: r for r in records}
     main, fork, h2 = by_id["H1-main"], by_id[FORK_ID], by_id["H2-main"]
     assert main.verdict == "supported"
-    assert main.assessment.value == "invalid" and main.assessment.codes == ["timing"]
+    assert main.assessment.value == "conditional" and main.assessment.codes == ["timing"]
+    assert main.assessment.conditional.columns == ["tenure"]
     assert fork.execution_status.state == "computed" and fork.assessment is None
     assert h2.verdict == WIRE_VERDICT["not_computed"] == "not_tested"
     assert h2.execution_status.state == "not_computed"

@@ -271,7 +271,8 @@ def strongest_limit(
     evalue: Mapping[str, Any] | None = None,
 ) -> tuple[str, str]:
     """The single strongest reason to distrust the headline, as a kind and a sentence. The first
-    that holds: the claim is invalid; the verdict word changes at half or at double the margin
+    that holds: the claim is invalid; it is conditional on a premise nobody gave a reason for;
+    the verdict word changes at half or at double the margin
     (the word then rests on where the margin was put); one computation gave the number, or two
     disagree; an unsettled result had too little power at the margin (the likeliest reason it is
     unsettled); earlier runs already saw the claim on these rows; a deviation names the program;
@@ -280,6 +281,8 @@ def strongest_limit(
     codes: Sequence[str] = assessment.get("codes") or []
     if assessment.get("value") == "invalid":
         return "invalid", f"Not valid: {assessment.get('reason')}."
+    if assessment.get("value") == "conditional":
+        return "conditional", f"The answer is conditional: {assessment.get('reason')}."
     if moved := _margin_moves(verdict):
         return (
             "margin_sensitive",
@@ -349,6 +352,12 @@ def headline(
         f"{said}{compared} {why}{adjustment_words(result)}{order_words(agent_order)}"
         f"{scope_words(hypothesis)}"
     )
+    if limit == "conditional":
+        # the condition leads: the planned answer is one of the answers it selects between
+        text = (
+            f"{why} As planned: {said}{compared}{adjustment_words(result)}"
+            f"{order_words(agent_order)}{scope_words(hypothesis)}"
+        )
     return {"size": size, "limit": limit, "text": text}
 
 

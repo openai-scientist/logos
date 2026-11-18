@@ -5,8 +5,11 @@ from an object; a section prints only the facts the objects hold."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
+
+from logos_contract.handoff_decisions import COLUMN_TIME, COVARIATE_ROLE, in_force, of_kind
 
 from management.research.package import data, practical, reading, tableone
 from management.research.package import figures as fig
@@ -21,6 +24,8 @@ from management.research.package.common import (
     SNAPSHOT,
     as_dict,
     as_list,
+    claim_columns,
+    decision_records,
     freshness,
     get,
     interval,
@@ -58,6 +63,8 @@ _NEXT_WORDS = {
     "explore_signal": "explore the signal.",
     "replicate": "replicate the result on new data.",
     "revise_plan": "revise the plan.",
+    "confirm_order": "the researcher confirms the order the answer turns on, which selects the "
+    "answer locked for it.",
 }
 _SIZE_WORDS = {
     "above_margin": "beyond the margin of {m} that matters",
@@ -91,12 +98,55 @@ _WHEN_WORDS = {
     "after": "after the exposure",
 }
 _CLAIM_WITHHELD = ("invalid", "inconclusive")
+#: The claim values whose opening already gives the reason, and which no answer reads as settled.
+_REASON_SAID = (*_CLAIM_WITHHELD, "conditional")
 _OWNER_ORDER = ("researcher", "data owner", "next study")
 _MORE_THAN = 5
 
 
 def _who(value: Any) -> str:
     return _WHO.get(str(value), str(value) if value else "not recorded")
+
+
+#: What each kind of decision record is about, with its subject in place.
+_RECORD_WORDS = {
+    COLUMN_TIME: "when {s} was fixed",
+    "column_meaning": "what {s} means",
+    "column_unit": "the unit of {s}",
+    "column_type": "the type of {s}",
+    "column_measure": "how {s} measures",
+    "column_role": "the role of {s}",
+    "question_column": "which column covers {s}",
+    "sensitive": "whether {s} is a sensitive attribute",
+    "fitness": "the verdict of the table",
+    "origin_part": "where the data came from: {s}",
+    "hypothesis_aim": "why {s} is tested",
+    "direction": "the predicted direction of {s}",
+    "mechanism": "the mechanism of {s}",
+    COVARIATE_ROLE: "what the third column is to the pair: {s}",
+    "gap": "the gaps the review works on",
+    "margin": "the margin {s} suggests",
+}
+
+
+def _record_row(d: Mapping[str, Any]) -> tuple[Any, ...] | None:
+    """One row of who decided what for a record somebody stands behind, or a reading of the
+    researcher or an agent that a later decider overruled; None for a reading nobody stands behind
+    and for a default of code that was replaced."""
+    status, by = d.get("status"), d.get("by")
+    if (status in ("proposed", None) and by != "researcher") or (
+        status == "overruled" and by == "code"
+    ):
+        return None
+    about = _RECORD_WORDS.get(str(d.get("record_kind")), "{s}").format(s=d.get("subject"))
+    value = d.get("value")
+    said = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    line = f"{about}: {said}" + (f", because {d['reason']}" if d.get("reason") else "")
+    if status == "overruled":
+        line += f" (overruled by {d.get('overruled_by')})"
+    elif status == "standing":
+        line += " (stands on the agent's reason; nobody confirmed it)"
+    return (_who(by), f"{plain(d.get('stage'))}: {line}", d.get("at") or "")
 
 
 def _codes(assessment: Mapping[str, Any]) -> str:
@@ -111,6 +161,8 @@ def claim_opening(row: Mapping[str, Any], verdict: Mapping[str, Any]) -> str:
     reason = (verdict.get("assessment") or {}).get("reason")
     if value in _CLAIM_WITHHELD:
         return f"Claim withheld ({value}){_codes(assessment)}: {reason or NOT_HELD}"
+    if value == "conditional":
+        return f"Claim conditional on an open premise{_codes(assessment)}: {reason or NOT_HELD}"
     if value == "unsupported":
         return f"Claim not supported{_codes(assessment)}."
     if value == "supported":
@@ -325,7 +377,7 @@ class _Builder:
             ]
             answer = ("Answer", _answer(row, verdict, hypothesis, result))
             state = ("Claim", f"{claim} {states}")
-            withheld = row["claim_assessment"].get("value") in _CLAIM_WITHHELD
+            withheld = row["claim_assessment"].get("value") in _REASON_SAID
             more: list[tuple[str, Any]] = []
             outcome = ", ".join(str(c) for c in as_list(row["outcome"]))
             if scale := practical.cover_sentence(result, outcome):
@@ -420,19 +472,36 @@ class _Builder:
             r.add("p", "What the plan expected before the lock:")
             r.add("ul", lines)
 
+    def _order_assumptions(self) -> list[tuple[Any, ...]]:
+        """When each third column was fixed, from the record in force of its tier; a run whose
+        objects carry no record reads the snapshot's timeline. The claim's own columns are left
+        out: a tier is placed against the exposure, never against itself."""
+        own = claim_columns(self.objects)
+        records = decision_records(self.objects)
+        if records:
+            found = [
+                (r.subject, r.value, r.by, r.status)
+                for subject in sorted({r.subject for r in of_kind(records, COLUMN_TIME)})
+                if (r := in_force(records, COLUMN_TIME, subject)) is not None
+            ]
+        else:
+            timeline = as_dict(as_dict(get(self.objects, SNAPSHOT).get("timeline")).get("columns"))
+            found = [
+                (column, item.get("value"), item.get("source"), item.get("status"))
+                for column, item in sorted(timeline.items())
+            ]
+        return [
+            (
+                f"{column} was measured {_WHEN_WORDS.get(str(value), plain(value))}",
+                _who(by),
+                plain(status),
+            )
+            for column, value, by, status in found
+            if value in _WHEN_WORDS and column not in own
+        ]
+
     def _assumptions(self) -> list[tuple[Any, ...]]:
-        rows: list[tuple[Any, ...]] = []
-        timeline = as_dict(as_dict(get(self.objects, SNAPSHOT).get("timeline")).get("columns"))
-        for column, item in sorted(timeline.items()):
-            if item.get("value"):
-                rows.append(
-                    (
-                        f"{column} was measured "
-                        f"{_WHEN_WORDS.get(str(item.get('value')), plain(item.get('value')))}",
-                        _who(item.get("source")),
-                        plain(item.get("status")),
-                    )
-                )
+        rows: list[tuple[Any, ...]] = self._order_assumptions()
         for d in self.pkg.get("decisions") or []:
             if d["kind"] == "adjusted_on_agent_reason":
                 rows.append((d["detail"], "agent", "not confirmed"))
@@ -619,7 +688,7 @@ class _Builder:
             r.add("p", f"{hid}: {claim_opening(row, verdict)}")
             if (
                 assessment.get("reason")
-                and row["claim_assessment"].get("value") not in _CLAIM_WITHHELD
+                and row["claim_assessment"].get("value") not in _REASON_SAID
             ):
                 r.add("p", f"Why: {assessment['reason']}")
         for hid, entry in as_dict(self.bundle.get("grade")).items():
@@ -936,9 +1005,15 @@ class _Builder:
 
     def _decided(self) -> list[tuple[Any, ...]]:
         rows: list[tuple[Any, ...]] = []
+        unbacked = 0
         for d in self.pkg.get("decisions") or []:
             kind = d["kind"]
-            if kind == "timing_answer":
+            if kind == "record":
+                if row := _record_row(d):
+                    rows.append(row)
+                else:
+                    unbacked += 1
+            elif kind == "timing_answer":
                 rows.append((_who(d["by"]), f"Said when a column was measured: {d['detail']}", ""))
             elif kind == "adjusted_on_agent_reason":
                 rows.append(
@@ -981,6 +1056,15 @@ class _Builder:
                     f"{plain(a.get('stage') or 'stage')}: {asked} "
                     f"Answer: {said or 'no words recorded'}",
                     a.get("at") or "",
+                )
+            )
+        if unbacked:
+            rows.append(
+                (
+                    "code and model",
+                    f"{unbacked} more readings nobody stands behind yet (a rule's default or a "
+                    "one-shot model reading); the manifest lists each",
+                    "",
                 )
             )
         return rows

@@ -19,7 +19,7 @@ from logos_contract.artifacts import InfoTier, Signal, SignalKind, SignalRefs, S
 from pydantic import BaseModel, Field, ValidationError
 
 from ..agent import AgentLimits, Finish, Tool, _emit_quietly, run_agent
-from ..context import RunContext, RunInterrupted
+from ..context import AskOption, RunContext, RunInterrupted
 from ..framing import frame, nonce_for
 from ..redact import scrub
 from ..spec import SpecError
@@ -95,6 +95,15 @@ class HarnessTool:
     #: agent: the question is queued as if the researcher were away, the agent goes on, and once
     #: the researcher approves, the harness runs the call with the arguments it was made with.
     answer_later: bool = False
+    #: The options of the question that approves a call, in place of approve and reject, built
+    #: from the arguments when the question is put; ``None`` keeps approve and reject. The list
+    #: holds ``approve``, which alone runs the call; another option refuses it as a reject does,
+    #: with its label as the researcher's words when they typed none.
+    options: Callable[[Any], Sequence[AskOption] | None] | None = None
+    #: Runs when the researcher answers that question with an option of ``options`` other than
+    #: approve, with the context, the arguments and the option's id, so code records what the
+    #: answer settles; what it returns joins the refusal the agent reads.
+    on_option: Callable[[Any, Any, str], dict[str, Any] | None] | None = None
 
 
 class Repaired(BaseModel):
@@ -331,6 +340,7 @@ def _wrapped(
         plain = args.model_dump(mode="json") if isinstance(args, BaseModel) else dict(args)
         hint = ht.hint(args) if ht.hint is not None else None
         text = ht.describe(args) if ht.describe is not None else None
+        offered = list(ht.options(args) or []) if ht.options is not None else []
         present = pipeline.policy.presence is Presence.present
         queue = current_questions() if ht.answer_later and present else None
         # the entries this call makes are its own, whatever other call records beside it; a call
@@ -352,6 +362,7 @@ def _wrapped(
                     if queue is not None
                     else None
                 ),
+                options=offered or None,
             )
         finally:
             entry_owner.reset(owning)
@@ -384,7 +395,12 @@ def _wrapped(
         # refused before the tool ran (a guard, a refusal by the researcher): the agent and the
         # agent.tool event read a failed call, as for a refusal the tool returns itself
         reason = reason or "refused"
-        return {"error": reason, "outcome": outcome.value, "reason": reason}
+        chosen = mine[-1].chosen if mine else ""
+        told: dict[str, Any] = {}
+        if ht.on_option is not None and chosen in {o.id for o in offered} - {APPROVE}:
+            # the researcher's pick settles something only code records
+            told = await asyncio.to_thread(ht.on_option, ctx, args, chosen) or {}
+        return {**told, "error": reason, "outcome": outcome.value, "reason": reason}
 
     shown = ht.schema(ws) if ht.schema is not None and ws is not None else ht.tool.parameters
     return replace(ht.tool, run=run, parameters=shown)

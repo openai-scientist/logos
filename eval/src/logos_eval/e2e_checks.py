@@ -555,13 +555,13 @@ def replayed_verdicts(
     plan: AnalysisPlan, bundle: EvidenceBundle, snapshot: DatasetSnapshot
 ) -> list[dict[str, Any]]:
     """The main verdicts as the stage writes them: the judge on the saved plan and results, then
-    the next step changed by the flags of the bundle and by a requirement of an earlier stage
-    that failed, read from the saved snapshot, then the claim of a ``supported`` or
-    ``equivalent`` verdict withheld (the verdict stays) when a fork of unconfirmed timing, judged
-    again from the saved robustness results, reaches another verdict. The sentence on the
+    the next step settled by the stage's one claim rule over the flags of the bundle, a
+    requirement of an earlier stage that failed (read from the saved snapshot) and the forks of
+    unconfirmed timing judged again from the saved robustness results. The sentence on the
     comparison adjustment sets (``adjustment_note``: one that places the effect elsewhere against
     the margin, else one that only moves the estimate, else None) is written again from the saved
     results, so a bundle judged by another comparison rule differs here."""
+    from logos_execution.report.assessment import second_path_differs, second_path_unproven
     from logos_execution.report.claims import failed_musts
     from logos_execution.report.judge import (
         adjustment_flip_note,
@@ -569,9 +569,7 @@ def replayed_verdicts(
         fork_verdict,
         judge,
         main_adjustment,
-        next_step_after_failed_musts,
-        next_step_after_flags,
-        withhold_for_timing,
+        settle_next_step,
     )
 
     results = {r.get("experiment_id"): r for r in bundle.confirmatory_results}
@@ -594,16 +592,17 @@ def replayed_verdicts(
         hypothesis = next(h for h in plan.hypotheses if h["id"] == verdict["hypothesis_id"])
         failed = failed_musts(snapshot, hypothesis)
 
-        def settle(verdict: dict[str, Any] = verdict, saved: dict[str, Any] = saved) -> None:
-            flagged = {**verdict, "flags": saved.get("flags") or []}
-            next_step_after_flags(flagged)
-            verdict.update({k: v for k, v in flagged.items() if k != "flags"})
-
-        settle()
-        next_step_after_failed_musts(verdict, failed)
-        if withhold_for_timing(plan, verdict, forks):
-            settle()
-            next_step_after_failed_musts(verdict, failed)
+        result = results.get(verdict["experiment_id"])
+        flagged = {**verdict, "flags": saved.get("flags") or []}
+        settle_next_step(
+            plan,
+            flagged,
+            forks,
+            failed,
+            unproven=second_path_unproven(result),
+            differs=second_path_differs(result),
+        )
+        verdict.update({k: v for k, v in flagged.items() if k != "flags"})
     # a robustness entry may carry the id of a main program (a description of it): the
     # program's own result is the one the judge reads
     every = {**{r.get("experiment_id"): r for r in bundle.robustness}, **results}

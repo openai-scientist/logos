@@ -49,7 +49,7 @@ from logos_experiment_design.tools.estimands import (
 )
 from logos_experiment_design.tools.program import constant_covariate_problems
 from logos_experiment_design.tools.protocol import protocol_problems
-from logos_experiment_design.workbench import choices, state
+from logos_experiment_design.workbench import choices, outlook, state
 from logos_experiment_design.workspace import (
     DIRECTIONS,
     diagnosis_alpha,
@@ -809,19 +809,14 @@ def build_hypothesis(
     # ``placed``: the columns the researcher placed before the exposure in the timing question
     base = [*covariates.default_of(ws, hid), *placed]
     covs = list(dict.fromkeys([*base, *_rivals(ws, h, exposure, outcome)]))
-    if h["claim_type"] == "causal":
-        covs = list(
-            dict.fromkeys(
-                [
-                    *covs,
-                    *(
-                        n
-                        for n in confounders_of(h)
-                        if n in variables_of(ws) and not barred_reason(ws, hid, n, outcome)
-                    ),
-                ]
-            )
-        )
+    # the hypothesis agent's confounders are premises with a reason for every claim type; one
+    # whose order nobody confirmed enters on that reason (``agent_orders``)
+    named = [
+        n
+        for n in confounders_of(h)
+        if n in variables_of(ws) and not barred_reason(ws, hid, n, outcome)
+    ]
+    covs = list(dict.fromkeys([*covs, *named]))
     chosen_set = (ws.get(state.ADJUSTMENT) or {}).get(hid)
     if chosen_set is not None:
         left_out = [c for c in covs if c not in chosen_set["covariates"]]
@@ -916,6 +911,10 @@ def build_hypothesis(
             # hangs on an order nobody confirmed is known before the lock, not after the unseal
             for column in timing.unconfirmed_columns(ws, hid)[:MOST_TRIED_BY_CODE]:
                 try_adjustment(ctx, ws, hid, [*row["covariates"], column], "code")
+            # the comparisons the plan holds, on the exploration rows: the foreseen claim of the
+            # plan states the estimate under each
+            for columns in outlook.needed(ws, hid):
+                try_adjustment(ctx, ws, hid, columns, "code")
         if (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi") is not None:
             # the power is measured for the design that is locked, not after every answer; a
             # design this stage run measured already keeps its power

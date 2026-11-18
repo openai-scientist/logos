@@ -1,126 +1,257 @@
 """What the plan as it stands is likely to conclude, read before the lock from the answers on the
-exploration rows: the first answer of the planned design and each design tried beside it, each held
-against the direction and the margin of the hypothesis.
+exploration rows.
 
-It is foresight, not a test: no confirmation row is read, and nothing here decides a verdict. It
-says two things while the plan can still change. One, that the planned design's interval lies
-wholly inside the margin, so the result will read as smaller than what matters. Two, that the
-planned design and a design that differs by a column give different readings while nobody confirmed
-the order of that column: the confirmation rows are read once, and a plan that is going to leave
-the question open spends them for nothing. It also states the form of an exposure with an order
-(per step over every level, or two levels and only their rows) with the rows the test reads and the
-sentence the result will be able to say, and, once the power is measured, a power below the plan's
-minimum with what would raise it. The agent and the researcher read the same sentences."""
+It is foresight, not a test: no confirmation row is read, and nothing here decides a verdict or
+chooses a design. It states the foreseen claim of the plan as built, by the claim function that
+judges the result after the unseal (``logos_analysis.verdict.judge_claim``), with the premises it
+rests on and the estimate under each comparison the plan already holds. It also states the form of
+an exposure with an order (per step over every level, or two levels and only their rows) with the
+rows the test reads and the sentence the result will be able to say, and, once the power is
+measured, a power below the plan's minimum with what would raise it. The agent and the researcher
+read the same sentences."""
 
 from __future__ import annotations
 
+import math
+from statistics import NormalDist
 from typing import Any
 
+from logos_analysis.verdict import (
+    CONFIRMED,
+    OPEN,
+    STANDING,
+    direction_of,
+    judge_claim,
+    verdict_at_alpha,
+)
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import programs
-from logos_experiment_design.timing import unconfirmed_columns
+from logos_experiment_design import timing as order
+from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.workbench import state
 from logos_experiment_design.workspace import (
     agent_orders,
+    diagnosis_alpha,
     limits_of,
     mapping,
     population_choice,
+    split_of,
     variables_of,
 )
 
-BEYOND, INSIDE, AGAINST, UNCLEAR = "beyond", "inside", "against", "unclear"
-_WORDS = {
-    BEYOND: "the predicted effect",
-    INSIDE: "an effect smaller than what matters",
-    AGAINST: "an effect opposite to the prediction",
-    UNCLEAR: "no clear answer",
-}
-
-
-def reading(answer: dict[str, Any], rule: dict[str, Any]) -> str | None:
-    """Where the interval of an exploration answer lies against the rule of the hypothesis:
-    wholly beyond the margin on the predicted side (``beyond``), wholly inside the margin
-    (``inside``), wholly beyond it on the other side (``against``), or across it (``unclear``).
-    With no margin the line is zero and nothing is ``inside``. A prediction of no effect reads
-    ``beyond`` when the interval is inside the margin. None for an answer with no estimate."""
-    if "estimate" not in answer:
-        return None
-    low, high = answer["ci_low"], answer["ci_high"]
-    margin = rule.get("sesoi") or 0.0
-    direction = str(rule.get("direction") or "").replace(" ", "")
-    within = margin > 0 and -margin < low and high < margin
-    if direction == "≈0":
-        return BEYOND if within else AGAINST if low > margin or high < -margin else UNCLEAR
-    if within:
-        return INSIDE
-    sign = -1 if direction == "<0" else 1
-    near, far = sorted((sign * low, sign * high))
-    if near > margin:
-        return BEYOND
-    return AGAINST if far < -margin else UNCLEAR
-
-
-def _moved(planned: list[str], tried: list[str]) -> list[str]:
-    """The columns by which a tried adjustment differs from the planned one."""
-    return sorted(set(planned) ^ set(tried))
-
 
 def outlook(ws: Workspace, hid: str) -> dict[str, Any] | None:
-    """The outlook of ``hid``: the reading of the planned design, the designs tried beside it
-    whose reading is another one, with the columns they move and whether anyone confirmed the
-    order of those columns, and the sentences that say it. None when the planned design has no
-    answer on the exploration rows."""
+    """The outlook of ``hid``: the foreseen claim of the plan as built (``foresee``) and the
+    sentences that say it. None when the planned design has no answer on the exploration rows."""
     answer = (ws.get(state.FIRST_ANSWERS) or {}).get(hid) or {}
-    rule = mapping(ws, "decision_rules").get(hid) or {}
-    planned = reading(answer, rule)
-    if planned is None:
+    if "estimate" not in answer:
         return None
-    covariates = list((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
-    open_order = set(unconfirmed_columns(ws, hid)) | set(agent_orders(ws, hid))
-    differing = []
-    for tried in (ws.get(state.TRIED) or {}).get(hid) or []:
-        other = reading(tried, rule)
-        moved = _moved(covariates, tried["covariates"])
-        if other in (None, UNCLEAR, planned) or planned == UNCLEAR or not moved:
-            continue
-        differing.append(
-            {
-                "covariates": tried["covariates"],
-                "moves": moved,
-                "reading": other,
-                "estimate": tried["estimate"],
-                "order_unconfirmed": sorted(open_order.intersection(moved)),
-            }
-        )
-    lines = []
-    if planned == INSIDE:
-        lines.append(
-            f"{hid}: on the exploration rows the planned design's whole interval lies inside the "
-            f"margin of {rule['sesoi']:.4g}. If the confirmation rows agree, the result will read "
-            "as smaller than what matters, whether or not it differs from zero. The margin is the "
-            "researcher's: it can change before the lock if an effect of this size would matter."
-        )
-    for other in differing:
-        what = ", ".join(other["covariates"]) or "nothing"
-        text = (
-            f"{hid}: on the exploration rows the planned design shows {_WORDS[planned]} "
-            f"({answer['estimate']:.4g}) and the same design adjusting for {what} shows "
-            f"{_WORDS[other['reading']]} ({other['estimate']:.4g}). The two answer the question "
-            f"differently, and they differ by {', '.join(other['moves'])}."
-        )
-        if other["order_unconfirmed"]:
-            text += (
-                f" Nobody confirmed whether {', '.join(other['order_unconfirmed'])} came before "
-                "the exposure, so if the confirmation rows agree the result will not settle the "
-                "question and the test is spent. What can settle it before the lock: the "
-                "researcher placing the column, a plan that states which order it assumes and "
-                "why, or a claim that asks only what both designs can answer."
-            )
-        lines.append(text)
+    claim = foresee(ws, hid)
     program = mapping(ws, "programs").get(hid) or {}
+    lines = [claim["line"]] if claim else []
     lines += [line for line in (form_line(ws, hid, program, answer), power_line(ws, hid)) if line]
-    return {"planned": planned, "differing": differing, "lines": lines}
+    return {
+        **({"claim": {k: v for k, v in claim.items() if k != "line"}} if claim else {}),
+        "lines": lines,
+    }
+
+
+# -- the foreseen claim of the plan ---------------------------------------------------------------
+
+_Z95, _Z90 = NormalDist().inv_cdf(0.975), NormalDist().inv_cdf(0.95)
+
+
+def answer_of(ws: Workspace, hid: str, columns: list[str]) -> dict[str, Any] | None:
+    """The answer on the exploration rows of the design of ``hid`` that adjusts for ``columns``:
+    the first answer for the plan's own set, else the tried design with that set; None when no
+    such design was computed."""
+    planned = (mapping(ws, "programs").get(hid) or {}).get("covariates") or []
+    if set(columns) == set(planned):
+        return (ws.get(state.FIRST_ANSWERS) or {}).get(hid)
+    return next(
+        (
+            entry
+            for entry in (ws.get(state.TRIED) or {}).get(hid) or []
+            if set(entry["covariates"]) == set(columns)
+        ),
+        None,
+    )
+
+
+def needed(ws: Workspace, hid: str) -> list[list[str]]:
+    """The adjustment sets of the timing comparisons the plan of ``hid`` holds that have no
+    answer on the exploration rows yet."""
+    found: list[list[str]] = []
+    for fork in order.timing_forks(ws, hid):
+        wanted = list(fork["program"].covariates)
+        if answer_of(ws, hid, wanted) is None and all(set(wanted) != set(f) for f in found):
+            found.append(wanted)
+    return found
+
+
+def projected(ws: Workspace, answer: dict[str, Any]) -> dict[str, Any] | None:
+    """The estimate the confirmation rows would give if they gave the same value as the
+    exploration rows: the value of ``answer`` with the standard error its interval implies,
+    narrowed to the number of confirmation rows; the intervals and the p value the judge reads
+    follow from them on the normal distribution. None without an estimate."""
+    if "estimate" not in answer:
+        return None
+    se = (answer["ci_high"] - answer["ci_low"]) / (2 * _Z95)
+    if not se > 0:
+        return None
+    rows = (split_of(ws).get("sizes") or {}).get("confirmation")
+    if rows and answer.get("n_used"):
+        se *= math.sqrt(answer["n_used"] / rows)
+    value = answer["estimate"]
+    return {
+        "metric": answer.get("metric"),
+        "value": value,
+        "se": se,
+        "ci_low": value - _Z95 * se,
+        "ci_high": value + _Z95 * se,
+        "ci90_low": value - _Z90 * se,
+        "ci90_high": value + _Z90 * se,
+        "p_value": 2 * (1 - NormalDist().cdf(abs(value) / se)),
+    }
+
+
+def likely_verdict(ws: Workspace, hid: str, answer: dict[str, Any] | None) -> str | None:
+    """The verdict the interpretation table of ``hid`` would give the projected estimate of
+    ``answer`` at the level of the worst Holm step: the judge's own rule on the exploration
+    estimate. None without an estimate or a decision rule."""
+    rule = mapping(ws, "decision_rules").get(hid)
+    found = projected(ws, answer) if answer else None
+    if rule is None or found is None:
+        return None
+    table = interpretation(hid, rule, rule.get("label") or "exploratory")
+    return verdict_at_alpha(found, table, {**rule, "alpha": diagnosis_alpha(ws, hid)})
+
+
+def premises_of(ws: Workspace, hid: str) -> dict[str, str]:
+    """The state of the order of each column a comparison of ``hid`` moves: ``confirmed`` for a
+    researcher's answer, ``standing`` for an order an agent stated with a reason that nobody
+    contradicted, ``open`` otherwise."""
+    from logos_experiment_design.tools.dag import order_is_open  # noqa: PLC0415
+
+    found = {c: STANDING for c in agent_orders(ws, hid) if order_is_open(ws, hid, c)}
+    found.update({c: CONFIRMED for c in order.words_of(ws, hid)})
+    for fork in order.timing_forks(ws, hid):
+        for column in _moved_by(ws, hid, fork):
+            found.setdefault(column, OPEN)
+    return found
+
+
+def _moved_by(ws: Workspace, hid: str, fork: dict[str, Any]) -> list[str]:
+    """The columns a timing comparison of ``hid`` moves."""
+    if fork.get("column"):
+        return [fork["column"]]
+    planned = set((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
+    return [c for c in fork["program"].covariates if c not in planned]
+
+
+def _needs_margin(rule: dict[str, Any]) -> bool:
+    """Whether the claim is wrong when the effect is smaller than the margin, as the claim
+    assessment reads it: it predicts a sign and the plan set a margin."""
+    return direction_of(rule) in (">0", "<0") and rule.get("sesoi") is not None
+
+
+def claim_of(
+    hid: str,
+    verdict: str,
+    comparisons: list[dict[str, Any]],
+    premises: dict[str, str],
+    rule: dict[str, Any],
+    program: dict[str, Any],
+    *,
+    once: bool = False,
+) -> dict[str, Any]:
+    """The claim the plan of ``hid`` would be allowed, by ``judge_claim``, when its design reads
+    ``verdict`` and each timing comparison its own verdict: the foreseen claim, read before the
+    lock from the projected exploration answers. ``once`` says no second computation covers the
+    family, so the claim stays computed once."""
+    table = interpretation(hid, rule, rule.get("label") or "exploratory")
+    return judge_claim(
+        verdict,
+        comparisons=comparisons,
+        premises=premises,
+        needs_margin=_needs_margin(rule),
+        unproven="no second computation covers its family" if once else None,
+        planned_step=next((r["next_step"] for r in table if r["verdict"] == verdict), ""),
+        premise="the plan as built",
+        experiment_id=program.get("experiment_id"),
+        exposure=list(program.get("exposure") or []),
+    )
+
+
+def foresee(ws: Workspace, hid: str) -> dict[str, Any] | None:
+    """The foreseen claim of the plan of ``hid`` as built, by the claim function that judges the
+    result after the unseal (``judge_claim``), applied to the projected exploration answers: the
+    plan's own design and each timing comparison the plan holds, with the state of each premise
+    those comparisons move. A family no second computation covers reads as computed once. It
+    states the claim and what it rests on; it chooses nothing. None when the plan's design has no
+    answer on the exploration rows. Prediction, not a test: no confirmation row is read."""
+    from logos_experiment_design.workbench.families import (  # noqa: PLC0415
+        COMPUTED_ONCE,
+        second_path_of,
+    )
+
+    program = mapping(ws, "programs").get(hid) or {}
+    rule = mapping(ws, "decision_rules").get(hid) or {}
+    columns = list(program.get("covariates") or [])
+    answer = answer_of(ws, hid, columns)
+    verdict = likely_verdict(ws, hid, answer)
+    if answer is None or verdict is None:
+        return None
+    comparisons, read = [], []
+    for fork in order.timing_forks(ws, hid):
+        other = answer_of(ws, hid, list(fork["program"].covariates))
+        word = likely_verdict(ws, hid, other)
+        entry = {
+            "columns": _moved_by(ws, hid, fork),
+            "premise": fork["change"],
+            "experiment_id": fork["program"].experiment_id,
+            **({"estimate": other["estimate"]} if other and "estimate" in other else {}),
+        }
+        comparisons.append({**entry, "verdict": word or "not_computed"})
+        if word is not None:
+            read.append({**entry, "verdict": word})
+    once = second_path_of(program.get("family") or "") == COMPUTED_ONCE
+    found = claim_of(hid, verdict, read, premises_of(ws, hid), rule, program, once=once)
+    return {
+        "covariates": columns,
+        "estimate": answer.get("estimate"),
+        "verdict": verdict,
+        "comparisons": comparisons,
+        **{k: found[k] for k in ("value", "codes", "reason", "next_step") if k in found},
+        **({"conditional": found["conditional"]} if found.get("conditional") else {}),
+        **({"assumes": found["assumes"]} if found.get("assumes") else {}),
+        "line": _claim_line(hid, columns, answer, verdict, found, comparisons),
+    }
+
+
+def _claim_line(
+    hid: str,
+    columns: list[str],
+    answer: dict[str, Any],
+    verdict: str,
+    found: dict[str, Any],
+    comparisons: list[dict[str, Any]],
+) -> str:
+    adjusts = f"adjusting for {', '.join(columns)}" if columns else "adjusting for nothing"
+    line = (
+        f"{hid}, the plan as built ({adjusts}): first answer on the exploration rows "
+        f"{answer['estimate']:.4g} (interval {answer['ci_low']:.4g} to {answer['ci_high']:.4g}). "
+        f"If the confirmation rows agree, the test likely reads {verdict} and the claim is likely "
+        f"{found['value']}: {found['reason']}."
+    )
+    shown = [
+        f"{c['premise'].removeprefix('Comparison added by code: ').rstrip('.')}: "
+        f"{c['estimate']:.4g} ({c['verdict']})"
+        for c in comparisons
+        if "estimate" in c
+    ]
+    return f"{line} Under the comparisons the plan holds: {'; '.join(shown)}." if shown else line
 
 
 def _pair_of(ws: Workspace, program: dict[str, Any]) -> tuple[str, str] | None:

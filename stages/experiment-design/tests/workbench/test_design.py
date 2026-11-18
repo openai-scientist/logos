@@ -103,6 +103,25 @@ def test_the_first_answer_is_labelled_exploration_and_has_no_p_value(tmp_path):
         assert 0 < answer["n_used"] <= answer["n_rows"]
 
 
+def test_a_plan_whose_adjustment_changed_carries_the_foreseen_claim_of_its_new_design(tmp_path):
+    from logos_experiment_design.tools.family import SetArgs, _set
+
+    ctx, ws, _ = _built(tmp_path)
+    hid = next(h for h, p in ws.get("programs").items() if p["covariates"])
+    with bound_workspace(ws):
+        before = assemble(ws)
+        _set(ctx, SetArgs(hypothesis_id=hid, covariates=[], reason="x" * 30))
+        after = assemble(ws)
+
+    def claim(plan):
+        found = next(h for h in plan.hypotheses if h["id"] == hid)
+        return found["outlook"]["claim"]
+
+    assert claim(after)["covariates"] == [] and claim(after)["value"]
+    # positive control: the plan before the change foresaw the claim of its own design
+    assert claim(before)["covariates"] != []
+
+
 def test_the_first_answer_job_names_no_part_but_the_exploration_split(tmp_path):
     ctx, ws, _ = _built(tmp_path)
     jobs = [j for j in ctx.sent if j.table.calls[0].op == "estimate"]

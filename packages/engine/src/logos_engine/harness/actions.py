@@ -292,6 +292,7 @@ class ActionPipeline:
         later: bool = False,
         on_queued: Callable[[InboxItem], None] | None = None,
         answer: Answer | None = None,
+        options: Sequence[AskOption] | None = None,
     ) -> Outcome:
         """Guards first: a refusal is logged and ``run`` is not called. Then by level: ``auto``
         runs; ``do_then_review`` runs and adds a review item; ``must_ask`` asks the present
@@ -302,7 +303,9 @@ class ActionPipeline:
         ``later`` queues the question of a ``must_ask`` call as if the researcher were away, so
         the agent goes on; ``on_queued`` gets the inbox item of a queued question. ``answer`` is
         the researcher's answer to such a question, given later: the call is not asked again and
-        runs only when the answer approves it."""
+        runs only when the answer approves it. ``options`` replace approve and reject in the
+        question put now; they hold ``approve``, and another pick refuses the call with its label
+        as the researcher's words when they typed none."""
         level = effective_level(action, self._policy, self._stage_key, hint)
         note = floor_note(action, self._policy)
         proposal = text or describe(action, args)
@@ -353,15 +356,15 @@ class ActionPipeline:
             try:
                 header = self._header(action)
                 question = self._question(action, args, text, asking=True, notes=notes)
-                options = FRAMED_OPTIONS if header else _OPTIONS
+                shown = list(options or (FRAMED_OPTIONS if header else _OPTIONS))
                 if header and self._reword is not None:
-                    worded, options = await self._reword(question, options, header)
+                    worded, shown = await self._reword(question, shown, header)
                     if worded != question:
                         self._reworded[action.name] = question
                     question = worded
                 answer = await self._ctx.ask_async(
                     question,
-                    options,
+                    shown,
                     APPROVE,
                     self._why_asked(action),
                     counted=False,
@@ -370,7 +373,11 @@ class ActionPipeline:
             finally:
                 _pipeline_asking.reset(asking)
             if answer.option_id != APPROVE:
-                return self._not_approved(action, level, args, actor, proposal, answer)
+                if options and not answer.text.strip():
+                    # a pick of the call's own options speaks in its label
+                    label = next((o.label for o in shown if o.id == answer.option_id), "")
+                    answer = answer.model_copy(update={"text": label})
+                return self._not_approved(action, level, args, actor, proposal, answer, shown)
             return await self._run(
                 action, level, args, actor, run, blocks, text, proposal, note, answer
             )
@@ -384,6 +391,7 @@ class ActionPipeline:
         actor: Actor,
         proposal: str,
         answer: Answer,
+        shown: Sequence[AskOption] = _OPTIONS,
     ) -> Outcome:
         typed = answer.text.strip()
         reason = (
@@ -401,7 +409,7 @@ class ActionPipeline:
             reason,
             typed,
             proposal=proposal,
-            options=_OPTIONS,
+            options=shown,
             chosen=answer.option_id,
             answered_by=answer.by,
         )

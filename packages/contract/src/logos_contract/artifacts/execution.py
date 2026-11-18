@@ -19,6 +19,8 @@ __all__ = [
     "AssessmentCode",
     "AssessmentValue",
     "ClaimAssessment",
+    "ConditionalAnswer",
+    "PremiseAnswer",
     "ExecutionState",
     "ExecutionStatus",
     "Flag",
@@ -56,7 +58,9 @@ class ExecutionStatus(ContractModel):
     reason: str | None = None
 
 
-AssessmentValue = Literal["supported", "unsupported", "inconclusive", "invalid"]
+#: ``conditional`` (``assessment/4``): the answer turns on a premise nobody gave a reason for,
+#: and ``ClaimAssessment.conditional`` holds the answer under each reading of it.
+AssessmentValue = Literal["supported", "unsupported", "inconclusive", "invalid", "conditional"]
 #: The sub-codes of an assessment. The first code of ``ClaimAssessment.codes`` says why the value
 #: is what it is (``blind_end``, ``control_failed`` or a broken validity condition such as
 #: ``timing`` for ``invalid``; ``not_computed``, ``trivial`` or ``inconclusive`` for
@@ -79,6 +83,27 @@ AssessmentCode = Literal[
 ]
 
 
+class PremiseAnswer(ContractModel):
+    """One locked answer of a conditional claim: the premise it holds under, the design that
+    holds it, its verdict and the claim that verdict allows."""
+
+    premise: str
+    experiment_id: str | None = None
+    verdict: str
+    claim: str
+
+
+class ConditionalAnswer(ContractModel):
+    """The answers of a claim that turns on premises nobody gave a reason for, and the question
+    that selects between them: ``columns`` are the columns whose order with the exposure is open,
+    ``owner`` answers it."""
+
+    answers: list[PremiseAnswer]
+    question: str
+    columns: list[str]
+    owner: Literal["researcher"] = "researcher"
+
+
 class ClaimAssessment(ContractModel):
     """Layer 3 of one claim (``claim_key``, ``claim_scope``): a pure function of the earlier
     layers and the locked rule table that ``rule_id`` names."""
@@ -86,4 +111,9 @@ class ClaimAssessment(ContractModel):
     value: AssessmentValue
     codes: list[AssessmentCode | Flag] = []
     reason: str
-    rule_id: Literal["assessment/1", "assessment/2", "assessment/3"] = "assessment/1"
+    rule_id: Literal["assessment/1", "assessment/2", "assessment/3", "assessment/4"] = (
+        "assessment/1"
+    )
+    #: For a ``conditional`` value: the answers locked before the unseal, each under the premise it
+    #: holds, and the question that selects between them with its owner.
+    conditional: ConditionalAnswer | None = None

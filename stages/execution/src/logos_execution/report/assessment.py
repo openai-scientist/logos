@@ -13,6 +13,7 @@ import typing
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from logos_analysis.verdict import judge_claim
 from logos_contract.artifacts import AssessmentCode
 from logos_contract.handoff import AnalysisPlan
 from logos_contract.jobs import NotComputed
@@ -27,11 +28,9 @@ from logos_execution.report.bundle import (
 )
 from logos_execution.report.flags import FLAGS
 from logos_execution.report.headline import headline
-from logos_execution.report.judge import fork_verdict
+from logos_execution.report.judge import claim_inputs, fork_verdict
 from logos_execution.report.rivals import open_words
 
-#: The id of the rule table below; a change of the table is a new id.
-RULE_ID = "assessment/3"
 NOT_POSTED = "not_posted"
 _LIBRARY_CODES = frozenset(typing.get_args(NotComputed))
 #: The codes a broken validity condition may carry.
@@ -98,14 +97,6 @@ def grade_flags(flags: Sequence[str]) -> list[str]:
     return [f for f in flags if (entry := FLAGS.get(f)) is None or entry.points > 0]
 
 
-_VERDICT_READING = {
-    "contradicted": "the effect lies beyond the margin on the other side than predicted",
-    "equivalent": "the effect lies inside the margin, so the predicted effect is not there",
-    "trivial": "the effect differs from zero but stays inside the margin",
-    "inconclusive": "the data do not settle where the effect lies against the margin",
-}
-
-
 def second_path_unproven(result: Mapping[str, Any] | None) -> str | None:
     """The reason the second computation of a main result with an estimate did not run; None when
     it ran (``equal`` or ``differs``) or the result has no estimate. A result that carries no
@@ -147,6 +138,7 @@ def assess(
     unproven: str | None = None,
     differs: str | None = None,
     needs_margin: bool = False,
+    claim: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Layer 3 of the claim of one main program, as ``ClaimAssessment`` holds it.
 
@@ -159,89 +151,37 @@ def assess(
     computation of the estimate did not run (None when it ran); ``differs`` is the reason of a
     second computation that gave another number (None when the two agree); ``needs_margin`` says
     that the claim predicts a sign and the plan set the margin that matters, so the claim is wrong
-    when the effect is smaller than that margin.
+    when the effect is smaller than that margin; ``claim`` is what ``report.judge.claim_inputs``
+    reads of the plan and the fork verdicts: the comparisons that move a column of unconfirmed
+    timing and the state of each column's order.
 
-    The rule table, read top-down, the first row that holds:
-
-    1. Layer 1 is ``blind_end`` or ``control_failed``: ``invalid`` with that code.
-    2. A validity condition does not hold: ``invalid`` with the condition's code.
-    3. Layer 1 is ``not_computed``: ``inconclusive:not_computed``, never ``unsupported``.
-    4. The second computation did not run: ``inconclusive:not_computed`` with the reason
-       ``computed once: <why>``; a number that two independent paths have not both produced is not
-       confirmed, whatever the verdict says. The same holds, with the reason ``the two
-       computations differ: <why>``, when the second computation gave another number.
-    5. Layer 2 is ``supported``: ``supported``; each flag that lowers the grade adds its code,
-       ``not_fresh`` adds ``not_fresh`` (the claim adds no confirmatory evidence), and any rival
-       the design does not handle adds ``rivals_open``, with each open rival named in the
-       reason (the claim stays at association). A handled rival does not close another one: an
-       adjustment for two measured causes says nothing of a step on the way or of a cause no
-       column measures.
-    6. Layer 2 is ``trivial`` and the claim needs the margin: ``unsupported`` with the code
-       ``trivial``. The data settle the size, and it is below what the claim says matters.
-    7. Layer 2 is ``contradicted`` or ``equivalent``: ``unsupported``.
-    8. Layer 2 is ``trivial`` (a claim that does not need the margin) or ``inconclusive``:
-       ``inconclusive`` with that word as its code.
-
-    A ``deviated`` program whose claim reaches rows 5 to 8 also carries ``deviated``."""
+    The rule table is ``logos_analysis.verdict.judge_claim``, the one the experiment design stage
+    applies before the lock to state the foreseen claim; this function turns the confirmation
+    results into its inputs. A handled rival does not close another one: an adjustment for two
+    measured causes says nothing of a step on the way or of a cause no column measures."""
     state = status["state"]
-    if state in ("blind_end", "control_failed"):
-        return _assessment("invalid", [state], f"{state}: {status.get('reason')}")
-    for name, reason in (broken or {}).items():
+    for name in broken or {}:
         if name not in _CONDITIONS:
             raise ValueError(f"{name} is not a code of a validity condition")
-        return _assessment("invalid", [name], reason)
-    if state == "not_computed":
-        return _assessment(
-            "inconclusive",
-            ["not_computed"],
-            f"no estimate ({status.get('code')}): {status.get('reason')}; a program that did not "
-            "compute neither supports nor refutes the claim",
-        )
-    if state not in _STANDS:
+    if state not in (*_STANDS, "blind_end", "control_failed", "not_computed"):
         raise ValueError(f"{state} is not a run status")
-    if unproven is not None:
-        return _assessment("inconclusive", ["not_computed"], f"computed once: {unproven}")
-    if differs is not None:
-        return _assessment(
-            "inconclusive", ["not_computed"], f"the two computations differ: {differs}"
-        )
-    if verdict == "supported":
-        value, codes = "supported", grade_flags(flags)
-        parts = ["the verdict is supported"]
-        if codes:
-            parts.append(f"the flags {', '.join(codes)} lower the grade")
-        if not_fresh:
-            codes.append("not_fresh")
-            parts.append(
-                "earlier runs already unsealed this claim on these rows, so this is a second look "
-                "at seen rows: the data agree with the claim, but this run is not a new test of it"
-            )
-        if open_ := [r for r in rivals or () if not r.get("handled")]:
-            codes.append("rivals_open")
-            parts.append(
-                "the design does not tell these rival explanations apart, so the claim does not "
-                f"go beyond an association; open: {'; '.join(open_words(r, evalue) for r in open_)}"
-            )
-    elif verdict == "trivial" and needs_margin:
-        value, codes = "unsupported", ["trivial"]
-        parts = [
-            f"the verdict is trivial: {_VERDICT_READING['trivial']}; the claim is wrong if the "
-            "effect is smaller than the margin that matters, and the data show that it is"
-        ]
-    elif verdict in _VERDICT_READING:
-        value = "unsupported" if verdict in ("contradicted", "equivalent") else "inconclusive"
-        codes = [] if value == "unsupported" else [verdict]
-        parts = [f"the verdict is {verdict}: {_VERDICT_READING[verdict]}"]
-    else:
-        raise ValueError(f"a computed program has no verdict {verdict!r}")
-    if state == "deviated":
-        codes.append("deviated")
-        parts.append(f"a deviation names the program: {status.get('reason')}")
-    return _assessment(value, codes, "; ".join(parts))
-
-
-def _assessment(value: str, codes: list[str], reason: str) -> dict[str, Any]:
-    return {"value": value, "codes": codes, "reason": reason, "rule_id": RULE_ID}
+    found = judge_claim(
+        verdict,
+        **(claim or {}),
+        needs_margin=needs_margin,
+        status=status,
+        broken=broken,
+        unproven=unproven,
+        differs=differs,
+        graded=grade_flags(flags),
+        not_fresh=not_fresh,
+        open_rivals=[open_words(r, evalue) for r in rivals or () if not r.get("handled")],
+    )
+    return {
+        key: found[key]
+        for key in ("value", "codes", "reason", "rule_id", "conditional")
+        if found.get(key) is not None
+    }
 
 
 def with_layers(
@@ -267,13 +207,13 @@ def with_layers(
         status = execution_status(experiment_id, results.get(experiment_id), deviations, blind_end)
         layered = {**verdict, "execution_status": status}
         if (hypothesis := mains.get(experiment_id)) is not None:
-            reason = verdict.get("timing_withheld_reason")
             evalue = (evalues or {}).get(verdict["hypothesis_id"])
             layered["assessment"] = assess(
                 status,
                 verdict["verdict"],
                 flags=verdict.get("flags") or [],
-                broken={"timing": reason} if reason else None,
+                # the fork verdicts are found among ``verdicts`` by their program
+                claim=claim_inputs(plan, verdict, verdicts),
                 not_fresh=bool((verdict.get("not_fresh") or {}).get("earlier_runs")),
                 # the rivals the plan names, each with whether the design handles it
                 rivals=hypothesis.get("rivals") or None,

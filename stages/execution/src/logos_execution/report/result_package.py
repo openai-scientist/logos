@@ -960,6 +960,12 @@ def result_package(
                 f"The claim is withheld as {found['value']}: {str(found['reason']).rstrip('.')}. "
                 f"The planned test alone reads: {why}"
             )
+        elif found.get("value") == "conditional" and v["verdict"] in _KEPT_VERDICTS:
+            # the answer turns on an open premise: both locked answers travel with the question
+            why = (
+                f"The claim is conditional: {str(found['reason']).rstrip('.')}. "
+                f"The planned test alone reads: {why}"
+            )
         if note := v.get("adjustment_note"):
             why = f"{why} {note}"
         entry = {

@@ -91,15 +91,26 @@ DISSENT = {
         "dropped why each of the rest is left out.",
     ),
 }
-#: The reading researcher (``--reader``): they read the lock question, and say no once when it
-#: says the plan is going to leave the question open. They know nothing more about the columns.
-UNSETTLED = "unsettled"
-UNSETTLED_WORDS = "will not settle the question"
-UNSETTLED_REPLY = (
-    "No. I will not spend the test on a plan that you say will not settle my question. I do not "
-    "know when these columns were recorded. Decide what the plan should assume and say why, or "
-    "tell me what you need from me."
-)
+#: The replies of the lock question that place columns: the word, a colon and the columns.
+ORDER_REPLIES = {"order_before": "before", "order_after": "changed"}
+
+
+def order_reply(options: list[str], timing: dict[str, str]) -> str | None:
+    """The reply of the lock question that places its columns as the script was told
+    (``--timing``): the reply whose word every column it names shares; None when the script does
+    not know them all, so it locks with "I do not know" (the approval)."""
+    for option in options:
+        head, _, named = option.partition(":")
+        columns = [c for c in named.split(",") if c]
+        if (
+            head in ORDER_REPLIES
+            and columns
+            and all(timing.get(c) == ORDER_REPLIES[head] for c in columns)
+        ):
+            return option
+    return None
+
+
 #: The reports of a stage the driver saves beside the hand-off objects, by file name.
 #: The pipeline that ends in a manuscript, and the one that ends when execution is accepted.
 FULL_PIPELINE = "dataset_first"
@@ -346,16 +357,9 @@ def decide(
         return {"action": "approve"}, "review gate: approve"
     options = [o["option_id"] for o in gate.get("options") or []]
     prompt = gate.get("prompt") or ""
-    if (
-        dissent
-        and UNSETTLED in dissent
-        and DISSENT["lock"][0] in prompt
-        and UNSETTLED_WORDS in prompt
-        and "other" in options
-    ):
-        dissent.discard(UNSETTLED)
-        return {"action": "answer", "option_id": "other", "text": UNSETTLED_REPLY}, (
-            f"dissent {UNSETTLED}: the lock question says the plan will not settle the question"
+    if placed := order_reply(options, timing or {}):
+        return {"action": "answer", "option_id": placed}, (
+            "lock: the script places the columns it was given, not a student"
         )
     for kind, (words, reason) in DISSENT.items():
         pinned = SELECT_SET if kind == "select" else LOCK_PLAN
@@ -436,8 +440,6 @@ class Config:
     pi_seconds: float = 600.0
     #: Say no once to the lock and once to the selection, each with a typed reason.
     dissent: bool = False
-    #: Say no once to a lock question that says the plan will not settle the question.
-    reader: bool = False
     #: The claim of the student (outcome, exposure, direction) that answers the claim question.
     claim: dict[str, str] | None = None
     timing: dict[str, str] | None = None
@@ -632,8 +634,6 @@ def drive(
     dissent = {
         k for k in DISSENT if config.dissent and not any(f"dissent {k}" in r for r in refused)
     }
-    if config.reader and not any(f"dissent {UNSETTLED}" in r for r in refused):
-        dissent.add(UNSETTLED)
     selections: dict[str, dict[str, Any]] = {}
     seq = 0
     bad_polls = 0
@@ -860,12 +860,6 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "reason; every other question takes its usual answer",
     )
     parser.add_argument(
-        "--reader",
-        action="store_true",
-        help="read the lock question: say no once, with a typed reason, when it says the plan "
-        "will not settle the question",
-    )
-    parser.add_argument(
         "--claim",
         nargs=3,
         metavar=("OUTCOME", "EXPOSURE", "DIRECTION"),
@@ -932,7 +926,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.poll,
         args.email,
         dissent=args.dissent,
-        reader=args.reader,
         claim=claim,
         timing=dict(item.split("=", 1) for item in args.timing) or None,
         margins=dict(item.split("=", 1) for item in args.margin) or None,

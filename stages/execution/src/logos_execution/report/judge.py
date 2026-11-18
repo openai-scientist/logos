@@ -12,13 +12,21 @@ from collections.abc import Callable, Mapping, Sequence
 from statistics import NormalDist
 from typing import Any
 
+from logos_analysis import verdict as shared
 from logos_analysis.multiplicity import holm_by_group
 from logos_analysis.registry.core import CI_LEVEL
 from logos_analysis.verdict import (
+    CONFIRMED,
+    STANDING,
+    UNCONFIRMED_COLUMN,
+    UNCONFIRMED_SET,
     direction_of,
     facts,
+    judge_claim,
+    margin_place,
     outside_p_value,
     row_index,
+    same_margin_claim,
     sign_fact,
     tost_p_value,
 )
@@ -65,22 +73,10 @@ ADJUSTMENT_DEPENDENT = "adjustment_dependent"
 #: measure the sample size, not whether the answer depends on the adjustment.
 ADJUSTMENT_FLIPS = "adjustment_flips"
 
-#: Where each verdict word places the effect against the margin. Two words with one place make the
-#: same claim about the margin: ``trivial`` (differs from zero) and ``equivalent`` (does not) both
-#: say the effect is smaller than the margin.
-_MARGIN_PLACE = {
-    "supported": "beyond, predicted side",
-    "contradicted": "beyond, other side",
-    "trivial": "inside",
-    "equivalent": "inside",
-    "inconclusive": "crossing",
-}
-
-
-def same_margin_claim(first: str, second: str) -> bool:
-    """Whether two verdict words place the effect at the same place against the margin; a word
-    outside the table only agrees with itself."""
-    return _MARGIN_PLACE.get(first, first) == _MARGIN_PLACE.get(second, second)
+#: Where a verdict word places the effect against the margin (``same_margin_claim``), where an
+#: interval does (``margin_place``) and the claim a verdict allows with its next step
+#: (``judge_claim``) are the rules the experiment design stage applies before the lock to state
+#: the foreseen claim of the plan; they live in ``logos_analysis.verdict``.
 
 
 def both_inside_margin(
@@ -647,34 +643,14 @@ def _set_words(covariates: Sequence[str]) -> str:
     return ", ".join(covariates) if covariates else "no covariates"
 
 
-#: The parts of the line an interval can reach against a margin, and against zero without one.
-_BELOW, _INSIDE, _ABOVE = "below", "inside", "above"
-
-
-def margin_place(estimate: Mapping[str, Any], sesoi: float | None) -> frozenset[str]:
-    """Where the interval of ``estimate`` places the effect: the parts of the line it reaches,
-    below minus the margin, inside the margin and above the margin; without a margin, below and
-    above zero. Two estimates with the same place make the same claim about the margin."""
-    low, high = estimate["ci_low"], estimate["ci_high"]
-    if not sesoi:
-        reached = ((_BELOW, low < 0), (_ABOVE, high > 0))
-    else:
-        reached = (
-            (_BELOW, low < -sesoi),
-            (_INSIDE, low < sesoi and high > -sesoi),
-            (_ABOVE, high > sesoi),
-        )
-    return frozenset(part for part, hit in reached if hit)
-
-
 def _place_words(place: frozenset[str], sesoi: float | None) -> str:
     """A place in words: above, below, inside or across the margin (or zero)."""
     what = f"the margin of {sesoi:.4g}" if sesoi else "zero"
-    if place == {_ABOVE}:
+    if place == {shared.ABOVE}:
         return f"above {what}"
-    if place == {_BELOW}:
+    if place == {shared.BELOW}:
         return f"below minus {what}" if sesoi else "below zero"
-    if place == {_INSIDE}:
+    if place == {shared.INSIDE}:
         return f"inside {what}"
     return f"across {what}"
 
@@ -851,117 +827,82 @@ def verdict_moves(main_verdict: str, comparisons: Sequence[Mapping[str, Any]]) -
     return any(c["verdict"] != "not_computed" and _disagrees(c, main_verdict) for c in comparisons)
 
 
-#: The kind of the comparison fork that adds every unconfirmed impact column to the planned set, and
-#: the kind of the comparison fork that moves one such column (see the experiment design stage).
-UNCONFIRMED_TIMING = "unconfirmed_timing"
-UNCONFIRMED_COLUMN = "unconfirmed_timing_column"
+#: The kind of the comparison fork that adds every unconfirmed impact column to the planned set (see
+#: the experiment design stage); ``UNCONFIRMED_COLUMN`` is the kind of one that moves one column.
+UNCONFIRMED_TIMING = UNCONFIRMED_SET
 
 
-def _timing_columns_moving(
+def claim_inputs(
     plan: AnalysisPlan, verdict: Mapping[str, Any], forks: Sequence[Mapping[str, Any]]
-) -> list[str]:
-    """The columns of unconfirmed timing whose comparison fork computed a verdict other than the
-    verdict of the main program: the fork that adds them all names them in ``timing_unconfirmed``,
-    a fork that moves one column names it in ``column``."""
-    entry = plan.robustness.get(verdict["hypothesis_id"]) or {}
-    found: list[str] = []
+) -> dict[str, Any]:
+    """What ``logos_analysis.verdict.judge_claim`` reads of the locked plan and the fork verdicts
+    for the main verdict ``verdict``: each comparison fork that moves columns of unconfirmed
+    timing, with its verdict, the columns it moves (``timing_unconfirmed`` for the fork that adds
+    them all, ``column`` for one that moves one) and its change as its premise; the state of each
+    column's order (``confirmed`` for a researcher's answer, ``standing`` for the agent's stated
+    order, ``open`` otherwise); the main program and the exposure the question names."""
+    hid = verdict["hypothesis_id"]
+    entry = plan.robustness.get(hid) or {}
+    comparisons: list[dict[str, Any]] = []
     for fork in entry.get("forks") or []:
         kind = fork.get(COMPARISON)
         if kind not in (UNCONFIRMED_TIMING, UNCONFIRMED_COLUMN):
             continue
-        result = next(
-            (v for v in forks if v["experiment_id"] == fork["program"]["experiment_id"]), None
-        )
-        if (
-            result is None
-            or result["verdict"] == "not_computed"
-            or same_margin_claim(result["verdict"], verdict["verdict"])
-        ):
-            continue
-        named = (
+        columns = (
             entry.get("timing_unconfirmed") if kind == UNCONFIRMED_TIMING else [fork.get("column")]
         )
-        found.extend(c for c in named or [] if c and c not in found)
-    return found
+        experiment_id = fork["program"]["experiment_id"]
+        found = next((v for v in forks if v["experiment_id"] == experiment_id), None)
+        if found is None or not columns:
+            continue
+        comparisons.append(
+            {
+                "kind": kind,
+                "columns": [c for c in columns if c],
+                "verdict": found["verdict"],
+                "experiment_id": experiment_id,
+                **({"premise": fork["change"]} if fork.get("change") else {}),
+            }
+        )
+    premises = {
+        **{c: STANDING for c in entry.get("timing_agent_order") or {}},
+        **{c: CONFIRMED for c in entry.get("timing_answers") or {}},
+    }
+    hypothesis = _hypotheses(plan).get(hid) or {}
+    return {
+        "comparisons": comparisons,
+        "premises": premises,
+        "experiment_id": verdict["experiment_id"],
+        "exposure": list((hypothesis.get("program") or {}).get("exposure") or []),
+    }
 
 
-def timing_withheld(
-    plan: AnalysisPlan, verdict: Mapping[str, Any], forks: Sequence[Mapping[str, Any]]
-) -> str | None:
-    """The strongest word the claim of the main verdict can carry when the planned set and a set
-    that moves columns of unconfirmed timing give different verdicts; None when the timing
-    condition holds.
-
-    ``supported`` is withheld when the fork that adds the unconfirmed columns
-    (``timing_unconfirmed`` in the plan) reaches another verdict. The word is the weaker of the
-    two, which is the verdict of the fork, except that ``contradicted`` becomes ``inconclusive``:
-    an unconfirmed set may not carry a claim of the opposite effect either. ``equivalent`` is
-    withheld as ``inconclusive`` when any fork that moves a column of unconfirmed timing, in or out
-    of the planned set, places the effect elsewhere against the margin: a mediator or a collider
-    in the planned set can hide an effect. A fork that says ``trivial`` agrees, since it too puts
-    the effect inside the margin. A fork that computed nothing says nothing, equal verdicts stand,
-    and every other verdict stands."""
-    if verdict["verdict"] not in ("supported", "equivalent"):
-        return None
-    if verdict["verdict"] == "equivalent":
-        return "inconclusive" if _timing_columns_moving(plan, verdict, forks) else None
-    entry = plan.robustness.get(verdict["hypothesis_id"]) or {}
-    fork = next(
-        (f for f in entry.get("forks") or [] if f.get(COMPARISON) == UNCONFIRMED_TIMING), None
+def settle_next_step(
+    plan: AnalysisPlan,
+    verdict: dict[str, Any],
+    forks: Sequence[Mapping[str, Any]],
+    failed: Sequence[FailedMust],
+    *,
+    unproven: str | None = None,
+    differs: str | None = None,
+) -> None:
+    """Set ``next_step`` and ``next_step_note`` of a main verdict by the claim function, the one
+    decision over the table's step, the flags, the failed requirements of earlier stages and the
+    premises the claim turns on (``logos_analysis.verdict.judge_claim``). The verdict word, its
+    flags and the gate do not change."""
+    flags = verdict.get("flags") or []
+    found = judge_claim(
+        verdict["verdict"],
+        **claim_inputs(plan, verdict, forks),
+        unproven=unproven,
+        differs=differs,
+        planned_step=str(verdict.get("next_step") or ""),
+        flag_steps=[s for s in _FLAG_NEXT_STEP if s[0] in flags],
+        failed=[(m.kind, *m.next_step()) for m in failed],
     )
-    if not entry.get("timing_unconfirmed") or fork is None:
-        return None
-    found = next((v for v in forks if v["experiment_id"] == fork["program"]["experiment_id"]), None)
-    if found is None or found["verdict"] in ("supported", "not_computed"):
-        return None
-    return "inconclusive" if found["verdict"] == "contradicted" else found["verdict"]
-
-
-def withhold_for_timing(
-    plan: AnalysisPlan, verdict: dict[str, Any], forks: Sequence[Mapping[str, Any]]
-) -> bool:
-    """Record on a ``supported`` or ``equivalent`` main verdict that its timing condition does not
-    hold, when ``timing_withheld`` says so. The timing of a column is a validity condition, so
-    the verdict, its row and its statement stay as the locked table gave them; the claim
-    assessment reads ``timing_withheld_reason`` (which names the columns) as ``invalid:timing``.
-    ``timing_withheld`` holds the strongest word the claim can carry. The next step becomes the
-    step of the table row of that word, and ``next_step_note`` keeps the step of the table and the
-    reason. Flags are computed before and read the verdict as it is. Returns whether the
-    condition broke."""
-    word = timing_withheld(plan, verdict, forks)
-    if word is None:
-        return False
-    hid = verdict["hypothesis_id"]
-    planned = verdict["verdict"]
-    names = (
-        plan.robustness[hid]["timing_unconfirmed"]
-        if planned == "supported"
-        else _timing_columns_moving(plan, verdict, forks)
-    )
-    columns = ", ".join(names)
-    reason = (
-        f"The timing of {columns} is not confirmed; the comparison set that moves it into or out "
-        f"of the planned set reaches another verdict, so the planned verdict {planned} stands and "
-        f"its claim is withheld as {word}."
-    )
-    table = _hypotheses(plan)[hid].get("interpretation") or []
-    row = next((r for r in table if r["verdict"] == word), {})
-    step = row.get("next_step", "collect_more_data")
-    index = verdict.get("row")
-    planned_step = (table[index] if index is not None else {}).get("next_step")
-    # the wording of the other notes, which the report reads as "gives <step>; ... changes it to
-    # <step>: <reason>" and ends with its own full stop
-    because = reason[0].lower() + reason[1:].rstrip(".")
-    verdict.update(
-        timing_withheld=word,
-        timing_withheld_reason=reason,
-        next_step_note=(
-            f"the table of the hypothesis gives {planned_step or verdict.get('next_step')}; the "
-            f"unconfirmed timing changes it to {step}: {because}"
-        ),
-        next_step=step,
-    )
-    return True
+    verdict["next_step"] = found["next_step"]
+    if note := found.get("next_step_note"):
+        verdict["next_step_note"] = note
 
 
 def _on_another_scale(
@@ -1115,40 +1056,3 @@ def flags(
     if (main_result or {}).get("fallback") is not None:
         raised.append("fallback_used")
     return raised
-
-
-def next_step_after_flags(verdict: dict[str, Any]) -> None:
-    """Change ``next_step`` of a main verdict whose flags say that the paper is not the next step.
-
-    Only a ``write_paper`` step changes: the first flag of ``_FLAG_NEXT_STEP`` that the verdict
-    carries sets the step, and ``next_step_note`` keeps the table's step and the reason. The
-    verdict, the flags and the grade do not change, and the run still ends."""
-    if verdict.get("next_step") != "write_paper":
-        return
-    for flag, step, why in _FLAG_NEXT_STEP:
-        if flag in (verdict.get("flags") or []):
-            verdict["next_step_note"] = (
-                f"the table of the hypothesis gives write_paper; the flag {flag} changes it to "
-                f"{step}: {why}"
-            )
-            verdict["next_step"] = step
-            return
-
-
-def next_step_after_failed_musts(verdict: dict[str, Any], failed: Sequence[FailedMust]) -> None:
-    """Change ``next_step`` of a main verdict when a requirement of an earlier stage failed.
-
-    Only a ``write_paper`` step changes, to the step that can meet the first failed requirement
-    (``FailedMust.next_step``): a step that the flags already changed stays. ``next_step_note``
-    names the kinds that failed and why the step meets the first. The verdict word, the statement
-    and the gate do not change, and the run still ends."""
-    if not failed or verdict.get("next_step") != "write_paper":
-        return
-    kinds = ", ".join(must.kind for must in failed)
-    step, why = failed[0].next_step()
-    verdict["next_step_note"] = (
-        f"the table of the hypothesis gives write_paper; the failed requirement {kinds} changes "
-        f"it to {step}: the claim rests on a requirement of an earlier stage that was not met, "
-        f"and {why}"
-    )
-    verdict["next_step"] = step

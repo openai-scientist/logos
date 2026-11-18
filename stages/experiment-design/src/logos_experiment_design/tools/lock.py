@@ -7,9 +7,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from logos_contract import Inputs
-from logos_engine import Tool
+from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, answer_text, current_workspace
+from logos_engine.harness.actions import APPROVE
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import covariates, items, programs
@@ -29,6 +30,7 @@ from logos_experiment_design.tools.timing import timing_pending
 from logos_experiment_design.workbench import choices, outlook, risks
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import (
+    agent_orders,
     diagnosis_alpha,
     hypotheses_of,
     limits_of,
@@ -378,45 +380,6 @@ LOCK_NOTE = (
 )
 
 
-def _first_answer_lines(ws: Workspace) -> list[str]:
-    lines = []
-    for hid, answer in (ws.get(workbench.FIRST_ANSWERS) or {}).items():
-        if "estimate" in answer:
-            lines.append(
-                f"{hid}: first answer on the exploration rows ({answer['metric']} "
-                f"{answer['estimate']:.4g}, interval {answer['ci_low']:.4g} to "
-                f"{answer['ci_high']:.4g}, {answer['n_used']} rows). It is exploration, not a test."
-            )
-        else:
-            lines.append(f"{hid}: no first answer ({answer.get('reason')}).")
-        tried = (ws.get(workbench.TRIED) or {}).get(hid)
-        lines += [f"{hid}: {line}" for line in tried_lines(tried)]
-    if found := outlook.lines(ws):
-        # what the plan as it stands is likely to conclude, while it can still change
-        lines += ["What this plan is likely to conclude:", *found]
-    return lines
-
-
-def tried_lines(tried: list[dict[str, Any]] | None) -> list[str]:
-    """One sentence per design tried on the exploration rows beside the design of the plan."""
-    lines = []
-    for entry in tried or []:
-        what = (
-            f"adjusting only for {', '.join(entry['covariates'])}"
-            if entry["covariates"]
-            else "with no adjustment"
-        )
-        if "estimate" in entry:
-            lines.append(
-                f"the same design {what} gives {entry['estimate']:.4g} (interval "
-                f"{entry['ci_low']:.4g} to {entry['ci_high']:.4g}) on the exploration rows. The "
-                "plan keeps its own adjustment; the gap between the two is what adjusting changes."
-            )
-        else:
-            lines.append(f"the same design {what} gave no answer ({entry.get('reason')}).")
-    return lines
-
-
 def power_lines(ws: Workspace) -> list[str]:
     """What each design can detect, as the lock question shows it: the measured power at the
     smallest effect that matters and the label it allows, or in words that no power is measured
@@ -444,6 +407,132 @@ def power_lines(ws: Workspace) -> list[str]:
     return ["What each design can detect:", *lines] if lines else []
 
 
+#: The ids of the replies to the lock question that place the columns the answer rests on.
+#: Each id is the word, a colon and the columns it places, comma separated, so a reader of the
+#: question finds the columns in the reply itself.
+ORDER_BEFORE, ORDER_AFTER = "order_before", "order_after"
+
+
+def _order_id(word: str, columns: list[str]) -> str:
+    return f"{word}:{','.join(columns)}"
+
+
+#: The most column names a reply of the lock question lists.
+_NAMED = 4
+
+
+def order_columns(ws: Workspace) -> tuple[list[str], list[str]]:
+    """The columns whose order with the exposure the foreseen claim of the plan turns on and the
+    researcher has not confirmed, and the exposures they concern: the standing premises it
+    assumes and the open ones it would be conditional on."""
+    columns: list[str] = []
+    exposures: list[str] = []
+    for h in hypotheses_of(ws):
+        claim = outlook.foresee(ws, h["id"]) or {}
+        found = [
+            *(claim.get("assumes") or []),
+            *((claim.get("conditional") or {}).get("columns") or []),
+        ]
+        if found:
+            columns += [c for c in found if c not in columns]
+            exposures += [e for e in h.get("exposure") or [] if e not in exposures]
+    return columns, exposures
+
+
+def premise_words(ws: Workspace) -> str:
+    """Each premise about a column's order that the foreseen claim of the plan turns on, with its
+    state, and the replies that settle it; empty when it turns on none."""
+    lines = []
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        claim = outlook.foresee(ws, hid) or {}
+        reasons = agent_orders(ws, hid)
+        lines += [
+            f"- {hid}: {c} came before the exposure: standing, stated by an agent and not "
+            f"confirmed ({reasons.get(c, 'no reason recorded')})"
+            for c in claim.get("assumes") or []
+        ]
+        lines += [
+            f"- {hid}: when {c} was recorded: open, nobody gave a reason; the claim would carry "
+            "the answer under each order"
+            for c in (claim.get("conditional") or {}).get("columns") or []
+        ]
+    if not lines:
+        return ""
+    return "\n".join(["The claim rests on these premises:", *lines, order_words(ws)])
+
+
+def _names(columns: list[str]) -> tuple[str, str]:
+    shown = ", ".join(columns[:_NAMED]) + (
+        f" and {len(columns) - _NAMED} more" if len(columns) > _NAMED else ""
+    )
+    return shown, "was" if len(columns) == 1 else "were"
+
+
+def lock_options(_args: Any) -> list[AskOption] | None:
+    """The replies of the lock question when the foreseen claim rests on the order of columns
+    nobody confirmed: lock as it is without knowing the order, or place the columns before the
+    exposure or after it. None keeps approve and reject."""
+    columns, exposures = order_columns(current_workspace())
+    if not columns:
+        return None
+    names, verb = _names(columns)
+    exposure = " or ".join(exposures) or "the exposure"
+    return [
+        AskOption(
+            id=APPROVE,
+            label=f"Lock it: I do not know when {names} {verb} recorded",
+            description="The plan keeps this design. Its claim rests on an order nobody "
+            "confirmed, and the plan says so. Type your sentence with this reply.",
+        ),
+        AskOption(
+            id=_order_id(ORDER_BEFORE, columns),
+            label=f"{names} {verb} recorded before {exposure}",
+            description="Nothing is locked yet: code records your answer, the design is built "
+            "again on it, and you are asked again.",
+        ),
+        AskOption(
+            id=_order_id(ORDER_AFTER, columns),
+            label=f"{exposure} could have changed {names}",
+            description="Nothing is locked yet: code records your answer, the design stops "
+            "adjusting for them, and you are asked again.",
+        ),
+    ]
+
+
+def record_lock_option(ctx: RunContext, _args: Any, chosen: str) -> dict[str, Any] | None:
+    """Record the researcher's order of the columns the lock question named, from their reply."""
+    from logos_experiment_design.timing import BEFORE, CHANGED  # noqa: PLC0415
+    from logos_experiment_design.tools.timing import record_order  # noqa: PLC0415
+
+    head, _, named = chosen.partition(":")
+    word = {ORDER_BEFORE: BEFORE, ORDER_AFTER: CHANGED}.get(head)
+    columns = [c for c in named.split(",") if c]
+    if word is None or not columns:
+        return None
+    found = record_order(ctx, current_workspace(), columns, word)
+    return {
+        **found,
+        "next": "the researcher placed these columns; the order is recorded as theirs and the "
+        "design is built again. Read the outlook, revise the plan if it no longer fits the "
+        "question, then call lock_plan again",
+    }
+
+
+def order_words(ws: Workspace) -> str:
+    """The sentence of the lock question that puts the order the answer rests on to the
+    researcher; empty when the foreseen claim rests on no order nobody confirmed."""
+    columns, exposures = order_columns(ws)
+    if not columns:
+        return ""
+    names, verb = _names(columns)
+    exposure = " or ".join(exposures) or "the exposure"
+    return (
+        f"If you know whether {names} {verb} recorded before {exposure}, pick the reply that says "
+        "so. If you do not, the first reply locks this design with these premises as stated."
+    )
+
+
 def workbench_question_words(ws: Workspace, explanation: str) -> str:
     """The question of a workbench lock: the design in words, as code reads the plan, then each
     choice of the agent with its reason, apart from what code decided and what the researcher
@@ -452,9 +541,18 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
     risks the reviewer raised, and the request for the teach-back sentence."""
     shown_elsewhere = {workbench.REVIEW_FINDING_OPEN, choices.ADJUSTMENT_CHOSEN}
     gaps = [g["text"] for g in workbench.gaps_of(ws) if g["kind"] not in shown_elsewhere]
+    gaps += [
+        f"{hid}: no first answer ({answer.get('reason')})"
+        for hid, answer in (ws.get(workbench.FIRST_ANSWERS) or {}).items()
+        if "estimate" not in answer
+    ]
     reading = explanation.strip()
     chosen = choices.choice_lines(ws)
+    foreseen = outlook.lines(ws)
     parts = [
+        # the open decision leads: the foreseen claim, then each premise it rests on
+        "\n".join(["What this plan is likely to conclude:", *foreseen]) if foreseen else "",
+        premise_words(ws),
         plan_words(ws),
         "\n".join([AGENT_CHOICES, *[f"- {line}" for line in chosen]]) if chosen else "",
         "\n".join(considered_lines(ws)),
@@ -463,7 +561,6 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
         "\n".join(power_lines(ws)),
         "\n".join([AGENT_READING, reading]) if reading else "",
         "\n".join(carried_lines(ws)),
-        "\n".join(_first_answer_lines(ws)),
         "\n".join(["Not done before the lock:", *[f"- {g}" for g in gaps]]) if gaps else "",
         "\n".join(capped_lines(ws)),
         "\n".join(risks.risk_lines(ws)),
@@ -536,5 +633,8 @@ def lock_tools() -> list[HarnessTool]:
             describe=lambda args: lock_question_words(
                 current_workspace(), getattr(args, "explanation", "") or ""
             ),
+            # in a workbench run, the replies that settle the order the answer rests on
+            options=lambda args: lock_options(args) if workbench.on(current_workspace()) else None,
+            on_option=record_lock_option,
         )
     ]

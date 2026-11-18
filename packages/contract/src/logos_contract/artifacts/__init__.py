@@ -50,9 +50,11 @@ from .execution import (
     AssessmentCode,
     AssessmentValue,
     ClaimAssessment,
+    ConditionalAnswer,
     ExecutionState,
     ExecutionStatus,
     Flag,
+    PremiseAnswer,
     Verdict,
 )
 from .experiment_design import (
@@ -184,9 +186,11 @@ __all__ = [
     "AssessmentCode",
     "AssessmentValue",
     "ClaimAssessment",
+    "ConditionalAnswer",
     "ExecutionState",
     "ExecutionStatus",
     "Flag",
+    "PremiseAnswer",
     "Verdict",
     "HYPOTHESIS_EVIDENCE",
     "HYPOTHESIS_HYPOTHESES",

@@ -315,6 +315,7 @@ def test_e2e_the_recompute_withholds_an_equivalent_verdict_a_timing_fork_contrad
         value=0.01, ci_low=-0.02, ci_high=0.04, ci90_low=-0.015, ci90_high=0.035, p_value=0.5
     )
     main["p"] = 0.5
+    main["second_path"] = {"status": "equal"}  # computed twice: the order is what is missing
 
     def replay() -> dict[str, Any]:
         return next(
@@ -333,12 +334,11 @@ def test_e2e_the_recompute_withholds_an_equivalent_verdict_a_timing_fork_contrad
     )
     result["p"] = 1e-9
     withheld = replay()
-    assert withheld["verdict"] == "equivalent" and withheld["timing_withheld"] == "inconclusive"
-    assert "YearsCode" in withheld["timing_withheld_reason"]
+    assert withheld["verdict"] == "equivalent" and withheld["next_step"] == "confirm_order"
     found = saved_checks(write_out(tmp_path, objects))["verdicts"]
     assert found.status == checks.FAIL
     assert any(
-        d.startswith("H3-main.timing_withheld:") and d.endswith("judge 'inconclusive'")
+        d.startswith("H3-main.next_step:") and d.endswith("judge 'confirm_order'")
         for d in found.detail["diff"]
     )
 

@@ -24,6 +24,7 @@ from logos_execution.data.missingness import incomplete_rows_notes, limitation_o
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
+from logos_execution.report.assessment import second_path_differs, second_path_unproven
 from logos_execution.report.certainty_words import cell_key
 from logos_execution.report.claims import (
     assumption_notes,
@@ -58,14 +59,12 @@ from logos_execution.report.judge import (
     judge,
     main_adjustment,
     metric_mismatch,
-    next_step_after_failed_musts,
-    next_step_after_flags,
     realised_power,
     same_margin_claim,
     scale_disagreement,
     sesoi_sensitivity,
+    settle_next_step,
     verdict_moves,
-    withhold_for_timing,
 )
 from logos_execution.report.package import replicator_report
 from logos_execution.screening import screen_exposures
@@ -392,8 +391,6 @@ def judge_results(
         if line_is_poor(ws, hid):
             verdict["flags"].append(LINE_POOR)
         raised[hid] = verdict["flags"]
-        next_step_after_flags(verdict)
-        next_step_after_failed_musts(verdict, unmet[hid])
     sensitivity = sesoi_sensitivity(plan, results, verdicts)
     for verdict in verdicts:
         if verdict["hypothesis_id"] in sensitivity:
@@ -403,10 +400,17 @@ def judge_results(
         if verdict["hypothesis_id"] in realised:
             verdict["realised_power"] = realised[verdict["hypothesis_id"]]
     for verdict in verdicts:
-        # after the sensitivity, which holds the verdict of the planned set against other margins
-        if withhold_for_timing(plan, verdict, forks):
-            next_step_after_flags(verdict)
-            next_step_after_failed_musts(verdict, unmet[verdict["hypothesis_id"]])
+        # one decision over the table's step, the flags, the failed requirements and the premises
+        # the claim turns on: the rule the claim assessment applies (``judge_claim``)
+        result = results.get(verdict["experiment_id"])
+        settle_next_step(
+            plan,
+            verdict,
+            forks,
+            unmet[verdict["hypothesis_id"]],
+            unproven=second_path_unproven(result),
+            differs=second_path_differs(result),
+        )
     # No verdict or flag reads the block; the grade of a causal claim reads its identification.
     for verdict in verdicts:
         result = results.get(verdict["experiment_id"]) or {}

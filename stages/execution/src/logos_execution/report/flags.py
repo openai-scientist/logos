@@ -15,7 +15,7 @@ its result would add a path, so the locked plan is tested again on new rows.
 
 from __future__ import annotations
 
-from typing import NamedTuple, get_args
+from typing import NamedTuple
 
 from logos_contract.artifacts.execution import Flag as WireFlag
 
@@ -30,7 +30,9 @@ class Flag(NamedTuple):
     plain: str = ""
 
 
-FLAGS: dict[str, Flag] = {
+#: Keyed by the hand-off vocabulary itself (``logos_contract.artifacts.execution.Flag``): the one
+#: list of flag names; this table only says what each costs and how it reads.
+FLAGS: dict[WireFlag, Flag] = {
     "negative_control_associated": Flag(
         points=1,
         words="the negative control outcome is associated with the exposure",
@@ -99,11 +101,6 @@ FLAGS: dict[str, Flag] = {
         "set",
     ),
 }
-
-# a flag the hand-off vocabulary does not hold would fail the bundle of the run that raises it,
-# after the results are opened: the stage refuses to start with one
-if _unknown := sorted(set(FLAGS) - set(get_args(WireFlag))):
-    raise RuntimeError(f"flags outside the hand-off vocabulary: {', '.join(_unknown)}")
 
 
 def words_of(flag: str) -> str:

@@ -113,6 +113,7 @@ _LIMIT_WORDS = {
     "seen_before": ("before", "earlier", "again", "seen", "same rows", "not new", "re-anal"),
     "second_path": ("once", "second", "check", "verif", "confirm"),
     "invalid": ("valid", "timing", "order"),
+    "conditional": ("condition", "timing", "order", "recorded", "depends"),
     "deviated": ("deviat", "changed", "not as locked", "amend"),
 }
 
