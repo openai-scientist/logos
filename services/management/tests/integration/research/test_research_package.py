@@ -104,6 +104,8 @@ async def test_the_research_package_is_stable_pinned_to_its_artifacts_and_holds_
             "files/results.md",
             "objects/execution.bundle.v1.json",
             "objects/experiment_design.plan.v1.json",
+            "references.bib",
+            "report.html",
             "research_package.json",
             "research_report.md",
         ]

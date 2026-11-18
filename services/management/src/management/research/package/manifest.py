@@ -1,0 +1,278 @@
+"""The package manifest: what the members are, what each hypothesis came to, who decided what,
+and what stays open. Pure: plain dicts in, a dict out."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from management.research.package.common import (
+    BUNDLE,
+    FILE_ROLES,
+    LOCK,
+    OBJECT_ROLES,
+    PACKAGE_SCHEMA,
+    PLAN,
+    SNAPSHOT,
+    as_list,
+    freshness,
+    get,
+    main_id,
+    main_result,
+    main_verdict,
+    plan_hypotheses,
+    second_computation,
+    sha256_of,
+)
+
+#: The owner of a plan gap, by its kind; a kind not listed is the researcher's to answer.
+_GAP_OWNERS = {
+    "rival_not_adjusted": "next study",
+    "rival_without_column": "next study",
+    "adjustment_chosen": "researcher",
+}
+QUESTION_LEAD = {
+    "researcher": "Will the researcher settle this: ",
+    "data owner": "Can the data owner say more on this: ",
+    "next study": "Can a next study settle this: ",
+}
+
+#: Who can answer a limit the snapshot recorded under one dimension of how well the columns fit
+#: the question.
+_FITNESS_OWNERS = {
+    "measurement": "researcher",
+    "generalisation": "data owner",
+    "cluster": "data owner",
+    "missing": "data owner",
+    "positivity": "next study",
+}
+
+
+def _summary(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
+    bundle = get(objects, BUNDLE)
+    rows = []
+    for hypothesis in plan_hypotheses(objects):
+        program = hypothesis.get("program") or {}
+        rule = hypothesis.get("decision_rule") or {}
+        main = main_id(hypothesis)
+        verdict, result = main_verdict(bundle, main), main_result(bundle, main)
+        estimate = result.get("estimate") or {}
+        assessment = verdict.get("assessment") or {}
+        rows.append(
+            {
+                "hypothesis_id": hypothesis.get("id"),
+                "statement": hypothesis.get("statement"),
+                "exposure": as_list(program.get("exposure")),
+                "outcome": as_list(program.get("outcome")),
+                "family": program.get("family"),
+                "covariates": as_list(program.get("covariates")),
+                "margin": rule.get("sesoi"),
+                "direction": rule.get("direction"),
+                "rows_used": result.get("n_used", estimate.get("n_used")),
+                "estimate": estimate.get("value"),
+                "ci_low": estimate.get("ci_low"),
+                "ci_high": estimate.get("ci_high"),
+                "p": estimate.get("p_value"),
+                "execution_status": (verdict.get("execution_status") or {}).get("state"),
+                "verdict": verdict.get("verdict"),
+                "claim_assessment": {
+                    "value": assessment.get("value"),
+                    "codes": as_list(assessment.get("codes")),
+                },
+                "next_step": verdict.get("next_step"),
+                "freshness": freshness(verdict) if verdict else None,
+                "second_computation": second_computation(result),
+            }
+        )
+    return rows
+
+
+def _decisions(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
+    plan, lock, bundle = get(objects, PLAN), get(objects, LOCK), get(objects, BUNDLE)
+    found: list[dict[str, Any]] = []
+    for hypothesis_id, entry in sorted((plan.get("robustness") or {}).items()):
+        if entry.get("timing_confirmed"):
+            for column, tier in sorted((entry.get("timing_answers") or {}).items()):
+                found.append(
+                    {
+                        "kind": "timing_answer",
+                        "by": entry.get("timing_source") or "researcher",
+                        "hypothesis_id": hypothesis_id,
+                        "detail": f"{column}: {tier}",
+                    }
+                )
+        for column, reason in sorted((entry.get("timing_agent_order") or {}).items()):
+            found.append(
+                {
+                    "kind": "adjusted_on_agent_reason",
+                    "by": "agent",
+                    "hypothesis_id": hypothesis_id,
+                    "detail": f"{column}: {reason}",
+                }
+            )
+        for item in as_list(entry.get("code_decided")):
+            found.append(
+                {
+                    "kind": "code_decision",
+                    "by": "code",
+                    "hypothesis_id": hypothesis_id,
+                    "detail": f"{item.get('column')}: {item.get('decision')}",
+                }
+            )
+    if lock:
+        found.append(
+            {
+                "kind": "lock",
+                "by": lock.get("locked_by"),
+                "at": lock.get("locked_at"),
+                "teach_back_by": lock.get("teach_back_by"),
+                "teach_back": lock.get("teach_back"),
+            }
+        )
+    for entry in as_list(bundle.get("envelope_log")):
+        if entry.get("kind") == "unseal":
+            found.append(
+                {
+                    "kind": "unseal",
+                    "by": entry.get("approved_by"),
+                    "at": entry.get("unsealed_at"),
+                    "detail": f"{len(as_list(entry.get('entries')))} sealed results opened",
+                }
+            )
+    for item in as_list(bundle.get("claim_acceptances")):
+        found.append(
+            {
+                "kind": "claim_acceptance",
+                "by": item.get("by"),
+                "at": item.get("at"),
+                "hypothesis_id": item.get("hypothesis_id"),
+                "accepted": item.get("accepted"),
+                "teach_back": item.get("teach_back"),
+                "warning": item.get("warning"),
+            }
+        )
+    return found
+
+
+def _fitness_owners(snapshot: Mapping[str, Any]) -> dict[str, str]:
+    """The owner of each limit the snapshot states word for word under a dimension of its pair
+    fitness; a limit stated nowhere else keeps the owner of its source."""
+    found: dict[str, str] = {}
+    for pair in as_list(snapshot.get("pair_fitness")):
+        for dimension, owner in _FITNESS_OWNERS.items():
+            reason = (pair.get(dimension) or {}).get("reason")
+            if reason:
+                found[str(reason)] = owner
+    return found
+
+
+def _open_questions(objects: Mapping[str, Any]) -> list[dict[str, str]]:
+    snapshot, plan, bundle = get(objects, SNAPSHOT), get(objects, PLAN), get(objects, BUNDLE)
+    asked: list[tuple[str, str, str]] = [
+        (str(text), "data owner", "snapshot.table_limits")
+        for text in as_list(snapshot.get("table_limits"))
+    ]
+    asked += [
+        (
+            str(gap.get("text")),
+            _GAP_OWNERS.get(str(gap.get("kind")), "researcher"),
+            "plan.open_gaps",
+        )
+        for gap in as_list(plan.get("open_gaps"))
+    ]
+    for hypothesis_id, entry in sorted((plan.get("robustness") or {}).items()):
+        for column in as_list(entry.get("timing_unconfirmed")):
+            asked.append(
+                (
+                    f"{hypothesis_id}: was {column} measured before the exposure? Nobody "
+                    "confirmed it.",
+                    "researcher",
+                    "plan.timing_unconfirmed",
+                )
+            )
+    for hypothesis_id, entry in sorted((bundle.get("grade") or {}).items()):
+        asked += [
+            (f"{hypothesis_id}: {note}", "next study", "bundle.grade")
+            for note in as_list(entry.get("notes"))
+        ]
+    owners = _fitness_owners(snapshot)
+    seen: set[str] = set()
+    questions = []
+    for text, owner, source in asked:
+        owner = owners.get(text, owner)
+        key = " ".join(text.split()).lower().removeprefix("h1: ")
+        if (
+            not text
+            or key in seen
+            or any(key in other or other in key for other in seen if len(key) > 20)
+        ):
+            continue
+        seen.add(key)
+        questions.append(
+            {"question": QUESTION_LEAD[owner] + text, "owner": owner, "source": source}
+        )
+    return questions
+
+
+def _inputs(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "name": s.get("filename"),
+            "sha256": s.get("sha256"),
+            "rows": s.get("rows"),
+            "columns": s.get("columns"),
+            "access": "private",
+        }
+        for s in as_list(get(objects, SNAPSHOT).get("sources"))
+    ]
+
+
+def _role(path: str, schema: str | None) -> str:
+    if schema in OBJECT_ROLES:
+        return "core"
+    if schema in FILE_ROLES:
+        return FILE_ROLES[schema]
+    return "report" if path.endswith(".md") else "other"
+
+
+def manifest(
+    objects: Mapping[str, Any],
+    files: Sequence[Mapping[str, Any]],
+    *,
+    generated_at: str | None = None,
+) -> dict[str, Any]:
+    """The package manifest. ``objects`` are the parsed member objects by schema id; ``files``
+    describe every member (``path``, ``schema``, ``sha256``, ``size_bytes``, ``media_type``).
+    ``package_hash`` covers everything but ``generated_at``, so two builds of one evidence agree."""
+    members = sorted(
+        (
+            {
+                "path": f["path"],
+                "schema": f.get("schema"),
+                "role": _role(f["path"], f.get("schema")),
+                "sha256": f["sha256"],
+                "size_bytes": f.get("size_bytes"),
+                "media_type": f.get("media_type"),
+            }
+            for f in files
+        ),
+        key=lambda m: m["path"],
+    )
+    pinned = {
+        OBJECT_ROLES[m["schema"]]: m["sha256"] for m in members if m["schema"] in OBJECT_ROLES
+    }
+    pinned["reports"] = {m["path"]: m["sha256"] for m in members if m["role"] == "report"}
+    body = {
+        "schema": PACKAGE_SCHEMA,
+        "pinned": pinned,
+        "files": members,
+        "inputs": _inputs(objects),
+        "summary": _summary(objects),
+        "decisions": _decisions(objects),
+        "open_questions": _open_questions(objects),
+    }
+    return {
+        **body,
+        "package_hash": sha256_of(body),
+        **({"generated_at": generated_at} if generated_at else {}),
+    }

@@ -2,10 +2,10 @@ import io
 import json
 import zipfile
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -17,12 +17,15 @@ from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.sessions import Principal, require_active_principal
 from management.db.session import get_db
 from management.infra.file_store import FileStore, attachment_headers, get_file_store, safe_filename
-from management.research.models import ResearchRun, RunArtifact, StageRun
+from management.research.models import ResearchRun, RunArtifact, StageDecision, StageRun
 from management.research.package import (
     OBJECT_ROLES,
     RECORDS,
     STORY,
+    figure_files,
     manifest,
+    references_bib,
+    report_html,
     report_md,
 )
 from management.research.service import get_run
@@ -123,13 +126,53 @@ async def build_package(
     return objects, files, blobs
 
 
+def _answer_words(payload: dict[str, Any]) -> str | None:
+    """What an answer said: its text or chosen option, then the word it gave each named field."""
+    said = payload.get("text") or payload.get("option_id") or payload.get("note")
+    params = payload.get("params")
+    given = (
+        [f"{k}={v.strip()}" for k, v in params.items() if isinstance(v, str) and v.strip()]
+        if isinstance(params, dict)
+        else []
+    )
+    parts = [said.strip()] if isinstance(said, str) and said.strip() else []
+    return ", ".join([*parts, *given]) or None
+
+
+async def run_answers(db: AsyncSession, run: ResearchRun) -> list[dict[str, Any]]:
+    """The decisions and answers given on the run's stages, oldest first, as plain rows for the
+    report's table of who decided what. The Platform records who gave each (the researcher, the AI
+    PI or the system) and nothing finer."""
+    rows = (
+        await db.execute(
+            select(StageDecision, StageRun)
+            .join(StageRun, StageRun.id == StageDecision.stage_run_id)
+            .where(StageRun.research_run_id == run.id, StageDecision.status == "applied")
+            .order_by(StageDecision.decided_at)
+        )
+    ).all()
+    return [
+        {
+            "stage": stage.stage_key,
+            "action": decision.action,
+            "actor": decision.actor,
+            "at": decision.decided_at.isoformat() if decision.decided_at else None,
+            "topic": (decision.payload or {}).get("topic"),
+            "question": (decision.payload or {}).get("question"),
+            "answer": _answer_words(decision.payload or {}),
+            "reason": decision.reason,
+        }
+        for decision, stage in rows
+    ]
+
+
 async def _built(
     db: AsyncSession, store: FileStore, project_id: UUID, run_id: UUID, principal: Principal
 ):
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
     objects, files, blobs = await build_package(db, store, run)
-    return objects, manifest(objects, files), blobs
+    return objects, manifest(objects, files), blobs, await run_answers(db, run)
 
 
 @router.get(
@@ -147,31 +190,37 @@ async def get_package(
     db: AsyncSession = Depends(get_db),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[ResearchPackage]:
-    _, built, _ = await _built(db, store, project_id, run_id, principal)
+    _, built, _, _ = await _built(db, store, project_id, run_id, principal)
     return ok(ResearchPackage.model_validate(built))
 
 
 @router.get(
     "/report",
-    summary="The report of a run's research package, as Markdown",
+    summary="The report of a run's research package, as Markdown or as one HTML page",
+    description="Markdown by default; `format=html` returns one self-contained page with the "
+    "figures inline.",
     response_class=Response,
-    responses={200: {"content": {"text/markdown": {}}}, **NOT_FOUND},
+    responses={200: {"content": {"text/markdown": {}, "text/html": {}}}, **NOT_FOUND},
 )
 async def get_report(
     project_id: UUID,
     run_id: UUID,
+    report_format: Literal["markdown", "html"] = Query("markdown", alias="format"),
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db),
     store: FileStore = Depends(get_file_store),
 ) -> Response:
-    objects, built, _ = await _built(db, store, project_id, run_id, principal)
-    return Response(report_md(objects, built), media_type="text/markdown; charset=utf-8")
+    objects, built, _, answers = await _built(db, store, project_id, run_id, principal)
+    if report_format == "html":
+        return Response(report_html(objects, built, answers), media_type="text/html; charset=utf-8")
+    return Response(report_md(objects, built, answers), media_type="text/markdown; charset=utf-8")
 
 
 @router.get(
     "/export",
     summary="Download a run's research package as a zip",
-    description="The manifest, the report and the member files. No dataset file.",
+    description="The manifest, the report as Markdown and as HTML, its figures, the references "
+    "and the member files. No dataset file.",
     response_class=Response,
     responses={200: {"content": {"application/zip": {}}}, **NOT_FOUND},
 )
@@ -182,12 +231,16 @@ async def export_package(
     db: AsyncSession = Depends(get_db),
     store: FileStore = Depends(get_file_store),
 ) -> Response:
-    objects, built, blobs = await _built(db, store, project_id, run_id, principal)
+    objects, built, blobs, answers = await _built(db, store, project_id, run_id, principal)
     stamped = {**built, "generated_at": datetime.now(UTC).isoformat()}
     spool = io.BytesIO()
     with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("research_package.json", json.dumps(stamped, ensure_ascii=False, indent=2))
-        archive.writestr("research_report.md", report_md(objects, built))
+        archive.writestr("research_report.md", report_md(objects, built, answers))
+        archive.writestr("report.html", report_html(objects, built, answers))
+        archive.writestr("references.bib", references_bib(objects))
+        for path, drawing in sorted(figure_files(objects, built, answers).items()):
+            archive.writestr(path, drawing)
         for path, body in sorted(blobs.items()):
             archive.writestr(path, body)
     body = spool.getvalue()
