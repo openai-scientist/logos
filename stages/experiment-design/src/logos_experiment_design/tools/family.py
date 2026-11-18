@@ -21,7 +21,7 @@ from logos_experiment_design.tools.workbench_rules import (
     TRY_RULES,
     call_of,
 )
-from logos_experiment_design.workbench import build, state
+from logos_experiment_design.workbench import build, outlook, state
 from logos_experiment_design.workspace import hypothesis_of, mapping
 
 CHANGE_FAMILY = ActionType(
@@ -190,6 +190,7 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
         note="the plan now adjusts for exactly these columns; a rival whose column is left "
         "out stays open and the claim says so",
         **({"against_timing": _against_timing(left)} if left else {}),
+        **({"outlook": seen["lines"]} if (seen := outlook.outlook(ws, hid)) else {}),
     )
 
 
@@ -250,6 +251,7 @@ def _try(ctx: RunContext, args: TryArgs) -> dict[str, Any]:
             "first_answer": (ws.get(state.FIRST_ANSWERS) or {}).get(hid),
         },
         note="exploration rows only; the plan is unchanged and the entry travels with it",
+        **({"outlook": seen["lines"]} if (seen := outlook.outlook(ws, hid)) else {}),
     )
 
 

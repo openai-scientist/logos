@@ -32,6 +32,7 @@ from logos_experiment_design.report.structure import family_structure
 from logos_experiment_design.science.noncentrality import detectable_effect
 from logos_experiment_design.speaks_for import speaks_for
 from logos_experiment_design.timing import code_forks, timing_entry, unadjusted_notes
+from logos_experiment_design.workbench import outlook
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workbench.choices import applied_population, not_filtered
 from logos_experiment_design.workspace import (
@@ -251,6 +252,9 @@ def _workbench_entry(ws: Workspace, hid: str) -> dict[str, Any]:
         **({"second_path": menu["second_path"]} if menu else {}),
         **({"first_answer": answer} if answer else {}),
         **({"tried_designs": tried} if (tried := (ws.get(workbench.TRIED) or {}).get(hid)) else {}),
+        # what the plan was expected to conclude before the lock, so a reader of the result sees
+        # what was foreseen and what was not
+        **({"outlook": seen} if (seen := outlook.outlook(ws, hid)) and seen["lines"] else {}),
     }
 
 

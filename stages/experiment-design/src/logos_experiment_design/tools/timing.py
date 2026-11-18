@@ -79,6 +79,7 @@ from logos_experiment_design.timing import (
 from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.dag import _variables_of_claim, limitations
 from logos_experiment_design.tools.decision import DECLINE
+from logos_experiment_design.workbench import outlook
 from logos_experiment_design.workspace import (
     dataset_timeline,
     hypotheses_of,
@@ -731,6 +732,8 @@ def _record(
         "answers": {c: words[c] for c in asked if whose.get(c) == "researcher" and c in words},
         **({"added": added} if added else {}),
         **({"removed": removed} if removed else {}),
+        # what the designs as they now stand are likely to conclude, on the exploration rows
+        **({"outlook": seen} if (seen := outlook.lines(ws)) else {}),
     }
 
 

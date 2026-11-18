@@ -26,7 +26,7 @@ from logos_experiment_design.tools.premortem import premortem_pending
 from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.tiers import tiers_pending
 from logos_experiment_design.tools.timing import timing_pending
-from logos_experiment_design.workbench import choices, risks
+from logos_experiment_design.workbench import choices, outlook, risks
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import (
     diagnosis_alpha,
@@ -380,7 +380,6 @@ LOCK_NOTE = (
 
 def _first_answer_lines(ws: Workspace) -> list[str]:
     lines = []
-    rules = mapping(ws, "decision_rules")
     for hid, answer in (ws.get(workbench.FIRST_ANSWERS) or {}).items():
         if "estimate" in answer:
             lines.append(
@@ -388,20 +387,13 @@ def _first_answer_lines(ws: Workspace) -> list[str]:
                 f"{answer['estimate']:.4g}, interval {answer['ci_low']:.4g} to "
                 f"{answer['ci_high']:.4g}, {answer['n_used']} rows). It is exploration, not a test."
             )
-            margin = (rules.get(hid) or {}).get("sesoi")
-            inside = margin and -margin < answer["ci_low"] and answer["ci_high"] < margin
-            if inside and (rules.get(hid) or {}).get("direction") != "≈ 0":
-                # the consequence of the margin, while the researcher can still change it
-                lines.append(
-                    f"{hid}: that whole interval lies inside the margin of {margin:.4g}. If the "
-                    "confirmation rows agree, the result will read as smaller than what matters, "
-                    "whether or not it differs from zero. The margin is yours: change it before "
-                    "the lock if an effect of this size would matter to you."
-                )
         else:
             lines.append(f"{hid}: no first answer ({answer.get('reason')}).")
         tried = (ws.get(workbench.TRIED) or {}).get(hid)
         lines += [f"{hid}: {line}" for line in tried_lines(tried)]
+    if found := outlook.lines(ws):
+        # what the plan as it stands is likely to conclude, while it can still change
+        lines += ["What this plan is likely to conclude:", *found]
     return lines
 
 

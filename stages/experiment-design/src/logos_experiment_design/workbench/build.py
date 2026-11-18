@@ -717,6 +717,11 @@ def _exploration_estimate(
     return stored | {"reason": reason, **({"no_rows": True} if found.get("n_rows") == 0 else {})}
 
 
+#: The most columns of unconfirmed timing code tries by itself for one hypothesis, the ones most
+#: related to the exposure first.
+MOST_TRIED_BY_CODE = 4
+
+
 def try_adjustment(
     ctx: RunContext, ws: Workspace, hid: str, columns: list[str], by: str
 ) -> dict[str, Any]:
@@ -884,6 +889,11 @@ def build_hypothesis(
         if row["covariates"] and releases.rows_arg(ws) is not None:
             # the same design with no adjustment, so the researcher sees what adjusting changes
             try_adjustment(ctx, ws, hid, [], "code")
+        if releases.rows_arg(ws) is not None:
+            # the same design with each column of unconfirmed timing added: whether the answer
+            # hangs on an order nobody confirmed is known before the lock, not after the unseal
+            for column in timing.unconfirmed_columns(ws, hid)[:MOST_TRIED_BY_CODE]:
+                try_adjustment(ctx, ws, hid, [*row["covariates"], column], "code")
         if (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi") is not None:
             # the power is measured for the design that is locked, not after every answer; a
             # design this stage run measured already keeps its power
