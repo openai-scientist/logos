@@ -138,8 +138,8 @@ def candidate_result(card: dict[str, Any]) -> dict[str, Any]:
                 else "interaction_coefficient"
             ),
             "value": test["estimate"],
-            "ci_low": test["ci_low"] if redesigned else None,
-            "ci_high": test["ci_high"] if redesigned else None,
+            "ci_low": test.get("ci_low"),
+            "ci_high": test.get("ci_high"),
             "p_value": test["p_one_sided"],
             "n_used": test["n"],
         }
@@ -279,7 +279,10 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         grades=mapping(ws, "grades"),
         evalues=mapping(ws, "evalues"),
         dry_runs=dry_runs,
-        figures=[*figure_data(plan, results, dry_runs), *table_one.figure_entries(ws)],
+        figures=[
+            *figure_data(plan, results, dry_runs, snapshot.split.get("parts")),
+            *table_one.figure_entries(ws),
+        ],
         package=package,
         replicator=ws.get("replicator") or {**replicator_report(package, {}), "ran": False},
         envelope_log=listing(ws, "envelope_log"),

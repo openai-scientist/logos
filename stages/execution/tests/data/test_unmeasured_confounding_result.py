@@ -16,7 +16,7 @@ def planted_rows(seed: int = 4) -> tuple[pd.DataFrame, object]:
     rng = np.random.default_rng(seed)
     z, w = rng.normal(size=2000), rng.normal(size=2000)
     group = np.where(0.9 * z + 0.05 * w + rng.normal(size=2000) > 0, "b", "a")
-    y = 0.15 * (group == "b") + 0.9 * z + 0.05 * w + rng.normal(size=2000)
+    y = 0.15 * (group == "b") + 0.5 * z + 0.05 * w + rng.normal(size=2000)
     frame = pd.DataFrame({"group": group, "y": y.round(4), "z": z.round(4), "w": w.round(4)})
     table = card(
         variable("group", 0, "nominal", ("a", "b")),

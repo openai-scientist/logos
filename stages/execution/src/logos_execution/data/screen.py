@@ -312,10 +312,14 @@ def one_sided(test: Mapping[str, Any], direction: str) -> dict[str, Any]:
     sign = 1 if direction == "positive" else -1
     agrees = test["estimate"] * sign > 0
     half = test["p_value"] / 2
+    # the 95% interval, as the margin check reads it
+    reach = float(stats.norm.ppf(0.975)) * test["se"]
     return {
         "computed": True,
         "n": test["n"],
         "estimate": significant(test["estimate"]),
+        "ci_low": significant(test["estimate"] - reach),
+        "ci_high": significant(test["estimate"] + reach),
         "z": significant(test["estimate"] / test["se"]),
         "sign_agrees": agrees,
         "p_one_sided": significant(half if agrees else 1 - half),

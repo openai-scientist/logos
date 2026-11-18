@@ -96,7 +96,13 @@ def benchmark_bound(
     r2yz_dx = ((math.sqrt(ky) + math.sqrt(r2zxj_xd)) / math.sqrt(1 - r2zxj_xd)) ** 2 * (
         r2yxj_dx / (1 - r2yxj_dx)
     )
-    r2yz_dx = min(r2yz_dx, 1.0)
+    if r2yz_dx >= 1:
+        # ``sensemakr`` warns and sets it to 1, which leaves a bound with no standard error: a
+        # confounder as strong as the covariate would have to explain all the outcome's variance.
+        raise ValueError(
+            "a confounder as strong as this covariate would have to explain all the residual "
+            "variance of the outcome, so the bound is not given; try a weaker benchmark"
+        )
     bias = math.sqrt(r2yz_dx * r2dz_x / (1 - r2dz_x)) * se * math.sqrt(dof)
     adjusted = math.copysign(1.0, estimate_) * (abs(estimate_) - bias)
     adjusted_se = math.sqrt((1 - r2yz_dx) / (1 - r2dz_x)) * se * math.sqrt(dof / (dof - 1))

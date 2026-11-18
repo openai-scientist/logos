@@ -420,6 +420,11 @@ def _stored(
     words to review are findings that keep the answer."""
     text = {item["id"]: item["text"] for item in plan_of(ws).premortem}
     ok = answer is not None and not findings
+    if answer is not None and findings:
+        findings = [
+            "No reading is published: the model's answer still broke code's checks after one "
+            "repair, so none of it is kept. What broke: " + "; ".join(findings) + ".",
+        ]
     return {
         "readings": [r.model_dump(mode="json") for r in answer.readings] if ok and answer else [],
         "premortem": [

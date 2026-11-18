@@ -37,13 +37,38 @@ def rounded(value: Any) -> Any:
     return significant(value)
 
 
+#: What the ``value`` of each diagnostic is, and when it is ``bad``.
+DIAGNOSTIC_MEASURES = {
+    "heteroscedasticity": "the p value of the Breusch-Pagan test that the residual spread is "
+    "constant; bad below 0.05, where the spread differs with the predictors",
+    "vif_above_10": "the largest variance inflation factor among the predictors; bad above 10, "
+    "where predictors are close to copies of one another",
+    "few_clusters": "the number of clusters the standard errors are grouped by; bad below 30",
+    "separation": "the largest standard error among the coefficients; the fit is bad when the "
+    "outcome is separated by a predictor",
+    "not_converged": "no value; bad when the fit did not converge",
+    "expected_cell_below_5": "the smallest expected cell count of the table; bad below 5",
+}
+
+
 def diagnostics_of(analysis: Analysis, family: Any = None) -> list[dict[str, Any]]:
-    """The registry diagnostics of the analysis; a diagnostic that cannot run is left out."""
+    """The registry diagnostics of the analysis; a diagnostic that cannot run is left out. Each
+    says in ``measures`` what its ``value`` is."""
     try:
         found = diagnose(analysis, family)
     except Exception:  # a diagnostic that cannot run is not a finding
         return []
-    return [rounded({"check": d.check, "value": d.value, "bad": d.bad}) for d in found]
+    return [
+        rounded(
+            {
+                "check": d.check,
+                "value": d.value,
+                "bad": d.bad,
+                "measures": DIAGNOSTIC_MEASURES[d.check],
+            }
+        )
+        for d in found
+    ]
 
 
 def fallback_used(run: ProgramRun) -> str | None:
@@ -204,6 +229,22 @@ def freedman_lane_body(
     )
 
 
+def _reason_of(program: IndexedExperiment, kind: str, code: str) -> str:
+    """The reason a result has no estimate. The code ``levels`` of a negative control says nothing
+    a researcher can act on, so it becomes a sentence naming the control and what it needs."""
+    if code != "levels" or kind != "negative_control":
+        return code
+    control = ", ".join(program.outcome)
+    family = program.family.value if program.family else "the program's family"
+    return (
+        f"the negative control {control} could not be tested as {family}: on the confirmation "
+        "rows it does not show the levels that family reads (a chi-square needs at least two "
+        "levels of both the exposure and the control with rows in each; a numeric family needs a "
+        "numeric control or a two-level one with a reference level). It computes when the control "
+        "has rows in at least two levels on those rows, or when you name another control."
+    )
+
+
 def program_result(
     program: IndexedExperiment,
     card: DataCard,
@@ -253,13 +294,13 @@ def program_result(
         merge_rare_below=merge_rare_below,
     )
     if isinstance(analysis, str):
-        result["not_computed"] = analysis
+        result["not_computed"] = _reason_of(program, kind, analysis)
     else:
         result["n_used"] = len(analysis.frame)
         run = run_program(analysis)
         analysis, found = run.analysis, run.result
         if isinstance(found, str):
-            result["not_computed"] = found
+            result["not_computed"] = _reason_of(program, kind, found)
         else:
             result["estimate"] = rounded(found.model_dump(mode="json"))
             result["fallback"] = fallback_used(run)

@@ -14,6 +14,7 @@ from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
 from logos_analysis.confounding import observed_covariate_evalue
 from logos_analysis.registry import Analysis, estimate
 from logos_analysis.sensitivity import (
+    benchmark_bound,
     confounding_block,
     robustness_value,
     unmeasured_confounding,
@@ -73,6 +74,9 @@ def test_the_benchmark_bounds_match_sensemakr(name):
     expected, got = REFERENCE["expected"][name]["bounds"], _linear(name)["bounds"]
     assert [b["covariate"] for b in got] == [b["covariate"] for b in expected]
     for want, have in zip(expected, got, strict=True):
+        if want["r2yz_dx"] >= 1:  # sensemakr warns and clamps it to 1; the bound is refused instead
+            assert "gap" in have and "adjusted_estimate" not in have, have
+            continue
         for key in want:
             if key != "covariate":
                 assert have[key] == pytest.approx(want[key], abs=TOLERANCE), (want, key)
@@ -159,6 +163,16 @@ def test_a_family_with_no_closed_form_says_not_computed_with_the_reason():
     )
     assert block["status"] == "not_computed"
     assert block["robustness"]["status"] == block["benchmark_evalue"]["status"] == "not_computed"
+
+
+def test_a_benchmark_that_implies_more_than_all_the_outcome_variance_is_refused_not_clamped():
+    # closed form: r2dz_x = 0.1/0.9, r2zxj_xd = 0.01/0.81, r2yz_dx = 1.25 * 0.05/0.95
+    bound = benchmark_bound(1.0, 0.1, 100, 0.1, 0.05)
+    assert bound.r2dz_x == pytest.approx(1 / 9, abs=1e-12)
+    assert bound.r2yz_dx == pytest.approx(1.25 * 0.05 / 0.95, abs=1e-12)
+    assert bound.adjusted_se > 0
+    with pytest.raises(ValueError, match="explain all the residual variance"):
+        benchmark_bound(-2.9, 0.156, 2808, 0.4995, 0.3)
 
 
 def test_the_robustness_value_of_a_zero_t_statistic_is_zero():

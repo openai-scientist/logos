@@ -60,7 +60,7 @@ def _statement(candidate: dict[str, Any], adjusted_for: list[str]) -> str:
     where = (
         f"{candidate['exposure']} = {candidate['one']}"
         if candidate["one"] is not None
-        else f"{candidate['exposure']} (per standard deviation)"
+        else f"{candidate['exposure']} (per one unit of it)"
     )
     kept = f", adjusted for {', '.join(adjusted_for)}" if adjusted_for else ""
     caution = order_words(candidate["exposure"], candidate["outcome"], candidate.get("order"))
