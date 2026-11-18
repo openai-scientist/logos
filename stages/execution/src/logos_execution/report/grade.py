@@ -44,7 +44,8 @@ UNCONFIRMED_LABEL_REASON = (
 #: The same label when no fork shows a different verdict: an assumption, a note on the grade.
 UNCONFIRMED_LABEL_NOTE = (
     "unconfirmed timing label: the plan does not confirm that the adjustment variables were "
-    "measured before the exposure; no comparison fork reaches another verdict"
+    "measured before the exposure; adding the columns of unconfirmed timing does not change "
+    "the verdict"
 )
 
 
