@@ -425,19 +425,19 @@ def open_columns(ws: Workspace, hid: str) -> list[str]:
     whatever a projection foresees, since a projection from the exploration rows is no test."""
     from logos_experiment_design import timing  # noqa: PLC0415
 
-    done = timing.settled(ws, hid)
+    # a column whose order stands on a ground code checked is a stated premise, not an open one
+    done = timing.settled(ws, hid) | set(ledger.standing_orders(ws, hid))
     return [c for c in timing.impact_of(ws, hid) if c not in done]
 
 
 def order_columns(ws: Workspace) -> tuple[list[str], list[str]]:
-    """The columns whose order with the exposure the plan rests on and the researcher has not
-    confirmed, and the exposures they concern: the standing premises the foreseen claim assumes
-    and every open one."""
+    """The columns whose order with the exposure no record rules, and the exposures they
+    concern. A premise that stands on a ground is shown with its ground and is not asked again:
+    the researcher overrules it by answering no and saying so."""
     columns: list[str] = []
     exposures: list[str] = []
     for h in hypotheses_of(ws):
-        claim = outlook.foresee(ws, h["id"]) or {}
-        found = [*(claim.get("assumes") or []), *open_columns(ws, h["id"])]
+        found = open_columns(ws, h["id"])
         if found:
             columns += [c for c in found if c not in columns]
             exposures += [e for e in h.get("exposure") or [] if e not in exposures]
