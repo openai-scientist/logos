@@ -117,6 +117,7 @@ class _Missingness(BaseModel):
 
 class _Checks(BaseModel):
     checks: list[dict[str, Any]]
+    rows: Rows | None = None  # when set, only the rows of these parts are checked
 
 
 class _CrossRules(BaseModel):
@@ -297,8 +298,13 @@ def _text_variants(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
 
 
 def _checks(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    a = _Checks.model_validate(args)
+    try:
+        frame = _part_rows(frame, a.rows)
+    except ValueError:  # the split is by a unit column the table lacks
+        return {"error": UNKNOWN_COLUMN}
     runs: dict[str, Any] = {}
-    for raw in _Checks.model_validate(args).checks:
+    for raw in a.checks:
         check = DataCheck.model_validate(raw)
         if all(c in frame.columns for c in check.columns):
             runs[check.id] = run_check(frame, check).model_dump(mode="json")

@@ -13,8 +13,8 @@ of a call follows from those groups and the column roles:
 A call before unseal may read up to ``MAX_BEFORE_UNSEAL``; after unseal every tier is allowed.
 I3 is refused before unseal unless the ask reads a table whose exposure is scrambled
 (``TableAsk.scramble_exposure``); I4 and I5 are refused before unseal even then. The one exception
-is ``exposure_scan`` over the exploration rows alone: those rows are set aside to be read, and no
-confirmation or reserve row is among them.
+is a call of ``EXPLORATION_READS`` over the exploration rows alone: those rows are set aside to be
+read, and no confirmation or reserve row is among them.
 
 A column that only picks or keys rows (``OP_SELECTS``) is not read jointly: a population filter
 picks rows, and the unit column of ``unit_icc`` is a key, so the share of the outcome between units
@@ -237,13 +237,18 @@ EXPOSURE_SCAN = "exposure_scan"
 #: call or the run says: the rows are the exploration rows of the split it carries, and a call that
 #: names another part gets a fixed reason.
 ESTIMATE = "estimate"
+#: The operations that read an outcome with other columns before unseal when the call names the
+#: exploration part and no other: a data check and a lead search answer from the rows set aside to
+#: be read, and a call that names any other part is read at the tier of that part.
+EXPLORATION_READS = frozenset({EXPOSURE_SCAN, "checks", "lead_scan"})
 
 
 def _scans_exploration(call: TableCall) -> bool:
-    """Whether ``call`` is the exposure scan of the exploration rows and of no others."""
+    """Whether ``call`` reads the exploration rows and no others, as the operations of
+    ``EXPLORATION_READS`` do when they name that part alone."""
     parts = (call.args.get("rows") or {}).get("parts")
     # the estimate reads the exploration rows whatever the call names; it refuses another part
-    return call.op == ESTIMATE or (call.op == EXPOSURE_SCAN and parts == ["exploration"])
+    return call.op == ESTIMATE or (call.op in EXPLORATION_READS and parts == ["exploration"])
 
 
 def tier_of(call: TableCall, outcome: str | None = None, exposure: str | None = None) -> InfoTier:

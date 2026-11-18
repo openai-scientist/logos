@@ -126,9 +126,24 @@ def _runnable(entry: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in entry.items() if k not in ("origin", "evidence")}
 
 
+def reads_outcome(ws: Workspace, entry: dict[str, Any]) -> bool:
+    """Whether the check ``entry`` reads an outcome of the question with another column."""
+    return tables.reads_outcome(ws, tables.call("checks", checks=[{"columns": entry["columns"]}]))
+
+
 def _runs_of(ctx: RunContext, ws: Workspace, checks: list[dict[str, Any]]) -> dict[str, Any]:
-    steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
-    return tables.ask_one(ctx, ws, PRIMARY, "checks", kept_words_only(steps), checks=checks)["runs"]
+    """The runs of ``checks``, by id. A check that reads an outcome with another column counts the
+    exploration rows only, and none while no split is drawn."""
+    recipe = kept_words_only((ws.get("cleaning_recipe") or {}).get("steps", []))
+    joint = [c for c in checks if reads_outcome(ws, c)]
+    runs: dict[str, Any] = {}
+    if rest := [c for c in checks if c not in joint]:
+        runs.update(tables.ask_one(ctx, ws, PRIMARY, "checks", recipe, checks=rest)["runs"])
+    if joint and (rows := screen.exploration_rows(ws)) is not None:
+        runs.update(
+            tables.ask_one(ctx, ws, PRIMARY, "checks", recipe, checks=joint, rows=rows)["runs"]
+        )
+    return runs
 
 
 def _per_answer(ws: Workspace, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -177,7 +192,14 @@ def run_checks(
     for entry in entries:
         prior = (before.get("runs") or {}).get(entry["id"])
         changed = set(entry["columns"]) & set(columns_changed)
-        if prior is not None and old.get(entry["id"]) == entry and not changed:
+        # a run of a check that reads an outcome with another column stands for the rows of the
+        # split of the day, so it is counted again
+        if (
+            prior is not None
+            and old.get(entry["id"]) == entry
+            and not changed
+            and not reads_outcome(ws, entry)
+        ):
             runs[entry["id"]] = prior
         else:
             fresh.append(_runnable(entry))
@@ -340,9 +362,15 @@ def refresh_order_candidates(ctx: RunContext, ws: Workspace) -> None:
     """Find the pairs of numeric columns that share a unit and are almost always in one order, and
     store each as an anomaly. Call it after a unit, a type or a role changes."""
     groups: dict[str, list[str]] = {}
+    outcomes = set(declared_outcomes(ws))  # an outcome is not read in order with another column
     for row in dictionary_of(ws):
         unit = str(row.get("unit") or "").strip().lower()
-        if unit and row.get("type") == "numeric" and row.get("role") != "key":
+        if (
+            unit
+            and row.get("type") == "numeric"
+            and row.get("role") != "key"
+            and row["column"] not in outcomes
+        ):
             groups.setdefault(unit, []).append(row["column"])
     limits = limits_of(ws)
     found = tables.ask_one(
@@ -1002,6 +1030,8 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
         },
         Actor.code,
     )
+    if any(reads_outcome(ws, c) for c in (ws.get("data_checks") or {}).get("checks", [])):
+        run_checks(ctx, ws)  # a check that reads an outcome with another column follows the split
     table_profile.refresh(
         ctx,
         ws,
