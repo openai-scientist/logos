@@ -96,11 +96,6 @@ class HypothesisSettings(BaseModel):
     conflict_minority_share: float = Field(0.2, ge=0, le=0.5)
 
     # -- hypotheses
-    #: The pool holds at least this many hypotheses on distinct exposure-outcome pairs, and so
-    #: does the selected set; the floor is lower when the gaps the researcher chose offer fewer
-    #: testable pairs, and never below one hypothesis. An unmet floor is a gap, never a failed
-    #: run: the stage hands over its best set and records the failed checks.
-    hypotheses_min: int = Field(4, ge=2)
 
     # -- exploration of the rows the dataset stage set aside for it
     #: False discovery rate over all the tests of a scan.

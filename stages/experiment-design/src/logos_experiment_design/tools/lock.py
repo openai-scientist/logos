@@ -420,18 +420,24 @@ def _order_id(word: str, columns: list[str]) -> str:
 _NAMED = 4
 
 
+def open_columns(ws: Workspace, hid: str) -> list[str]:
+    """The columns of ``hid`` whose order with the exposure is a premise nobody ruled: every one,
+    whatever a projection foresees, since a projection from the exploration rows is no test."""
+    from logos_experiment_design import timing  # noqa: PLC0415
+
+    done = timing.settled(ws, hid)
+    return [c for c in timing.impact_of(ws, hid) if c not in done]
+
+
 def order_columns(ws: Workspace) -> tuple[list[str], list[str]]:
-    """The columns whose order with the exposure the foreseen claim of the plan turns on and the
-    researcher has not confirmed, and the exposures they concern: the standing premises it
-    assumes and the open ones it would be conditional on."""
+    """The columns whose order with the exposure the plan rests on and the researcher has not
+    confirmed, and the exposures they concern: the standing premises the foreseen claim assumes
+    and every open one."""
     columns: list[str] = []
     exposures: list[str] = []
     for h in hypotheses_of(ws):
         claim = outlook.foresee(ws, h["id"]) or {}
-        found = [
-            *(claim.get("assumes") or []),
-            *((claim.get("conditional") or {}).get("columns") or []),
-        ]
+        found = [*(claim.get("assumes") or []), *open_columns(ws, h["id"])]
         if found:
             columns += [c for c in found if c not in columns]
             exposures += [e for e in h.get("exposure") or [] if e not in exposures]
@@ -452,9 +458,9 @@ def premise_words(ws: Workspace) -> str:
             for c in claim.get("assumes") or []
         ]
         lines += [
-            f"- {hid}: when {c} was recorded: open, nobody gave a reason; the claim would carry "
-            "the answer under each order"
-            for c in (claim.get("conditional") or {}).get("columns") or []
+            f"- {hid}: when {c} was recorded: open, no record rules it; the answer under each "
+            "order is locked, and the claim says whether they agree"
+            for c in open_columns(ws, hid)
         ]
     if not lines:
         return ""
@@ -469,34 +475,39 @@ def _names(columns: list[str]) -> tuple[str, str]:
 
 
 def lock_options(_args: Any) -> list[AskOption] | None:
-    """The replies of the lock question when the foreseen claim rests on the order of columns
-    nobody confirmed: lock as it is without knowing the order, or place the columns before the
-    exposure or after it. None keeps approve and reject."""
+    """The replies of the lock question when the plan rests on the order of columns nobody
+    confirmed: lock as it is without knowing the orders, or place one column before the exposure
+    or after it, one reply per column, so that an answer about one never places another. None
+    keeps approve and reject."""
     columns, exposures = order_columns(current_workspace())
     if not columns:
         return None
     names, verb = _names(columns)
     exposure = " or ".join(exposures) or "the exposure"
-    return [
+    options = [
         AskOption(
             id=APPROVE,
             label=f"Lock it: I do not know when {names} {verb} recorded",
-            description="The plan keeps this design. Its claim rests on an order nobody "
+            description="The plan keeps this design. Its claim rests on orders nobody "
             "confirmed, and the plan says so. Type your sentence with this reply.",
-        ),
-        AskOption(
-            id=_order_id(ORDER_BEFORE, columns),
-            label=f"{names} {verb} recorded before {exposure}",
-            description="Nothing is locked yet: code records your answer, the design is built "
-            "again on it, and you are asked again.",
-        ),
-        AskOption(
-            id=_order_id(ORDER_AFTER, columns),
-            label=f"{exposure} could have changed {names}",
-            description="Nothing is locked yet: code records your answer, the design stops "
-            "adjusting for them, and you are asked again.",
-        ),
+        )
     ]
+    for column in columns:
+        options += [
+            AskOption(
+                id=_order_id(ORDER_BEFORE, [column]),
+                label=f"{column} was recorded before {exposure}",
+                description="Nothing is locked yet: code records your answer for this column "
+                "alone, the design is built again on it, and you are asked again.",
+            ),
+            AskOption(
+                id=_order_id(ORDER_AFTER, [column]),
+                label=f"{exposure} could have changed {column}",
+                description="Nothing is locked yet: code records your answer for this column "
+                "alone, the design stops adjusting for it, and you are asked again.",
+            ),
+        ]
+    return options
 
 
 def record_lock_option(ctx: RunContext, _args: Any, chosen: str) -> dict[str, Any] | None:
@@ -527,8 +538,9 @@ def order_words(ws: Workspace) -> str:
     names, verb = _names(columns)
     exposure = " or ".join(exposures) or "the exposure"
     return (
-        f"If you know whether {names} {verb} recorded before {exposure}, pick the reply that says "
-        "so. If you do not, the first reply locks this design with these premises as stated."
+        f"If you know whether {names} {verb} recorded before {exposure}, pick the reply for one "
+        "column; you are asked again for the others. If you do not, the first reply locks this "
+        "design with these premises as stated."
     )
 
 

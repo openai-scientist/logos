@@ -382,16 +382,14 @@ COLUMNS = {"remote": "RemoteWork", "size": "OrgSize", "age": "Age", "satisfactio
 COLUMNS["pay"] = "Pay"
 
 
-def wide_workspace(wanted: int | None = None, journal: Journal | None = None) -> Workspace:
-    """Six testable pairs; ``wanted`` is the ``hypotheses_min`` of the run when given."""
+def wide_workspace(journal: Journal | None = None) -> Workspace:
+    """Six testable pairs."""
     ws = Workspace(_Ctx(), journal)  # type: ignore[arg-type]
     ws.put("protocol", WIDE_PROTOCOL.model_dump(mode="json"), Actor.code)
     ws.put("snapshot", WIDE_SNAPSHOT, Actor.code)
     ws.put("cards", [c.model_dump(mode="json") for c in CARDS], Actor.code)
     evidence_map = build_map(WIDE_PROTOCOL, [], [], WIDE_SNAPSHOT)
     ws.put("evidence_map", evidence_map.model_dump(mode="json"), Actor.code)
-    if wanted is not None:
-        ws.put("limits", {"hypotheses_min": wanted}, Actor.code)
     return ws
 
 
@@ -474,9 +472,6 @@ def test_after_the_researcher_refused_with_words_code_adds_no_pair_back():
     assert "agent_advice" not in ws.get("selected_set")
 
 
-# -- a selection that the floor refuses is never put to the researcher ----------------------------
-
-
 def _select_action():
     return CATALOGUE[SELECT_SET]
 
@@ -494,7 +489,7 @@ PAY_NOT_STUDIED = [
 
 def _pay_workspace(journal: Journal | None = None) -> Workspace:
     """The researcher approved Pay. H1 and H2 read job satisfaction, H3 reads Pay."""
-    ws = wide_workspace(wanted=2, journal=journal)
+    ws = wide_workspace(journal=journal)
     ws.put("snapshot", {**WIDE_SNAPSHOT, "question_map": [APPROVED]}, Actor.code)
     for pair in (("remote", "satisfaction"), ("size", "satisfaction"), ("remote", "pay")):
         propose_pair(ws, *pair)

@@ -2,8 +2,7 @@
 and the interpretation, with a sentence of their own words (the teach-back). Accepting is the
 researcher's act: the agent proposes it, the question carries the claim and what it does not show,
 and code stores the sentence the researcher typed and who typed it. Code never grades the
-sentence: when it names no word of the result's strongest limit, code stores a warning beside it
-and accepts it all the same."""
+sentence: a list of words cannot tell whether it understood the limit, so none is checked."""
 
 from __future__ import annotations
 
@@ -106,18 +105,6 @@ class AcceptArgs(BaseModel):
     )
 
 
-#: The words a teach-back may use to name each kind of strongest limit (``report.headline``).
-_LIMIT_WORDS = {
-    "association": ("associat", "correlat", "cause", "causal", "confound", "link", "not prove"),
-    "power": ("power", "too few", "too little", "small sample", "sample size", "more data"),
-    "seen_before": ("before", "earlier", "again", "seen", "same rows", "not new", "re-anal"),
-    "second_path": ("once", "second", "check", "verif", "confirm"),
-    "invalid": ("valid", "timing", "order"),
-    "conditional": ("condition", "timing", "order", "recorded", "depends"),
-    "deviated": ("deviat", "changed", "not as locked", "amend"),
-}
-
-
 def _main_verdict(ws: Workspace, hid: str) -> dict[str, Any] | None:
     mains = {h["id"]: h["program"]["experiment_id"] for h in plan_of(ws).hypotheses}
     return next(
@@ -159,20 +146,6 @@ def _claim_words(ws: Workspace, hid: str) -> str:
     )
 
 
-def teach_back_warning(sentence: str, verdict: dict[str, Any] | None) -> str:
-    """A warning when the teach-back names no word of the strongest limit of the result, or an
-    empty string. It never refuses: the sentence is the researcher's, and the warning only says
-    what it leaves out."""
-    limit = (verdict or {}).get("headline") or {}
-    words = _LIMIT_WORDS.get(str(limit.get("limit")))
-    if not words or any(word in sentence.lower() for word in words):
-        return ""
-    return (
-        "the sentence does not name the strongest limit of this result, which reads: "
-        f"{str(limit.get('text', '')).strip()}"
-    )
-
-
 def _describe(args: AcceptArgs) -> str:
     return _claim_words(current_workspace(), args.hypothesis_id)
 
@@ -204,8 +177,6 @@ def _accept(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
         "by": "user",
         "at": now(),
     }
-    if warning := teach_back_warning(sentence, _main_verdict(ws, args.hypothesis_id)):
-        entry["warning"] = warning
     put(ws, KEY, [*listing(ws, KEY), entry], Actor.user)
     return {"ok": True, **entry, "still_open": open_hypotheses(ws)}
 

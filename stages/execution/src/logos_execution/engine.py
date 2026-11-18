@@ -33,9 +33,10 @@ from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
 from logos_execution.prelude import PRELUDE
 from logos_execution.report import result_package
-from logos_execution.review import OBJECT, SKEPTIC
+from logos_execution.review import BEFORE_CLAIM, OBJECT, SKEPTIC
 from logos_execution.settings import ExecutionSettings
 from logos_execution.tools import ACTIONS, engineer_tools
+from logos_execution.tools.acceptance import ACCEPT_CLAIM
 from logos_execution.tools.interpret import CALL as INTERPRET_CALL
 from logos_execution.workspace import AGENT_VIEWS
 
@@ -222,6 +223,11 @@ def build_spec() -> EngineSpec:
         checkpoints=CHECKPOINTS,
         guards=GUARDS,
         reviewers=[SKEPTIC],
+        # the bundle is reviewed before the researcher is asked to accept a claim, so a finding
+        # reaches the question while the answer can follow it; a locked result has no repair, so
+        # the findings join the question and are never sent back to the agent
+        reviewed_actions={ACCEPT_CLAIM.name: BEFORE_CLAIM},
+        keep_findings_as_risks=lambda ws: True,
         activity_types=[programs.PROGRESS],
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.BUNDLE_FILE, names.BUNDLE),

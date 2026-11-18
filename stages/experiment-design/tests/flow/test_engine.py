@@ -17,6 +17,7 @@ from logos_engine.testing import EngineHarness, RepairScript
 from logos_experiment_design import engine, names
 from logos_experiment_design.engine import build_spec
 from logos_experiment_design.report.render import render_sap
+from logos_experiment_design.tools.timing import ORDER_SENTENCE
 from tests.support import world
 
 PRESENT = {"presets": {"experiment_design": "autopilot"}, "presence": "present"}
@@ -129,10 +130,10 @@ async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedModel]:
 
 def answer_to(prompt: str) -> str:
     """The option the researcher picks: approve, except that they do not know whom to compare nor
-    whether the exposure could have changed a column."""
+    whether the exposure could have changed a column, nor whether an exposure came first."""
     if "Whom do you want to compare" in prompt:
         return "unknown"
-    if "have changed each of these columns" in prompt:
+    if "have changed each of these columns" in prompt or ORDER_SENTENCE in prompt:
         return "reject"
     return "approve"
 

@@ -130,7 +130,6 @@ from logos_hypothesis.hypotheses import (
     check_selected_set,
     hypotheses_view,
     hypothesis_tools,
-    pool_gaps,
     selected_gaps_view,
     selection_at_limit,
     selection_call,
@@ -205,9 +204,8 @@ After the map, code asks the researcher to choose one to three gaps. The objects
 Hypotheses. Read selected_gaps first: for each chosen cell it holds the columns of both concepts
 and the effects its cards report. Propose a hypothesis on each chosen gap with propose_hypothesis;
 the item stays red and names the chosen gaps that hold none. When no hypothesis can stand on a
-gap, call cannot_repair with the reason. hypotheses_min is the number of distinct
-exposure-outcome pairs the stage hopes for. With fewer pairs the stage records a gap and goes on,
-so never invent a pair to reach it.
+gap, call cannot_repair with the reason. No count of hypotheses is asked for: propose the pairs
+the evidence supports, and never invent one to make the set larger.
 A column pair holds one claim. Proposing again on the pair of your own hypothesis revises it.
 Revise it when a review finding, the earlier results or any evidence against it show the claim is
 wrong, rather than defend it to the researcher. The researcher's own claim is never replaced.
@@ -247,9 +245,9 @@ scan_rank set to its rank. Propose none when you judge none worth testing.
 Selection. Use select_set to pick the hypotheses worth testing and name the primary one. Give
 every proposed hypothesis you leave out a short reason in plain words. When the researcher
 refused a selection with words, those words rule: follow them, and do not propose more
-hypotheses to reach hypotheses_min. A typed request to add a target rules over the size of the
+hypotheses to widen the set. A typed request to add a target rules over the size of the
 set: propose a hypothesis on it and select it. Use not_studied only to give your reason for a
-target left without a hypothesis. Once hypotheses_min is met, never add a hypothesis on your own
+target left without a hypothesis. Never add a hypothesis on your own
 to shrink not_studied: the reason is yours to write and the science is the researcher's to
 choose. A column that is in no concept has no cell yet: before a selection is approved, amend the
 protocol with a concept that lists the column, lock it, and let the search, screening, cards,
@@ -279,7 +277,6 @@ def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
             "review_depth": ctx.settings.review_depth,
             "search_budget_share": ctx.settings.search_budget_share,
             "max_screened_per_round": ctx.settings.max_screened_per_round,
-            "hypotheses_min": ctx.settings.hypotheses_min,
         },
         Actor.code,
     )
@@ -524,7 +521,6 @@ def _stage_gaps(ws: Workspace) -> list[str]:
         *_stopping_gaps(ws),
         *not_screened_gaps(ws),
         *brief.brief_gaps(ws),
-        *pool_gaps(ws),
         *selection_gaps(ws),
         *anatomy_findings(ws),
         *scan_gaps(ws),

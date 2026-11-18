@@ -22,7 +22,9 @@ __all__ = [
     "AnswerCombination",
     "ColumnQuestion",
     "DecisiveQuestion",
+    "FindingAcross",
     "FindingAnswer",
+    "FindingBound",
     "FindingComparability",
     "FindingExposure",
     "FindingLimit",
@@ -266,6 +268,46 @@ class FindingStep(ContractModel):
     why: str = ""
 
 
+class FindingAcross(ContractModel):
+    """What holds across the locked answers of the orders nobody ruled out, derived by code from
+    those answers alone: no number is computed after the lock. ``voting`` are the answers whose
+    premises are open and whose columns' roles nobody contests; ``shown_only`` move a column whose
+    role two readings or the exploration rows contest, and are shown, never counted as agreement.
+    ``same_sign`` and ``same_claim`` say whether every voting answer, and no shown one against
+    them, has one sign and one place against the margin; ``claim`` is that shared claim. The
+    range is of the voting answers' estimates and intervals: agreement in sign never bounds the
+    size. ``separates`` names the columns whose order alone splits the answers that disagree.
+    ``lead`` is the answer the finding states first and ``lead_why`` why; None when the answers
+    disagree and no expectation free of a contested premise selects one."""
+
+    model_config = _FROZEN
+    columns: list[str] = Field(default_factory=list)
+    voting: list[str] = Field(default_factory=list)
+    shown_only: list[str] = Field(default_factory=list)
+    same_sign: bool | None = None
+    same_claim: bool | None = None
+    claim: str | None = None
+    estimate_low: float | None = None
+    estimate_high: float | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+    separates: list[str] = Field(default_factory=list)
+    lead: str | None = None
+    lead_why: str = ""
+
+
+class FindingBound(ContractModel):
+    """What the interval of the answer a finding leads with rules out, from its locked numbers:
+    every effect below ``below`` and above ``above``, so a reader tells a tight null from an
+    interval that says little. ``margin`` is the smallest effect that matters, when the plan set
+    one."""
+
+    model_config = _FROZEN
+    below: float
+    above: float
+    margin: float | None = None
+
+
 class FindingProvenance(ContractModel):
     """Where the answer comes from: the lock, the programs and the two computations."""
 
@@ -317,6 +359,10 @@ class ResearchFinding(ContractModel):
         default_factory=list, exclude_if=lambda value: not value
     )
     premises: list[FindingPremise] = Field(default_factory=list)
+    #: What holds across the locked answers of the open orders; None when nothing is open.
+    across: FindingAcross | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: What the interval of an inconclusive lead answer rules out; None for any other claim.
+    rules_out: FindingBound | None = Field(default=None, exclude_if=lambda value: value is None)
     sizes: list[PracticalSize] = Field(default_factory=list)
     limits: list[FindingLimit] = Field(default_factory=list)
     reviews: list[FindingReview] = Field(default_factory=list)
@@ -431,13 +477,23 @@ def _per_column_words(finding: ResearchFinding) -> str:
     agent's expectation first, named as resting on an unconfirmed premise, then every other set
     of replies."""
     by_id = {a.experiment_id: a for a in finding.answers}
-    columns = ", ".join(q.column for q in finding.questions)
+    across = finding.across
+    named = (across.separates if across and across.separates else None) or [
+        q.column for q in finding.questions
+    ]
+    columns = ", ".join(named)
     expected = _expected(finding)
     lead = (
-        f"Conditional: the answer turns on when {columns} "
-        f"{'was' if len(finding.questions) == 1 else 'were'} recorded, and nobody confirmed it."
+        f"Conditional: the locked answers disagree, and what separates them is when {columns} "
+        f"{'was' if len(named) == 1 else 'were'} recorded, which no record rules either way; no "
+        "single verdict stands above them."
     )
-    if expected is not None:
+    if across is not None and across.estimate_low is not None and not across.same_sign:
+        lead += (
+            f" Their estimates run from {_n(across.estimate_low)} to {_n(across.estimate_high)}, "
+            "on both sides of zero."
+        )
+    if expected is not None and (across is None or across.lead == expected.selects):
         lead += (
             " Under the agent's expectation, a premise nobody confirmed, "
             f"{_combination_words(expected, by_id)}."
@@ -476,6 +532,48 @@ def question_words(finding: ResearchFinding) -> str:
     return " ".join(parts) + " Each reply may also be: I do not know."
 
 
+def _across_words(finding: ResearchFinding) -> str:
+    """The agreement of the locked answers under the open orders, with their range; empty when
+    nothing is open or one answer stands alone."""
+    across = finding.across
+    if across is None or len(across.voting) < 2 or not across.same_claim:
+        return ""
+    verb = "was" if len(across.columns) == 1 else "were"
+    said = (
+        f" Whenever {', '.join(across.columns)} {verb} recorded, the {len(across.voting)} answers "
+        "locked before the results were opened agree in this claim"
+    )
+    if across.estimate_low is not None:
+        said += (
+            f": the estimate runs from {_n(across.estimate_low)} to {_n(across.estimate_high)} "
+            f"(intervals from {_n(across.ci_low)} to {_n(across.ci_high)})"
+        )
+    said += "; the open order bounds the size, not the claim."
+    if across.shown_only:
+        said += (
+            f" {len(across.shown_only)} answer(s) move a column whose role is contested: shown, "
+            "not counted toward the agreement."
+        )
+    return said
+
+
+def _bound_words(finding: ResearchFinding) -> str:
+    """What the interval of an inconclusive lead answer rules out."""
+    bound = finding.rules_out
+    if bound is None:
+        return ""
+    said = f" The interval rules out effects below {_n(bound.below)} and above {_n(bound.above)}"
+    if bound.margin is not None:
+        reach = bound.above > bound.margin or bound.below < -bound.margin
+        said += (
+            f"; it reaches past the margin that matters ({_n(bound.margin)}), so it cannot say "
+            "whether an effect that matters is there"
+            if reach
+            else f"; it stays inside the margin that matters ({_n(bound.margin)})"
+        )
+    return said + "."
+
+
 def answer_words(finding: ResearchFinding) -> str:
     """The answer to the question in one paragraph: the claim and the estimate, or, for a
     conditional finding, each locked answer under the reply that selects it and the question."""
@@ -508,7 +606,8 @@ def answer_words(finding: ResearchFinding) -> str:
         )
     if decisive is None or finding.claim != "conditional":
         main = finding.answers[0]
-        return f"{_CLAIM_WORDS.get(finding.claim, finding.claim)}: {estimate_words(main)}."
+        said = f"{_CLAIM_WORDS.get(finding.claim, finding.claim)}: {estimate_words(main)}."
+        return said + _across_words(finding) + _bound_words(finding)
     if finding.questions:
         return _per_column_words(finding)
     by_id = {a.experiment_id: a for a in finding.answers}

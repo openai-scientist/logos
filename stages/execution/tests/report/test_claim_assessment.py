@@ -189,6 +189,93 @@ def test_the_timing_fork_keeps_the_plan_verdict_and_makes_the_claim_conditional(
     assert agreeing["H1-main"]["next_step"] != "confirm_order"
 
 
+@pytest.mark.parametrize(
+    ("fork_verdict", "role", "lead", "voting", "shown"),
+    [
+        # positive control: answers that agree let the main program lead
+        ("supported", None, "H1-main", ["H1-main", FORK_ID], []),
+        # S6: answers that disagree under an open order let no verdict lead
+        ("inconclusive", None, None, ["H1-main", FORK_ID], []),
+        # a contested column's answer is shown, never counted, and still blocks agreement
+        ("inconclusive", "contested", None, ["H1-main"], [FORK_ID]),
+        # an expectation from a bare role word leads nothing: it is no ground to adjust
+        ("inconclusive", "common_cause", None, ["H1-main", FORK_ID], []),
+        # positive control: an expectation on stated parts leads, as a conditional claim
+        ("inconclusive", "parts", FORK_ID, ["H1-main", FORK_ID], []),
+    ],
+)
+def test_no_verdict_leads_a_finding_whose_locked_answers_disagree(
+    fork_verdict, role, lead, voting, shown
+):
+    from logos_analysis.finding import across_of
+    from logos_contract.handoff_decisions import (
+        COVARIATE_ROLE,
+        Decision,
+        RoleParts,
+        role_subject,
+    )
+    from logos_contract.handoff_finding import AnswerCombination, FindingAnswer
+
+    raw = timing_plan().model_dump(mode="json")
+    main = next(h for h in raw["hypotheses"] if h["id"] == "H1")["program"]
+    fork = raw["robustness"]["H1"]["forks"][0]["program"]
+    fork["covariates"] = [*main.get("covariates", []), "tenure"]
+    answers = [
+        FindingAnswer(
+            premise="plan",
+            experiment_id="H1-main",
+            verdict="supported",
+            claim="supported",
+            estimate=2.0,
+            ci_low=1.0,
+            ci_high=3.0,
+        ),
+        FindingAnswer(
+            premise="tenure before",
+            columns=["tenure"],
+            experiment_id=FORK_ID,
+            verdict=fork_verdict,
+            claim=fork_verdict,
+            estimate=0.5,
+            ci_low=-1.0,
+            ci_high=2.0,
+        ),
+    ]
+    part = {"sentence": "It is set before the exposure."}
+    parts = RoleParts.model_validate(
+        {
+            "exposure_changes_it": {**part, "answer": "no"},
+            "outcome_changes_it": {**part, "answer": "no"},
+            "it_changes_exposure": {**part, "answer": "yes"},
+            "it_changes_outcome": {**part, "answer": "yes"},
+            "fixed": {**part, "answer": "before"},
+        }
+    )
+    records = []
+    if role is not None:
+        records.append(
+            Decision(
+                id="r1",
+                kind=COVARIATE_ROLE,
+                subject=role_subject(main["exposure"][0], main["outcome"][0], "tenure"),
+                value="common_cause" if role == "parts" else role,
+                by="agent",
+                status="proposed",
+                stage="hypothesis",
+                at="2026-01-01T00:00:00Z",
+                **({"parts": parts} if role == "parts" else {}),
+            )
+        )
+    # the agent's expectation: tenure before the exposure, which selects the fork
+    expected = [AnswerCombination(order={"tenure": "before"}, selects=FORK_ID, expected=True)]
+    across = across_of(raw, "H1", answers, records, ["tenure"], expected)
+    assert (across.lead, across.voting, across.shown_only) == (lead, voting, shown)
+    if role is None and lead is None:
+        assert across.separates == ["tenure"]
+        # the range of every voting answer, never one size
+        assert (across.estimate_low, across.estimate_high) == (0.5, 2.0)
+
+
 def test_a_main_result_whose_second_computation_did_not_run_is_not_a_supported_claim(monkeypatch):
     plan = AnalysisPlan.model_validate(s.plan_json())
     once = mains(None)

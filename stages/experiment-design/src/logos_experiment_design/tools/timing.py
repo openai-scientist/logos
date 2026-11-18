@@ -23,13 +23,15 @@ without evidence the researcher gets no hint."""
 
 from __future__ import annotations
 
+import json
 from itertools import product
-from typing import Any
+from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import EarlierAnswer, carried_from, carried_ref
 from logos_contract.handoff_decisions import COLUMN_TIME, in_force
-from logos_engine import AskOption, Tool
+from logos_engine import AskOption, Finish, Tool
+from logos_engine.agent import run_call_blocking
 from logos_engine.context import RunContext
 from logos_engine.harness import (
     Actor,
@@ -107,7 +109,10 @@ WORDS = (BEFORE, CHANGED, UNKNOWN)
 #: How many times the question is put again after an answer code cannot read; then every listed
 #: column reads ``unknown``.
 REASKS = 1
-WHY = "Only you know whether the exposure can change this column."
+WHY = (
+    "You know how and when each column was recorded; where a document of this run dates a column, "
+    "its passage is shown beside it."
+)
 IDEA = (
     "A column that the exposure changed is part of its effect, not a confounder. Adjusting for it "
     "hides that effect, and the data cannot tell which columns came first (Hernan and Robins, "
@@ -119,6 +124,8 @@ RISK = (
 )
 #: How many names a line of the page lists before it counts the rest.
 SHOWN = 12
+#: The words read from a researcher's typed reply, by column: ``[word, quote]``.
+TYPED = "timing_typed_reply"
 #: The sentence that asks the order of each exposure and its outcome.
 ORDER_SENTENCE = "Did each exposure come before its outcome?"
 
@@ -165,6 +172,17 @@ def _evidence(ws: Workspace, name: str) -> str:
     a passage the researcher gets no hint. The suggestion confirms nothing; the answer does."""
     timeline = dataset_timeline(ws)
     claim = timeline.columns.get(name) if timeline else None
+    record = in_force(ledger.records(ws), COLUMN_TIME, name)
+    reading = record.time_reading if record is not None else None
+    if reading is not None and reading.sentence:
+        # a document of the run dates the column: its passage and the tier standing on it
+        stands = (
+            f"the tier {record.value} stands on it"
+            if record.status == "standing"
+            else f"an independent reading of it gives {reading.tier}, so the tier "
+            f"{record.value} stays a proposal"
+        )
+        return f' On {name}, a document of this run says: "{reading.sentence}"; {stands}.'
     if claim is None or claim.status != "proposed" or claim.evidence is None:
         return ""
     return (
@@ -265,8 +283,9 @@ def question_words(
                 f"code adds a comparison named {TIMING_FORK} and the column that moves only that "
                 "column, and the plan says its timing is not confirmed. A column measured before "
                 "the exposure is adjusted for; one that the exposure could have changed is not. "
-                "Type your own words to give a reason; it is recorded and treated as not knowing "
-                "any of them.",
+                "Type your own words if that is easier: code reads them column by column, "
+                "records each order they state with your words beside it, and leaves a column "
+                "they do not speak of unanswered.",
                 WHY,
             ),
             f"Idea: {IDEA}",
@@ -304,6 +323,56 @@ def _read(params: dict[str, Any], names: list[str]) -> tuple[dict[str, str], str
     if bad := [c for c, w in words.items() if w not in WORDS]:
         return {}, f"the answer for {', '.join(bad)} is not one of {BEFORE}, {CHANGED} or {UNKNOWN}"
     return {c: words.get(c, UNKNOWN) for c in names}, ""
+
+
+READ_SYSTEM = """You read a researcher's typed reply to a question about when columns of a table \
+were recorded relative to the exposure. For each listed column, say what the reply states of it: \
+before (recorded before the exposure), changed (the exposure could have changed it, or it was \
+recorded after it) or unknown (the reply says nothing of it, or says they do not know). Copy the \
+words of the reply that say it into quote, exactly as typed. Never infer an order the reply does \
+not state."""
+
+
+class _ReadColumn(BaseModel):
+    column: str
+    word: Literal["before", "changed", "unknown"]
+    quote: str = ""
+
+
+class _ReadReply(BaseModel):
+    columns: list[_ReadColumn]
+
+
+def read_typed_reply(ctx: RunContext, names: list[str], text: str) -> dict[str, tuple[str, str]]:
+    """The word a researcher's typed reply states for each of ``names`` and the words of the reply
+    that state it, read by one call of the model. A word stands only when its quote is the
+    researcher's own text; any other column, or a call that fails, stays unanswered."""
+    if not text.strip() or not names:
+        return {}
+    task = json.dumps({"columns": names, "reply": text}, ensure_ascii=False)
+    try:
+        result = run_call_blocking(
+            ctx,
+            "timing-reply",
+            role="review",
+            system=READ_SYSTEM,
+            task=task,
+            finish=Finish(_ReadReply, lambda answer, trace: []),
+            repairs=1,
+        )
+    except Exception:  # noqa: BLE001 - a reply nobody could read leaves every column unanswered
+        return {}
+    found: dict[str, tuple[str, str]] = {}
+    for item in result.output.columns if result.output else []:
+        quote = " ".join(item.quote.split())
+        if (
+            item.column in names
+            and item.word != UNKNOWN
+            and quote
+            and quote.lower() in " ".join(text.split()).lower()
+        ):
+            found[item.column] = (item.word, quote)
+    return found
 
 
 def _ask(
@@ -352,7 +421,13 @@ def _ask(
         if answer.by != "researcher":
             return answer.by, {}, "", ""
         if answer.option_id != ANSWER:
-            return "researcher", dict.fromkeys(names, UNKNOWN), answer.text.strip(), ""
+            # typed words about the orders are read column by column, never collapsed to unknown
+            text = answer.text.strip()
+            read = read_typed_reply(ctx, names, text)
+            if read:
+                ws.put(TYPED, {**(ws.get(TYPED) or {}), **read}, Actor.code)
+            words = {c: read[c][0] if c in read else UNKNOWN for c in names}
+            return "researcher", words, text, ""
         words, refusal = _read(answer.params, [*names, *kept])
         if not refusal:
             # a carried column the researcher did not name keeps their earlier answer
@@ -746,7 +821,16 @@ def _record(
                 if answer is not None and answer.record_id in premises
                 else []
             )
-            ledger.researcher_order(ws, item.column, words.get(item.column, ""), refs=refs)
+            typed = (ws.get(TYPED) or {}).get(item.column)
+            # a word read from typed words carries them, so the researcher sees what was read
+            reason = (
+                f'read from the researcher\'s typed reply, which says "{typed[1]}"'
+                if typed is not None and item.column not in carried
+                else ""
+            )
+            ledger.researcher_order(
+                ws, item.column, words.get(item.column, ""), reason=reason, refs=refs
+            )
     # A diagram written before the answer still says the order is not shown.
     for hid in dict.fromkeys(h for item in orders for h in item.hypotheses):
         dag, hypothesis = mapping(ws, "dags").get(hid), hypothesis_of(ws, hid)

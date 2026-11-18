@@ -247,11 +247,16 @@ def judge_claim(
     2. Layer 1 is ``not_computed``: ``inconclusive:not_computed``.
     3. The second computation did not run, or gave another number: ``inconclusive:not_computed``.
     4. A comparison that moves an open column places the effect elsewhere against the margin:
-       ``conditional:timing``. The claim carries the main answer and each such comparison's, each
-       under its premise, and the question that selects between them, which the researcher owns
-       (``conditional``). Only an open column does this: an order a researcher confirmed, or an
-       agent's that stands on evidence code checked (``logos_engine.decisions.grounded``), is the
-       plan's premise; an agent's reason alone leaves the order proposed, and so open.
+       ``conditional:timing``. The locked answers disagree, so no single verdict stands: the
+       claim carries the main answer and each such comparison's, each under its premise, and the
+       question that selects between them, which the researcher owns (``conditional``). Only an
+       open column does this: an order a researcher confirmed, or an agent's that stands on
+       evidence code checked (``logos_engine.decisions.grounded``), rules the other order out
+       and is the plan's premise; an agent's reason alone leaves the order proposed, and so open.
+       When every comparison that moves an open column places the effect where the main answer
+       does, the claim holds under each open order: it keeps the main verdict, names those orders
+       (``open_premises``) and says that they bound the size and not the claim. The answers were
+       all locked before the unseal, so requiring them to agree adds no test.
     5. ``supported``: ``supported``, with the flags that bear on the claim, ``not_fresh`` and
        ``rivals_open``.
     6. ``trivial`` and the claim needs the margin: ``unsupported:trivial``.
@@ -335,8 +340,9 @@ def judge_claim(
         ]
         said = "; ".join(f"{a['premise']}: {a['verdict']} ({a['claim']})" for a in answers)
         reason = (
-            f"the answer turns on when {_names(open_)} {verb} recorded, and nobody gave a reason "
-            f"for that order; the answers locked before the unseal are, {said}; the researcher's "
+            f"the answers locked before the unseal disagree, and what separates them is when "
+            f"{_names(open_)} {verb} recorded, an order no record in force rules either way; the "
+            f"answers are, {said}; no single verdict stands above them, and the researcher's "
             f'answer to "{question}" selects between them'
         )
         found["conditional"] = {
@@ -392,6 +398,30 @@ def judge_claim(
         parts = [f"the verdict is {verdict}: {VERDICT_READING[verdict]}"]
     if flipped and FLIPS not in codes:
         codes.append(FLIPS)
+    held_open = list(
+        dict.fromkeys(
+            c for m in comparisons for c in m.get("columns") or [] if _premise(premises, c) == OPEN
+        )
+    )
+    if held_open:
+        found["open_premises"] = held_open
+        unknown = [
+            _names(m.get("columns") or [])
+            for m in comparisons
+            if m["verdict"] == "not_computed"
+            and any(_premise(premises, c) == OPEN for c in m.get("columns") or [])
+        ]
+        parts.append(
+            f"every locked answer under an order of {_names(held_open)} that no record rules out "
+            "places the effect where this one does, so the claim holds under each and those "
+            "orders bound the size of the effect, not the claim"
+            + (
+                f"; the answer with {'; '.join(unknown)} moved was not computed, so the claim is "
+                "not shown to hold under it"
+                if unknown
+                else ""
+            )
+        )
     if standing:
         found["assumes"] = standing
         beside = [

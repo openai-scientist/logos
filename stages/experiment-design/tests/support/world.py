@@ -503,6 +503,28 @@ def open_timeline(ws: Workspace, *names: str) -> None:
     _reclaim(ws, dict.fromkeys(names, {"source": "code", "status": "unknown"}))
 
 
+def judge_unplaced(ws: Workspace, *names: str) -> None:
+    """An agent judged each of ``names`` a common cause of every hypothesis's pair that it cannot
+    place in time: its order is a premise of each claim, and its own word keeps it out of the
+    main program."""
+    from logos_contract.handoff_decisions import RolePart, RoleParts, TimePart  # noqa: PLC0415
+
+    from logos_experiment_design import ledger  # noqa: PLC0415
+    from logos_experiment_design.workspace import hypotheses_of  # noqa: PLC0415
+
+    yes, no = RolePart(answer="yes", sentence="s"), RolePart(answer="no", sentence="s")
+    parts = RoleParts(
+        exposure_changes_it=no,
+        outcome_changes_it=no,
+        it_changes_exposure=yes,
+        it_changes_outcome=yes,
+        fixed=TimePart(answer="cannot_tell", sentence="s"),
+    )
+    for hypothesis in hypotheses_of(ws):
+        for name in names:
+            ledger.agent_role(ws, hypothesis, name, parts)
+
+
 def _prelude_covariates_of_the_world(ctx: StubCtx, ws: Workspace) -> None:
     prelude_covariates(ctx, ws)  # type: ignore[arg-type]
     clear_default(ws, "H3")

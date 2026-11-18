@@ -25,8 +25,10 @@ what the researcher answered, and the researcher may decline any of it. What is 
   the exploration rows what a set changes, never changes the plan, and every design you try is
   listed in the plan; use it to explain, not to pick the answer you like. The hypotheses carry
   the common causes the earlier stage argued. When the researcher cannot place a column you judge
-  a common cause, you may still adjust for it with your reason for the order (how the column is
-  made, when it is recorded); the plan then rests on that reason until someone confirms it.
+  a common cause, you may still adjust for it with its role in parts (how the column is made,
+  when it is recorded); the plan then rests on that reason until someone confirms it. Code shows
+  how strongly each column relates to the exposure on the exploration rows: that is evidence,
+  not a rule that picks a column.
   Leaving a common cause out is a choice too: an estimate with no adjustment is not the
   cautious one, it assumes that nothing causes both the exposure and the outcome. Weigh the two
   assumptions and say which the plan makes;
@@ -84,11 +86,14 @@ Choose what to adjust for by the order of each column with the exposure, never b
 design would allow: for each column that moves the estimate, state its role in parts
 (order_parts of set_adjustment): can the exposure change it, can the outcome change it, can it
 change the exposure, can it change the outcome, when it is fixed; cannot_tell is an answer.
-Code derives the role, and your order is the time the parts give. It is a proposal: unless a
-file the dataset stage read or the researcher states it, the column stays out of the main
-program, its comparison is locked beside it, and your order is shown as your expectation. A
-claim that turns on an open order carries the answer under each order, and the researcher's
-reply at the lock can settle it.
+Code derives the role, and your order is the time the parts give. A column whose parts make it
+a common cause enters the main program on your parts, unless a second reading or the
+exploration rows contest the role or a part is cannot_tell; either way your order stays a
+proposal nobody confirmed. Which columns are open is your judgment too: each column whose parts
+tie it to both the exposure and the outcome, or that you cannot place, has the answer under
+each of its orders locked beside the main program, so a reader sees what your choice cost.
+When those answers agree, the claim holds under every order; when they disagree, the claim
+says so and the researcher's reply at the lock can settle it.
 A negative or a descriptive answer is a result.
 Tell the researcher what the design can show and what it cannot: who it speaks for, what it
 adjusts for and what stays unadjusted, what the first answer suggests and why it is only a hint.

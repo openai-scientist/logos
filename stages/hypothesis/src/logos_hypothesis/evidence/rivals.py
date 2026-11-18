@@ -83,12 +83,6 @@ def _ids_problem(subject: Answer) -> str | None:
     return "; ".join(parts) or None
 
 
-def _count_problem(subject: Entry) -> str | None:
-    found = subject.answer.rivals
-    n = len(found) + (0 if any(unmeasured(r.columns, r.card_ids) for r in found) else 1)
-    return None if 2 <= n <= 4 else f"{subject.answer.hypothesis_id} has {n} rivals"
-
-
 def _kind_problem(subject: Entry) -> str | None:
     bad = sorted({r.kind for r in subject.answer.rivals if r.kind not in KINDS})
     return f"{subject.answer.hypothesis_id}: {', '.join(bad)} is not a kind" if bad else None
@@ -135,12 +129,6 @@ ANSWER_RULES = (
     ),
 )
 ENTRY_RULES = (
-    ToolRule(
-        "Each entry holds two to four rivals, counting the line code adds when the entry has "
-        "none that names no column and no card.",
-        _count_problem,
-        "Keep two to four rivals in each entry, counting the line code adds.",
-    ),
     ToolRule(
         f"The kind of a rival is one of: {', '.join(KINDS)}.",
         _kind_problem,

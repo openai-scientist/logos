@@ -818,16 +818,15 @@ def _typed_margin(answer: Answer) -> float | None:
 def _judge_margin(ws: Workspace, hid: str, sesoi: float, answer: Answer) -> str | None:
     """Record what the researcher's answer to the margin question says about the proposal
     ``sesoi``. Returns the reason the proposal is not kept, or None when it is: a yes, or a typed
-    number within ``margin_tolerance`` of it. A typed number beyond the tolerance is recorded as
-    the researcher's statement, with one finding, and the proposal is not kept. Any other answer
-    is a no."""
+    number equal to it. Any other typed number is the researcher's statement, recorded as they
+    typed it, and the proposal is not kept. Any other answer is a no."""
     if answer.option_id == ACCEPT:
         _record_statement(ws, hid, sesoi, answer)
         return None
     typed = _typed_margin(answer)
     if typed is None:
         return f"did not accept {sesoi}"
-    if answer_findings.within(ws, sesoi, typed):
+    if typed == sesoi:
         _record_statement(ws, hid, sesoi, answer)
         return None
     _record_statement(ws, hid, typed, answer)

@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from logos_experiment_design import ledger, timing
 from logos_experiment_design.tools import implication
 from logos_experiment_design.tools.common import refuse
-from logos_experiment_design.tools.dag import order_is_open
+from logos_experiment_design.tools.dag import barred_reason, order_is_open
 from logos_experiment_design.tools.estimands import PER_UNIT
 from logos_experiment_design.tools.workbench_rules import (
     ADJUSTMENT_RULES,
@@ -224,9 +224,17 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     build.build_hypothesis(ctx, ws, hypothesis, family)
     program = mapping(ws, "programs").get(hid) or {}
     left = placed_before_left_out(ws, hid, columns)
+    outcome = (hypothesis.get("outcome") or [""])[0]
+    kept_out = {
+        c: why
+        for c in columns
+        if c not in (program.get("covariates") or [])
+        and (why := barred_reason(ws, hid, c, outcome)) is not None
+    }
     return accepted(
         hypothesis_id=hid,
         covariates=program.get("covariates"),
+        **({"not_in_main_program": kept_out} if kept_out else {}),
         first_answer=(ws.get(state.FIRST_ANSWERS) or {}).get(hid),
         gaps=_gaps(ws, hid),
         note="the plan now adjusts for exactly these columns; a rival whose column is left "

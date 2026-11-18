@@ -1,10 +1,11 @@
 """The independent review of the evidence bundle: the Skeptic reads the verdicts, grades, robustness
 results, deviations and candidates and code confirms each finding by its quote.
 
-The bundle is reviewed only after the unseal: before it the workspace holds receipts and no
-estimate, so there is nothing to interpret and no model is called. Every result is computed and
-locked, so no repair exists: a confirmed blocking finding is kept as a known risk and published
-as a gap."""
+The bundle is reviewed after the unseal and before the researcher is asked to accept a claim, so
+its confirmed findings join that question while the answer can still follow them; before the
+unseal the workspace holds receipts and no estimate, so there is nothing to interpret and no model
+is called. Every result is computed and locked, so no repair exists: a confirmed blocking finding
+is kept as a known risk and published as a gap."""
 
 from __future__ import annotations
 
@@ -16,6 +17,9 @@ from logos_engine.harness import Workspace, object_guard
 from logos_execution.handoff import build_bundle
 
 OBJECT = "bundle"
+#: The workspace object whose version the review before the claim question is keyed on: the
+#: bundle is built on demand and never stored, and it holds results only once the unseal exists.
+BEFORE_CLAIM = "unseal"
 #: The most characters of the bundle the reviewer is shown; the parts it judges come first.
 MAX_CHARS = 60_000
 DUTY = (

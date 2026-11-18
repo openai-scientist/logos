@@ -4,15 +4,16 @@ test of it can show.
 Before the selection is made (and again before the hand-off, for any hypothesis still without
 them), code finds what is surprising in each (a pair from the
 exploration rows that no stored study reports, a prediction against most studies of its cell, a
-cell whose studies disagree) and one model call names two to four rivals for each hypothesis from
-the closed list of ``evidence.rivals``. Code checks the answer, decides whether the table can tell
-each rival from its hypothesis and, for a rival whose columns code can adjust for, runs that check
-on the exploration rows; the check is logged as a scan, so the project record counts it. An answer
-that still fails its checks after one retry gives way, for that hypothesis, to the two rivals code
-writes itself, and the failure is kept as a gap. The call names third columns and gives them no
-role: the role of each column of a confounder rival is read in its parts (``roles``). The stakes
-are computed by code at the selection question and at the hand-off (``evidence.stakes``). No step
-says which rival is right."""
+cell whose studies disagree) and one model call names, for each hypothesis, the rivals it can
+ground from the closed list of ``evidence.rivals``, as many as it finds and no fixed count. Code
+checks the answer, decides whether the table can tell each rival from its hypothesis and, for a
+rival whose columns code can adjust for, runs that check on the exploration rows; the check is
+logged as a scan, so the project record counts it. An answer that still fails its checks after
+one retry gives way, for that hypothesis, to the two rivals code writes itself, and the failure is
+kept as a gap. The call names third columns and gives them no role: the role of each column of a
+confounder rival is read in its parts (``roles``). The stakes are computed by code at the
+selection question and at the hand-off (``evidence.stakes``). No step says which rival is
+right."""
 
 from __future__ import annotations
 

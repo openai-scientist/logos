@@ -60,7 +60,6 @@ LIMIT_FIELDS = (
     "covariate_filled_min",
     "collinearity_vif",
     "max_questions",
-    "margin_tolerance",
     "branch_sparse_rows",
     "branch_row_tolerance",
     "branch_missing_share",

@@ -60,7 +60,6 @@ from logos_hypothesis.evidence.protocol import cells_to_search
 from logos_hypothesis.falsification import falsification, sesoi_suggestion
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort, make_paper_id
-from logos_hypothesis.settings import HypothesisSettings
 
 PROPOSE = ActionType(name="hypothesis.propose", group=ActionGroup.object_drafting)
 CHECK_PRIOR_ART = ActionType(name="hypothesis.check_prior_art", group=ActionGroup.read_compute)
@@ -378,11 +377,10 @@ def _distinct_key(h: dict[str, Any]) -> str:
 def with_pairs(
     ws: Workspace, ids: list[str], dropped: list[dict[str, Any]]
 ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, str]]]:
-    """``ids`` completed by code so that no floor of the selection is a dead end: for each outcome
-    of the question that no id reads, the first proposed hypothesis that reads it; then, while
-    the selection holds fewer distinct pairs than its floor, the next proposed hypothesis on a new
-    pair. Above the floor the agent may still leave a pair out with a reason. When the researcher
-    refused a selection with words, those words rule and ``ids`` stand as given. Returns the ids,
+    """``ids`` completed by code for each outcome the researcher approved that no id reads: the
+    first proposed hypothesis that reads it. Code adds no hypothesis to reach a count: the agent
+    leaves a pair out with a reason and the researcher approves. When the researcher refused a
+    selection with words, those words rule and ``ids`` stand as given. Returns the ids,
     the ``dropped`` entries of hypotheses still left out, and the agent's reasons for each
     hypothesis code added: advice the researcher reads, not a drop."""
     if ws.researcher_words(SELECT_SET):
@@ -395,14 +393,6 @@ def with_pairs(
         reader = next((h["id"] for h in found if any(_reads(h, c) for c in need["columns"])), None)
         if reader is not None and reader not in chosen and reader not in added:
             added.append(reader)
-    held = {_pair(by_id[i]) for i in [*chosen, *added]}
-    floor = _selection_floor(ws)
-    for h in found:
-        if len(held) >= floor:
-            break
-        if _pair(h) not in held:
-            held.add(_pair(h))
-            added.append(h["id"])
     reasons = {str(d.get("id")): str(d.get("reason") or "") for d in dropped}
     left = [d for d in dropped if str(d.get("id")) not in added]
     advice = [{"id": i, "reason": reasons[i]} for i in added if reasons.get(i)]
@@ -448,65 +438,10 @@ def _offered_pairs(ws: Workspace) -> int:
     return offered
 
 
-def _wanted_pairs(ws: Workspace) -> int:
-    """``hypotheses_min``. It falls to the smallest set when the researcher refused a selection
-    with words: the researcher's words rule, and the breadth they gave up is a recorded gap."""
-    limits = ws.get("limits") or {}
-    asked = limits.get("hypotheses_min", HypothesisSettings().hypotheses_min)
-    return MIN_SET if ws.researcher_words(SELECT_SET) else asked
-
-
 def _min_set(ws: Workspace) -> int:
     """The least number of hypotheses: ``MIN_SET``, capped by the pairs the chosen cells offer
     (one claim per pair), and never below one."""
     return max(1, min(MIN_SET, _offered_pairs(ws)))
-
-
-def _pool_floor(ws: Workspace) -> int:
-    """The number of distinct pairs the pool should hold: ``hypotheses_min``, capped by the pairs
-    the dictionary offers. It is a suggestion: ``pool_gaps`` says when the pool holds fewer."""
-    return min(_wanted_pairs(ws), _offered_pairs(ws))
-
-
-def pool_gaps(ws: Workspace) -> list[str]:
-    """A pool that holds fewer distinct pairs than ``hypotheses_min`` suggests is a gap of the
-    stage, never a red item: the agent is not asked to propose more, and the researcher chooses
-    which pairs the review studies."""
-    if not (found := _hypotheses(ws)):
-        return []
-    pairs, floor = len({_pair(h) for h in found}), _pool_floor(ws)
-    if pairs >= floor:
-        return []
-    return [
-        f"fewer pairs than suggested: the hypotheses cover {pairs} distinct exposure-outcome "
-        f"pairs and hypotheses_min suggests {_wanted_pairs(ws)} (the dictionary offers "
-        f"{_offered_pairs(ws)})"
-    ]
-
-
-def _selection_floor(ws: Workspace) -> int:
-    """The least number of distinct pairs a selection holds: ``hypotheses_min``, capped by the
-    pairs of the pool that a selection may hold."""
-    return min(_wanted_pairs(ws), len({_pair(h) for h in _hypotheses(ws)}))
-
-
-def breadth_gaps(ws: Workspace) -> list[str]:
-    """A selection that holds fewer pairs than ``hypotheses_min`` because the researcher refused
-    a selection with words is a gap that quotes them."""
-    words = ws.researcher_words(SELECT_SET)
-    selected = ws.get("selected_set")
-    if not words or selected is None:
-        return []
-    asked = (ws.get("limits") or {}).get("hypotheses_min", HypothesisSettings().hypotheses_min)
-    by_id = {h["id"]: h for h in _hypotheses(ws)}
-    held = len({_pair(by_id[i]) for i in selected["ids"] if i in by_id})
-    floor = min(asked, _offered_pairs(ws))
-    if held >= floor:
-        return []
-    return [
-        f"the selection holds {held} exposure-outcome pairs, fewer than the {floor} that "
-        f'hypotheses_min asks, because the researcher wrote: "{words[-1]}"'
-    ]
 
 
 def outcome_gaps(ws: Workspace) -> list[str]:
@@ -591,9 +526,7 @@ def handover_gaps(ws: Workspace) -> list[str]:
 
 
 def selection_gaps(ws: Workspace) -> list[str]:
-    return (
-        handover_gaps(ws) + breadth_gaps(ws) + outcome_gaps(ws) + risk_gaps(ws) + student_gaps(ws)
-    )
+    return handover_gaps(ws) + outcome_gaps(ws) + risk_gaps(ws) + student_gaps(ws)
 
 
 def _after_outcome(
@@ -777,7 +710,7 @@ def check_hypotheses(ws: Workspace) -> CheckResult:
     """At least two hypotheses (one when the chosen cells offer one pair), each backed, with
     distinct claims, and one on each chosen gap: a gap chosen and then left without a hypothesis
     is a part of the question dropped in silence. How many distinct pairs they cover beyond the
-    chosen gaps is a suggestion, ``pool_gaps``."""
+    chosen gaps is the agent's to propose and the researcher's to approve."""
     found = _hypotheses(ws)
     problems: list[str] = []
     if missing := unanswered_gaps(ws):
@@ -1233,12 +1166,6 @@ def _set_problems(
     keys = [_distinct_key(by_id[i]) for i in dict.fromkeys(ids) if i in by_id]
     if len(set(keys)) != len(keys):
         problems.append("the selected hypotheses must make distinct claims")
-    pairs = {_pair(by_id[i]) for i in ids if i in by_id}
-    if len(pairs) < (floor := _selection_floor(ws)):
-        problems.append(
-            f"the selection holds {len(pairs)} distinct exposure-outcome pairs; select "
-            f"hypotheses on at least {floor} (every pair proposed, unless the researcher drops one)"
-        )
     if primary not in ids:
         problems.append(f"the primary hypothesis {primary!r} must be one of the selected ones")
     return problems + coverage.problems(ws, not_studied, ids)
@@ -1586,16 +1513,16 @@ def _with_not_proposed(
 
 def selection_call(ws: Workspace) -> tuple[str, SelectArgs] | None:
     """The selection code makes itself when the agent has no choice left: the pool is valid and
-    holds no more pairs than the floor, so every proposed hypothesis stays. The researcher still
-    approves it. ``None`` while the pool is short, after a selection, or once the researcher has
-    written about the selection."""
+    holds no more hypotheses than the least a selection holds, so every one stays. The
+    researcher still approves it. ``None`` while the pool is short, after a selection, or once
+    the researcher has written about the selection."""
     found = _hypotheses(ws)
     if (
         not found
         or ws.get("selected_set") is not None
         or ws.researcher_words(SELECT_SET)
         or not check_hypotheses(ws).ok
-        or len({_pair(h) for h in found}) > _wanted_pairs(ws)
+        or len(found) > _min_set(ws)
     ):
         return None
     ids = [h["id"] for h in found]
@@ -1736,12 +1663,11 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         SELECT_SET_TOOL,
         "Select the hypotheses to hand to experiment design and name the primary one. The claim "
         "the student stated (origin student) is always selected by code and counts as one "
-        "hypothesis; it is never dropped. The selection holds at least hypotheses_min distinct "
-        "exposure-outcome pairs of columns, or every pair proposed when there are fewer. Every "
-        "proposed "
-        "hypothesis you do not select goes in "
-        "dropped with a short reason. Code lists every testable target with no hypothesis as not "
-        "studied; use not_studied only to give your reason for one: a protocol cell ('exposure "
+        "hypothesis; it is never dropped. How many hypotheses to keep is yours to propose and "
+        "the researcher's to approve; code adds none to reach a count. Every proposed "
+        "hypothesis you do not select goes in dropped with a short reason. Code lists every "
+        "testable target with no hypothesis as not studied; use not_studied only to give your "
+        "reason for one: a protocol cell ('exposure "
         "label x outcome label') or a dataset column that is in no concept; one entry may list "
         "many targets. Code also lists "
         "every dictionary column that could be an exposure as named, not tested or left out with "

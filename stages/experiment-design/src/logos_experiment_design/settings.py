@@ -53,9 +53,6 @@ class ExperimentDesignSettings(BaseModel):
         5, ge=0
     )  # most columns the timing question lists besides those a verdict can flip on; the rest keep
     # the code default
-    margin_tolerance: float = Field(
-        0.25, ge=0
-    )  # relative gap of the researcher's margin from the agent's above which the plan lists it
     rehearsal_permutations: int = Field(
         20, ge=1
     )  # runs of the planned analysis on a twin with the exposure scrambled, before the model

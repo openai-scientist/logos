@@ -235,28 +235,16 @@ ENGINE = (
         "evidence.protocol:_refusal",
     ),
     Rule(
-        "propose hypotheses on about hypotheses_min distinct exposure-outcome pairs",
-        "hypotheses:pool_gaps",
-    ),
-    Rule(
-        "Every column pair of a chosen cell counts toward it",
-        "hypotheses:_offered_pairs",
-    ),
-    Rule(
         "the item stays red and names the chosen gaps that hold none",
         "hypotheses:unanswered_gaps",
     ),
     Rule("code refuses a second claim on the same column pair", "hypotheses:_draft"),
     Rule(
-        "selection holds at least hypotheses_min distinct pairs",
-        "hypotheses:_set_problems",
-    ),
-    Rule(
         "always for an outcome the researcher approved even when no concept lists it",
         "hypotheses:unread_outcomes",
     ),
     Rule(
-        "hold no more pairs than hypotheses_min, every one stays and code makes the selection",
+        "hold no more hypotheses than a selection needs, every one stays and code selects them",
         "hypotheses:selection_call",
     ),
     Rule(
@@ -1090,10 +1078,10 @@ BOUNDARIES = (
     Boundary("id", "derive", "handoff:build_hypothesis_set"),
     Boundary("version", "derive", "handoff:build_hypothesis_set"),
     Boundary("pinned", "derive", "handoff:_pinned"),
-    # The agent picks the ids and the primary one, unless the pool holds no more pairs of columns
-    # than the floor: then code selects them all. Code requires at least two known hypotheses
-    # with distinct claims, as many distinct pairs of columns as the floor asks (capped by
-    # the pool), and a primary among them; it does not rank them. The Skeptic reads
+    # The agent picks the ids and the primary one, unless the pool holds no more hypotheses than
+    # a selection needs: then code selects them all. Code requires at least two known hypotheses
+    # with distinct claims (capped by the pool) and a primary among them; it adds none to reach a
+    # count and does not rank them. The Skeptic reads
     # the candidates before the set is selected.
     Boundary("hypotheses", "check", "hypotheses:check_selected_set"),
     Boundary("hypotheses", "judge", "the Skeptic: overclaim"),

@@ -29,13 +29,16 @@ from logos_contract.handoff_decisions import (
     differing_parts,
     in_force,
     part_words,
+    role_of,
     role_subject,
 )
 from logos_contract.handoff_finding import (
     AnswerCombination,
     ColumnQuestion,
     DecisiveQuestion,
+    FindingAcross,
     FindingAnswer,
+    FindingBound,
     FindingComparability,
     FindingExposure,
     FindingLimit,
@@ -51,6 +54,7 @@ from logos_contract.handoff_finding import (
 
 from logos_analysis.verdict import (
     CONFIRMED,
+    MARGIN_PLACE,
     OPEN,
     STANDING,
     UNCONFIRMED_COLUMN,
@@ -58,6 +62,7 @@ from logos_analysis.verdict import (
     UNCONFIRMED_SET,
     UNCONFIRMED_SUBSET,
     claim_value,
+    same_margin_claim,
 )
 
 #: The key that marks a fork of the plan as a comparison design.
@@ -77,12 +82,24 @@ REPLY_OF_ROLE = {"common_cause": "before", "mediator": "after", "collider": "aft
 REPLY_OF_TIER = {"before": "before", "concurrent": "after", "after": "after"}
 #: The role of a column two readings of its parts disagree on: no order is expected.
 CONTESTED = "contested"
-#: The one rule of the main program, stated in every conditional finding.
+#: The one rule of the main program, stated in every finding that rests on an open order.
 MAIN_RULE = (
-    "The main program adjusts only for columns whose order with the exposure the researcher "
-    "confirmed or a cited file states; each column of open order that relates to the exposure is "
-    "a comparison locked beside it, and the answer under each order is shown, not the main "
-    "program's alone."
+    "The main program adjusts for the columns whose order the researcher confirmed or a cited "
+    "file states, and for each column the agent judged from its stated role parts, unless a "
+    "second reading or the exploration rows contest that role or a part cannot tell; such an "
+    "order stays the agent's proposal. Each order nobody ruled out is a comparison locked beside "
+    "it, and the answer under each order is shown, not the main program's alone."
+)
+#: The limit of a claim that holds under every open order.
+OPEN_SIZE = (
+    "The claim holds under every order of the open columns that no record rules out; those "
+    "orders change the size of the effect, within the range the locked answers give, not the "
+    "claim."
+)
+#: How a claim over every open order is counted, stated with it.
+ACROSS_RULE = (
+    "A claim that holds under every open order is the intersection of answers all locked before "
+    "the results were opened: requiring them to agree adds no test and needs no correction."
 )
 
 
@@ -410,6 +427,158 @@ def _combinations(
     return found
 
 
+def contested(
+    records: Sequence[Decision], exposure: Sequence[str], outcome: Sequence[str], column: str
+) -> bool:
+    """Whether the role of ``column`` for a pair is contested: a role record says so (two
+    readings of its parts disagree, or the exploration rows do not fit it, with power) and no
+    researcher's record overrules it."""
+    for e in exposure:
+        for o in outcome:
+            subject = role_subject(e, o, column)
+            held = in_force(records, COVARIATE_ROLE, subject)
+            if held is not None and held.by == "researcher":
+                continue
+            if any(
+                r.kind == COVARIATE_ROLE
+                and r.subject == subject
+                and r.value == CONTESTED
+                and not (r.status == "overruled" and held is not None and held.by == "researcher")
+                for r in records
+            ):
+                return True
+    return False
+
+
+def on_parts(
+    records: Sequence[Decision], exposure: Sequence[str], outcome: Sequence[str], column: str
+) -> bool:
+    """Whether an agent's role for ``column`` stands on stated parts that place it before the
+    exposure as a common cause or no cause, with no part it cannot tell: the ground an agent's
+    word needs to put a column in an adjustment set. A bare role word is no such ground."""
+    for e in exposure:
+        for o in outcome:
+            role = in_force(records, COVARIATE_ROLE, role_subject(e, o, column))
+            if role is None or role.parts is None:
+                return False
+            told = [getattr(role.parts, k).answer for k in ROLE_PARTS]
+            if "cannot_tell" in told or role_of(role.parts) not in ("common_cause", "not_a_cause"):
+                return False
+    return bool(exposure) and bool(outcome)
+
+
+def _sign(value: float | None) -> int | None:
+    return None if value is None else (value > 0) - (value < 0)
+
+
+def across_of(
+    plan: Mapping[str, Any],
+    hid: str,
+    answers: Sequence[FindingAnswer],
+    records: Sequence[Decision],
+    columns: Sequence[str],
+    combinations: Sequence[AnswerCombination],
+) -> FindingAcross | None:
+    """What holds across the locked answers of the open orders ``columns`` (``FindingAcross``),
+    read from the answers alone; None when no order is open."""
+    if not columns:
+        return None
+    program = _dict(_hypothesis(plan, hid).get("program"))
+    exposure, outcome = _list(program.get("exposure")), _list(program.get("outcome"))
+    disputed = {c for c in columns if contested(records, exposure, outcome, c)}
+    computed = [a for a in answers if a.experiment_id and a.verdict != "not_computed"]
+    voting = [a for a in computed if not set(a.columns) & disputed]
+    shown = [a for a in computed if set(a.columns) & disputed]
+    signs = {_sign(a.estimate) for a in voting if a.estimate is not None}
+    same_sign = (
+        len(signs) == 1 and {_sign(a.estimate) for a in shown if a.estimate is not None} <= signs
+    )
+    lead_verdict = voting[0].verdict if voting else None
+    same_claim = lead_verdict is not None and all(
+        same_margin_claim(a.verdict, lead_verdict) for a in [*voting, *shown]
+    )
+    estimates = [a.estimate for a in voting if a.estimate is not None]
+    lows = [a.ci_low for a in voting if a.ci_low is not None]
+    highs = [a.ci_high for a in voting if a.ci_high is not None]
+    sets = {a.experiment_id: _covariates(_program(plan, hid, a.experiment_id)) for a in voting}
+    separates: list[str] = []
+    if not same_claim:
+        for column in columns:
+            places = {
+                inside: {
+                    _place(a.verdict) for a in voting if (column in sets[a.experiment_id]) is inside
+                }
+                for inside in (True, False)
+            }
+            if all(len(p) == 1 for p in places.values()) and places[True] != places[False]:
+                separates.append(column)
+        if not separates and lead_verdict is not None:
+            separates = list(
+                dict.fromkeys(
+                    c
+                    for a in voting
+                    if not same_margin_claim(a.verdict, lead_verdict)
+                    for c in a.columns
+                )
+            )
+    lead, why = None, ""
+    if same_claim and voting:
+        lead, why = (
+            voting[0].experiment_id,
+            ("every answer under an open order makes this claim, so the main program leads"),
+        )
+    else:
+        expected = next((c for c in combinations if c.expected), None)
+        order = expected.order if expected else {}
+        placed = [c for c, reply in order.items() if reply == "before"]
+        if (
+            expected is not None
+            and expected.selects
+            and not set(expected.order) & disputed
+            and all(on_parts(records, exposure, outcome, c) for c in placed)
+        ):
+            lead, why = (
+                expected.selects,
+                (
+                    "the answer under the agent's expected order, fixed from its stated role parts "
+                    "before the lock; it rests on that unconfirmed expectation"
+                ),
+            )
+    return FindingAcross(
+        columns=list(columns),
+        voting=[str(a.experiment_id) for a in voting],
+        shown_only=[str(a.experiment_id) for a in shown],
+        same_sign=same_sign if voting else None,
+        same_claim=same_claim if voting else None,
+        claim=voting[0].claim if same_claim and voting else None,
+        estimate_low=min(estimates) if estimates else None,
+        estimate_high=max(estimates) if estimates else None,
+        ci_low=min(lows) if lows else None,
+        ci_high=max(highs) if highs else None,
+        separates=separates,
+        lead=lead,
+        lead_why=why,
+    )
+
+
+def _place(verdict: str) -> str:
+    return MARGIN_PLACE.get(verdict, verdict)
+
+
+def bound_of(hypothesis: Mapping[str, Any], answer: FindingAnswer | None) -> FindingBound | None:
+    """What the interval of ``answer``, the inconclusive answer a finding leads with, rules
+    out."""
+    if (
+        answer is None
+        or answer.verdict != "inconclusive"
+        or answer.ci_low is None
+        or answer.ci_high is None
+    ):
+        return None
+    margin = _number(_dict(hypothesis.get("decision_rule")).get("sesoi"))
+    return FindingBound(below=answer.ci_low, above=answer.ci_high, margin=margin)
+
+
 def _claim_of(verdict: str, hypothesis: Mapping[str, Any]) -> str:
     """The claim value a verdict of a comparison allows under the hypothesis's own margin rule; a
     program that computed nothing is inconclusive."""
@@ -434,10 +603,44 @@ def _answers(
     hid: str,
     verdict: Mapping[str, Any],
     assessment: Mapping[str, Any],
+    open_columns: Sequence[str] = (),
 ) -> list[FindingAnswer]:
     hypothesis = _hypothesis(plan, hid)
     unit = _unit(hypothesis)
     conditional = _dict(assessment.get("conditional"))
+    if not conditional and open_columns:
+        # the claim holds under every open order: each answer under one is listed beside the main
+        entry = _dict(_dict(plan.get("robustness")).get(hid))
+        verdicts = {v.get("experiment_id"): v for v in _list(bundle.get("verdicts"))}
+        main = FindingAnswer(
+            premise="the plan as locked",
+            experiment_id=verdict.get("experiment_id"),
+            verdict=str(verdict.get("verdict")),
+            claim=str(assessment.get("value")),
+            unit=unit,
+            **_estimate(bundle, verdict.get("experiment_id")),
+        )
+        found = [main]
+        for fork in _forks(plan, hid):
+            if fork.get(COMPARISON) not in UNCONFIRMED_KINDS:
+                continue
+            fork_id = _dict(fork.get("program")).get("experiment_id")
+            word = _dict(verdicts.get(fork_id)).get("verdict")
+            moved = moved_columns(entry, fork)
+            if word is None or not set(moved) & set(open_columns):
+                continue
+            found.append(
+                FindingAnswer(
+                    premise=str(fork.get("change") or ""),
+                    columns=moved,
+                    experiment_id=fork_id,
+                    verdict=str(word),
+                    claim=_claim_of(str(word), hypothesis),
+                    unit=unit,
+                    **_estimate(bundle, fork_id),
+                )
+            )
+        return found
     if conditional:
         entry = _dict(_dict(plan.get("robustness")).get(hid))
         timed = [f for f in _forks(plan, hid) if f.get(COMPARISON) in UNCONFIRMED_KINDS]
@@ -993,7 +1196,16 @@ def build_findings(
         if verdict is None or not verdict.get("assessment"):
             continue
         assessment = _dict(verdict.get("assessment"))
-        answers = _answers(plan, bundle, hid, verdict, assessment)
+        inputs = claim_inputs(plan, hid, experiment_id, _list(bundle.get("verdicts")), records)
+        open_columns = [
+            c
+            for c in dict.fromkeys(c for m in inputs["comparisons"] for c in m["columns"])
+            if inputs["premises"].get(c, OPEN) == OPEN
+        ]
+        # the claim holds under every open order only when it was computed and judged
+        if assessment.get("value") == "invalid" or "not_computed" in _list(assessment.get("codes")):
+            open_columns = []
+        answers = _answers(plan, bundle, hid, verdict, assessment, open_columns)
         conditional = _dict(assessment.get("conditional"))
         exposure = " or ".join(_list(_dict(hypothesis.get("program")).get("exposure"))) or (
             "the exposure"
@@ -1024,7 +1236,7 @@ def build_findings(
             plan,
             hid,
             records,
-            decisive.columns if decisive else [],
+            decisive.columns if decisive else open_columns,
             _stated(plan, bundle, hid, experiment_id, records),
         )
         rests_on = {p.record_id for p in premises} | {q.record_id for q in questions}
@@ -1039,6 +1251,13 @@ def build_findings(
             for m in _list(graded.get("failed_musts"))
         ]
         claim = str(assessment.get("value"))
+        held_open = list(conditional.get("columns") or []) if conditional else open_columns
+        across = across_of(plan, hid, answers, records, held_open, combinations)
+        lead = answers[0].experiment_id if answers else None
+        if across is not None:
+            lead = across.lead
+        led = next((a for a in answers if a.experiment_id == lead), None)
+        rules_out = bound_of(hypothesis, led)
         settles = settling_step(state, decisive, verdict, claim)
         others = {str(h.get("id")) for h in _list(plan.get("hypotheses"))} - {hid}
         found.append(
@@ -1058,10 +1277,22 @@ def build_findings(
                 questions=questions,
                 combinations=combinations,
                 premises=premises,
+                across=across,
+                rules_out=rules_out,
                 sizes=_sizes(bundle, hid, experiment_id),
                 limits=[
                     *_limits(plan, bundle, snapshot, hid, codes, state, bearing),
-                    *([FindingLimit(text=MAIN_RULE, source="plan")] if conditional else []),
+                    *([FindingLimit(text=MAIN_RULE, source="plan")] if across else []),
+                    *(
+                        [FindingLimit(text=OPEN_SIZE, source="plan")]
+                        if across is not None and across.same_claim and not conditional
+                        else []
+                    ),
+                    *(
+                        [FindingLimit(text=ACROSS_RULE, source="plan")]
+                        if across is not None and len(across.voting) > 1
+                        else []
+                    ),
                 ],
                 reviews=[
                     *reviews,

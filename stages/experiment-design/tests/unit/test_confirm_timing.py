@@ -26,6 +26,7 @@ def at_timing(placed):
     """The plan of ``placed`` on a timeline that no longer places the columns of ``RANK``."""
     ctx, ws = placed
     world.open_timeline(ws, *RANK)
+    world.judge_unplaced(ws, *RANK)
     return ctx, ws
 
 
@@ -66,6 +67,35 @@ def test_a_model_answer_and_auto_mode_confirm_nothing(at_timing, by, option, tex
         entry = entry_of(ws, hid)
         assert entry["timing_confirmed"] is False and entry["timing_source"] == "not_confirmed"
         assert {f"timing_{c}" for c in RANK} <= set(fork_names(ws, hid))
+
+
+TYPED = "Age was fixed long before anyone worked remotely; Country I cannot say."
+
+
+@pytest.mark.parametrize(
+    ("quote", "word"),
+    [
+        ("Age was fixed long before anyone worked remotely", "before"),  # positive control
+        ("Age came first", "unknown"),  # S4: words the researcher never typed place nothing
+    ],
+)
+def test_a_typed_reply_places_a_column_only_on_the_researchers_own_words(
+    at_timing, monkeypatch, quote, word
+):
+    from types import SimpleNamespace
+
+    from logos_experiment_design.tools import timing
+
+    def read(ctx, name, **kwargs):
+        found = [timing._ReadColumn(column="Age", word="before", quote=quote)]
+        return SimpleNamespace(output=timing._ReadReply(columns=found))
+
+    monkeypatch.setattr(timing, "run_call_blocking", read)
+    ctx, ws = at_timing
+    result = asked(ctx, ws, ("researcher", "other", TYPED))
+    assert result["answers"]["Age"] == word
+    # a column the reply does not place stays unanswered, never placed with another
+    assert result["answers"]["Country"] == "unknown"
 
 
 EARLIER_RUN = "run-earlier-0001"

@@ -535,8 +535,7 @@ class LaneCandidate(ContractModel):
 class ClaimAcceptance(ContractModel):
     """The researcher's act on the final claim of one main hypothesis: the claim is accepted with
     a sentence in their own words (the teach-back). Code stores the sentence and who gave it and
-    never grades it; it only warns when the sentence names no word of the result's strongest
-    limit."""
+    never grades it."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
     hypothesis_id: str
@@ -545,8 +544,8 @@ class ClaimAcceptance(ContractModel):
     #: ``user`` when the researcher answered, ``system`` when a reviewing agent did.
     by: Literal["user", "system"]
     at: str
-    #: What code noticed the sentence leaves out: the strongest limit of the result. A warning,
-    #: never a refusal. Left out when empty, so an acceptance saved before it keeps its hash.
+    #: A warning an earlier version stored beside the sentence; code no longer writes one. Left
+    #: out when empty, so an acceptance saved before keeps its hash.
     warning: str = Field(default="", exclude_if=lambda value: not value)
 
 

@@ -25,7 +25,6 @@ from logos_experiment_design.workspace import (
     dataset_timeline,
     hypotheses_of,
     hypothesis_of,
-    limits_of,
     mapping,
     timeline_of,
     variables_of,
@@ -149,12 +148,13 @@ def candidates_of(ws: Workspace, hid: str) -> list[str]:
 
 
 def impact_of(ws: Workspace, hid: str) -> dict[str, float]:
-    """The candidates of ``hid`` that the screen found related to its exposure, with the p value.
-    Only these can change what the plan adjusts for in a way that matters; the relation with the
-    outcome plays no part."""
+    """The open columns of ``hid``: the candidates whose order with the exposure is a premise of
+    the claim by an agent's judgment of their role (``ledger.bears_on_both``: the parts tie the
+    column to both ends, or the role is contested or cannot tell), each with the p value of its
+    relation with the exposure, which ranks the question and is shown as evidence (1.0 when no
+    screen tested it). A p value picks no column."""
     seen = p_values(ws, hid)
-    alpha = limits_of(ws).covariate_alpha
-    return {n: seen[n] for n in candidates_of(ws, hid) if n in seen and seen[n] < alpha}
+    return {n: seen.get(n, 1.0) for n in candidates_of(ws, hid) if ledger.bears_on_both(ws, hid, n)}
 
 
 def adjusting_family_fits(ws: Workspace, hid: str) -> bool:
@@ -388,6 +388,13 @@ def ceiling_words(ceiling: str) -> str:
 
 
 def timing_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
+    """The comparison forks of ``hid`` for its columns of open order: each moved alone
+    (``single_forks``), all added (``unconfirmed_fork``) and the other placements
+    (``subset_forks``)."""
+    return [*single_forks(ws, hid), *unconfirmed_fork(ws, hid), *subset_forks(ws, hid)]
+
+
+def single_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     """The comparison forks of ``hid`` for the columns it keeps at the code default without the
     researcher's confirmation: the planned set with that one column moved. A set equal to the
     main program's or to another comparison is left out."""
@@ -430,12 +437,13 @@ def timing_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
                 "column": name,
             }
         )
-    return [*found, *unconfirmed_fork(ws, hid), *subset_forks(ws, hid)]
+    return found
 
 
 #: Up to this many columns of open order, every set of them has its locked comparison (at most
-#: eight programs with the main one); above it, each column alone, all of them, and the set the
-#: agent's proposals expect.
+#: eight programs with the main one); above it, the set the agent's proposals expect, each set
+#: one column away from it, all of them and the plan with no adjustment, and the finding names
+#: the reply sets that select no locked answer.
 EVERY_SUBSET_UP_TO = 3
 
 
@@ -449,43 +457,58 @@ def _expected_before(ws: Workspace, hid: str, columns: list[str]) -> list[str]:
 
 
 def subset_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
-    """The comparison forks that add some, not all and not one, of the unconfirmed impact columns
-    of ``hid`` to its planned set, so that each reply about their order selects a locked answer:
-    every such set up to ``EVERY_SUBSET_UP_TO`` columns, else only the set the agent expects.
-    The singles and the full set are ``timing_forks`` and ``unconfirmed_fork``."""
+    """The comparison forks that place the open columns of ``hid`` (``unsettled``, in the planned
+    set or out of it) other than the main program, one column alone and all of them added do, so
+    that each set of replies about their order selects a locked answer: every placement up to
+    ``EVERY_SUBSET_UP_TO`` columns; above it the placement the agent's proposals expect and each
+    placement one column away from it. The singles and the full set are ``timing_forks`` and
+    ``unconfirmed_fork``; the plan with no adjustment is a comparison of ``adjustment``."""
     program = mapping(ws, "programs").get(hid)
-    columns = unconfirmed_columns(ws, hid)
+    opened = unsettled(ws, hid)
     if (
         program is None
-        or len(columns) < 3
+        or len(opened) < 2
         or program.get("family") not in {f.value for f in ADJUSTING}
     ):
         return []
-    if len(columns) <= EVERY_SUBSET_UP_TO:
-        sets = [list(s) for size in range(2, len(columns)) for s in combinations(columns, size)]
-    else:
-        expected = _expected_before(ws, hid, columns)
-        sets = [expected] if 1 < len(expected) < len(columns) else []
     main = list(program.get("covariates") or [])
+    fixed = [c for c in main if c not in opened]
+    if len(opened) <= EVERY_SUBSET_UP_TO:
+        sizes = range(len(opened) + 1)
+        placements = [list(s) for size in sizes for s in combinations(opened, size)]
+    else:
+        expected = _expected_before(ws, hid, opened)
+        placements = [expected]
+        for moved in opened:
+            away = [c for c in expected if c != moved]
+            placements.append(away if moved in expected else [*expected, moved])
+    others = [*single_forks(ws, hid), *unconfirmed_fork(ws, hid)]
+    taken = [sorted(main), *(sorted(f["program"].covariates) for f in others)]
     found = []
-    for subset in sets:
-        name = f"{TIMING_FORK}set_{'_'.join(subset)}"
+    for before in placements:
+        covs = [*fixed, *(c for c in opened if c in before)]
+        if sorted(covs) in taken:
+            continue
+        taken.append(sorted(covs))
+        moved = sorted(set(covs) ^ set(main))
+        name = f"{TIMING_FORK}set_{'_'.join(moved)}"
         row = {
             **program,
             "experiment_id": f"{hid}-fork-{name}",
             "plan_section": f"Hypothesis {hid} robustness",
             "role": "exploratory",
-            "covariates": [*main, *subset],
+            "covariates": covs,
         }
         fork = programs.with_rule(row, mapping(ws, "decision_rules").get(hid))
+        placed = ", ".join(c for c in opened if c in before) or "no column of open order"
         found.append(
             {
                 "name": name,
-                "change": f"Comparison added by code: {', '.join(subset)} added to the planned "
-                "set, the other columns of open order left out.",
+                "change": f"Comparison added by code: {placed} adjusted for, the other columns "
+                "of open order left out.",
                 "program": IndexedExperiment.model_validate(fork),
                 adjustment.COMPARISON: SUBSET_KIND,
-                "columns": subset,
+                "columns": moved,
             }
         )
     return found

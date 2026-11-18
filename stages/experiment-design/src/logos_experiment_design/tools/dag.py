@@ -114,10 +114,13 @@ def order_is_open(ws: Workspace, hid: str, name: str) -> bool:
 
 def _ordered(ws: Workspace, hid: str, name: str, agent: bool = True) -> bool:
     """Whether ``name`` may stand before the exposure: the timeline says so, or, with ``agent``,
-    the agent gave its reason for the order and nobody ordered it the other way."""
+    nobody ordered it either way and an agent's order of it stands on a checked ground or its
+    role stated in parts admits it (``ledger.role_problem``); such an order stays a premise."""
     if _placed_before(ws, hid, name):
         return True
-    return agent and name in ledger.standing_orders(ws, hid) and order_is_open(ws, hid, name)
+    if not agent or not order_is_open(ws, hid, name):
+        return False
+    return name in ledger.standing_orders(ws, hid) or ledger.role_problem(ws, hid, name) is None
 
 
 def _unplaced_problem(ws: Workspace, hid: str, dag: dict[str, Any]) -> list[str]:
@@ -153,6 +156,9 @@ def barred_reason(
     if name in adjustment.exposure_copies_of(ws, exposure):
         return "it is a copy of the exposure: " + adjustment.COPY_REASON
     if not _ordered(ws, hid, name, agent):
+        problem = ledger.role_problem(ws, hid, name) if agent else None
+        if problem and order_is_open(ws, hid, name):
+            return f"{NOT_PLACED}, and an agent's word cannot place it: {problem}"
         return NOT_PLACED
     return None
 

@@ -188,6 +188,72 @@ def standing_orders(ws: Workspace, hid: str) -> dict[str, str]:
     return found
 
 
+#: The roles a column may hold to enter the main program on an agent's parts: a common cause,
+#: or a column that changes neither end through the other (it may change the outcome alone).
+ADMITTED_ROLES = ("common_cause", "not_a_cause")
+
+
+def _roles(ws: Workspace, hid: str, column: str) -> list[Decision]:
+    """The role in force of ``column`` for each pair of ``hid``."""
+    held = records(ws)
+    hypothesis = hypothesis_of(ws, hid) or {}
+    return [
+        r
+        for e in hypothesis.get("exposure") or []
+        for o in hypothesis.get("outcome") or []
+        if (r := in_force(held, COVARIATE_ROLE, role_subject(e, o, column))) is not None
+    ]
+
+
+def role_problem(ws: Workspace, hid: str, column: str) -> str | None:
+    """Why ``column`` may not enter the main program of ``hid`` on an agent's word, whose order
+    with the exposure nobody ruled; None when it may. It may when an agent stated its role in
+    parts for every pair, no part is ``cannot_tell``, the parts give a common cause or a column
+    that changes neither end through the other, and neither a second reading nor the exploration
+    rows contest the role (``logos_analysis.finding.contested``). A researcher's role decides by
+    its value. The order stays the agent's proposal either way."""
+    from logos_analysis.finding import contested  # noqa: PLC0415
+
+    hypothesis = hypothesis_of(ws, hid) or {}
+    exposure, outcome = hypothesis.get("exposure") or [], hypothesis.get("outcome") or []
+    roles = _roles(ws, hid, column)
+    if not roles or len(roles) < len(exposure) * len(outcome):
+        return "no agent stated its role in parts"
+    if all(r.by == "researcher" for r in roles):
+        bad = [r.value for r in roles if r.value not in ADMITTED_ROLES]
+        return f"the researcher gave it the role {bad[0]}" if bad else None
+    if contested(records(ws), exposure, outcome, column):
+        return "its role is contested by a second reading or by the exploration rows"
+    for role in roles:
+        if role.parts is None:
+            return "no agent stated its role in parts"
+        if unsure := [k for k in ROLE_PARTS if getattr(role.parts, k).answer == "cannot_tell"]:
+            return f"its part {unsure[0]} is cannot tell"
+        if role.value not in ADMITTED_ROLES:
+            return f"its parts make it a {str(role.value).replace('_', ' ')}"
+    return None
+
+
+def bears_on_both(ws: Workspace, hid: str, column: str) -> bool:
+    """Whether an agent's judgment of ``column`` leaves its order with the exposure a premise of
+    the claim: its role is contested or ``cannot_tell``, or its parts tie it to both ends, each
+    by a part answered yes or cannot tell (it changes the end, or the end changes it). A column
+    no agent stated a role for is no premise of the claim."""
+    for role in _roles(ws, hid, column):
+        if role.value in ("contested", "cannot_tell"):
+            return True
+        if role.parts is None:
+            if role.value in ("common_cause", "mediator", "collider"):
+                return True
+            continue
+        on = {k: getattr(role.parts, k).answer in ("yes", "cannot_tell") for k in ROLE_PARTS[:4]}
+        if (on["exposure_changes_it"] or on["it_changes_exposure"]) and (
+            on["outcome_changes_it"] or on["it_changes_outcome"]
+        ):
+            return True
+    return False
+
+
 def researcher_tier(ws: Workspace, column: str) -> str | None:
     """The researcher's word on ``column`` from the order in force (``before`` or ``changed``),
     when the researcher stated it; else None."""
