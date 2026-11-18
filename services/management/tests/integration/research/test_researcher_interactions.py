@@ -55,6 +55,20 @@ async def test_light_answers_question_gate(interaction):
         assert decision.payload["question"] == gate.prompt.splitlines()[0]
 
 
+async def test_the_runs_open_gate_carries_the_data_of_its_question(interaction):
+    """What a question carries as data reaches the client on the run's open gate, as stored."""
+    data = {"records": [{"id": "adjustment_set:H1#1", "kind": "adjustment_set", "value": ["a"]}]}
+    row = await stage(interaction)
+    gate = await interaction[5]["hypothesis"].open_question_gate(
+        row.engine_run_id, step_key="scope", options=["a", "b"], default="a", data=data
+    )
+    url = f"/api/v1/projects/{interaction[3]['id']}/runs/{interaction[4]['id']}"
+    run = (await interaction[1].get(url)).json()["data"]
+    open_gate = run["current_stage"]["open_gate"]
+    assert (open_gate["gate_id"], open_gate["data"]) == (gate.gate_id, data)
+    assert (await stage(interaction)).open_gate["data"] == data
+
+
 async def test_invalid_option_422(interaction):
     gate = await question(interaction)
     interaction[5]["hypothesis"].set_unreachable(True)

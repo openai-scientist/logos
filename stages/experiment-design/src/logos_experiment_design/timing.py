@@ -15,13 +15,12 @@ from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff_dataset import ASSOCIATION, CAUSAL, DESCRIPTIVE, INTERNAL_DIMENSIONS
 from logos_engine.harness import Workspace
 
-from logos_experiment_design import adjustment, covariates, programs
+from logos_experiment_design import adjustment, covariates, ledger, programs
 from logos_experiment_design.earlier import TIMING as TIMING_TOPIC
 from logos_experiment_design.earlier import carried_of
 from logos_experiment_design.families import ADJUSTING, measures
 from logos_experiment_design.workspace import (
     TIMING,
-    agent_orders,
     dataset_timeline,
     hypotheses_of,
     hypothesis_of,
@@ -614,12 +613,13 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
 
 
 def _agent_ordered(ws: Workspace, hid: str) -> dict[str, str]:
-    """The columns of the planned set whose order with the exposure is the agent's reason alone."""
+    """The columns of the planned set whose order with the exposure is the agent's reason alone,
+    from the order in force of each (``ledger.standing_orders``)."""
     timeline = timeline_of(ws)
     exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
     return {
         c: why
-        for c, why in agent_orders(ws, hid).items()
+        for c, why in ledger.standing_orders(ws, hid).items()
         if held_in_plan(ws, hid, c)
         and not any(timeline.precedes(c, e) or timeline.precedes(e, c) for e in exposure)
     }
@@ -627,16 +627,17 @@ def _agent_ordered(ws: Workspace, hid: str) -> dict[str, str]:
 
 def _researcher_words(ws: Workspace, hid: str) -> dict[str, str]:
     """Each column the researcher placed before the exposure of ``hid`` or said the exposure could
-    have changed, with that word; a column they could not place is left out."""
+    have changed, with the word of the order in force, which is theirs; a column they could not
+    place is left out."""
     held = ws.get(KEY) or {}
     hypothesis = next((h for h in hypotheses_of(ws) if h["id"] == hid), {})
     exposure = set(hypothesis.get("exposure") or [])
     ends = exposure | set(hypothesis.get("outcome") or [])
-    # the recorded orders hold every column the researcher placed, a rival's column too
-    found = {c: BEFORE for c, e in held.get("placed") or [] if e in exposure and c not in ends}
-    found |= {c: CHANGED for e, c in held.get("after") or [] if e in exposure and c not in ends}
-    words = (held.get("words") or {}).get(hid) or {}
-    found |= {c: w for c, w in words.items() if w in (BEFORE, CHANGED)}
+    # the columns they answered for this exposure, a rival's column too
+    asked = [c for c, e in held.get("placed") or [] if e in exposure and c not in ends]
+    asked += [c for e, c in held.get("after") or [] if e in exposure and c not in ends]
+    asked += list((held.get("words") or {}).get(hid) or {})
+    found = {c: word for c in asked if (word := ledger.researcher_tier(ws, c)) is not None}
     return dict(sorted(found.items()))
 
 

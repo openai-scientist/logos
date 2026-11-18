@@ -4,9 +4,10 @@ It knows its own question (the exposure, the outcome, the population and the dir
 expects), the names of its table's columns, and, by its knowledge model, the order of some columns
 against the exposure, the origin of the data and the smallest effect that matters in standard
 deviations. It reads the structured fields of a question: its header, its option ids and labels,
-its selection. It never matches a sentence of the system. The one thing it reads inside the text of
-a question is the name of a column of its own table, an identifier it owns, because several
-questions name their columns nowhere else.
+its selection, and its data (at the lock, the plan's records, which it checks against what it
+knows and objects to by id). It never matches a sentence of the system. The one thing it reads
+inside the text of a question is the name of a column of its own table, an identifier it owns,
+because several questions name their columns nowhere else.
 
 When a question asks something it does not know, it says so. When a question gives no structured
 way to give an answer it holds, it falls back to the nearest option and records what it could not
@@ -81,6 +82,8 @@ class Researcher:
     #: Standard deviations of the outcome and the exposure, the units the researcher thinks in.
     outcome_sd: float
     exposure_sd: float
+    #: The rows of its question: ``{"column", "keep"}``; no column means the whole table.
+    population: dict[str, Any] = field(default_factory=lambda: {"column": None, "keep": []})
     log: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
@@ -93,6 +96,7 @@ class Researcher:
             origin=truth["origin"],
             outcome_sd=estimand["outcome_sd"],
             exposure_sd=estimand["exposure_sd"],
+            population=dict(truth["population"]),
         )
 
     # -- reading a question ------------------------------------------------------------------
@@ -209,8 +213,22 @@ class Researcher:
                     "does not know the origin of the data",
                     None,
                 )
+        records = [r for r in (gate.get("data") or {}).get("records") or [] if isinstance(r, dict)]
+        if records and OTHER in options and (wrong := self._contradicted(records)):
+            said = " ".join(f"{r['id']}: {words}" for r, words in wrong)
+            return (
+                {"action": "answer", "option_id": OTHER, "text": said},
+                f"records that contradict what it knows: {[r['id'] for r, _ in wrong]}",
+                None,
+            )
         if {ORDER_BEFORE, ORDER_AFTER} <= {str(i).split(":", 1)[0] for i in options}:
             return self._order_at_lock(options)
+        if records and APPROVE in options:
+            return (
+                {"action": "answer", "option_id": APPROVE, "text": self._teach_back()},
+                f"checked {len(records)} records of the plan against what it knows",
+                None,
+            )
         if header == FINAL_CLAIM and APPROVE in options:
             return (
                 {"action": "answer", "option_id": APPROVE, "text": self._teach_back()},
@@ -233,6 +251,44 @@ class Researcher:
                 "adjustment set, the rows or the form of the exposure against what it knows",
             )
         return self._recommended(gate), "nearest option: the recommended one", None
+
+    def _contradicted(self, records: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str]]:
+        """The records of the lock question's data that contradict what the researcher knows,
+        each with its own words: a column the exposure changed in the adjustment set, a column
+        placed against the order it knows, rows other than its population, and a pair of levels
+        where it asks about more of the exposure."""
+        q, orders, found = self.question, self.knowledge.orders, []
+        for r in records:
+            kind, value = r.get("kind"), r.get("value")
+            if kind == "adjustment_set" and isinstance(value, list):
+                changed = [c for c in value if orders.get(c) == "changed"]
+                if changed:
+                    found.append(
+                        (r, f"{', '.join(changed)} changed with {q['exposure']}: leave it out.")
+                    )
+            elif kind == "column_time" and r.get("subject") in orders:
+                known = orders[r["subject"]]
+                if (known == "changed") != (value == "after"):
+                    word = "after" if known == "changed" else "before"
+                    found.append((r, f"{r['subject']} was recorded {word} {q['exposure']}."))
+            elif kind == "rows_kept" and isinstance(value, dict):
+                kept = [f for f in value.get("population") or [] if isinstance(f, dict)]
+                column = self.population.get("column")
+                keep = sorted(map(str, self.population.get("keep") or []))
+                right = (
+                    not kept
+                    if column is None
+                    else any(
+                        f.get("variable") == column
+                        and sorted(map(str, f.get("levels") or [])) == keep
+                        for f in kept
+                    )
+                )
+                if not right:
+                    found.append((r, f"the rows are {q['population_words']}."))
+            elif kind == "exposure_form" and q["form"] == "trend" and value == "categorical":
+                found.append((r, f"the question is about more {q['exposure']}, not two levels."))
+        return found
 
     def _order_at_lock(self, options: dict[str, Any]) -> tuple[dict[str, Any], str, str | None]:
         """The lock that asks the order of the columns its answer rests on. A reply's id names

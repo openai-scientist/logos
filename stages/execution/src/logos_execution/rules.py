@@ -475,8 +475,7 @@ METHOD_CARDS = (
         roadmap="interpretation",
         consumers=(
             "wire:execution.bundle/v1.verdicts",
-            "logos_execution.report.student:summary_rows",
-            "report:Summary of findings",
+            "wire:execution.bundle/v1.findings",
         ),
     ),
     MethodCard(
@@ -524,7 +523,7 @@ METHOD_CARDS = (
         roadmap="interpretation",
         consumers=(
             "wire:execution.bundle/v1.verdicts",
-            "logos_execution.report.student:summary_rows",
+            "wire:execution.bundle/v1.findings",
             "logos_execution.story:build_story",
         ),
     ),

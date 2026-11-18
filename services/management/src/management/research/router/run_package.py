@@ -7,6 +7,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
+from logos_contract.handoff_decisions import ANSWER_SELECTED, Decision
+from logos_contract.handoff_finding import ResearchFinding, with_selection
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +31,7 @@ from management.research.package import (
     report_html,
     report_md,
 )
+from management.research.package.finding import findings_of
 from management.research.platform_settings import load_platform_settings
 from management.research.project_budget import ensure_can_start_run, ensure_within_budget
 from management.research.schemas.runs import RUN_ERRORS
@@ -167,6 +170,7 @@ async def run_answers(db: AsyncSession, run: ResearchRun) -> list[dict[str, Any]
             "question": (decision.payload or {}).get("question"),
             "answer": _answer_words(decision.payload or {}),
             "reason": decision.reason,
+            "selection": (decision.payload or {}).get(ANSWER_SELECTED),
         }
         for decision, stage in rows
     ]
@@ -334,3 +338,116 @@ async def start_manuscript(
         ManuscriptStarted(run_id=started.id, source_run_id=run.id, package_hash=package_hash),
         "Manuscript started",
     )
+
+
+#: What the stored record says of every selection: the reply came after the results were open.
+SELECTED_AFTER = (
+    "The researcher stated this order after the results were open; it selects one of the answers "
+    "locked before the unseal and computes nothing."
+)
+
+
+class SelectionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    package_hash: str = Field(
+        min_length=1, description="The package_hash of the package the reply was given on."
+    )
+    hypothesis_id: str = Field(min_length=1, description="The hypothesis whose finding it is.")
+    reply: Literal["before", "after"] = Field(
+        description="The researcher's reply to the finding's decisive question: whether its "
+        "columns were recorded before or after the exposure."
+    )
+
+
+@router.post(
+    "/selection",
+    response_model=ApiResponse[ResearchFinding],
+    status_code=201,
+    summary="Select the locked answer of a conditional finding by the researcher's reply",
+    description="Stores the reply as the researcher's decision, given after the results were "
+    "open, and returns the finding with the answer it selects marked. Nothing is computed or "
+    "unsealed. 409 PACKAGE_CHANGED when package_hash is not the package's hash now, 403 "
+    "RUN_OWNER_REQUIRED for anyone but the run's owner, 409 RUN_NOT_COMPLETED, 404 when the "
+    "bundle holds no finding of the hypothesis, 409 NOT_CONDITIONAL when the finding asks no "
+    "question, 422 NO_LOCKED_ANSWER when no locked answer holds under the reply, 409 "
+    "ALREADY_SELECTED when a reply was stored already.",
+    responses={**RUN_ERRORS, **NOT_FOUND},
+)
+async def select_answer(
+    project_id: UUID,
+    run_id: UUID,
+    body: SelectionIn,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db),
+    store: FileStore = Depends(get_file_store),
+) -> ApiResponse[ResearchFinding]:
+    await lock_project_scope(db, project_id)
+    await require_project_access(db, principal, project_id, contribute=True, lock=True)
+    run = await get_run(db, project_id, run_id, lock=True)
+    if run.created_by_user_id != principal.user.id:
+        raise APIError(403, "RUN_OWNER_REQUIRED", "Only the run's owner can answer for the run")
+    if run.status != "completed":
+        raise APIError(409, "RUN_NOT_COMPLETED", "A locked answer is selected on a completed run")
+    objects, files, _ = await build_package(db, store, run, release=False)
+    if manifest(objects, files)["package_hash"] != body.package_hash:
+        raise APIError(
+            409,
+            "PACKAGE_CHANGED",
+            "The research package changed since you read it: read it again, then answer again.",
+        )
+    finding = findings_of(objects).get(body.hypothesis_id)
+    if finding is None:
+        raise APIError(404, "NOT_FOUND", "The bundle holds no finding of this hypothesis")
+    if finding.decisive is None:
+        raise APIError(409, "NOT_CONDITIONAL", "This finding turns on no open question")
+    reply = next(r for r in finding.decisive.replies if r.reply == body.reply)
+    if reply.selects is None:
+        raise APIError(422, "NO_LOCKED_ANSWER", "No answer was locked for this reply")
+    execution = next(
+        s for _, s in reversed(await _newest_accepted(db, run)) if s.stage_key == EXECUTION_STAGE
+    )
+    gate_id = f"{ANSWER_SELECTED}:{finding.hypothesis_id}"
+    taken = await db.scalar(
+        select(StageDecision.id).where(
+            StageDecision.stage_run_id == execution.id, StageDecision.gate_id == gate_id
+        )
+    )
+    if taken is not None:
+        raise APIError(409, "ALREADY_SELECTED", "A reply for this finding is stored already")
+    now = datetime.now(UTC)
+    record = Decision(
+        id=f"{gate_id}#1",
+        kind=ANSWER_SELECTED,
+        subject=finding.hypothesis_id,
+        value={
+            "experiment_id": reply.selects,
+            "columns": finding.decisive.columns,
+            "order": body.reply,
+        },
+        by="researcher",
+        reason=f"{reply.words}. {SELECTED_AFTER}",
+        status="confirmed",
+        stage="platform",
+        at=now.isoformat(),
+    )
+    db.add(
+        StageDecision(
+            stage_run_id=execution.id,
+            gate_id=gate_id,
+            action="answer_gate",
+            actor="user",
+            decided_by_user_id=principal.user.id,
+            reason=SELECTED_AFTER,
+            payload={
+                "topic": ANSWER_SELECTED,
+                "question": finding.decisive.question,
+                "text": reply.words,
+                "package_hash": body.package_hash,
+                ANSWER_SELECTED: record.model_dump(mode="json"),
+            },
+            decided_at=now,
+        )
+    )
+    await db.commit()
+    return ok(with_selection(finding, record), "Answer selected")

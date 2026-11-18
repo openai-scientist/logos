@@ -19,7 +19,7 @@ from logos_engine import StepError
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
-from logos_experiment_design import covariates, families, programs, releases, timing
+from logos_experiment_design import covariates, families, ledger, programs, releases, timing
 from logos_experiment_design.plan import (
     PLAN_ID,  # noqa: F401  (the plan the design feeds)
     label_reason,
@@ -29,7 +29,6 @@ from logos_experiment_design.tools.dag import (
     NOT_PLACED,
     barred_reason,
     confounders_of,
-    order_is_open,
 )
 from logos_experiment_design.tools.diagnosis import (
     PROGRESS,
@@ -810,7 +809,7 @@ def build_hypothesis(
     base = [*covariates.default_of(ws, hid), *placed]
     covs = list(dict.fromkeys([*base, *_rivals(ws, h, exposure, outcome)]))
     # the hypothesis agent's confounders are premises with a reason for every claim type; one
-    # whose order nobody confirmed enters on that reason (``agent_orders``)
+    # whose order nobody confirmed enters on the order in force (``ledger.standing_orders``)
     named = [
         n
         for n in confounders_of(h)
@@ -819,29 +818,9 @@ def build_hypothesis(
     covs = list(dict.fromkeys([*covs, *named]))
     chosen_set = (ws.get(state.ADJUSTMENT) or {}).get(hid)
     if chosen_set is not None:
-        left_out = [c for c in covs if c not in chosen_set["covariates"]]
-        said = chosen_set.get("order_reasons") or {}
         # the researcher's later answer outranks the agent's order: a column the exposure could have
         # changed leaves the set
-        covs = [
-            c
-            for c in chosen_set["covariates"]
-            if c not in said or barred_reason(ws, hid, c, outcome) is None
-        ]
-        resting = {c: why for c, why in said.items() if c in covs and order_is_open(ws, hid, c)}
-        state.add_gap(
-            ws,
-            "adjustment_chosen",
-            hid,
-            f"{hid}: the agent set the adjustment to {', '.join(covs) or 'no column'}"
-            + (f", leaving out {', '.join(left_out)}" if left_out else "")
-            + f": {chosen_set['reason']}"
-            + "".join(
-                f" {c} is in the set on the agent's own reason for its order, which the "
-                f"researcher did not confirm: {why}"
-                for c, why in resting.items()
-            ),
-        )
+        covs = [c for c in chosen_set["covariates"] if barred_reason(ws, hid, c, outcome) is None]
     estimand = _estimand(ws, h, option, contrast)
     if found := estimand_problems(ws, hid, estimand):
         state.add_gap(ws, "design_not_built", hid, found[0])
@@ -900,6 +879,8 @@ def build_hypothesis(
     # entry holds the agent's own forks and negative control that hold on this program
     choices.apply_robustness(ws, hid)
     _rule(ws, h, option)
+    # the parts of the design as the program holds them, each a record with who chose it
+    ledger.sync(ws, hid)
     made = _light_diagnosis(ctx, ws, hid)
     if made is not None:
         _first_answer(ctx, ws, hid, *made)

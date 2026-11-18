@@ -2,7 +2,7 @@
 
 Code writes (the prelude): ``inputs``, ``snapshot``, ``hypotheses``, ``variables``, ``families``,
 ``limits``, ``prior_unseals``, ``split``, ``validation_sources``, ``plan_requirements``,
-``findings`` and ``sensitivity_requests``. The tools write
+``findings``, ``sensitivity_requests`` and ``decisions`` (the records, ``ledger``). The tools write
 ``estimands`` (with ``estimand_approval``), ``protocols``, ``dags``, ``programs``,
 ``decision_rules``, ``robustness``, ``external_validation``, ``forecasts`` and, after a diagnosis,
 ``releases``, ``release_answers``, ``diagnosis`` and ``compile_status``; ``lock_plan`` writes
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 from logos_contract import Inputs, PriorUnseal
@@ -288,40 +288,6 @@ def population_choice(ws: Workspace, hid: str) -> dict[str, Any] | None:
     return (ws.get("population_choices") or {}).get(hid)
 
 
-def agent_orders(ws: Workspace, hid: str) -> dict[str, str]:
-    """The columns an agent places before the exposure of ``hid`` on its own reason (column to
-    reason), a standing premise nobody confirmed: the design agent's ``order_reasons``, and each
-    confounder the hypothesis agent gave with its reasoning whose tier the dataset's timeline
-    proposes before every exposure, so two agents' readings agree on the order. The design
-    agent's reason comes first."""
-    held = (ws.get("adjustment_choices") or {}).get(hid) or {}
-    found = dict(held.get("order_reasons") or {})
-    hypothesis = hypothesis_of(ws, hid) or {}
-    for entry in hypothesis.get("confounders") or []:
-        column = entry.get("column")
-        why = str(entry.get("reason") or entry.get("name") or "")
-        if column and why and column not in found and _proposed_before(ws, column, hypothesis):
-            found[column] = why
-    return found
-
-
-def _proposed_before(ws: Workspace, column: str, hypothesis: Mapping[str, Any]) -> bool:
-    """Whether the dataset's timeline, confirmed or proposed, puts ``column`` in a tier before
-    that of every exposure of ``hypothesis``."""
-    timeline = dataset_timeline(ws)
-    tiers = timeline.tiers
-    first = timeline.columns.get(column)
-    exposures = [timeline.columns.get(e) for e in hypothesis.get("exposure") or []]
-    if first is None or first.value is None or not exposures:
-        return False
-    return all(
-        e is not None
-        and e.value is not None
-        and tiers.index(str(first.value)) < tiers.index(str(e.value))
-        for e in exposures
-    )
-
-
 def population_rows(ws: Workspace, hid: str) -> dict[str, int] | None:
     """The rows a chosen levels filter of ``hid`` keeps and leaves out, counted over the rows the
     releases read (none of the confirmation part): ``{kept, left_out}``; a cell that is missing or
@@ -365,7 +331,8 @@ def short_list(names: list[str], shown: int = 6) -> str:
 READABLE = (
     "answer_findings", "collinearity", "covariate_lock", "model_form", "rehearsals",
     "sesoi_first_proposals",
-    "compile_status", "comparison", "dags", "decision_rules", "default_covariates", "diagnosis",
+    "compile_status", "comparison", "dags", "decision_rules", "decisions", "default_covariates",
+    "diagnosis", "objections",
     "estimand_approval", "estimands", "exposure_copies", "external_validation", "families",
     "findings", "forecasts",
     "hypotheses", "hypothesis_variables", "inputs", "limits", "lock", "lock_renders", "measures",

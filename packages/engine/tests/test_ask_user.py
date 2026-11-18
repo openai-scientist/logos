@@ -130,6 +130,29 @@ async def test_light_ask_opens_a_question_gate_and_returns_the_answer(tmp_path):
     assert len(script.sent) == 2
 
 
+PLAN_DATA = {"records": [{"id": "adjustment_set:H1#1", "kind": "adjustment_set", "value": ["a"]}]}
+
+
+async def data_step(ctx) -> StepResult:
+    await ctx.ask_async("Lock the plan?", OPTS, "a", "it locks", counted=False, data=PLAN_DATA)
+    await ctx.ask_async("Anything else?", OPTS, "a", "it asks", counted=False)
+    return StepResult(outputs={"out.md": "{}"})
+
+
+async def test_the_data_of_a_question_travels_on_its_gate_and_a_question_without_none(tmp_path):
+    async with EngineHarness(spec(data_step), tmp_path / "runs") as h:
+        run_id = await h.create("light")
+        first = await next_gate(h, run_id)
+        assert first["data"] == PLAN_DATA
+        await h.answer(run_id, first["gate_id"], action="answer", option_id="a")
+        second = await next_gate(h, run_id, first["gate_id"])
+        assert "data" not in second
+        await h.answer(run_id, second["gate_id"], action="answer", option_id="a")
+        await finished(h, run_id)
+        opened = [e.payload for e in h.platform.of_type("run.gate_opened")]
+        assert [p.get("data") for p in opened] == [PLAN_DATA, None]
+
+
 async def test_an_answer_sent_by_the_system_is_not_the_researchers(tmp_path):
     script = Script(tool_reply(ASK), DONE)
     async with EngineHarness(spec(agent_step), tmp_path / "runs", client_factory=script) as h:

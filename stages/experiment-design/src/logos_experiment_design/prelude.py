@@ -16,7 +16,7 @@ from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 from pydantic import ValidationError
 
-from logos_experiment_design import families, names
+from logos_experiment_design import families, ledger, names
 from logos_experiment_design.collinearity import prelude_collinearity, prelude_exposure_copies
 from logos_experiment_design.covariates import prelude_covariates
 from logos_experiment_design.speaks_for import QUESTION_POPULATION
@@ -131,6 +131,7 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
     put(ws, "snapshot", body, Actor.code)
     put(ws, "not_studied", hypothesis_set.not_studied, Actor.code)
+    ledger.seed(ws, hypothesis_set.decisions)
     put(ws, "hypotheses", hypotheses, Actor.code)
     put(ws, "variables", body["dictionary"], Actor.code)
     named = {v for h in hypotheses for v in (*h["exposure"], *h["outcome"], *h["covariates"])}

@@ -104,6 +104,14 @@ class HarnessTool:
     #: approve, with the context, the arguments and the option's id, so code records what the
     #: answer settles; what it returns joins the refusal the agent reads.
     on_option: Callable[[Any, Any, str], dict[str, Any] | None] | None = None
+    #: What the question that approves a call carries as data beside its words, built from the
+    #: arguments when the question is put (the parts of a plan, each with an id a reply can
+    #: name); ``None`` adds none. It is sent in an event of its own just before the question.
+    data: Callable[[Any], dict[str, Any] | None] | None = None
+    #: Runs when the researcher does not approve that question and types words, with the
+    #: context, the arguments and their words, so code records what the words name; what it
+    #: returns joins the refusal the agent reads.
+    on_words: Callable[[Any, Any, str], dict[str, Any] | None] | None = None
 
 
 class Repaired(BaseModel):
@@ -341,6 +349,7 @@ def _wrapped(
         hint = ht.hint(args) if ht.hint is not None else None
         text = ht.describe(args) if ht.describe is not None else None
         offered = list(ht.options(args) or []) if ht.options is not None else []
+        data = ht.data(args) if ht.data is not None else None
         present = pipeline.policy.presence is Presence.present
         queue = current_questions() if ht.answer_later and present else None
         # the entries this call makes are its own, whatever other call records beside it; a call
@@ -363,6 +372,7 @@ def _wrapped(
                     else None
                 ),
                 options=offered or None,
+                data=data or None,
             )
         finally:
             entry_owner.reset(owning)
@@ -400,6 +410,10 @@ def _wrapped(
         if ht.on_option is not None and chosen in {o.id for o in offered} - {APPROVE}:
             # the researcher's pick settles something only code records
             told = await asyncio.to_thread(ht.on_option, ctx, args, chosen) or {}
+        elif ht.on_words is not None and mine and mine[-1].answered_by == "researcher":
+            if typed := mine[-1].typed.strip():
+                # the researcher's own words may name something only code records
+                told = await asyncio.to_thread(ht.on_words, ctx, args, typed) or {}
         return {**told, "error": reason, "outcome": outcome.value, "reason": reason}
 
     shown = ht.schema(ws) if ht.schema is not None and ws is not None else ht.tool.parameters

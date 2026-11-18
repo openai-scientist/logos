@@ -22,6 +22,7 @@ from logos_experiment_design import (
     collinearity,
     covariates,
     if_then,
+    ledger,
     programs,
 )
 from logos_experiment_design.families import metric_of
@@ -34,7 +35,11 @@ from logos_experiment_design.speaks_for import speaks_for
 from logos_experiment_design.timing import code_forks, timing_entry, unadjusted_notes
 from logos_experiment_design.workbench import outlook
 from logos_experiment_design.workbench import state as workbench
-from logos_experiment_design.workbench.choices import applied_population, not_filtered
+from logos_experiment_design.workbench.choices import (
+    adjustment_lines,
+    applied_population,
+    not_filtered,
+)
 from logos_experiment_design.workspace import (
     TIMING,
     aside_of,
@@ -361,6 +366,8 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "waived_covariates": programs.waived_of(ws, hid),
         "added_covariates": covariates.added_of(ws, hid),
         "covariate_notes": [
+            # the adjustment the agent or the researcher set, from its record in force
+            *(adjustment_lines(ws, hid) if workbench.on(ws) else []),
             *covariates.limitation_texts(ws, hid),
             *unadjusted_notes(ws, hid),
             *adjustment.copy_check_notes(ws, hid),
@@ -462,6 +469,8 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         premortem=premortem_of(ws),
         if_then=if_then.build(limits_of(ws)),
         open_gaps=workbench.gaps_of(ws) if workbench.on(ws) else [],
+        # the set's records with their present status, then the design's own
+        decisions=ledger.records(ws),
     )
 
 

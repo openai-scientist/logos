@@ -16,7 +16,8 @@ item is red or the budget is spent; what is still open is published as a gap.
 interpretation table, flags and grades it, runs the external validation and reruns every program
 to compare hashes (``judging.py``). After the unseal the Engineer explores subgroups against noise
 bars, proposes candidates, and code confirms them on the reserve rows. ``handoff.py`` builds the
-published files: the evidence bundle, ``records.json``, ``results.md`` and ``student_report.md``.
+published files: the evidence bundle with one finding per hypothesis, ``records.json`` and
+``results.md``.
 """
 
 from __future__ import annotations
@@ -240,7 +241,6 @@ def build_spec() -> EngineSpec:
         outputs=[
             (names.RECORDS_FILE, names.RECORDS, handoff.build_records),
             (names.RESULTS_FILE, names.RESULTS, handoff.build_results_md),
-            (names.STUDENT_REPORT_FILE, names.RESULTS, handoff.build_student_report_md),
             (names.STORY_FILE, names.STORY, story.build_story),
             (
                 result_package.PACKAGE_FILE,

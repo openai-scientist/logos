@@ -45,16 +45,16 @@ LOCK_REMINDED = "lock_reminded"
 #: The hypotheses whose researcher was asked the smallest effect that matters and stated none.
 MARGIN_NOT_KNOWN = "margin_not_known"
 #: The adjustment the agent chose for a hypothesis in place of the one code built, with its
-#: reason: ``{hypothesis: {"covariates": [...], "reason": "...", "order_reasons": {column:
-#: reason}}}``; ``order_reasons`` is there only for a column whose order nobody confirmed.
+#: reason and who decided it (``ledger.decider``): ``{hypothesis: {"covariates": [...], "reason":
+#: "...", "by": ..., "refs": [...]}}``. The order of a column it rests on is a decision record.
 ADJUSTMENT = "adjustment_choices"
 #: The group the agent says each hypothesis compares, against which reference, with its reason:
-#: ``{hypothesis: {"contrast": [reference, compared], "reason": "..."}}``. A reply of the
-#: researcher to ask_comparison comes first.
+#: ``{hypothesis: {"contrast": [reference, compared], "reason": "...", "by": ..., "refs": [...]}}``.
+#: A reply of the researcher to ask_comparison comes first.
 COMPARISON = "comparison_choices"
 #: The rows each hypothesis is tested on, when the agent chose them: ``{hypothesis: {"filter":
 #: {"variable": ..., "levels": [...]} or {"variable": ..., "min": ..., "max": ...}, "reason":
-#: "..."}}``.
+#: "...", "by": ..., "refs": [...]}}``.
 POPULATION = "population_choices"  # workspace.population_choice reads it
 #: The negative control the agent chose for each hypothesis: ``{hypothesis: {"variable": ...,
 #: "reason": ...}}``, or ``{"none_reason": ...}`` when it judged that no column can be one.

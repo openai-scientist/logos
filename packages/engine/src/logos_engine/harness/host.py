@@ -35,4 +35,5 @@ class HarnessHost(Protocol):
         counted: bool = True,
         sealed: bool = False,
         header: str = "",
+        data: dict[str, Any] | None = None,
     ) -> Answer: ...

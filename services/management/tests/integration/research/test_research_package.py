@@ -15,7 +15,7 @@ from management.core.engine_settings import EngineSettings
 from management.datasets.models import DatasetVersion
 from management.research.engines.client import EngineClient
 from management.research.engines.registry import EngineRegistry
-from management.research.models import ResearchRun, RunArtifact, StageRun
+from management.research.models import ResearchRun, RunArtifact, StageDecision, StageRun
 from tests.fakes.engines import seed_models
 from tests.fakes.fake_engine import FakeEngine
 from tests.helpers.datasets import upload_dataset
@@ -340,3 +340,112 @@ async def test_a_manuscript_asked_on_a_package_that_changed_is_refused(flow):
     accepted = await flow.manuscript(source, package_hash)
     assert accepted.status_code == 201, accepted.text
     assert len(flow.fakes["writing"].requests) == 1
+
+
+# --- the researcher's reply that selects a locked answer of a conditional finding --------------
+
+
+def _answer(experiment_id: str, premise: str, estimate: float) -> dict:
+    return {
+        "premise": premise,
+        "experiment_id": experiment_id,
+        "verdict": "supported",
+        "claim": "supported",
+        "estimate": estimate,
+        "ci_low": estimate - 0.1,
+        "ci_high": estimate + 0.1,
+        "rows": 10,
+    }
+
+
+CONDITIONAL = {
+    **BUNDLE,
+    "findings": [
+        {
+            "hypothesis_id": "H1",
+            "question": "Does study time affect exam performance?",
+            "question_by": "researcher",
+            "claim": "conditional",
+            "next_step": "confirm_order",
+            "answers": [
+                _answer("H1-main", "the planned set", 0.0),
+                {**_answer("H1-fork", "sleep recorded before hours", 0.5), "columns": ["sleep"]},
+            ],
+            "decisive": {
+                "question": "Was sleep recorded before hours?",
+                "columns": ["sleep"],
+                "replies": [
+                    {"reply": "before", "words": "sleep was recorded before", "selects": "H1-fork"},
+                    {"reply": "after", "words": "sleep was recorded after", "selects": None},
+                ],
+            },
+        }
+    ],
+}
+
+
+async def test_a_reply_posted_to_selection_marks_a_locked_answer_and_computes_nothing(flow):
+    flow.fakes["execution"].primary_content = blob(CONDITIONAL)
+    source = await flow.start("research")
+    await flow.through_execution(source)
+    package_hash = await flow.package(source)
+    url = flow.url(source, "/research-package/selection")
+
+    async def post(**body):
+        payload = {"package_hash": package_hash, "hypothesis_id": "H1", "reply": "before"} | body
+        return await flow.client.post(url, json=payload, headers=flow.headers)
+
+    async def counts():
+        async with flow.harness.factory() as db:
+            artifacts = await db.scalars(
+                select(RunArtifact.id).where(RunArtifact.run_id == UUID(source))
+            )
+            stages = await db.scalars(
+                select(StageRun.id).where(StageRun.research_run_id == UUID(source))
+            )
+            return len(list(artifacts)), len(list(stages))
+
+    before = await counts()
+    requests = {key: len(fake.requests) for key, fake in flow.fakes.items()}
+
+    changed = await post(package_hash="0" * 64)
+    assert changed.status_code == 409 and changed.json()["error"]["code"] == "PACKAGE_CHANGED"
+    unheld = await post(reply="after")
+    assert unheld.status_code == 422 and unheld.json()["error"]["code"] == "NO_LOCKED_ANSWER"
+    missing = await post(hypothesis_id="H9")
+    assert missing.status_code == 404
+
+    selected = await post()
+    assert selected.status_code == 201, selected.text
+    finding = selected.json()["data"]
+    assert {a["experiment_id"]: a["selected"] for a in finding["answers"]} == {
+        "H1-main": False,
+        "H1-fork": True,
+    }
+    record = finding["selection"]
+    assert (record["kind"], record["subject"], record["by"], record["status"]) == (
+        "answer_selected",
+        "H1",
+        "researcher",
+        "confirmed",
+    )
+    assert record["value"] == {"experiment_id": "H1-fork", "columns": ["sleep"], "order": "before"}
+    again = await post()
+    assert again.status_code == 409 and again.json()["error"]["code"] == "ALREADY_SELECTED"
+
+    async with flow.harness.factory() as db:
+        stored = list(
+            await db.scalars(
+                select(StageDecision)
+                .join(StageRun, StageRun.id == StageDecision.stage_run_id)
+                .where(
+                    StageRun.research_run_id == UUID(source),
+                    StageDecision.gate_id == "answer_selected:H1",
+                )
+            )
+        )
+    assert [(s.actor, s.payload["answer_selected"]) for s in stored] == [("user", record)]
+    assert await counts() == before
+    assert {key: len(fake.requests) for key, fake in flow.fakes.items()} == requests
+    assert await flow.run_status(source) == "completed"
+    assert await flow.package(source) == package_hash

@@ -293,6 +293,7 @@ class ActionPipeline:
         on_queued: Callable[[InboxItem], None] | None = None,
         answer: Answer | None = None,
         options: Sequence[AskOption] | None = None,
+        data: dict[str, Any] | None = None,
     ) -> Outcome:
         """Guards first: a refusal is logged and ``run`` is not called. Then by level: ``auto``
         runs; ``do_then_review`` runs and adds a review item; ``must_ask`` asks the present
@@ -305,7 +306,9 @@ class ActionPipeline:
         the researcher's answer to such a question, given later: the call is not asked again and
         runs only when the answer approves it. ``options`` replace approve and reject in the
         question put now; they hold ``approve``, and another pick refuses the call with its label
-        as the researcher's words when they typed none."""
+        as the researcher's words when they typed none. ``data`` is what that question carries
+        as data beside its words: the gate holds it as ``Gate.data``, and an event
+        ``<engine>.question_data`` sends it just before the question."""
         level = effective_level(action, self._policy, self._stage_key, hint)
         note = floor_note(action, self._policy)
         proposal = text or describe(action, args)
@@ -362,6 +365,13 @@ class ActionPipeline:
                     if worded != question:
                         self._reworded[action.name] = question
                     question = worded
+                if data:
+                    self._ctx.emit(
+                        f"{self._ctx.engine_key}.question_data",
+                        {"action": action.name, "data": data},
+                        f"Data of the question about {action.name}",
+                        check=False,
+                    )
                 answer = await self._ctx.ask_async(
                     question,
                     shown,
@@ -369,6 +379,7 @@ class ActionPipeline:
                     self._why_asked(action),
                     counted=False,
                     **({"header": header} if header else {}),
+                    **({"data": data} if data else {}),
                 )
             finally:
                 _pipeline_asking.reset(asking)

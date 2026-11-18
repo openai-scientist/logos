@@ -24,7 +24,14 @@ from pydantic import ConfigDict, Field, model_validator
 from logos_contract.base import ContractModel
 
 __all__ = [
+    "ADJUSTMENT_SET",
+    "ANSWER_SELECTED",
     "AUTHORITY",
+    "CLAIM",
+    "EXPOSURE_FORM",
+    "FAMILY",
+    "NEXT_STEP",
+    "ROWS_KEPT",
     "COLUMN_MEANING",
     "COLUMN_MEASURE",
     "COLUMN_ROLE",
@@ -90,6 +97,22 @@ COVARIATE_ROLE = "covariate_role"
 GAP = "gap"
 #: The smallest effect of interest a hypothesis suggests; the subject is its id.
 MARGIN = "margin"
+# The kinds the design and execution stages write; the subject is a hypothesis id.
+#: The columns the main program adjusts for, a sorted list.
+ADJUSTMENT_SET = "adjustment_set"
+#: How the main program enters the exposure (``linear``, ``categorical``, a transform's name).
+EXPOSURE_FORM = "exposure_form"
+#: Which rows the main program keeps: ``{"filters": [...], "population": [...]}``.
+ROWS_KEPT = "rows_kept"
+#: The family of the main program (``ols``, ``logit``, ...).
+FAMILY = "family"
+#: The claim the result allows (``supported``, ``conditional``, ...).
+CLAIM = "claim"
+#: The next step the result calls for (``NextStepKind``).
+NEXT_STEP = "next_step"
+#: Which locked answer of a conditional claim the researcher selected, with the order of the
+#: columns it rests on: ``{"experiment_id", "columns", "order"}``.
+ANSWER_SELECTED = "answer_selected"
 
 #: The values of a ``covariate_role``.
 COVARIATE_ROLES = ("common_cause", "mediator", "collider", "not_a_cause")

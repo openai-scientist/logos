@@ -13,7 +13,7 @@ from logos_engine.harness import Actor, HarnessTool, Workspace, answer_text, cur
 from logos_engine.harness.actions import APPROVE
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import covariates, items, programs
+from logos_experiment_design import covariates, items, ledger, programs
 from logos_experiment_design.earlier import carried_lines
 from logos_experiment_design.plan import assemble, current_diagnosis, label_reason, lock_for
 from logos_experiment_design.preview import preview_words
@@ -30,7 +30,6 @@ from logos_experiment_design.tools.timing import timing_pending
 from logos_experiment_design.workbench import choices, outlook, risks
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import (
-    agent_orders,
     diagnosis_alpha,
     hypotheses_of,
     limits_of,
@@ -446,7 +445,7 @@ def premise_words(ws: Workspace) -> str:
     for h in hypotheses_of(ws):
         hid = h["id"]
         claim = outlook.foresee(ws, hid) or {}
-        reasons = agent_orders(ws, hid)
+        reasons = ledger.standing_orders(ws, hid)
         lines += [
             f"- {hid}: {c} came before the exposure: standing, stated by an agent and not "
             f"confirmed ({reasons.get(c, 'no reason recorded')})"
@@ -539,7 +538,7 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
     answered, the hypotheses set aside, the agent's reading under its own name (a sentence of the
     agent is not a fact of the plan), the first answers, what was not done before the lock, the
     risks the reviewer raised, and the request for the teach-back sentence."""
-    shown_elsewhere = {workbench.REVIEW_FINDING_OPEN, choices.ADJUSTMENT_CHOSEN}
+    shown_elsewhere = {workbench.REVIEW_FINDING_OPEN}
     gaps = [g["text"] for g in workbench.gaps_of(ws) if g["kind"] not in shown_elsewhere]
     gaps += [
         f"{hid}: no first answer ({answer.get('reason')})"
@@ -610,11 +609,33 @@ def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
             return refuse(TEACH_BACK_MISSING)
         put(ws, "teach_back", {"text": said, "by": LOCKED_BY}, Actor.agent)
         risks.record_gaps(ws)
+    ledger.sync_all(ws)
     plan = assemble(ws)
     lock = lock_for(ws, plan, LOCKED_BY, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
     put(ws, "lock_renders", items.render_hashes(ws), Actor.code)
     put(ws, "lock", lock.model_dump(mode="json"), Actor.agent)
     return {"ok": True, "spec_hash": lock.spec_hash}
+
+
+def lock_records(_args: Any) -> dict[str, Any]:
+    """The plan as data beside the lock question: each record in force the designs rest on, with
+    its id, so the researcher can object to one by naming it in a typed reply."""
+    ws = current_workspace()
+    if ws.get("lock") is None:
+        ledger.sync_all(ws)
+    return {"records": ledger.plan_records(ws, order_columns(ws)[0])}
+
+
+def record_objection(_ctx: RunContext, _args: Any, text: str) -> dict[str, Any] | None:
+    """Keep the researcher's typed reply as an objection to each record of the plan it names."""
+    named = ledger.object_to(current_workspace(), text)
+    if not named:
+        return None
+    return {
+        "objected": named,
+        "next": "the researcher objects to these records in their own words; choose each part "
+        "again with its tool, and the record of the new choice is theirs",
+    }
 
 
 def lock_tools() -> list[HarnessTool]:
@@ -636,5 +657,7 @@ def lock_tools() -> list[HarnessTool]:
             # in a workbench run, the replies that settle the order the answer rests on
             options=lambda args: lock_options(args) if workbench.on(current_workspace()) else None,
             on_option=record_lock_option,
+            data=lock_records,
+            on_words=record_objection,
         )
     ]

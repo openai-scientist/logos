@@ -9,13 +9,14 @@ from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import AnalysisFamily, RowFilter
+from logos_contract.handoff_decisions import ROWS_KEPT
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, current_workspace
 from logos_engine.harness.tool_rules import accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import releases
+from logos_experiment_design import ledger, releases
 from logos_experiment_design.tools.common import refuse
 from logos_experiment_design.tools.workbench_rules import (
     CONTROL_RULES,
@@ -113,7 +114,8 @@ def _population(ctx: RunContext, args: PopulationArgs) -> dict[str, Any]:
             min=None if kept else args.min,
             max=None if kept else args.max,
         ).model_dump(mode="json")
-        _put(ws, state.POPULATION, hid, {"filter": rows, "reason": args.reason.strip()})
+        who = ledger.decider(ws, ROWS_KEPT, hid)
+        _put(ws, state.POPULATION, hid, {"filter": rows, "reason": args.reason.strip(), **who})
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
     build.rebuild(ctx, ws, hypothesis)
@@ -122,6 +124,7 @@ def _population(ctx: RunContext, args: PopulationArgs) -> dict[str, Any]:
         _put(ws, state.POPULATION, hid, before)
         build.rebuild(ctx, ws, hypothesis)
         return refuse(unheld)
+    ledger.settle_objection(ws, ROWS_KEPT, hid)
     return accepted(
         hypothesis_id=hid,
         population=(mapping(ws, "programs").get(hid) or {}).get("population"),

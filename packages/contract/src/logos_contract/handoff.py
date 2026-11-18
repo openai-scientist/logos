@@ -15,6 +15,7 @@ from .handoff_dataset import (
     Timeline,
 )
 from .handoff_decisions import Decision
+from .handoff_finding import ResearchFinding
 
 
 class Coverage(StrEnum):
@@ -231,6 +232,11 @@ class LiteratureBase(HandoffObject):
     #: The decisions of the review (the gaps it works on), with who made them and why. Left out
     #: when empty, for the same reason.
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: What the field says of each pair of the question, when the review was a brief: the third
+    #: variables with their role, column, cards and record ids; the expected direction and how
+    #: settled it is; the cards to cite; and the size of the effect code computed, or why there is
+    #: none. Left out when empty, for the same reason.
+    brief: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="before")
     @classmethod
@@ -480,6 +486,10 @@ class AnalysisPlan(HandoffObject):
     open_gaps: list[dict[str, Any]] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
+    #: Every decision so far: those of the hypothesis set with their present status, then the
+    #: design's own (the adjustment set, the exposure form, the rows kept, the family, the margin,
+    #: each premise about column order). Left out when empty, so a plan without it keeps its hash.
+    decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class Forecast(ContractModel):
@@ -566,6 +576,15 @@ class EvidenceBundle(HandoffObject):
     #: so a bundle saved without it keeps its hash.
     interpretation: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    #: Every decision so far: the plan's with their present status, then the stage's own (the
+    #: claim, the next step, the researcher's acceptance). Left out when empty, so a bundle saved
+    #: without it keeps its hash.
+    decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: One finding per main hypothesis, built by code (``logos_contract.handoff_finding``). Left
+    #: out when empty, for the same reason.
+    findings: list[ResearchFinding] = Field(
+        default_factory=list, exclude_if=lambda value: not value
     )
 
 

@@ -14,10 +14,12 @@ from management.research.package.common import (
     PACKAGE_SCHEMA,
     PLAN,
     SNAPSHOT,
+    as_dict,
     as_list,
     decision_records,
     freshness,
     get,
+    is_number,
     main_id,
     main_result,
     main_verdict,
@@ -27,8 +29,7 @@ from management.research.package.common import (
 )
 from management.research.package.data import unanswered_origin
 from management.research.package.figures import shape_of
-from management.research.package.practical import contrasts
-from management.research.package.reading import settling_questions
+from management.research.package.finding import findings_of, settling_questions
 
 #: The owner of a plan gap, by its kind; a kind not listed is the researcher's to answer.
 _GAP_OWNERS = {
@@ -98,7 +99,8 @@ def _summary(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
 def _practical(result: Mapping[str, Any], outcome: list[Any]) -> dict[str, Any]:
     """The change between two exposure levels of the practical scale, when the result holds
     one: the levels, the change and its interval."""
-    found = contrasts(result)
+    scale = as_dict(result.get("practical_scale"))
+    found = [c for c in as_list(scale.get("contrasts")) if is_number(as_dict(c).get("value"))]
     if not found:
         return {}
     pick = next((c for c in found if c.get("id") == "interquartile"), found[0])
@@ -242,8 +244,13 @@ def _open_questions(objects: Mapping[str, Any]) -> list[dict[str, str]]:
         )
         for gap in as_list(plan.get("open_gaps"))
     ]
+    findings = findings_of(objects)
     for hypothesis_id, entry in sorted((plan.get("robustness") or {}).items()):
+        decisive = getattr(findings.get(hypothesis_id), "decisive", None)
+        asked_once = set(decisive.columns) if decisive else set()
         for column in as_list(entry.get("timing_unconfirmed")):
+            if column in asked_once:
+                continue
             asked.append(
                 (
                     f"{hypothesis_id}: was {column} measured before the exposure? Nobody "
@@ -265,10 +272,14 @@ def _open_questions(objects: Mapping[str, Any]) -> list[dict[str, str]]:
         )
         for part in unanswered_origin(snapshot)
     ]
-    for hypothesis in plan_hypotheses(objects):
+    for finding in findings.values():
+        if finding.decisive is not None:
+            asked.append(
+                (f"{finding.hypothesis_id}: {finding.decisive.question}", "researcher", "finding")
+            )
         asked += [
             (found["text"], found["owner"], "interpretation.rests_on")
-            for found in settling_questions(objects, hypothesis.get("id"))
+            for found in settling_questions(finding, bundle)
         ]
     owners = _fitness_owners(snapshot)
     seen: set[str] = set()

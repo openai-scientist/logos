@@ -14,9 +14,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from logos_contract.handoff_decisions import ADJUSTMENT_SET, in_force
 from logos_engine.harness import Actor, Workspace
 
-from logos_experiment_design import programs, releases
+from logos_experiment_design import ledger, programs, releases
 from logos_experiment_design.speaks_for import speaks_for
 from logos_experiment_design.workbench import state
 from logos_experiment_design.workspace import (
@@ -31,13 +32,31 @@ from logos_experiment_design.workspace import (
 #: The words of a program problem that a population filter answers: in a workbench run they are
 #: gaps the agent can close with set_population, not a reason to refuse a design.
 REQUIREMENT_SIGNS = ("the snapshot requires for", "the question map of the snapshot sets")
-#: The record of the plan that names the adjustment the agent set, with the columns it leaves out;
-#: the lock question shows it among the agent's choices.
-ADJUSTMENT_CHOSEN = "adjustment_chosen"
 
 
 def requirement(problem: str) -> bool:
     return any(sign in problem for sign in REQUIREMENT_SIGNS)
+
+
+def adjustment_lines(ws: Workspace, hid: str) -> list[str]:
+    """The adjustment of ``hid`` when the agent or the researcher set it in this stage, from its
+    record in force, with each column of the set that rests on an agent's reason for its order;
+    empty when the set is code's."""
+    found = ledger.records(ws)
+    chosen = in_force(found, ADJUSTMENT_SET, hid)
+    if chosen is None or chosen.by == "code" or chosen.stage != ledger.STAGE:
+        return []
+    columns = list(chosen.value or [])
+    resting = {c: why for c, why in ledger.standing_orders(ws, hid).items() if c in columns}
+    return [
+        f"{hid}: the {chosen.by} set the adjustment to {', '.join(columns) or 'no column'}: "
+        f"{chosen.reason}"
+        + "".join(
+            f" {c} is in the set on the agent's own reason for its order, which the researcher "
+            f"did not confirm: {why}"
+            for c, why in resting.items()
+        )
+    ]
 
 
 def control_choice(ws: Workspace, hid: str) -> dict[str, Any] | None:
@@ -256,11 +275,7 @@ def choice_lines(ws: Workspace) -> list[str]:
                 f"{hid} rows: {_rows_words(chosen['filter'])} ({_counted(ws, hid)}). The result "
                 f"speaks for these rows only. Reason: {chosen['reason']}"
             )
-        lines += [
-            g["text"]
-            for g in state.gaps_of(ws)
-            if g["kind"] == ADJUSTMENT_CHOSEN and g["field"] == hid
-        ]
+        lines += adjustment_lines(ws, hid)
         compared = (ws.get(state.COMPARISON) or {}).get(hid)
         if compared is not None and hid not in said and isinstance(compared["contrast"], list):
             reference, group = compared["contrast"]

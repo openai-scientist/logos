@@ -482,7 +482,13 @@ class FakeEngine:
         )
 
     async def open_question_gate(
-        self, engine_run_id: str, *, step_key: str, options: list[str], default: str
+        self,
+        engine_run_id: str,
+        *,
+        step_key: str,
+        options: list[str],
+        default: str,
+        data: dict | None = None,
     ) -> Gate:
         state = self.states[engine_run_id]
         gate = Gate(
@@ -493,6 +499,7 @@ class FakeEngine:
             options=[GateOption(option_id=o, label=o) for o in options],
             default_option_id=default,
             opened_at=datetime.now(UTC),
+            data=data,
         )
         if self._requests[engine_run_id].interaction_mode == "auto":
             await self.emit_activity(

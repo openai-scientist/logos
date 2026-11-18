@@ -5,7 +5,8 @@
 Reads ``objects/*.json`` and the report files of ``files/`` and writes ``research_package.json``,
 ``research_report.md``, ``report.html``, ``references.bib`` and ``figures/*.svg`` with the same
 module the Platform routes use. The researcher's answers come from the ``answers`` list of
-``run.json`` in the run folder when it holds one.
+``run.json`` in the run folder when it holds one. A bundle saved before findings existed gets
+them from ``logos_analysis.finding``, the builder the execution stage calls.
 """
 
 import hashlib
@@ -14,7 +15,14 @@ import re
 import sys
 from pathlib import Path
 
+from logos_analysis.finding import build_findings, records_of
+from logos_contract.handoff_finding import FindingReview
+
 from management.research.package import (
+    BUNDLE,
+    LOCK,
+    PLAN,
+    SNAPSHOT,
     figure_files,
     manifest,
     references_bib,
@@ -76,6 +84,47 @@ def saved_answers(folder: Path) -> list[dict]:
     return rows
 
 
+def saved_reviews(folder: Path) -> list[FindingReview]:
+    """What each stage's reviewer raised, from ``reports/<stage>/review_findings.json``. The saved
+    file says whether a finding stayed open; what was done about a closed one is not saved."""
+    notes = []
+    for path in sorted(folder.glob("reports/*/review_findings.json")):
+        for raw in json.loads(path.read_text("utf-8")).get("findings") or []:
+            still = bool(raw.get("open"))
+            notes.append(
+                FindingReview(
+                    stage=path.parent.name,
+                    finding_id=str(raw.get("finding_id") or ""),
+                    severity=str(raw.get("severity") or ""),
+                    issue=str(raw.get("issue") or ""),
+                    outcome="open" if still else "not_recorded",
+                    action="left open"
+                    if still
+                    else "closed in its review round; what was done is not saved",
+                )
+            )
+    return notes
+
+
+def with_findings(objects: dict[str, dict], folder: Path) -> dict[str, dict]:
+    """The objects with the bundle's findings built, when a bundle saved before findings existed
+    holds none, by the same builder the execution stage calls. The claim of each finding is the
+    assessment the bundle stored: the rule is not run again here."""
+    plan, bundle = objects.get(PLAN), objects.get(BUNDLE)
+    if not plan or not bundle or bundle.get("findings"):
+        return objects
+    findings = build_findings(
+        plan,
+        bundle,
+        snapshot=objects.get(SNAPSHOT),
+        lock=objects.get(LOCK),
+        reviews=saved_reviews(folder),
+        records=records_of([plan, bundle]),
+    )
+    built = [f.model_dump(mode="json", exclude_defaults=True) for f in findings]
+    return {**objects, BUNDLE: {**bundle, "findings": built}}
+
+
 def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")
@@ -93,6 +142,7 @@ def main(folder: Path, out: Path) -> None:
         files.append(member(path, f"objects/{path.name}", schema))
     for path in sorted((folder / "files").glob("*")) if (folder / "files").is_dir() else []:
         files.append(member(path, f"files/{path.name}", REPORT_SCHEMAS.get(path.name)))
+    objects = with_findings(objects, folder)
     built = manifest(objects, files)
     answers = saved_answers(folder)
     write(out / "research_package.json", json.dumps(built, ensure_ascii=False, indent=2) + "\n")

@@ -42,7 +42,7 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel
 
-from logos_experiment_design import covariates
+from logos_experiment_design import covariates, ledger
 from logos_experiment_design.earlier import (
     ASKED_TO_CHANGE,
     OTHER_QUESTION,
@@ -715,6 +715,9 @@ def _record(
     drop_carried(ws, TIMING)
     for column, answer in carried.items():
         note_carried(ctx, ws, TIMING, column, answer)
+    for item in ranked:
+        if item.column not in order_names and whose.get(item.column) == "researcher":
+            ledger.researcher_order(ws, item.column, words.get(item.column, ""))
     # A diagram written before the answer still says the order is not shown.
     for hid in dict.fromkeys(h for item in orders for h in item.hypotheses):
         dag, hypothesis = mapping(ws, "dags").get(hid), hypothesis_of(ws, hid)
@@ -743,8 +746,6 @@ def record_order(ctx: RunContext, ws: Workspace, columns: list[str], word: str) 
     them), for each hypothesis whose design the column concerns, as an answer to the timing
     question would. A column the exposure could have changed leaves the planned set; then code
     builds the designs again. Returns what was recorded and what the designs now foresee."""
-    from logos_experiment_design.workspace import agent_orders  # noqa: PLC0415
-
     held = dict(ws.get(KEY) or {})
     words = {hid: dict(found) for hid, found in (held.get("words") or {}).items()}
     placed, after = list(held.get("placed") or []), list(held.get("after") or [])
@@ -752,7 +753,7 @@ def record_order(ctx: RunContext, ws: Workspace, columns: list[str], word: str) 
     recorded: dict[str, list[str]] = {}
     for h in hypotheses_of(ws):
         hid, exposures = h["id"], h.get("exposure") or []
-        related = set(unconfirmed_columns(ws, hid)) | set(agent_orders(ws, hid))
+        related = set(unconfirmed_columns(ws, hid)) | set(ledger.standing_orders(ws, hid))
         for name in columns:
             if name not in related and not held_in_plan(ws, hid, name):
                 continue
@@ -765,6 +766,8 @@ def record_order(ctx: RunContext, ws: Workspace, columns: list[str], word: str) 
                 after += [[e, name] for e in exposures if [e, name] not in after]
                 if held_in_plan(ws, hid, name):
                     _drop(ws, hid, [name])
+    for name in dict.fromkeys(n for names in recorded.values() for n in names):
+        ledger.researcher_order(ws, name, word)
     lines = [
         line for line in held.get("decided_by_code") or [] if line.get("column") not in columns
     ]

@@ -10,7 +10,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import adjustment
+from logos_experiment_design import adjustment, ledger
 from logos_experiment_design.science.dag import (
     backdoor_problems,
     dag_problems,
@@ -21,7 +21,6 @@ from logos_experiment_design.science.dag import (
 from logos_experiment_design.timing import BEFORE, CHANGED, words_of
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.workspace import (
-    agent_orders,
     dated_before,
     hypotheses_of,
     hypothesis_of,
@@ -118,7 +117,7 @@ def _ordered(ws: Workspace, hid: str, name: str, agent: bool = True) -> bool:
     the agent gave its reason for the order and nobody ordered it the other way."""
     if _placed_before(ws, hid, name):
         return True
-    return agent and name in agent_orders(ws, hid) and order_is_open(ws, hid, name)
+    return agent and name in ledger.standing_orders(ws, hid) and order_is_open(ws, hid, name)
 
 
 def _unplaced_problem(ws: Workspace, hid: str, dag: dict[str, Any]) -> list[str]:

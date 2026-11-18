@@ -24,6 +24,7 @@ from logos_contract import PLATFORM_EXPERIMENT_RESULT, StageModelUse
 from logos_contract.artifacts import ExperimentResultPackage, check_result_package
 from logos_contract.artifacts.experiment_result import Interpretation
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
+from logos_contract.handoff_finding import answer_words, next_step_words
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
 
@@ -939,6 +940,7 @@ def result_package(
     }
     rules = {h["id"]: h.get("decision_rule") for h in plan.hypotheses}
     by_id = {h["id"]: h for h in plan.hypotheses}
+    findings = {f.hypothesis_id: f for f in bundle.findings}
     for v in bundle.verdicts:
         hid = v["hypothesis_id"]
         if main_of.get(hid) != v["experiment_id"]:
@@ -953,17 +955,20 @@ def result_package(
         if gained:
             why = f"{why} {gained}"
         found = v.get("assessment") or {}
-        if found.get("value") in _WITHHELD and v["verdict"] in _KEPT_VERDICTS:
-            # the reason is the field a reader of the package is sure to read: a claim code
-            # withheld must not travel as the bare verdict of the planned test
-            why = (
-                f"The claim is withheld as {found['value']}: {str(found['reason']).rstrip('.')}. "
-                f"The planned test alone reads: {why}"
+        finding = findings.get(hid)
+        if (
+            finding is not None
+            and found.get("value") in (*_WITHHELD, "conditional")
+            and v["verdict"] in _KEPT_VERDICTS
+        ):
+            # the reason is the field a reader of the package is sure to read: a claim withheld
+            # or conditional must not travel as the bare verdict of the planned test, so it opens
+            # with the finding's own answer
+            withheld = (
+                f" Why: {str(found['reason']).rstrip('.')}." if found["value"] in _WITHHELD else ""
             )
-        elif found.get("value") == "conditional" and v["verdict"] in _KEPT_VERDICTS:
-            # the answer turns on an open premise: both locked answers travel with the question
             why = (
-                f"The claim is conditional: {str(found['reason']).rstrip('.')}. "
+                f"{answer_words(finding)}{withheld} {next_step_words(finding)} "
                 f"The planned test alone reads: {why}"
             )
         if note := v.get("adjustment_note"):

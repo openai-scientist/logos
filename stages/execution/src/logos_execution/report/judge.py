@@ -13,12 +13,10 @@ from statistics import NormalDist
 from typing import Any
 
 from logos_analysis import verdict as shared
+from logos_analysis.finding import claim_inputs as finding_inputs
 from logos_analysis.multiplicity import holm_by_group
 from logos_analysis.registry.core import CI_LEVEL
 from logos_analysis.verdict import (
-    CONFIRMED,
-    STANDING,
-    UNCONFIRMED_COLUMN,
     UNCONFIRMED_SET,
     direction_of,
     facts,
@@ -840,41 +838,16 @@ def claim_inputs(
     timing, with its verdict, the columns it moves (``timing_unconfirmed`` for the fork that adds
     them all, ``column`` for one that moves one) and its change as its premise; the state of each
     column's order (``confirmed`` for a researcher's answer, ``standing`` for the agent's stated
-    order, ``open`` otherwise); the main program and the exposure the question names."""
-    hid = verdict["hypothesis_id"]
-    entry = plan.robustness.get(hid) or {}
-    comparisons: list[dict[str, Any]] = []
-    for fork in entry.get("forks") or []:
-        kind = fork.get(COMPARISON)
-        if kind not in (UNCONFIRMED_TIMING, UNCONFIRMED_COLUMN):
-            continue
-        columns = (
-            entry.get("timing_unconfirmed") if kind == UNCONFIRMED_TIMING else [fork.get("column")]
-        )
-        experiment_id = fork["program"]["experiment_id"]
-        found = next((v for v in forks if v["experiment_id"] == experiment_id), None)
-        if found is None or not columns:
-            continue
-        comparisons.append(
-            {
-                "kind": kind,
-                "columns": [c for c in columns if c],
-                "verdict": found["verdict"],
-                "experiment_id": experiment_id,
-                **({"premise": fork["change"]} if fork.get("change") else {}),
-            }
-        )
-    premises = {
-        **{c: STANDING for c in entry.get("timing_agent_order") or {}},
-        **{c: CONFIRMED for c in entry.get("timing_answers") or {}},
-    }
-    hypothesis = _hypotheses(plan).get(hid) or {}
-    return {
-        "comparisons": comparisons,
-        "premises": premises,
-        "experiment_id": verdict["experiment_id"],
-        "exposure": list((hypothesis.get("program") or {}).get("exposure") or []),
-    }
+    order, ``open`` otherwise, read from the plan's decision records when it carries them); the
+    main program and the exposure the question names. One reader with the finding
+    (``logos_analysis.finding.claim_inputs``)."""
+    return finding_inputs(
+        plan.model_dump(mode="json"),
+        verdict["hypothesis_id"],
+        verdict["experiment_id"],
+        forks,
+        plan.decisions,
+    )
 
 
 def settle_next_step(

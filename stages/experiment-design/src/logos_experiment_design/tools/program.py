@@ -14,7 +14,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import covariates, programs, releases
+from logos_experiment_design import covariates, ledger, programs, releases
 from logos_experiment_design.programs import fixed_variables
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.workspace import mapping, put
@@ -168,6 +168,7 @@ def _set(ctx: RunContext, args: ProgramArgs) -> dict[str, Any]:
     if args.tail_choices:
         kept = {c.variable: c.reason for c in args.tail_choices}
         put(ws, "tail_choices", {**mapping(ws, "tail_choices"), hid: kept})
+    ledger.sync(ws, hid)
     return {"ok": True, "program": row["experiment_id"], "rows": row["rows"]}
 
 

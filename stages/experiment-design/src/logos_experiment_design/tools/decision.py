@@ -21,7 +21,7 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import answer_findings, releases
+from logos_experiment_design import answer_findings, ledger, releases
 from logos_experiment_design.families import BOUNDS, measure_words, metric_of, metric_words
 from logos_experiment_design.plan import current_diagnosis
 from logos_experiment_design.tools.common import (
@@ -546,6 +546,7 @@ def _set(ctx: RunContext, args: RuleArgs) -> dict[str, Any]:
     if revisions := _revisions(ws, hid, sesoi):
         rule["sesoi_revisions"] = revisions
     put(ws, "decision_rules", {**mapping(ws, "decision_rules"), hid: rule})
+    ledger.sync(ws, hid)
     result: dict[str, Any] = {"ok": True, "hypothesis_id": hid}
     if kind == "convention":
         result["sesoi"] = sesoi

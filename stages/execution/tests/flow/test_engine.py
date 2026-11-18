@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from logos_contract.artifacts.evidence import EvidenceRecords
 from logos_contract.handoff import EvidenceBundle
+from logos_contract.handoff_decisions import CLAIM, COLUMN_TIME
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness
 
@@ -140,9 +141,13 @@ class ScriptedModel:
 
 
 async def start(
-    tmp_path: Path, model: ScriptedModel | None = None, *, tampered: bool = False
+    tmp_path: Path,
+    model: ScriptedModel | None = None,
+    *,
+    tampered: bool = False,
+    masked: bool = False,
 ) -> tuple[EngineHarness, ScriptedModel, world.World]:
-    made = world.build(tmp_path / "world")
+    made = world.build(tmp_path / "world", masked=masked)
     if tampered:
         made = world.tampered(made)
     model = model or ScriptedModel()
@@ -237,7 +242,6 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
             "evidence_bundle.json",
             "records.json",
             "results.md",
-            "student_report.md",
             "story.json",
             "experiment_result.json",
             "review_findings.json",
@@ -272,12 +276,6 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         assert files["results.md"][0].schema_id == names.RESULTS
         results_text = files["results.md"][1].decode()
         assert "H1" in results_text
-        assert files["student_report.md"][0].schema_id == names.RESULTS
-        student_text = files["student_report.md"][1].decode()
-        assert student_text.index("## Summary of findings") < student_text.index(
-            "## Decision timeline"
-        )
-        assert "| H1 |" in student_text and "| H2 |" in student_text
         # each forecast of the lock is scored against the verdict of its main program
         main_verdict = {
             v["hypothesis_id"]: v["verdict"]
@@ -309,6 +307,79 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         # the Engineer saw a receipt, never an estimate, before it opened the results
         sealed_task = next(m for m in model.seen if "Repair contract item unseal" in m)
         assert not any(f'"{k}":' in sealed_task for k in ESTIMATE_KEYS)
+
+
+async def test_the_bundle_publishes_one_finding_per_hypothesis_from_the_claim_and_the_records(
+    tmp_path,
+):
+    """H2 is a plain result; H4 rests on the order of need that an agent stated; H3 turns on the
+    order of severity that nobody stated, so it holds both locked answers and the question whose
+    reply selects one; H5 computes no estimate, so its claim is withheld with the reason."""
+    h, _, made = await start(tmp_path, masked=True)
+    async with h:
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+        bundle = EvidenceBundle.model_validate(json.loads(uploaded(h)["evidence_bundle.json"][1]))
+    findings = {f.hypothesis_id: f for f in bundle.findings}
+    assert set(findings) == {"H1", "H2", "H3", "H4", "H5"}
+    claims = {
+        v["hypothesis_id"]: v["assessment"]["value"]
+        for v in bundle.verdicts
+        if v["experiment_id"] == f"{v['hypothesis_id']}-main"
+    }
+    estimates = {r["experiment_id"]: r["estimate"] for r in bundle.confirmatory_results}
+    estimates |= {r["experiment_id"]: r["estimate"] for r in bundle.robustness if "estimate" in r}
+
+    def covers(answer, value: float) -> bool:
+        return answer.ci_low < value < answer.ci_high
+
+    plain = findings["H2"]
+    assert plain.claim == claims["H2"] == "supported"
+    assert plain.decisive is None and len(plain.answers) == 1
+    assert plain.answers[0].experiment_id == "H2-main"
+    assert plain.answers[0].estimate == estimates["H2-main"]["value"]
+    assert not [p for p in plain.premises if p.kind == COLUMN_TIME]
+
+    resting = findings["H4"]
+    assert resting.claim == claims["H4"] == "supported"
+    assert "adjustment_flips" in resting.codes and resting.decisive is None
+    (premise,) = [p for p in resting.premises if p.kind == COLUMN_TIME]
+    assert (premise.subject, premise.state, premise.by, premise.reason, premise.record_id) == (
+        "need",
+        "standing",
+        "agent",
+        world.NEED_REASON,
+        "column_time:need#1",
+    )
+    assert covers(resting.answers[0], world.MASKED_SLOPE)
+
+    turns = findings["H3"]
+    assert turns.claim == claims["H3"] == "conditional"
+    assert turns.next_step == "confirm_order"
+    assert turns.decisive is not None
+    assert (turns.decisive.columns, turns.decisive.owner) == (["severity"], "researcher")
+    replies = {r.reply: r.selects for r in turns.decisive.replies}
+    assert replies == {"before": "H3-fork-timing_severity", "after": "H3-main"}
+    answers = {a.experiment_id: a for a in turns.answers}
+    assert set(answers) == {"H3-main", "H3-fork-timing_severity"}
+    assert covers(answers["H3-main"], 0.0) and not covers(answers["H3-main"], world.MASKED_SLOPE)
+    assert covers(answers["H3-fork-timing_severity"], world.MASKED_SLOPE)
+    assert answers["H3-fork-timing_severity"].columns == ["severity"]
+    assert [(p.subject, p.state) for p in turns.premises if p.kind == COLUMN_TIME] == [
+        ("severity", "open")
+    ]
+    # the bundle carries the plan's records and the claim code read for each hypothesis
+    claimed = {r.subject: r.value for r in bundle.decisions if r.kind == CLAIM and r.by == "code"}
+    assert claimed == claims
+
+    # a withheld claim carries why, from the assessment's own reason; no other claim carries one
+    withheld = findings["H5"]
+    assert (withheld.claim, withheld.codes) == ("inconclusive", ["not_computed"])
+    stated = next(v for v in bundle.verdicts if v["experiment_id"] == "H5-main")
+    assert withheld.reason and stated["assessment"]["reason"].startswith(
+        withheld.reason.rstrip(".")
+    )
+    assert [f.hypothesis_id for f in findings.values() if f.reason] == ["H5"]
 
 
 async def test_no_workspace_object_before_the_unseal_holds_an_estimate(tmp_path):

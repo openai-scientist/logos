@@ -7,8 +7,10 @@ workspace."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import Any
 
+from logos_analysis.finding import build_findings
 from logos_contract.artifacts.evidence import claim_key
 from logos_contract.artifacts.experiment_result import Interpretation
 from logos_contract.handoff import (
@@ -19,7 +21,11 @@ from logos_contract.handoff import (
     NextStepKind,
     content_hash,
 )
-from logos_engine.harness import Workspace, story_decisions
+from logos_contract.handoff_decisions import CLAIM, NEXT_STEP, Decision, in_force
+from logos_contract.handoff_finding import FindingReview
+from logos_engine.decisions import DecisionRefused, record
+from logos_engine.harness import Workspace
+from logos_engine.harness.spec import REVIEW
 
 from logos_execution import names, programs, screening, shape, table_one
 from logos_execution.data import tables
@@ -34,7 +40,6 @@ from logos_execution.report.records import Unconfirmed, evidence_records
 from logos_execution.report.references import reference_entries
 from logos_execution.report.render import results_md
 from logos_execution.report.specifications import specification_entries
-from logos_execution.report.student import student_report_md
 from logos_execution.workspace import (
     base_seed,
     limits_of,
@@ -316,7 +321,106 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         return bundle.model_copy(
             update={"ended_blind": True, "next_step": NextStepKind.revise_plan}
         )
-    return bundle
+    records = bundle_records(plan.decisions, bundle)
+    case = (ws.ctx.params or {}).get("case") or {}
+    findings = build_findings(
+        plan.model_dump(mode="json"),
+        bundle.model_dump(mode="json"),
+        snapshot=snapshot.model_dump(mode="json"),
+        lock=lock.model_dump(mode="json"),
+        reviews=review_notes(ws.get(REVIEW), plan.open_gaps),
+        records=records,
+        question=(case.get("problem") or {}).get("text") or None,
+    )
+    return bundle.model_copy(update={"decisions": records, "findings": findings})
+
+
+def bundle_records(upstream: Sequence[Decision], bundle: EvidenceBundle) -> list[Decision]:
+    """The plan's records, then the stage's own: the claim and the next step code read from the
+    locked rule for each main hypothesis, then the researcher's acceptance of a claim. A write the
+    record in force refuses leaves that record as it is."""
+    records = list(upstream)
+    writes = []
+    for verdict in bundle.verdicts:
+        assessment = verdict.get("assessment") or {}
+        if not assessment.get("value"):  # only a main program's verdict carries a claim
+            continue
+        hid = verdict["hypothesis_id"]
+        rule = f"the locked rule {assessment.get('rule_id')}: {assessment.get('reason')}"
+        writes.append(dict(kind=CLAIM, subject=hid, value=assessment["value"], reason=rule))
+        if verdict.get("next_step"):
+            why = verdict.get("next_step_note") or "the step of the verdict's table row"
+            writes.append(dict(kind=NEXT_STEP, subject=hid, value=verdict["next_step"], reason=why))
+    for kind in writes:
+        records = _write(records, by="code", derived=True, **kind)
+    for accepted in bundle.claim_acceptances:
+        if not accepted.accepted:
+            continue
+        claim = in_force(records, CLAIM, accepted.hypothesis_id)
+        records = _write(
+            records,
+            kind=CLAIM,
+            subject=accepted.hypothesis_id,
+            value=claim.value if claim else None,
+            by="researcher" if accepted.by == "user" else "agent",
+            reason=accepted.teach_back,
+        )
+    return records
+
+
+def _write(records: list[Decision], **fields: Any) -> list[Decision]:
+    try:
+        return record(records, stage=names.ENGINE_KEY, **fields)[0]
+    except DecisionRefused:
+        return records
+
+
+#: What was done about a finding of the stage's review, by how its second reader judged it.
+_DONE = {
+    "repaired": "confirmed and repaired before the hand-off",
+    "rejected": "a second reader did not confirm it, so nothing was changed",
+    "open": "kept open as a known risk of the result",
+}
+
+
+def review_notes(review: Any, open_gaps: Sequence[Mapping[str, Any]]) -> list[FindingReview]:
+    """What the reviewers raised and what was done about each: the design review's findings the
+    plan left open at the lock, then this stage's own review."""
+    notes = [
+        FindingReview(
+            stage="experiment_design",
+            finding_id=str(g.get("field") or f"D{i + 1}"),
+            severity="major",
+            issue=str(g.get("text") or ""),
+            outcome="open",
+            action="left open at the lock; the plan carries it",
+        )
+        for i, g in enumerate(open_gaps)
+        if g.get("kind") == "review_finding_open"
+    ]
+    review = review if isinstance(review, Mapping) else {}
+    risks = {(r.get("anchor"), r.get("evidence")) for r in review.get("known_risks") or []}
+    for i, raw in enumerate(review.get("findings") or []):
+        key = (raw.get("anchor"), raw.get("evidence"))
+        if raw.get("verification") == "rejected":
+            outcome = "rejected"
+        elif key in risks:
+            outcome = "open"
+        elif raw.get("severity") == "blocking" and raw.get("verification") == "confirmed":
+            outcome = "repaired"
+        else:
+            outcome = "not_recorded"
+        notes.append(
+            FindingReview(
+                stage=names.ENGINE_KEY,
+                finding_id=f"E{i + 1}",
+                severity=str(raw.get("severity") or ""),
+                issue=str(raw.get("failure_scenario") or raw.get("evidence") or ""),
+                outcome=outcome,  # type: ignore[arg-type]
+                action=_DONE.get(outcome, "no action is recorded"),
+            )
+        )
+    return notes
 
 
 def validation_digests(ws: Workspace) -> dict[str, str]:
@@ -366,7 +470,3 @@ def build_records(ws: Workspace) -> dict[str, Any]:
 
 def build_results_md(ws: Workspace) -> str:
     return results_md(build_bundle(ws), plan_of(ws), snapshot_of(ws).split, lock_of(ws))
-
-
-def build_student_report_md(ws: Workspace) -> str:
-    return student_report_md(build_bundle(ws), plan_of(ws), story_decisions(ws.decision_entries()))

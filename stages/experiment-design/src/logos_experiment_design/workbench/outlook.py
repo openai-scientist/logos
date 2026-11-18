@@ -26,12 +26,11 @@ from logos_analysis.verdict import (
 )
 from logos_engine.harness import Workspace
 
-from logos_experiment_design import programs
+from logos_experiment_design import ledger, programs
 from logos_experiment_design import timing as order
 from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.workbench import state
 from logos_experiment_design.workspace import (
-    agent_orders,
     diagnosis_alpha,
     limits_of,
     mapping,
@@ -134,7 +133,7 @@ def premises_of(ws: Workspace, hid: str) -> dict[str, str]:
     contradicted, ``open`` otherwise."""
     from logos_experiment_design.tools.dag import order_is_open  # noqa: PLC0415
 
-    found = {c: STANDING for c in agent_orders(ws, hid) if order_is_open(ws, hid, c)}
+    found = {c: STANDING for c in ledger.standing_orders(ws, hid) if order_is_open(ws, hid, c)}
     found.update({c: CONFIRMED for c in order.words_of(ws, hid)})
     for fork in order.timing_forks(ws, hid):
         for column in _moved_by(ws, hid, fork):

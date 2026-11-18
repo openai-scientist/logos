@@ -10,8 +10,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_contract.handoff_decisions import COLUMN_TIME, COVARIATE_ROLE, in_force, of_kind
+from logos_contract.handoff_finding import ResearchFinding, first_screen
 
-from management.research.package import data, practical, reading, tableone
+from management.research.package import data, tableone
 from management.research.package import figures as fig
 from management.research.package.common import (
     BUNDLE,
@@ -26,7 +27,6 @@ from management.research.package.common import (
     as_list,
     claim_columns,
     decision_records,
-    freshness,
     get,
     interval,
     is_number,
@@ -38,6 +38,7 @@ from management.research.package.common import (
     plan_hypotheses,
     second_computation,
 )
+from management.research.package.finding import NO_FINDING, findings_of, reading_lines
 from management.research.package.manifest import QUESTION_LEAD
 from management.research.package.references import (
     doi_link,
@@ -51,28 +52,6 @@ from management.research.package.render import Placed, Report
 from management.research.package.specs import adjustment_words, covariates_of, specifications
 
 _WHO = {"user": "researcher", "pi": "AI PI", "system": "system", "model": "model"}
-_CODE_WORDS = {
-    "adjustment_flips": "the estimate changes a lot when one column leaves the adjustment",
-    "adjustment_dependent": "the estimate depends on the choice of adjustment",
-    "rivals_open": "rival explanations are still open",
-    "not_fresh": "the rows were seen in earlier runs",
-    "not_computed": "a result was not computed",
-}
-_NEXT_WORDS = {
-    "collect_more_data": "collect more data.",
-    "explore_signal": "explore the signal.",
-    "replicate": "replicate the result on new data.",
-    "revise_plan": "revise the plan.",
-    "confirm_order": "the researcher confirms the order the answer turns on, which selects the "
-    "answer locked for it.",
-}
-_SIZE_WORDS = {
-    "above_margin": "beyond the margin of {m} that matters",
-    "below_margin": "inside the margin of {m}, too small to matter",
-    "not_settled": "so the data do not settle whether it passes the margin of {m}",
-    "opposite": "in the opposite direction to the one predicted",
-    "direction": "in the predicted direction; no margin was judged",
-}
 _DIAGNOSTIC_WORDS = {
     "heteroscedasticity": "p-value of a test that the spread of the errors is constant; a "
     "small value is a problem",
@@ -97,9 +76,6 @@ _WHEN_WORDS = {
     "concurrent": "at the same time as the exposure",
     "after": "after the exposure",
 }
-_CLAIM_WITHHELD = ("invalid", "inconclusive")
-#: The claim values whose opening already gives the reason, and which no answer reads as settled.
-_REASON_SAID = (*_CLAIM_WITHHELD, "conditional")
 _OWNER_ORDER = ("researcher", "data owner", "next study")
 _MORE_THAN = 5
 
@@ -149,159 +125,25 @@ def _record_row(d: Mapping[str, Any]) -> tuple[Any, ...] | None:
     return (_who(by), f"{plain(d.get('stage'))}: {line}", d.get("at") or "")
 
 
-def _codes(assessment: Mapping[str, Any]) -> str:
-    codes = [_CODE_WORDS.get(str(c), plain(c)) for c in as_list(assessment.get("codes"))]
-    return f" ({'; '.join(codes)})" if codes else ""
-
-
-def claim_opening(row: Mapping[str, Any], verdict: Mapping[str, Any]) -> str:
-    """The first words of the answer: the state of the claim, before any estimate."""
-    assessment = row["claim_assessment"]
-    value = assessment.get("value")
-    reason = (verdict.get("assessment") or {}).get("reason")
-    if value in _CLAIM_WITHHELD:
-        return f"Claim withheld ({value}){_codes(assessment)}: {reason or NOT_HELD}"
-    if value == "conditional":
-        return f"Claim conditional on an open premise{_codes(assessment)}: {reason or NOT_HELD}"
-    if value == "unsupported":
-        return f"Claim not supported{_codes(assessment)}."
-    if value == "supported":
-        return f"Claim supported{_codes(assessment)}."
-    return "Claim assessment: none recorded."
-
-
-def _next_step(step: Any) -> str:
-    if step == "write_paper":
-        return (
-            "The result is ready to use as it stands; a manuscript is optional and reads this "
-            "package."
-        )
-    if not step:
-        return "Not recorded."
-    words = _NEXT_WORDS.get(str(step), f"{plain(step)}.")
-    return words[:1].upper() + words[1:]
-
-
-def _class(estimate: Mapping[str, Any], margin: Any) -> str | None:
-    low, high = estimate.get("ci_low"), estimate.get("ci_high")
-    if not (is_number(low) and is_number(high) and is_number(margin)):
-        return None
-    if low >= margin:
-        return "above"
-    if high <= -margin:
-        return "below"
-    if low >= -margin and high <= margin:
-        return "inside"
-    return "unsettled"
-
-
-def _flips(result: Mapping[str, Any], margin: Any) -> list[dict[str, Any]]:
-    """The fits that leave one adjustment column out and land on another side of the margin than
-    the main estimate."""
-    own = _class(as_dict(result.get("estimate")), margin)
-    fits = as_list(
-        as_dict(as_dict(result.get("unmeasured_confounding")).get("without")).get("fits")
-    )
-    found = []
-    for fit in fits:
-        if own and _class(fit, margin) not in (None, own):
-            found.append(fit)
-    return found
-
-
-def _timing_source(objects: Mapping[str, Any], hid: Any, column: str) -> str:
-    """Who made the assumption that a column was measured before the exposure, and whether
-    anyone confirmed it."""
-    entry = as_dict((get(objects, PLAN).get("robustness") or {}).get(hid))
-    if column in as_dict(entry.get("timing_answers")) and entry.get("timing_confirmed"):
-        return f"made and confirmed by the {_who(entry.get('timing_source') or 'researcher')}"
-    if column in as_dict(entry.get("timing_agent_order")):
-        return "made by the agent on its own reason; nobody has confirmed it"
-    item = as_dict(
-        as_dict(as_dict(get(objects, SNAPSHOT).get("timeline")).get("columns")).get(column)
-    )
-    if item.get("source"):
-        return f"proposed by the {_who(item.get('source'))}; status: {plain(item.get('status'))}"
-    return "no object says who made it"
-
-
-def _answer(
-    row: Mapping[str, Any],
-    verdict: Mapping[str, Any],
-    hypothesis: Mapping[str, Any],
-    result: Mapping[str, Any],
-) -> str:
-    """The answer in two sentences, from the numbers and the headline's own fields."""
-    headline = as_dict(verdict.get("headline"))
-    size, margin = headline.get("size"), row["margin"]
-    rule = hypothesis.get("decision_rule") or {}
-    if size not in _SIZE_WORDS or row["estimate"] is None:
-        return str(headline.get("text") or "No headline is recorded for this result.")
-    unit = f" ({rule['sesoi_unit']})" if rule.get("sesoi_unit") else ""
-    first = (
-        f"The estimate is {num(row['estimate'])}{unit}, 95% interval {num(row['ci_low'])} to "
-        f"{num(row['ci_high'])}, {_SIZE_WORDS[size].format(m=num(margin))}."
-    )
-    second = []
-    limit = headline.get("limit")
-    if limit == "association" or verdict.get("claim_ceiling") == "association":
-        second.append(
-            "It is an association: the design cannot show that one column causes the other."
-        )
-    if limit == "seen_before":
-        earlier = as_dict(verdict.get("not_fresh")).get("earlier_runs")
-        second.append(
-            "These rows were used in "
-            + (f"{earlier} earlier runs" if earlier else "earlier runs")
-            + ", so this is a second look, not a new test of the claim."
-        )
-    elif limit and limit != "association":
-        second.append(f"The claim is limited by: {plain(limit)}.")
-    flips = _flips(result, margin)
-    if flips:
-        fit = flips[0]
-        second.append(
-            f"It also depends on the adjustment: without {fit.get('covariate')} the estimate is "
-            f"{num(fit.get('value'))} (95% interval {num(fit.get('ci_low'))} to "
-            f"{num(fit.get('ci_high'))})."
-        )
-    elif "adjustment_flips" in as_list(verdict.get("flags")) and verdict.get("adjustment_note"):
-        second.append(str(verdict["adjustment_note"]))
-    return " ".join([first, *second])
-
-
-def _curved(bundle: Mapping[str, Any], hid: Any) -> str | None:
-    """One sentence when the straight-line check rejected the line: the slope is an average over
-    a relation that is not straight."""
-    check = as_dict(fig.shape_of(bundle, hid).get("straight_line"))
-    if not check.get("departs"):
-        return None
-    return (
-        "The straight-line check rejected a single straight line "
-        f"(p {num(check.get('p_value'))}): the slope above is an average over a curved relation, "
-        "and the means by fifth of the exposure in the results show its shape."
-    )
-
-
-def _rests_on(
-    objects: Mapping[str, Any],
-    row: Mapping[str, Any],
-    verdict: Mapping[str, Any],
-    result: Mapping[str, Any],
-) -> list[str]:
-    items = []
-    for fit in _flips(result, row["margin"])[:2]:
-        column = str(fit.get("covariate"))
-        items.append(
-            f"{column} was measured before the exposure, so it belongs in the adjustment. This "
-            f"assumption was {_timing_source(objects, row['hypothesis_id'], column)}."
-        )
-    if "rivals_open" in row["claim_assessment"].get("codes", []):
-        items.append(
-            "No column measures a cause of both the exposure and the outcome, so such a cause "
-            "cannot be excluded; this limit comes from the table, not from a choice."
-        )
-    return items[:2]
+def _size_lines(finding: ResearchFinding) -> list[str]:
+    """The size on a practical scale, as the finding holds it: the contrasts of a straight line,
+    or the adjusted means at named exposure levels when code rejected the line."""
+    lines = []
+    for size in finding.sizes:
+        if size.basis == "shape":
+            levels = "; ".join(
+                f"{x.label}: {num(x.mean)} {interval(x.ci_low, x.ci_high)}" for x in size.levels
+            )
+            lines.append(
+                f"{size.label} ({size.experiment_id}; {size.derived_from}): {levels}. No slope is "
+                "rescaled, because the relation is not a straight line."
+            )
+        else:
+            lines.append(
+                f"{size.label} ({size.experiment_id}): {num(size.value)} "
+                f"{interval(size.ci_low, size.ci_high)}; {size.derived_from}."
+            )
+    return lines
 
 
 def _computations(result: Mapping[str, Any]) -> str:
@@ -328,6 +170,7 @@ class _Builder:
         self.bundle = get(objects, BUNDLE)
         self.report = Report()
         self.summary = list(pkg.get("summary") or [])
+        self.findings = findings_of(objects, answers)
 
     # ---- figures ------------------------------------------------------------------------
 
@@ -353,50 +196,14 @@ class _Builder:
     def cover(self) -> None:
         r = self.report
         r.add("h", 2, "1. The question and the answer")
-        if not self.summary:
-            r.add("p", NOT_HELD)
+        if not self.findings:
+            r.add("p", NO_FINDING)
             return
-        for row in self.summary:
-            hid = row["hypothesis_id"]
-            hypothesis = self.hypothesis(hid)
-            experiment = main_id(hypothesis)
-            verdict, result = (
-                main_verdict(self.bundle, experiment),
-                main_result(self.bundle, experiment),
-            )
-            speaks = as_dict(hypothesis.get("speaks_for"))
-            claim = claim_opening(row, verdict)
-            states = (
-                f"Three separate readings: execution {row['execution_status'] or 'not recorded'}; "
-                f"statistical verdict {row['verdict'] or 'not recorded'}; claim assessment "
-                f"{row['claim_assessment'].get('value') or 'not recorded'}."
-            )
-            question = [
-                ("Question", f"{hid}. {MODEL}{row['statement']}"),
-                ("Who it is about", str(speaks.get("rows_words") or NOT_HELD)),
-            ]
-            answer = ("Answer", _answer(row, verdict, hypothesis, result))
-            state = ("Claim", f"{claim} {states}")
-            withheld = row["claim_assessment"].get("value") in _REASON_SAID
-            more: list[tuple[str, Any]] = []
-            outcome = ", ".join(str(c) for c in as_list(row["outcome"]))
-            if scale := practical.cover_sentence(result, outcome):
-                more.append(("On a practical scale", scale))
-            if curved := _curved(self.bundle, hid):
-                more.append(("Shape of the relation", curved))
-            items: list[tuple[str, Any]] = (
-                [state, *question, answer, *more] if withheld else [*question, answer, *more, state]
-            )
-            rests = _rests_on(self.objects, row, verdict, result)
-            if rests:
-                items.append(("What this rests on", rests))
-            items += [
-                ("How fresh the rows are", _fresh_words(freshness(verdict) if verdict else None)),
-                ("Independent computations", _computations(result)),
-                ("Next step", _next_step(row["next_step"])),
-            ]
-            r.add("cover", items)
-            self.place(fig.specification_figure(self.objects, hypothesis))
+        for hid, finding in self.findings.items():
+            if len(self.findings) > 1:
+                r.add("h", 3, f"{hid}. {MODEL}{self.hypothesis(hid).get('statement')}")
+            r.add("cover", first_screen(finding))
+            self.place(fig.specification_figure(self.objects, self.hypothesis(hid)))
 
     def done(self) -> None:
         r = self.report
@@ -540,11 +347,6 @@ class _Builder:
                 f"95% interval {interval(row['ci_low'], row['ci_high'])}, p {num(row['p'])}, "
                 f"{num(row['rows_used'])} rows, margin {num(row['margin'])}.",
             )
-            outcome = ", ".join(str(c) for c in as_list(row["outcome"]))
-            for words in practical.result_lines(result, outcome):
-                r.add("p", words)
-            if verdict.get("headline", {}).get("text"):
-                r.add("p", "In the words the code wrote: " + str(verdict["headline"]["text"]))
             self.place(fig.lock_figure(self.objects, hypothesis))
             self.place(fig.shape_figure(self.objects, hypothesis))
             specs = specifications(self.objects, hypothesis)
@@ -585,8 +387,6 @@ class _Builder:
                     "A row on another scale is in the table and not in the first figure, because "
                     "its numbers do not share that axis.",
                 )
-            if verdict.get("adjustment_note"):
-                r.add("p", str(verdict["adjustment_note"]))
             self._sensitivity(hypothesis, verdict)
             self._table_one(hid)
             self._diagnostics(result)
@@ -675,34 +475,29 @@ class _Builder:
     def meaning(self) -> None:
         r = self.report
         r.add("h", 2, "4. What it means")
-        for row in self.summary:
-            hid = row["hypothesis_id"]
-            verdict = main_verdict(self.bundle, main_id(self.hypothesis(hid)))
-            if blocks := reading.reading_blocks(self.objects, hid):
-                if len(self.summary) > 1:
-                    r.add("h", 3, str(hid))
-                r.add("reading", blocks)
+        for hid, finding in self.findings.items():
+            if len(self.findings) > 1:
+                r.add("h", 3, str(hid))
+            if sizes := _size_lines(finding):
+                r.add("p", "The size on a practical scale:")
+                r.add("ul", sizes)
+            if finding.limits:
+                r.add("p", "Limits, each once, the most consequential first:")
+                r.add("ul", [x.text for x in finding.limits])
+            if finding.reviews:
+                self.table(
+                    ["Stage", "Severity", "What the reviewer raised", "What was done"],
+                    [
+                        (plain(x.stage), x.severity, x.issue, x.action or plain(x.outcome))
+                        for x in finding.reviews
+                    ],
+                    "What the reviewers raised and what was done about each.",
+                )
+            if finding.reading:
+                r.add("p", f"{MODEL}a model's reading of the result; it decides nothing:")
+                r.add("ul", reading_lines(finding.reading, self.bundle))
             else:
-                r.add("p", f"{hid}: {reading.NO_READING}")
-            assessment = as_dict(verdict.get("assessment"))
-            r.add("p", f"{hid}: {claim_opening(row, verdict)}")
-            if (
-                assessment.get("reason")
-                and row["claim_assessment"].get("value") not in _REASON_SAID
-            ):
-                r.add("p", f"Why: {assessment['reason']}")
-        for hid, entry in as_dict(self.bundle.get("grade")).items():
-            r.add(
-                "p",
-                f"{hid}: evidence grade {entry.get('grade')}, from the points the code gave "
-                "the result.",
-            )
-            if as_list(entry.get("reasons")):
-                r.add("ul", [str(x) for x in as_list(entry.get("reasons"))])
-        limits = as_list(get(self.objects, SNAPSHOT).get("table_limits"))
-        if limits:
-            r.add("h", 3, "Limits of the data")
-            r.add("ul", [str(x) for x in limits])
+                r.add("p", f"No model reading: {finding.reading_missing}.")
         r.add("h", 3, "Open questions, by who can settle them")
         questions = self.pkg.get("open_questions") or []
         if not questions:
@@ -739,14 +534,6 @@ class _Builder:
                     for s in studies
                 ],
             )
-        missing = as_list(
-            as_dict(as_dict(get(self.objects, RESULT).get("quality")).get("validation")).get(
-                "missing_items"
-            )
-        )
-        if missing:
-            r.add("p", "What the result package says it still lacks:")
-            r.add("ul", [f"{m.get('item')}: {m.get('action')}" for m in missing])
 
     def known(self) -> None:
         r = self.report
@@ -1072,7 +859,23 @@ class _Builder:
     def provenance(self) -> None:
         r = self.report
         lock, replication = get(self.objects, LOCK), as_dict(self.bundle.get("replication_package"))
-        r.add("h", 2, "7. Provenance and how to reproduce")
+        r.add("h", 2, "Appendix: provenance, members and checklist")
+        for hid, entry in as_dict(self.bundle.get("grade")).items():
+            r.add(
+                "p",
+                f"{hid}: evidence grade {entry.get('grade')}, from the points the code gave "
+                "the result.",
+            )
+            if as_list(entry.get("reasons")):
+                r.add("ul", [str(x) for x in as_list(entry.get("reasons"))])
+        missing = as_list(
+            as_dict(as_dict(get(self.objects, RESULT).get("quality")).get("validation")).get(
+                "missing_items"
+            )
+        )
+        if missing:
+            r.add("p", "What the result package says it still lacks:")
+            r.add("ul", [f"{m.get('item')}: {m.get('action')}" for m in missing])
         if lock:
             r.add(
                 "p",
@@ -1153,14 +956,6 @@ def _spec_state(row: Mapping[str, Any]) -> str:
     if row.get("not_computed"):
         return f"not computed: {row['not_computed']}"
     return str(row.get("verdict") or ("not recorded" if row.get("planned") else "no verdict"))
-
-
-def _fresh_words(state: str | None) -> str:
-    if not state:
-        return "not recorded."
-    if state == "new test":
-        return "New test: no earlier run of the platform used these rows for this claim."
-    return state.capitalize() + "."
 
 
 def build(

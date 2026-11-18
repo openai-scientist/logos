@@ -630,7 +630,12 @@ class Runner:
             await self.wake.wait()
 
     async def _ask(
-        self, prompt: str, options: list[AskOption], default: str, header: str = ""
+        self,
+        prompt: str,
+        options: list[AskOption],
+        default: str,
+        header: str = "",
+        data: dict[str, Any] | None = None,
     ) -> GateAnswer:
         """``ctx.ask`` in light mode: a question gate inside the running step. A gate that stayed
         open across a pause or a restart, or an answer that came meanwhile, is used as it is."""
@@ -641,11 +646,16 @@ class Runner:
             if gate is not None and record.open_gate_key == ASK_GATE_KEY and gate.prompt == prompt:
                 set_phase(store, Phase.awaiting_researcher)
             else:
-                self._open_ask_gate(prompt, options, default, header)
+                self._open_ask_gate(prompt, options, default, header, data)
         return await self._await_answer(ASK_GATE_KEY)
 
     def _open_ask_gate(
-        self, prompt: str, options: list[AskOption], default: str, header: str = ""
+        self,
+        prompt: str,
+        options: list[AskOption],
+        default: str,
+        header: str = "",
+        data: dict[str, Any] | None = None,
     ) -> None:
         store = self.store
         step = self.spec.step(self.ctx.step_key)
@@ -662,6 +672,7 @@ class Runner:
             ],
             default_option_id=default,
             opened_at=now(),
+            data=data or None,
         )
         store.update(
             open_gate=model, open_gate_key=ASK_GATE_KEY, gate_seq=seq, gate_phase=step.phase

@@ -27,6 +27,19 @@
           "title": "Artifact Ids",
           "type": "array"
         },
+        "data": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data"
+        },
         "default_option_id": {
           "anyOf": [
             {

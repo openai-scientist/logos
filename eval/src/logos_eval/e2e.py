@@ -115,9 +115,7 @@ def order_reply(options: list[str], timing: dict[str, str]) -> str | None:
 #: The pipeline that ends in a manuscript, and the one that ends when execution is accepted.
 FULL_PIPELINE = "dataset_first"
 RESEARCH_PIPELINE = "research"
-REPORT_FILES = frozenset(
-    {"results.md", "student_report.md", "story.json", "records.json", "review_findings.json"}
-)
+REPORT_FILES = frozenset({"results.md", "story.json", "records.json", "review_findings.json"})
 #: The files of the PI's close report that the driver saves.
 CLOSE_FILES = frozenset({"report.json", "report.md"})
 FINISHED = ("completed", "failed", "budget_exceeded", "stopped")

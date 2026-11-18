@@ -5,13 +5,14 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.handoff_decisions import ADJUSTMENT_SET, EXPOSURE_FORM, FAMILY
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, current_workspace
 from logos_engine.harness.tool_rules import accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import timing
+from logos_experiment_design import ledger, timing
 from logos_experiment_design.tools.common import refuse
 from logos_experiment_design.tools.dag import order_is_open
 from logos_experiment_design.tools.estimands import PER_UNIT
@@ -56,12 +57,20 @@ def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
     assert hypothesis is not None
     # the columns the researcher placed before the exposure stay in the adjustment
     kept = tuple((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
+    held = dict(ws.get(state.KEY) or {})
+    who = ledger.decider(ws, FAMILY, hid)
+    ws.put(
+        state.KEY,
+        {
+            **held,
+            "families": {**held.get("families", {}), hid: args.family},
+            "chosen_by": {**held.get("chosen_by", {}), hid: who},
+        },
+        Actor.code,
+    )
+    ledger.settle_objection(ws, FAMILY, hid)
     build.clear(ws, hid)
     build.build_hypothesis(ctx, ws, hypothesis, args.family, kept)
-    held = dict(ws.get(state.KEY) or {})
-    ws.put(
-        state.KEY, {**held, "families": {**held.get("families", {}), hid: args.family}}, Actor.code
-    )
     answer = (ws.get(state.FIRST_ANSWERS) or {}).get(hid)
     chosen = next(o for o in menu if o["family"] == args.family)
     return accepted(
@@ -163,23 +172,23 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     family = mapping(ws, "programs")[hid]["family"]
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
+    orders = _open_reasons(ws, hid, columns, args.order_reasons)
+    if why := ledger.order_refusal(ws, orders):
+        return refuse(
+            f"{why}: the order in force stays, so the set cannot rest on your reason; leave the "
+            "column out, or let the researcher place it"
+        )
+    for column, reason in orders.items():
+        # the order the set rests on is a premise of the plan, with the agent's reason
+        ledger.agent_order(ws, column, reason)
+    who = ledger.decider(ws, ADJUSTMENT_SET, hid)
     choices = dict(ws.get(state.ADJUSTMENT) or {})
     ws.put(
         state.ADJUSTMENT,
-        {
-            **choices,
-            hid: {
-                "covariates": columns,
-                "reason": args.reason.strip(),
-                **(
-                    {"order_reasons": found}
-                    if (found := _open_reasons(ws, hid, columns, args.order_reasons))
-                    else {}
-                ),
-            },
-        },
+        {**choices, hid: {"covariates": columns, "reason": args.reason.strip(), **who}},
         Actor.code,
     )
+    ledger.settle_objection(ws, ADJUSTMENT_SET, hid)
     build.clear(ws, hid)
     build.build_hypothesis(ctx, ws, hypothesis, family)
     program = mapping(ws, "programs").get(hid) or {}
@@ -228,11 +237,13 @@ def _compare(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
     per_step = args.form == PER_STEP
     contrast = PER_UNIT if per_step else [args.reference, args.compared]
     choices = dict(ws.get(state.COMPARISON) or {})
+    who = ledger.decider(ws, EXPOSURE_FORM, hid)
     ws.put(
         state.COMPARISON,
-        {**choices, hid: {"contrast": contrast, "reason": args.reason.strip()}},
+        {**choices, hid: {"contrast": contrast, "reason": args.reason.strip(), **who}},
         Actor.code,
     )
+    ledger.settle_objection(ws, EXPOSURE_FORM, hid)
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
     build.rebuild(ctx, ws, hypothesis)

@@ -272,6 +272,10 @@ class Gate(ContractModel):
     artifact_ids: list[str] = Field(default_factory=list)
     selection: GateSelection | None = None
     opened_at: datetime
+    #: What the question carries as data beside its words, for a client to read without parsing
+    #: the prompt: at the lock of a plan, ``{"records": [...]}``, one decision record per entry
+    #: (id, kind, subject, value, by, status, reason), so a reply can name a record by its id.
+    data: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_gate(self) -> Self:

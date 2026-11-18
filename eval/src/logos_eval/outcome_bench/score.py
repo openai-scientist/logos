@@ -20,6 +20,7 @@ SNAPSHOT = "dataset.snapshot.v1.json"
 HYPOTHESES = "hypothesis.set.v1.json"
 PLAN = "experiment_design.plan.v1.json"
 RESULT = "platform.experiment_result.v1.json"
+BUNDLE = "execution.bundle.v1.json"
 #: Measures a dictionary may give each true measure and still be right.
 SAME_MEASURE = {
     "nominal": {"nominal", "binary"},
@@ -395,8 +396,33 @@ NUMBER = r"-?\d+(?:\.\d+)?(?:e-?\d+)?"
 
 
 def report_first(folder: Path, truth: dict[str, Any], h, form_ok) -> dict[str, Any]:
-    """What the researcher reads first: no structured headline exists, so this reads the first
-    row of the summary table of the published researcher report (prose, the last resort)."""
+    """What the researcher reads first: the first answer of the bundle's finding for the main
+    hypothesis; for a run saved before findings, the first row of the summary table of the
+    researcher report it published (prose, the last resort)."""
+    bundle = _load(folder, BUNDLE) or {}
+    finding = next(
+        (f for f in bundle.get("findings") or [] if f.get("hypothesis_id") == (h or {}).get("id")),
+        None,
+    )
+    if finding is not None:
+        source = "execution.bundle findings[].answers"
+        answers = finding.get("answers") or []
+        chosen = next((a for a in answers if a.get("selected")), answers[0] if answers else None)
+        if chosen is None or chosen.get("ci_low") is None or finding.get("claim") == "conditional":
+            value = {"claim": finding.get("claim"), "answers": len(answers)}
+            return _score("report_first", None, value, source, "no single answer to read")
+        sign = _sign(h or {}, truth)
+        low, high = sorted((sign * chosen["ci_low"], sign * chosen["ci_high"]))
+        ok = _in_interval(truth["estimand"]["value"], low, high)
+        note = ""
+        if form_ok is False:
+            ok, note = False, "it reports another question"
+        value = {
+            "estimate": chosen.get("estimate"),
+            "verdict": chosen.get("verdict"),
+            "truth": truth["estimand"]["value"],
+        }
+        return _score("report_first", ok, value, source, note)
     path = folder / "reports" / "execution" / "student_report.md"
     source = "reports/execution/student_report.md, first row of the summary table (prose)"
     if not path.is_file():
