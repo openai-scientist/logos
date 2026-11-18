@@ -101,7 +101,9 @@ UNSETTLED_REPLY = (
     "tell me what you need from me."
 )
 #: The reports of a stage the driver saves beside the hand-off objects, by file name.
-REPORT_FILES = frozenset({"results.md", "student_report.md", "story.json", "records.json"})
+REPORT_FILES = frozenset(
+    {"results.md", "student_report.md", "story.json", "records.json", "review_findings.json"}
+)
 #: The files of the PI's close report that the driver saves.
 CLOSE_FILES = frozenset({"report.json", "report.md"})
 FINISHED = ("completed", "failed", "budget_exceeded", "stopped")
