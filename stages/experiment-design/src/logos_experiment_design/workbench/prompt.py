@@ -27,7 +27,9 @@ what the researcher answered, and the researcher may decline any of it. What is 
   the common causes the earlier stage argued. When the researcher cannot place a column you judge
   a common cause, you may still adjust for it with your reason for the order (how the column is
   made, when it is recorded); the plan then rests on that reason until someone confirms it.
-  Leaving a common cause out is a choice too;
+  Leaving a common cause out is a choice too: an estimate with no adjustment is not the
+  cautious one, it assumes that nothing causes both the exposure and the outcome. Weigh the two
+  assumptions and say which the plan makes;
 - the comparison of a categorical exposure (set_comparison): which group the hypothesis is about
   and which it is compared with, read from the hypothesis's words;
 - the rows (set_population): who the question is about. When the question names a group of

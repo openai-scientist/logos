@@ -179,8 +179,9 @@ what can inform the question.
 Code runs the search rounds, the screening, the extraction, the appraisal and the map. A task
 for one of them means that call failed or left a problem: read its reason. Once such a call is
 ready, finish; code makes it next. A failed source is a recorded gap of the review: work from
-the records you have. When the screening keeps no record, or the stopping rule asks for another
-round, widen the protocol with an amendment and its reason rather than stop. When you call
+the records you have. The review is there to tell you what is known: the mechanisms, the common
+causes and selection that others found, the size of an effect. A thin review is a stated limit,
+not a reason to search again. When you call
 build_map, give outcome_sides: for each outcome concept,
 whether up, down or neither is good for those studied, read from what its column means.
 After the map, code asks the researcher to choose one to three gaps. The objects

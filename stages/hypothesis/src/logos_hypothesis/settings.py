@@ -36,8 +36,11 @@ class HypothesisSettings(BaseModel):
     saturation_k: int = Field(2, ge=1)
     #: The search does not stop before this many records are screened.
     min_screened: int = Field(20, ge=0)
-    #: Most search rounds of one review; an unmet stopping rule after them is a gap.
-    max_search_rounds: int = Field(3, ge=1)
+    #: Most search rounds of one review; an unmet stopping rule after them is a gap. Two is the
+    #: default: the second round asks a failed source again or widens once. On live runs a third
+    #: round cost minutes and changed no hypothesis, and a review that did not reach saturation
+    #: says so. A study that needs a fuller review raises it.
+    max_search_rounds: int = Field(2, ge=1)
     #: A search round after the first starts only while the stage has spent at most this share of
     #: its token cap, and screening, the first round's too, starts no new batch past it: what is
     #: screened stays and the other records are counted as not screened. The cards, the map and
