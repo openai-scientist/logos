@@ -417,7 +417,8 @@ def interaction_scan(
     levels = analysis.frame[modifier].astype(str)
     cells: list[Cell] = []
     fits: list[Fit] = []
-    for level in sorted(levels.unique()):
+    names = sorted(levels.unique())
+    for level in names:
         inside = (levels == level).to_numpy()
         if binary:
             arms = min(int((inside & (codes == 1)).sum()), int((inside & (codes == 0)).sum()))
@@ -426,7 +427,11 @@ def interaction_scan(
         if arms < min_cell:
             continue
         indicator = inside.astype(float)
-        x = np.column_stack([np.ones(rows), codes, indicator, codes * indicator, others])
+        # the other levels keep their own mean: a modifier that is a common cause of the exposure
+        # and the outcome would otherwise leave the pooled slope confounded, and the difference
+        # from the slope inside one level would read as an interaction
+        rest = [(levels == other).to_numpy(dtype=float) for other in names if other != level][1:]
+        x = np.column_stack([np.ones(rows), codes, indicator, codes * indicator, others, *rest])
         try:
             if np.abs(np.diag(np.linalg.qr(x, mode="r"))).min() < _FULL_RANK:
                 continue

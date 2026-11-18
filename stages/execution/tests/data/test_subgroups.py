@@ -50,6 +50,19 @@ def test_a_planted_interaction_in_one_level_is_found():
     assert entry["levels_tried"] == 3
 
 
+def test_a_modifier_that_is_a_common_cause_with_no_interaction_is_no_surprise():
+    """Planted truth: the site sets both the group and the outcome, the group does nothing and
+    its effect differs in no site."""
+    rng = np.random.default_rng(7)
+    n = 3000
+    frame = survey(n=n, seed=7)
+    score = frame["site"].map({"n": 0.0, "s": 1.0, "e": 2.0}).to_numpy()
+    frame["group"] = np.where(rng.random(n) < 0.15 + 0.35 * score, "b", "a")
+    frame["y"] = (2.0 * score + 0.1 * frame["age"] + rng.normal(0, 1, n)).round(4)
+    entry = _scan(frame)
+    assert entry["surprise"] is False
+
+
 def test_pure_noise_is_rarely_a_surprise():
     surprises = sum(
         _scan(survey(n=400, seed=seed), permutations=50, seed=seed)["surprise"]
@@ -143,7 +156,9 @@ def test_a_design_scan_agrees_with_the_weighted_fit_of_the_cell():
     cell = next(c for c in scan.cells if c.level == "s")
     group = (frame["group"] != "a").to_numpy(float)
     inside = (frame["site"] == "s").to_numpy(float)
-    x = np.column_stack([np.ones(len(frame)), group, inside, group * inside, frame["age"]])
+    # the model of a cell: the level, its interaction, and the mean of each other level
+    other = (frame["site"] == "n").to_numpy(float)
+    x = np.column_stack([np.ones(len(frame)), group, inside, group * inside, frame["age"], other])
     w = frame["wt"].to_numpy()
     beta = np.linalg.solve(x.T @ (x * w[:, None]), x.T @ (w * frame["y"].to_numpy()))
     assert cell.estimate == pytest.approx(beta[3])
