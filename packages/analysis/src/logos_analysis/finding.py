@@ -10,19 +10,24 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from itertools import product
 from typing import Any
 
 from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
     COLUMN_TIME,
+    COVARIATE_ROLE,
     EXPOSURE_FORM,
     FAMILY,
     MARGIN,
     ROWS_KEPT,
     Decision,
     in_force,
+    role_subject,
 )
 from logos_contract.handoff_finding import (
+    AnswerCombination,
+    ColumnQuestion,
     DecisiveQuestion,
     FindingAnswer,
     FindingLimit,
@@ -40,7 +45,10 @@ from logos_analysis.verdict import (
     OPEN,
     STANDING,
     UNCONFIRMED_COLUMN,
+    UNCONFIRMED_KINDS,
     UNCONFIRMED_SET,
+    UNCONFIRMED_SUBSET,
+    claim_value,
 )
 
 #: The key that marks a fork of the plan as a comparison design.
@@ -53,6 +61,18 @@ DESIGN_KINDS = (ADJUSTMENT_SET, EXPOSURE_FORM, ROWS_KEPT, FAMILY, MARGIN)
 _WITHHELD = ("invalid", "inconclusive")
 #: The end of the first sentence: a stop followed by a space, so a decimal point never ends it.
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s")
+#: The order reply an agent's proposal implies: a common cause was fixed before the exposure, a
+#: mediator or a collider after it; a tier recorded at the same time as the exposure may have been
+#: changed by it. An expectation, shown as the agent's recommendation, never a premise.
+REPLY_OF_ROLE = {"common_cause": "before", "mediator": "after", "collider": "after"}
+REPLY_OF_TIER = {"before": "before", "concurrent": "after", "after": "after"}
+#: The one rule of the main program, stated in every conditional finding.
+MAIN_RULE = (
+    "The main program adjusts only for columns whose order with the exposure the researcher "
+    "confirmed or a cited file states; each column of open order that relates to the exposure is "
+    "a comparison locked beside it, and the answer under each order is shown, not the main "
+    "program's alone."
+)
 
 
 def _withheld_reason(assessment: Mapping[str, Any]) -> str:
@@ -107,9 +127,10 @@ def premise_states(
     entry: Mapping[str, Any], records: Sequence[Decision], columns: Sequence[str]
 ) -> dict[str, str]:
     """The state of the order of each column with the exposure: the record in force of its tier
-    when the objects carry records (a researcher's word is confirmed, a record an agent or code
-    stands behind is standing, anything else is open); else the plan's own fields (its
-    researcher answers and the agent's stated orders)."""
+    when the objects carry records (a researcher's word is confirmed, a record that stands on a
+    checked ground is standing, anything else is open); else the plan's own fields: its
+    researcher answers. An agent's order the plan kept with its reason alone
+    (``timing_agent_order`` of a plan saved before the records) names no ground, so it is open."""
     if records:
         found: dict[str, str] = {}
         for column in columns:
@@ -121,14 +142,26 @@ def premise_states(
             elif record.status == "standing":
                 found[column] = STANDING
         return found
-    return {
-        **{c: STANDING for c in _dict(entry.get("timing_agent_order"))},
-        **{c: CONFIRMED for c in _dict(entry.get("timing_answers"))},
-    }
+    return {c: CONFIRMED for c in _dict(entry.get("timing_answers"))}
 
 
 def _forks(plan: Mapping[str, Any], hid: str) -> list[dict[str, Any]]:
     return _list(_dict(_dict(plan.get("robustness")).get(hid)).get("forks"))
+
+
+def moved_columns(entry: Mapping[str, Any], fork: Mapping[str, Any]) -> list[str]:
+    """The columns of unconfirmed order an order comparison of the plan moves: every one the plan
+    lists for the set comparison, the one it names, or the ones a subset comparison names."""
+    kind = fork.get(COMPARISON)
+    if kind == UNCONFIRMED_SET:
+        found = _list(entry.get("timing_unconfirmed"))
+    elif kind == UNCONFIRMED_SUBSET:
+        found = _list(fork.get("columns"))
+    elif kind == UNCONFIRMED_COLUMN:
+        found = [fork.get("column")]
+    else:
+        found = []
+    return [str(c) for c in found if c]
 
 
 def _hypothesis(plan: Mapping[str, Any], hid: str) -> dict[str, Any]:
@@ -150,11 +183,9 @@ def claim_inputs(
     comparisons: list[dict[str, Any]] = []
     for fork in _forks(plan, hid):
         kind = fork.get(COMPARISON)
-        if kind not in (UNCONFIRMED_SET, UNCONFIRMED_COLUMN):
+        if kind not in UNCONFIRMED_KINDS:
             continue
-        columns = (
-            entry.get("timing_unconfirmed") if kind == UNCONFIRMED_SET else [fork.get("column")]
-        )
+        columns = moved_columns(entry, fork)
         fork_id = _dict(fork.get("program")).get("experiment_id")
         found = next((v for v in forks if v.get("experiment_id") == fork_id), None)
         if found is None or not columns:
@@ -162,7 +193,7 @@ def claim_inputs(
         comparisons.append(
             {
                 "kind": kind,
-                "columns": [c for c in columns if c],
+                "columns": columns,
                 "verdict": found["verdict"],
                 "experiment_id": fork_id,
                 **({"premise": fork["change"]} if fork.get("change") else {}),
@@ -238,6 +269,104 @@ def _replies(
     return replies
 
 
+def agent_expectation(
+    records: Sequence[Decision], exposure: Sequence[str], outcome: Sequence[str], column: str
+) -> tuple[str | None, Decision | None]:
+    """The order reply an agent's proposal for ``column`` implies, and the record it comes from:
+    the role in force for a pair of the hypothesis (``REPLY_OF_ROLE``), else the tier in force
+    (``REPLY_OF_TIER``); (None, None) when no agent proposed either. It is the agent's
+    recommendation for the question, never a premise of the claim."""
+    for e in exposure:
+        for o in outcome:
+            role = in_force(records, COVARIATE_ROLE, role_subject(e, o, column))
+            if role is not None and role.by == "agent" and role.value in REPLY_OF_ROLE:
+                return REPLY_OF_ROLE[role.value], role
+    tier = in_force(records, COLUMN_TIME, column)
+    if tier is not None and tier.by == "agent" and tier.value in REPLY_OF_TIER:
+        return REPLY_OF_TIER[tier.value], tier
+    return None, None
+
+
+def _questions(
+    plan: Mapping[str, Any],
+    hid: str,
+    columns: Sequence[str],
+    records: Sequence[Decision],
+    exposure_words: str,
+) -> list[ColumnQuestion]:
+    """One order question per column the answer turns on, with the agent's expectation."""
+    program = _dict(_hypothesis(plan, hid).get("program"))
+    exposure, outcome = _list(program.get("exposure")), _list(program.get("outcome"))
+    # a plan saved before the records keeps the agent's order with its reason alone
+    legacy = _dict(_dict(_dict(plan.get("robustness")).get(hid)).get("timing_agent_order"))
+    found = []
+    for column in columns:
+        reply, record = agent_expectation(records, exposure, outcome, column)
+        said: dict[str, Any] = {}
+        if record is not None:
+            said = {
+                "expected": reply,
+                "proposal": str(record.value),
+                "reason": record.reason,
+                "record_id": record.id,
+            }
+        elif column in legacy:
+            said = {"expected": "before", "proposal": "before", "reason": str(legacy[column])}
+        found.append(
+            ColumnQuestion(
+                column=column, question=f"Was {column} recorded before {exposure_words}?", **said
+            )
+        )
+    return found
+
+
+def _combinations(
+    plan: Mapping[str, Any],
+    hid: str,
+    questions: Sequence[ColumnQuestion],
+    answers: Sequence[FindingAnswer],
+) -> list[AnswerCombination]:
+    """Every set of before or after replies to ``questions`` and the locked answer it selects:
+    the one whose adjustment set is the planned set with each column placed before added and
+    each placed after taken out; none when no locked program has that set."""
+    main = _covariates(_program(plan, hid, None))
+    sets = {
+        a.experiment_id: _covariates(_program(plan, hid, a.experiment_id))
+        for a in answers
+        if a.experiment_id
+    }
+    found = []
+    for replies in product(("before", "after"), repeat=len(questions)):
+        order = {q.column: r for q, r in zip(questions, replies, strict=True)}
+        added = {c for c, r in order.items() if r == "before"}
+        wanted = (main | added) - {c for c, r in order.items() if r == "after"}
+        selects = next((eid for eid, s in sets.items() if s == wanted), None)
+        found.append(
+            AnswerCombination(
+                order=order,
+                selects=selects,
+                expected=all(q.expected == order[q.column] for q in questions),
+                missing=""
+                if selects
+                else f"no program adjusting for {', '.join(sorted(wanted)) or 'no column'} was "
+                "locked; a new plan, locked before it reads rows not yet unsealed, would compute "
+                "it",
+            )
+        )
+    return found
+
+
+def _claim_of(verdict: str, hypothesis: Mapping[str, Any]) -> str:
+    """The claim value a verdict of a comparison allows under the hypothesis's own margin rule; a
+    program that computed nothing is inconclusive."""
+    if verdict == "not_computed":
+        return "inconclusive"
+    rule = _dict(hypothesis.get("decision_rule"))
+    direction = str(rule.get("direction") or "").replace(" ", "")
+    needs = direction in (">0", "<0") and rule.get("sesoi") is not None
+    return claim_value(verdict, needs_margin=needs)
+
+
 def _unit(hypothesis: Mapping[str, Any]) -> str:
     rule = _dict(hypothesis.get("decision_rule"))
     if rule.get("sesoi_unit"):
@@ -252,21 +381,19 @@ def _answers(
     verdict: Mapping[str, Any],
     assessment: Mapping[str, Any],
 ) -> list[FindingAnswer]:
-    unit = _unit(_hypothesis(plan, hid))
+    hypothesis = _hypothesis(plan, hid)
+    unit = _unit(hypothesis)
     conditional = _dict(assessment.get("conditional"))
     if conditional:
+        entry = _dict(_dict(plan.get("robustness")).get(hid))
+        timed = [f for f in _forks(plan, hid) if f.get(COMPARISON) in UNCONFIRMED_KINDS]
         moved = {
-            _dict(f.get("program")).get("experiment_id"): (
-                _list(_dict(_dict(plan.get("robustness")).get(hid)).get("timing_unconfirmed"))
-                if f.get(COMPARISON) == UNCONFIRMED_SET
-                else [f.get("column")]
-            )
-            for f in _forks(plan, hid)
+            _dict(f.get("program")).get("experiment_id"): moved_columns(entry, f) for f in timed
         }
-        return [
+        found = [
             FindingAnswer(
                 premise=str(a.get("premise") or ""),
-                columns=[str(c) for c in moved.get(a.get("experiment_id")) or [] if c],
+                columns=moved.get(a.get("experiment_id")) or [],
                 experiment_id=a.get("experiment_id"),
                 verdict=str(a.get("verdict")),
                 claim=str(a.get("claim")),
@@ -275,6 +402,28 @@ def _answers(
             )
             for a in _list(conditional.get("answers"))
         ]
+        # every other order comparison of the open columns was locked and computed too: a set of
+        # replies may select one whose place against the margin is the main answer's
+        listed = {a.experiment_id for a in found}
+        open_ = set(_list(conditional.get("columns")))
+        verdicts = {v.get("experiment_id"): v for v in _list(bundle.get("verdicts"))}
+        for fork in timed:
+            fork_id = _dict(fork.get("program")).get("experiment_id")
+            word = _dict(verdicts.get(fork_id)).get("verdict")
+            if fork_id in listed or word is None or not open_ & set(moved[fork_id]):
+                continue
+            found.append(
+                FindingAnswer(
+                    premise=str(fork.get("change") or ""),
+                    columns=moved[fork_id],
+                    experiment_id=fork_id,
+                    verdict=str(word),
+                    claim=_claim_of(str(word), hypothesis),
+                    unit=unit,
+                    **_estimate(bundle, fork_id),
+                )
+            )
+        return found
     return [
         FindingAnswer(
             premise="the plan as locked",
@@ -542,7 +691,7 @@ def build_findings(
         exposure = " or ".join(_list(_dict(hypothesis.get("program")).get("exposure"))) or (
             "the exposure"
         )
-        decisive = None
+        decisive, questions, combinations = None, [], []
         if conditional:
             columns = [str(c) for c in _list(conditional.get("columns"))]
             decisive = DecisiveQuestion(
@@ -550,6 +699,8 @@ def build_findings(
                 columns=columns,
                 replies=_replies(plan, hid, columns, answers, exposure),
             )
+            questions = _questions(plan, hid, columns, records, exposure)
+            combinations = _combinations(plan, hid, questions, answers)
         result = next(
             (
                 r
@@ -573,6 +724,8 @@ def build_findings(
                 next_step=verdict.get("next_step"),
                 answers=answers,
                 decisive=decisive,
+                questions=questions,
+                combinations=combinations,
                 premises=_premises(
                     plan,
                     hid,
@@ -581,7 +734,10 @@ def build_findings(
                     _stated(plan, bundle, hid, experiment_id, records),
                 ),
                 sizes=_sizes(bundle, hid, experiment_id),
-                limits=_limits(plan, bundle, snapshot, hid, codes, state),
+                limits=[
+                    *_limits(plan, bundle, snapshot, hid, codes, state),
+                    *([FindingLimit(text=MAIN_RULE, source="plan")] if conditional else []),
+                ],
                 reviews=list(reviews),
                 provenance=FindingProvenance(
                     spec_hash=lock.get("spec_hash"),

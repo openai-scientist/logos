@@ -9,7 +9,9 @@ the record that replaced it. Authority runs researcher over agent over code.
 - ``proposed``: offered, and nobody stands behind it yet (a code default resting only on a rule,
   a one-shot model reading).
 - ``standing``: an agent stated it with a reason, or code derived it from a confirmed fact, and
-  the researcher has not objected.
+  the researcher has not objected. An agent's premise of a claim (the order of a column, the role
+  of a third column, the adjustment set) stands only on evidence code can check: a passage of a
+  file the stage read, or an earlier answer of the researcher.
 - ``confirmed``: the researcher said so.
 - ``overruled``: a later decider with more authority replaced it.
 
@@ -53,7 +55,6 @@ __all__ = [
     "QUESTION_COLUMN",
     "SENSITIVE",
     "STATUS_RANK",
-    "TIER_OF_ROLE",
     "in_force",
     "of_kind",
     "role_subject",
@@ -116,13 +117,6 @@ ANSWER_SELECTED = "answer_selected"
 
 #: The values of a ``covariate_role``.
 COVARIATE_ROLES = ("common_cause", "mediator", "collider", "not_a_cause")
-#: The tier of the timeline a role of a third column implies: a common cause is fixed before the
-#: exposure, a mediator after the exposure acts and before the outcome, a collider after both.
-TIER_OF_ROLE: dict[str, str] = {
-    "common_cause": "before",
-    "mediator": "concurrent",
-    "collider": "after",
-}
 
 
 def role_subject(exposure: str, outcome: str, column: str) -> str:

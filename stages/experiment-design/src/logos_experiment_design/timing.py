@@ -8,9 +8,10 @@ researcher's recorded reply (``tools.timing``) settles the order."""
 
 from __future__ import annotations
 
-from itertools import product
+from itertools import combinations, product
 from typing import Any, NamedTuple
 
+from logos_analysis.finding import agent_expectation
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff_dataset import ASSOCIATION, CAUSAL, DESCRIPTIVE, INTERNAL_DIMENSIONS
 from logos_engine.harness import Workspace
@@ -113,6 +114,8 @@ UNCONFIRMED_FORK = f"{TIMING_FORK}unconfirmed_set"
 UNCONFIRMED_KIND = "unconfirmed_timing"
 #: The kind of the fork that moves one column whose timing is not confirmed; it names the column.
 COLUMN_KIND = "unconfirmed_timing_column"
+#: The kind of a fork that adds some of those columns, named in its ``columns``.
+SUBSET_KIND = "unconfirmed_timing_subset"
 #: What the researcher does to reopen a decision code kept; the answer is a typed reply to the lock
 #: question.
 REOPEN = (
@@ -427,7 +430,65 @@ def timing_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
                 "column": name,
             }
         )
-    return [*found, *unconfirmed_fork(ws, hid)]
+    return [*found, *unconfirmed_fork(ws, hid), *subset_forks(ws, hid)]
+
+
+#: Up to this many columns of open order, every set of them has its locked comparison (at most
+#: eight programs with the main one); above it, each column alone, all of them, and the set the
+#: agent's proposals expect.
+EVERY_SUBSET_UP_TO = 3
+
+
+def _expected_before(ws: Workspace, hid: str, columns: list[str]) -> list[str]:
+    """The columns the agent's proposals expect before the exposure: its role of each for the
+    pair, else its tier (``logos_analysis.finding.agent_expectation``)."""
+    hypothesis = hypothesis_of(ws, hid) or {}
+    held = ledger.records(ws)
+    exposure, outcome = hypothesis.get("exposure") or [], hypothesis.get("outcome") or []
+    return [c for c in columns if agent_expectation(held, exposure, outcome, c)[0] == BEFORE]
+
+
+def subset_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
+    """The comparison forks that add some, not all and not one, of the unconfirmed impact columns
+    of ``hid`` to its planned set, so that each reply about their order selects a locked answer:
+    every such set up to ``EVERY_SUBSET_UP_TO`` columns, else only the set the agent expects.
+    The singles and the full set are ``timing_forks`` and ``unconfirmed_fork``."""
+    program = mapping(ws, "programs").get(hid)
+    columns = unconfirmed_columns(ws, hid)
+    if (
+        program is None
+        or len(columns) < 3
+        or program.get("family") not in {f.value for f in ADJUSTING}
+    ):
+        return []
+    if len(columns) <= EVERY_SUBSET_UP_TO:
+        sets = [list(s) for size in range(2, len(columns)) for s in combinations(columns, size)]
+    else:
+        expected = _expected_before(ws, hid, columns)
+        sets = [expected] if 1 < len(expected) < len(columns) else []
+    main = list(program.get("covariates") or [])
+    found = []
+    for subset in sets:
+        name = f"{TIMING_FORK}set_{'_'.join(subset)}"
+        row = {
+            **program,
+            "experiment_id": f"{hid}-fork-{name}",
+            "plan_section": f"Hypothesis {hid} robustness",
+            "role": "exploratory",
+            "covariates": [*main, *subset],
+        }
+        fork = programs.with_rule(row, mapping(ws, "decision_rules").get(hid))
+        found.append(
+            {
+                "name": name,
+                "change": f"Comparison added by code: {', '.join(subset)} added to the planned "
+                "set, the other columns of open order left out.",
+                "program": IndexedExperiment.model_validate(fork),
+                adjustment.COMPARISON: SUBSET_KIND,
+                "columns": subset,
+            }
+        )
+    return found
 
 
 def unconfirmed_fork(ws: Workspace, hid: str) -> list[dict[str, Any]]:

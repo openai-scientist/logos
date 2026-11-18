@@ -15,6 +15,11 @@ measured on. A row with no run yet says "not measured".
 - Tables are generated on a fresh seed for every run; no row is seen twice. The structures
   marked "held out" are never used while developing a change, only to report.
 - A change to a scorer starts a new series: numbers from two scorer hashes are not compared.
+  The scorer that adds `conditional_resolves` (the answer the true order of each column selects
+  covers the truth) and `agent_expectation_right` (the answer under the agent's expectation
+  does) starts Series 2; Series 1 numbers are not compared with it. Series 2 also adds the
+  thirteenth structure, a collider named like a baseline (`baseline_<name>`), which is not held
+  out.
 - An external benchmark is used with its own answer key and its own licence terms; its data is
   not copied into this repository.
 
@@ -33,8 +38,8 @@ measured on. A row with no run yet says "not measured".
 
 The generated family (bench 4, 6): one causal skeleton with these axes: effect (null, real);
 common cause (masks, inflates, none); collider; mediator; exposure (two levels, count,
-continuous); shape (line, diminishing returns); population column; five domains. Twelve core
-structures; structures 8 to 11 are held out.
+continuous); shape (line, diminishing returns); population column; a collider named like a
+baseline; five domains. Thirteen core structures; structures 8 to 11 are held out.
 
 The simulated researcher answers from a stated knowledge of the table (which column orders it
 knows, whether it knows the origin, its margin in standard deviations), reads structured

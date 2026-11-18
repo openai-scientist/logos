@@ -16,7 +16,12 @@ records already there for the same kind and subject:
 strongest status, then the most authority, then the latest. It lives beside the record in the
 contract, so the Platform and the analysis package read with the same rule; this module re-exports
 it. A stage keeps its list in the workspace object ``decisions``, starting from the records of the
-objects it was built on."""
+objects it was built on.
+
+A claim rests on some kinds of record (``PREMISE_KINDS``): when a column was recorded, what a third
+column is to the pair, which columns the main program adjusts for. An agent's record of one of
+those kinds stands only on a ground code can check (``grounded``); a reason alone, however
+plausible, leaves it proposed, and a proposed premise is open for the claim."""
 
 from __future__ import annotations
 
@@ -25,7 +30,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from logos_contract.handoff_decisions import (
+    ADJUSTMENT_SET,
     AUTHORITY,
+    COLUMN_TIME,
+    COVARIATE_ROLE,
     STATUS_RANK,
     Decision,
     DecisionBy,
@@ -36,8 +44,11 @@ from logos_contract.handoff_decisions import (
 from logos_engine.harness import Actor, Workspace
 
 __all__ = [
+    "GROUNDS",
     "OBJECT",
+    "PREMISE_KINDS",
     "DecisionRefused",
+    "grounded",
     "in_force",
     "note",
     "of_kind",
@@ -51,18 +62,47 @@ __all__ = [
 OBJECT = "decisions"
 
 
+#: The kinds of record a claim rests on: the order of a column with the exposure, the role of a
+#: third column for the pair and the adjustment set of the main program.
+PREMISE_KINDS = frozenset({COLUMN_TIME, COVARIATE_ROLE, ADJUSTMENT_SET})
+#: The evidence refs code can check, by prefix: a passage the dataset stage found in a file it
+#: read and that names the column (``passage:<document|codebook>:<locator>``), or the file's own
+#: statement (``passage:file:...``). A literature card speaks of other populations, and a row of
+#: the adjustment table is a shift between two estimates: neither says when this table recorded a
+#: column. A label read by a model (``passage:model:...``) says nothing of time.
+GROUNDS = ("passage:document:", "passage:codebook:", "passage:file:")
+
+
 class DecisionRefused(ValueError):
     """A record that may not overrule the one in force; nothing was written."""
 
 
-def status_for(by: DecisionBy, reason: str, *, derived: bool = False, guess: bool = False) -> str:
+def grounded(refs: Sequence[str], records: Sequence[Decision] = ()) -> bool:
+    """Whether ``refs`` hold a ground code can check: a passage of a file the stage read
+    (``GROUNDS``), or the id of a record of the researcher among ``records`` (an earlier
+    answer)."""
+    answers = {r.id for r in records if r.by == "researcher"}
+    return any(ref.startswith(GROUNDS) or ref in answers for ref in refs)
+
+
+def status_for(
+    by: DecisionBy,
+    reason: str,
+    *,
+    derived: bool = False,
+    guess: bool = False,
+    premise: bool = False,
+    ground: bool = False,
+) -> str:
     """The status a new record takes: the researcher's is confirmed; an agent's stands on a stated
-    reason, unless it is a one-shot model reading (``guess``), which only proposes; code's stands
-    only when it derived the value from a confirmed fact (``derived``)."""
+    reason, unless it is a one-shot model reading (``guess``), which only proposes, or a premise
+    of a claim (``premise``) without a ground code can check (``ground``); code's stands only when
+    it derived the value from a confirmed fact (``derived``)."""
     if by == "researcher":
         return "confirmed"
     if by == "agent":
-        return "standing" if reason.strip() and not guess else "proposed"
+        stands = reason.strip() and not guess and (ground or not premise)
+        return "standing" if stands else "proposed"
     return "standing" if derived else "proposed"
 
 
@@ -89,6 +129,10 @@ def _refusal(current: Decision, new: Decision, guess: bool) -> str | None:
             f"a {new.status} {current.kind} of {current.subject} may not overrule a "
             f"{current.status} one"
         )
+    if guess and current.kind in PREMISE_KINDS and current.by == "agent" and current.reason:
+        # a premise an agent argued stays proposed without a ground; a one-shot reading still
+        # does not replace it
+        return f"a one-shot reading may not overrule the agent's argued {current.kind}"
     if (
         new.by == current.by == "agent"
         and current.status == "standing"
@@ -130,7 +174,14 @@ def record(
         by=by,
         reason=reason.strip(),
         evidence_refs=list(evidence_refs),
-        status=status_for(by, reason, derived=derived, guess=guess),  # type: ignore[arg-type]
+        status=status_for(  # type: ignore[arg-type]
+            by,
+            reason,
+            derived=derived,
+            guess=guess,
+            premise=kind in PREMISE_KINDS,
+            ground=grounded(evidence_refs, found),
+        ),
         stage=stage,
         # the day, as a confirmation keeps it: the list holds the order, and two runs of the same
         # answers on one day publish the same records

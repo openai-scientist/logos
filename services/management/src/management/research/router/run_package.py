@@ -8,8 +8,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 from logos_contract.handoff_decisions import ANSWER_SELECTED, Decision
-from logos_contract.handoff_finding import ResearchFinding, with_selection
-from pydantic import BaseModel, ConfigDict, Field
+from logos_contract.handoff_finding import ResearchFinding, order_words, with_selection
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -354,10 +354,61 @@ class SelectionIn(BaseModel):
         min_length=1, description="The package_hash of the package the reply was given on."
     )
     hypothesis_id: str = Field(min_length=1, description="The hypothesis whose finding it is.")
-    reply: Literal["before", "after"] = Field(
+    reply: Literal["before", "after"] | None = Field(
+        default=None,
         description="The researcher's reply to the finding's decisive question: whether its "
-        "columns were recorded before or after the exposure."
+        "columns were recorded before or after the exposure. Give this or replies.",
     )
+    replies: dict[str, Literal["before", "after", "unknown"]] | None = Field(
+        default=None,
+        description="One reply per column of the finding's questions: before, after, or "
+        "unknown when the researcher does not know. Give this or reply.",
+    )
+
+    @model_validator(mode="after")
+    def _one_form(self) -> "SelectionIn":
+        if (self.reply is None) == (self.replies is None):
+            raise ValueError("give reply or replies, not both")
+        return self
+
+
+def _by_reply(finding: ResearchFinding, word: str) -> tuple[str, str, str]:
+    asked = finding.decisive.replies if finding.decisive else []
+    reply = next(r for r in asked if r.reply == word)
+    if reply.selects is None:
+        raise APIError(422, "NO_LOCKED_ANSWER", "No answer was locked for this reply")
+    return reply.selects, word, reply.words
+
+
+def _selected(finding: ResearchFinding, body: SelectionIn) -> tuple[str, Any, str]:
+    """The program the researcher's reply selects, the order the record keeps and its words: by
+    the one reply to the decisive question, or by one reply per column of ``questions``. 422
+    NO_LOCKED_ANSWER when the replies leave a column unknown or no locked answer holds under
+    them, with what would compute it."""
+    if body.reply is not None:
+        return _by_reply(finding, body.reply)
+    replies = body.replies or {}
+    decisive = finding.decisive.columns if finding.decisive else []
+    asked = [q.column for q in finding.questions] or list(decisive)
+    if set(replies) != set(asked):
+        raise APIError(422, "NO_LOCKED_ANSWER", f"Give one reply for each of {', '.join(asked)}")
+    unknown = [c for c in asked if replies[c] == "unknown"]
+    if unknown:
+        raise APIError(
+            422,
+            "NO_LOCKED_ANSWER",
+            f"The order of {', '.join(unknown)} is not known, so no single locked answer is "
+            "selected: the answers under each of its orders stand",
+        )
+    order = {c: replies[c] for c in asked}
+    if not finding.combinations and len(set(order.values())) == 1:
+        # a finding written before the questions: one word for every column is its one reply
+        return _by_reply(finding, next(iter(order.values())))
+    found = next((c for c in finding.combinations if c.order == order), None)
+    if found is None or found.selects is None:
+        missing = found.missing if found is not None else "no answer was locked for this order"
+        raise APIError(422, "NO_LOCKED_ANSWER", f"No answer was computed for this order: {missing}")
+    return found.selects, order, order_words(order)
 
 
 @router.post(
@@ -370,8 +421,9 @@ class SelectionIn(BaseModel):
     "unsealed. 409 PACKAGE_CHANGED when package_hash is not the package's hash now, 403 "
     "RUN_OWNER_REQUIRED for anyone but the run's owner, 409 RUN_NOT_COMPLETED, 404 when the "
     "bundle holds no finding of the hypothesis, 409 NOT_CONDITIONAL when the finding asks no "
-    "question, 422 NO_LOCKED_ANSWER when no locked answer holds under the reply, 409 "
-    "ALREADY_SELECTED when a reply was stored already.",
+    "question, 422 NO_LOCKED_ANSWER when no locked answer holds under the reply (with replies: "
+    "a column left unknown, or an order no locked program computed), 409 ALREADY_SELECTED when "
+    "a reply was stored already.",
     responses={**RUN_ERRORS, **NOT_FOUND},
 )
 async def select_answer(
@@ -401,9 +453,7 @@ async def select_answer(
         raise APIError(404, "NOT_FOUND", "The bundle holds no finding of this hypothesis")
     if finding.decisive is None:
         raise APIError(409, "NOT_CONDITIONAL", "This finding turns on no open question")
-    reply = next(r for r in finding.decisive.replies if r.reply == body.reply)
-    if reply.selects is None:
-        raise APIError(422, "NO_LOCKED_ANSWER", "No answer was locked for this reply")
+    selects, order, words = _selected(finding, body)
     execution = next(
         s for _, s in reversed(await _newest_accepted(db, run)) if s.stage_key == EXECUTION_STAGE
     )
@@ -421,12 +471,12 @@ async def select_answer(
         kind=ANSWER_SELECTED,
         subject=finding.hypothesis_id,
         value={
-            "experiment_id": reply.selects,
+            "experiment_id": selects,
             "columns": finding.decisive.columns,
-            "order": body.reply,
+            "order": order,
         },
         by="researcher",
-        reason=f"{reply.words}. {SELECTED_AFTER}",
+        reason=f"{words}. {SELECTED_AFTER}",
         status="confirmed",
         stage="platform",
         at=now.isoformat(),
@@ -442,7 +492,7 @@ async def select_answer(
             payload={
                 "topic": ANSWER_SELECTED,
                 "question": finding.decisive.question,
-                "text": reply.words,
+                "text": words,
                 "package_hash": body.package_hash,
                 ANSWER_SELECTED: record.model_dump(mode="json"),
             },

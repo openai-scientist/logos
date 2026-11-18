@@ -47,10 +47,6 @@ CODE_SET = (
     "code's default set: the columns placed before the exposure, the columns of the confounder "
     "rivals and the confounders the hypothesis stage named that may adjust"
 )
-CODE_ORDER = (
-    "code keeps the column in the adjustment set, which holds only if it came before the "
-    "exposure; nobody stated its order"
-)
 
 
 def seed(ws: Workspace, upstream: Sequence[Decision]) -> None:
@@ -153,11 +149,12 @@ def _part(
 
 
 def standing_orders(ws: Workspace, hid: str) -> dict[str, str]:
-    """The columns an agent places before the exposure of ``hid`` on its own reason, with that
-    reason: the order in force of the column is the agent's, standing and ``before``. One the
-    design agent stated stands on its reason; one an earlier stage's agent gave stands only when
-    the role in force of the column for the pair is a common cause, since a reason alone cannot
-    place a column before the exposure."""
+    """The columns an agent places before the exposure of ``hid`` on a ground code checked (a
+    passage of a file the stage read, an earlier answer of the researcher), with its reason: the
+    order in force of the column is the agent's, standing and ``before``. An agent's order on its
+    reason alone stays proposed and is not here (``logos_engine.decisions.status_for``). One an
+    earlier stage's agent gave counts only when the role in force of the column for the pair is
+    a common cause."""
     held = records(ws)
     hypothesis = hypothesis_of(ws, hid) or {}
     exposure, outcome = hypothesis.get("exposure") or [], hypothesis.get("outcome") or []
@@ -207,7 +204,8 @@ def researcher_order(
 
 
 def agent_order(ws: Workspace, column: str, reason: str) -> None:
-    """The design agent's order of ``column`` before the exposure, on its stated reason."""
+    """The design agent's order of ``column`` before the exposure, on its stated reason: a
+    proposal, since the reason names no ground code can check."""
     write(ws, kind=COLUMN_TIME, subject=column, value="before", by="agent", reason=reason)
 
 
@@ -267,10 +265,6 @@ def sync(ws: Workspace, hid: str) -> None:
     _rows(ws, hid, program, applied_population(ws, hid) if on else None)
     _family(ws, hid, program, on)
     _margin(ws, hid)
-    held = records(ws)
-    for c in covariates:
-        if in_force(held, COLUMN_TIME, c) is None:
-            write(ws, kind=COLUMN_TIME, subject=c, value="before", by="code", reason=CODE_ORDER)
 
 
 def _exposure_form(ws: Workspace, hid: str, program: dict[str, Any], on: bool) -> None:

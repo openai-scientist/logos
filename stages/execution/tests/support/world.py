@@ -479,7 +479,8 @@ def build(
     robustness["H1"]["negative_control"] = {"variable": "w", "reason": "noise"}
     decisions = []
     if masked:
-        # the agent's stated order of need, which nobody confirmed; severity has no record
+        # the agent's order of need on a passage of the codebook, which nobody confirmed;
+        # severity has no record
         decisions = [
             Decision(
                 id="column_time:need#1",
@@ -488,6 +489,7 @@ def build(
                 value="before",
                 by="agent",
                 reason=NEED_REASON,
+                evidence_refs=["passage:codebook:codebook.csv"],
                 status="standing",
                 stage="experiment_design",
                 at="2026-10-27",

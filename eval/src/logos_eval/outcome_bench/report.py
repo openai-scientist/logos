@@ -66,6 +66,13 @@ def markdown(report: dict[str, Any]) -> str:
         "# Outcome bench",
         "",
         f"Commit `{report['commit']}`, scorer `{report['scorer_sha256'][:16]}`.",
+        "Models: "
+        + (
+            ", ".join(f"{role} `{name}`" for role, name in report["models"].items())
+            if report.get("models")
+            else "not recorded (scored from saved runs)"
+        )
+        + ".",
         "",
         "| Run | Structure | Knowledge | Reached | " + " | ".join(GRADED) + " |",
         "| --- | --- | --- | --- | " + " | ".join("---" for _ in GRADED) + " |",
@@ -99,10 +106,15 @@ def markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def write(rows: list[dict[str, Any]], out: Path) -> dict[str, Any]:
+def write(
+    rows: list[dict[str, Any]], out: Path, models: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """Write the report of ``rows``. ``models`` names the model of each role the runs used; a
+    report scored from saved runs has none and says so."""
     report = {
         "commit": git_head(),
         "scorer_sha256": scorer_hash(),
+        "models": models,
         "runs": rows,
         "rates": rates(rows),
     }

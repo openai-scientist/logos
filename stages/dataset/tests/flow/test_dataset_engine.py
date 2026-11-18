@@ -466,12 +466,13 @@ async def test_the_snapshot_carries_each_decision_and_fills_its_fields_from_them
     assert all(r.overruled_by == answered.id for r in earlier if r.status == "overruled")
     meaning = next(r for r in snapshot.dictionary if r["column"] == "ResponseId")
     assert meaning["meaning"] == answered.value and meaning["origin"]["meaning"] == "researcher"
-    # a tier the agent gives a reason for stands; one without a reason stays a proposal
+    # a tier the agent argues with no passage or researcher answer behind it stays a proposal,
+    # with its reason kept
     stated = chain("column_time", "WorkExp")[-1]
     assert (stated.value, stated.by, stated.status, stated.reason) == (
         "before",
         "agent",
-        "standing",
+        "proposed",
         WORKEXP_REASON,
     )
     guessed = chain("column_time", "JobSat")[-1]

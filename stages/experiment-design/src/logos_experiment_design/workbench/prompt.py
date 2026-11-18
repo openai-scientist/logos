@@ -82,8 +82,11 @@ the plan as built is foreseen to make, by the rules that judge the result, with 
 rests on and the estimate under each comparison the plan holds. It states; it does not choose.
 Choose what to adjust for by the order of each column with the exposure, never by which claim a
 design would allow: for each column that moves the estimate, state its order with your reason
-(order_reasons of set_adjustment), or say you cannot tell. A claim that turns on an order nobody
-gave carries the answer under each order, and the researcher's reply at the lock can settle it.
+(order_reasons of set_adjustment), or say you cannot tell. Your order is a proposal: unless a
+file the dataset stage read or the researcher states it, the column stays out of the main
+program, its comparison is locked beside it, and your order is shown as your expectation. A
+claim that turns on an open order carries the answer under each order, and the researcher's
+reply at the lock can settle it.
 A negative or a descriptive answer is a result.
 Tell the researcher what the design can show and what it cannot: who it speaks for, what it
 adjusts for and what stays unadjusted, what the first answer suggests and why it is only a hint.

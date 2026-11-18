@@ -30,40 +30,6 @@ def _open_country(tmp_path, word):
     return ctx, ws, ["Country"]
 
 
-def test_an_open_order_column_adjusts_on_the_agents_reason_and_stays_unconfirmed(tmp_path):
-    from logos_contract.handoff_decisions import ADJUSTMENT_SET, COLUMN_TIME, in_force
-
-    from logos_experiment_design.plan import assemble
-
-    ctx, ws, columns = _open_country(tmp_path, "")
-    send = {"hypothesis_id": "H1", "covariates": columns, "reason": "Country is a common cause."}
-    assert "error" in world.call(ctx, ws, "set_adjustment", **send)
-    assert ws.get(state.ADJUSTMENT) is None
-    result = world.call(ctx, ws, "set_adjustment", **send, order_reasons={"Country": REASON})
-    assert "error" not in result
-    assert "Country" in ws.get("programs")["H1"]["covariates"]
-    plan = assemble(ws)
-    entry = plan.robustness["H1"]
-    assert entry["timing_confirmed"] is False
-    # the published plan carries the decisions: the agent's order of Country, standing on its
-    # reason, and the set it chose; the wire field is filled from the order in force
-    order = in_force(plan.decisions, COLUMN_TIME, "Country")
-    assert order is not None
-    assert (order.by, order.status, order.value, order.reason) == (
-        "agent",
-        "standing",
-        "before",
-        REASON,
-    )
-    chosen = in_force(plan.decisions, ADJUSTMENT_SET, "H1")
-    assert chosen is not None
-    assert (chosen.by, chosen.status, chosen.stage) == ("agent", "standing", "experiment_design")
-    assert chosen.value == sorted(ws.get("programs")["H1"]["covariates"])
-    assert entry["timing_agent_order"] == {"Country": order.reason}
-    fork = next(f for f in entry["forks"] if f["name"] == "timing_Country")
-    assert "Country" not in fork["program"]["covariates"]
-
-
 def test_a_column_the_researcher_said_the_exposure_changed_is_refused_whatever_the_reason(tmp_path):
     ctx, ws, columns = _open_country(tmp_path, "changed")
     send = {"hypothesis_id": "H1", "covariates": columns, "reason": "Country is a common cause."}

@@ -162,6 +162,11 @@ def margin_place(estimate: Mapping[str, Any], sesoi: float | None) -> frozenset[
 #: column into or out of it.
 UNCONFIRMED_SET = "unconfirmed_timing"
 UNCONFIRMED_COLUMN = "unconfirmed_timing_column"
+#: The kind of a comparison design that adds some, not all, of those columns (it names them in
+#: ``columns``), so that every set of replies about their order has its own locked answer.
+UNCONFIRMED_SUBSET = "unconfirmed_timing_subset"
+#: The kinds above, which every reader of the order comparisons reads.
+UNCONFIRMED_KINDS = (UNCONFIRMED_SET, UNCONFIRMED_COLUMN, UNCONFIRMED_SUBSET)
 
 
 #: The states of a premise of the design, here the order of a column with the exposure: the
@@ -203,7 +208,6 @@ def judge_claim(
     premises: Mapping[str, str] | None = None,
     needs_margin: bool = False,
     status: Mapping[str, Any] | None = None,
-    broken: Mapping[str, str] | None = None,
     unproven: str | None = None,
     differs: str | None = None,
     graded: Sequence[str] = (),
@@ -226,9 +230,8 @@ def judge_claim(
     its ``verdict`` and the ``columns`` it moves; ``premises`` maps each such column to its state
     (``CONFIRMED``, ``STANDING``, ``OPEN``; a column it does not name is open). What only the
     confirmation rows can say comes in as inputs: ``status`` is layer 1 of the program (its
-    ``state``, ``code`` and ``reason``; when None, read from the verdict), ``broken`` the validity
-    conditions
-    that do not hold, ``unproven`` and ``differs`` the state of the second computation,
+    ``state``, ``code`` and ``reason``; when None, read from the verdict), ``unproven`` and
+    ``differs`` the state of the second computation,
     ``graded`` the flags that lower the grade, ``not_fresh`` an earlier unseal of the claim on
     these rows, ``open_rivals`` the rival explanations the design does not tell apart, in words.
     ``planned_step`` is the next step of the table row of the verdict, ``flag_steps`` the
@@ -241,21 +244,24 @@ def judge_claim(
     The value, read top-down, the first row that holds:
 
     1. Layer 1 is ``blind_end`` or ``control_failed``: ``invalid`` with that code.
-    2. A validity condition does not hold: ``invalid`` with its code.
-    3. Layer 1 is ``not_computed``: ``inconclusive:not_computed``.
-    4. The second computation did not run, or gave another number: ``inconclusive:not_computed``.
-    5. A comparison that moves an open column places the effect elsewhere against the margin:
+    2. Layer 1 is ``not_computed``: ``inconclusive:not_computed``.
+    3. The second computation did not run, or gave another number: ``inconclusive:not_computed``.
+    4. A comparison that moves an open column places the effect elsewhere against the margin:
        ``conditional:timing``. The claim carries the main answer and each such comparison's, each
        under its premise, and the question that selects between them, which the researcher owns
-       (``conditional``). Only an open column does this: an order a researcher confirmed or an
-       agent stated with a reason is the plan's premise.
-    6. ``supported``: ``supported``, with the flags that lower the grade, ``not_fresh`` and
+       (``conditional``). Only an open column does this: an order a researcher confirmed, or an
+       agent's that stands on evidence code checked (``logos_engine.decisions.grounded``), is the
+       plan's premise; an agent's reason alone leaves the order proposed, and so open.
+    5. ``supported``: ``supported``, with the flags that lower the grade, ``not_fresh`` and
        ``rivals_open``.
-    7. ``trivial`` and the claim needs the margin: ``unsupported:trivial``.
-    8. ``contradicted`` or ``equivalent``: ``unsupported``.
-    9. ``trivial`` otherwise or ``inconclusive``: ``inconclusive`` with that word.
+    6. ``trivial`` and the claim needs the margin: ``unsupported:trivial``.
+    7. ``contradicted`` or ``equivalent``: ``unsupported``.
+    8. ``trivial`` otherwise or ``inconclusive``: ``inconclusive`` with that word.
 
-    From row 6 on, the same for every verdict: the claim keeps its verdict and names each
+    A requirement of an earlier stage that failed changes the next step (``failed``), not the
+    value: it is not a condition of this computation.
+
+    From row 5 on, the same for every verdict: the claim keeps its verdict and names each
     standing premise of its comparisons (``assumes``), saying that an agent stated it and nobody
     confirmed it; a comparison that takes a standing premise away and reads otherwise is named
     beside it and costs a grade point (``adjustment_flips``). A ``deviated`` program also carries
@@ -286,8 +292,6 @@ def judge_claim(
 
     if state in ("blind_end", "control_failed"):
         return done("invalid", [state], f"{state}: {(status or {}).get('reason')}")
-    for name, reason in (broken or {}).items():
-        return done("invalid", [name], reason)
     if state == "not_computed":
         return done(
             "inconclusive",

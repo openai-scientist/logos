@@ -14,7 +14,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_analysis.verdict import judge_claim
-from logos_contract.artifacts import AssessmentCode
 from logos_contract.handoff import AnalysisPlan
 from logos_contract.jobs import NotComputed
 from logos_engine.harness import Actor
@@ -33,15 +32,6 @@ from logos_execution.report.rivals import open_words
 
 NOT_POSTED = "not_posted"
 _LIBRARY_CODES = frozenset(typing.get_args(NotComputed))
-#: The codes a broken validity condition may carry.
-_CONDITIONS = frozenset(typing.get_args(AssessmentCode)) - {
-    "not_computed",
-    "trivial",
-    "inconclusive",
-    "not_fresh",
-    "rivals_open",
-    "deviated",
-}
 _STANDS = ("computed", "deviated")
 #: The ``actor`` of a deviation that code recorded.
 CODE = Actor.code.value
@@ -131,7 +121,6 @@ def assess(
     verdict: str,
     *,
     flags: Sequence[str] = (),
-    broken: Mapping[str, str] | None = None,
     not_fresh: bool = False,
     rivals: Sequence[Mapping[str, Any]] | None = None,
     evalue: Mapping[str, Any] | None = None,
@@ -143,7 +132,7 @@ def assess(
     """Layer 3 of the claim of one main program, as ``ClaimAssessment`` holds it.
 
     ``status`` is layer 1 of the program and ``verdict`` its layer 2 word (the judge's words).
-    ``broken`` maps each validity condition that does not hold to its reason; ``not_fresh`` says
+    ``not_fresh`` says
     that earlier runs on the same rows saw the claim; ``rivals`` are the rival explanations the
     plan names, each with its ``statement``, ``kind``, ``columns`` and whether the design
     ``handled`` it (None when the plan names none); ``evalue`` is the E-value of the main result,
@@ -160,9 +149,6 @@ def assess(
     results into its inputs. A handled rival does not close another one: an adjustment for two
     measured causes says nothing of a step on the way or of a cause no column measures."""
     state = status["state"]
-    for name in broken or {}:
-        if name not in _CONDITIONS:
-            raise ValueError(f"{name} is not a code of a validity condition")
     if state not in (*_STANDS, "blind_end", "control_failed", "not_computed"):
         raise ValueError(f"{state} is not a run status")
     found = judge_claim(
@@ -170,7 +156,6 @@ def assess(
         **(claim or {}),
         needs_margin=needs_margin,
         status=status,
-        broken=broken,
         unproven=unproven,
         differs=differs,
         graded=grade_flags(flags),

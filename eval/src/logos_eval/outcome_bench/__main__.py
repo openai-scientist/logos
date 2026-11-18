@@ -68,6 +68,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     guard = TruthGuard()
     platform = Platform(args.url, args.origin, transport=guard)
     rows: list[dict[str, Any]] = []
+    models = {"stage": env.stage.model, "review": env.review.model}
     try:
         platform_sign_in(platform, args.email, args.code)
         before = platform.data("GET", "/admin/engines/hypothesis/settings")["overrides"]
@@ -105,14 +106,14 @@ def cmd_run(args: argparse.Namespace) -> int:
                 row["knowledge"] = f"orders {args.orders}"
                 row["ended"] = reached
                 rows.append(row)
-                report.write(rows, args.out)
+                report.write(rows, args.out, models)
         finally:
             platform.set_engine_settings("hypothesis", before)
             platform.set_engine_settings("experiment_design", design)
     except (PlatformError, TruthLeak) as exc:
         print(f"stopped: {exc}", file=sys.stderr)
         if rows:
-            report.write(rows, args.out)
+            report.write(rows, args.out, models)
         return 1
     print(f"report: {args.out / 'report.md'} ({guard.checked} requests checked for the truth)")
     return 0

@@ -129,8 +129,8 @@ def likely_verdict(ws: Workspace, hid: str, answer: dict[str, Any] | None) -> st
 
 def premises_of(ws: Workspace, hid: str) -> dict[str, str]:
     """The state of the order of each column a comparison of ``hid`` moves: ``confirmed`` for a
-    researcher's answer, ``standing`` for an order an agent stated with a reason that nobody
-    contradicted, ``open`` otherwise."""
+    researcher's answer, ``standing`` for an agent's order on a ground code checked that nobody
+    contradicted, ``open`` otherwise: an agent's reason alone leaves the order open."""
     from logos_experiment_design.tools.dag import order_is_open  # noqa: PLC0415
 
     found = {c: STANDING for c in ledger.standing_orders(ws, hid) if order_is_open(ws, hid, c)}

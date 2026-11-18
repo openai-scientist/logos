@@ -243,9 +243,24 @@ def run_one(
     finally:
         record.answers = researcher.log
         write_run_files(record, out)
+        bundle = out / "objects" / "execution.bundle.v1.json"
+        findings = (
+            json.loads(bundle.read_text(encoding="utf-8")).get("findings") or []
+            if bundle.is_file()
+            else []
+        )
+        # its reply to each order question of a conditional finding, one per column
+        replies = {
+            f["hypothesis_id"]: researcher.order_replies(f) for f in findings if f.get("questions")
+        }
         (out / "researcher.json").write_text(
             json.dumps(
-                {"knowledge": researcher.knowledge.as_dict(), "answers": researcher.log}, indent=2
+                {
+                    "knowledge": researcher.knowledge.as_dict(),
+                    "answers": researcher.log,
+                    **({"finding_replies": replies} if replies else {}),
+                },
+                indent=2,
             ),
             encoding="utf-8",
         )

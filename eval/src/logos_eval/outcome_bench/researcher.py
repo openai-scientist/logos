@@ -320,6 +320,16 @@ class Researcher:
             could_not,
         )
 
+    def order_replies(self, finding: dict[str, Any]) -> dict[str, str]:
+        """Its reply to each order question of a conditional finding: the order it knows of the
+        column (``before``, or ``after`` for a column the exposure changed), else ``unknown``. It
+        never reads the agent's expectation."""
+        word = {"before": "before", "changed": "after"}
+        return {
+            q["column"]: word.get(self.knowledge.orders.get(q["column"], ""), "unknown")
+            for q in finding.get("questions") or []
+        }
+
     def _recommended(self, gate: dict[str, Any]) -> dict[str, Any]:
         options = [o.get("option_id") for o in gate.get("options") or []]
         choice = gate.get("default_option_id")

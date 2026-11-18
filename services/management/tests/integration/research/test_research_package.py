@@ -379,7 +379,42 @@ CONDITIONAL = {
                     {"reply": "after", "words": "sleep was recorded after", "selects": None},
                 ],
             },
-        }
+        },
+        {
+            # two open columns asked one at a time; one order was not locked
+            "hypothesis_id": "H2",
+            "question": "Does study time affect exam performance?",
+            "question_by": "researcher",
+            "claim": "conditional",
+            "next_step": "confirm_order",
+            "answers": [
+                _answer("H2-main", "the planned set", 0.0),
+                {**_answer("H2-fork-a", "a added", 0.5), "columns": ["a"]},
+                {**_answer("H2-fork-ab", "a and b added", 0.9), "columns": ["a", "b"]},
+            ],
+            "decisive": {
+                "question": "Was a, b recorded before hours?",
+                "columns": ["a", "b"],
+                "replies": [
+                    {"reply": "before", "words": "a, b were recorded before", "selects": None},
+                    {"reply": "after", "words": "a, b were recorded after", "selects": None},
+                ],
+            },
+            "questions": [
+                {"column": "a", "question": "Was a recorded before hours?", "expected": "before"},
+                {"column": "b", "question": "Was b recorded before hours?", "expected": "before"},
+            ],
+            "combinations": [
+                {
+                    "order": {"a": "before", "b": "before"},
+                    "selects": "H2-fork-ab",
+                    "expected": True,
+                },
+                {"order": {"a": "before", "b": "after"}, "selects": "H2-fork-a"},
+                {"order": {"a": "after", "b": "before"}, "missing": "no program adjusting for b"},
+                {"order": {"a": "after", "b": "after"}, "selects": "H2-main"},
+            ],
+        },
     ],
 }
 
@@ -445,6 +480,25 @@ async def test_a_reply_posted_to_selection_marks_a_locked_answer_and_computes_no
             )
         )
     assert [(s.actor, s.payload["answer_selected"]) for s in stored] == [("user", record)]
+
+    # one reply per column: an unknown order or an order no program computed selects nothing;
+    # a computed order selects its answer
+    async def per_column(**replies):
+        return await post(hypothesis_id="H2", reply=None, replies=replies)
+
+    for replies in ({"a": "before", "b": "unknown"}, {"a": "after", "b": "before"}):
+        refused = await per_column(**replies)
+        assert refused.status_code == 422, replies
+        assert refused.json()["error"]["code"] == "NO_LOCKED_ANSWER"
+    chosen = await per_column(a="before", b="after")
+    assert chosen.status_code == 201, chosen.text
+    picked = chosen.json()["data"]
+    assert [a["experiment_id"] for a in picked["answers"] if a["selected"]] == ["H2-fork-a"]
+    assert picked["selection"]["value"] == {
+        "experiment_id": "H2-fork-a",
+        "columns": ["a", "b"],
+        "order": {"a": "before", "b": "after"},
+    }
     assert await counts() == before
     assert {key: len(fake.requests) for key, fake in flow.fakes.items()} == requests
     assert await flow.run_status(source) == "completed"

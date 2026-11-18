@@ -2,12 +2,11 @@
 
 - A proposed hypothesis: why it is proposed (``new``, ``replicate`` or ``sharpen``) and the
   predicted direction, each with the reason the agent gave; the mechanism of a theory hypothesis;
-  the margin its cited cards suggest (code's). Each third column the agent argues for the pair is a
-  premise about its role (common cause, mediator or collider) and so about its tier on the
-  timeline (``TIER_OF_ROLE``), with the agent's reason and the evidence it read: the adjustment
-  table's row of that column and the cards it cites. A premise that agrees with the snapshot's
-  proposed tier makes that tier stand; one that disagrees with a tier another stage's agent
-  stands behind is refused without evidence, and one against the researcher's is refused.
+  the margin its cited cards suggest (code's). Each third column the agent argues for the pair is
+  its proposal of the column's role (common cause, mediator or collider), with the agent's reason
+  and the evidence it read: the adjustment table's row of that column and the cards it cites.
+  Neither says when the table recorded the column, so the role stays a proposal and places
+  nothing on the timeline.
 - The rivals call is a one-shot reading: its confounders and the columns it calls no confounder are
   proposals.
 - The gaps the review works on, the researcher's or code's.
@@ -21,14 +20,12 @@ from collections.abc import Sequence
 from typing import Any
 
 from logos_contract.handoff_decisions import (
-    COLUMN_TIME,
     COVARIATE_ROLE,
     DIRECTION,
     GAP,
     HYPOTHESIS_AIM,
     MARGIN,
     MECHANISM,
-    TIER_OF_ROLE,
     Decision,
     role_subject,
 )
@@ -81,7 +78,7 @@ def _pairs(h: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 def _premises(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
-    """Record each third column the hypothesis argues, its role and its tier; the refusals."""
+    """Record each third column the hypothesis argues and its role; the refusals."""
     refused: list[str] = []
     for entry in h.get("confounders") or []:
         role = entry.get("role") or "common_cause"
@@ -100,17 +97,6 @@ def _premises(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
                 evidence_refs=refs,
             )
             refused += [found] if found else []
-            if column and role in TIER_OF_ROLE:
-                found = note(
-                    ws,
-                    kind=COLUMN_TIME,
-                    subject=column,
-                    value=TIER_OF_ROLE[role],
-                    by=by,
-                    reason=reason,
-                    evidence_refs=refs,
-                )
-                refused += [found] if found else []
     return refused
 
 

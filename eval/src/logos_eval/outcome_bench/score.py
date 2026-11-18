@@ -392,6 +392,63 @@ def conditional(result, h, truth) -> dict[str, Any]:
     return _score("conditional_names_question", ok, value, source)
 
 
+#: The reply to an order question the true order of a column gives: a column recorded before
+#: the exposure, or one the exposure could have changed.
+TRUE_REPLY = {"before": "before", "changed": "after"}
+
+
+def _covers(answer: dict[str, Any] | None, h, truth) -> bool | None:
+    if answer is None or answer.get("ci_low") is None:
+        return None
+    sign = _sign(h or {}, truth)
+    low, high = sorted((sign * answer["ci_low"], sign * answer["ci_high"]))
+    return _in_interval(truth["estimand"]["value"], low, high)
+
+
+def conditional_orders(folder: Path, truth: dict[str, Any], h, form_ok) -> list[dict[str, Any]]:
+    """For a conditional finding asked one column at a time: whether the answer that the true
+    order of each column selects covers the truth (``conditional_resolves``), and whether the
+    answer under the agent's expectation does (``agent_expectation_right``). None when the run
+    holds no such finding, or when a column's true order is no before or after."""
+    bundle = _load(folder, BUNDLE) or {}
+    source = "execution.bundle findings[].combinations, findings[].answers"
+    finding = next(
+        (f for f in bundle.get("findings") or [] if f.get("hypothesis_id") == (h or {}).get("id")),
+        None,
+    )
+    combinations = (finding or {}).get("combinations") or []
+    if finding is None or finding.get("claim") != "conditional" or not combinations:
+        note = "no conditional finding asked one column at a time"
+        return [
+            _score("conditional_resolves", None, None, source, note),
+            _score("agent_expectation_right", None, None, source, note),
+        ]
+    answers = {a.get("experiment_id"): a for a in finding.get("answers") or []}
+    columns = list(combinations[0]["order"])
+    order = {c: TRUE_REPLY.get((truth["columns"].get(c) or {}).get("order")) for c in columns}
+    true = next((c for c in combinations if c["order"] == order), None)
+    expected = next((c for c in combinations if c.get("expected")), None)
+    found = []
+    for name, picked in (("conditional_resolves", true), ("agent_expectation_right", expected)):
+        if picked is None:
+            note = (
+                "no such set of replies"
+                if name == "agent_expectation_right"
+                else "a column's true order is neither before nor after"
+            )
+            found.append(_score(name, None, {"order": order}, source, note))
+            continue
+        ok = _covers(answers.get(picked.get("selects")), h, truth)
+        note = "" if picked.get("selects") else f"not computed: {picked.get('missing')}"
+        if ok is None and picked.get("selects") is None:
+            ok = False
+        if form_ok is False:
+            ok, note = False, "it reports another question"
+        value = {"order": picked["order"], "selects": picked.get("selects")}
+        found.append(_score(name, ok, value, source, note))
+    return found
+
+
 NUMBER = r"-?\d+(?:\.\d+)?(?:e-?\d+)?"
 
 
@@ -479,6 +536,7 @@ def score_run(folder: Path, truth: dict[str, Any], *, label: str = "") -> dict[s
             claim(result, h, truth, form_ok),
             conditional(result, h, truth),
             report_first(folder, truth, h, form_ok),
+            *conditional_orders(folder, truth, h, form_ok),
         ]
     axes = ("effect", "confounding", "collider", "mediator", "exposure", "shape", "population")
     return {

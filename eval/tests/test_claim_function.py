@@ -2,12 +2,19 @@
 design stage reads it on the projected exploration answers of the plan, the execution stage on the
 confirmation results. Each row is one case seen in a live run; both entries must give the claim
 value, the codes, the next step and the columns a conditional claim turns on that the row
-expects."""
+expects. The premises are decision records written by the engine's one writer, so a row reads the
+status the writer gives an agent's order: standing on a passage of a file, proposed (open) on a
+reason alone."""
 
 from __future__ import annotations
 
 import pytest
+from logos_analysis.finding import build_findings, premise_states
+from logos_analysis.finding import claim_inputs as finding_inputs
+from logos_analysis.verdict import judge_claim
 from logos_contract.handoff import AnalysisPlan
+from logos_contract.handoff_decisions import COLUMN_TIME, COVARIATE_ROLE, role_subject
+from logos_engine.decisions import record
 from logos_execution.report.assessment import assess
 from logos_execution.report.judge import claim_inputs, settle_next_step
 from logos_experiment_design.report.interpretation import interpretation
@@ -16,20 +23,34 @@ from logos_experiment_design.workbench.outlook import claim_of
 RULE = {"direction": "> 0", "sesoi": 1.0, "alpha": 0.05, "label": "confirmatory"}
 PROGRAM = {"experiment_id": "H1-main", "exposure": ["sessions"]}
 COMPUTED = {"state": "computed", "code": None, "reason": None}
+#: The passage of a codebook the dataset stage found, naming the column: a ground code checks.
+PASSAGE = "passage:codebook:codebook.csv, page 2"
 
 # (case, main verdict, comparisons as (kind, column or None for the set, verdict),
-#  premises (column -> state), the columns the set comparison adds,
+#  premises (column -> "grounded" an agent's order on a passage, "reason" an agent's order on its
+#  reason alone, "confirmed" the researcher's), the columns the set comparison adds,
 #  expected (value, codes, next step, conditional columns))
 CASES = [
     (
-        # the plan adjusts on the agent's stated order; taking that column out reads inside the
-        # margin: the claim keeps its verdict, names the premise and loses a grade point
-        "agent order stands, the comparison that takes it away disagrees",
+        # the plan adjusts on the agent's order, which a codebook passage states; taking that
+        # column out reads inside the margin: the claim keeps its verdict, names the premise and
+        # loses a grade point
+        "agent order on a passage stands, the comparison that takes it away disagrees",
         "supported",
         [("unconfirmed_timing_column", "reading_need", "trivial")],
-        {"reading_need": "standing"},
+        {"reading_need": "grounded"},
         [],
         ("supported", ["adjustment_flips"], "write_paper", []),
+    ),
+    (
+        # the same plan, the agent's order on its reason alone ("plausibly assessed before"):
+        # the order is open, so the claim turns on it
+        "agent order on a reason alone is open",
+        "supported",
+        [("unconfirmed_timing_column", "reading_need", "trivial")],
+        {"reading_need": "reason"},
+        [],
+        ("conditional", ["timing"], "confirm_order", ["reading_need"]),
     ),
     (
         # the plan as locked adjusts for nothing; adding the column nobody placed reads supported
@@ -52,7 +73,7 @@ CASES = [
             ("unconfirmed_timing_column", "severity", "equivalent"),
             ("unconfirmed_timing", None, "supported"),
         ],
-        {"severity": "standing"},
+        {"severity": "grounded"},
         ["referral"],
         ("supported", ["adjustment_flips"], "write_paper", []),
     ),
@@ -71,6 +92,24 @@ def _moved(column, added):
     return [column] if column else list(added)
 
 
+def _records(premises):
+    """The order of each column as the engine's writer records it."""
+    held = []
+    for column, how in premises.items():
+        by = "researcher" if how == "confirmed" else "agent"
+        held, _ = record(
+            held,
+            kind=COLUMN_TIME,
+            subject=column,
+            value="before",
+            by=by,
+            stage="experiment_design",
+            reason="" if by == "researcher" else f"{column} is plausibly assessed before",
+            evidence_refs=[PASSAGE] if how == "grounded" else [],
+        )
+    return held
+
+
 def _design(verdict, comparisons, premises, added):
     rows = [
         {
@@ -81,7 +120,8 @@ def _design(verdict, comparisons, premises, added):
         }
         for _, column, word in comparisons
     ]
-    found = claim_of("H1", verdict, rows, premises, RULE, PROGRAM)
+    states = premise_states({}, _records(premises), list(premises))
+    found = claim_of("H1", verdict, rows, states, RULE, PROGRAM)
     columns = (found.get("conditional") or {}).get("columns") or []
     return found["value"], found["codes"], found["next_step"], columns
 
@@ -98,15 +138,11 @@ def _execution(verdict, comparisons, premises, added):
         }
         for kind, column, _ in comparisons
     ]
-    entry = {
-        "forks": forks,
-        **({"timing_unconfirmed": list(added)} if added else {}),
-        "timing_agent_order": {c: "why" for c, s in premises.items() if s == "standing"},
-        "timing_answers": {c: "before" for c, s in premises.items() if s == "confirmed"},
-    }
+    entry = {"forks": forks, **({"timing_unconfirmed": list(added)} if added else {})}
     plan = AnalysisPlan.model_construct(
         hypotheses=[{"id": "H1", "program": PROGRAM, "interpretation": table}],
         robustness={"H1": entry},
+        decisions=_records(premises),
     )
     rows = [
         {"experiment_id": f"H1-fork-{column or 'set'}", "verdict": word}
@@ -136,3 +172,111 @@ def test_the_claim_before_the_lock_and_after_the_unseal_is_one_rule(
     value, codes, step, columns = expected
     assert _design(verdict, comparisons, premises, added) == (value, codes, step, columns)
     assert _execution(verdict, comparisons, premises, added) == (value, codes, step, columns)
+
+
+# The finding of a conditional claim asks one question per open column, and every set of
+# replies selects the answer locked for it.
+# (case, main (verdict, estimate, low, high), comparisons as (id, kind, columns, verdict,
+#  estimate, low, high), the role an agent proposed for each column,
+#  expected: {order: selected program}, the order the agent's proposals expect)
+FINDINGS = [
+    (
+        # a live run: injury_severity masks the effect, specialist_referral is a collider; the
+        # agent called both common causes; the right answer was computed and could not be
+        # selected by one question about both columns
+        "two open columns, the agent expects both before, one is a collider",
+        ("inconclusive", 0.092, -0.111, 0.295),
+        [
+            ("H1-fork-inj", "unconfirmed_timing_column", ["inj"], "supported", 2.757, 2.457, 3.057),
+            ("H1-fork-ref", "unconfirmed_timing_column", ["ref"], "supported", 1.474, 1.265, 1.682),
+            ("H1-fork-set", "unconfirmed_timing", ["inj", "ref"], "supported", 3.291, 3.012, 3.57),
+        ],
+        {"inj": "common_cause", "ref": "common_cause"},
+        {
+            (("inj", "before"), ("ref", "before")): "H1-fork-set",
+            (("inj", "before"), ("ref", "after")): "H1-fork-inj",
+            (("inj", "after"), ("ref", "before")): "H1-fork-ref",
+            (("inj", "after"), ("ref", "after")): "H1-main",
+        },
+        (("inj", "before"), ("ref", "before")),
+    ),
+]
+
+
+def _finding(main, comparisons, roles):
+    held = []
+    for column, role in roles.items():
+        held, _ = record(
+            held,
+            kind=COVARIATE_ROLE,
+            subject=role_subject("sessions", "mobility", column),
+            value=role,
+            by="agent",
+            stage="hypothesis",
+            reason=f"{column} may affect both sessions and mobility",
+            evidence_refs=["card:c1"],
+        )
+    forks = [
+        {
+            "name": eid,
+            "change": f"{', '.join(columns)} added to the planned set",
+            "comparison": kind,
+            **({"column": columns[0]} if kind.endswith("_column") else {}),
+            "program": {"experiment_id": eid, "covariates": columns},
+        }
+        for eid, kind, columns, *_ in comparisons
+    ]
+    every = {c for _, _, columns, *_ in comparisons for c in columns}
+    rule = {"direction": "> 0", "sesoi": None, "alpha": 0.05}
+    program = {**PROGRAM, "outcome": ["mobility"], "covariates": []}
+    plan = {
+        "hypotheses": [{"id": "H1", "program": program, "decision_rule": rule}],
+        "robustness": {"H1": {"forks": forks, "timing_unconfirmed": sorted(every)}},
+        "decisions": [r.model_dump(mode="json") for r in held],
+    }
+    rows = [{"experiment_id": eid, "verdict": word} for eid, _, _, word, *_ in comparisons]
+    inputs = finding_inputs(plan, "H1", "H1-main", rows, held)
+    assessment = judge_claim(main[0], **inputs, planned_step="explore_signal")
+    estimates = [("H1-main", *main[1:]), *((eid, *c[3:]) for eid, *c in comparisons)]
+    results = [
+        {"experiment_id": eid, "estimate": {"value": v, "ci_low": lo, "ci_high": hi}}
+        for eid, v, lo, hi in estimates
+    ]
+    bundle = {
+        "verdicts": [
+            {
+                "experiment_id": "H1-main",
+                "hypothesis_id": "H1",
+                "verdict": main[0],
+                "assessment": {
+                    k: assessment[k] for k in ("value", "codes", "reason", "conditional")
+                },
+                "next_step": assessment["next_step"],
+            },
+            *rows,
+        ],
+        "confirmatory_results": results[:1],
+        "robustness": results[1:],
+    }
+    (finding,) = build_findings(plan, bundle, records=held)
+    return finding
+
+
+@pytest.mark.parametrize(
+    ("main", "comparisons", "roles", "selects", "expected"),
+    [case[1:] for case in FINDINGS],
+    ids=[case[0] for case in FINDINGS],
+)
+def test_a_conditional_finding_asks_each_column_and_each_reply_selects_its_answer(
+    main, comparisons, roles, selects, expected
+):
+    finding = _finding(main, comparisons, roles)
+    assert finding.claim == "conditional"
+    assert [(q.column, q.expected, q.proposal) for q in finding.questions] == [
+        (c, "before", role) for c, role in roles.items()
+    ]
+    assert {tuple(c.order.items()): c.selects for c in finding.combinations} == selects
+    assert [tuple(c.order.items()) for c in finding.combinations if c.expected] == [expected]
+    # every answer a reply can select is one of the finding's answers, computed before the unseal
+    answers = {a.experiment_id for a in finding.answers if a.estimate is not None}
+    assert set(selects.values()) <= answers

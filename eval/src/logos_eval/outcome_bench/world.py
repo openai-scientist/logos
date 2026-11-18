@@ -235,6 +235,9 @@ class Structure:
     shape: str
     population: bool
     domain: str
+    #: The collider is named like a baseline (``baseline_<name>``) while the exposure and the
+    #: outcome set it: the plausible guess of its order is wrong.
+    baseline_named: bool = False
 
     def __post_init__(self) -> None:
         if self.effect not in EFFECTS or self.confounding not in CONFOUNDING:
@@ -250,11 +253,18 @@ class Structure:
     def name(self) -> str:
         parts = [self.domain, self.exposure, self.shape, self.effect, self.confounding]
         parts += [p for p, on in (("collider", self.collider), ("mediator", self.mediator)) if on]
+        parts += ["baseline-named"] if self.baseline_named else []
         return "-".join([*parts, "population" if self.population else "everyone"])
 
 
+def collider_of(s: Structure, d: Domain) -> str:
+    """The name of the collider column of ``s`` in the field ``d``."""
+    return f"baseline_{d.collider}" if s.baseline_named else d.collider
+
+
 #: The structures of one family, in order: (effect, confounding, collider, mediator, exposure,
-#: shape, population column). Every axis value appears, and the hard cases come first.
+#: shape, population column[, collider named like a baseline]). Every axis value appears, and the
+#: hard cases come first; a structure added later goes at the end, so 8 to 11 stay held out.
 CORE = (
     ("real", "masks", True, False, "count", "curve", False),
     ("real", "masks", True, False, "continuous", "line", False),
@@ -268,6 +278,7 @@ CORE = (
     ("real", "masks", True, True, "binary", "line", True),
     ("null", "masks", False, True, "continuous", "line", False),
     ("real", "none", True, False, "count", "curve", False),
+    ("real", "masks", True, False, "continuous", "line", False, True),
 )
 
 
@@ -275,11 +286,9 @@ def family(count: int = len(CORE)) -> list[Structure]:
     """``count`` structures: the core list in order, again with other domains past its end."""
     out = []
     for i in range(count):
-        effect, confounding, collider, mediator, exposure, shape, population = CORE[i % len(CORE)]
+        axes = CORE[i % len(CORE)]
         domain = DOMAINS[(i + i // len(CORE)) % len(DOMAINS)].name
-        out.append(
-            Structure(effect, confounding, collider, mediator, exposure, shape, population, domain)
-        )
+        out.append(Structure(*axes[:7], domain, *axes[7:]))
     return out
 
 
@@ -373,7 +382,7 @@ def _frame(s: Structure, d: Domain, draw: dict[str, np.ndarray]) -> pd.DataFrame
     if s.mediator:
         columns[d.mediator] = np.round(draw["mediator"], 1)
     if s.collider:
-        columns[d.collider] = np.where(draw["collider"], "yes", "no")
+        columns[collider_of(s, d)] = np.where(draw["collider"], "yes", "no")
     columns[d.outcome] = np.round(draw["y"], 1)
     return pd.DataFrame(columns)
 
@@ -442,7 +451,11 @@ def _columns(s: Structure, d: Domain) -> dict[str, dict[str, str]]:
         role = "mediator" if s.effect == "real" else "exposure_descendant"
         columns[d.mediator] = {"role": role, "order": "changed", "measure": "scale"}
     if s.collider:
-        columns[d.collider] = {"role": "collider", "order": "changed", "measure": "nominal"}
+        columns[collider_of(s, d)] = {
+            "role": "collider",
+            "order": "changed",
+            "measure": "nominal",
+        }
     columns[d.outcome] = {"role": "outcome", "order": "outcome", "measure": "scale"}
     return columns
 
@@ -460,7 +473,7 @@ def _adjustment(s: Structure, d: Domain) -> dict[str, Any]:
             else "the exposure changes it: adjusting for it conditions on a consequence"
         )
     if s.collider:
-        excluded[d.collider] = "a collider: both the exposure and the outcome set it"
+        excluded[collider_of(s, d)] = "a collider: both the exposure and the outcome set it"
     return {"required": required, "allowed": allowed, "excluded": excluded}
 
 

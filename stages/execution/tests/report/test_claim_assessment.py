@@ -13,7 +13,6 @@ from logos_execution.report.records import WIRE_VERDICT, evidence_records
 from tests.report import support as s
 
 COMPUTED = {"state": "computed", "code": None, "reason": None}
-TIMING = "The timing of tenure is not confirmed"
 
 
 def status(state, code=None, reason="why"):
@@ -31,11 +30,6 @@ def test_a_run_that_ended_blind_or_a_failed_control_makes_the_claim_invalid(stat
     assert assess(COMPUTED, "supported")["value"] == "supported"
 
 
-def test_a_broken_validity_condition_makes_a_supported_claim_invalid():
-    found = assess(COMPUTED, "supported", broken={"timing": TIMING})
-    assert (found["value"], found["codes"], found["reason"]) == ("invalid", ["timing"], TIMING)
-
-
 @pytest.mark.parametrize("verdict", ["not_computed", "contradicted", "equivalent", "supported"])
 def test_a_program_that_did_not_compute_is_inconclusive_and_never_unsupported(verdict):
     found = assess(status("not_computed", "separation", "separation"), verdict)
@@ -49,8 +43,7 @@ def test_a_result_computed_once_is_inconclusive_whatever_the_verdict(verdict):
     found = assess(COMPUTED, verdict, unproven=why)
     assert (found["value"], found["codes"]) == ("inconclusive", ["not_computed"])
     assert found["reason"] == f"computed once: {why}"
-    # a broken validity condition and a program that did not compute keep their own rows
-    assert assess(COMPUTED, verdict, unproven=why, broken={"timing": TIMING})["value"] == "invalid"
+    # a program that did not compute keeps its own row
     assert (
         "no estimate" in assess(status("not_computed", "levels"), verdict, unproven=why)["reason"]
     )

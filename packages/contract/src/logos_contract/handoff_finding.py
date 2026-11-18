@@ -5,8 +5,11 @@ read by every renderer.
 A finding holds no number of its own: each estimate, interval and row count is copied from a
 computed result of the bundle. ``answers`` holds one answer, or one per premise when the claim
 is conditional; ``decisive`` is then the question that selects between them, its owner and what
-each reply selects. ``premises`` are the records the answer rests on, with who stated each and
-how far it stands. ``reading`` is the only part a model writes, and it decides nothing."""
+each reply selects. ``questions`` asks the same one column at a time, with the reply the agent's
+proposal implies, and ``combinations`` says which locked answer each set of replies selects, or
+that none was computed for it. ``premises`` are the records the answer rests on, with who stated
+each and how far it stands. ``reading`` is the only part a model writes, and it decides
+nothing."""
 
 from typing import Any, Literal
 
@@ -16,6 +19,8 @@ from logos_contract.base import ContractModel
 from logos_contract.handoff_decisions import Decision, DecisionBy
 
 __all__ = [
+    "AnswerCombination",
+    "ColumnQuestion",
     "DecisiveQuestion",
     "FindingAnswer",
     "FindingLimit",
@@ -30,7 +35,9 @@ __all__ = [
     "estimate_words",
     "first_screen",
     "next_step_words",
+    "order_words",
     "premise_words",
+    "question_words",
     "with_selection",
 ]
 
@@ -80,6 +87,41 @@ class DecisiveQuestion(ContractModel):
     #: can state without reading the result.
     about: Literal["order"] = "order"
     replies: list[FindingReply] = Field(default_factory=list)
+
+
+#: A reply to the order question of one column: recorded before the exposure, after it (the
+#: exposure could have changed it), or the researcher does not know.
+ColumnReply = Literal["before", "after", "unknown"]
+
+
+class ColumnQuestion(ContractModel):
+    """The order question of one column the answer turns on. ``expected`` is the reply the
+    agent's proposal implies (its role of the column, else its tier): a recommendation that
+    rests on an unconfirmed premise, never a fact; None when no agent proposed one."""
+
+    model_config = _FROZEN
+    column: str
+    question: str
+    replies: list[ColumnReply] = Field(default_factory=lambda: ["before", "after", "unknown"])
+    expected: Literal["before", "after"] | None = None
+    #: The proposal the expectation comes from: a ``covariate_role`` value (``common_cause``,
+    #: ``mediator``, ``collider``) or a ``column_time`` tier, with its reason and record.
+    proposal: str | None = None
+    reason: str = ""
+    record_id: str | None = None
+
+
+class AnswerCombination(ContractModel):
+    """One reply per column of ``ResearchFinding.questions`` and the locked answer it selects:
+    the program whose adjustment set is the planned set with each column placed before added and
+    each column placed after taken out. ``selects`` is None when no such program was locked, and
+    ``missing`` then says what would compute it. ``expected`` marks the agent's expectation."""
+
+    model_config = _FROZEN
+    order: dict[str, Literal["before", "after"]]
+    selects: str | None = None
+    expected: bool = False
+    missing: str = ""
 
 
 class FindingPremise(ContractModel):
@@ -180,6 +222,14 @@ class ResearchFinding(ContractModel):
     next_step: str | None = None
     answers: list[FindingAnswer]
     decisive: DecisiveQuestion | None = None
+    #: One order question per column the answer turns on, in the order of ``decisive.columns``.
+    questions: list[ColumnQuestion] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: Every set of before or after replies to ``questions`` and the answer it selects.
+    combinations: list[AnswerCombination] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     premises: list[FindingPremise] = Field(default_factory=list)
     sizes: list[PracticalSize] = Field(default_factory=list)
     limits: list[FindingLimit] = Field(default_factory=list)
@@ -258,14 +308,94 @@ def premise_words(premise: FindingPremise) -> str:
     return f"{what} ({who}{_STATE_WORDS[premise.state]}){reason}"
 
 
+#: Where a locked answer places the effect, in words that never name a claim: an answer that
+#: turns on an open premise is not ``supported`` whatever its verdict.
+_PLACE_WORDS = {
+    "supported": "clear of the margin in the predicted direction",
+    "contradicted": "clear of the margin against the prediction",
+    "equivalent": "inside the margin",
+    "trivial": "clear of zero but inside the margin",
+    "inconclusive": "not settled against the margin",
+    "not_computed": "not computed",
+}
+
+
+def order_words(order: dict[str, str]) -> str:
+    """One reply per column, in words."""
+    return " and ".join(
+        f"{column} recorded {reply} the exposure" for column, reply in order.items()
+    )
+
+
+def _combination_words(combination: AnswerCombination, by_id: dict[Any, FindingAnswer]) -> str:
+    said = f"if {order_words(combination.order)}"
+    answer = by_id.get(combination.selects)
+    if answer is None:
+        return f"{said}: not computed ({combination.missing})"
+    place = _PLACE_WORDS.get(answer.verdict, answer.verdict)
+    return f"{said}: {estimate_words(answer)}, {place}"
+
+
+def _expected(finding: ResearchFinding) -> AnswerCombination | None:
+    return next((c for c in finding.combinations if c.expected), None)
+
+
+def _per_column_words(finding: ResearchFinding) -> str:
+    """The answer of a conditional finding asked one column at a time: the answer under the
+    agent's expectation first, named as resting on an unconfirmed premise, then every other set
+    of replies."""
+    by_id = {a.experiment_id: a for a in finding.answers}
+    columns = ", ".join(q.column for q in finding.questions)
+    expected = _expected(finding)
+    lead = (
+        f"Conditional: the answer turns on when {columns} "
+        f"{'was' if len(finding.questions) == 1 else 'were'} recorded, and nobody confirmed it."
+    )
+    if expected is not None:
+        lead += (
+            " Under the agent's expectation, a premise nobody confirmed, "
+            f"{_combination_words(expected, by_id)}."
+        )
+    else:
+        unproposed = [q.column for q in finding.questions if q.expected is None]
+        lead += f" No agent proposed an order for {', '.join(unproposed)}."
+    others = [_combination_words(c, by_id) for c in finding.combinations if not c.expected]
+    return f"{lead} Under each other order, locked before the results were opened: " + (
+        "; ".join(others) + "."
+    )
+
+
+def question_words(finding: ResearchFinding) -> str:
+    """The order questions of a conditional finding, each with the agent's expectation."""
+    parts = []
+    for q in finding.questions:
+        said = q.question
+        if q.expected is not None:
+            why = f": {q.reason}" if q.reason else ""
+            said += f" The agent expects {q.expected} ({q.proposal}{why}); nobody confirmed it."
+        parts.append(said)
+    return " ".join(parts) + " Each reply may also be: I do not know."
+
+
 def answer_words(finding: ResearchFinding) -> str:
     """The answer to the question in one paragraph: the claim and the estimate, or, for a
     conditional finding, each locked answer under the reply that selects it and the question."""
     decisive = finding.decisive
     chosen = next((a for a in finding.answers if a.selected), None)
     if chosen is not None:
+        stated = (finding.selection.value or {}).get("order") if finding.selection else None
+        picked = next(
+            (
+                c
+                for c in finding.combinations
+                if c.selects == chosen.experiment_id and c.order == stated
+            ),
+            None,
+        )
         said = (
-            next(
+            order_words(picked.order)
+            if picked is not None
+            else next(
                 (r.words for r in decisive.replies if r.selects == chosen.experiment_id),
                 chosen.premise,
             )
@@ -280,15 +410,18 @@ def answer_words(finding: ResearchFinding) -> str:
     if decisive is None or finding.claim != "conditional":
         main = finding.answers[0]
         return f"{_CLAIM_WORDS.get(finding.claim, finding.claim)}: {estimate_words(main)}."
+    if finding.questions:
+        return _per_column_words(finding)
     by_id = {a.experiment_id: a for a in finding.answers}
     parts = []
     for reply in decisive.replies:
         answer = by_id.get(reply.selects)
         if answer is not None:
-            parts.append(f"if {reply.words}: {estimate_words(answer)}, verdict {answer.verdict}")
+            place = _PLACE_WORDS.get(answer.verdict, answer.verdict)
+            parts.append(f"if {reply.words}: {estimate_words(answer)}, {place}")
     shown = {r.selects for r in decisive.replies}
     parts += [
-        f"if {a.premise}: {estimate_words(a)}, verdict {a.verdict}"
+        f"if {a.premise}: {estimate_words(a)}, {_PLACE_WORDS.get(a.verdict, a.verdict)}"
         for a in finding.answers
         if a.experiment_id not in shown
     ]
@@ -301,6 +434,11 @@ def answer_words(finding: ResearchFinding) -> str:
 def next_step_words(finding: ResearchFinding) -> str:
     """What settles or uses the finding next."""
     if finding.decisive is not None and not any(a.selected for a in finding.answers):
+        if finding.questions:
+            return (
+                "The researcher answers, for each column, whether it was recorded before or "
+                "after the exposure, or that they do not know. No new data is needed."
+            )
         return f"The researcher answers: {finding.decisive.question} No new data is needed."
     return _STEP_WORDS.get(str(finding.next_step), str(finding.next_step or "Not recorded."))
 
@@ -330,6 +468,8 @@ def first_screen(finding: ResearchFinding) -> list[tuple[str, str]]:
     ]
     if finding.reason:
         screen.append(("Why it is withheld", finding.reason))
+    if finding.questions and not any(a.selected for a in finding.answers):
+        screen.append(("The question", question_words(finding)))
     if rests:
         screen.append(("It rests on", "; ".join(rests) + "."))
     screen.append(("Next", next_step_words(finding)))
