@@ -186,6 +186,11 @@ so never invent a pair to reach it.
 A column pair holds one claim. Proposing again on the pair of your own hypothesis revises it.
 Revise it when a review finding, the earlier results or any evidence against it show the claim is
 wrong, rather than defend it to the researcher. The researcher's own claim is never replaced.
+Weigh what speaks against it: a result of this file's own earlier runs outweighs a study on
+other people, and a study outweighs an abstract. When the question asks about a direction, the
+hypothesis keeps that direction: studies that disagree are named in its reasoning as what the
+test may contradict. They are no ground to predict no direction, which answers a question the
+researcher did not ask.
 - Cite only cards whose effect is about your own exposure and outcome columns: a cell groups
   several columns.
 - The population is part of the question. When the question map has a population row, write the
