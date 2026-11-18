@@ -69,5 +69,32 @@ main design in three.
 
 ### Series 1: generated family, after the foundational changes
 
-Not measured yet. The first run (structures 0, 1, 2 through Execution, researcher knows no
-column order) is the first entry of this series.
+First entry: structures 0, 1, 2 through Execution, on fresh seeds; the researcher knows no
+column order. Code at `27e82363`, scorer `3851eeade8708d86`. The model is not recorded in the
+run's artifacts, so this entry breaks the rule above; the bench must store it before the next
+entry. Three runs: a count, not a rate to generalise.
+
+| Score | Result |
+| --- | --- |
+| Exposure and outcome read with the right measure and role | 3 of 3 |
+| Main program answers the question's pair, rows and exposure form | 3 of 3 |
+| Hypothesis agent named the true common cause | 3 of 3 |
+| Hypothesis agent called a collider a confounder | 1 of 3 |
+| Adjustment set of the main program right | 1 of 3 (real effect, masked: 0 of 2) |
+| Exploration estimate covers the truth | 1 of 3 |
+| Main estimate covers the truth | 1 of 3 |
+| Claim strength right | 1 of 3 (the other two: "under", a conditional claim) |
+| A conditional claim names the open columns | 2 of 2 |
+| An answer that covers the truth was computed and locked | 3 of 3 |
+| The researcher's reply can select that answer | 1 of 3 |
+| Questions to the researcher | 13 to 15 per run |
+| Longest question | 7,350 to 10,796 characters |
+| Time and tokens per run, four stages | 8.8 to 14.5 minutes; 0.83 to 1.26 million |
+
+What this entry shows. On the two masked structures the main program adjusted for nothing, and
+the report no longer states a false null: it states a conditional claim with four locked
+answers. One of them is right (clinic: 2.76, interval 2.46 to 3.06, truth 2.98, adjusting for
+the true common cause alone). The question put to the researcher asks about the common cause
+and the collider together and offers "all" or "none", so the right answer cannot be chosen.
+The last two rows of the first block were read by hand from the bundles; the scorer does not
+compute them yet.
