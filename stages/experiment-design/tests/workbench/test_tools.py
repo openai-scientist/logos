@@ -118,3 +118,16 @@ def test_a_lock_that_no_longer_matches_the_plan_can_be_asked_again(tmp_path):
         assert lock_refusal(ws) != "the plan is locked already"
         # and no other tool may change the plan meanwhile
         assert locked_guard(CHANGE_FAMILY, {}) == LOCKED
+
+
+def test_the_lock_question_never_offers_more_replies_than_a_question_may_hold(tmp_path):
+    from logos_engine.harness import bound_workspace as bound
+
+    from logos_experiment_design.tools.lock import lock_options, order_columns
+
+    ctx, ws, _ = _built(tmp_path)
+    world.open_timeline(ws, "Country", "Age")
+    world.judge_unplaced(ws, "Country", "Age")
+    with bound(ws):
+        assert len(order_columns(ws)[0]) == 2  # positive control: two columns are open
+        assert 2 <= len(lock_options(None)) <= 3

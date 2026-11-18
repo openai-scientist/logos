@@ -492,7 +492,9 @@ def lock_options(_args: Any) -> list[AskOption] | None:
             "confirmed, and the plan says so. Type your sentence with this reply.",
         )
     ]
-    for column in columns:
+    # a question holds at most three replies: one column is asked at a time, the first still
+    # open; the answer rebuilds the design and the next column is asked
+    for column in columns[:1]:
         options += [
             AskOption(
                 id=_order_id(ORDER_BEFORE, [column]),
