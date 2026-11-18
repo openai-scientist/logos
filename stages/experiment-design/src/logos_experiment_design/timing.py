@@ -607,8 +607,16 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
 def _researcher_words(ws: Workspace, hid: str) -> dict[str, str]:
     """Each column the researcher placed before the exposure of ``hid`` or said the exposure could
     have changed, with that word; a column they could not place is left out."""
-    words = ((ws.get(KEY) or {}).get("words") or {}).get(hid) or {}
-    return {c: w for c, w in sorted(words.items()) if w in (BEFORE, CHANGED)}
+    held = ws.get(KEY) or {}
+    hypothesis = next((h for h in hypotheses_of(ws) if h["id"] == hid), {})
+    exposure = set(hypothesis.get("exposure") or [])
+    ends = exposure | set(hypothesis.get("outcome") or [])
+    # the recorded orders hold every column the researcher placed, a rival's column too
+    found = {c: BEFORE for c, e in held.get("placed") or [] if e in exposure and c not in ends}
+    found |= {c: CHANGED for e, c in held.get("after") or [] if e in exposure and c not in ends}
+    words = (held.get("words") or {}).get(hid) or {}
+    found |= {c: w for c, w in words.items() if w in (BEFORE, CHANGED)}
+    return dict(sorted(found.items()))
 
 
 def timing_words(confirmed: bool, source: str) -> str:
