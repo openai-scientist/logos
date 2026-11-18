@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from httpx import AsyncClient
 
 from tests.helpers.harness import Harness
-from tests.helpers.identity import ORIGIN, login, mutation_headers
+from tests.helpers.identity import ORIGIN, login, mutation_headers, upload
 from tests.helpers.projects import PROJECTS, add_member, create_project
 from tests.helpers.runners import CLAIM, DATASETS, bearer, registration
 
@@ -33,8 +33,11 @@ async def test_device_capabilities_are_saved_for_every_connected_runner(harness:
             )
             assert connected.status_code == 200, connected.text
         manifest = {
-            "contract_version": "1", "node_version": "0.1.0", "families": [],
-            "floors": {"min_cell": 5, "k_min": 5}, "isolation": "none",
+            "contract_version": "1",
+            "node_version": "0.1.0",
+            "families": [],
+            "floors": {"min_cell": 5, "k_min": 5},
+            "isolation": "none",
             "runtime_pin_sha256": None,
         }
         response = await client.put(
@@ -293,3 +296,38 @@ async def test_a_project_managers_device_is_approved_at_once_and_reviewers_canno
         assert {p["id"]: p for p in disconnected.json()["data"]["projects"]}[project["id"]][
             "connection"
         ] is None
+
+
+@pytest.mark.asyncio
+async def test_the_node_gets_its_users_picture_and_only_that(harness: Harness) -> None:
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        tokens = await sign_in(client, session, str(uuid4()), Ed25519PrivateKey.generate())
+        headers = bearer(tokens["access_token"])
+        route = f"{NODE_AUTH}/account/avatar"
+        assert tokens["user"]["avatar_url"] is None
+        assert (await client.get(route, headers=headers)).status_code == 404
+        assert (await client.get(route)).status_code == 401
+
+        uploaded = await upload(client, session, png)
+        assert uploaded.status_code == 200, uploaded.text
+        account = (await client.get(f"{NODE_AUTH}/me", headers=headers)).json()["data"]["user"]
+        assert account["avatar_url"].startswith(f"{route}?v=")
+        served = await client.get(account["avatar_url"], headers=headers)
+        assert served.status_code == 200
+        assert served.content == png
+        assert served.headers["content-type"] == "image/png"
+
+        rotated = await client.post(
+            f"{NODE_AUTH}/token",
+            json={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]},
+        )
+        assert rotated.json()["data"]["user"]["avatar_url"] == account["avatar_url"]
+
+        removed = await client.delete(
+            f"{DEVICES}/{tokens['device_id']}", headers=mutation_headers(session["csrf_token"])
+        )
+        assert removed.status_code == 204
+        after = await client.get(route, headers=bearer(rotated.json()["data"]["access_token"]))
+        assert after.status_code == 401

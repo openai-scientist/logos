@@ -10,7 +10,8 @@ from typing import Annotated, Literal
 from urllib.parse import urlencode
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,8 +22,11 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.security import token_digest
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.core.urls import api_prefix, avatar_version
 from management.db.session import get_db
+from management.identity.avatars import serve_avatar
 from management.identity.models import User
+from management.infra.file_store import FileStore, get_file_store
 from management.node_auth import service
 from management.node_auth.models import NodeDevice
 from management.projects.models import Project, ProjectMembership
@@ -84,6 +88,8 @@ class NodeUser(BaseModel):
     id: str
     email: str
     display_name: str | None
+    # Relative to the API origin, served by `/node-auth/account/avatar`; None without a picture.
+    avatar_url: str | None = None
 
 
 class TokenResponse(BaseModel):
@@ -128,8 +134,14 @@ class NodeAccount(BaseModel):
 # ----------------------------------------------------------------------------------------------
 
 
-def _user(user: User) -> NodeUser:
-    return NodeUser(id=str(user.id), email=user.email, display_name=user.display_name)
+def _user(user: User, prefix: str) -> NodeUser:
+    key = user.avatar_storage_key
+    return NodeUser(
+        id=str(user.id),
+        email=user.email,
+        display_name=user.display_name,
+        avatar_url=f"{prefix}/node-auth/account/avatar?v={avatar_version(key)}" if key else None,
+    )
 
 
 def _bearer(request: Request) -> str:
@@ -160,7 +172,7 @@ async def _device_item(db: AsyncSession, device: NodeDevice) -> NodeDeviceItem:
     )
 
 
-async def _account(db: AsyncSession, device: NodeDevice) -> NodeAccount:
+async def _account(db: AsyncSession, device: NodeDevice, prefix: str) -> NodeAccount:
     user = await db.get(User, device.user_id)
     if user is None or user.status != "active":
         raise APIError(401, "DEVICE_REVOKED", "This account can no longer sign in")
@@ -191,7 +203,9 @@ async def _account(db: AsyncSession, device: NodeDevice) -> NodeAccount:
                 else None,
             )
         )
-    return NodeAccount(user=_user(user), device=await _device_item(db, device), projects=projects)
+    return NodeAccount(
+        user=_user(user, prefix), device=await _device_item(db, device), projects=projects
+    )
 
 
 # ----------------------------------------------------------------------------------------------
@@ -296,7 +310,10 @@ async def revoke_device(
 
 @web.post("/token", response_model=ApiResponse[TokenResponse], summary="Local Node tokens")
 async def token(
-    body: TokenRequest, request: Request, db: AsyncSession = Depends(get_db)
+    body: TokenRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    prefix: str = Depends(api_prefix),
 ) -> ApiResponse[TokenResponse]:
     """`authorization_code` with the PKCE verifier and the device's key registers the device and
     signs it in; `refresh_token` rotates the pair."""
@@ -340,7 +357,7 @@ async def token(
             refresh_token=issued.refresh_token,
             expires_in=issued.expires_in,
             device_id=str(device.id),
-            user=_user(user),
+            user=_user(user, prefix),
         )
     )
 
@@ -355,10 +372,28 @@ async def logout(device: NodeDevice = Depends(require_device), db: AsyncSession 
 
 @web.get("/me", response_model=ApiResponse[NodeAccount], summary="The signed-in Local Node")
 async def me(
-    device: NodeDevice = Depends(require_device), db: AsyncSession = Depends(get_db)
+    device: NodeDevice = Depends(require_device),
+    db: AsyncSession = Depends(get_db),
+    prefix: str = Depends(api_prefix),
 ) -> ApiResponse[NodeAccount]:
     """The user, this device and the projects the user may connect it to."""
-    return ok(await _account(db, device))
+    return ok(await _account(db, device, prefix))
+
+
+@web.get(
+    "/account/avatar",
+    response_class=StreamingResponse,
+    summary="The signed-in user's picture",
+    responses={404: {"description": "The user has no picture"}},
+)
+async def avatar(
+    v: str | None = Query(default=None, max_length=32),
+    device: NodeDevice = Depends(require_device),
+    db: AsyncSession = Depends(get_db),
+    store: FileStore = Depends(get_file_store),
+) -> StreamingResponse:
+    """Only the device's own user; there is no user id to choose."""
+    return await serve_avatar(db, store, device.user_id, v)
 
 
 @web.post(
@@ -371,6 +406,7 @@ async def connect(
     request: Request,
     device: NodeDevice = Depends(require_device),
     db: AsyncSession = Depends(get_db),
+    prefix: str = Depends(api_prefix),
 ) -> ApiResponse[NodeAccount]:
     """Project Manager or Researcher. A Project Manager's device is approved at once; a
     Researcher's waits until a Project Manager approves it in the project's Local Nodes."""
@@ -417,7 +453,7 @@ async def connect(
             request_id=getattr(request.state, "request_id", None),
             details={"name": device.name, "approval": approval},
         )
-    return ok(await _account(db, device))
+    return ok(await _account(db, device, prefix))
 
 
 @web.delete(
@@ -430,6 +466,7 @@ async def disconnect(
     request: Request,
     device: NodeDevice = Depends(require_device),
     db: AsyncSession = Depends(get_db),
+    prefix: str = Depends(api_prefix),
 ) -> ApiResponse[NodeAccount]:
     now = datetime.now(UTC)
     runners = await db.scalars(
@@ -452,4 +489,4 @@ async def disconnect(
             details={"name": runner.name},
         )
     await db.flush()
-    return ok(await _account(db, device))
+    return ok(await _account(db, device, prefix))
