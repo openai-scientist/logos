@@ -296,6 +296,24 @@ def _gap_has_no_column(call: _Map) -> str | None:
     )
 
 
+def _population_names_rows(call: _Map) -> str | None:
+    """A population with a column and no levels is a guess that names no rows. It stands only
+    while code has a question for the researcher that will name them (a column lists a label from
+    the question); with no such column nobody can confirm it, and the plan would state a
+    difference from the question that no filter can mend."""
+    if population.offers(call.ws):
+        return None
+    return call.first(
+        lambda r: (
+            f"{r.label}: no column lists a label that says who the question is about, so "
+            f"{', '.join(r.columns)} names no rows: mark the population a gap with no column, "
+            "or write no population requirement when every row of the table is one of them"
+            if r.kind == "population" and r.columns and not r.levels
+            else None
+        )
+    )
+
+
 def _cover_named(call: _Map) -> str | None:
     return call.first(
         lambda r: (
@@ -452,6 +470,11 @@ MAP_RULES = (
         "give the levels of the population to one requirement",
     ),
     ToolRule("A gap has no column.", _gap_has_no_column, "leave the columns out of a gap"),
+    ToolRule(
+        "A population without levels needs a column that lists a label from the question.",
+        _population_names_rows,
+        "mark the population a gap, or write none when every row is one of them",
+    ),
     ToolRule(
         "A requirement that is not a gap names the columns that cover it.",
         _cover_named,
