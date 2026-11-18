@@ -52,6 +52,17 @@ async def test_unreachable_raises_engine_unavailable():
         await client(fake).get_run("any")
 
 
+async def test_server_error_keeps_its_status_for_run_recovery():
+    engine = EngineClient(
+        "fake",
+        EngineSettings(base_url="http://fake.test", service_key="test"),
+        transport=httpx.MockTransport(lambda _: httpx.Response(500)),
+    )
+    with pytest.raises(EngineUnavailable) as info:
+        await engine.get_run("run-1")
+    assert info.value.status_code == 500
+
+
 async def test_4xx_raises_engine_rejected():
     with pytest.raises(EngineRejected) as info:
         await client(FakeEngine()).get_run("missing")

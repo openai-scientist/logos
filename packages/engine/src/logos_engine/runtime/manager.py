@@ -412,6 +412,7 @@ class RunManager:
 
     def state(self, engine_run_id: str) -> RunState:
         store = self.get(engine_run_id).store
+        store.ensure_failed_terminal()
         rec = store.record
         return RunState(
             engine_run_id=rec.engine_run_id,

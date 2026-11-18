@@ -1,6 +1,7 @@
 import json
 
-from logos_contract import CONTRACT_VERSION, RunCreateRequest
+import pytest
+from logos_contract import CONTRACT_VERSION, FailureInfo, Phase, RunCreateRequest
 
 from logos_engine.host import DirectoryLogStore
 from logos_engine.store import RunRecord, RunStore, StepManifest, sha256
@@ -104,6 +105,39 @@ def test_event_sequence_is_monotonic_across_reopen(tmp_path):
     event = reopened.append_event("run.cost", payload={})
     assert [e.source_seq for e in seen] == [1, 2] and event.source_seq == 3
     assert [e.source_seq for e in reopened.events(1, 10)] == [2, 3]
+
+
+def test_terminal_commit_recovers_state_and_event_together(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    recover = store._recover_terminal_commit
+    journal = store.path / "terminal.commit.json"
+
+    def interrupted_recovery():
+        if journal.exists():
+            raise OSError("simulated interruption")
+        recover()
+
+    monkeypatch.setattr(store, "_recover_terminal_commit", interrupted_recovery)
+    with pytest.raises(OSError, match="simulated interruption"):
+        store.finish(Phase.failed, FailureInfo(code="STEP_FAILED", message="failed"))
+
+    reopened = RunStore(store.path, STEPS)
+    assert reopened.record.phase == Phase.failed
+    assert reopened.record.failure.code == "STEP_FAILED"
+    failed = [event for event in reopened.events(0, 10) if event.type == "run.failed"]
+    assert len(failed) == 1 and failed[0].payload["code"] == "STEP_FAILED"
+    assert not journal.exists()
+
+
+def test_bad_failed_record_gets_generic_failure_and_terminal_event(tmp_path):
+    store = _store(tmp_path)
+    store.update(phase=Phase.failed, failure=None)
+
+    store.ensure_failed_terminal()
+
+    assert store.record.failure.code == "ENGINE_ERROR"
+    failed = [event for event in store.events(0, 10) if event.type == "run.failed"]
+    assert len(failed) == 1 and failed[0].payload["code"] == "ENGINE_ERROR"
 
 
 def test_a_torn_last_event_line_is_ignored(tmp_path):

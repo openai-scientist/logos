@@ -99,7 +99,9 @@ class ServiceClient:
         status = response.status_code
         if status >= 500:
             self._report(method, path, started, status, "UNAVAILABLE")
-            raise self._unavailable(f"{self.label} is unavailable")
+            error = self._unavailable(f"{self.label} is unavailable")
+            error.status_code = status
+            raise error
         if status >= 400:
             self._report(method, path, started, status, "REJECTED")
             raise self._rejected(response)

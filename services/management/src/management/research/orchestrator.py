@@ -933,6 +933,20 @@ async def mark_engine_run_lost(db, app_state, run_id, stage_id, *, failure=None)
     await db.flush()
 
 
+async def mark_engine_state_unreadable(db, app_state, run_id, stage_id) -> None:
+    """Fail a stage whose engine repeatedly cannot serialize its stored run state."""
+    await mark_engine_run_lost(
+        db,
+        app_state,
+        run_id,
+        stage_id,
+        failure={
+            "code": FAILURE_ENGINE_RUN_LOST,
+            "message": "The engine returned an invalid run state. Retry this stage.",
+        },
+    )
+
+
 def wire_actor(actor: Actor, user_id, decided_by: str | None = None):
     """The engine knows `user` and `system`. The PI acts as `system` and names itself."""
     if actor == "user":
@@ -2186,7 +2200,10 @@ async def sync_stage_with_engine(db, app_state, run, stage) -> bool:
     await db.commit()
     try:
         await app_state.engines.get(engine_key).get_run(engine_run_id)
-    except EngineUnavailable:
+    except EngineUnavailable as exc:
+        if getattr(exc, "status_code", None) == 500:
+            await mark_engine_state_unreadable(db, app_state, run_id, stage_id)
+            return True
         raise APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached") from None
     except EngineRejected as exc:
         if exc.status_code != 404:
@@ -2361,6 +2378,15 @@ async def _check_stage_on_engine(app_state, stage_id, run_id, engine_key, engine
         client = app_state.engines.get(engine_key)
         try:
             state = await client.get_run(engine_run_id)
+        except EngineUnavailable as exc:
+            if getattr(exc, "status_code", None) != 500:
+                raise
+            async with app_state.session_factory() as db:
+                app_state.notification_hub.bind(db)
+                app_state.run_event_hub.bind(db)
+                await mark_engine_state_unreadable(db, app_state, run_id, stage_id)
+                await db.commit()
+            return
         except EngineRejected as exc:
             if exc.status_code != 404:
                 raise

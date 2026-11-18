@@ -109,18 +109,18 @@ def set_phase(store: RunStore, phase: Phase, reason: PauseReason | None = None) 
 
 def finish(store: RunStore, phase: Phase, failure: FailureInfo | None = None) -> None:
     """End the run. A terminal phase travels only in its own event."""
-    record = store.record
-    if record.phase in TERMINAL_PHASES:
-        return
-    store.update(
-        phase=phase, failure=failure, pause_reason=None, open_gate=None, open_gate_key=None
-    )
-    event = {
-        Phase.failed: "run.failed",
-        Phase.cancelled: "run.cancelled",
-    }[phase]
-    payload = failure.model_dump(mode="json") if failure else {}
-    store.append_event(event, payload=payload, phase=phase, step_key=record.step_key)
+    if phase == Phase.failed:
+        code = failure.code.strip() if failure and isinstance(failure.code, str) else ""
+        if not code:
+            failure = FailureInfo(
+                code="ENGINE_ERROR",
+                message=(
+                    failure.message
+                    if failure
+                    else "The engine failed without a failure detail."
+                ),
+            )
+    store.finish(phase, failure)
 
 
 class Runner:
@@ -453,7 +453,9 @@ class Runner:
                     )
                     ctx.begin(step.key)
                     continue
-                code = getattr(exc, "code", "STEP_FAILED")
+                code = getattr(exc, "code", None)
+                if not isinstance(code, str) or not code.strip():
+                    code = "STEP_FAILED"
                 raise StepError(
                     code, f"step {step.key} failed: {type(exc).__name__}: {exc}"
                 ) from exc

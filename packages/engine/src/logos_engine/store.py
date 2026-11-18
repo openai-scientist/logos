@@ -167,6 +167,7 @@ class RunStore:
         self.request = RunCreateRequest.model_validate_json((path / "request.json").read_bytes())
         self.record = RunRecord.model_validate_json((path / "run.json").read_bytes())
         self._last_seq: int | None = None  # read from the event log on first use
+        self._recover_terminal_commit()
 
     # -- creation -----------------------------------------------------------------------
 
@@ -195,9 +196,141 @@ class RunStore:
 
     def update(self, **changes: Any) -> RunRecord:
         with self._lock:
+            self._recover_terminal_commit()
             self.record = self.record.model_copy(update=changes)
             write_atomic(self.path / "run.json", self.record.model_dump_json().encode())
             return self.record
+
+    def finish(self, phase: Phase, failure: FailureInfo | None = None) -> EventEnvelope | None:
+        """Commit a terminal state and its lifecycle event through one recoverable journal."""
+        event_type = {Phase.failed: "run.failed", Phase.cancelled: "run.cancelled"}.get(phase)
+        if event_type is None:
+            raise ValueError(f"{phase.value} is not a terminal phase")
+        if phase == Phase.failed and (
+            failure is None or not isinstance(failure.code, str) or not failure.code.strip()
+        ):
+            failure = FailureInfo(
+                code="ENGINE_ERROR",
+                message=(
+                    failure.message
+                    if failure and failure.message
+                    else "The engine failed without a failure detail."
+                ),
+            )
+        if phase != Phase.failed and failure is not None:
+            raise ValueError("only a failed run can carry failure details")
+
+        with self._lock:
+            self._recover_terminal_commit()
+            if self.record.phase in TERMINAL_PHASES:
+                return None
+            new_record = self.record.model_copy(
+                update={
+                    "phase": phase,
+                    "failure": failure,
+                    "pause_reason": None,
+                    "open_gate": None,
+                    "open_gate_key": None,
+                }
+            )
+            payload = failure.model_dump(mode="json") if failure else {}
+            event = EventEnvelope(
+                source_seq=self.last_seq + 1,
+                type=event_type,
+                event_class=EventClass.lifecycle,
+                phase=phase,
+                step_key=self.record.step_key,
+                payload=payload,
+                occurred_at=now(),
+            )
+            write_atomic(
+                self.path / "terminal.commit.json",
+                json.dumps(
+                    {
+                        "record": new_record.model_dump(mode="json"),
+                        "event": event.model_dump(mode="json", by_alias=True),
+                    },
+                    ensure_ascii=False,
+                ).encode(),
+            )
+            self._recover_terminal_commit()
+
+        for callback in self._subscribers:
+            with suppress(Exception):
+                callback(event)
+        return event
+
+    def ensure_failed_terminal(self) -> None:
+        """Repair a failed record that predates terminal commits or lacks its failure event."""
+        with self._lock:
+            self._recover_terminal_commit()
+            if self.record.phase != Phase.failed:
+                return
+            failure = self.record.failure or FailureInfo(
+                code="ENGINE_ERROR",
+                message="The engine failed without a failure detail. Retry this stage.",
+            )
+            failed_event = next(
+                (
+                    event
+                    for event in self._events_without_recovery(0, 10**9)
+                    if event.type == "run.failed"
+                ),
+                None,
+            )
+            if failed_event is not None:
+                if self.record.failure is None:
+                    try:
+                        failure = FailureInfo.model_validate(failed_event.payload)
+                    except ValueError:
+                        pass
+                    else:
+                        self.update(failure=failure)
+                if self.record.failure is not None:
+                    return
+            event = EventEnvelope(
+                source_seq=self.last_seq + 1,
+                type="run.failed",
+                event_class=EventClass.lifecycle,
+                phase=Phase.failed,
+                step_key=self.record.step_key,
+                payload=failure.model_dump(mode="json"),
+                occurred_at=now(),
+            )
+            repaired = self.record.model_copy(update={"failure": failure})
+            write_atomic(
+                self.path / "terminal.commit.json",
+                json.dumps(
+                    {
+                        "record": repaired.model_dump(mode="json"),
+                        "event": event.model_dump(mode="json", by_alias=True),
+                    },
+                    ensure_ascii=False,
+                ).encode(),
+            )
+            self._recover_terminal_commit()
+
+    def _recover_terminal_commit(self) -> None:
+        """Finish a terminal commit left between its atomic journal and materialized files."""
+        path = self.path / "terminal.commit.json"
+        try:
+            body = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            return
+        record = RunRecord.model_validate(body["record"])
+        event = EventEnvelope.model_validate(body["event"])
+        write_atomic(self.path / "run.json", record.model_dump_json().encode())
+        existing = self._events_without_recovery(event.source_seq - 1, 10**9)
+        if not any(item.source_seq == event.source_seq for item in existing):
+            with open(self.path / "events.jsonl", "ab") as handle:
+                handle.write(
+                    (json.dumps(event.model_dump(mode="json", by_alias=True)) + "\n").encode()
+                )
+                handle.flush()
+                os.fsync(handle.fileno())
+        self.record = record
+        self._last_seq = None
+        path.unlink()
 
     # -- steps --------------------------------------------------------------------------
 
@@ -322,6 +455,7 @@ class RunStore:
         refs: list[str] | None = None,
     ) -> EventEnvelope:
         with self._lock:
+            self._recover_terminal_commit()
             event = EventEnvelope(
                 source_seq=self.last_seq + 1,
                 type=type,
@@ -345,6 +479,11 @@ class RunStore:
         return event
 
     def events(self, after: int, limit: int) -> list[EventEnvelope]:
+        with self._lock:
+            self._recover_terminal_commit()
+            return self._events_without_recovery(after, limit)
+
+    def _events_without_recovery(self, after: int, limit: int) -> list[EventEnvelope]:
         try:
             raw = (self.path / "events.jsonl").read_bytes()
         except OSError:

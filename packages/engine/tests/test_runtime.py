@@ -92,6 +92,20 @@ async def test_cancel_ends_a_running_run_at_once_and_is_idempotent(make):
     assert (await h.pause(run_id)).status_code == 409
 
 
+async def test_state_repairs_failed_record_without_failure_info(make):
+    h = await make()
+    run_id = await h.create("auto")
+    await h.wait_phase(run_id, "published")
+    store = h.manager.get(run_id).store
+    store.update(phase=Phase.failed, failure=None)
+
+    state = await h.state(run_id)
+
+    assert state["phase"] == "failed"
+    assert state["failure"]["code"] == "ENGINE_ERROR"
+    assert any(event["type"] == "run.failed" for event in (await h.events(run_id)))
+
+
 async def test_delete_removes_the_run_directory_and_the_run_answers_404(make):
     h = await make()
     run_id = await h.create("auto")

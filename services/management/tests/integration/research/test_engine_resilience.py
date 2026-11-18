@@ -4,6 +4,7 @@ import pytest
 from logos_contract import Phase
 from sqlalchemy import select
 
+from management.research.engines.client import EngineUnavailable
 from management.research.models import ResearchRun, RunEvent, StageRun
 from tests.helpers.identity import mutation_headers
 from tests.helpers.projects import PROJECTS
@@ -82,6 +83,56 @@ async def test_lost_engine_run_fails_stage_and_the_platform_reruns_it(api):
     await sweep(harness.app.state)
     assert len(fakes["hypothesis"].requests) == 2
     assert fakes["hypothesis"].requests[1].inputs.prior_engine_run_id is None
+
+
+async def test_unreadable_engine_state_fails_stage_with_retry_message(api, monkeypatch):
+    harness, client, session, project, run, fakes = api
+    stage = await stage_row(harness, run)
+
+    async def bad_state(_engine_run_id):
+        error = EngineUnavailable("Engine is unavailable")
+        error.status_code = 500
+        raise error
+
+    monkeypatch.setattr(harness.app.state.engines.get("hypothesis"), "get_run", bad_state)
+    response = await client.post(
+        run_url(project, run, "/sync"), headers=mutation_headers(session["csrf_token"])
+    )
+
+    assert response.status_code == 200, response.text
+    async with harness.factory() as db:
+        failed = await db.get(StageRun, stage.id)
+        assert failed.status == "FAILED"
+        assert failed.failure["code"] == "engine_run_lost"
+        assert "invalid run state" in failed.failure["message"].lower()
+        assert "retry" in failed.failure["message"].lower()
+
+
+async def test_engine_sweep_fails_a_stage_on_an_unreadable_state(api, monkeypatch):
+    from management.research.orchestrator import _check_stage_on_engine  # noqa: PLC0415
+
+    harness, _, _, _, run, _ = api
+    stage = await stage_row(harness, run)
+
+    async def bad_state(_engine_run_id):
+        error = EngineUnavailable("Engine is unavailable", status_code=500)
+        raise error
+
+    monkeypatch.setattr(harness.app.state.engines.get("hypothesis"), "get_run", bad_state)
+    await _check_stage_on_engine(
+        harness.app.state,
+        stage.id,
+        UUID(run["id"]),
+        stage.engine_key,
+        stage.engine_run_id,
+        stage.last_source_seq,
+    )
+
+    async with harness.factory() as db:
+        failed = await db.get(StageRun, stage.id)
+        assert failed.status == "FAILED"
+        assert failed.failure["code"] == "engine_run_lost"
+        assert "retry" in failed.failure["message"].lower()
 
 
 async def test_tokens_over_budget_pauses_engine_and_a_top_up_continues(api):
