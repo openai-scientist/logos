@@ -1,11 +1,10 @@
 """The decisions of the hypothesis stage, recorded when each one is made, on top of the snapshot's.
 
-- A proposed hypothesis: why it is proposed (``new``, ``replicate`` or ``sharpen``) and the
-  predicted direction, each with the reason the agent gave; the mechanism of a theory hypothesis;
-  the margin its cited cards suggest (code's). Each third column the agent argues for the pair is
-  its proposal of the column's role, derived by code from the parts the agent states
-  (``logos_contract.handoff_decisions.role_of``), with the parts in words as its reason and the
-  cards and sources it cites. It stays a proposal and places nothing on the timeline.
+- A proposed hypothesis: the predicted direction with the reason the agent gave; the mechanism of
+  a theory hypothesis; the margin its cited cards suggest (code's). Each third column the agent
+  argues for the pair is its proposal of the column's role, derived by code from the parts the
+  agent states (``logos_contract.handoff_decisions.role_of``), with the parts in words as its
+  reason and the cards and sources it cites. It stays a proposal and places nothing on the timeline.
 - An independent reading of the same parts (``roles``) may contest the proposal; a column only the
   rivals named takes that reading as a one-shot proposal.
 - The gaps the review works on, the researcher's or code's.
@@ -21,8 +20,8 @@ from typing import Any
 from logos_contract.handoff_decisions import (
     COVARIATE_ROLE,
     DIRECTION,
+    EXPLORATION_SEEN,
     GAP,
-    HYPOTHESIS_AIM,
     MARGIN,
     MECHANISM,
     ROLE_PARTS,
@@ -64,15 +63,12 @@ def readable_refs(ws: Workspace) -> set[str]:
     return cards | {ref for r in held(ws) for ref in r.evidence_refs if ref.startswith("passage:")}
 
 
-def source_problems(ws: Workspace, parts: RoleParts) -> list[str]:
-    """The parts known from a source the stage does not hold."""
-    known = readable_refs(ws)
-    return [
-        f"{key} is known from {getattr(parts, key).source!r}, which is no card or passage the "
-        "stage holds; cite one, or leave the source empty when you assume it"
-        for key in ROLE_PARTS
-        if getattr(parts, key).source and getattr(parts, key).source not in known
-    ]
+def source_problems(ws: Workspace, parts: RoleParts, columns: Sequence[str] = ()) -> list[str]:
+    """The parts known from a source the stage does not hold, or from a passage bound to none of
+    ``columns`` (the third column and the pair it speaks of; ``decisions.bound``)."""
+    return decisions.part_source_problems(
+        parts, readable_refs(ws), held(ws), [c for c in columns if c]
+    )
 
 
 def role_fields(parts: RoleParts, cards: Sequence[str] = ()) -> dict[str, Any]:
@@ -128,14 +124,6 @@ def record_hypothesis(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
     refused = [
         note(
             ws,
-            kind=HYPOTHESIS_AIM,
-            subject=hid,
-            value=h.get("aim") or "new",
-            by=by,
-            reason=str(h.get("aim_reason") or ""),
-        ),
-        note(
-            ws,
             kind=DIRECTION,
             subject=hid,
             value=h["prediction"],
@@ -162,7 +150,39 @@ def record_hypothesis(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
                 evidence_refs=cards,
             )
         )
+    if by == "agent":
+        refused.append(
+            note(
+                ws,
+                kind=EXPLORATION_SEEN,
+                subject=hid,
+                value=exploration_seen(ws, h),
+                by="code",
+                reason="the objects holding exploration estimates of the pair that the agent had "
+                "been served when the hypothesis was stored, whatever basis it filed",
+                derived=True,
+            )
+        )
     return [r for r in refused if r] + _premises(ws, h, by)
+
+
+#: The log of every exploration estimate served to the agent, one entry per object and pair
+#: (``{"source", "exposure", "outcome"}``), written by code where the object is served
+#: (``exploration.served``) and where a rival check's words are written.
+EXPLORATION_READS = "exploration_reads"
+
+
+def exploration_seen(ws: Workspace, h: dict[str, Any]) -> list[str]:
+    """The objects that held exploration estimates of a pair of ``h`` and were served to the
+    agent before now, sorted; empty when none was."""
+    pairs = set(_pairs(h))
+    return sorted(
+        {
+            str(r.get("source"))
+            for r in ws.get(EXPLORATION_READS) or []
+            if (r.get("exposure"), r.get("outcome")) in pairs
+        }
+    )
 
 
 def record_gaps(ws: Workspace, chosen: dict[str, Any]) -> None:

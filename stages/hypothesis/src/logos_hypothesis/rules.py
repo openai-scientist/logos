@@ -184,20 +184,11 @@ ENGINE = (
         "hypotheses:check_hypotheses",
     ),
     Rule(
-        "names at least one confounder. Each one cites cards of its cell (off the map, stored "
-        "cards) or names in column a column of the dictionary outside the claim whose role is "
-        "covariate or other; code refuses any other",
+        "each third column it names cites cards of its cell (off the map, stored cards) or names "
+        "in column a column of the dictionary outside the claim whose role is covariate or "
+        "other; code refuses any other. None is required: the rivals always hold the cause no "
+        "column measures",
         "hypotheses:_confounder_problems",
-    ),
-    Rule(
-        "A rival of kind confounder that names a column of the dictionary outside the claim whose "
-        "role is covariate or other, or cards of its cell, as a confounder must, counts as a "
-        "confounder its hypothesis names.",
-        "hypotheses:rival_confounders",
-    ),
-    Rule(
-        'A claim_type "causal" is an effect under stated assumptions',
-        "hypotheses:hypothesis_problems",
     ),
     Rule(
         "has a draft estimand with population, exposure contrast, outcome and summary measure,"
@@ -1115,8 +1106,8 @@ BOUNDARIES = (
     Boundary("hypotheses.id", "derive", "hypotheses:record_hypothesis"),
     Boundary("hypotheses.claim_key", "derive", "hypotheses:record_hypothesis"),
     Boundary("hypotheses.pair_key", "derive", "hypotheses:record_hypothesis"),
-    # A closed set. A causal claim must name a confounder, but nothing tests that the cards
-    # support a causal reading; the Skeptic looks for causal words on an association.
+    # A closed set. Nothing tests that the cards support a causal reading; the Skeptic looks for
+    # causal words on an association.
     Boundary("hypotheses.claim_type", "bound", "hypotheses:hypothesis_problems"),
     Boundary("hypotheses.claim_type", "judge", "the Skeptic: overclaim"),
     # The primary is chosen by the agent from the selected ids.

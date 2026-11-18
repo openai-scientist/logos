@@ -31,7 +31,14 @@ from logos_contract.handoff_decisions import (
     role_of,
     role_subject,
 )
-from logos_engine.decisions import OBJECT, DecisionRefused, note, of_workspace, record
+from logos_engine.decisions import (
+    OBJECT,
+    DecisionRefused,
+    note,
+    of_workspace,
+    part_source_problems,
+    record,
+)
 from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.actions import answer_text, answered_by
 
@@ -230,6 +237,18 @@ def agent_role(ws: Workspace, hypothesis: dict[str, Any], column: str, parts: Ro
                 ],
                 parts=parts,
             )
+
+
+def source_problems(
+    ws: Workspace, hypothesis: dict[str, Any], column: str, parts: RoleParts
+) -> list[str]:
+    """The parts of the role of ``column`` known from a source the stage does not hold (a card
+    or a passage the records cite), or from a passage bound to neither the column nor the pair of
+    ``hypothesis`` (``logos_engine.decisions.part_source_problems``)."""
+    held = records(ws)
+    known = {ref for r in held for ref in r.evidence_refs if ref.startswith(("card:", "passage:"))}
+    pair = [*(hypothesis.get("exposure") or []), *(hypothesis.get("outcome") or [])]
+    return part_source_problems(parts, known, held, [column, *pair])
 
 
 def order_refusal(ws: Workspace, columns: dict[str, str]) -> str | None:

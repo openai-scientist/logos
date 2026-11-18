@@ -17,9 +17,12 @@ from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
     COLUMN_TIME,
     COVARIATE_ROLE,
+    DIRECTION,
+    EXPLORATION_SEEN,
     EXPOSURE_FORM,
     FAMILY,
     MARGIN,
+    REVIEW_FINDING,
     ROLE_PARTS,
     ROWS_KEPT,
     Decision,
@@ -33,11 +36,14 @@ from logos_contract.handoff_finding import (
     ColumnQuestion,
     DecisiveQuestion,
     FindingAnswer,
+    FindingComparability,
+    FindingExposure,
     FindingLimit,
     FindingPremise,
     FindingProvenance,
     FindingReply,
     FindingReview,
+    FindingStep,
     PracticalSize,
     ResearchFinding,
     ShapeLevel,
@@ -93,8 +99,6 @@ def _withheld_reason(assessment: Mapping[str, Any]) -> str:
 _CODE_LIMITS = {
     "rivals_open": "A rival explanation the design does not tell apart is open, so the answer "
     "is an association, not an effect.",
-    "not_fresh": "Earlier runs already unsealed this claim on these rows: this is a second look "
-    "at seen rows, not a new test.",
     "adjustment_flips": "The answer changes when a column whose order an agent stated, and "
     "nobody confirmed, leaves the adjustment.",
     "adjustment_dependent": "The estimate depends on the choice of adjustment.",
@@ -105,6 +109,17 @@ _CODE_LIMITS = {
     "negative_control_associated": "The negative control is associated with the outcome.",
     "fallback_used": "The main program fell back to its registered fallback.",
 }
+
+
+#: The kinds of a grade's bearing limits the finding states itself: a flag is one of the claim's
+#: codes already, and a program's role is never a main finding's.
+_BEARING_KINDS = ("must", "limitation", "weakness")
+
+
+def _sentence(text: str) -> str:
+    text = text.strip()
+    text = text[:1].upper() + text[1:]
+    return text if text.endswith((".", "!", "?")) else f"{text}."
 
 
 def _list(value: Any) -> list[Any]:
@@ -299,15 +314,22 @@ _READER = {"proposal": "The agent's proposal", "challenge": "An independent read
 
 
 def readings_words(column: str, record: Decision) -> list[str]:
-    """The two readings of a contested role, one sentence each: the role each gives and the
-    parts on which they differ, with each reading's own words."""
+    """The readings of a contested role, one sentence each: the role each gives and the parts on
+    which they differ, with each reading's own words; then what the exploration rows say when
+    they do not fit it (``Decision.refutations``), with the numbers."""
+    rows = [f"The exploration rows: {f.words}" for f in record.refutations if f.fits is False]
+    if not record.readings:
+        return rows
     first, second = record.readings[0].parts, record.readings[-1].parts
     keys = differing_parts(first, second) or list(ROLE_PARTS)
     return [
-        f"{_READER[r.by]} reads {column} as a {r.role.replace('_', ' ')}: "
-        + "; ".join(part_words(k, getattr(r.parts, k)).rstrip(".") for k in keys)
-        + "."
-        for r in record.readings
+        *(
+            f"{_READER[r.by]} reads {column} as a {r.role.replace('_', ' ')}: "
+            + "; ".join(part_words(k, getattr(r.parts, k)).rstrip(".") for k in keys)
+            + "."
+            for r in record.readings
+        ),
+        *rows,
     ]
 
 
@@ -599,25 +621,38 @@ def _limits(
     hid: str,
     codes: Sequence[str],
     computations: str,
+    bearing: Sequence[Mapping[str, Any]] = (),
 ) -> list[FindingLimit]:
-    """Each limit once, most consequential first: the computation, the claim's own codes, the
-    shape, who the rows speak for, then the table. Why a withheld claim is withheld is the
-    finding's ``reason``, not a limit."""
+    """Each limit once, most consequential first: the computation, the claim's own codes and the
+    other limits the stage's grade lists as bearing on the claim (``bearing``; its flags are the
+    claim's codes already), which change the claim; then the shape, who the rows speak for and
+    the table, which do not. Why a withheld claim is withheld is the finding's ``reason``, not a
+    limit."""
     found: list[FindingLimit] = []
     if computations == "computed once":
         found.append(
             FindingLimit(
                 text="Computed once: the second, independent computation did not run.",
                 source="computation",
+                changes_claim=True,
             )
         )
     elif computations == "differs":
         found.append(
-            FindingLimit(text="The two independent computations differ.", source="computation")
+            FindingLimit(
+                text="The two independent computations differ.",
+                source="computation",
+                changes_claim=True,
+            )
         )
     for code in codes:
         if code in _CODE_LIMITS:
-            found.append(FindingLimit(text=_CODE_LIMITS[code], source="claim"))
+            found.append(FindingLimit(text=_CODE_LIMITS[code], source="claim", changes_claim=True))
+    for entry in bearing:
+        if _dict(entry).get("kind") in _BEARING_KINDS and entry.get("text"):
+            found.append(
+                FindingLimit(text=_sentence(str(entry["text"])), source="claim", changes_claim=True)
+            )
     line = _dict(shape_of(bundle, hid).get("straight_line"))
     if line.get("departs"):
         found.append(
@@ -636,15 +671,24 @@ def _limits(
     return [x for x in found if not (x.text in seen or seen.add(x.text))]
 
 
-def _computations(result: Mapping[str, Any]) -> tuple[str, int | None, int | None]:
+def computation_state(result: Mapping[str, Any] | None) -> str:
+    """How many independent computations stand behind a result: ``agreed`` (the second path,
+    a separate implementation from the raw file, gave the same number), ``differs``, ``computed
+    once`` (the second path did not run or the result carries none) or ``not computed`` (no
+    estimate). S5: only ``agreed`` is two computations."""
+    result = _dict(result)
     if not result.get("estimate"):
-        return "not computed", None, None
-    second = _dict(result.get("second_path"))
-    fields = _list(second.get("fields"))
+        return "not computed"
+    status = str(_dict(result.get("second_path")).get("status"))
+    return {"equal": "agreed", "differs": "differs"}.get(status, "computed once")
+
+
+def _computations(result: Mapping[str, Any]) -> tuple[str, int | None, int | None]:
+    state = computation_state(result)
+    if state == "not computed":
+        return state, None, None
+    fields = _list(_dict(result.get("second_path")).get("fields"))
     matched = len([f for f in fields if _dict(f).get("status") == "match"])
-    state = {"equal": "agreed", "differs": "differs"}.get(
-        str(second.get("status")), "computed once"
-    )
     return state, (matched if fields else None), (len(fields) if fields else None)
 
 
@@ -691,22 +735,232 @@ def _stated(
 def unanswered_challenges(
     records: Sequence[Decision], rests_on: set[str | None]
 ) -> list[FindingReview]:
-    """Each challenge of a review nobody answered, on a record the finding rests on."""
+    """Each challenge of a review nobody answered, on a record the finding rests on; and each
+    test on the exploration rows that the record does not fit, put beside a record that is not
+    contested (a researcher's, or an agent's one beside a test it chose)."""
     return [
-        FindingReview(
-            stage=c.stage,
-            finding_id=c.id,
-            severity=c.severity or "major",
-            issue=c.issue,
-            outcome="open",
-            action="the deciding agent did not answer it; the record stands as it was",
-            record_id=r.id,
-        )
-        for r in records
-        if r.id in rests_on
-        for c in r.challenges
-        if c.state == "open"
+        *(
+            FindingReview(
+                stage=c.stage,
+                finding_id=c.id,
+                severity=c.severity or "major",
+                issue=c.issue,
+                outcome="open",
+                action="the deciding agent did not answer it; the record stands as it was",
+                record_id=r.id,
+            )
+            for r in records
+            if r.id in rests_on
+            for c in r.challenges
+            if c.state == "open"
+        ),
+        *(
+            FindingReview(
+                stage=f.stage,
+                finding_id=f.id,
+                severity="major",
+                issue=f"The data on the exploration rows do not fit this answer: {f.words}",
+                outcome="open",
+                action="the record stands as it was; whoever stated it decides",
+                record_id=r.id,
+            )
+            for r in records
+            if r.id in rests_on and r.value != CONTESTED
+            for f in r.refutations
+            if f.fits is False
+        ),
     ]
+
+
+def exposure_of(
+    verdict: Mapping[str, Any], records: Sequence[Decision], hid: str
+) -> FindingExposure:
+    """What the rows and the hypothesis had been through: the verdict's ``not_fresh`` label (the
+    earlier runs that unsealed the claim on these rows) and the hypothesis stage's
+    ``EXPLORATION_SEEN`` record of it (the exploration reads served to the agent before it formed
+    the hypothesis). A hypothesis the researcher stated has a ``DIRECTION`` record by them."""
+    label = _dict(verdict.get("not_fresh"))
+    earlier = int(label.get("earlier_runs") or 0)
+    seen = in_force(records, EXPLORATION_SEEN, hid) if records else None
+    reads = [str(r) for r in _list(seen.value)] if seen is not None else []
+    if seen is not None:
+        formation = "after_exploration_reads" if reads else "before_exploration_reads"
+    elif records and any(
+        r.kind == DIRECTION and r.subject == hid and r.by == "researcher" for r in records
+    ):
+        formation = "stated_by_researcher"
+    else:
+        formation = "not_recorded"
+    state = (
+        "second_look"
+        if earlier
+        else "formed_after_exploration"
+        if formation == "after_exploration_reads"
+        else "fresh"
+    )
+    return FindingExposure(
+        state=state,  # type: ignore[arg-type]
+        rows="second_look" if earlier else "fresh",
+        earlier_runs=earlier,
+        run_ids=[str(r) for r in _list(label.get("run_ids"))],
+        formation=formation,  # type: ignore[arg-type]
+        reads=reads,
+    )
+
+
+#: The parts of a program that, beside its covariates, fix what it estimates.
+_ESTIMAND_PARTS = ("exposure", "outcome", "family", "transforms", "filters", "population")
+
+
+def comparability_of(
+    plan: Mapping[str, Any], hid: str, answers: Sequence[FindingAnswer]
+) -> FindingComparability:
+    """Whether the locked answers estimate the same quantity: each answer's program against the
+    main program, part by part (``_ESTIMAND_PARTS``), and the columns each adjusts for."""
+    main = _program(plan, hid, None)
+    differs: list[str] = []
+    sets: dict[str, list[str]] = {}
+    for answer in answers:
+        program = _program(plan, hid, answer.experiment_id)
+        sets[str(answer.experiment_id)] = sorted(_covariates(program))
+        differs += [p for p in _ESTIMAND_PARTS if program and program.get(p) != main.get(p)]
+    if len({a.unit for a in answers}) > 1:
+        differs.append("metric")
+    return FindingComparability(
+        answers=len(answers),
+        same_estimand=None if len(answers) < 2 else not differs,
+        differs=list(dict.fromkeys(differs)),
+        adjustment_sets=sets,
+    )
+
+
+_SETTLED_HOW = {"changed": "repaired", "kept": "kept"}
+
+
+def stage_reviews(
+    records: Sequence[Decision], others: set[str], rests_on: set[str | None]
+) -> list[FindingReview]:
+    """Each confirmed review finding the records carry from any stage, with what was done: each
+    challenge the deciding agent answered, on any record that is not about another hypothesis
+    (``others``: their ids), changed (``repaired``) or kept with its answer (``kept``); each
+    ``REVIEW_FINDING`` record, a finding that named no record, with the outcome its stage wrote.
+    The challenges nobody answered are ``unanswered_challenges``'."""
+    found: list[FindingReview] = []
+    for r in records:
+        about_other = r.subject in others or r.subject.split(":")[0] in others
+        if r.kind == REVIEW_FINDING and r.status != "overruled":
+            value = _dict(r.value)
+            found.append(
+                FindingReview(
+                    stage=r.stage,
+                    finding_id=r.subject,
+                    severity=str(value.get("severity") or ""),
+                    issue=str(value.get("issue") or ""),
+                    outcome=value.get("outcome")
+                    if value.get("outcome") in ("repaired", "open", "not_recorded")
+                    else "not_recorded",
+                    action={
+                        "repaired": "confirmed and repaired before the hand-off",
+                        "open": "kept open as a known risk of the stage's hand-off",
+                    }.get(str(value.get("outcome")), "no action is recorded"),
+                    target=str(value.get("target") or ""),
+                )
+            )
+            continue
+        if about_other and r.id not in rests_on:
+            continue
+        for c in r.challenges:
+            if c.state not in _SETTLED_HOW:
+                continue
+            found.append(
+                FindingReview(
+                    stage=c.stage,
+                    finding_id=c.id,
+                    severity=c.severity or "major",
+                    issue=c.issue,
+                    outcome=_SETTLED_HOW[c.state],  # type: ignore[arg-type]
+                    action=f"the deciding agent {c.state} the record: {c.answer}".rstrip(": "),
+                    record_id=r.id,
+                )
+            )
+    return found
+
+
+#: The next-step kinds an action follows: the PI sends the plan back (``revise_plan``), the
+#: Platform proposes and the PI guards a test on new data (``replicate``), the researcher answers
+#: the decisive question (``confirm_order``). ``collect_more_data`` asks for new rows, which is
+#: what ``replicate`` does; ``write_paper`` and ``explore_signal`` only chose a sentence. The wire
+#: enum keeps those three for saved objects; no code produces them.
+LIVE_STEPS = {
+    "revise_plan": "revise_plan",
+    "replicate": "replicate",
+    "confirm_order": "confirm_order",
+    "collect_more_data": "replicate",
+}
+
+
+def live_step(kind: Any) -> str | None:
+    """The kind of ``LIVE_STEPS`` a step maps to; None for a step no action follows."""
+    return LIVE_STEPS.get(str(kind)) if kind else None
+
+
+def settling_step(
+    computation: str,
+    decisive: DecisiveQuestion | None,
+    verdict: Mapping[str, Any],
+    claim: str,
+) -> FindingStep | None:
+    """The one fact or computation that would settle the finding, and who owns it, read from
+    its dimensions top-down: a computation that is not two agreeing ones is code's to finish
+    (none computed: the plan is the researcher's to revise); an open order is the researcher's
+    fact to state; otherwise the step the locked rule chose from the table, the flags and the
+    failed requirements (``verdict.judge_claim``), when an action follows it: a plan to revise
+    or new data to test on. None when nothing the finding holds would change its claim."""
+    step = live_step(verdict.get("next_step"))
+    why = str(verdict.get("next_step_note") or "")
+    if computation == "not computed":
+        return FindingStep(
+            what="plan",
+            owner="researcher",
+            kind="revise_plan",
+            subject="a plan whose program computes",
+            why=why or "the locked program gave no estimate",
+        )
+    if computation in ("computed once", "differs"):
+        return FindingStep(
+            what="computation",
+            owner="code",
+            subject="the second, independent computation of the estimate",
+            why="only two computations that agree confirm a number"
+            if computation == "computed once"
+            else "the two computations gave different numbers, so neither stands",
+        )
+    if decisive is not None and claim == "conditional":
+        verb = "was" if len(decisive.columns) == 1 else "were"
+        return FindingStep(
+            what="fact",
+            owner="researcher",
+            kind="confirm_order",
+            subject=f"when {', '.join(decisive.columns)} {verb} recorded",
+            why="the answers under each order were locked and computed before the unseal",
+        )
+    if step == "revise_plan":
+        return FindingStep(
+            what="plan",
+            owner="researcher",
+            kind=step,
+            subject="a revised plan",
+            why=why or "the locked rule calls for a revised plan",
+        )
+    if step == "replicate":
+        return FindingStep(
+            what="data",
+            owner="researcher",
+            kind=step,
+            subject="a test on rows this claim has not seen",
+            why=why or "only new data can settle the claim",
+        )
+    return None
 
 
 def build_findings(
@@ -774,15 +1028,31 @@ def build_findings(
             _stated(plan, bundle, hid, experiment_id, records),
         )
         rests_on = {p.record_id for p in premises} | {q.record_id for q in questions}
+        graded = _dict(_dict(bundle.get("grade")).get(hid))
+        # a grade saved before its bearing limits were listed names its failed requirements
+        bearing = _list(graded.get("bearing")) or [
+            {
+                "kind": "must",
+                "text": f"required step not met ({m.get('kind')}, {m.get('source')}): "
+                f"{m.get('reason')}",
+            }
+            for m in _list(graded.get("failed_musts"))
+        ]
+        claim = str(assessment.get("value"))
+        settles = settling_step(state, decisive, verdict, claim)
+        others = {str(h.get("id")) for h in _list(plan.get("hypotheses"))} - {hid}
         found.append(
             ResearchFinding(
                 hypothesis_id=hid,
                 question=_question(snapshot, hypothesis, question)[0],
                 question_by=_question(snapshot, hypothesis, question)[1],  # type: ignore[arg-type]
-                claim=str(assessment.get("value")),
+                claim=claim,
                 codes=codes,
                 reason=_withheld_reason(assessment),
-                next_step=verdict.get("next_step"),
+                next_step=settles.kind if settles else None,
+                settles=settles,
+                exposure=exposure_of(verdict, records, hid),
+                comparability=comparability_of(plan, hid, answers),
                 answers=answers,
                 decisive=decisive,
                 questions=questions,
@@ -790,10 +1060,19 @@ def build_findings(
                 premises=premises,
                 sizes=_sizes(bundle, hid, experiment_id),
                 limits=[
-                    *_limits(plan, bundle, snapshot, hid, codes, state),
+                    *_limits(plan, bundle, snapshot, hid, codes, state, bearing),
                     *([FindingLimit(text=MAIN_RULE, source="plan")] if conditional else []),
                 ],
-                reviews=[*reviews, *unanswered_challenges(records, rests_on - {None})],
+                reviews=[
+                    *reviews,
+                    # a design finding the plan left open at the lock is among ``reviews`` already
+                    *(
+                        r
+                        for r in stage_reviews(records, others, rests_on - {None})
+                        if (r.stage, r.issue) not in {(x.stage, x.issue) for x in reviews}
+                    ),
+                    *unanswered_challenges(records, rests_on - {None}),
+                ],
                 provenance=FindingProvenance(
                     spec_hash=lock.get("spec_hash"),
                     program_hash=lock.get("program_hash"),

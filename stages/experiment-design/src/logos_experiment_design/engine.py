@@ -104,7 +104,7 @@ with read_object only the objects the item at hand needs; contract_status tells 
 - Protocols: one per hypothesis with the fields of its claim type. A causal claim states the
   target trial it emulates (eligibility, treatment_strategies, assignment, time_zero, follow_up,
   outcome, causal_contrast, assumptions); an association claim states population, variables,
-  summary; a prediction claim states population, predictors, outcome, performance. A causal claim
+  summary. A causal claim
   has no exposure or covariate measured after the outcome (a confirmed order on the timeline). Write
   time_zero as the point where eligibility is met and assignment is made, before the outcome is
   counted: code only checks that it is present, and the Methodologist reads it against the time

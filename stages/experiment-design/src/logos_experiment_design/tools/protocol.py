@@ -27,8 +27,7 @@ class ProtocolArgs(BaseModel):
     fields: dict[str, str] = Field(
         description="Every field of the claim type's protocol: causal claims emulate a target "
         "trial (eligibility, treatment_strategies, assignment, time_zero, follow_up, outcome, "
-        "causal_contrast, assumptions); association claims have population, variables, summary; "
-        "prediction claims have population, predictors, outcome, performance."
+        "causal_contrast, assumptions); association claims have population, variables, summary."
     )
 
 

@@ -163,6 +163,15 @@ def agent_view(_ws: Workspace, value: dict[str, Any]) -> dict[str, Any]:
     return value
 
 
+def pairs_shown(value: Any) -> list[tuple[str, str]]:
+    """The pairs whose crude estimate the object shows."""
+    return [
+        (str(p["exposure"]), str(p["outcome"]))
+        for p in (value or {}).get("pairs") or []
+        if p.get("crude") is not None
+    ]
+
+
 def gaps(ws: Workspace) -> list[str]:
     """The gap of an adjustment table that could not be read."""
     held = ws.get(OBJECT) or {}

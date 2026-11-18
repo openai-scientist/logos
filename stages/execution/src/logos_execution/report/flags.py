@@ -1,6 +1,7 @@
 """Every flag a main verdict can carry, with what it costs and how each reader words it.
 
-A flag never changes the verdict. ``points`` is what it costs the grade; ``reason`` is the grade's
+A flag never changes the verdict. ``points`` above zero marks a flag that bears on the claim (the
+grade lists it, and adds nothing up); ``reason`` is the grade's
 line for it ("" when the flag brings its own, as ``adjustment_flips`` does with its note);
 ``robustness`` marks a failed robustness check or diagnostic, which the package's quality gate
 reads; ``next_step`` and ``why`` replace a ``write_paper`` next step, strongest flag first (the

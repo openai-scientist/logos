@@ -63,7 +63,7 @@ _FLAG_NEXT_STEP = NEXT_STEP_FLAGS
 ADJUSTMENT_DEPENDENT = "adjustment_dependent"
 #: The flag for a comparison fork whose verdict places the effect elsewhere against the margin (or
 #: against zero when the plan states none) than the planned set does, so the planned claim may not
-#: hold. It costs a grade point and still never changes the verdict. A fork whose estimate moves
+#: hold. It bears on the claim and still never changes the verdict. A fork whose estimate moves
 #: but whose verdict leaves the effect where the planned set places it makes the same claim: the
 #: move is stated in words and costs nothing (GRADE judges inconsistency against the decision
 #: threshold, not against the width of an interval: Hultcrantz et al. 2017). With many rows any
@@ -594,7 +594,7 @@ def adjustment_comparisons(
 
 #: The comparison fork that takes every covariate out (named by the experiment design stage). Its
 #: estimate differs from the planned one whenever the covariates confound, which is why they are in
-#: the plan, so it shows the confounding the planned set removes and never costs a grade point.
+#: the plan, so it shows the confounding the planned set removes and never bears on the claim.
 NO_ADJUSTMENT_FORK = "no_adjustment"
 
 
@@ -656,7 +656,7 @@ def _place_words(place: frozenset[str], sesoi: float | None) -> str:
 #: The flag for a result whose interval places the effect elsewhere against the margin on the scale
 #: the researcher stated the margin in than on the scale the test reads. Code converted the margin
 #: (percentage points on the share of an event into a log odds ratio at the share), so the verdict
-#: word rests on the conversion; the flag costs a grade point, the headline says both places and
+#: word rests on the conversion; the flag bears on the claim, the headline says both places and
 #: never that the effect reaches the margin, and the verdict word stays the locked table's.
 SCALES_DISAGREE = "scales_disagree"
 #: The unit of a margin stated as a change in the share of an event.
@@ -813,7 +813,7 @@ def adjustment_move_note(
             f"{_interval(estimate)}: the estimate moves from {planned['value']:.4g} to "
             f"{estimate['value']:.4g} and stays {where}."
         )
-    parts.append("The claim does not change with the adjustment, so the move costs no grade point.")
+    parts.append("The claim does not change with the adjustment, so the move bears on no claim.")
     return " ".join(parts)
 
 
@@ -938,8 +938,8 @@ def main_adjustment(verdict: Mapping[str, Any]) -> float:
 
 
 #: Diagnostics the estimate already allows for: the linear families use robust (HC3 or clustered)
-#: standard errors, so unequal variance does not bias the interval. They are reported and cost no
-#: grade point.
+#: standard errors, so unequal variance does not bias the interval. They are reported and bear on
+#: no claim.
 REPORTED_ONLY = frozenset({"heteroscedasticity"})
 
 

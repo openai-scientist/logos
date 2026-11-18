@@ -31,6 +31,7 @@ from typing import Any
 
 from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
+from logos_engine.context import RunContext
 from logos_engine.framing import RULE
 from logos_engine.harness import (
     Budgets,
@@ -38,6 +39,7 @@ from logos_engine.harness import (
     ContractOutcome,
     HarnessSpec,
     HarnessTool,
+    Workspace,
     agent_fix,
     bound_workspace,
     to_engine_spec,
@@ -61,6 +63,7 @@ from logos_dataset import (
     progress,
     propose,
     story,
+    time_reading,
     variants,
 )
 from logos_dataset.checkpoints import CHECKPOINTS, STAGE_REVIEW_HEADER
@@ -115,8 +118,11 @@ withheld too.
   has a time axis, which answers one question: could any exposure have changed this column?
   before: fixed (an inborn or fixed trait) or earlier than any exposure can act; concurrent: an
   exposure may have changed it; after: later than, or derived from, an outcome; unknown: you
-  cannot tell, and it stays a gap. A time axis stays a proposal until the researcher confirms it,
-  even with a passage. time_quote attaches the exact passage of the documentation, or the whole
+  cannot tell, and it stays a gap. A time axis with no passage stays a proposal until the
+  researcher confirms it; one that cites a passage stating when the column is recorded stands
+  when a second, independent reading of that passage gives the same answer, so when the
+  documentation dates a column, attach that passage.
+  time_quote attaches the exact passage of the documentation, or the whole
   label the file gives the column, naming the column or its label, as evidence for the question
   a later stage puts to the researcher. You do not ask the researcher about the time order of the
   table. A model-written meaning of a key column is
@@ -563,6 +569,13 @@ def _version() -> str:
         return "0+unknown"
 
 
+def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
+    """Read the passages the agent's tiers cite independently, so a tier stands only on a passage
+    whose reading agrees; then phrase the consequences."""
+    time_reading.read(ctx, ws)
+    consequences.phrase(ctx, ws)
+
+
 #: The calls of the stage that are one model call: each declares the rules of its answer and the
 #: words of code that stand when no answer passes.
 CALLS = (
@@ -590,7 +603,7 @@ def harness_spec() -> HarnessSpec:
         look_needs=(*_DESCRIPTION, *_SCREENING),
         settle=mapping.settle,
         before_item=mapping.before_item,
-        before_handoff=consequences.phrase,
+        before_handoff=_before_handoff,
         gaps=leads.gaps,
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,

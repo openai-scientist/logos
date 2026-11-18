@@ -232,7 +232,7 @@ def judge_claim(
     confirmation rows can say comes in as inputs: ``status`` is layer 1 of the program (its
     ``state``, ``code`` and ``reason``; when None, read from the verdict), ``unproven`` and
     ``differs`` the state of the second computation,
-    ``graded`` the flags that lower the grade, ``not_fresh`` an earlier unseal of the claim on
+    ``graded`` the flags that bear on the claim, ``not_fresh`` an earlier unseal of the claim on
     these rows, ``open_rivals`` the rival explanations the design does not tell apart, in words.
     ``planned_step`` is the next step of the table row of the verdict, ``flag_steps`` the
     ``(flag, step, why)`` of each flag the verdict carries that changes a paper into another
@@ -252,7 +252,7 @@ def judge_claim(
        (``conditional``). Only an open column does this: an order a researcher confirmed, or an
        agent's that stands on evidence code checked (``logos_engine.decisions.grounded``), is the
        plan's premise; an agent's reason alone leaves the order proposed, and so open.
-    5. ``supported``: ``supported``, with the flags that lower the grade, ``not_fresh`` and
+    5. ``supported``: ``supported``, with the flags that bear on the claim, ``not_fresh`` and
        ``rivals_open``.
     6. ``trivial`` and the claim needs the margin: ``unsupported:trivial``.
     7. ``contradicted`` or ``equivalent``: ``unsupported``.
@@ -264,7 +264,7 @@ def judge_claim(
     From row 5 on, the same for every verdict: the claim keeps its verdict and names each
     standing premise of its comparisons (``assumes``), saying that an agent stated it and nobody
     confirmed it; a comparison that takes a standing premise away and reads otherwise is named
-    beside it and costs a grade point (``adjustment_flips``). A ``deviated`` program also carries
+    beside it and bears on the claim (``adjustment_flips``). A ``deviated`` program also carries
     ``deviated``.
 
     The next step is one decision and names what is missing: a conditional claim goes to
@@ -368,7 +368,7 @@ def judge_claim(
         codes = list(graded)
         parts = ["the verdict is supported"]
         if codes:
-            parts.append(f"the flags {', '.join(codes)} lower the grade")
+            parts.append(f"the flags {', '.join(codes)} bear on the claim")
         if not_fresh:
             codes.append("not_fresh")
             parts.append(
@@ -402,7 +402,7 @@ def judge_claim(
         parts.append(
             f"under the order of {_names(standing)} before the exposure, stated by an agent with a "
             "reason and not confirmed"
-            + (f"; {'; '.join(beside)}, which lowers the grade" if beside else "")
+            + (f"; {'; '.join(beside)}, which bears on the claim" if beside else "")
         )
     if state == "deviated":
         codes.append("deviated")
@@ -410,7 +410,7 @@ def judge_claim(
     return done(value, codes, "; ".join(parts))
 
 
-#: The flag a disagreement under a standing premise carries: it costs the grade a point.
+#: The flag a disagreement under a standing premise carries: a limit that bears on the claim.
 FLIPS = "adjustment_flips"
 
 VERDICT_READING = {

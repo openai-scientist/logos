@@ -21,7 +21,12 @@ objects it was built on.
 A claim rests on some kinds of record (``PREMISE_KINDS``): when a column was recorded, what a third
 column is to the pair, which columns the main program adjusts for. An agent's record of one of
 those kinds stands only on a ground code can check (``grounded``); a reason alone, however
-plausible, leaves it proposed, and a proposed premise is open for the claim."""
+plausible, leaves it proposed, and a proposed premise is open for the claim. A passage is such a
+ground only when it is bound to the column the record speaks of, and for an order only when an
+independent reading of the passage gives the same tier.
+
+What the exploration rows say of a premise (``logos_engine.refute``) can contest an agent's role;
+beside a researcher's record it changes nothing by itself (``attach_refutation``)."""
 
 from __future__ import annotations
 
@@ -34,14 +39,23 @@ from typing import Any
 from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
     AUTHORITY,
+    COLUMN_MEANING,
+    COLUMN_MEASURE,
+    COLUMN_ROLE,
     COLUMN_TIME,
+    COLUMN_TYPE,
+    COLUMN_UNIT,
     COVARIATE_ROLE,
+    REVIEW_FINDING,
+    ROLE_PARTS,
     STATUS_RANK,
     Challenge,
     Decision,
     DecisionBy,
+    Refutation,
     RoleParts,
     RoleReading,
+    TimeReading,
     in_force,
     of_kind,
 )
@@ -56,7 +70,11 @@ __all__ = [
     "DecisionRefused",
     "answer",
     "attach_findings",
+    "attach_refutation",
     "attach_review",
+    "bound",
+    "part_source_problems",
+    "passage_book",
     "challenge",
     "challenge_id",
     "grounded",
@@ -68,6 +86,7 @@ __all__ = [
     "review_view",
     "overrule",
     "record",
+    "record_review",
     "status_for",
 ]
 
@@ -90,12 +109,114 @@ class DecisionRefused(ValueError):
     """A record that may not overrule the one in force; nothing was written."""
 
 
-def grounded(refs: Sequence[str], records: Sequence[Decision] = ()) -> bool:
-    """Whether ``refs`` hold a ground code can check: a passage of a file the stage read
-    (``GROUNDS``), or the id of a record of the researcher among ``records`` (an earlier
-    answer)."""
+#: The kinds whose subject is one column, so a passage cited by a record of them speaks of it.
+COLUMN_KINDS = frozenset(
+    {COLUMN_TIME, COLUMN_MEANING, COLUMN_UNIT, COLUMN_TYPE, COLUMN_MEASURE, COLUMN_ROLE}
+)
+
+
+def passage_book(records: Sequence[Decision]) -> dict[str, set[str]]:
+    """Each passage ref (``GROUNDS``) the records cite, with the columns it is bound to: the
+    subject of each column record that cites it. The dataset stage writes such a record only for
+    a passage that names its column (``documents.claim_of``)."""
+    book: dict[str, set[str]] = {}
+    for r in records:
+        if r.kind not in COLUMN_KINDS or r.status == "overruled":
+            continue
+        for ref in r.evidence_refs:
+            if ref.startswith(GROUNDS):
+                book.setdefault(ref, set()).add(r.subject)
+    return book
+
+
+def bound(ref: str, columns: Collection[str], records: Sequence[Decision]) -> bool:
+    """Whether the passage ``ref`` is bound to one of ``columns`` (``passage_book``)."""
+    return bool(passage_book(records).get(ref, set()) & set(columns))
+
+
+def _columns_of(kind: str, subject: str, value: Any) -> set[str]:
+    """The columns a premise speaks of: a column's own; a role's third column; an adjustment
+    set's columns."""
+    if kind == COVARIATE_ROLE:
+        return {subject.rpartition(":")[2]}
+    if kind == ADJUSTMENT_SET:
+        return {str(c) for c in value or []}
+    return {subject}
+
+
+def grounded(
+    refs: Sequence[str],
+    records: Sequence[Decision] = (),
+    *,
+    kind: str = "",
+    subject: str = "",
+    value: Any = None,
+    time_reading: TimeReading | None = None,
+) -> bool:
+    """Whether ``refs`` hold a ground code can check for a record of ``kind`` on ``subject``: the
+    id of a record of the researcher among ``records`` (an earlier answer), or a passage of a file
+    the stage read (``GROUNDS``) that is bound to the column the record speaks of (``bound``).
+    A passage grounds an order (``column_time``) only when an independent reading of it gives the
+    same tier (``time_reading``). Without a ``kind`` a passage is a ground by its prefix alone."""
     answers = {r.id for r in records if r.by == "researcher"}
-    return any(ref.startswith(GROUNDS) or ref in answers for ref in refs)
+    if any(ref in answers for ref in refs):
+        return True
+    passages = [ref for ref in refs if ref.startswith(GROUNDS)]
+    if not kind or not passages:
+        return bool(passages)
+    if kind == COLUMN_TIME:
+        return (
+            time_reading is not None
+            and time_reading.agrees
+            and time_reading.tier == value
+            and time_reading.ref in passages
+        )
+    columns = _columns_of(kind, subject, value)
+    return any(bound(ref, columns, records) for ref in passages)
+
+
+def part_source_problems(
+    parts: RoleParts, known: Collection[str], records: Sequence[Decision], columns: Collection[str]
+) -> list[str]:
+    """The parts of a role known from a source the stage does not hold (``known``), or from a
+    passage bound to none of ``columns`` (the third column and the pair it speaks of)."""
+    problems = []
+    for key in ROLE_PARTS:
+        source = getattr(parts, key).source
+        if not source:
+            continue
+        if source not in known:
+            problems.append(
+                f"{key} is known from {source!r}, which is no card or passage the stage holds; "
+                "cite one, or leave the source empty when you assume it"
+            )
+        elif source.startswith(GROUNDS) and not bound(source, columns, records):
+            problems.append(
+                f"{key} is known from {source!r}, a passage that speaks of none of "
+                f"{', '.join(sorted(columns))}; cite the passage of the column or of the pair, "
+                "or leave the source empty when you assume it"
+            )
+    return problems
+
+
+def attach_refutation(
+    records: Sequence[Decision], record_id: str, refutation: Refutation
+) -> list[Decision]:
+    """``records`` with ``refutation`` beside the record ``record_id``, its status unchanged; one
+    of the same id replaces the earlier one."""
+    return [
+        r.model_copy(
+            update={
+                "refutations": [
+                    *(f for f in r.refutations if f.id != refutation.id),
+                    refutation,
+                ]
+            }
+        )
+        if r.id == record_id
+        else r
+        for r in records
+    ]
 
 
 def status_for(
@@ -174,11 +295,14 @@ def record(
     at: str | None = None,
     parts: RoleParts | None = None,
     readings: Sequence[RoleReading] = (),
+    refutations: Sequence[Refutation] = (),
+    time_reading: TimeReading | None = None,
 ) -> tuple[list[Decision], Decision]:
     """``records`` with a new decision, and the record in force for its subject afterwards.
     ``derived`` and ``guess`` set its status (``status_for``); ``parts`` and ``readings`` are the
-    reasoning of a ``covariate_role``. Raises ``DecisionRefused`` when it may not overrule the
-    record in force."""
+    reasoning of a ``covariate_role``, ``refutations`` what the exploration rows say of it, and
+    ``time_reading`` the independent reading of the passage an order cites. Raises
+    ``DecisionRefused`` when it may not overrule the record in force."""
     found = list(records)
     current = in_force(found, kind, subject)
     n = len(of_kind(found, kind, subject)) + 1
@@ -196,7 +320,14 @@ def record(
             derived=derived,
             guess=guess,
             premise=kind in PREMISE_KINDS,
-            ground=grounded(evidence_refs, found),
+            ground=grounded(
+                evidence_refs,
+                found,
+                kind=kind,
+                subject=subject,
+                value=value,
+                time_reading=time_reading,
+            ),
         ),
         stage=stage,
         # the day, as a confirmation keeps it: the list holds the order, and two runs of the same
@@ -204,6 +335,8 @@ def record(
         at=at or datetime.now(UTC).date().isoformat(),
         parts=parts,
         readings=list(readings),
+        refutations=list(refutations),
+        time_reading=time_reading,
     )
     if current is not None and current.value == value:
         same = (
@@ -213,6 +346,8 @@ def record(
             current.evidence_refs,
             current.parts,
             current.readings,
+            current.refutations,
+            current.time_reading,
         )
         if _rank(new) < _rank(current) or same == (
             new.by,
@@ -221,6 +356,8 @@ def record(
             new.evidence_refs,
             new.parts,
             new.readings,
+            new.refutations,
+            new.time_reading,
         ):
             return found, current  # it adds nothing to the record in force
         return [*found, new], new
@@ -280,6 +417,54 @@ def attach_review(ws: Workspace, findings: Iterable[Any], stage: str) -> list[st
     if attached:
         ws.put(OBJECT, [r.model_dump(mode="json") for r in held], Actor.code)
     return attached
+
+
+def record_review(ws: Workspace, review: Any, stage: str) -> list[str]:
+    """Write each confirmed finding of the stage's review that names none of the stage's records
+    as a ``REVIEW_FINDING`` record, so the hand-off carries it to every later stage, with what was
+    done about it: ``open`` when the review carried it as a known risk, ``repaired`` for a
+    blocking finding the review closed, else ``not_recorded``. A finding already written is not
+    written again. The subjects written; nothing for a stage that keeps no records."""
+    stored = ws.get(OBJECT)
+    if not stored or not isinstance(review, dict):
+        return []
+    held = [Decision.model_validate(r) for r in stored]
+    ids = {r.id for r in held if r.status != "overruled"}
+    risks = {(r.get("anchor"), r.get("evidence")) for r in review.get("known_risks") or []}
+    written: list[str] = []
+    for raw in review.get("findings") or []:
+        f = raw if isinstance(raw, dict) else raw.model_dump(mode="json")
+        said = f"{f.get('anchor', '')} {f.get('evidence', '')}"
+        if f.get("verification") != "confirmed" or any(
+            re.search(re.escape(i) + r"(?!\d)", said) for i in ids
+        ):
+            continue
+        key = (f.get("anchor"), f.get("evidence"))
+        subject = challenge_id(stage, str(key[0]), str(key[1]))
+        if in_force(held, REVIEW_FINDING, subject) is not None:
+            continue
+        outcome = (
+            "open" if key in risks else "repaired" if f.get("severity") == "blocking" else ""
+        ) or "not_recorded"
+        held, _ = record(
+            held,
+            kind=REVIEW_FINDING,
+            subject=subject,
+            value={
+                "severity": str(f.get("severity") or ""),
+                "issue": str(f.get("failure_scenario") or f.get("evidence") or ""),
+                "target": str(key[0] or ""),
+                "outcome": outcome,
+            },
+            by="code",
+            stage=stage,
+            reason="a confirmed finding of the stage's review that names no record",
+            derived=True,
+        )
+        written.append(subject)
+    if written:
+        ws.put(OBJECT, [r.model_dump(mode="json") for r in held], Actor.code)
+    return written
 
 
 def attach_findings(

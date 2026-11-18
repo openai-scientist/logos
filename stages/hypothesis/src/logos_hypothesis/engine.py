@@ -49,6 +49,7 @@ from logos_hypothesis import (
     exploration,
     inquiry,
     names,
+    refutation,
     snapshot_view,
 )
 from logos_hypothesis.ask_again import ASK_AGAIN, ask_again_tools
@@ -170,7 +171,7 @@ researcher picks. The question is the object "question", never a proposal.
 
 When the object "earlier_results" exists, the researcher's earlier runs on this file tested
 claims, and their results are unsealed. Read it before you propose. Decide what this run does
-with each claim and say why: replicate it (its result is unsettled, weak, or named replicate as
+with each claim: replicate it (its result is unsettled, weak, or named replicate as
 its next step), sharpen it (a subgroup, a mechanism, a rival the earlier run left open), or ask a
 new question. Do not propose an earlier claim again only because the review finds it again. A
 claim chosen now is chosen after those results were seen on the same rows, so the design stage
@@ -221,14 +222,15 @@ the evidence against a direction is stronger than the evidence for it, and say w
   people it names (its requirement and levels) in the question's words, not a wider group. When
   the claim will speak for other rows (the row is not confirmed, or names no level, so the design
   runs every row), say so in the population and why. Never widen it silently.
-- Argue the confounders from the cards or a third column. They state what the claim assumes
-  away, and the design stage's reviewers read them. You do not choose the covariates. State the
-  role of each one in its parts: can the exposure change it, can the outcome change it, can it
-  change the exposure, can it change the outcome, and when is it fixed relative to the exposure.
-  Answer each from how the column is made and when it is recorded, with the card or passage you
-  read it from, or say you assume it; cannot_tell is a valid answer. Code derives the role from
-  the parts, and a second reading that never sees yours states the same parts: where the two
-  give two roles, the finding asks the researcher. A column the exposure or the outcome can
+- Argue a third variable from the cards or a third column only when you can state its parts; none
+  is required, and the rivals hold the cause no column measures. What you name states what the
+  claim assumes away, and the design stage's reviewers read it. You do not choose the covariates.
+  State the role of each one in its parts: can the exposure change it, can the outcome change it,
+  can it change the exposure, can it change the outcome, and when is it fixed relative to the
+  exposure. Answer each from how the column is made and when it is recorded, with the card or
+  passage you read it from, or say you assume it; cannot_tell is a valid answer. Code derives the
+  role from the parts, and a second reading that never sees yours states the same parts: where
+  the two give two roles, the finding asks the researcher. A column the exposure or the outcome can
   change is a mediator or a collider, never a common cause, however the estimate moves with it.
 - A causal claim on observational data is an effect under stated assumptions: state them.
 
@@ -512,6 +514,7 @@ ACTIONS = {
         SELECT_GAPS,
         RECORD_GAPS,
         ASK_AGAIN,
+        refutation.TEST_IMPLICATION,
     )
 }
 
@@ -570,6 +573,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
             *gap_tools(),
             *ask_again_tools(),
             *hypothesis_tools(literature),
+            *refutation.tools(),
         ],
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
@@ -593,8 +597,16 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         review_object=OBJECT,
         agent_views={
             "snapshot": snapshot_view.agent_view,
-            EXPLORATION_SCANS: exploration.agent_view,
-            adjustment_evidence.OBJECT: adjustment_evidence.agent_view,
+            # each served exploration estimate of a pair is logged (``ledger.exploration_seen``)
+            EXPLORATION_SCANS: exploration.served(
+                EXPLORATION_SCANS, exploration.agent_view, exploration.scan_pairs
+            ),
+            adjustment_evidence.OBJECT: exploration.served(
+                adjustment_evidence.OBJECT,
+                adjustment_evidence.agent_view,
+                adjustment_evidence.pairs_shown,
+            ),
+            refutation.OBJECT: refutation.agent_view,
             OBJECT: hypotheses_view,
             SELECTED_GAPS: selected_gaps_view,
             earlier.EARLIER: earlier.agent_view,

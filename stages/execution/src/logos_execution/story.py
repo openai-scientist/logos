@@ -1,5 +1,5 @@
-"""The story of the stage: the verdict of each hypothesis with its estimate, its grade, the
-certainty word of the grade, the reasons for the grade and its notes, the certainty cell, the
+"""The story of the stage: the verdict of each hypothesis with its estimate, its grade, its
+computation, the limits that bear on its claim and the notes that do not, the certainty cell, the
 numbers of every other specification of each hypothesis and the margin its plan set, Table 1 and
 the candidates with their tier. Code builds it from the objects the judging steps saved.
 Before the unseal there is no verdict and no estimate in the workspace, so the story then holds
@@ -11,7 +11,6 @@ import re
 from typing import Any
 
 from logos_contract.artifacts import StageStory, Validity
-from logos_contract.artifacts.evidence import CERTAINTY_OF_GRADE
 from logos_engine.harness import StoryBuilder, Workspace
 
 from logos_execution import handoff
@@ -45,20 +44,21 @@ def _verdict(b: StoryBuilder, verdict: dict[str, Any], grade: dict[str, Any], re
     b.fact(f"{p}.verdict", verdict["verdict"], source)
     if cell := verdict.get("certainty_cell"):
         b.fact(f"{p}.certainty_cell", cell, source)
-    if grade:
-        b.fact(f"{p}.certainty", CERTAINTY_OF_GRADE[grade["grade"]], source)
     if estimate := result.get("estimate"):
         for field in _ESTIMATE_FIELDS:
             b.fact(f"{p}.{field}", estimate.get(field), source)
     if grade:
         b.fact(f"{p}.grade", grade["grade"], source)
-        b.fact(f"{p}.points", grade["points"], source, unit="points")
+        if computation := grade.get("computation"):
+            b.fact(f"{p}.computation", computation, source)
         for i, reason in enumerate(grade["reasons"]):
             mark = b.fact(f"{p}.grade_reason.r{i}", reason, source)
-            b.limitation(_kind(reason), f"The grade of {name} lost a point: {mark}", source)
+            b.limitation(
+                _kind(reason), f"A limit that bears on the claim of {name}: {mark}", source
+            )
         for i, note in enumerate(grade.get("notes") or []):
             mark = b.fact(f"{p}.grade_note.n{i}", note, source)
-            b.limitation(_kind(note), f"A limit of {name} that costs no point: {mark}", source)
+            b.limitation(_kind(note), f"A limit of {name} that leaves its claim: {mark}", source)
 
 
 #: Parts of a result that are not numbers a reader quotes: the second computation repeats the

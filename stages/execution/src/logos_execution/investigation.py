@@ -31,6 +31,7 @@ from typing import Any
 
 from logos_contract import JobRequest
 from logos_contract.artifacts import IndexedExperiment, RowFilter
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import AnalysisPlan
 from logos_contract.jobs import TableAsk, TableCall
 from logos_engine import EnvelopeRefused, RunContext
@@ -365,8 +366,11 @@ def amended_program(
     exposure = main.exposure[0]
     if not is_numeric(rows[column]):
         raise ValueError(f"{column} is not numeric; only a numeric covariate is trimmed")
-    if is_numeric(rows[exposure]) and numbers_of(rows[exposure]).nunique() > 2:
-        raise ValueError(f"the exposure {exposure} has no arms to overlap")
+    measure = next(
+        (d.get("measure") for d in snapshot_of(ws).dictionary if d.get("column") == exposure), None
+    )
+    if measure in NUMERIC_MEASURES and is_numeric(rows[exposure]):
+        raise ValueError(f"the exposure {exposure} is read as a number and has no arms to overlap")
     ranges = numbers_of(rows[column]).groupby(rows[exposure]).agg(["min", "max"]).dropna()
     if len(ranges) < 2:
         raise ValueError(f"fewer than two exposure arms hold {column}")

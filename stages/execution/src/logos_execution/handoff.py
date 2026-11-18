@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from logos_analysis.finding import build_findings
+from logos_analysis.finding import build_findings, live_step
 from logos_contract.artifacts.evidence import claim_key
 from logos_contract.artifacts.experiment_result import Interpretation
 from logos_contract.handoff import (
@@ -22,7 +22,7 @@ from logos_contract.handoff import (
     content_hash,
 )
 from logos_contract.handoff_decisions import CLAIM, NEXT_STEP, Decision, in_force
-from logos_contract.handoff_finding import FindingReview
+from logos_contract.handoff_finding import FindingReview, ResearchFinding
 from logos_engine.decisions import DecisionRefused, attach_findings, record
 from logos_engine.harness import Workspace
 from logos_engine.harness.spec import REVIEW
@@ -199,7 +199,8 @@ def _grade_of(card: dict[str, Any], estimate: Any) -> dict[str, Any]:
         if estimate is None
         else ("supported" if card.get("tier") in _FRESH else "inconclusive")
     )
-    return grade(name, [], True, True)
+    # a candidate's test is one computation; no second path checks it
+    return grade(name, "computed once", [], True, True)
 
 
 def cards_of(ws: Workspace) -> list[dict[str, Any]]:
@@ -335,13 +336,74 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         records=records,
         question=(case.get("problem") or {}).get("text") or None,
     )
-    return bundle.model_copy(update={"decisions": records, "findings": findings})
+    verdicts, step = settled_steps(bundle.verdicts, findings, plan.hypotheses)
+    records = step_records(records, findings)
+    return bundle.model_copy(
+        update={
+            "decisions": records,
+            "findings": findings,
+            "verdicts": verdicts,
+            "next_step": step,
+        }
+    )
+
+
+def settled_steps(
+    verdicts: Sequence[Mapping[str, Any]],
+    findings: Sequence[ResearchFinding],
+    hypotheses: Sequence[Mapping[str, Any]],
+) -> tuple[list[dict[str, Any]], NextStepKind | None]:
+    """The verdicts with the next step of each main verdict read from its finding (``settles``,
+    derived from the finding's dimensions) and every other verdict's mapped to a step an action
+    follows (``live_step``), and the bundle's step: the primary hypothesis's. One story: the
+    verdict, the bundle and the finding name the same step."""
+    by_id = {f.hypothesis_id: f for f in findings}
+    mains = {h["program"]["experiment_id"]: h["id"] for h in hypotheses}
+    found = []
+    for verdict in verdicts:
+        entry = {k: v for k, v in verdict.items() if k not in ("next_step", "next_step_note")}
+        finding = by_id.get(mains.get(verdict["experiment_id"], ""))
+        if finding is not None:
+            step = finding.next_step
+            note = finding.settles.why if finding.settles else ""
+        else:
+            step, note = live_step(verdict.get("next_step")), ""
+        if step:
+            entry["next_step"] = step
+        if note:
+            entry["next_step_note"] = note
+        found.append(entry)
+    primary = next(
+        (
+            v
+            for v in found
+            if v["experiment_id"] in mains and v.get("gate") == "primary" and v.get("next_step")
+        ),
+        None,
+    )
+    return found, NextStepKind(primary["next_step"]) if primary else None
+
+
+def step_records(records: list[Decision], findings: Sequence[ResearchFinding]) -> list[Decision]:
+    """``records`` with code's ``NEXT_STEP`` record of each finding that has a step to settle."""
+    for finding in findings:
+        if finding.settles is not None and finding.next_step:
+            records = _write(
+                records,
+                kind=NEXT_STEP,
+                subject=finding.hypothesis_id,
+                value=finding.next_step,
+                reason=f"{finding.settles.subject}: {finding.settles.why}",
+                by="code",
+                derived=True,
+            )
+    return records
 
 
 def bundle_records(upstream: Sequence[Decision], bundle: EvidenceBundle) -> list[Decision]:
-    """The plan's records, then the stage's own: the claim and the next step code read from the
-    locked rule for each main hypothesis, then the researcher's acceptance of a claim. A write the
-    record in force refuses leaves that record as it is."""
+    """The plan's records, then the stage's own: the claim code read from the locked rule for
+    each main hypothesis, then the researcher's acceptance of a claim. A write the record in
+    force refuses leaves that record as it is. The next step is the finding's (``step_records``)."""
     records = list(upstream)
     writes = []
     for verdict in bundle.verdicts:
@@ -351,9 +413,6 @@ def bundle_records(upstream: Sequence[Decision], bundle: EvidenceBundle) -> list
         hid = verdict["hypothesis_id"]
         rule = f"the locked rule {assessment.get('rule_id')}: {assessment.get('reason')}"
         writes.append(dict(kind=CLAIM, subject=hid, value=assessment["value"], reason=rule))
-        if verdict.get("next_step"):
-            why = verdict.get("next_step_note") or "the step of the verdict's table row"
-            writes.append(dict(kind=NEXT_STEP, subject=hid, value=verdict["next_step"], reason=why))
     for kind in writes:
         records = _write(records, by="code", derived=True, **kind)
     for accepted in bundle.claim_acceptances:

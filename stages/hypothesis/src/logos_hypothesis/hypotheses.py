@@ -10,13 +10,13 @@ cards or the dictionary do not back."""
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.evidence import claim_key, pair_key
 from logos_contract.artifacts.hypothesis import Construct, HypothesisVariables
-from logos_contract.handoff import ContributionType, HypothesisBasis, MapLabel, RivalKind, Stakes
+from logos_contract.handoff import ContributionType, HypothesisBasis, MapLabel, Stakes
 from logos_contract.handoff_dataset import Timeline
 from logos_contract.handoff_decisions import RoleParts, missing_parts
 from logos_engine import Finish, Tool, run_call
@@ -138,7 +138,7 @@ class ProposeArgs(BaseModel):
         "direction. No analysis steps, data audits or split plans; the estimand and the "
         "falsification hold those."
     )
-    claim_type: Literal["association", "causal", "prediction"]
+    claim_type: Literal["association", "causal"]
     # basis data is written by code when the proposal names a candidate of the scan (scan_rank),
     # so a tool call cannot claim it any other way
     basis: Literal[HypothesisBasis.gap, HypothesisBasis.question, HypothesisBasis.theory] = Field(
@@ -172,18 +172,10 @@ class ProposeArgs(BaseModel):
         description="Why the prediction points this way, in one sentence: the cards, the "
         "mechanism or what the question states.",
     )
-    aim: Literal["new", "replicate", "sharpen"] = Field(
-        default="new",
-        description="replicate: test a claim an earlier run tested again; sharpen: narrow it (a "
-        "subgroup, a mechanism, a rival left open); new: any other claim.",
-    )
-    aim_reason: str = Field(
-        default="", description="Why this aim, in one sentence, when it is replicate or sharpen."
-    )
     confounders: list[Confounder] = Field(
         default_factory=list,
-        description="Each third variable you argue for the pair: a common cause, a mediator or a "
-        "collider, each with its reason.",
+        description="Each third variable you can argue for the pair from the cards or a column, "
+        "each with its parts. None is required; name only one whose parts you can state.",
     )
     constructs: list[Construct] = Field(default_factory=list)
     scan_rank: int | None = Field(
@@ -669,11 +661,14 @@ def _confounder_problems(
     return []
 
 
-def parts_problems(ws: Workspace, confounders: list[Confounder]) -> list[str]:
+def parts_problems(
+    ws: Workspace, confounders: list[Confounder], pair: Sequence[str] = ()
+) -> list[str]:
     """Why the role of a third column the agent names is not argued in its parts: a column whose
-    role comes without its parts, or a part known from a source the stage never read. What the
-    parts say is the agent's: this checks the shape of the argument, never its content. A
-    confounder only cards name, with no column, needs no parts."""
+    role comes without its parts, or a part known from a source the stage never read or from a
+    passage that speaks of neither the column nor the ``pair``. What the parts say is the
+    agent's: this checks the shape of the argument, never its content. A confounder only cards
+    name, with no column, needs no parts."""
     problems = []
     for c in confounders:
         if c.parts is None and c.column is None:
@@ -684,35 +679,11 @@ def parts_problems(ws: Workspace, confounders: list[Confounder]) -> list[str]:
                 f"confounder {c.name!r} gives its role as a bare word: state its parts ({missing})"
             )
             continue
-        problems += [f"confounder {c.name!r}: {why}" for why in ledger.source_problems(ws, c.parts)]
+        problems += [
+            f"confounder {c.name!r}: {why}"
+            for why in ledger.source_problems(ws, c.parts, [c.column or "", *pair])
+        ]
     return problems
-
-
-def rival_confounders(
-    ws: Workspace,
-    h: dict[str, Any],
-    cell: MapCell | None,
-    cards: set[str],
-    dictionary: dict[str, dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """The rivals of kind confounder that code wrote for ``h`` and that stand as a named confounder
-    would: one of their columns passes ``rivals.adjustable``, or their cards are stored cards of
-    the cell. The check of the confounders reads them too, so the selection
-    never says one is missing beside a rival that names a third variable."""
-    record = (ws.get(rivals.RIVALS) or {}).get(h.get("id")) or {}
-
-    def stands(rival: dict[str, Any]) -> bool:
-        name, cited = rival.get("statement", ""), rival.get("card_ids") or []
-        named = [{"name": name, "card_ids": [], "column": c} for c in rival.get("columns") or []]
-        if cited:
-            named.append({"name": name, "card_ids": cited, "column": None})
-        return any(not _confounder_problems(c, h, cell, cards, dictionary) for c in named)
-
-    return [
-        r
-        for r in record.get("rivals") or []
-        if r["kind"] == RivalKind.confounder.value and stands(r)
-    ]
 
 
 def _outside_concept(h: dict[str, Any], ws: Workspace) -> list[str]:
@@ -770,14 +741,6 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
             problems.append(
                 f"the cell {cell.exposure} x {cell.outcome} is not testable with the dataset"
             )
-    if not h["confounders"] and not rival_confounders(ws, h, cell, cards, dictionary):
-        problems.append(
-            "a causal claim holds only as an effect under stated assumptions: name at least one "
-            "confounder, a cause of both exposure and outcome that the claim assumes away or "
-            "adjusts for"
-            if h["claim_type"] == "causal"
-            else "name at least one confounder"
-        )
     for confounder in h["confounders"]:
         problems += _confounder_problems(confounder, h, cell, cards, dictionary)
     empty = [k for k, v in h["draft_estimand"].items() if not str(v).strip()]
@@ -1030,8 +993,6 @@ def _draft(
         "draft_estimand": args.draft_estimand.model_dump(mode="json"),
         "prediction": args.prediction,
         "direction_reason": args.direction_reason.strip(),
-        "aim": args.aim,
-        "aim_reason": args.aim_reason.strip(),
         "falsify": falsification(
             args.prediction,
             args.variables.exposure or [args.exposure],
@@ -1076,7 +1037,8 @@ def _draft(
     }
     if problems := hypothesis_problems(stored, ws):
         return {"error": "; ".join(problems)}
-    if not user and (problems := parts_problems(ws, args.confounders)):
+    pair = [*stored["variables"]["exposure"], *stored["variables"]["outcome"]]
+    if not user and (problems := parts_problems(ws, args.confounders, pair)):
         return {"error": "; ".join(problems)}
     if refusal := _column_risks(ws, stored, user):
         return {"error": refusal}

@@ -29,6 +29,8 @@ __all__ = [
     "ADJUSTMENT_SET",
     "ANSWER_SELECTED",
     "AUTHORITY",
+    "EXPLORATION_SEEN",
+    "REVIEW_FINDING",
     "CLAIM",
     "EXPOSURE_FORM",
     "FAMILY",
@@ -47,6 +49,14 @@ __all__ = [
     "ROLE_PARTS",
     "Challenge",
     "Decision",
+    "IMPLICATIONS",
+    "IMPLICATION_ASSUMES",
+    "IMPLICATION_OF_ROLE",
+    "ImplicationTest",
+    "RELATED_GIVEN_PAIR",
+    "Refutation",
+    "TimeReading",
+    "implication_of",
     "RolePart",
     "RoleParts",
     "RoleReading",
@@ -126,9 +136,17 @@ NEXT_STEP = "next_step"
 #: Which locked answer of a conditional claim the researcher selected, with the order of the
 #: columns it rests on: ``{"experiment_id", "columns", "order"}``.
 ANSWER_SELECTED = "answer_selected"
+#: Which objects holding exploration estimates of a hypothesis's pair the agent had been served
+#: before it formed the hypothesis, written by code (a sorted list; empty when none); the subject
+#: is the hypothesis id.
+EXPLORATION_SEEN = "exploration_seen"
+#: A confirmed finding of a stage's review that names no record, written by code with what was
+#: done about it: ``{"severity", "issue", "target", "outcome"}``; the subject is its challenge id.
+REVIEW_FINDING = "review_finding"
 
 #: The values of a ``covariate_role``. ``cannot_tell``: the parts stated leave the role open.
-#: ``contested``: two independent readings of the parts give two roles (``Decision.readings``).
+#: ``contested``: two independent readings of the parts give two roles (``Decision.readings``), or
+#: the exploration rows do not fit what the parts imply (``Decision.refutations``).
 COVARIATE_ROLES = (
     "common_cause",
     "mediator",
@@ -299,6 +317,109 @@ def differing_parts(first: RoleParts, second: RoleParts) -> list[str]:
     return [k for k in ROLE_PARTS if getattr(first, k).answer != getattr(second, k).answer]
 
 
+#: What a role stated in parts implies on the table, for a third column W and an anchor A (a
+#: column the records place before the exposure that is related to the outcome given the
+#: exposure): ``related_given_pair``, W changes the outcome and neither the exposure nor the
+#: outcome changes it, so W and A, two causes of the outcome, are related given the exposure and
+#: the outcome, their common effect. The converse (a column that changes neither end is
+#: unrelated to A given the two) is no implication code tests: it fails whenever an early cause
+#: of the column is related to an anchor, as early columns usually are.
+RELATED_GIVEN_PAIR = "related_given_pair"
+IMPLICATIONS = (RELATED_GIVEN_PAIR,)
+#: What each implication assumes beyond the parts, said with every test of it.
+IMPLICATION_ASSUMES = {
+    RELATED_GIVEN_PAIR: (
+        "the anchor is fixed before the exposure as its record says and changes the outcome; "
+        "the column and the anchor do not change each other and are unrelated given the "
+        "exposure, which sets the size of the relation the role implies; their two effects on "
+        "the outcome "
+        "do not cancel, and a fit of up to third powers of the exposure and the outcome "
+        "captures how they act; a weak effect on the outcome may not show on the exploration "
+        "rows"
+    ),
+}
+#: The implication of a role given as a bare word (a researcher's confounder, an older record).
+IMPLICATION_OF_ROLE = {"common_cause": RELATED_GIVEN_PAIR}
+
+
+def implication_of(parts: RoleParts) -> str | None:
+    """The implication on the table (``IMPLICATIONS``) of the parts of a third column, with the
+    time part applied as in ``role_of``; None when the parts imply none (it does not change the
+    outcome, the exposure or the outcome changes it, a part left ``cannot_tell`` decides it, or
+    the parts contradict the time)."""
+    answers = {key: getattr(parts, key).answer for key in ROLE_PARTS[:4]}
+    by_time = {
+        "before": ["exposure_changes_it", "outcome_changes_it"],
+        "after": ["it_changes_exposure"],
+    }.get(parts.fixed.answer, [])
+    for key in by_time:
+        if answers[key] == "yes":
+            return None
+        answers[key] = "no"
+    if answers["it_changes_outcome"] == "yes" and (
+        answers["exposure_changes_it"] == answers["outcome_changes_it"] == "no"
+    ):
+        return RELATED_GIVEN_PAIR
+    return None
+
+
+class ImplicationTest(ContractModel):
+    """One computed test of an implication with one anchor, on the exploration rows: the F test
+    of the column added to a least-squares fit on the given columns (``partial_association``)."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    anchor: str
+    rows: int
+    partial_r2: float
+    statistic: float
+    df: int
+    df_resid: int
+    p_value: float
+    #: The partial R squared the role implies for this test, and the test's power against it.
+    implied_r2: float | None = None
+    power: float | None = None
+
+
+class Refutation(ContractModel):
+    """What the exploration rows say of one implication of a record (``IMPLICATIONS``): ``fits``
+    is False when the rows do not fit it, True when they do (which confirms nothing), None when
+    it could not be tested (no anchor, or the read failed) or the test was not informative (too
+    little power to see the relation the role implies); ``words`` says which, with the numbers
+    and ``assumes``."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    id: str = Field(min_length=1)
+    #: One of ``IMPLICATIONS``, derived by code; or ``chosen_related`` / ``chosen_unrelated``,
+    #: a test an agent chose, which shows beside the record and contests nothing.
+    implication: str = Field(min_length=1)
+    column: str
+    given: list[str] = Field(default_factory=list)
+    fits: bool | None = None
+    tests: list[ImplicationTest] = Field(default_factory=list)
+    #: The level a p value is read at, after Holm's adjustment over the anchors.
+    level: float
+    #: The power a test needs against the relation the role implies before seeing no relation
+    #: counts against the role.
+    power: float | None = None
+    assumes: str = ""
+    words: str = ""
+    #: The stage that computed it.
+    stage: str = Field(min_length=1)
+
+
+class TimeReading(ContractModel):
+    """An independent reading of the passage an agent's ``column_time`` cites: the tier the
+    passage alone gives the column, read by a second model that saw the passage, the column's
+    name and the exposure's passage, never the agent's tier or reason. The agent's tier stands on
+    the passage only when the two agree (``agrees``); both stay on the record either way."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    ref: str = Field(min_length=1)
+    tier: Literal["before", "concurrent", "after", "unknown"]
+    sentence: str = ""
+    agrees: bool
+
+
 def missing_parts(given: Any) -> list[str]:
     """The parts a stated role lacks: every part of ``ROLE_PARTS`` absent from ``given`` (a dict
     of parts, or None for a role given as a bare word)."""
@@ -331,6 +452,12 @@ class Decision(ContractModel):
     readings: list[RoleReading] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: Confirmed review findings about this record and how the deciding agent answered each.
     challenges: list[Challenge] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: What the exploration rows say of what the record implies, when they do not fit it: on a
+    #: ``contested`` role the reason it is contested; on a researcher's record, beside it, for
+    #: the researcher to weigh. It changes no status by itself.
+    refutations: list[Refutation] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: For an agent's ``column_time`` citing a passage: the independent reading of that passage.
+    time_reading: TimeReading | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _honest(self) -> Self:

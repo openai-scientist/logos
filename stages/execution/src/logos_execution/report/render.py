@@ -328,7 +328,8 @@ def _hypothesis_lines(
         f"- Statement: {verdict['statement']}",
         *([f"- Verdict level: {note}"] if (note := verdict_level_note(verdict)) else []),
         f"- Gate: {verdict['gate']}. {verdict['reason']}",
-        f"- Grade: {grade['grade']} (points: {fmt(grade['points'])})",
+        f"- Grade: {grade['grade']} (computation: {fmt(grade.get('computation'))}; "
+        f"limits that bear on the claim: {len(grade['reasons'])})",
         *_layer_lines(verdict),
         "",
     ]
@@ -364,10 +365,10 @@ def _hypothesis_lines(
     ]
     if allowed:
         lines.append(
-            f"- reported, no point lost: {fmt(allowed)} (the interval uses robust standard "
+            f"- reported, bears on no claim: {fmt(allowed)} (the interval uses robust standard "
             "errors, which allow for unequal variance)"
         )
-    lines += ["", "Points lost:"]
+    lines += ["", "Limits that bear on the claim:"]
     lines += [f"- {reason}" for reason in grade["reasons"]] or ["- none"]
     if verdict.get("unresolved"):
         lines += ["", f"Unresolved references in the statement: {fmt(verdict['unresolved'])}"]

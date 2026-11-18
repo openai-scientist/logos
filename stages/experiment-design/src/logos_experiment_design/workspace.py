@@ -24,7 +24,7 @@ from logos_experiment_design.settings import ExperimentDesignSettings
 #: The workspace object that holds the researcher's reply to the timing question.
 TIMING = "timing"
 
-CLAIM_TYPES = ("causal", "association", "prediction")
+CLAIM_TYPES = ("causal", "association")
 DIRECTIONS = ("> 0", "< 0", "!= 0", "≈ 0")
 LABELS = ("confirmatory", "exploratory")
 #: The fields of the protocol of each claim type; a causal claim emulates a target trial.
@@ -40,7 +40,6 @@ PROTOCOL_FIELDS: dict[str, tuple[str, ...]] = {
         "assumptions",
     ),
     "association": ("population", "variables", "summary"),
-    "prediction": ("population", "predictors", "outcome", "performance"),
 }
 LIMIT_FIELDS = (
     "alpha",
@@ -345,6 +344,7 @@ READABLE = (
     "carried_answers", "family_menu", "first_answers", "lock_reminded", "teach_back",
     "tried_designs", "workbench",
     "workbench_gaps", "population_choices", "negative_control_choices", "fork_choices",
+    "implication_tests",
 )  # fmt: skip
 
 

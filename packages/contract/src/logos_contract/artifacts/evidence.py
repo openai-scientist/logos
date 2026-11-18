@@ -15,7 +15,6 @@ from .experiment_design import AnalysisFamily
 
 __all__ = [
     "CERTAINTY",
-    "CERTAINTY_OF_GRADE",
     "EVIDENCE_RECORDS",
     "Attempt",
     "EvidenceRecord",
@@ -33,8 +32,6 @@ Grade = Literal["A", "B", "C", "D"]
 #: The certainty of evidence in the four words of GRADE, from the most to the least certain. Every
 #: stage that rates certainty uses these words.
 CERTAINTY = ("high", "moderate", "low", "very_low")
-#: The certainty word of each grade letter of a result.
-CERTAINTY_OF_GRADE: dict[str, str] = {"A": "high", "B": "moderate", "C": "low", "D": "very_low"}
 Suggestion = Literal["rerun", "refine", "pivot", "underpowered", "proceed"]
 
 
@@ -169,10 +166,11 @@ class EvidenceRecord(ContractModel):
     # is not a main program loses the exploratory point; under ``grade/5`` a comparison set costs
     # a point only when its interval places the effect elsewhere against the margin; under
     # ``grade/6`` so does the scale the researcher stated a converted margin in
-    # (``scales_disagree``)
-    grade_rule: Literal["grade/1", "grade/2", "grade/3", "grade/4", "grade/5", "grade/6"] = (
-        "grade/1"
-    )
+    # (``scales_disagree``); under ``grade/7`` no weakness costs a point: the letter is read from
+    # the computation and whether any limit bears on the claim (``grade_reasons`` lists them)
+    grade_rule: Literal[
+        "grade/1", "grade/2", "grade/3", "grade/4", "grade/5", "grade/6", "grade/7"
+    ] = "grade/1"
     grade_reasons: list[str] = []
     seal_id: str
     spec_sha256: str

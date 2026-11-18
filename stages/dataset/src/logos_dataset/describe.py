@@ -50,6 +50,7 @@ MODEL_ROLES = ("input", "target", "none")
 MAX_DESCRIPTION, MAX_CONCEPT, MAX_LABEL = 300, 60, 200
 MAX_UNIT, MAX_DATASET_DESCRIPTION = 120, 500
 MAX_VARIABLE_UNIT = 40
+MAX_TIME_QUOTE = 1500
 _SUMMARY_KEYS = ("n_valid", "n_missing", "n_distinct", "mean", "sd", "min", "median", "max")
 _IDENTIFIER_KEYS = ("n_valid", "n_missing", "n_distinct")
 ACCESS = AccessRecord(
@@ -256,6 +257,14 @@ FIELD_RULES: tuple[tuple[str, ToolRule], ...] = (
         ),
     ),
     (
+        "time_quote",
+        ToolRule(
+            f"time_quote: at most {MAX_TIME_QUOTE} characters.",
+            _length("time_quote", MAX_TIME_QUOTE),
+            "send one listed passage, or leave time_quote out",
+        ),
+    ),
+    (
         "measure",
         ToolRule(
             "Propose measure ordinal only for a text variable that is nominal, single, and has no "
@@ -423,6 +432,12 @@ VARIABLES_SCHEMA = obj(
                     ),
                     "role": {"type": "string", "enum": ["input", "target", "none"]},
                     "time_axis": {"type": "string", "enum": list(TIME_AXES)},
+                    "time_quote": {
+                        "type": "string",
+                        "description": "with a time_axis of before, concurrent or after: the "
+                        "listed documentation passage, copied exactly, that states when the "
+                        "variable is recorded",
+                    },
                     "semantic_type": {"type": "string", "enum": list(KIND_NAMES)},
                 },
                 ["name"],
@@ -444,6 +459,7 @@ class Log:
         self.gaps: list[str] = []
         self.units: dict[str, str] = {}  # the unit the model gave a variable, by name
         self.time_axes: dict[str, str] = {}  # the time axis the model gave a variable, by name
+        self.time_quotes: dict[str, str] = {}  # the passage the model gave that axis, by name
         self.answered: set[str] = set()  # the variables a valid item of a reply covered
         self.refused_units: set[str] = set()  # a unit was sent and refused: no unit is no answer
         self.kinds: dict[str, str] = {}  # the kind the model named for a variable, by name
@@ -457,6 +473,7 @@ class Log:
         self.gaps += other.gaps
         self.units.update(other.units)
         self.time_axes.update(other.time_axes)
+        self.time_quotes.update(other.time_quotes)
         self.answered |= other.answered
         self.refused_units |= other.refused_units
         self.kinds.update(other.kinds)
@@ -532,15 +549,28 @@ def _batch_check(by_name: dict[str, dict[str, Any]], allowed: set[str], repair: 
 
 
 def batch_request(
-    ctx: Any, client: Any, data: dict[str, Any], names: list[str], notes: str
+    ctx: Any,
+    client: Any,
+    data: dict[str, Any],
+    names: list[str],
+    notes: str,
+    passages: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """The arguments of the call that describes ``names`` (all but the system prompt, which is
-    the same for every batch): what a model reads is only the columns of the batch."""
+    the same for every batch): what a model reads is only the columns of the batch, and for each
+    the passages of the documentation that name it (``passages``, by column) when there are any."""
     template = load("describe")
     by_name = {v["name"]: v for v in data["variables"]}
     label = f"describe {names[0]}..{names[-1]}"
     min_cell = ctx.settings.min_cell
-    views = [variable_view(variable_shown(by_name[n], min_cell)) for n in names]
+    held = passages or {}
+    views = [
+        {
+            **variable_view(variable_shown(by_name[n], min_cell)),
+            **drop_empty({"documentation": held.get(n)}),
+        }
+        for n in names
+    ]
     nonce = nonce_for(ctx, label)
     user = render(
         template["user"],
@@ -577,12 +607,13 @@ def describe_batch(
     names: list[str],
     notes: str,
     log: Log,
+    passages: dict[str, list[str]] | None = None,
 ) -> None:
     result = call_blocking(
         ctx,
         CALL,
         system=system_prompt(),
-        **batch_request(ctx, client, data, names, notes),
+        **batch_request(ctx, client, data, names, notes, passages),
     )
     record_batch(result, data, names, log)
 
@@ -594,13 +625,14 @@ def describe_batches(
     batches: list[list[str]],
     notes: str,
     logs: list[Log],
+    passages: dict[str, list[str]] | None = None,
 ) -> None:
     """Describe every batch: the calls wait for the model ``describe_parallel`` at a time, and the
     answers go into ``data`` and each batch's log in the order of the batches."""
 
     def request(names: list[str]) -> dict[str, Any]:
         ctx.checkpoint()
-        return batch_request(ctx, client, data, names, notes)
+        return batch_request(ctx, client, data, names, notes, passages)
 
     answers = fan_out_blocking(
         ctx,
@@ -651,6 +683,11 @@ def record_batch(result: Any, data: dict[str, Any], names: list[str], log: Log) 
             log.units[item["name"]] = item["unit"].strip()
         if item.get("time_axis") in TIME_AXES:
             log.time_axes[item["name"]] = item["time_axis"]
+            quote = item.get("time_quote")  # a later try's axis stands on its own passage or none
+            if isinstance(quote, str) and quote.strip():
+                log.time_quotes[item["name"]] = quote.strip()
+            else:
+                log.time_quotes.pop(item["name"], None)
         if item.get("semantic_type") in KIND_NAMES:
             log.kinds[item["name"]] = item["semantic_type"]
     log.orders.update(proposed)

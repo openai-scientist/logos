@@ -49,11 +49,6 @@ class RivalAnswer(BaseModel):
 class EntryAnswer(BaseModel):
     hypothesis_id: str
     rivals: list[RivalAnswer]
-    not_confounders: list[str] = Field(
-        default_factory=list,
-        description="Each candidate confounder column of the hypothesis that you judge is not a "
-        "cause of both the exposure and the outcome.",
-    )
 
 
 class RivalsAnswer(BaseModel):
@@ -67,14 +62,6 @@ class Entry:
     answer: EntryAnswer
     columns: frozenset[str]  # the dictionary columns
     cards: frozenset[str]  # the stored cards of the task
-
-
-@dataclass(frozen=True)
-class Considered:
-    """One entry with the candidate confounder columns code listed for its hypothesis."""
-
-    answer: EntryAnswer
-    candidates: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -131,18 +118,6 @@ def _grounding_problem(subject: Entry) -> str | None:
     return f"{subject.answer.hypothesis_id} has {lines} rivals with no column and no card"
 
 
-def _coverage_problem(subject: Considered) -> str | None:
-    entry = subject.answer
-    named = {c for r in entry.rivals if r.kind == RivalKind.confounder.value for c in r.columns}
-    rejected = set(entry.not_confounders)
-    parts = []
-    if both := sorted(named & rejected):
-        parts.append(f"{', '.join(both)} is named a confounder and listed in not_confounders")
-    if unjudged := [c for c in subject.candidates if c not in named | rejected]:
-        parts.append(f"no judgment of the candidate confounders {', '.join(unjudged)}")
-    return f"{entry.hypothesis_id}: {'; '.join(parts)}" if parts else None
-
-
 def _statement_problem(subject: Entry) -> str | None:
     for rival in subject.answer.rivals:
         if not rival.statement.strip():
@@ -196,17 +171,6 @@ ENTRY_RULES = (
     ),
 )
 
-#: The rule that every candidate confounder is judged once. A miss is a finding on the record, and
-#: the rivals the model named are kept: a list judged in part still names more than none.
-COVERAGE_RULES = (
-    ToolRule(
-        "Judge each column of candidate_confounders once: name it in a rival of kind confounder "
-        "(one such rival may name several columns) or list it in not_confounders, never both.",
-        _coverage_problem,
-        "Put each candidate column either in a confounder rival or in not_confounders.",
-    ),
-)
-
 _PROSE = f"""\
 You name the explanations that compete with each hypothesis of the task: what else would produce
 the same pattern in the table. Code checks every rival, decides whether the table can tell it
@@ -218,13 +182,17 @@ The kinds: {"; ".join(f"{k.value}: {w}" for k, w in KIND_WORDS.items())}.
 A confounder, a direct effect, a mediator or a selection names the columns that measure it; a
 reverse order names the exposure and outcome columns; a measurement error names a second column
 that measures the same concept when one exists. Cite a card when a study names the explanation.
-Each hypothesis lists candidate_confounders: the columns the timeline places no later than its
-exposure that could be a third variable. Code lists them; whether each is a cause of both is
-yours to judge, from what the column means. A column fixed at the same time as the exposure or
-later may be a mediator rather than a confounder.
+Each hypothesis lists third_columns: every column of the dictionary that is not its exposure, its
+outcome or a key. columns gives each one's meaning and its order: when it was fixed relative to
+the exposure and how far that is settled, or "no order known". Name a third column in a rival
+only when you can say from what it means how it would produce the pattern; you need not name
+any, and no column is owed a judgment. A column the exposure could set is a mediator, and a
+column that decides who is in the table, or that the exposure and the outcome both set, is a
+selection; neither is a cause of both, so never file one as a confounder because it moves with
+both.
 Answer by calling finish with entries."""
 
-SYSTEM = f"{describe(_PROSE, (*ANSWER_RULES, *ENTRY_RULES, *COVERAGE_RULES))}\n\n{RULE}"
+SYSTEM = f"{describe(_PROSE, (*ANSWER_RULES, *ENTRY_RULES))}\n\n{RULE}"
 
 
 def answer_problems(answer: RivalsAnswer, ids: list[str]) -> list[str]:
@@ -238,35 +206,11 @@ def entry_problems(entry: EntryAnswer, columns: set[str], cards: set[str]) -> li
     return [p for rule in ENTRY_RULES if (p := rule.check(subject))]
 
 
-def coverage_problems(entry: EntryAnswer, candidates: list[str]) -> list[str]:
-    """Whether the entry judges each candidate confounder once, in the words the model reads."""
-    subject = Considered(entry, tuple(candidates))
-    return [p for rule in COVERAGE_RULES if (p := rule.check(subject))]
-
-
-def candidates(
-    h: dict[str, Any], dictionary: dict[str, dict[str, Any]], timeline: Timeline
-) -> list[str]:
-    """The columns that could confound ``h`` by when they were fixed: each column a third
-    variable may be (``adjustable``) whose tier on the timeline, proposed or confirmed, is not
-    later than the tier of every exposure column. Empty when an exposure column has no tier:
-    the timeline then cannot bound the list, and no column is asked for."""
-
-    def tier(column: str) -> int | None:
-        claim = timeline.columns.get(column)
-        if claim is None or claim.value is None:
-            return None
-        return timeline.tiers.index(str(claim.value))
-
-    exposure = [tier(c) for c in h["variables"]["exposure"]]
-    if not exposure or any(t is None for t in exposure):
-        return []
-    latest = min(t for t in exposure if t is not None)
-    return [
-        c
-        for c in dictionary
-        if adjustable(c, h, dictionary) and (t := tier(c)) is not None and t <= latest
-    ]
+def third_columns(h: dict[str, Any], dictionary: dict[str, dict[str, Any]]) -> list[str]:
+    """Every column that can stand as a third variable of ``h`` (``adjustable``): not its exposure,
+    its outcome or a key. The order of a column does not decide whether it is offered; it is
+    shown beside the column, as proposed, confirmed or not known."""
+    return [c for c in dictionary if adjustable(c, h, dictionary)]
 
 
 # -- telling a rival from the hypothesis ----------------------------------------------------------

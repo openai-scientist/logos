@@ -41,26 +41,43 @@ def verdicts_of(package: ExperimentResultPackage) -> dict[str, dict]:
     return {v["hypothesis_id"]: v for v in dumped["results"]["verdicts"]}
 
 
-def test_a_result_computed_once_reaches_the_package_inconclusive_and_unproven(ws):
+@pytest.mark.parametrize(
+    ("status", "computation"), [("unproven", "computed once"), ("differs", "differs")]
+)
+def test_a_result_two_computations_do_not_confirm_is_inconclusive_and_its_finding_says_so(
+    ws, status, computation
+):
     results = mapping(ws, "results")
     again = {
         **results,
         "H1-main": {
             **results["H1-main"],
-            "second_path": {"status": "unproven", "reason": "the file was not sent"},
+            "second_path": {"status": status, "reason": "the file was not sent"},
         },
         "H2-main": {**results["H2-main"], "second_path": {"status": "equal", "fields": []}},
     }
     put(ws, "results", again)
     try:
         package = package_of(ws)
+        findings = {f.hypothesis_id: f for f in handoff.build_bundle(ws).findings}
     finally:
         put(ws, "results", results)
     found = verdicts_of(package)
     once = found["H1"]
     assert once["assessment"]["value"] == "inconclusive"
     assert once["assessment"]["codes"] == ["not_computed"]
-    assert once["second_path"] == {"status": "unproven", "reason": "the file was not sent"}
+    reason = "the file was not sent" if status == "unproven" else None
+    assert once["second_path"] == {"status": status, "reason": reason}
+    # the finding states the computation as it is, as a limit that changes the claim, and the
+    # step is code's second computation, never a step that uses the number
+    finding = findings["H1"]
+    assert finding.provenance.computations == computation
+    assert [x.source for x in finding.limits if x.changes_claim][:1] == ["computation"]
+    assert finding.settles is not None and finding.settles.what == "computation"
+    assert finding.next_step is None
+    # the control: two agreeing computations are stated as such
+    assert findings["H2"].provenance.computations == "agreed"
+    assert not [x for x in findings["H2"].limits if x.source == "computation"]
     # the control: a result that two paths produced says so
     twice = found["H2"]
     assert twice["second_path"] == {"status": "equal", "reason": None}

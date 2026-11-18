@@ -210,8 +210,8 @@ def _cell_keys(ws: Workspace, protocol: Protocol | None, exposure: str, outcome:
 
 def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
     """The first hypothesis from the student's claim. Code writes every field. It cites no card and
-    names no confounder, since nothing in the literature backs it yet: those checks fail and stay
-    as known gaps."""
+    names no confounder, since nothing in the literature backs it yet: a check on its cards that
+    fails stays a known gap."""
     exposure, outcome, direction = claim["exposure"], claim["outcome"], claim["direction"]
     raw = ws.get("protocol")
     protocol = Protocol.model_validate(raw) if raw else None

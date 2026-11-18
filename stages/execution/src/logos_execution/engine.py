@@ -94,10 +94,11 @@ Order of work:
   (rows holding a suspect code or far values left out, missing cells imputed with shifted
   outcomes) and posts it. A fork changes no verdict or grade.
 - request_unseal opens the results once the lock, the rehearsal and every posted program are in
-  order. Code then judges, validates and reruns. A flag never changes a verdict; it lowers the
-  grade. A causal claim whose identification is fragile (its robustness value is not larger than
-  the partial R2 bound of the strongest measured covariate) loses one grade point; an association
-  or prediction claim loses none. Do not argue with a verdict: report it. Code also assesses each
+  order. Code then judges, validates and reruns. A flag never changes a verdict; it is a limit
+  that bears on the claim. A causal claim whose identification is fragile (its robustness value
+  is not larger than the partial R2 bound of the strongest measured covariate) has a limit that
+  bears on the claim; an association or prediction claim has none. Do not argue with a verdict:
+  report it. Code also assesses each
   claim as supported, unsupported, inconclusive or invalid, from the run status of its program,
   its verdict, the timing of its covariates, its flags and the freshness of its rows; nothing you
   write changes a run status, a verdict or an assessment.

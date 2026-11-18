@@ -20,8 +20,16 @@ system: |
     exposure can act; concurrent: an exposure may have changed it; after: later than, or derived
     from, an outcome; unknown: you cannot tell. It stays a proposal until the researcher confirms
     it.
+  - time_quote: only with a time_axis of before, concurrent or after, and only for a variable that
+    lists documentation. The sentence of a passage of that list, copied exactly, which states when
+    or by whom the variable is recorded and so places it. A passage that states no time is no ground: send no
+    time_quote for it.
 
   Rules:
+  - documentation, listed for a variable, holds passages of the dataset's documentation that name
+    it. A time order is relative: read the passages of all the variables listed together, and place
+    each variable by when its own passage says it is recorded, beside when the passages of the
+    others say theirs are.
   - label: only for a variable that has no label.
   - A numeric column of whole numbers that code read as ordinal or count (measure_source code,
     often with the flag measure_assumed): code saw only the values. Judge from its name, meaning, unit and

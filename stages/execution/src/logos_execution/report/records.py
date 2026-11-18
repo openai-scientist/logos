@@ -20,6 +20,8 @@ from logos_contract.artifacts.evidence import (
 from logos_contract.handoff import AnalysisPlan, ConfirmationTier, LaneCandidate, Lock
 from logos_contract.jobs import Diagnostic, DiagnosticResult
 
+from logos_execution.report.grade import GRADE_RULE
+
 # The bundle verdict as the wire verdict.
 WIRE_VERDICT = {
     "supported": "supported",
@@ -258,7 +260,7 @@ def evidence_records(
     primary = plan.family_structure.get("primary")
     common = {
         "rule_id": "verdict/5",
-        "grade_rule": "grade/6",
+        "grade_rule": GRADE_RULE,
         "seal_id": lock.id,
         "spec_sha256": lock.spec_hash,
         "snapshot_sha256": snapshot_sha256,

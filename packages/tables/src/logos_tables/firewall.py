@@ -83,7 +83,8 @@ _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 #: ``collinearity.py``, ``unit_icc.py``, ``dominance.py``, ``screening/`` (its check ids,
 #: categories, severities, statistic names and reasons), ``tiers.py`` (the reason a call is
 #: refused before unseal),
-#: ``table_one`` (its group words), ``blind_review.py`` (the checks of a blind review) and their
+#: ``table_one`` (its group words), ``blind_review.py`` (the checks of a blind review),
+#: ``implication.py`` (the ``partial_association`` answer and its skip words) and their
 #: fixed values (the
 #: ``pass`` and ``fail`` status, a kind, a reason, the ``numeric`` and ``categorical`` kinds, the
 #: ``spearman`` method).
@@ -150,6 +151,8 @@ TABLE_WORDS = frozenset(
         "log_odds_ratio", "mean_difference", "pearson_r", "spearman_rho",
         "missing_variable", "not_converged", "separation", "design_invalid",
         "design_unsupported", "unsupported",
+        "partial_association", "anchor", "partial_r2", "df_resid", "no_numeric_side",
+        "implied_r2", "perfect_fit",
     }
 )  # fmt: skip
 # "fewer than <n> non-missing rows" is a reason of ``profile_quality``.

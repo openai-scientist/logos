@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from logos_contract.handoff import AnalysisPlan, DatasetSnapshot
+from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Fitness
 from logos_contract.handoff_dataset import (
     ASSOCIATION,
     CEILING_RANK,
@@ -233,7 +233,7 @@ def held_claim_of(plan: AnalysisPlan, hypothesis: dict[str, Any]) -> str:
 
 def ceiling_notes(claim_type: str, ceiling: str | None) -> list[str]:
     """A note on the grade when the claim type says more than its ceiling: it names the claim the
-    text may state instead. The claim is already held at the ceiling, so the note costs no point."""
+    text may state instead. The claim is already held at the ceiling, so the note bears on none."""
     if held_claim(claim_type, ceiling) == claim_type:
         return []
     return [f"the {claim_type} claim can go only as far as {_CEILING_WORDS[ceiling]}"]
@@ -268,21 +268,16 @@ def _not_testable(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list
     ]
 
 
-def _uncovered(question_map: list[dict[str, Any]], kind: str) -> bool:
-    """Whether the map leaves ``kind`` without a column: a row that is a gap, or no row of that
-    kind in a map that has rows. A snapshot with no map at all says nothing about its question."""
-    named = [row for row in question_map if row.get("kind") == kind]
-    return any(row.get("coverage") == "gap" for row in named) or (bool(question_map) and not named)
-
-
 def _table_not_fit(snapshot: DatasetSnapshot) -> list[str]:
-    """Why the table can carry no claim at all, in the words of the dataset stage: too few rows,
-    or an exposure or outcome of the question that no column covers."""
-    gaps = [kind for kind in ("exposure", "outcome") if _uncovered(snapshot.question_map, kind)]
-    found = ["no column covers the " + " and ".join(gaps)] if gaps else []
-    if snapshot.split.get("code") == "too_few_rows":
-        found.append(str(snapshot.split.get("reason") or "the table has too few rows"))
-    return found
+    """Why the table can carry no claim at all, read from the verdict the dataset stage published
+    for the question (``fitness_verdict``): its reasons when the verdict is not_fit, none otherwise,
+    and none when the snapshot holds no verdict."""
+    verdict = snapshot.fitness_verdict
+    if verdict.get("verdict") != Fitness.not_fit.value:
+        return []
+    return [str(reason) for reason in verdict.get("reasons") or []] or [
+        "the dataset stage found the table not fit for the question"
+    ]
 
 
 def assumption_notes(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[str]:

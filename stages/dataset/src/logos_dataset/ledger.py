@@ -38,6 +38,7 @@ from logos_contract.handoff_decisions import (
     QUESTION_COLUMN,
     SENSITIVE,
     Decision,
+    TimeReading,
 )
 from logos_engine import decisions
 from logos_engine.harness import Actor, Workspace
@@ -69,6 +70,21 @@ def _note(ws: Workspace, **fields: Any) -> None:
         decisions.note(ws, stage=STAGE, **fields)
     except decisions.DecisionRefused:
         return  # a weaker decider leaves the record in force as it is
+
+
+def reread(ws: Workspace, record: Decision, reading: TimeReading) -> None:
+    """Write the agent's tier ``record`` again with the independent reading of the passage it
+    cites (``time_reading``): it stands when the two agree, else it stays proposed, both kept."""
+    _note(
+        ws,
+        kind=COLUMN_TIME,
+        subject=record.subject,
+        value=record.value,
+        by=record.by,
+        reason=record.reason,
+        evidence_refs=record.evidence_refs,
+        time_reading=reading,
+    )
 
 
 def carry(ws: Workspace, carried: Sequence[Decision]) -> None:

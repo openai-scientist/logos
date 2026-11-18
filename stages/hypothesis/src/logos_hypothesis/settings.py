@@ -105,6 +105,12 @@ class HypothesisSettings(BaseModel):
     # -- exploration of the rows the dataset stage set aside for it
     #: False discovery rate over all the tests of a scan.
     exploration_fdr: float = Field(0.05, gt=0, lt=1)
+    #: The level a test of what a stated role implies is read at, on the exploration rows
+    #: (``logos_engine.refute``), after Holm's adjustment over its anchors where it applies.
+    implication_level: float = Field(0.05, gt=0, lt=1)
+    #: The power a test needs against the relation a role implies before seeing no relation
+    #: counts against the role; with less the test is not informative.
+    implication_power: float = Field(0.8, gt=0, lt=1)
     #: Complete rows a test of the scan needs; a test with fewer is skipped and counted.
     exploration_min_rows: int = Field(30, ge=3)
     #: Rows each arm of a two-valued exposure needs.

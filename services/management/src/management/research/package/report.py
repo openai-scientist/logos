@@ -869,11 +869,10 @@ class _Builder:
         for hid, entry in as_dict(self.bundle.get("grade")).items():
             r.add(
                 "p",
-                f"{hid}: evidence grade {entry.get('grade')}, from the points the code gave "
-                "the result.",
+                f"{hid}: the records carry the letter {entry.get('grade')}, a summary of the "
+                "computation and of whether any limit bears on the claim; the finding above "
+                "states each dimension.",
             )
-            if as_list(entry.get("reasons")):
-                r.add("ul", [str(x) for x in as_list(entry.get("reasons"))])
         missing = as_list(
             as_dict(as_dict(get(self.objects, RESULT).get("quality")).get("validation")).get(
                 "missing_items"

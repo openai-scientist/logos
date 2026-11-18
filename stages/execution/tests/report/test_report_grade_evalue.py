@@ -8,9 +8,23 @@ from logos_execution.report.grade import grade
 from tests.report import support as s
 
 
-def test_not_computed_is_d():
-    got = grade("not_computed", [], observational=False, exploratory=False)
-    assert got["grade"] == "D" and got["reasons"]
+@pytest.mark.parametrize(
+    ("verdict", "computation", "exploratory", "letter"),
+    [
+        ("not_computed", "not computed", False, "D"),
+        ("supported", "differs", False, "D"),
+        # S5: one computation is never stated above C, whatever else holds
+        ("supported", "computed once", False, "C"),
+        ("supported", "agreed", True, "B"),
+        ("supported", "agreed", False, "A"),
+    ],
+)
+def test_the_wire_letter_is_read_from_the_computation_and_the_limits_on_the_claim(
+    verdict, computation, exploratory, letter
+):
+    got = grade(verdict, computation, [], observational=True, exploratory=exploratory)
+    assert got["grade"] == letter
+    assert bool(got["reasons"]) == (letter != "A")
 
 
 SD_X = Contrast("one standard deviation of x", 2.0)

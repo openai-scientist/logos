@@ -6,13 +6,11 @@ import contextlib
 import dataclasses
 import json
 from pathlib import Path
-from typing import get_args
 
 import numpy as np
 import pandas as pd
 import pytest
 from logos_contract.artifacts import SURVEY_FAMILIES, AnalysisFamily, IndexedExperiment
-from logos_contract.artifacts.hypothesis import Hypothesis
 
 from logos_analysis.registry import (
     REGISTRY,
@@ -104,10 +102,3 @@ def test_a_contract_with_another_diagnostic_is_caught():
     contract = CONTRACTS[name]
     shorter = dataclasses.replace(contract, diagnostics=contract.diagnostics[:-1])
     assert [m.split(" ")[0] for m in mismatches(name, shorter)] == ["diagnostics"]
-
-
-def test_every_contract_names_claim_types_a_hypothesis_can_have_and_a_version():
-    claims = set(get_args(Hypothesis.model_fields["claim_type"].annotation))
-    for contract in CONTRACTS.values():
-        assert set(contract.claim_types) <= claims
-        assert contract.version >= 1

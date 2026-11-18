@@ -5,7 +5,7 @@ The Platform tells the stage, for each earlier run of the same owner on the same
 results were unsealed, every claim it tested and what it found (``Inputs.earlier_results``), and
 how many runs of other owners looked (a count only, ``prior_unseals``). Code keeps them in the
 object ``earlier_results``, which the agent reads through one view; the agent decides whether to
-replicate a claim, sharpen it or ask a new question, and says why. The researcher sees, before
+replicate a claim, sharpen it or ask a new question. The researcher sees, before
 approving the set, which claims repeat an earlier one with what it found, and that a new claim
 chosen after those results were seen is a second look at the same rows.
 

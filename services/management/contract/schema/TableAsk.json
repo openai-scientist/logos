@@ -36,7 +36,8 @@
             "sparsity",
             "missing_by",
             "reliability",
-            "estimate"
+            "estimate",
+            "partial_association"
           ],
           "title": "Op",
           "type": "string"

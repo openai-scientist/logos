@@ -62,7 +62,7 @@ class Job:
 DATASET_RULE = (
     "Dataset: hypotheses must be testable with the variables of the dataset. The data are "
     "observational: a causal claim is allowed only as an effect under stated assumptions, and you "
-    "name the confounders you know."
+    "name a third variable only when you can argue it."
 )
 
 

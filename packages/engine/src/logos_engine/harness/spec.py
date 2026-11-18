@@ -547,9 +547,11 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             ctx.write("review.json", state.review)
             # a confirmed finding about a decision record is attached to it as an open challenge,
             # so the hand-off carries it; the decisions module imports the harness, hence here
-            from ..decisions import attach_review
+            from ..decisions import attach_review, record_review
 
             attach_review(ws, state.review.get("findings") or [], h.engine_key)
+            # one that names no record is a record of its own, so later stages carry it too
+            record_review(ws, state.review, h.engine_key)
         name, _ = h.handoff
         absent: set[str] = set()
         with span(ctx, "handoff", name):

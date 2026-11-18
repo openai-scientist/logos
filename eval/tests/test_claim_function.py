@@ -18,6 +18,7 @@ from logos_contract.handoff_decisions import (
     COVARIATE_ROLE,
     RoleParts,
     RoleReading,
+    TimeReading,
     role_of,
     role_subject,
 )
@@ -113,6 +114,11 @@ def _records(premises):
             stage="experiment_design",
             reason="" if by == "researcher" else f"{column} is plausibly assessed before",
             evidence_refs=[PASSAGE] if how == "grounded" else [],
+            time_reading=(
+                TimeReading(ref=PASSAGE, tier="before", agrees=True)
+                if how == "grounded"
+                else None
+            ),
         )
     return held
 

@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 from logos_analysis.program import significant
 from logos_contract.artifacts import IndexedExperiment
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot
 from logos_contract.handoff_dataset import NEAR_COPY, TIME_TIERS
 from logos_tables.firewall import WITHHELD, screened_call
@@ -184,9 +185,11 @@ def order_words(exposure: str, outcome: str, order: str | None) -> str:
 def candidate_exposures(
     snapshot: DatasetSnapshot, frame: pd.DataFrame, outcomes: list[str], cluster: str | None
 ) -> dict[str, Any]:
-    """The columns that may be an exposure, each with the value it counts as 1 when it has two
-    values (None for a column of numbers): not an outcome, not the identifier or cluster column,
-    and not a column that may be a consequence of an outcome (``outcome_side``)."""
+    """The columns that may be an exposure, each with the value it counts as 1 when it is read as
+    groups (None for a column the dictionary measures as a number): not an outcome, not the
+    identifier or cluster column, and not a column that may be a consequence of an outcome
+    (``outcome_side``). The dictionary's measure decides whether a column is a number; a column
+    read as levels is an exposure only when it has two."""
     rows = {str(r["column"]): r for r in snapshot.dictionary if r.get("column")}
     later = outcome_side(snapshot)
     nominal = categorical_columns(snapshot)
@@ -198,11 +201,10 @@ def candidate_exposures(
         if row.get("role") == "key" or str(name) in later:
             continue
         series = typed(frame[name], str(name) in nominal)
-        distinct = series.dropna().nunique()
-        if distinct == 2:
-            found[str(name)] = _one(series)
-        elif distinct > 2 and pd.api.types.is_numeric_dtype(series):
+        if row.get("measure") in NUMERIC_MEASURES and pd.api.types.is_numeric_dtype(series):
             found[str(name)] = None
+        elif series.dropna().nunique() == 2:
+            found[str(name)] = _one(series)
     return found
 
 

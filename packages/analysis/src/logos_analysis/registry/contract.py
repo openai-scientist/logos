@@ -4,7 +4,7 @@ A ``MethodContract`` holds the facts that code outside the estimator reads about
 outcome levels it fits, the exposure it takes, whether it adjusts for covariates, clusters by a
 repeated unit or has a design-based estimator, whether a program using it declares a fallback, the
 metric of its estimate and what that metric measures, the bounds of the metric, how its p value is
-computed, the diagnostics it returns, the claims it can serve and the R reference that tests it.
+computed, the diagnostics it returns and the R reference that tests it.
 
 ``version`` rises whenever the estimate, the diagnostics or one of these facts changes. A plan
 records the version of each program's family when it is made; execution compares the recorded
@@ -25,7 +25,6 @@ from logos_contract.artifacts import AnalysisFamily
 from logos_analysis.registry.core import PKind
 
 OutcomeLevel = Literal["scale", "ordinal", "nominal"]
-ClaimType = Literal["association", "causal", "prediction"]
 
 
 @dataclass(frozen=True)
@@ -59,7 +58,6 @@ class MethodContract:
     p_kind: PKind
     #: The check names the family's diagnose can return.
     diagnostics: tuple[str, ...]
-    claim_types: tuple[ClaimType, ...]
     #: The R script that writes the reference values of the family, relative to the package root.
     reference: str
 
@@ -80,7 +78,6 @@ CONTRACTS: dict[AnalysisFamily, MethodContract] = {
         bounds=None,
         p_kind="symmetric",
         diagnostics=("heteroscedasticity", "vif_above_10", "few_clusters"),
-        claim_types=("association", "causal", "prediction"),
         reference=_REGRESSION_REFERENCE,
     ),
     AnalysisFamily.logistic_regression: MethodContract(
@@ -96,7 +93,6 @@ CONTRACTS: dict[AnalysisFamily, MethodContract] = {
         bounds=None,
         p_kind="symmetric",
         diagnostics=("separation", "not_converged", "vif_above_10", "few_clusters"),
-        claim_types=("association", "causal", "prediction"),
         reference=_REGRESSION_REFERENCE,
     ),
 }

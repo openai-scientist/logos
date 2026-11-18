@@ -228,7 +228,8 @@ def _refusal(ws: Workspace, args: WriteBriefArgs) -> str | None:
                 )
             else:
                 problems += [
-                    f"{name}: {v.concept}: {p}" for p in ledger.source_problems(ws, v.parts)
+                    f"{name}: {v.concept}: {p}"
+                    for p in ledger.source_problems(ws, v.parts, [v.column or "", *own])
                 ]
             if v.column is not None and v.column not in known:
                 problems.append(f"{name}: {v.column} is not a column of the dataset")

@@ -6,8 +6,11 @@ import json
 from typing import Any
 
 import pytest
+from logos_contract.handoff_decisions import EXPLORATION_SEEN, in_force
 from logos_engine.harness import Actor, Workspace
 
+from logos_hypothesis import ledger
+from logos_hypothesis.engine import build_harness
 from logos_hypothesis.exploration import candidates, direction
 from logos_hypothesis.hypotheses import (
     EXPLORATION_SCANS,
@@ -16,7 +19,7 @@ from logos_hypothesis.hypotheses import (
     trace_problems,
 )
 from tests.unit.test_hypotheses import args
-from tests.unit.test_student_claim import workspace
+from tests.unit.test_student_claim import agent_claim, workspace
 
 SCAN = {
     "scan_id": "scan-1",
@@ -98,6 +101,22 @@ def test_no_estimate_of_the_exploration_rows_enters_a_hypothesis():
     written = json.dumps(h)
     for number in ("0.4321", "0.0123", "0.2468", "0.0001"):
         assert number not in written
+
+
+@pytest.mark.parametrize("served", [False, True])
+def test_a_hypothesis_formed_after_its_pair_was_served_from_the_exploration_rows_is_recorded_so(
+    served,
+):
+    # a literature hypothesis on OrgSize -> JobSat; the scan holds a candidate on that pair
+    ws = scanned(_test("OrgSize", "JobSat", 1, 0.01))
+    if served:  # the stage's own agent view serves the scans, as every look and read does
+        view = build_harness().agent_views[EXPLORATION_SCANS]
+        assert view(ws, ws.get(EXPLORATION_SCANS))[0]["candidates"]
+    made = agent_claim(ws)
+    assert "id" in made, made
+    seen = in_force(ledger.held(ws), EXPLORATION_SEEN, made["id"])
+    assert seen is not None and seen.by == "code"
+    assert seen.value == (["exploration_scans"] if served else [])
 
 
 @pytest.mark.parametrize(

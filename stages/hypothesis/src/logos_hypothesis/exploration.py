@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from logos_contract import PLATFORM_DATASET, JobRequest, TableAsk, TableCall, TableRecipe
@@ -33,7 +35,7 @@ from logos_tables.reading import TableError, read_dataset
 from logos_tables.recipe import kept_words
 from scipy import stats
 
-from logos_hypothesis import exposure_listing, snapshot_view
+from logos_hypothesis import exposure_listing, ledger, snapshot_view
 from logos_hypothesis.hypotheses import (
     DIRECTION_WORDS,
     EXPLORATION_SCANS,
@@ -130,18 +132,18 @@ def _recipe(snapshot: dict[str, Any]) -> TableRecipe | None:
 
 
 def _answers(
-    ctx: RunContext, snapshot: dict[str, Any], argses: list[dict[str, Any]]
+    ctx: RunContext, snapshot: dict[str, Any], argses: list[dict[str, Any]], op: str = OP
 ) -> list[dict[str, Any]]:
-    """One answer per scan of ``argses``, asked together: in the engine for a file the Platform
-    sent, otherwise from the researcher's runner. Either way the output firewall has checked
-    them."""
+    """One answer per call of ``op`` (the scan unless named) with each of ``argses``, asked
+    together: in the engine for a file the Platform sent, otherwise from the researcher's runner.
+    Either way the output firewall has checked them."""
     primary = _primary(snapshot)
     info = dict(ctx.params.get("dataset") or {})
     sha256 = info.get("sha256") or primary.get("sha256")
     ask = TableAsk(
         filename=info.get("original_filename") or primary.get("filename") or "dataset",
         recipe=_recipe(snapshot),
-        calls=[TableCall(op=OP, args=args) for args in argses],
+        calls=[TableCall(op=op, args=args) for args in argses],  # type: ignore[arg-type]
     )
     held = next(
         (i for i in ctx.inputs if i.ref.schema_id == PLATFORM_DATASET and i.ref.sha256 == sha256),
@@ -289,8 +291,10 @@ def adjusted_scan(
 
 #: The purpose of the reads that give the agent the adjustment evidence; they propose no hypothesis.
 ADJUSTMENT_EVIDENCE_CHECK = "adjustment_evidence"
+#: The purpose of the reads that test what a stated role implies (``logos_engine.refute``).
+IMPLICATION_CHECK = "implication_check"
 #: The purposes of a logged read whose pairs are no candidates of the scan.
-_NOT_CANDIDATES = (RIVAL_CHECK, ADJUSTMENT_EVIDENCE_CHECK)
+_NOT_CANDIDATES = (RIVAL_CHECK, ADJUSTMENT_EVIDENCE_CHECK, IMPLICATION_CHECK)
 
 
 def scan_base(ws: Workspace, settings: Any) -> dict[str, Any] | None:
@@ -343,6 +347,40 @@ def logged_scans(
     return found
 
 
+def logged_answers(
+    ctx: RunContext, ws: Workspace, op: str, argses: list[dict[str, Any]], purpose: str
+) -> list[dict[str, Any]] | str:
+    """The answers of the calls of ``op`` with ``argses`` on the exploration rows (each call's
+    ``rows`` names that part alone), asked together and logged as one read before it is made, as
+    ``logged_scans`` logs a scan; or the reason the read could not be made."""
+    snapshot = ws.get("snapshot") or {}
+    reads: list[dict[str, Any]] = ws.get(EXPLORATION_SCANS) or []
+    entry = {
+        "scan_id": f"scan-{len(reads) + 1}",
+        "op": op,
+        "args_digest": _digest(argses),
+        "part": PART,
+        "status": "asked",
+        "purpose": purpose,
+    }
+    ws.put(EXPLORATION_SCANS, [*reads, entry], Actor.code)
+    try:
+        found = _answers(ctx, snapshot, argses, op)
+    except (_NoAnswer, TableError) as exc:
+        failed = {**entry, "status": "failed", "reason": str(exc)}
+        ws.put(EXPLORATION_SCANS, [*reads, failed], Actor.code)
+        return str(exc)
+    answered = [a.get(op) or {} for a in found]
+    done = {
+        **entry,
+        "status": "answered",
+        "rows": max((int(a.get("n_rows") or 0) for a in answered), default=0),
+        "pairs_tested": sum(len(a.get("tests") or []) for a in answered),
+    }
+    ws.put(EXPLORATION_SCANS, [*reads, done], Actor.code)
+    return found
+
+
 def candidates(scan: dict[str, Any]) -> list[dict[str, Any]]:
     """The tests of an answered scan whose adjusted p is at most its level, best rank first."""
     return [t for t in scan.get("tests") or [] if t["q_value"] <= scan["level"]]
@@ -353,6 +391,51 @@ def direction(test: dict[str, Any]) -> str:
     if test.get("estimate") is None:
         return "!= 0"
     return "< 0" if test["estimate"]["negative"] else "> 0"
+
+
+_READS_LOCK = threading.Lock()
+
+
+def log_reads(ws: Workspace, source: str, pairs: Iterable[tuple[str, str]]) -> None:
+    """Add each pair of ``source`` not yet in the log of served exploration reads
+    (``ledger.EXPLORATION_READS``). Two looks may run at once, so the log is written under a
+    lock."""
+    with _READS_LOCK:
+        held = list(ws.get(ledger.EXPLORATION_READS) or [])
+        seen = {(r.get("source"), r.get("exposure"), r.get("outcome")) for r in held}
+        new = [
+            {"source": source, "exposure": e, "outcome": o}
+            for e, o in dict.fromkeys(pairs)
+            if (source, e, o) not in seen
+        ]
+        if new:
+            ws.put(ledger.EXPLORATION_READS, [*held, *new], Actor.code)
+
+
+def served(
+    source: str,
+    view: Callable[[Workspace, Any], Any],
+    pairs_of: Callable[[Any], Iterable[tuple[str, str]]],
+) -> Callable[[Workspace, Any], Any]:
+    """``view`` as an agent view that logs, each time it serves the object, the pairs whose
+    exploration estimates the served value holds (``pairs_of``). Every look and every
+    ``read_object`` goes through the agent view, so a model never reads the object unlogged."""
+
+    def serve(ws: Workspace, value: Any) -> Any:
+        shown = view(ws, value)
+        log_reads(ws, source, pairs_of(shown))
+        return shown
+
+    return serve
+
+
+def scan_pairs(shown: Any) -> list[tuple[str, str]]:
+    """The pairs of the scans as the agent reads them: each candidate shows its direction."""
+    return [
+        (str(c["exposure"]), str(c["outcome"]))
+        for scan in shown or []
+        for c in scan.get("candidates") or []
+    ]
 
 
 def agent_view(_ws: Workspace, scans: list[dict[str, Any]]) -> list[dict[str, Any]]:

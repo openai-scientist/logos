@@ -171,6 +171,16 @@ def _estimate(args: dict[str, Any]) -> list[list[str]]:
     return [list(dict.fromkeys(map(str, columns)))]
 
 
+def _partial(args: dict[str, Any]) -> list[list[str]]:
+    return [
+        [
+            str(args.get("column")),
+            *map(str, args.get("anchors", [])),
+            *map(str, args.get("given", [])),
+        ]
+    ]
+
+
 def _exposure_scan(args: dict[str, Any]) -> list[list[str]]:
     exposures = list(map(str, args.get("exposures", [])))
     return [
@@ -202,6 +212,7 @@ OP_READS: dict[str, Reads] = {
     "cross_rules": _cross_rules,
     "exposure_scan": _exposure_scan,
     "estimate": _estimate,
+    "partial_association": _partial,
     "lead_scan": _lead_scan,
     "marginals": _each,
     "balance": _arms,
@@ -241,6 +252,10 @@ ESTIMATE = "estimate"
 #: exploration part and no other: a data check and a lead search answer from the rows set aside to
 #: be read, and a call that names any other part is read at the tier of that part.
 EXPLORATION_READS = frozenset({EXPOSURE_SCAN, "checks", "lead_scan"})
+#: The operation that tests whether a column is related to others given a set of columns, which
+#: may hold the outcome and the exposure. Like the scan it is read at I4 on the exploration rows
+#: alone and at I5 on any other rows, whatever outcome the run names.
+PARTIAL = "partial_association"
 
 
 def _scans_exploration(call: TableCall) -> bool:
@@ -248,14 +263,16 @@ def _scans_exploration(call: TableCall) -> bool:
     ``EXPLORATION_READS`` do when they name that part alone."""
     parts = (call.args.get("rows") or {}).get("parts")
     # the estimate reads the exploration rows whatever the call names; it refuses another part
-    return call.op == ESTIMATE or (call.op in EXPLORATION_READS and parts == ["exploration"])
+    return call.op == ESTIMATE or (
+        call.op in (*EXPLORATION_READS, PARTIAL) and parts == ["exploration"]
+    )
 
 
 def tier_of(call: TableCall, outcome: str | None = None, exposure: str | None = None) -> InfoTier:
     """The tier of ``call``. The outcome and exposure the call names itself win over the given
     ones, which are the roles of the run."""
     args = call.args
-    if call.op in (EXPOSURE_SCAN, ESTIMATE):
+    if call.op in (EXPOSURE_SCAN, ESTIMATE, PARTIAL):
         return InfoTier.I4 if _scans_exploration(call) else InfoTier.I5
     own_outcome = args.get("outcome")
     outcome = _name(own_outcome) if own_outcome is not None else outcome

@@ -35,6 +35,7 @@ from logos_tables.covariate_screen import covariate_screen
 from logos_tables.cross_rules import cross_rule_candidates
 from logos_tables.dominance import EXPLORATION, EXPLORATION_ONLY, dominance
 from logos_tables.harmonise import is_numeric, level_set, overlap_share, range_overlap
+from logos_tables.implication import partial_association
 from logos_tables.imputation import ImputationError, sensitivity
 from logos_tables.keys import key_report
 from logos_tables.leads import lead_scan
@@ -794,6 +795,7 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "missing_by": missing_by,
     "reliability": reliability,
     "estimate": _estimate,
+    "partial_association": partial_association,
 }
 
 #: Whether each operation is outcome-blind: given the outcomes of a sealed analysis in its
@@ -816,6 +818,8 @@ OUTCOME_BLIND: dict[str, bool] = {
         ),
         True,
     ),
+    # reads an outcome with other columns, on the exploration rows alone
+    "partial_association": False,
 }
 
 

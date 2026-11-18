@@ -123,6 +123,7 @@ TableOp = Literal[
     "missing_by",
     "reliability",
     "estimate",
+    "partial_association",
 ]
 
 

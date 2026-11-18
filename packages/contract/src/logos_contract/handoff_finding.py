@@ -23,21 +23,29 @@ __all__ = [
     "ColumnQuestion",
     "DecisiveQuestion",
     "FindingAnswer",
+    "FindingComparability",
+    "FindingExposure",
     "FindingLimit",
     "FindingPremise",
     "FindingProvenance",
     "FindingReply",
     "FindingReview",
+    "FindingStep",
     "PracticalSize",
     "ResearchFinding",
     "ShapeLevel",
     "answer_words",
+    "comparability_words",
+    "computation_words",
+    "dimension_words",
     "estimate_words",
+    "exposure_words",
     "first_screen",
     "next_step_words",
     "order_words",
     "premise_words",
     "question_words",
+    "review_words",
     "with_selection",
 ]
 
@@ -173,11 +181,15 @@ class PracticalSize(ContractModel):
 
 
 class FindingLimit(ContractModel):
-    """One limit, stated once. ``source`` says which object holds it."""
+    """One limit, stated once. ``source`` says which object holds it. ``changes_claim``: code
+    counts it among the limits that bear on the claim (the computation, the claim's own codes,
+    a reason the stage's evidence grade lists); a limit of the table, the rows or the shape bounds
+    what the answer speaks for and leaves the claim as it is."""
 
     model_config = _FROZEN
     text: str
     source: Literal["claim", "plan", "table", "shape", "rows", "computation"]
+    changes_claim: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class FindingReview(ContractModel):
@@ -189,11 +201,69 @@ class FindingReview(ContractModel):
     severity: str
     issue: str
     #: ``repaired``, ``rejected`` (a second reader did not confirm it), ``open`` (carried as a
-    #: known risk or left open at the lock) or ``not_recorded``.
-    outcome: Literal["repaired", "rejected", "open", "not_recorded"]
+    #: known risk or left open at the lock), ``kept`` (the deciding agent kept the record it
+    #: challenges, with a reason in ``action``) or ``not_recorded``.
+    outcome: Literal["repaired", "rejected", "open", "kept", "not_recorded"]
     action: str = ""
-    #: The decision record the finding challenges, when the deciding agent left it unanswered.
+    #: The decision record the finding challenges, when it names one.
     record_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: Where in the stage's object the finding points, when it names no record.
+    target: str = Field(default="", exclude_if=lambda value: not value)
+
+
+class FindingExposure(ContractModel):
+    """What the claim's rows and its hypothesis had already been through, as recorded facts; a
+    fact, never a penalty: no claim, verdict or grade reads it.
+
+    ``rows``: ``second_look`` when earlier runs on this dataset file already unsealed the same
+    claim (``earlier_runs``, ``run_ids``), else ``fresh``. ``formation``: whether the agent had
+    been served exploration estimates of the hypothesis's pair (``reads``: the objects that held
+    them) before it formed the hypothesis, whatever basis it filed; the exploration rows are not
+    the confirmation rows, so this says where the idea came from, not that the test reused rows.
+    ``state`` is the furthest of the two: ``second_look``, then ``formed_after_exploration``,
+    then ``fresh``."""
+
+    model_config = _FROZEN
+    state: Literal["fresh", "second_look", "formed_after_exploration"]
+    rows: Literal["fresh", "second_look"] = "fresh"
+    earlier_runs: int = 0
+    run_ids: list[str] = Field(default_factory=list)
+    formation: Literal[
+        "before_exploration_reads",
+        "after_exploration_reads",
+        "stated_by_researcher",
+        "not_recorded",
+    ] = "not_recorded"
+    reads: list[str] = Field(default_factory=list)
+
+
+class FindingComparability(ContractModel):
+    """Whether the locked answers estimate the same quantity. ``same_estimand`` holds when every
+    answer's program has the plan's exposure, outcome, family, form of the exposure and rows, so
+    the answers differ only in the columns they adjust for (``adjustment_sets``, by program),
+    which is what the premise selects; ``differs`` names every other part that differs. One
+    answer has nothing to compare: ``same_estimand`` is None."""
+
+    model_config = _FROZEN
+    answers: int
+    same_estimand: bool | None = None
+    differs: list[str] = Field(default_factory=list)
+    adjustment_sets: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class FindingStep(ContractModel):
+    """What would settle the finding, derived by code from its dimensions: ``what`` it is (a
+    ``fact`` of data collection, a ``computation``, new ``data`` or a new ``plan``), who owns it,
+    its subject and the ``NextStepKind`` value an action follows (``kind``; None when no action
+    follows it, as for a computation code owes). A finding that nothing it holds would change has
+    no step."""
+
+    model_config = _FROZEN
+    what: Literal["fact", "computation", "data", "plan"]
+    owner: Literal["researcher", "code"]
+    kind: str | None = None
+    subject: str = ""
+    why: str = ""
 
 
 class FindingProvenance(ContractModel):
@@ -226,7 +296,16 @@ class ResearchFinding(ContractModel):
     #: For a claim withheld as ``invalid`` or ``inconclusive``: why, in one sentence, the first of
     #: the assessment's own ``reason``; nothing is judged again.
     reason: str = Field(default="", exclude_if=lambda value: not value)
+    #: The ``kind`` of ``settles``: a step an action follows, or None when nothing is to settle.
     next_step: str | None = None
+    #: What would settle the finding and who owns it (``FindingStep``); None when nothing would.
+    settles: FindingStep | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: What the rows and the hypothesis had been through before the answer.
+    exposure: FindingExposure | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: Whether the locked answers estimate the same quantity.
+    comparability: FindingComparability | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     answers: list[FindingAnswer]
     decisive: DecisiveQuestion | None = None
     #: One order question per column the answer turns on, in the order of ``decisive.columns``.
@@ -451,8 +530,123 @@ def answer_words(finding: ResearchFinding) -> str:
     )
 
 
+_OWNER_WORDS = {"researcher": "The researcher", "code": "Code"}
+_COMPUTATION_WORDS = {
+    "agreed": "Two independent computations agree",
+    "differs": "The two independent computations differ, so no number stands",
+    "computed once": "Computed once: the second, independent computation did not run, so the "
+    "claim is not confirmed",
+    "not computed": "Not computed: no estimate exists",
+}
+_FORMATION_WORDS = {
+    "before_exploration_reads": "the hypothesis was formed before the agent was shown any "
+    "exploration estimate of its pair",
+    "after_exploration_reads": "the hypothesis was formed after the agent was shown exploration "
+    "estimates of its pair ({reads}); the confirmation rows were not among them",
+    "stated_by_researcher": "the researcher stated the hypothesis",
+    "not_recorded": "when the hypothesis was formed against the exploration reads is not recorded",
+}
+
+
+def computation_words(finding: ResearchFinding) -> str:
+    """The computation dimension: how many independent computations stand behind the answer."""
+    p = finding.provenance
+    said = _COMPUTATION_WORDS.get(p.computations, p.computations)
+    if p.computations == "agreed" and p.fields_compared:
+        said += f" ({p.fields_matched} of {p.fields_compared} fields match)"
+    return f"{said}."
+
+
+def exposure_words(exposure: FindingExposure) -> str:
+    """The exposure dimension: what the confirmation rows and the hypothesis had been through."""
+    if exposure.rows == "second_look":
+        rows = (
+            f"a second look: {exposure.earlier_runs} earlier run(s) on this dataset file already "
+            "unsealed this claim on these rows"
+        )
+    else:
+        rows = "fresh: no earlier run unsealed this claim on these rows"
+    formed = _FORMATION_WORDS[exposure.formation].format(reads=", ".join(exposure.reads))
+    return f"Confirmation rows {rows}; {formed}."
+
+
+def comparability_words(found: FindingComparability) -> str:
+    """The comparability dimension of the locked answers."""
+    if found.same_estimand is None:
+        return "One answer: nothing to compare."
+    if found.same_estimand:
+        return (
+            f"The {found.answers} locked answers estimate the same pair on the same rows with the "
+            "same model; they differ only in the columns adjusted for, which the premise selects."
+        )
+    return (
+        f"The {found.answers} locked answers do not estimate the same quantity: they differ in "
+        f"{', '.join(found.differs)} as well as in the columns adjusted for, so their numbers are "
+        "not on one scale."
+    )
+
+
+def review_words(finding: ResearchFinding) -> str:
+    """The reviews dimension: what was challenged and how each was settled; open ones named."""
+    settled = [r for r in finding.reviews if r.outcome in ("repaired", "rejected", "kept")]
+    open_ = [r for r in finding.reviews if r.outcome == "open"]
+    unknown = [r for r in finding.reviews if r.outcome == "not_recorded"]
+    stages = ", ".join(dict.fromkeys(r.stage for r in finding.reviews))
+    said = (
+        f"{len(finding.reviews)} review finding(s) from {stages}: {len(settled)} settled, "
+        f"{len(open_)} open"
+    )
+    if unknown:
+        said += f", {len(unknown)} with no recorded outcome"
+    if open_:
+        said += "; open: " + "; ".join(
+            f"{r.stage}{f' on {r.record_id}' if r.record_id else ''}: {r.issue}" for r in open_
+        )
+    return f"{said}."
+
+
+def dimension_words(finding: ResearchFinding) -> list[tuple[str, str]]:
+    """Why the finding is as strong or as weak as it is, one dimension per line, as (label,
+    words): the computation, the rows, the comparability of the answers, the limits that change
+    the claim and the reviews. Premises are ``first_screen``'s own line."""
+    lines = [("Computation", computation_words(finding))]
+    if finding.exposure is not None:
+        lines.append(("Rows", exposure_words(finding.exposure)))
+    if finding.comparability is not None and finding.comparability.same_estimand is not None:
+        lines.append(("The answers", comparability_words(finding.comparability)))
+    changing = [x.text for x in finding.limits if x.changes_claim]
+    other = [x for x in finding.limits if not x.changes_claim]
+    if changing:
+        lines.append(("Limits that change the claim", " ".join(changing)))
+    if other:
+        sources = ", ".join(dict.fromkeys(x.source for x in other))
+        lines.append(
+            (
+                "Other limits",
+                f"{len(other)} limit(s) of the {sources} bound what the answer speaks for and "
+                "leave the claim as it is.",
+            )
+        )
+    if finding.reviews:
+        lines.append(("Challenged", review_words(finding)))
+    return lines
+
+
 def next_step_words(finding: ResearchFinding) -> str:
     """What settles or uses the finding next."""
+    if finding.settles is not None and not any(a.selected for a in finding.answers):
+        step = finding.settles
+        owner = _OWNER_WORDS[step.owner]
+        if step.what == "fact" and finding.questions:
+            return (
+                f"{owner} answers, for each column, whether it was recorded before or after the "
+                "exposure, or that they do not know. No new data is needed."
+            )
+        if step.what == "fact" and finding.decisive is not None:
+            return f"{owner} answers: {finding.decisive.question} No new data is needed."
+        return f"{owner} owes {step.subject}: {step.why}."
+    if finding.settles is None and finding.next_step is None:
+        return "Nothing the finding holds would change its claim."
     if finding.decisive is not None and not any(a.selected for a in finding.answers):
         if finding.questions:
             return (
@@ -476,8 +670,8 @@ def with_selection(finding: ResearchFinding, selection: Decision) -> ResearchFin
 
 def first_screen(finding: ResearchFinding) -> list[tuple[str, str]]:
     """The first screen of a finding, as (label, words): the question, the answer, why a withheld
-    claim is withheld, what it rests on and what comes next. Made from the answers, the reason,
-    the premises and the decisive question only."""
+    claim is withheld, what it rests on, each dimension of why it is as strong or as weak as it
+    is (``dimension_words``) and what comes next."""
     rests = [premise_words(p) for p in finding.premises if p.state != "open"]
     screen = [
         (
@@ -492,5 +686,6 @@ def first_screen(finding: ResearchFinding) -> list[tuple[str, str]]:
         screen.append(("The question", question_words(finding)))
     if rests:
         screen.append(("It rests on", "; ".join(rests) + "."))
+    screen += dimension_words(finding)
     screen.append(("Next", next_step_words(finding)))
     return screen

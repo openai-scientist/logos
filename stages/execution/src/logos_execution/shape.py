@@ -3,7 +3,7 @@ again on the confirmation rows with the exposure as fifths, and with a squared e
 (``logos_analysis.shape``), and keeps the adjusted mean outcome of each fifth with its interval and
 the straight-line check as the object ``exposure_shape``. It is a diagnostic of the planned model
 outside the plan: it has no verdict. When the check finds the line a poor description, the
-hypothesis carries the flag ``LINE_POOR`` (no grade point) and a note on its grade. The record
+hypothesis carries the flag ``LINE_POOR`` (it bears on no claim) and a note on its grade. The record
 travels in the bundle's ``tables_and_figures``."""
 
 from __future__ import annotations

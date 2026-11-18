@@ -449,9 +449,15 @@ def records_of(
             own[f"{hid}.{name}"] = {"kind": FLAG, "text": f"code raised the flag {name}"}
         grade = grades.get(verdict["experiment_id"]) or {}
         for i, reason in enumerate(grade.get("reasons", [])):
-            own[f"{hid}.limit{i}"] = {"kind": LIMIT, "text": f"the grade lost a point: {reason}"}
+            own[f"{hid}.limit{i}"] = {
+                "kind": LIMIT,
+                "text": f"a limit that bears on the claim: {reason}",
+            }
         for i, note in enumerate(grade.get("notes") or []):
-            own[f"{hid}.note{i}"] = {"kind": LIMIT, "text": f"a limit that costs no point: {note}"}
+            own[f"{hid}.note{i}"] = {
+                "kind": LIMIT,
+                "text": f"a limit that leaves the claim: {note}",
+            }
     for entry in listing(ws, rivals.KEY):
         if entry["hypothesis_id"] in found:
             found[entry["hypothesis_id"]][entry["id"]] = {

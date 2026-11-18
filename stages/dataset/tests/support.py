@@ -423,7 +423,7 @@ def per_batch(fake: Callable[..., None]) -> Callable[..., None]:
     card, names, notes, log)``, ``describe_parallel`` of them at a time in threads, as the model
     calls of the real one wait side by side."""
 
-    def run(ctx, client, card, batches, notes, logs) -> None:
+    def run(ctx, client, card, batches, notes, logs, passages=None) -> None:
         def one(position: int) -> None:
             ctx.checkpoint()
             fake(ctx, client, card, batches[position], notes, logs[position])

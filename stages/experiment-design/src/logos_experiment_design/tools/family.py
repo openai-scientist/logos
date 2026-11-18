@@ -19,6 +19,7 @@ from logos_engine.harness.tool_rules import accepted, describe, observation, vio
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import ledger, timing
+from logos_experiment_design.tools import implication
 from logos_experiment_design.tools.common import refuse
 from logos_experiment_design.tools.dag import order_is_open
 from logos_experiment_design.tools.estimands import PER_UNIT
@@ -188,6 +189,12 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
     stated = _open_reasons(ws, hid, columns, order_reasons(args.order_parts))
+    if sources := [
+        f"{column}: {why}"
+        for column in stated
+        for why in ledger.source_problems(ws, hypothesis, column, args.order_parts[column])
+    ]:
+        return refuse("; ".join(sources))
     # the order the parts place before the exposure; a column they place elsewhere, or cannot
     # place, gets no order of the agent's
     orders = {c: r for c, r in stated.items() if args.order_parts[c].fixed.answer == "before"}
@@ -202,6 +209,9 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     for column, reason in orders.items():
         # the order the set rests on is a premise of the plan, with the agent's reason
         ledger.agent_order(ws, column, reason)
+    # what each stated role implies, tested on the exploration rows; a role they do not fit is
+    # contested
+    implication.check(ctx, ws, hypothesis, list(stated))
     who = ledger.decider(ws, ADJUSTMENT_SET, hid)
     choices = dict(ws.get(state.ADJUSTMENT) or {})
     ws.put(

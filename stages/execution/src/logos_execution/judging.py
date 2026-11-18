@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from logos_analysis.finding import computation_state
 from logos_analysis.program import prepare
 from logos_analysis.registry import Analysis
 from logos_analysis.sensitivity import confounding_block
@@ -41,8 +42,6 @@ from logos_execution.report.grade import (
     identification,
     identification_reason,
     imprecision_reason,
-    lose_not_fresh_point,
-    second_path_reason,
 )
 from logos_execution.report.judge import (
     ADJUSTMENT_DEPENDENT,
@@ -274,8 +273,8 @@ def _timing_fork_disagrees(
 
 
 def _assumed(plan: Any, verdict: dict[str, Any], forks: Sequence[dict[str, Any]]) -> list[str]:
-    """The note of an unconfirmed timing label that costs no point: its fork agrees with the main
-    program, or the plan holds no fork that computed."""
+    """The note of an unconfirmed timing label that bears on no claim: its fork agrees with the
+    main program, or the plan holds no fork that computed."""
     if _label_unconfirmed(plan, verdict["hypothesis_id"]) and not _timing_fork_disagrees(
         plan, verdict, forks
     ):
@@ -286,16 +285,16 @@ def _assumed(plan: Any, verdict: dict[str, Any], forks: Sequence[dict[str, Any]]
 def _weaknesses(
     plan: Any,
     verdict: dict[str, Any],
-    results: dict[str, Any],
     margin: dict[str, Any] | None,
     sesoi: float | None,
     forks: Sequence[dict[str, Any]],
 ) -> list[str]:
-    """The reasons of the grade points a main program loses beyond its flags: an interval that
-    crosses the margin, a timing label the plan leaves unconfirmed for an adjusted program when the
+    """The limits beyond its flags that bear on a main program's claim: an interval that crosses
+    the margin, a timing label the plan leaves unconfirmed for an adjusted program when the
     timing fork reaches another verdict than the main program (without that, the label is a note,
     see ``_assumed``), and, for a causal claim, an identification that is fragile. A comparison
-    fork costs a point only through ``adjustment_flips``."""
+    fork bears on the claim only through ``adjustment_flips``. A second computation that differs
+    is the computation's own state, not a limit."""
     hid = verdict["hypothesis_id"]
     found: list[str | None] = []
     if margin is not None and sesoi is not None:
@@ -307,7 +306,6 @@ def _weaknesses(
             verdict.get("identification"), (hypothesis_of(plan, hid) or {}).get("claim_type", "")
         )
     )
-    found.append(second_path_reason(results.get(verdict["experiment_id"])))
     return [reason for reason in found if reason]
 
 
@@ -438,7 +436,7 @@ def judge_results(
         rule = hypothesis.get("decision_rule") or {}
         margin = _margin_estimate(result, rule)
         weaknesses = (
-            _weaknesses(plan, verdict, results, margin, rule["sesoi"] if margin else None, forks)
+            _weaknesses(plan, verdict, margin, rule["sesoi"] if margin else None, forks)
             if verdict["experiment_id"] in mains
             else []
         )
@@ -449,6 +447,7 @@ def judge_results(
         )
         grades[verdict["experiment_id"]] = grade(
             verdict["verdict"],
+            computation_state(result),
             verdict.get("flags") or [],
             True,
             exploratory,
@@ -570,9 +569,8 @@ def rerun(ctx: RunContext, ws: Workspace) -> None:
 
 def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
     """Mark the verdict of each hypothesis whose claim earlier runs on this dataset file already
-    unsealed, with their count and run ids. A first run is left as it is. A claim that earlier runs
-    unsealed loses one grade point (a rerun on the same rows spends no Holm level, so the grade
-    carries the cost). The label changes no verdict, flag or next step."""
+    unsealed, with their count and run ids. A first run is left as it is. The label is a fact the
+    finding states (its exposure); it changes no verdict, flag, grade or next step."""
     prior = ctx.request.inputs
     if not prior.prior_unseals:
         return
@@ -580,7 +578,6 @@ def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
     mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
     unreadable = prior.earlier_runs("")
     verdicts = listing(ws, "verdicts")
-    grades = mapping(ws, "grades")
     for verdict in verdicts:
         if verdict["experiment_id"] not in mains:
             continue
@@ -596,15 +593,7 @@ def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
             label["unreadable_run_ids"] = unreadable.run_ids
         if label:
             verdict["not_fresh"] = label
-        if label.get("earlier_runs") and verdict["experiment_id"] in grades:
-            grades[verdict["experiment_id"]] = lose_not_fresh_point(
-                grades[verdict["experiment_id"]]
-            )
-            if verdict.get("certainty_cell"):
-                where = verdict["certainty_cell"].split("/", 1)[1]
-                verdict["certainty_cell"] = f"{grades[verdict['experiment_id']]['grade']}/{where}"
     put(ws, "verdicts", verdicts)
-    put(ws, "grades", grades)
 
 
 def derive(ctx: RunContext, ws: Workspace) -> None:

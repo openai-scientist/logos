@@ -82,8 +82,8 @@ def execution_status(
 
 
 def grade_flags(flags: Sequence[str]) -> list[str]:
-    """The flags that cost the grade a point: a flag of ``FLAGS`` with points, or one it does not
-    hold (``report.grade`` charges that a point too)."""
+    """The flags that bear on the claim: a flag of ``FLAGS`` with points, or one it does not hold
+    (``report.grade`` lists that one too)."""
     return [f for f in flags if (entry := FLAGS.get(f)) is None or entry.points > 0]
 
 

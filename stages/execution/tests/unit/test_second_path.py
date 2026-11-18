@@ -1,12 +1,12 @@
 """The second computation of each main estimate: it runs before the post, agrees on a clean run,
-shows a defect planted in the first path as ``differs`` (a gap and a lower grade), names a family
+shows a defect planted in the first path as ``differs``, names a family
 it does not cover as ``unproven``, and leaves no number in the workspace before the unseal."""
 
 import json
 
 from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
 
-from logos_execution import handoff, programs
+from logos_execution import programs
 from logos_execution.data.results import program_result as real_program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.report.assessment import with_layers
@@ -90,22 +90,6 @@ def test_a_family_the_second_path_does_not_cover_is_unproven_and_named(tmp_path)
 
 def ws_program(ws):
     return next(h for h in ws.get("plan")["hypotheses"] if h["id"] == "H1")["program"]
-
-
-def test_a_defect_in_the_first_path_is_a_gap_and_a_lower_grade(tmp_path_factory, monkeypatch):
-    clean_ctx, clean_ws = run_world(tmp_path_factory.mktemp("clean"))
-    assert world.call(clean_ctx, clean_ws, "request_unseal")["ok"]
-    clean = handoff.build_bundle(clean_ws)
-    ctx, ws = run_world(tmp_path_factory.mktemp("bent"), monkeypatch, bend="H1")
-    assert posted(ctx, "H1-main")["second_path"]["status"] == DIFFERS
-    assert world.call(ctx, ws, "request_unseal")["ok"]
-    bent = handoff.build_bundle(ws)
-    assert not [e for e in clean.robustness if e.get("kind") == "second_path_gap"]
-    (gap,) = [e for e in bent.robustness if e.get("kind") == "second_path_gap"]
-    assert gap["hypothesis_id"] == "H1" and gap["status"] == DIFFERS
-    assert bent.grade["H1"]["points"] == clean.grade["H1"]["points"] - 1
-    assert any("two computations differ" in r for r in bent.grade["H1"]["reasons"])
-    assert bent.grade["H2"] == clean.grade["H2"]
 
 
 def numbers_of(second):

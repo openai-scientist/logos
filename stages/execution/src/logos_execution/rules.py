@@ -52,11 +52,11 @@ ENGINE = (
         "are in order.",
         "tools.unseal:unseal_refusal",
     ),
-    Rule("A flag never changes a verdict; it lowers the grade.", "report.grade:grade"),
+    Rule("A flag never changes a verdict; it bears on the claim.", "report.grade:grade"),
     Rule(
         "A causal claim whose identification is fragile (its robustness value is not larger than "
-        "the partial R2 bound of the strongest measured covariate) loses one grade point; an "
-        "association or prediction claim loses none.",
+        "the partial R2 bound of the strongest measured covariate) has a limit that bears on the "
+        "claim; an association or prediction claim has none.",
         "report.grade:identification_reason",
     ),
     Rule("Do not argue with a verdict: report it.", "content"),
@@ -380,10 +380,10 @@ METHOD_CARDS = (
                 "check",
                 "data.missingness:sensitivity_result",
             ),
-            # Our own rule: a weakness that code finds costs a grade point.
+            # Our own rule: a weakness that code finds bears on the claim.
             Requirement(
                 "A tipping point inside the grid, or a failed imputation, is a recorded limitation "
-                "that costs the grade one point.",
+                "that bears on the claim.",
                 "should",
                 "check",
                 "report.grade:grade",
@@ -531,13 +531,13 @@ METHOD_CARDS = (
     # both below RV_q,alpha cannot bring the estimate to insignificance at alpha; a measured
     # covariate bounds a confounder as strong as it (kd = ky = 1). The numbers are those of
     # logos_analysis.sensitivity, tested against sensemakr of R. The article gives no level word:
-    # both levels are assigned, and the grade point is our own rule.
+    # both levels are assigned, and the limit on the claim is our own rule.
     MethodCard(
         "verdicts",
         _OVB,
         _OVB_SOURCE,
         (
-            # (level assigned) The word lowers the grade of a causal claim.
+            # (level assigned) The word bears on the claim of a causal claim.
             Requirement(
                 "Each main verdict carries an identification: robust when the robustness value "
                 "at the test level (q = 1) is larger than the partial R2 bound, the larger of its "
@@ -558,8 +558,8 @@ METHOD_CARDS = (
                 _IDENTIFICATION_PROOF + "test_a_causal_claim_below_the_benchmark_loses_one_point",
             ),
             Requirement(
-                "A causal claim whose identification is fragile loses one grade point, counted "
-                "once; an association or prediction claim loses none.",
+                "A causal claim whose identification is fragile has a limit that bears on the "
+                "claim, stated once; an association or prediction claim has none.",
                 "should",
                 "check",
                 "report.grade:identification_reason",

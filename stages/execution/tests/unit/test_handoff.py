@@ -27,7 +27,10 @@ def test_the_bundle_validates_and_pins_the_three_inputs(done):
     assert set(bundle.pinned) == {"dataset-snapshot", "analysis-plan", "analysis-lock"}
     assert [r["experiment_id"] for r in bundle.confirmatory_results] == ["H1-main", "H2-main"]
     assert set(bundle.grade) == {"H1", "H2"}
-    assert bundle.next_step is not None and bundle.next_step.value == "write_paper"
+    # the bundle's step is the primary finding's, and never a kind no action follows
+    (primary,) = [f for f in bundle.findings if f.hypothesis_id == "H1"]
+    assert (bundle.next_step.value if bundle.next_step else None) == primary.next_step
+    assert bundle.next_step not in ("write_paper", "collect_more_data", "explore_signal")
 
 
 def test_the_records_validate_and_cover_mains_forks_validation_and_candidates(done):
