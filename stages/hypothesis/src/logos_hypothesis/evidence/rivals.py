@@ -274,8 +274,9 @@ def candidates(
 #: The kinds whose columns code adjusts for on the exploration rows.
 ADJUSTED = (RivalKind.confounder.value, RivalKind.direct_effect.value)
 #: Dictionary roles of a column code may adjust for. A dataset stage marks most columns other; an
-#: exposure, an outcome, a key and a filter are never a third variable.
-ADJUSTABLE_ROLES = frozenset({"covariate", "other"})
+#: exposure, an outcome and a key are never a third variable. A column that says who the question
+#: is about (filter) may still be a common cause of the claim.
+ADJUSTABLE_ROLES = frozenset({"covariate", "other", "filter"})
 #: What a rival's note says when its check on the exploration rows was logged but gave no answer.
 UNREAD = "; the check on the exploration rows could not be read"
 
