@@ -83,6 +83,8 @@ def _found(bundle: EvidenceBundle | None, experiment_id: str | None) -> dict[str
         "statement": verdict.get("statement"),
         "verdict": verdict.get("verdict"),
         "assessment": (verdict.get("assessment") or {}).get("value"),
+        "assessment_codes": [str(c) for c in (verdict.get("assessment") or {}).get("codes") or []],
+        "assessment_reason": (verdict.get("assessment") or {}).get("reason"),
         "metric": estimate.get("metric"),
         "estimate": _number(estimate.get("value")),
         "ci_low": _number(estimate.get("ci_low")),
@@ -129,6 +131,7 @@ async def _results_of(db, app_state, run_id: UUID, rows: str | None) -> list[Ear
                 claim_key=str(hypothesis.get("claim_key") or ""),
                 exposure=[str(c) for c in program.get("exposure") or []],
                 outcome=[str(c) for c in program.get("outcome") or []],
+                covariates=[str(c) for c in program.get("covariates") or []],
                 claim_scope=claim_scope(
                     estimand.get("effect_measure"), estimand.get("summary_measure"), population
                 ),

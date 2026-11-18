@@ -164,6 +164,28 @@ def test_a_column_of_personal_data_marks_the_data_as_personal(done):
     flagged = snapshot.model_copy(update={"findings": [*snapshot.findings, pii]})
     assert not any(d.personal_data for d in built(ws).provenance.data)
     assert any(d.personal_data for d in built(ws, snapshot=flagged).provenance.data)
+    sensitive = snapshot.model_copy(update={"sensitive_columns": {"sex": "sex_gender"}})
+    assert any(d.personal_data for d in built(ws, snapshot=sensitive).provenance.data)
+
+
+def test_the_package_agrees_with_the_bundle_on_the_flow_figure_and_the_control(done):
+    _, ws = done
+    package = built(ws)
+    flow = [f for f in package.figures if f.model_extra.get("chart_key") == "flow_diagram"]
+    assert flow
+    assert "R13.1" in {i.item for i in package.quality.strobe.covered}
+    plan, lock, snapshot, bundle, record = parts(ws)
+    attempted = [
+        {**e, "estimate": None, "not_computed": "levels"}
+        if e.get("kind") == "negative_control"
+        else e
+        for e in bundle.robustness
+    ]
+    controls = [e for e in attempted if e.get("kind") == "negative_control"]
+    assert controls
+    held = built(ws, bundle=bundle.model_copy(update={"robustness": attempted}))
+    gate = next(g for g in held.quality.gates if g.gate_id == "QG04")
+    assert gate.status == "pending" and "attempted" in gate.rationale
 
 
 def test_a_package_that_fails_its_own_check_is_not_published_and_is_a_gap(done, monkeypatch):

@@ -15,6 +15,25 @@
       "default": null,
       "title": "Assessment"
     },
+    "assessment_codes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Assessment Codes",
+      "type": "array"
+    },
+    "assessment_reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Assessment Reason"
+    },
     "ci_high": {
       "anyOf": [
         {
@@ -47,6 +66,13 @@
       "default": "",
       "title": "Claim Scope",
       "type": "string"
+    },
+    "covariates": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Covariates",
+      "type": "array"
     },
     "estimate": {
       "anyOf": [

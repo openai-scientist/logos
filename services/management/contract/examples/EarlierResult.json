@@ -1,9 +1,12 @@
 {
   "assessment": "supported",
+  "assessment_codes": [],
+  "assessment_reason": null,
   "ci_high": 4.0,
   "ci_low": 1.0,
   "claim_key": "study_time|exam_score|>0",
   "claim_scope": "",
+  "covariates": [],
   "estimate": 2.5,
   "exposure": [
     "study_time"

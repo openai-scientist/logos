@@ -31,7 +31,9 @@ def program_plan(claim: str, exposure: str) -> dict:
     return plan
 
 
-async def give_bundle(harness, db, run, *, ended_blind: bool = False) -> None:
+async def give_bundle(
+    harness, db, run, *, ended_blind: bool = False, assessment: dict | None = None
+) -> None:
     """Give a run an accepted execution stage whose report found H1 supported with MARKER."""
     stage = StageRun(
         research_run_id=run.id, stage_key="execution", engine_key="execution", status="ACCEPTED"
@@ -51,7 +53,7 @@ async def give_bundle(harness, db, run, *, ended_blind: bool = False) -> None:
                 "verdict": "supported",
                 "statement": "H1 holds",
                 "next_step": "replicate",
-                "assessment": {"value": "supported", "codes": []},
+                "assessment": assessment or {"value": "supported", "codes": []},
                 "headline": {"size": "clear", "limit": "association", "text": "Seen. Limit."},
             }
         ],
@@ -73,6 +75,24 @@ async def give_bundle(harness, db, run, *, ended_blind: bool = False) -> None:
         )
     )
     await db.flush()
+
+
+async def test_a_withheld_claim_carries_its_assessment_codes_and_main_design(world):
+    harness, db, first, second, _ = world
+    plan = program_plan("e|h|>0", "Education")
+    plan["hypotheses"][0]["program"]["covariates"] = ["age", "sex"]
+    earlier = await unsealed_run(harness, db, first, plan=plan)
+    withheld = {"value": "invalid", "codes": ["timing"], "reason": "the order is not confirmed"}
+    await give_bundle(harness, db, earlier, assessment=withheld)
+
+    (found,) = [
+        r
+        for r in await earlier_results(db, harness.app.state, second)
+        if r.run_id == str(earlier.id)
+    ]
+    assert found.assessment == "invalid" and found.assessment_codes == ["timing"]
+    assert found.assessment_reason == "the order is not confirmed"
+    assert found.covariates == ["age", "sex"] and found.next_step == "replicate"
 
 
 async def test_a_blind_end_lists_the_claim_without_a_result(world):

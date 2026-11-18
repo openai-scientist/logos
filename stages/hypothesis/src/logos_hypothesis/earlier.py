@@ -42,6 +42,8 @@ SEEN_WORDS = (
     "at: the design stage labels it exploratory, never confirmatory, whether it repeats an "
     "earlier claim or is new. A fresh confirmatory test needs new data."
 )
+#: The assessments that withhold a claim: the claim states nothing, whatever the verdict was.
+WITHHELD = frozenset({"invalid", "inconclusive"})
 _SHORT = 8
 _LINE = 260
 #: The most earlier tests of one pair of columns the hypothesis task lists.
@@ -79,13 +81,37 @@ def found_words(result: dict[str, Any]) -> str:
     """What one earlier claim found, in words, from the stored fields only."""
     if result.get("verdict") is None:
         return "no report of that run holds a result"
-    said = f"{result['verdict']}"
-    if result.get("assessment") and result["assessment"] != result["verdict"]:
-        said += f" (assessed {result['assessment']})"
+    covariates = result.get("covariates")
+    # an earlier result recorded before the design was carried says nothing of its adjustment
+    design = (
+        "its adjustment is not recorded"
+        if covariates is None
+        else f"adjusted for {', '.join(covariates)}"
+        if covariates
+        else "unadjusted"
+    )
+    estimate = ""
     if result.get("estimate") is not None:
-        said += f", {result.get('metric') or 'estimate'} {_number(result['estimate'])}"
+        estimate = f"{result.get('metric') or 'estimate'} {_number(result['estimate'])}"
         if result.get("ci_low") is not None and result.get("ci_high") is not None:
-            said += f" [{_number(result['ci_low'])}, {_number(result['ci_high'])}]"
+            estimate += f" [{_number(result['ci_low'])}, {_number(result['ci_high'])}]"
+        estimate += f" ({design})"
+    if result.get("assessment") in WITHHELD:
+        codes = ", ".join(result.get("assessment_codes") or [])
+        said = (
+            f"its claim was withheld as {result['assessment']}"
+            + (f" ({codes})" if codes else "")
+            + (f": {result['assessment_reason']}" if result.get("assessment_reason") else "")
+            + f"; the test's verdict {result['verdict']} is not evidence for or against the claim"
+        )
+        if estimate:
+            said += f"; the number it computed, not a finding: {estimate}"
+    else:
+        said = f"{result['verdict']}"
+        if result.get("assessment") and result["assessment"] != result["verdict"]:
+            said += f" (assessed {result['assessment']})"
+        if estimate:
+            said += f", {estimate}"
     if result.get("next_step"):
         said += f"; next step it named: {str(result['next_step']).replace('_', ' ')}"
     return said
@@ -125,6 +151,10 @@ def agent_view(ws: Workspace, value: Any) -> Any:
                         "population",
                         "statement",
                         "headline",
+                        "assessment",
+                        "assessment_codes",
+                        "covariates",
+                        "next_step",
                         "next_step_note",
                     )
                 },

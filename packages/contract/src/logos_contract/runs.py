@@ -102,6 +102,12 @@ class EarlierResult(ContractModel):
     #: The statistical verdict and the claim assessment, as the execution report gave them.
     verdict: str | None = None
     assessment: str | None = None
+    #: Why the claim was assessed as it was: the codes and the reason the report gave. An
+    #: assessment of ``invalid`` or ``inconclusive`` withholds the claim.
+    assessment_codes: list[str] = Field(default_factory=list)
+    assessment_reason: str | None = None
+    #: The covariates of the main design the estimate was computed with (empty: unadjusted).
+    covariates: list[str] = Field(default_factory=list)
     metric: str | None = None
     estimate: float | None = None
     ci_low: float | None = None

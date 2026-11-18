@@ -254,7 +254,14 @@ def _specification(
                 if h.get("role") == "primary" and _label(h) == "confirmatory"
                 else "secondary",
                 "status": "planned",
-                "reason": None,
+                # the contract asks a primary hypothesis for a confirmatory analysis, so the lead
+                # of an exploratory plan is listed secondary and says why
+                "reason": (
+                    "the plan's primary hypothesis, listed secondary because it is labelled "
+                    "exploratory" + (f": {h['label_reason']}" if h.get("label_reason") else "")
+                    if h.get("role") == "primary" and _label(h) != "confirmatory"
+                    else None
+                ),
                 "metric_ids": [metric_id],
             }
         )
@@ -586,6 +593,7 @@ def _figures(
                 found.append(
                     {
                         "figure_id": figure["slot_id"],
+                        "chart_key": key,
                         "title": title,
                         "chart": "table",
                         "x": {"field": "step", "label": "Step", "unit": None},
@@ -1035,7 +1043,9 @@ def result_package(
 
     # provenance
     data: list[dict[str, Any]] = []
-    pii = any("pii" in str(a.get("kind", "")) for a in column_facts(snapshot))
+    pii = bool(snapshot.sensitive_columns) or any(
+        "pii" in str(a.get("kind", "")) for a in column_facts(snapshot)
+    )
     for source in snapshot.sources:
         sha = str(source.get("sha256"))
         if not _SHA.match(sha):
@@ -1263,6 +1273,7 @@ def _gates(
     ]
     leakage_checked = any(c["status"] in ("met", "violated") for c in independence)
     violated = [c for c in independence if c["status"] == "violated"]
+    unchecked = [c for c in independence if c["status"] == "not_checked"]
     forks = [c["comparison_id"] for c in results["comparisons"] if c["role"] == "robustness"]
     weak = [f for f in flags if any(f["flag_id"].endswith(x) for x in ROBUSTNESS_FLAGS)]
     deviations = package["protocol"]["deviations"]
@@ -1308,6 +1319,11 @@ def _gates(
             [c["check_id"] for c in violated],
             "no check of independence or negative control was violated",
             "; ".join(c["assumption"] for c in violated)
+            or "; ".join(
+                f"the negative control {c['check_id']} was attempted and did not compute "
+                f"({c['evidence']})"
+                for c in unchecked
+            )
             or "no negative control or check of independence was recorded",
         ),
         gate(
