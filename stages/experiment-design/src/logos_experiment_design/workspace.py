@@ -171,10 +171,18 @@ def margin_said(ws: Workspace, hid: str) -> str | None:
     said, value = statement.get("stated"), statement.get("sesoi")
     if not said or not isinstance(value, int | float):
         return None
-    return (
+    words = (
         f"{said['value']:g} {said['unit']} on the share of {said['event']}, which is a log odds "
         f"ratio of {value:.4g} at a share of {100 * said['share']:.3g}%"
     )
+    if per := said.get("per_sd"):
+        # the same margin over the spread of the exposure: a reader sees whether any effect
+        # could reach it
+        words += (
+            f"; it is for each unit of {per['column']}, so {per['value']:.3g} {said['unit']} "
+            f"across one standard deviation of {per['column']} ({per['sd']:.3g})"
+        )
+    return words
 
 
 def split_of(ws: Workspace) -> dict[str, Any]:

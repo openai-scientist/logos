@@ -179,6 +179,10 @@ def _apply(
     if event is not None:
         # the researcher answered in percentage points; the test reads a log odds ratio
         stated = {"value": typed, "unit": POINTS, "event": event[0], "share": event[1]}
+        # a margin "for each extra unit" of a numeric exposure, across one standard deviation
+        for name in _spread_columns(ws, hid):
+            if spread := releases.released_sd(ws, name):
+                stated["per_sd"] = {"column": name, "sd": spread, "value": typed * spread}
         converted = points_to_log_odds(event[1], typed)
         value = None if converted is None else float(f"{converted:.4g}")
     if value is None or value <= 0:
