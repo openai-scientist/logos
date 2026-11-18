@@ -604,7 +604,9 @@ def replayed_verdicts(
         if withhold_for_timing(plan, verdict, forks):
             settle()
             next_step_after_failed_musts(verdict, failed)
-    every = {**results, **{r.get("experiment_id"): r for r in bundle.robustness}}
+    # a robustness entry may carry the id of a main program (a description of it): the
+    # program's own result is the one the judge reads
+    every = {**{r.get("experiment_id"): r for r in bundle.robustness}, **results}
     for verdict in recomputed:
         hid = verdict["hypothesis_id"]
         verdict["adjustment_note"] = adjustment_flip_note(plan, hid, every) or adjustment_move_note(
