@@ -71,6 +71,9 @@ class Settings(BaseSettings):
     default_pipeline: str = "dataset_first"
     # The pipeline a run with a dataset starts.
     dataset_pipeline: str = "dataset_first"
+    # The pipeline a manuscript asked for on a completed run starts, from that run's research
+    # package. Not in `pipelines`: no manuscript can be asked for.
+    manuscript_pipeline: str = "manuscript"
     # A pipeline that starts from an experiment's results, asked for without them, takes the
     # sample results of the student-dropout study (its case and literature cards with it), so
     # the writing stage can be shown without an experiment. For development only: off, such a

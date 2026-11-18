@@ -5,19 +5,20 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.service import require_project_access
+from management.access.service import lock_project_scope, require_project_access
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
-from management.core.sessions import Principal, require_active_principal
+from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
 from management.infra.file_store import FileStore, attachment_headers, get_file_store, safe_filename
 from management.research.models import ResearchRun, RunArtifact, StageDecision, StageRun
+from management.research.orchestrator import start_manuscript_run
 from management.research.package import (
     OBJECT_ROLES,
     RECORDS,
@@ -28,6 +29,9 @@ from management.research.package import (
     report_html,
     report_md,
 )
+from management.research.platform_settings import load_platform_settings
+from management.research.project_budget import ensure_can_start_run, ensure_within_budget
+from management.research.schemas.runs import RUN_ERRORS
 from management.research.service import get_run
 
 router = APIRouter(prefix="/projects/{project_id}/runs/{run_id}/research-package", tags=["runs"])
@@ -77,12 +81,13 @@ async def _newest_accepted(
 
 
 async def build_package(
-    db: AsyncSession, store: FileStore, run: ResearchRun
+    db: AsyncSession, store: FileStore, run: ResearchRun, *, release: bool = True
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, bytes]]:
     """The objects, the file rows and the bytes of every member of the run's package.
 
     The members are the newest accepted object of each schema and the report files of the
-    accepted Execution stage; nothing else of the run, and never a dataset."""
+    accepted Execution stage; nothing else of the run, and never a dataset. With `release` the
+    transaction ends before the files are read; without it the caller's locks stay held."""
     found = await _newest_accepted(db, run)
     execution = [s for _, s in found if s.stage_key == EXECUTION_STAGE]
     if not execution:
@@ -103,8 +108,9 @@ async def build_package(
         for a in chosen.values()
         if a.filename.endswith(MEMBER_SUFFIXES) and await store.exists(a.storage_key)
     }
-    # End the transaction now so reading the files does not hold a database connection.
-    await db.commit()
+    if release:
+        # End the transaction now so reading the files does not hold a database connection.
+        await db.commit()
     blobs: dict[str, bytes] = {}
     for path, artifact in members.items():
         blobs[path] = b"".join([chunk async for chunk in store.open(artifact.storage_key)])
@@ -251,4 +257,80 @@ async def export_package(
             **attachment_headers(f"research-package-{built['package_hash'][:12]}.zip"),
             "Content-Length": str(len(body)),
         },
+    )
+
+
+class ManuscriptIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    package_hash: str = Field(
+        min_length=1, description="The package_hash of the package the manuscript is written from."
+    )
+    token_budget: int | None = Field(
+        default=None, gt=0, description="The manuscript run's token budget; the default if unset."
+    )
+
+
+class ManuscriptStarted(BaseModel):
+    run_id: UUID
+    source_run_id: UUID
+    package_hash: str
+
+
+@router.post(
+    "/manuscript",
+    response_model=ApiResponse[ManuscriptStarted],
+    status_code=201,
+    summary="Start a manuscript from a completed run's research package",
+    description="Starts a new run of the manuscript pipeline that reads a copy of this package; "
+    "the run and its package stay as they are. 409 PACKAGE_CHANGED when package_hash is not the "
+    "package's hash now, 403 RUN_OWNER_REQUIRED for anyone but the run's owner.",
+    responses={**RUN_ERRORS, **NOT_FOUND},
+)
+async def start_manuscript(
+    project_id: UUID,
+    run_id: UUID,
+    body: ManuscriptIn,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db),
+    store: FileStore = Depends(get_file_store),
+) -> ApiResponse[ManuscriptStarted]:
+    await lock_project_scope(db, project_id)
+    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
+    if project.status == "completed":
+        raise APIError(409, "PROJECT_COMPLETED", "Reopen the project before starting a run")
+    run = await get_run(db, project_id, run_id, lock=True)
+    if run.created_by_user_id != principal.user.id:
+        raise APIError(403, "RUN_OWNER_REQUIRED", "Only the run's owner can ask for a manuscript")
+    await ensure_within_budget(db, project_id)
+    await ensure_can_start_run(db, principal.user.id)
+    platform = await load_platform_settings(db)
+    budget = body.token_budget or platform.run_default_token_budget
+    if budget > platform.run_max_token_budget:
+        raise APIError(
+            422,
+            "BUDGET_OUT_OF_RANGE",
+            f"The budget must be above 0 and at most {platform.run_max_token_budget} tokens",
+        )
+    objects, files, _ = await build_package(db, store, run, release=False)
+    package_hash = manifest(objects, files)["package_hash"]
+    if package_hash != body.package_hash:
+        raise APIError(
+            409,
+            "PACKAGE_CHANGED",
+            "The research package changed since you read it: read it again, then ask again.",
+        )
+    started = await start_manuscript_run(
+        db,
+        request.app.state,
+        project=project,
+        source=run,
+        user_id=principal.user.id,
+        package_hash=package_hash,
+        token_budget=budget,
+    )
+    return ok(
+        ManuscriptStarted(run_id=started.id, source_run_id=run.id, package_hash=package_hash),
+        "Manuscript started",
     )

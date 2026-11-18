@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from logos_contract import (
     CONTRACT_VERSION,
@@ -631,7 +631,8 @@ async def start_stage(
         await db.commit()
         return row
     inputs = without_views(inputs)
-    views = await build_project_views(db, app_state, run)
+    # a manuscript run sees the project as the run it writes up does: that run is not another run
+    views = await build_project_views(db, app_state, await package_source(db, run) or run)
     if views is not None:
         stored = await store_project_views(db, app_state, run, row, views)
         ref = artifact_ref(app_state, stage.engine, stored, primary=False)
@@ -1154,6 +1155,182 @@ async def accept_stage(
     if holding:
         await request_consultation(db, app_state, run, "charter")
     return row
+
+
+#: `artifact_metadata.origin` of a file a manuscript run copied from its source run's package.
+PACKAGE_ORIGIN = "research_package"
+#: The stage whose acceptance completes the research package.
+PACKAGE_STAGE = "execution"
+
+
+async def _copy_input(db, app_state, run, source_artifact, metadata, primary) -> RunArtifact:
+    """Store a copy of `source_artifact` as an input artifact of `run` (no stage made it);
+    `primary` marks the first stage's primary input."""
+    store = app_state.file_store
+    key = f"runs/{run.id}/inputs/{uuid4().hex}/{source_artifact.filename}"
+    stored = await store.put(key, store.open(source_artifact.storage_key))
+    if stored.sha256 != source_artifact.sha256:
+        await store.delete(key)
+        raise APIError(
+            409, "ARTIFACT_CONFLICT", "A file of the research package changed while it was copied"
+        )
+    copy = RunArtifact(
+        run_id=run.id,
+        stage_run_id=None,
+        schema_id=source_artifact.schema_id,
+        version=source_artifact.version,
+        is_primary=primary,
+        artifact_metadata=metadata | {"source_artifact_id": str(source_artifact.id)},
+        kind=source_artifact.kind,
+        filename=source_artifact.filename,
+        content_type=source_artifact.content_type,
+        storage_key=key,
+        size_bytes=stored.size_bytes,
+        sha256=stored.sha256,
+    )
+    db.add(copy)
+    return copy
+
+
+async def package_source(db, run) -> ResearchRun | None:
+    """The run whose research package a manuscript run was started from; None for another run."""
+    inputs = await db.scalars(
+        select(RunArtifact).where(RunArtifact.run_id == run.id, RunArtifact.stage_run_id.is_(None))
+    )
+    source_id = next(
+        (
+            meta["source_run_id"]
+            for a in inputs
+            if (meta := a.artifact_metadata or {}).get("origin") == PACKAGE_ORIGIN
+        ),
+        None,
+    )
+    return await db.get(ResearchRun, UUID(source_id)) if source_id else None
+
+
+async def start_manuscript_run(
+    db, app_state, *, project, source, user_id, package_hash, token_budget
+) -> ResearchRun:
+    """Start a run of the manuscript pipeline from the research package of the completed run
+    `source`, whose `package_hash` the caller checked under the project lock.
+
+    The first stage gets what it gets in a pipeline that goes on from Execution: the Execution
+    primary and the other artifacts of the run its engine accepts, the decision that accepted
+    Execution, the run's case and its seal. The artifacts are copies stored under the new run, so
+    the source run never changes and the manuscript keeps the files it was started from; each copy
+    records the source run, the artifact it copies and the package hash."""
+    settings = app_state.settings
+    pipeline = settings.pipelines.get(settings.manuscript_pipeline)
+    if not pipeline:
+        raise APIError(422, "PIPELINE_NOT_FOUND", "No manuscript pipeline is configured")
+    if source.status != "completed":
+        raise APIError(409, "RUN_NOT_COMPLETED", "Only a completed run can have a manuscript")
+    ensure_writable_project(project)
+    if await db.scalar(
+        select(ResearchRun.id).where(ResearchRun.project_id == project.id, active_run_filter())
+    ):
+        raise APIError(409, "RUN_ACTIVE", "Wait for the run in progress to finish first")
+    for config in pipeline:
+        caps = await engine_capabilities(app_state, config.engine)
+        if config.stage_key not in caps.stage_keys:
+            raise APIError(
+                409, "ENGINE_CONTRACT_MISMATCH", "Engine does not support the pipeline stage"
+            )
+    first = pipeline[0]
+    caps = await engine_capabilities(app_state, first.engine)
+    execution = await db.scalar(
+        select(StageRun)
+        .where(
+            StageRun.research_run_id == source.id,
+            StageRun.stage_key == PACKAGE_STAGE,
+            StageRun.status == "ACCEPTED",
+        )
+        .order_by(StageRun.iteration.desc(), StageRun.created_at.desc())
+        .limit(1)
+    )
+    primary_id = (
+        (execution.config_snapshot or {}).get("published_artifact_id") if execution else None
+    )
+    primary = await db.get(RunArtifact, UUID(primary_id)) if primary_id else None
+    if primary is None:
+        raise APIError(
+            404, "NOT_FOUND", "The research package is not there: Execution is not accepted"
+        )
+    extra = await _extra_input_refs(db, app_state, source, execution, primary, first)
+    originals = [primary] + [
+        found for ref in extra if (found := await db.get(RunArtifact, UUID(ref.artifact_id)))
+    ]
+    await require_stage_inputs(
+        db,
+        app_state,
+        caps,
+        first.stage_key,
+        [artifact_ref(app_state, first.engine, a, primary=a is primary) for a in originals],
+        also=await _read_from_this_stage(app_state, execution.engine_key, caps),
+    )
+    accepted = await db.scalar(
+        select(StageDecision)
+        .where(
+            StageDecision.stage_run_id == execution.id,
+            StageDecision.action == "accept",
+            StageDecision.status == "applied",
+        )
+        .order_by(StageDecision.decided_at.desc())
+        .limit(1)
+    )
+    run = ResearchRun(
+        project_id=project.id,
+        created_by_user_id=user_id,
+        research_case=dict(source.research_case),
+        status="running",
+        pipeline_key=settings.manuscript_pipeline,
+        interaction_mode=source.interaction_mode,
+        iteration=1,
+        token_budget=token_budget,
+        started_at=datetime.now(UTC),
+        review_mode=source.review_mode,
+        charter_status=source.charter_status,
+    )
+    db.add(run)
+    await db.flush()
+    origin = {
+        "origin": PACKAGE_ORIGIN,
+        "source_run_id": str(source.id),
+        "package_hash": package_hash,
+    }
+    copies = [await _copy_input(db, app_state, run, a, origin, a is primary) for a in originals]
+    await db.flush()
+    refs = [artifact_ref(app_state, first.engine, c, primary=c.is_primary) for c in copies]
+    payload = accepted.payload if accepted is not None else {}
+    wire, by = (
+        wire_actor(accepted.actor, accepted.decided_by_user_id)
+        if accepted is not None
+        else ("system", None)
+    )
+    inputs = Inputs(
+        artifacts=refs,
+        decisions=Decisions(
+            selection=payload.get("selection") or {},
+            note=payload.get("note"),
+            actor=wire,
+            decided_by=by,
+        ),
+    )
+    seal = await latest_seal(db, source)
+    if seal is not None:
+        inputs = with_seal(inputs, to_contract(seal))
+    record_audit(
+        db,
+        actor_user_id=user_id,
+        action="run.manuscript_started",
+        resource_type="run",
+        resource_id=run.id,
+        project_id=project.id,
+        details={"source_run_id": str(source.id), "package_hash": package_hash},
+    )
+    await start_stage(db, app_state, run, first, inputs=inputs)
+    await refresh_project_status(db, project)
+    return run
 
 
 def _awaits_charter(row) -> bool:
