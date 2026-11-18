@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import threading
+import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -318,6 +319,7 @@ ASKED_FILE = "asked.json"
 class AskOption(BaseModel):
     id: str
     label: str
+    description: str = ""  # what happens if the researcher picks this option
 
 
 class Answer(BaseModel):
@@ -333,10 +335,14 @@ class Answer(BaseModel):
 # (question, options shown, recommended id, why, the answer) -> writes one decision log line.
 AnswerLog = Callable[[str, list[AskOption], str, str, Answer], None]
 
-OTHER_OPTION = AskOption(id="other", label="None of these: type the answer")
-# (gate prompt, options with ``other``, default option id) -> the researcher's answer. Bound by the
-# runner, together with a call that closes the gate once the answer is stored.
-Asker = Callable[[str, list[AskOption], str], Awaitable[GateAnswer]]
+OTHER_OPTION = AskOption(
+    id="other",
+    label="None of these: type the answer",
+    description="Write your own answer in your own words.",
+)
+# (gate prompt, options with ``other``, default option id, header) -> the researcher's answer.
+# Bound by the runner, together with a call that closes the gate once the answer is stored.
+Asker = Callable[[str, list[AskOption], str, str], Awaitable[GateAnswer]]
 
 
 class RunContext:
@@ -386,6 +392,8 @@ class RunContext:
         self._ask_close: Callable[[], None] | None = None
         self._answer_log: AnswerLog | None = None
         self._ask_lock = asyncio.Lock()  # one question at a time: a run has one open gate
+        #: Seconds this process's questions waited for an answer: the stage clock leaves them out.
+        self.gate_wait_s = 0.0
         self._asked = 0
         self._keys: dict[str, int] = {}
         self._keys_lock = threading.Lock()
@@ -864,10 +872,13 @@ class RunContext:
         *,
         counted: bool = True,
         sealed: bool = False,
+        header: str = "",
     ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
         return self._blocking(
-            self.ask_async(question, options, recommended, why, counted=counted, sealed=sealed)
+            self.ask_async(
+                question, options, recommended, why, counted=counted, sealed=sealed, header=header
+            )
         )
 
     async def ask_async(
@@ -879,9 +890,11 @@ class RunContext:
         *,
         counted: bool = True,
         sealed: bool = False,
+        header: str = "",
     ) -> Answer:
         """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other``).
-        ``recommended`` is the id of the agent's own pick; ``why`` says why it is unsure.
+        ``recommended`` is the id of the agent's own pick; ``why`` says why it is unsure;
+        ``header`` is a short topic label the researcher sees above the question.
 
         A ``sealed`` ask keeps ``recommended`` from the researcher so the answer is independent of
         it: the question event and the gate carry no recommendation (the gate default is
@@ -928,7 +941,13 @@ class RunContext:
                 self._write_asked(entries)
             entry = entries[n]
             if entry["answer"] is None:
-                answer = await self._settle_ask(question, options, recommended, why, fresh, sealed)
+                asked_at = time.monotonic()
+                try:
+                    answer = await self._settle_ask(
+                        question, options, recommended, why, fresh, sealed, header
+                    )
+                finally:
+                    self.gate_wait_s += time.monotonic() - asked_at
                 entry["answer"] = answer.model_dump()
                 self._write_asked(entries)
                 if answer.by == "researcher" and self._ask_close is not None:
@@ -955,6 +974,7 @@ class RunContext:
         why: str,
         fresh: bool,
         sealed: bool,
+        header: str = "",
     ) -> Answer:
         labels = {o.id: o.label for o in options}
         if fresh:
@@ -976,7 +996,7 @@ class RunContext:
             raise RuntimeError("ask is only available while a run is being driven")
         prompt = f"{question}\n\nWhy you are asked: {why}"
         default = OTHER_OPTION.id if sealed else recommended
-        given = await self._asker(prompt, [*options, OTHER_OPTION], default)
+        given = await self._asker(prompt, [*options, OTHER_OPTION], default, header)
         option_id = given.option_id or default
         labels[OTHER_OPTION.id] = OTHER_OPTION.label
         return Answer(
@@ -1024,7 +1044,10 @@ class RunContext:
         self._asked = count
 
     def save_agent_state(self, agent: str, state: dict[str, Any]) -> None:
-        write_atomic(self._agent_state_path(agent), encode(state))
+        # Saved after every change of a step's state and read back only by ``load_step_state``:
+        # compact JSON, which the C encoder writes; an indented dump runs the Python one, 2x slower.
+        data = json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        write_atomic(self._agent_state_path(agent), data.encode("utf-8"))
 
     def load_step_state(self, name: str) -> dict[str, Any] | None:
         """What a step saved (``save_agent_state``) before it asked: a rerun after a pause starts

@@ -905,6 +905,8 @@ def stated_verdicts(text: str, ledger: dict[str, Entry]) -> set[str]:
         marks = [k for k, _ in token_keys(sentence) if k.removesuffix(".verdict") in verdicts]
         out |= {k for k in marks if k.endswith(".verdict")}
         said = {verdicts[k.removesuffix(".verdict")] for k in marks if k.endswith(".verdict")}
+        if not said:
+            continue  # no verdict mark: the sentence names no hypothesis by its verdict
         bare = TOKEN.sub(" ", sentence)
         out |= {
             f"{h}.verdict"
@@ -922,9 +924,34 @@ def met(
 ) -> bool:
     """``printed``: the results code prints itself (Methods, the tables), which meet a group
     wherever the text names them."""
-    used = {k for k, _ in token_keys(text)} | stated_verdicts(text, ledger or {})
-    done = set(printed)
+    return _meets(obligation, _used(text, ledger or {}), set(printed))
+
+
+def _used(text: str, ledger: dict[str, Entry]) -> set[str]:
+    """The keys a text prints by a mark, and the verdicts it states."""
+    return {k for k, _ in token_keys(text)} | stated_verdicts(text, ledger)
+
+
+def _meets(obligation: Obligation, used: set[str], done: set[str]) -> bool:
     return all(any(k in used or _result(k) in done for k in group) for group in obligation.requires)
+
+
+def unmet_obligations(paper: Paper, frame: Frame) -> list[Obligation]:
+    """The obligations with requirements the paper does not meet, each checked in the text
+    ``obligation_text`` gives it. Obligations checked in the same text read its keys once."""
+    body = "\n".join(text for _, text in paper.texts())
+    done = frame.code_printed
+    used: dict[str, set[str]] = {}
+    out = []
+    for o in frame.evidence.obligations:
+        if not o.requires:
+            continue
+        text = obligation_text(paper, o, body)
+        if text not in used:
+            used[text] = _used(text, frame.ledger)
+        if not _meets(o, used[text], done):
+            out.append(o)
+    return out
 
 
 def obligation_text(paper: Paper, obligation: Obligation, body: str) -> str:
@@ -1575,15 +1602,11 @@ def paper_problems(paper: Paper, frame: Frame) -> list[str]:
     problems += frame.text_problems("abstract", paper.abstract)
     for sid, s in paper.sentences():
         problems += frame.sentence_problems(sid, s)
-    body = "\n".join(text for _, text in paper.texts())
-    for o in frame.evidence.obligations:
-        if o.requires and not met(
-            o, obligation_text(paper, o, body), frame.ledger, frame.code_printed
-        ):
-            problems.append(
-                f"{o.section}: obligation {o.obligation_id} is not met ({o.what}); use one key of "
-                f"each group {o.requires}"
-            )
+    for o in unmet_obligations(paper, frame):
+        problems.append(
+            f"{o.section}: obligation {o.obligation_id} is not met ({o.what}); use one key of "
+            f"each group {o.requires}"
+        )
     missing = [
         s.section_id
         for s in frame.profile.sections
@@ -1611,14 +1634,17 @@ def exploratory_keys(evidence: Evidence) -> set[str]:
     pkg = evidence.pkg
     ids = {a.analysis_id for a in pkg.analyses() if a.analysis_class == "exploratory"}
     ids |= {a.analysis_id for a in pkg.results.added_analyses}
-    return {
-        k for k in evidence.ledger if any(k == i or k.startswith((f"{i}.", f"{i}-")) for i in ids)
-    }
+    starts = tuple(f"{i}{sep}" for i in ids for sep in ".-")
+    return {k for k in evidence.ledger if k in ids or k.startswith(starts)}
 
 
-def exploratory_label_problems(para: DraftParagraph, frame: Frame) -> list[str]:
-    """An exploratory result is marked as exploratory where the paragraph first prints it."""
-    keys = exploratory_keys(frame.evidence)
+def exploratory_label_problems(
+    para: DraftParagraph, frame: Frame, keys: set[str] | None = None
+) -> list[str]:
+    """An exploratory result is marked as exploratory where the paragraph first prints it.
+    ``keys``: ``exploratory_keys`` of the frame's evidence, given by a caller that checks many
+    paragraphs."""
+    keys = exploratory_keys(frame.evidence) if keys is None else keys
     marked = False
     for n, s in enumerate(para.sentences, start=1):
         marked = marked or bool(re.search(r"\bexploratory\b", s.text, re.I))

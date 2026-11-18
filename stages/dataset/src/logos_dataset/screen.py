@@ -9,15 +9,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from collections.abc import Mapping, Sequence
+from concurrent.futures import Future
 from typing import Any
 
 from logos_contract import TableCall, TableRecipe
 from logos_contract.handoff_dataset import MIXED_UNIT, NEAR_COPY, SCALE_SHIFT, UNIT_BREAK, Finding
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
+from logos_tables.split import EXPLORATION, PART_NAMES
 
-from logos_dataset import tables
+from logos_dataset import gaps, tables
 from logos_dataset.card import after_recipe
 from logos_dataset.finding_text import sentence
 from logos_dataset.settings import DatasetSettings
@@ -30,6 +33,7 @@ from logos_dataset.workspace import (
     put_anomalies,
     put_findings,
     question_rows,
+    sources_of,
 )
 
 #: Every finding of this module has an id that starts so; a new screening replaces them all.
@@ -120,9 +124,11 @@ def screening_call(
     not_groups: Sequence[str] = (),
     no_value_names: Sequence[str] = (),
     question_columns: Sequence[str] = (),
+    rows: Mapping[str, Any] | None = None,
 ) -> TableCall:
     """The call of the operation, with its thresholds from ``settings``. ``no_value_names`` are the
-    columns whose values may not leave: no check names one of their levels."""
+    columns whose values may not leave: no check names one of their levels. With ``rows`` the
+    checks that read an outcome beside other columns read those rows only."""
     return tables.call(
         "screening",
         numeric=numeric,
@@ -135,6 +141,7 @@ def screening_call(
         bounds=dict(bounds or {}),
         no_value_names=list(no_value_names),
         question_columns=list(question_columns),
+        rows=None if rows is None else dict(rows),
         missing_share_max=settings.high_missing,
         leakage_association=settings.leakage_threshold,
         order_unconfirmed_association=settings.order_unconfirmed_threshold,
@@ -142,6 +149,26 @@ def screening_call(
         threads=settings.screening_threads,
         **{name: getattr(settings, name) for name in _SAME_NAME},
     )
+
+
+def exploration_rows(ws: Workspace) -> dict[str, Any] | None:
+    """The exploration part of the stored split as the ``Rows`` of an operation, so the checks that
+    relate a column to an outcome see the exploration rows only; None while no split is stored.
+    The outcomes are the ones the split was drawn with: the draw tells the copies by them, so any
+    other list gives other rows."""
+    split = ws.get("split")
+    if not split or not split.get("fractions"):
+        return None
+    sha = next((s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY), None)
+    if sha is None:
+        return None
+    return {
+        "seed_sha256": sha,
+        "fractions": split["fractions"],
+        "unit_column": split.get("unit_column"),
+        "outcomes": list(split.get("outcomes") or []),
+        "parts": [PART_NAMES[EXPLORATION]],
+    }
 
 
 def no_value_names(variables: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -214,7 +241,7 @@ def record(ws: Workspace, answer: dict[str, Any]) -> None:
     reason = not_run_reason(answer)
     screened = answer["screening"] if reason is None else {}
     found = screened.get("findings", [])
-    put_findings(ws, [_finding(e) for e in found], drop_prefix=PREFIX)
+    put_findings(ws, [gaps.with_reading(ws, _finding(e)) for e in found], drop_prefix=PREFIX)
     put_anomalies(
         ws,
         [_missing_anomaly(e) for e in found if e["check_id"] == _MISSING_MODEL],
@@ -342,9 +369,69 @@ def _last_read(ws: Workspace) -> str | None:
     return held or None
 
 
-def settle(ctx: RunContext, ws: Workspace) -> None:
+#: The screening of the prelude while it runs next to the first description of the columns, by
+#: run. It is a future of the answer; ``settle`` joins it and records it.
+_BACKGROUND: dict[str, Future[dict[str, Any]]] = {}
+#: The workspace object that holds True from the prelude until its screening is recorded, so a run
+#: that restarted before that screens again.
+BACKGROUND_PENDING = "screening_pending"
+
+
+def start_background(ws: Workspace, compute: Any) -> None:
+    """Run ``compute`` (the screening answer of the prelude) on a thread now and leave its record
+    to ``settle``: the description of the columns, which does not read the findings, runs at the
+    same time."""
+    future: Future[dict[str, Any]] = Future()
+
+    def run() -> None:
+        try:
+            future.set_result(compute())
+        except BaseException as exc:  # noqa: BLE001 - the joining thread raises it
+            future.set_exception(exc)
+
+    _BACKGROUND[_slot(ws)] = future
+    put(ws, BACKGROUND_PENDING, True, Actor.code)
+    threading.Thread(target=run, name="prelude-screening", daemon=True).start()
+
+
+def _slot(ws: Workspace) -> str:
+    """The key of a run's screening: its run id, so a run never joins another run's thread."""
+    return str(ws.ctx.run_id)
+
+
+def _join_background(ctx: RunContext, ws: Workspace, may_wait: bool) -> bool:
+    """Record the screening that ran next to the description of the columns. It is left alone
+    while it still runs and ``may_wait`` is true. When a restart lost the thread, or the thread
+    ended in an error (a pause of the run, a runner that failed), it is screened again here; the
+    mark that it waits is cleared only once a screening is recorded, so no error forgets it.
+    True when nothing is left to join."""
+    if not ws.get(BACKGROUND_PENDING):
+        return True
+    future = _BACKGROUND.get(_slot(ws))
+    if future is not None and may_wait and not future.done():
+        return False
+    _BACKGROUND.pop(_slot(ws), None)
+    answer = None
+    if future is not None:
+        try:
+            answer = future.result()
+        except BaseException:  # noqa: BLE001 - screened again below, where the error can surface
+            answer = None
+    if answer is None:
+        refresh(ctx, ws)
+    else:
+        record(ws, answer)
+    put(ws, BACKGROUND_PENDING, False, Actor.code)
+    return True
+
+
+def settle(ctx: RunContext, ws: Workspace, may_wait: bool = False) -> None:
     """Do the screening that ``defer`` left; nothing when none is due, or while no outcome is
-    chosen: choosing one changes what is screened, so this screening would be done twice."""
+    chosen: choosing one changes what is screened, so this screening would be done twice. The
+    screening of the prelude is recorded here too; with ``may_wait`` it stays out while it still
+    runs."""
+    if not _join_background(ctx, ws, may_wait):
+        return
     if is_due(ws) and outcome_column(ws):
         refresh(ctx, ws)
 
@@ -386,6 +473,7 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
                 r["column"] for r in rows if r["column"] in present and r["kind"] != "population"
             )
         ),
+        exploration_rows(ws),
     )
     inputs = _inputs(call, ws)
     if _last_read(ws) == inputs:  # the same inputs give the same findings

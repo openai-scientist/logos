@@ -87,6 +87,7 @@ from .project import (
 )
 from .signals import (
     BLIND_END_ACCEPTED_PARAM,
+    PRIOR_CONFIRMATIONS_PARAM,
     SIGNALS_FILE,
     HandledBy,
     InfoTier,
@@ -189,6 +190,7 @@ __all__ = [
     "ExperimentResultPackage",
     "check_result_package",
     "BLIND_END_ACCEPTED_PARAM",
+    "PRIOR_CONFIRMATIONS_PARAM",
     "SIGNALS_FILE",
     "HandledBy",
     "InfoTier",

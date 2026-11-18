@@ -36,6 +36,7 @@ ignore = [
     "eval/freeze/**",      # the hash record of a bench's input tables; no test reads it
     "services/runner/sandbox/**",  # the sandbox image; the images job builds it
     "plans/**",            # local, gitignored working notes
+    "**/.test_durations",  # stored test times that pytest-split reads to balance CI shards
 ]
 
 # Files that tests read at run time: the graph cannot see them. path glob -> lanes ("project:dir").
@@ -58,7 +59,8 @@ shared = ["alembic/**", "alembic.ini", "docker/**", "scripts/**", "pyproject.tom
 code = ["scripts"]           # tests import scripts.export_contract and scripts.smoke_pipeline
 http_prefix = "/api/v1"      # tests call routes under it: a test that names a path of
                              # src/management/<area> runs when that area changes
-shards = 4                   # CI splits a run of all its tests across four jobs (pytest-split)
+shards = 4                   # CI splits a run of all its tests across four jobs (pytest-split),
+                             # balanced by the times in <dir>/.test_durations when it exists
 
 [projects.logos-oversight]
 dir = "services/oversight"
@@ -71,9 +73,11 @@ dir = "stages/hypothesis"
 
 [projects.logos-experiment-design]
 dir = "stages/experiment-design"
+shards = 2
 
 [projects.logos-writing]
 dir = "stages/writing"
+shards = 3
 
 [projects.logos-contract]
 dir = "packages/contract"
@@ -83,6 +87,7 @@ dir = "packages/engine"
 
 [projects.logos-eval]
 dir = "eval"
+shards = 2
 
 [projects.logos-tables]
 dir = "packages/tables"
@@ -92,6 +97,7 @@ dir = "services/runner"
 
 [projects.logos-execution]
 dir = "stages/execution"
+shards = 2
 
 [projects.logos-discovery]
 dir = "packages/discovery"

@@ -20,13 +20,23 @@ def _sha256(value: Any) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _ask(args: dict[str, Any], frame: pd.DataFrame) -> dict[str, Any]:
-    """The answer of the ``relations`` operation, as it travels over the wire."""
+def _ask(
+    args: dict[str, Any], frame: pd.DataFrame, answers: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """The answer of the ``relations`` operation, as it travels over the wire. ``answers`` keeps
+    the wire text of each answer of ``frame`` by its arguments, so the run asks the table the same
+    release once (the rehearsal and the cards both ask the logged release)."""
+    key = json.dumps(args, sort_keys=True)
+    if answers is not None and key in answers:
+        return json.loads(answers[key])
     try:
-        return json.loads(json.dumps(screened_call(frame, "relations", args)))
+        text = json.dumps(screened_call(frame, "relations", args))
     except (ValueError, KeyError) as error:  # arguments the table cannot answer
         # the message of a pandas error may quote a cell, so only its type is kept
-        return {"error": f"the release raised {type(error).__name__}"}
+        text = json.dumps({"error": f"the release raised {type(error).__name__}"})
+    if answers is not None:
+        answers[key] = text
+    return json.loads(text)
 
 
 class NoRelease(ValueError):
@@ -57,13 +67,17 @@ def _min_cell(release: dict[str, Any], fallback: int) -> tuple[int, bool]:
 
 
 def cards(
-    plan: AnalysisPlan, snapshot: DatasetSnapshot, primary_frame: pd.DataFrame, min_cell: int
+    plan: AnalysisPlan,
+    snapshot: DatasetSnapshot,
+    primary_frame: pd.DataFrame,
+    min_cell: int,
+    answers: dict[str, str] | None = None,
 ) -> dict[str, DataCard]:
     """The card of each hypothesis, built from the answer the primary table gives to the logged
     release. Every analysis of the hypothesis on real data uses this card. A hypothesis whose
     release log has no arguments, or whose release the table cannot answer, has no card. The twin
     card uses the ``min_cell`` of the logged release; ``min_cell`` stands in only for a release
-    that logged none."""
+    that logged none. ``answers`` is the answer memory of ``_ask``."""
     found: dict[str, DataCard] = {}
     for hypothesis in plan.hypotheses:
         hid = hypothesis["id"]
@@ -73,7 +87,7 @@ def cards(
             continue
         if not release.get("args"):
             continue
-        answer = _ask(release["args"], primary_frame)
+        answer = _ask(release["args"], primary_frame, answers)
         if "error" in answer:
             continue
         found[hid] = twin_card(answer, snapshot.dictionary, _min_cell(release, min_cell)[0])
@@ -151,6 +165,7 @@ def _entry(
     primary_frame: pd.DataFrame,
     min_cell: int,
     hypothesis: dict[str, Any],
+    answers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     hid = hypothesis["id"]
     result: dict[str, Any] = {
@@ -181,7 +196,7 @@ def _entry(
     result["min_cell_from"] = (
         "the setting (the release logged none)" if fell_back else "the release"
     )
-    answer = _ask(release["args"], primary_frame)
+    answer = _ask(release["args"], primary_frame, answers)
     if "error" in answer:
         result["problem"] = f"the data could not answer {release['id']} again: {answer['error']}"
         return result
@@ -213,8 +228,13 @@ def _entry(
 
 
 def rehearse(
-    plan: AnalysisPlan, snapshot: DatasetSnapshot, primary_frame: pd.DataFrame, min_cell: int
+    plan: AnalysisPlan,
+    snapshot: DatasetSnapshot,
+    primary_frame: pd.DataFrame,
+    min_cell: int,
+    answers: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """One entry per hypothesis: whether the logged release is answered the same again and
-    whether the twin rebuilt from it gives the plan's golden output."""
-    return [_entry(plan, snapshot, primary_frame, min_cell, h) for h in plan.hypotheses]
+    whether the twin rebuilt from it gives the plan's golden output. ``answers`` is the answer
+    memory of ``_ask``."""
+    return [_entry(plan, snapshot, primary_frame, min_cell, h, answers) for h in plan.hypotheses]

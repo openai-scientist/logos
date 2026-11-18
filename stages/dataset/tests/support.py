@@ -242,7 +242,11 @@ def prepared(
     shared = not fresh and _table_seams() == _UNPATCHED_SEAMS
     if shared and key in _after_prelude:
         return _thawed(_after_prelude[key], files, jobs)
-    ctx = StubCtx(DatasetSettings(split_effect_size=0.5, **(settings or {})), params, files)
+    ctx = StubCtx(
+        DatasetSettings(split_effect_size=0.5, **(settings or {})),
+        params,
+        files,
+    )
     ctx.jobs = jobs
     if away:
         ctx.request.interaction_mode = InteractionMode.auto
@@ -250,6 +254,7 @@ def prepared(
     with bound_workspace(ws):
         for step in PRELUDE:
             step(ctx, ws)  # type: ignore[arg-type]
+        screen.settle(ctx, ws)  # type: ignore[arg-type]  # records the screening the prelude began
     if not shared:
         return ctx, ws
     ctx.inputs, ctx.jobs = [], None  # the files and the runner belong to this test

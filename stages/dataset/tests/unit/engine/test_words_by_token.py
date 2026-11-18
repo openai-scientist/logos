@@ -146,3 +146,23 @@ def test_a_researcher_who_is_away_is_not_asked_and_the_recipe_can_finish(tmp_pat
 
 def test_the_answer_is_the_researchers_at_every_preset():
     assert ACTIONS["dataset.answer_word"].floor is Level.must_ask
+
+
+def test_a_question_about_a_word_no_one_waits_on_is_refused_before_the_researcher_is_asked(
+    tmp_path,
+):
+    from logos_engine.harness import bound_workspace
+
+    from logos_dataset.tools.cleaning import AnswerWordArgs, _precheck_answer_word
+
+    ctx, ws = prepared(tmp_path, validation=False, primary=_table("None", ["a", "b", "c"]))
+    with bound_workspace(ws):
+        assert _precheck_answer_word(AnswerWordArgs(word="None")) is None  # open: ask
+        assert "no word Nothing is waiting" in _precheck_answer_word(AnswerWordArgs(word="Nothing"))
+        assert "not waiting for an answer in z" in _precheck_answer_word(
+            AnswerWordArgs(word="None", columns=["z"])
+        )
+    with as_researcher():
+        call(ctx, ws, "answer_word", word="None", answer="missing")
+    with bound_workspace(ws):  # answered: asking again would be an empty question
+        assert "no word None is waiting" in _precheck_answer_word(AnswerWordArgs(word="None"))

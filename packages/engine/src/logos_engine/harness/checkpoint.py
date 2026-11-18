@@ -24,6 +24,7 @@ class Checkpoint:
     risk: str  # what can go wrong
     idea: str = ""  # the established idea behind the decision, with its source; optional
     otherwise: str = ""  # what follows when the researcher does not approve; optional
+    header: str = ""  # a topic label of at most 12 characters; set, the question has the full frame
 
 
 def _value(value: Any) -> str:

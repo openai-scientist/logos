@@ -11,13 +11,15 @@ from logos_contract.paths import ENGINE_RUN_FINISH
 from logos_engine.runtime.manager import MAX_RESTARTS
 from logos_engine.spec import Step, StepResult
 from logos_engine.testing import EngineHarness, FakeLLMFactory, SampleHooks, sample_spec
+from logos_engine.testing.backoff import Backoff
 from logos_engine.testing.harness import keys
 
 
 async def _until(predicate, timeout=5.0):
+    pause = Backoff()
     async with asyncio.timeout(timeout):
         while not predicate():
-            await asyncio.sleep(0.01)
+            await pause()
 
 
 async def test_restart_pauses_a_running_run_and_resume_reuses_finished_steps(make):

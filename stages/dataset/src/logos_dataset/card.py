@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -14,7 +15,7 @@ from logos_tables.profiling import is_merged, merged_value, repeated_units
 from logos_tables.recipe import DROP_DUPLICATES, kept_words
 from logos_tables.split import coarsest_unit, make_split
 
-from logos_dataset import audit, methods, record
+from logos_dataset import audit, impact, methods, record
 
 if TYPE_CHECKING:
     from logos_tables.reading import Loaded
@@ -143,6 +144,16 @@ def listed_levels(variable: Mapping[str, Any]) -> list[str]:
     """The levels a card entry lists by name; the merged entry of rare levels is not a level."""
     values = variable["values"]
     return [x["value"] for x in values if not x.get("missing") and not is_merged(x["value"])]
+
+
+def rare_levels(variable: Mapping[str, Any] | None) -> int:
+    """How many levels of a card entry are too rare to list by name (each below ``min_cell``); a
+    model never sees their names, so code alone decides what happens to them."""
+    if variable is None:
+        return 0
+    merged = next((x["value"] for x in variable["values"] if is_merged(x["value"])), None)
+    found = None if merged is None else re.search(r"\d+", merged)
+    return int(found.group()) if found else 0
 
 
 def _signed_number(number: Mapping[str, Any] | None) -> float | None:
@@ -424,6 +435,14 @@ def render_markdown(
     snapshot: DatasetSnapshot | None = None,
     meaning_sources: Mapping[str, int] | None = None,
     provenance: Mapping[str, Any] | None = None,
+    key_points: Sequence[Mapping[str, Any]] = (),
+    method_lines: Sequence[str] = (),
+    group_lines: Sequence[str] = (),
+    variant_lines: Sequence[str] = (),
+    fix_lines: Sequence[str] = (),
+    order_lines: Sequence[str] = (),
+    confirm_lines: Sequence[str] = (),
+    lead_lines: Sequence[str] = (),
 ) -> str:
     """The card as text a researcher reads. Aggregates only; never a data row.
 
@@ -435,12 +454,28 @@ def render_markdown(
     lines = [f"# {_cell(card.title)}"]
     if card.description:
         lines += ["", card.description.strip()]
+    if key_points:
+        lines += ["", "## What to know first", "", *impact.lines(key_points)]
     lines += _first_page(card, fitness, accepted_by, attributes, snapshot)
+    if fix_lines:
+        lines += ["", "## Values code changed by itself", "", *fix_lines]
     if attributes is not None:
         lines += ["", "## Source attributes", "", *_attribute_lines(attributes)]
     if snapshot is not None and attributes is not None:
         lines += ["", "## Methods (copy into the paper)", ""]
         lines += [methods.paragraph(card, snapshot, fitness, accepted_by, attributes)]
+    if variant_lines:
+        lines += ["", "## Variants of your question", "", *variant_lines]
+    if group_lines:
+        lines += ["", "## Proposed groups of labels", "", *group_lines]
+    if order_lines:
+        lines += ["", "## Ordered labels coded as numbers", "", *order_lines]
+    if confirm_lines:
+        lines += ["", "## Readings you confirmed", "", *confirm_lines]
+    if lead_lines:
+        lines += ["", "## Leads for your hypotheses (exploratory)", "", *lead_lines]
+    if method_lines:
+        lines += ["", "## What the documentation says of the method", "", *method_lines]
     if attributes is not None:
         lines += ["", "## Where the data came from", "", *record.provenance_lines(provenance)]
     lines += ["", "## Open items", "", *(record.open_items(card) or ["- none"])]

@@ -29,6 +29,7 @@ from logos_tables.dominance import dominance
 from logos_tables.harmonise import is_numeric, level_set, overlap_share, range_overlap
 from logos_tables.imputation import ImputationError, sensitivity
 from logos_tables.keys import key_report
+from logos_tables.leads import lead_scan
 from logos_tables.masks import (
     TOKEN_ANOMALY,
     TOKEN_ATTR,
@@ -52,7 +53,7 @@ from logos_tables.quality import (
     text_variants,
 )
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash, kept_words
-from logos_tables.relations import UNKNOWN_COLUMN, relations
+from logos_tables.relations import UNKNOWN_COLUMN, Rows, _part_rows, relations
 from logos_tables.screening import screening
 from logos_tables.split import PART_NAMES, mask_digest, parts_shared, split_labels
 from logos_tables.unit_icc import unit_icc
@@ -172,6 +173,7 @@ class _Leakage(BaseModel):
     outcome: str
     threshold: float
     columns: list[str] | None = None  # the columns to screen; none screens every other column
+    rows: Rows | None = None  # when set, only the rows of these parts are read
 
 
 class _Impute(BaseModel):
@@ -491,6 +493,10 @@ def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
 
 def _leakage(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     a = _Leakage.model_validate(args)
+    try:
+        frame = _part_rows(frame, a.rows)
+    except ValueError:  # the split is by a unit column the table lacks
+        return {"error": UNKNOWN_COLUMN}
     wanted = a.columns if a.columns is not None else [str(c) for c in frame.columns]
     others = [c for c in wanted if c != a.outcome and c in frame.columns]
     return {"flags": leakage_flags(frame, a.outcome, others, a.threshold)}
@@ -684,6 +690,7 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "dominance": dominance,
     "screening": screening,
     "cross_rules": _cross_rules,
+    "lead_scan": lead_scan,
 }
 
 

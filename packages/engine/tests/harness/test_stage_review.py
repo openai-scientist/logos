@@ -20,6 +20,7 @@ from logos_engine.harness import (
 from logos_engine.harness.review import review_words
 from logos_engine.harness.stage_review import SEND_BACK, _note_of
 from logos_engine.testing import EngineHarness, FakeLLMFactory
+from logos_engine.testing.backoff import Backoff
 
 from .toy_engine import GOOD_REPLIES, TOY, TOY_WITH_REVIEW, published, set_greeting_tool
 
@@ -60,12 +61,13 @@ def _spec(
 
 
 async def _next_gate(h, run_id, after: str | None = None):
+    pause = Backoff()
     async with asyncio.timeout(5):
         while True:
             gate = (await h.state(run_id))["open_gate"]
             if gate and gate["gate_id"] != after:
                 return gate
-            await asyncio.sleep(0.01)
+            await pause()
 
 
 async def _finish(h, run_id):

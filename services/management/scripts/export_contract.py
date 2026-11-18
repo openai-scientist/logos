@@ -84,6 +84,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "gate_id": "g1",
         "kind": "artifact_review",
         "step_key": "work",
+        "header": "Result",
         "prompt": "Review result",
         "artifact_ids": ["a1"],
         "selection": {
@@ -697,7 +698,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "gap": "This stage reached its time limit, so it ended on what it had finished."
         },
         "RunCreateResponse": {"engine_run_id": "e1", "phase": "drafting", "created": True},
-        "GateOption": {"option_id": "yes", "label": "Yes"},
+        "GateOption": {"option_id": "yes", "label": "Yes", "description": "Go on as proposed"},
         "Gate": gate,
         "GateSelection": gate["selection"],
         "GateAnswer": {"action": "approve", "actor": "user", "decided_by": "u1"},

@@ -35,6 +35,7 @@ from logos_contract import (
 )
 from logos_contract.artifacts import (
     BLIND_END_ACCEPTED_PARAM,
+    PRIOR_CONFIRMATIONS_PARAM,
     InfoTier,
     Signal,
     SignalKind,
@@ -77,6 +78,10 @@ from management.research.healing import (
     FAILURE_ENGINE_UNREACHABLE,
     after_stage_failed,
     aware,
+)
+from management.research.jobs.prior_confirmations import (
+    DATASET_ENGINE_KEY,
+    prior_confirmations,
 )
 from management.research.jobs.prior_unseals import LABELLED_ENGINES, prior_unseals
 from management.research.jobs.stage_models import stage_models
@@ -507,6 +512,12 @@ async def start_stage(
     if stage.engine in LABELLED_ENGINES:
         inputs = inputs.model_copy(
             update={"prior_unseals": await prior_unseals(db, app_state, run)}
+        )
+    if stage.engine == DATASET_ENGINE_KEY and (
+        earlier := await prior_confirmations(db, app_state, run)
+    ):
+        inputs = inputs.model_copy(
+            update={"params": {**inputs.params, PRIOR_CONFIRMATIONS_PARAM: earlier}}
         )
     pi = pi_active(app_state, run)
     if pi:

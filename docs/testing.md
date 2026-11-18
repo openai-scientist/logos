@@ -19,8 +19,17 @@ workers (default 4). A run of three test files or fewer uses one process, becaus
 workers costs more than it saves.
 
 While you implement, run light after each edit and impact once before a commit. CI runs the
-feature tier on a pull request with one job per project and management in four shards (about 4
-minutes; 20 or more on one machine), so a draft pull request is the cheaper place to run it.
+feature tier on a pull request with one job per project (about 4 minutes; 20 or more on one
+machine), so a draft pull request is the cheaper place to run it. A project whose whole run takes
+more than about 3 minutes on CI has `shards` in `lanes.toml` (management 4, writing 3,
+experiment-design, execution and eval 2): CI splits its run across that many jobs with
+pytest-split, balanced by the test times stored in `<project dir>/.test_durations`. A missing or
+stale file still runs; pytest-split then guesses the time of a test it does not know. Refresh a
+file after large test changes, from the project's folder:
+
+```text
+uv run --package <project> pytest -m "not live and not bench" -n 4 --store-durations --clean-durations
+```
 
 Two commands explain and check the selection:
 
@@ -56,7 +65,8 @@ Other paths:
 
 | Change | Selects |
 |---|---|
-| a shared root (`uv.lock`, root `pyproject.toml`, `.importlinter`, root `Taskfile.yml`, `.github/**`, the selector) | every project |
+| `uv.lock`, when only entries of workspace projects differ from the base (local work: `HEAD`; a branch: its merge base) | those projects and their dependents |
+| a shared root (`uv.lock` with any other difference or that does not parse, root `pyproject.toml`, `.importlinter`, root `Taskfile.yml`, `.github/**`, the selector) | every project |
 | a project's `pyproject.toml` or `shared` path (management: `alembic/**`, `docker/**`, `scripts/**`) | that project and its dependents |
 | a file a test reads at run time (`[data_deps]`) | the lanes listed for it |
 | a data file under `src` | the tests of the modules in its nearest folder that has code |
@@ -92,7 +102,7 @@ passes with a note to run a wider tier. In feature and critical, collecting no t
 | `checks` | import rules, ruff, the lane map (`lanes.py doctor`), `check_text.py`, `check_encoding_commits.py`, `check_wheels.py`, `check_conventions.py`, `task verify:contract` |
 | `plan` | the feature tier against the base branch on a pull request, critical on every other event; whether the recovery bench runs |
 | `test (<project>)` | one job per selected project from the saved plan (`lanes.py run --plan plan.json --project P`) |
-| `images` | builds every Dockerfile, the runner's sandbox included, one after the other |
+| `images (<image>)` | builds one Dockerfile per job, the runner's sandbox and the backup image included, all at once |
 | `bench` | `task bench:recovery`, when the change touches the registry, `report/judge.py` or the bench, and on a manual run |
 | `gate` | passes when every job succeeded or was skipped; the one check to require |
 
@@ -100,9 +110,9 @@ passes with a note to run a wider tier. In feature and critical, collecting no t
 
 ## Analysis, runner, execution and tables
 
-`logos-analysis`, `logos-tables`, `logos-runner` and `logos-execution` have no `slow` or `db`
-tests (their `live` and `bench` tests run in no tier); `lanes.toml` maps them like the other
-projects. The registry tests of `logos-analysis` compare every family with R reference values in
+`logos-analysis`, `logos-tables` and `logos-runner` have no `slow` or `db` tests, and
+`logos-execution` has no `db` tests (their `live` and `bench` tests run in no tier); `lanes.toml`
+maps them like the other projects. The registry tests of `logos-analysis` compare every family with R reference values in
 `packages/analysis/tests/fixtures/<name>_reference.json` (`means`, `regression`, `tables`,
 `survey`, `cluster`).
 

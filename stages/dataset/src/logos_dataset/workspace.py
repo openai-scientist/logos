@@ -262,9 +262,7 @@ def _quality_shown(quality: dict[str, Any], min_cell: int) -> dict[str, Any]:
         **quality,
         "columns": columns,
         "duplicate_rows": (
-            None
-            if duplicates is None or names_small(duplicates, rows, min_cell)
-            else duplicates
+            None if duplicates is None or names_small(duplicates, rows, min_cell) else duplicates
         ),
         **(
             {"unit_candidates": _without_row_counts(quality["unit_candidates"])}
@@ -322,6 +320,11 @@ _AS_STORED = (
     "plan_requirements",
     "questions",
     "question_map",
+    "gap_readings",
+    "gap_tests",
+    "method_notes",
+    "label_groups",
+    "question_variants",
     "population_answer",
     "sensitive",
     "survey_design",

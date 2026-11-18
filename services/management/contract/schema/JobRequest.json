@@ -409,7 +409,8 @@
             "unit_icc",
             "dominance",
             "screening",
-            "cross_rules"
+            "cross_rules",
+            "lead_scan"
           ],
           "title": "Op",
           "type": "string"

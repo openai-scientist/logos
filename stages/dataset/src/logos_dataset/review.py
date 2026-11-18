@@ -26,14 +26,16 @@ DUTY = (
     "column in another unit in some rows) and check that each is answered or stated."
 )
 # the parts the reviewer judges come first, so a cut at MAX_CHARS drops the profile, not them;
-# the short parts come before the dictionary, which grows with the width of the table
+# the short parts come before the dictionary, which grows with the width of the table; the
+# dictionary a model wrote, which no code checks against its source, comes before the findings
+# code made, which can be longer than the limit on a wide survey
 _ORDER = (
     "split",
     "pair_fitness",
     "source_roles",
     "sources",
-    "findings",
     "dictionary",
+    "findings",
     "data_checks",
     "cleaning_recipe",
     "question_map",

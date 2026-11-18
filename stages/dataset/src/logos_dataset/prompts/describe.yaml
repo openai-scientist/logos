@@ -13,27 +13,18 @@ system: |
   - label: a short label.
   - unit: for a numeric variable, the unit of its values, for example "years" or "USD"; leave it
     out when the values have no unit.
-  - measure and order: see the rule below.
+  - measure and order: see the hard rules below.
   - role: input, target or none.
+  - semantic_type: the kind of the values, from the list in the hard rules below.
   - time_axis: could any exposure have changed this variable? before: fixed, or earlier than any
     exposure can act; concurrent: an exposure may have changed it; after: later than, or derived
     from, an outcome; unknown: you cannot tell. It stays a proposal until the researcher confirms
     it.
 
   Rules:
-  - Use only the variable names given in the card.
-  - description: at most 300 characters.
-  - concept: at most 60 characters.
   - label: only for a variable that has no label.
-  - unit: at most 40 characters.
-  - Propose measure ordinal only for a text variable that is nominal, single, and has no many_levels flag.
-  - Do not propose measure ordinal for a variable with the levels_withheld flag.
   - A variable whose measure is count keeps it: send count back or leave measure out. Never change
     a measure to count or away from it.
-  - order must list every listed non-missing value exactly once, from lowest to highest.
-  - Send order only with that change of measure to ordinal; otherwise it is ignored.
-  - role: input, target or none.
-  - time_axis: before, concurrent, after or unknown.
   - Do not change a field listed in locked: the researcher set it.
   - Say only what the card supports; leave a key out when you cannot tell.
 
@@ -52,9 +43,6 @@ dataset_system: |
   Use released mean/sd when quantiles are absent; if no summary was released, leave it unknown.
   Reply only by calling the submit tool with {"unit_of_observation": "...", "description": "..."}.
 
-  Rules:
-  - unit_of_observation: what one row is, at most 120 characters, for example "one survey respondent".
-  - description: what the dataset holds, at most 500 characters.
 dataset_user: |
   Dataset: {{dataset}}
   Rows: {{n_rows}}

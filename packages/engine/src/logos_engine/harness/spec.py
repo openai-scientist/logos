@@ -1,6 +1,7 @@
 """A stage declared as a ``HarnessSpec`` runs as an ordinary ``EngineSpec``: a ``work`` step that
 repairs the contract and a ``review`` step that reviews the result and writes the hand-off."""
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -12,15 +13,18 @@ from logos_contract.base import ContractModel, Severity
 from pydantic import BaseModel, Field, create_model
 
 from ..budget import StageCapReached
-from ..context import RunContext
+from ..context import AskOption, RunContext
 from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
 from .actions import NOT_APPROVED, ActionPipeline, DecisionEntry, Guard, Outcome, answer_logger
+from .calls import Budgets, CallSpec
 from .checkpoint import Checkpoint
 from .contract import Actor, ContractItem, ContractOutcome, ItemState, Workspace
+from .derive import Derivations, Derive, check_derives
 from .guard import no_fix
 from .journal import SNAPSHOT, HarnessState, Journal
 from .loop import BUILTIN_TOOLS, HarnessTool, agent_tools, settled_refresh, work
 from .permissions import policy_for
+from .questions import Question
 from .review import (
     REVIEWERS_FAILED,
     HarnessFinding,
@@ -30,13 +34,16 @@ from .review import (
     review_before,
     review_loop,
     reviewed_record,
+    stable_findings,
     wire_findings,
 )
+from .schedule import Unit, chain
 from .stage_review import ask_stage_review, asks_at_the_end
 
 WORK = "work"
 REVIEW = "review"
 REVIEW_OFF = "the independent review was switched off for this run"
+REVIEWERS_OFF = "every reviewer of this stage is switched off"
 
 
 class HarnessSettings(BaseModel):
@@ -73,6 +80,22 @@ class HarnessSettings(BaseModel):
     #: The most of the stage token budget one outcome may spend; below it, an outcome may spend
     #: ``item_budget_share`` for each of its items.
     outcome_budget_share: float = Field(0.5, gt=0, le=1)
+    #: How many units of work run at once. 1 runs them one at a time in the declared order; above
+    #: it, independent units of the prelude, derived objects, calls by code of items on different
+    #: objects and the reads of one agent turn run together.
+    concurrency: int = Field(1, ge=1, le=8)
+    #: Whether the stage's declared ``Budgets`` are enforced: the stage ends its repairs past
+    #: ``stage_s`` of active time, a task ends after ``task_s``, a call gets ``call_s``.
+    enforce_budgets: bool = False
+    #: Whether code puts right an argument that differs from exactly one allowed value only in
+    #: case or spaces, instead of refusing the call.
+    normalize_arguments: bool = False
+    #: Whether the answer of a tool call carries the contract items the call changed.
+    push_progress: bool = False
+    #: Whether the task after one that ended on its turns, its time or for want of progress
+    #: starts from what that task left (what it wrote, the calls refused, its last words, the
+    #: items still red) instead of from the beginning.
+    continue_tasks: bool = False
 
 
 @dataclass(frozen=True)
@@ -80,7 +103,9 @@ class HarnessSpec:
     engine_key: str
     version: str
     contract: Sequence[ContractItem]
-    prelude: Sequence[Callable[[RunContext, Workspace], None]]
+    #: The code that runs before the repairs: a function runs after the one before it, a
+    #: ``schedule.Unit`` runs by its own reads, writes and ``after``.
+    prelude: Sequence[Callable[[RunContext, Workspace], None] | Unit]
     tools: Sequence[HarnessTool]
     actions: Mapping[str, ActionType]
     guards: Sequence[Guard]
@@ -136,8 +161,19 @@ class HarnessSpec:
     recover: Callable[[RunContext, Workspace], None] | None = None
     #: Does the work that a tool marked ``defers`` left for later, and nothing when none is left.
     #: It runs before any other tool call, before an agent looks at an object, before the
-    #: contract is checked and when the tools of an agent are released.
-    settle: Callable[[RunContext, Workspace], None] | None = None
+    #: contract is checked and when the tools of an agent are released. It may return the
+    #: milliseconds of each part it ran, by name; each run emits ``<engine_key>.settle`` with them.
+    settle: Callable[[RunContext, Workspace], Mapping[str, int] | None] | None = None
+    #: Work that needs a context and that a red item reads before its repair, whoever makes it (code
+    #: or an agent): it gets the keys of the items about to be repaired, and runs off the event loop
+    #: before the call by code and before the agent task opens. It must change nothing when
+    #: nothing is due.
+    before_item: Callable[[RunContext, Workspace, Sequence[str]], None] | None = None
+    #: Work that needs a context and belongs to the hand-off, not to the repair loop: it runs at the
+    #: start of the review step, off the event loop, before the reviewers and the question that
+    #: closes the stage, so what they and the researcher read already holds what it wrote. It must
+    #: change nothing when nothing is due.
+    before_handoff: Callable[[RunContext, Workspace], None] | None = None
     #: Whether a present researcher at ``milestones`` gets one question at the end of the stage,
     #: with the choice to send it back with a note. Set it only for a stage whose ``fix`` can act
     #: on a note; a note that can only become a gap is a question that changes nothing.
@@ -145,6 +181,13 @@ class HarnessSpec:
     #: What that question shows besides the agent's work: the lines of what the stage's own code
     #: decided, which the researcher then answers for. An empty list shows nothing.
     stage_review_summary: Callable[[Workspace], list[str]] | None = None
+    #: The topic label (at most 12 characters) of that question. Set, the question carries the
+    #: full frame: a label, a description for each option and the recommended option marked.
+    stage_review_header: str = ""
+    #: Rewrites the question about an action that has a topic label in plainer words for a
+    #: beginner, given the question, its options and the label; it returns them unchanged when it
+    #: cannot. The pipeline records the words of code beside the rewritten ones.
+    reword_question: Callable[[RunContext, str, list[AskOption], str], Awaitable[Any]] | None = None
     #: What code records when the researcher accepts the stage at that question.
     on_stage_accepted: Callable[[Workspace], None] | None = None
     #: Gaps the stage states from its workspace even when every contract item is met, such as a
@@ -153,9 +196,34 @@ class HarnessSpec:
     #: The outcomes the contract items name (``ContractItem.outcome``): one repair task owns the
     #: items of one outcome.
     outcomes: Sequence[ContractOutcome] = ()
+    #: The calls of the stage that are one model call, not an agent, each declared once: its name,
+    #: the rules of its answer, its fallback and its time limit (see ``calls.CallSpec``).
+    calls: Sequence[CallSpec] = ()
+    #: The time limits of the stage (see ``calls.Budgets``); none declared leaves every wait open.
+    #: They are enforced when the run's ``enforce_budgets`` setting is on.
+    budgets: Budgets | None = None
+    #: The objects code derives from other objects, again whenever those change (see
+    #: ``derive.Derive``). A tool or a contract item names those it reads in its ``needs``.
+    derives: Sequence[Derive] = ()
+    #: The questions code puts to the researcher, each checked before it is asked and asked one
+    #: at a time while the work that does not read its answer goes on (see
+    #: ``questions.Question``).
+    questions: Sequence[Question] = ()
 
 
 _SENTENCE_END = re.compile(r"[.!?](\s|$)")
+
+
+def _reworder(h: HarnessSpec, ctx: RunContext) -> Any:
+    """The stage's rewrite of a question bound to this run, or None when the stage has none."""
+    if h.reword_question is None:
+        return None
+    reword = h.reword_question
+
+    async def bound(question: str, options: list[AskOption], header: str) -> Any:
+        return await reword(ctx, question, options, header)
+
+    return bound
 
 
 def outcome_problems(
@@ -217,6 +285,21 @@ def _check(h: HarnessSpec) -> None:
         raise SpecError(f"output file names must be distinct: {', '.join(repeated)}")
     if h.reviewers and (not h.review_object or h.fix is None):
         raise SpecError("reviewers need review_object and fix")
+    needs = {f"tool {ht.tool.name!r}": ht.needs for ht in h.tools}
+    needs |= {f"item {item.key!r}": item.needs for item in h.contract}
+    if problems := check_derives(h.derives, needs):
+        raise SpecError("; ".join(problems))
+    try:
+        units = chain(h.prelude)
+        known = {u.key for u in units}
+        for unit in units:
+            if missing := [k for k in unit.after if k not in known]:
+                raise ValueError(f"prelude unit {unit.key!r} runs after unknown units: {missing}")
+    except ValueError as exc:
+        raise SpecError(str(exc)) from None
+    asked = [q.key for q in h.questions]
+    if repeated := sorted({k for k in asked if asked.count(k) > 1}):
+        raise SpecError(f"question keys must be distinct: {', '.join(repeated)}")
     if h.reviewed_actions and not h.reviewers:
         raise SpecError("reviewed_actions need reviewers")
     for name in h.reviewed_actions:
@@ -311,6 +394,11 @@ async def _publish_findings(
     )
 
 
+def _active(h: HarnessSpec) -> list[Reviewer]:
+    """The reviewers that run: every one not switched off."""
+    return [r for r in h.reviewers if r.start != "off"]
+
+
 def to_engine_spec(h: HarnessSpec) -> EngineSpec:
     _check(h)
 
@@ -321,6 +409,13 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         step's gaps and whether the review was complete. ``name_limit=False`` leaves the stage cap
         out of the gaps when the runner names it."""
         state = journal.state
+        if h.derives:
+            # what the review step changed is derived again before the hand-off reads it
+            derivations = Derivations(
+                ctx, ws, h.derives, h.version, background=False, known=state.derived
+            )
+            await derivations.settle_all()
+            journal.save()
         if state.review is not None and ws.get(REVIEW) != state.review:
             # a contract item may judge the review itself (its rounds, its open risks); a rerun
             # after a stop between the review and this put does it here
@@ -355,9 +450,11 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             return ""
         if not ctx.settings.review_enabled:
             return "The independent review is switched off for this run: nothing here was reviewed."
+        if not _active(h):
+            return "Every reviewer of this stage is switched off: nothing here was reviewed."
         async with agent_tools(h, pipeline, ctx, ws):
             return await review_before(
-                ctx, obj_name, ws, h.reviewers, ctx.settings.review_max_rounds
+                ctx, obj_name, ws, _active(h), ctx.settings.review_max_rounds
             )
 
     async def run_work(ctx: RunContext) -> StepResult:
@@ -386,6 +483,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             note_limit=ctx.settings.note_limit,
             content_limit=ctx.settings.content_limit,
             policy_chosen=ctx.request.permission_policy is not None,
+            reword=_reworder(h, ctx),
         )
         result = StepResult()
         try:
@@ -422,9 +520,19 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
         state = journal.state
         ws = Workspace(ctx, journal)
+        if h.before_handoff is not None:
+            await asyncio.to_thread(h.before_handoff, ctx, ws)
         if h.reviewers and state.review is None and not ctx.settings.review_enabled:
             # an empty review that says why, so no reader takes it for a clean one
             state.review = {"rounds": 0, "findings": [], "known_risks": [], "stopped": REVIEW_OFF}
+            journal.save()
+        if h.reviewers and state.review is None and not _active(h):
+            state.review = {
+                "rounds": 0,
+                "findings": [],
+                "known_risks": [],
+                "stopped": REVIEWERS_OFF,
+            }
             journal.save()
         if h.reviewers and state.review is None and h.review_object:
             if done := reviewed_record(ws, h.review_object):
@@ -455,9 +563,24 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         if h.reviewers and state.review is None:
             # reviewers and the fix reach the workspace and the tools as the work step's do,
             # every tool call under the run's permission policy
+            active = _active(h)
+            stable = {r.name for r in active if r.start == "stable"}
+            # a stable reviewer that judged this very version during the work is not called again
+            seeded = {
+                name: found
+                for name, found in stable_findings(ws, h.review_object).items()
+                if name in stable
+            }
             async with agent_tools(h, pipeline, ctx, ws):
                 outcome = await review_loop(
-                    ctx, h.review_object, ws, h.reviewers, repair, ctx.settings.review_max_rounds
+                    ctx,
+                    h.review_object,
+                    ws,
+                    active,
+                    repair,
+                    ctx.settings.review_max_rounds,
+                    together=ctx.settings.concurrency > 1,
+                    seeded=seeded,
                 )
             state.review = {
                 "rounds": outcome.rounds,
@@ -479,6 +602,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     max_rounds=ctx.settings.stage_review_max_rounds,
                     policy_chosen=ctx.request.permission_policy is not None,
                     summary=h.stage_review_summary,
+                    header=h.stage_review_header,
                     on_accepted=h.on_stage_accepted,
                 )
         return await close(ctx, journal, ws)
@@ -501,6 +625,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             f"{key}.action",
             f"{key}.inbox_item",
             f"{key}.review",
+            f"{key}.span",
             *h.activity_types,
         ],
         settings_model=_settings_model(h),

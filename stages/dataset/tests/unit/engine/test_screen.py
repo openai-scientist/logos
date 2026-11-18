@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 from logos_contract import JobResult
 from logos_engine import StepError
+from logos_engine.context import RunInterrupted
 from logos_engine.harness import Actor, bound_workspace
 from logos_tables import ops
 from logos_tables.firewall import WITHHELD
@@ -887,3 +888,192 @@ def test_a_screening_of_the_same_inputs_is_not_done_again(tmp_path, monkeypatch)
     _mapped(ctx, ws, "z")  # control: another exposure is screened again
     screen.settle(ctx, ws)
     assert len(asked) == 2
+
+
+def test_the_screening_of_a_question_reads_the_outcome_among_the_exploration_rows_only(
+    tmp_path, monkeypatch
+):
+    frame = _table()
+    _serving(monkeypatch, frame)
+    ctx, ws = _prepared(tmp_path, frame)
+    _with_question(ws)
+    derived.refresh_split_and_findings(ctx, ws)
+    stored = ws.get("split")
+    call = screen.screening_call(ctx.settings, ["x", "y"], [], [], {}, ["y"], rows=None)
+    assert call.args["rows"] is None
+    held = screen.exploration_rows(ws)
+    assert held is not None
+    assert held["fractions"] == stored["fractions"]
+    assert held["unit_column"] == stored.get("unit_column")
+    assert held["outcomes"] == ["y"] and held["parts"] == ["exploration"]
+
+
+def test_the_screening_has_no_split_to_read_while_none_is_stored(tmp_path):
+    _, ws = _prepared(tmp_path, _table())
+    assert screen.exploration_rows(ws) is None
+
+
+def test_the_data_card_opens_with_the_findings_that_matter_most(tmp_path):
+    from logos_dataset.handoff import build_data_card_markdown
+
+    _, ws = _prepared(tmp_path, _table())
+    with bound_workspace(ws):
+        text = build_data_card_markdown(ws)
+    found = _snapshot(ws)["findings"]
+    assert found and "## What to know first" in text
+    opening = text.split("## What to know first", 1)[1].split("\n## ", 1)[0]
+    listed = [line for line in opening.splitlines() if line.startswith("- ")]
+    assert 1 <= len(listed) <= 5  # the setting top_findings, 5 by default
+    assert all(any(f["id"] in line for f in found) for line in listed)  # each traces to a finding
+
+
+def test_the_exploration_rows_are_those_of_the_stored_split_whatever_the_outcomes_now_declared(
+    tmp_path, monkeypatch
+):
+    from logos_tables.masks import as_missing
+    from logos_tables.ops import stored as stored_table
+    from logos_tables.split import mask_digest, split_labels
+
+    rng = np.random.default_rng(5)
+    base = pd.DataFrame(
+        {name: rng.integers(0, 6, size=400) for name in ["x", "z", "w", *"abcdefghij"]}
+    )
+    twin = base.copy()
+    frame = pd.concat(
+        [base.assign(y=rng.integers(0, 6, size=400)), twin.assign(y=rng.integers(0, 6, size=400))]
+    )
+    frame = frame.reset_index(drop=True)  # every row has a copy that differs only in the outcome
+    _serving(monkeypatch, frame)
+    ctx, ws = _prepared(tmp_path, frame)
+    _with_question(ws)
+    put(ws, "repeated_units", [])  # no column holds a unit: the copies are told by their values
+    derived.refresh_split_and_findings(ctx, ws)
+    stored = ws.get("split")
+    assert stored["outcomes"] == ["y"] and stored["unit_column"] is None
+
+    drawn_over = as_missing(stored_table(frame))  # the table as the operations read it
+
+    def digest(outcomes):
+        rows = screen.exploration_rows(ws)
+        labels = split_labels(
+            len(frame),
+            rows["seed_sha256"],
+            rows["fractions"],
+            None if rows["unit_column"] is None else drawn_over[rows["unit_column"]],
+            drawn_over,
+            outcomes,
+        )
+        return mask_digest(labels)
+
+    held = screen.exploration_rows(ws)
+    assert held["outcomes"] == stored["outcomes"]
+    assert digest(held["outcomes"]) == stored["mask_digest"]
+    # control: a list that is not the stored one draws other rows, so the test can tell
+    assert digest([]) != stored["mask_digest"]
+    put(ws, "question_map", [{"kind": "exposure", "column": "x"}])  # the question now declares none
+    assert screen.exploration_rows(ws)["outcomes"] == ["y"]
+
+
+def test_the_prelude_screening_runs_beside_the_description_and_is_recorded_after_it(tmp_path):
+    import threading
+
+    ctx, ws = _prepared(tmp_path, _table())
+    answer = {"screening": {"findings": [], "not_applicable": []}}
+    release, started = threading.Event(), threading.Event()
+
+    def slow_screening() -> dict:
+        started.set()
+        assert release.wait(5)
+        return answer
+
+    screen.start_background(ws, slow_screening)
+    assert started.wait(5)  # the screening is running ...
+    recorded: list[str] = []
+    real = screen.record
+    screen.record = lambda w, a: recorded.append("recorded") or real(w, a)  # type: ignore[assignment]
+    try:
+        # ... while the description of the columns runs: settle leaves it alone
+        screen.settle(ctx, ws, may_wait=True)
+        assert recorded == [] and ws.get(screen.BACKGROUND_PENDING) is True
+        release.set()
+        screen._BACKGROUND[screen._slot(ws)].result(5)
+        screen.settle(ctx, ws, may_wait=True)  # it is done: recorded without waiting
+        assert recorded == ["recorded"] and ws.get(screen.BACKGROUND_PENDING) is False
+    finally:
+        screen.record = real  # type: ignore[assignment]
+
+
+def test_a_settle_that_may_not_wait_joins_the_screening_and_a_restart_screens_again(tmp_path):
+    ctx, ws = _prepared(tmp_path, _table())
+    screen.start_background(ws, lambda: {"screening": {"findings": [], "not_applicable": []}})
+    screen.settle(ctx, ws)  # no description is running: it waits for the screening and records it
+    assert ws.get(screen.BACKGROUND_PENDING) is False and not findings_of(ws)
+    # a process that restarted lost the thread but kept the object: screened again, not forgotten
+    put(ws, screen.BACKGROUND_PENDING, True)
+    screen._BACKGROUND.pop(screen._slot(ws), None)
+    screen.settle(ctx, ws)
+    assert ws.get(screen.BACKGROUND_PENDING) is False
+
+
+def test_a_screening_thread_that_ended_in_an_error_is_screened_again_and_not_forgotten(
+    tmp_path, monkeypatch
+):
+    ctx, ws = _prepared(tmp_path, _table())
+
+    def paused() -> dict:
+        raise RunInterrupted("the run was paused while the screening ran")
+
+    screen.start_background(ws, paused)
+    screen._BACKGROUND[screen._slot(ws)].exception(5)
+    again: list[str] = []
+    monkeypatch.setattr(screen, "refresh", lambda c, w: again.append("screened"))
+    screen.settle(ctx, ws)
+    assert again == ["screened"] and ws.get(screen.BACKGROUND_PENDING) is False
+
+    # a screening that fails again keeps the mark, so the next settle tries once more
+    def broken(c, w):
+        raise RuntimeError("the runner failed")
+
+    put(ws, screen.BACKGROUND_PENDING, True)
+    monkeypatch.setattr(screen, "refresh", broken)
+    with pytest.raises(RuntimeError):
+        screen.settle(ctx, ws)
+    assert ws.get(screen.BACKGROUND_PENDING) is True
+
+
+def test_a_run_never_joins_the_screening_thread_of_another_run(tmp_path, monkeypatch):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    ctx, ws = _prepared(tmp_path / "a", _table())
+    other_ctx, other = _prepared(tmp_path / "b", _table())
+    assert screen._slot(ws) != screen._slot(other)
+    screen.start_background(ws, lambda: {"screening": {"findings": [], "not_applicable": []}})
+    screen._BACKGROUND[screen._slot(ws)].result(5)
+    recorded: list[str] = []
+    monkeypatch.setattr(screen, "record", lambda w, a: recorded.append("other run's answer"))
+    monkeypatch.setattr(screen, "refresh", lambda c, w: recorded.append("own screening"))
+    put(other, screen.BACKGROUND_PENDING, True)  # the other run restarted with the mark set
+    screen.settle(other_ctx, other)
+    assert recorded == ["own screening"]
+    screen._BACKGROUND.pop(screen._slot(ws), None)
+
+
+def test_the_settle_of_the_stage_leaves_the_screening_running_only_while_columns_are_undescribed(
+    tmp_path, monkeypatch
+):
+    import threading
+
+    from logos_dataset import mapping
+
+    ctx, ws = _prepared(tmp_path, _table())
+    release = threading.Event()
+    screen.start_background(
+        ws, lambda: release.wait(5) and {"screening": {"findings": [], "not_applicable": []}}
+    )
+    monkeypatch.setattr(mapping, "dictionary_call", lambda w: ("describe_columns", None))
+    mapping.settle(ctx, ws)  # the first description is still due: the screening runs beside it
+    assert ws.get(screen.BACKGROUND_PENDING) is True
+    release.set()
+    monkeypatch.setattr(mapping, "dictionary_call", lambda w: None)
+    mapping.settle(ctx, ws)  # described: every later reader gets the findings
+    assert ws.get(screen.BACKGROUND_PENDING) is False

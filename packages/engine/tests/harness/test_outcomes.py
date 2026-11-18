@@ -319,3 +319,30 @@ async def test_a_task_for_the_outcome_leaves_a_red_item_to_its_call_by_code(by_c
     else:  # positive control: without the call by code the same finish is refused
         assert refused and ctx.llm.calls == 3
         assert status["b"].state is ItemState.needs_you
+
+
+async def test_an_item_whose_call_code_can_make_now_goes_before_the_agent_task_of_an_earlier_one():
+    a, b = ALONE.contract
+    coded = replace(b, by_code=lambda ws: ("set_b", UnitArgs(unit="m")))
+    spec = replace(ALONE, contract=[a, coded], prelude=[_nothing])  # both items are red
+    replies = [tool_reply(("set_a", {"unit": "m"})), tool_reply(("finish", {"note": "a done"}))]
+    ctx = _ctx(ScriptedLLM(replies), item_max_attempts=1)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    await work(ctx, spec, ws, pipeline, Journal(ctx, HarnessState(), persist=False))
+    # b comes first although a is first in the contract: no agent turn is spent before the call of
+    # code, so a question that call puts to the researcher is the first thing that happens
+    actions = [e.action for e in pipeline.entries()]
+    assert actions[0] == SET_B.name and actions.index(SET_B.name) < actions.index(SET_A.name)
+    # positive control: with no call by code the order is the order of the contract
+    ctx = _ctx(ScriptedLLM(replies), item_max_attempts=1)
+    ws = Workspace(ctx)
+    plain = _pipeline(ctx, ws)
+    await work(
+        ctx,
+        replace(ALONE, prelude=[_nothing]),
+        ws,
+        plain,
+        Journal(ctx, HarnessState(), persist=False),
+    )
+    assert [e.action for e in plain.entries()][:1] == [SET_A.name]

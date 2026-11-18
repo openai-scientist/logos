@@ -10,6 +10,7 @@ from .actions import (
     Outcome,
     answered_by,
 )
+from .calls import Budgets, CallSpec, call, call_blocking, system_of
 from .checkpoint import Checkpoint, frame
 from .contract import (
     Actor,
@@ -35,6 +36,7 @@ from .loop import (
 )
 from .permissions import effective_level, floor_note, policy_for
 from .project import PROJECT_TOOL_NAMES, load_views, project_tools
+from .questions import Ask, Question
 from .review import (
     REVIEWERS_FAILED,
     HarnessFinding,
@@ -44,6 +46,7 @@ from .review import (
     review_loop,
     short_text,
 )
+from .rules import HarnessRule
 from .signals import add_signal, open_signals, signals_of, withdraw_signals
 from .spec import HarnessSettings, HarnessSpec, to_engine_spec
 from .story import StoryBuilder, story_decisions
@@ -53,6 +56,9 @@ __all__ = [
     "REVIEWERS_FAILED",
     "ActionPipeline",
     "Actor",
+    "Ask",
+    "Budgets",
+    "CallSpec",
     "CheckResult",
     "Checkpoint",
     "ContractItem",
@@ -61,6 +67,7 @@ __all__ = [
     "Guard",
     "HarnessFinding",
     "HarnessHost",
+    "HarnessRule",
     "HarnessSettings",
     "HarnessSpec",
     "HarnessTool",
@@ -69,6 +76,7 @@ __all__ = [
     "ItemState",
     "ItemStatus",
     "Outcome",
+    "Question",
     "ReviewOutcome",
     "Reviewer",
     "StoryBuilder",
@@ -79,6 +87,8 @@ __all__ = [
     "answered_by",
     "bound_workspace",
     "bound_tools",
+    "call",
+    "call_blocking",
     "current_tools",
     "current_workspace",
     "effective_level",
@@ -96,6 +106,7 @@ __all__ = [
     "references_resolve",
     "review_loop",
     "short_text",
+    "system_of",
     "signals_of",
     "story_decisions",
     "to_engine_spec",

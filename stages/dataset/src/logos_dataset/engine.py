@@ -31,6 +31,7 @@ from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
 from logos_engine.framing import RULE
 from logos_engine.harness import (
+    Budgets,
     ContractItem,
     ContractOutcome,
     HarnessSpec,
@@ -38,8 +39,26 @@ from logos_engine.harness import (
     to_engine_spec,
 )
 
-from logos_dataset import documents, handoff, items, names, progress, screen, story
-from logos_dataset.checkpoints import CHECKPOINTS
+from logos_dataset import (
+    consequences,
+    describe,
+    documents,
+    gaps,
+    handoff,
+    items,
+    label_groups,
+    leads,
+    mapping,
+    method_notes,
+    names,
+    orders,
+    plain,
+    progress,
+    propose,
+    story,
+    variants,
+)
+from logos_dataset.checkpoints import CHECKPOINTS, STAGE_REVIEW_HEADER
 from logos_dataset.guards import GUARDS
 from logos_dataset.prelude import PRELUDE
 from logos_dataset.review import AUDITOR, OBJECT, reviewed
@@ -72,10 +91,12 @@ Write in batches. set_dictionary_row (rows), propose_check (checks) and record_n
 take a list: send every column or check of the item in one call, and read the columns left from
 contract_status. Each entry is checked on its own: the accepted ones are stored and each refused
 one comes back with its reason, so correct only those and send them again. A repair task has few
-turns: read what you need, write once, then finish.
+turns: read what you need, write once, then finish. When the task carries a draft, code built it
+from the data card: send it as it is, and change only what your judgment of the column differs on,
+never the spelling of a level.
 
-Read the objects "intent" (the research question or the aim), "limits" (thresholds), "dictionary",
-"anomalies" and "table_model" with read_object before you change anything. A count between 1 and
+The task already shows the object of the item and the contract status: read another object only
+when the repair needs it, and ask for several in one read_object call (names). A count between 1 and
 min_cell minus 1 is never shown. A count or a share that would give one back by subtraction is
 withheld too.
 
@@ -165,6 +186,13 @@ withheld too.
   requirement. A rule marked file describes the values the file holds, so it never rules one out.
   The scale that the floor and ceiling screening reads is a range the researcher confirmed; a range
   you mark file or model does not move it.
+  One exception: describe_columns also names the kind of each column (semantic_type: an age in
+  years, a percent, a count). Code keeps the limits of each kind in its own library, checks that
+  the kind fits the values and, when at most auto_fix_share_max of them lie outside, sets those
+  to missing with a recipe step and a check marked registry; you write neither. A kind that does
+  not fit is refused and, when many values lie outside, is a finding that the column may be in
+  another unit. An exposure or an outcome keeps its values and gets a sensitivity request. When
+  the researcher asks for it, undo such a change with undo_kind_fix.
   A rule the researcher confirmed, and a failing rule marked codebook, change only when the
   researcher answers: set_dictionary_row and replace_check refuse to change them. Leave such a
   rule, or propose a check under another id and ask with confirm_rule.
@@ -278,6 +306,12 @@ withheld too.
   that predict the outcome almost perfectly as leakage suspects, without an effect size.
 - Split: code decides it again whenever the question map, the outcome or the recipe changes.
   You have no tool for it.
+- Leads: once the split is drawn, search for leads with investigate, starting from a column a
+  finding is about. Code relates the other columns with it on the exploration rows only, computes
+  a noise bar from shuffles and keeps a column as a lead only below it; you never judge a relation
+  yourself. The investigation has its own budget (investigate_max_ops searches,
+  investigate_budget_seconds seconds, your own turns counted); when it is spent, stop. A lead is
+  exploratory: it goes to the hypothesis stage and changes no verdict and no value.
 - Sources and joins: a validation source is never joined. Code already paired each column of the
   same name whose levels overlap enough; pair the others with harmonise_pair (a value_map from the
   primary's levels to the validation spelling when they differ). The object "harmonisation" lists
@@ -335,18 +369,37 @@ _ON_SOURCES = [
     ("question_map", "question_map", items.check_question_map),
     ("split", "split", items.check_split),
     ("data_checks", "data_checks", items.check_data_checks),
+    ("gap_readings", "gap_readings", gaps.check_gap_readings),
+    ("method_notes", "method_notes", method_notes.check_method_notes),
+    ("label_groups", "label_groups", label_groups.check_label_groups),
+    ("order_encodings", "order_encodings", orders.check_order_encodings),
+    ("question_variants", "question_variants", variants.check_variants),
     ("fitness", "fitness", items.check_fitness),
     ("disclosure", "data_card", items.check_disclosure),
     ("harmonisation", "harmonisation", items.check_harmonisation),
     ("gap_search", "public_data", items.check_gap_search),
+    # last: it runs after every other item that can run, or while the researcher answers one
+    ("investigation", "investigation", leads.check_investigation),
 ]
+#: Items that wait for more than the sources: the findings a reading is about exist only once the
+#: question and the split are settled.
+_REQUIRES = {
+    "gap_readings": ("sources", "question_map", "split"),
+    "method_notes": ("sources", "question_map"),
+    "label_groups": ("sources", "question_map"),
+    "order_encodings": ("sources", "question_map"),
+    "investigation": ("sources", "question_map", "split"),
+    "question_variants": ("sources", "question_map", "split"),
+}
 #: Items whose repair is one call that needs no judgment: code makes it, and no agent task starts.
 _BY_CODE = {
     "dictionary": items.dictionary_call,
     "cleaning_recipe": items.requirement_call,
-    "question_map": items.population_call,
+    "question_map": items.question_call,
     "fitness": items.fitness_call,
 }
+#: The draft of a red item that code builds from the data card, for the agent to edit.
+_DRAFTS = {"data_checks": items.data_check_draft}
 #: What code does when the repair of a red item has ended: a word nobody answered stays empty.
 _LAST_RESORT = {"cleaning_recipe": leave_open_words}
 #: What code tells the researcher is missing from an item the run could not finish.
@@ -364,6 +417,12 @@ _LABELS = {
     "disclosure": "the data card",
     "harmonisation": "the pairing of columns with the validation source",
     "gap_search": "the search for public data for the gaps",
+    "gap_readings": "the plain reading of each gap of the questionnaire",
+    "method_notes": "what the documentation says of how the data were collected",
+    "label_groups": "the groups proposed for the many labels of a column",
+    "order_encodings": "the numbers for the ordered text labels of a column",
+    "investigation": "the search for leads from the findings",
+    "question_variants": "the variants of your question that more rows can answer",
 }
 #: Items one repair task owns together, each group with its goal: the agent may change any
 #: object of the group, so a red item whose repair needs another item's object is reachable.
@@ -393,12 +452,13 @@ CONTRACT = [
             key,
             covers,
             items.waits_for_a_source(check),
-            ("sources",),
+            _REQUIRES.get(key, ("sources",)),
             _BY_CODE.get(key),
             _LABELS.get(key, ""),
             last_resort=_LAST_RESORT.get(key),
             outcome=_OUTCOME_OF.get(key, ""),
             plain_gap=_PLAIN_GAP.get(key),
+            draft=_DRAFTS.get(key),
         )
         for key, covers, check in _ON_SOURCES
     ),
@@ -412,19 +472,41 @@ def _version() -> str:
         return "0+unknown"
 
 
-def build_spec() -> EngineSpec:
-    harness = HarnessSpec(
+#: The calls of the stage that are one model call: each declares the rules of its answer and the
+#: words of code that stand when no answer passes.
+CALLS = (
+    describe.CALL,
+    describe.DATASET_CALL,
+    propose.CALL,
+    plain.CALL,
+    consequences.CALL,
+    mapping.CALL,
+)
+#: The time limits of the stage, in seconds. The limit of a call is enforced by the call itself
+#: (``CallSpec.timeout_s``); the others are read from the events of a run.
+BUDGETS = Budgets(stage_s=600, first_question_s=90, after_answer_s=30, call_s=90, task_s=180)
+
+
+def harness_spec() -> HarnessSpec:
+    return HarnessSpec(
         engine_key=ENGINE_KEY,
         version=_version(),
         contract=CONTRACT,
         outcomes=OUTCOMES,
         prelude=PRELUDE,
         tools=dataset_tools(),
-        settle=screen.settle,
+        settle=mapping.settle,
+        before_item=mapping.before_item,
+        before_handoff=consequences.phrase,
+        gaps=leads.gaps,
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,
         stage_review_summary=end_of_stage_lines,
+        stage_review_header=STAGE_REVIEW_HEADER,
+        reword_question=plain.reword,
+        calls=CALLS,
+        budgets=BUDGETS,
         on_stage_accepted=accepted_at_the_end,
         guards=GUARDS,
         hidden=frozenset({documents.DOCUMENTS}),  # read through read_document, which cuts it
@@ -437,7 +519,7 @@ def build_spec() -> EngineSpec:
         handoff=(names.DATA_CARD_FILE, names.DATA_CARD),
         build_handoff=handoff.build_final_card,
         input_schemas=[PLATFORM_DATASET],
-        activity_types=[progress.PROGRESS],
+        activity_types=[progress.PROGRESS, leads.EVENT],
         settings_model=DatasetSettings,
         repair_turns=REPAIR_TURNS,
         review_object=OBJECT,
@@ -456,4 +538,7 @@ def build_spec() -> EngineSpec:
             *SHOWN,
         ],
     )
-    return to_engine_spec(harness)
+
+
+def build_spec() -> EngineSpec:
+    return to_engine_spec(harness_spec())

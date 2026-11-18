@@ -57,6 +57,8 @@ class Held:
     cards: dict[str, DataCard] | None = None
     extended: dict[tuple[str, tuple[str, ...]], DataCard] = field(default_factory=dict)
     validation: dict[str, pd.DataFrame] = field(default_factory=dict)
+    #: the wire text of each ``relations`` answer of the primary table, by its arguments
+    answers: dict[str, str] = field(default_factory=dict)
 
 
 def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.code) -> None:
@@ -212,7 +214,7 @@ def cards_of(ctx: RunContext, ws: Workspace) -> dict[str, DataCard]:
     found = held(ctx, ws)
     if found.cards is None:
         found.cards = rehearsal.cards(
-            plan_of(ws), snapshot_of(ws), found.primary, limits_of(ws).min_cell
+            plan_of(ws), snapshot_of(ws), found.primary, limits_of(ws).min_cell, found.answers
         )
     return found.cards
 

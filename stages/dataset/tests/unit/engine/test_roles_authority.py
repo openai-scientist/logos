@@ -51,6 +51,7 @@ def test_a_column_the_model_called_a_key_still_has_its_leakage_flag(tmp_path):
     ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode(), fresh=True)
     meanings(ws)
     one_row(ctx, ws, column="SatPct", role="key", meaning="an internal number")
+    mapped(ctx, ws, fresh=True)  # the flags read the exploration rows, so a split comes first
     flags = call(ctx, ws, "define_outcome", column="JobSat")["leakage_flags"]
     assert [f["column"] for f in flags] == ["SatPct"]
 

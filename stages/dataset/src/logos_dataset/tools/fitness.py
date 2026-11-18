@@ -27,11 +27,11 @@ from logos_engine.harness import (
     current_workspace,
     withdraw_signals,
 )
+from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
 from pydantic import BaseModel
 
 from logos_dataset.derived import verdict
 from logos_dataset.population import population_facts
-from logos_dataset.tools.common import refuse
 from logos_dataset.workspace import outcome_column, population_counts, put, question_rows
 
 ACCEPT_FITNESS = "dataset.accept_fitness"
@@ -61,19 +61,56 @@ def _stored(computed: tuple[Fitness, list[str], list[str]], by: str) -> dict[str
     }
 
 
+_SUMMARY = (
+    "Bring a not_fit verdict that code computed to the researcher, who accepts or refuses it. Do "
+    "not call it for any other verdict: you cannot accept one, and the researcher accepts it in "
+    "the question at the end of the stage."
+)
+_EXAMPLE = "accept_fitness()"
+
+
+def _computed(ws: Workspace) -> str | None:
+    if verdict(ws) is not None:
+        return None
+    return "the verdict needs the question map, the split and the source attributes first"
+
+
+def _not_yours(ws: Workspace) -> str | None:
+    computed = verdict(ws)
+    if (
+        computed is not None
+        and computed[0] is not Fitness.not_fit
+        and answered_by() != "researcher"
+    ):
+        return _NOT_YOURS
+    return None
+
+
+RULES = (
+    ToolRule(
+        "A verdict exists: it needs the question map, the split and the source attributes.",
+        _computed,
+        "map the question and state the source attributes first",
+    ),
+    ToolRule(
+        "Only a not_fit verdict is brought to the researcher; any other verdict is accepted by "
+        "the researcher at the end of the stage.",
+        _not_yours,
+        "do nothing: the researcher accepts this verdict in the question at the end of the stage",
+    ),
+)
+
+
 def _accept_fitness(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
     ws = current_workspace()
+    if found := violations(RULES, ws):
+        return observation(found)
     computed = verdict(ws)
-    if computed is None:
-        return refuse(
-            "the verdict needs the question map, the split and the source attributes first"
-        )
+    assert computed is not None
     kind, reasons, rules = computed
-    if kind is not Fitness.not_fit and answered_by() != "researcher":
-        return refuse(_NOT_YOURS)
     put(ws, "fitness", _stored(computed, answered_by()))
     signal_not_fit(ws)
-    return {"ok": True, "verdict": kind.value, "reasons": reasons, "rules": rules}
+    return accepted(verdict=kind.value, reasons=reasons, rules=rules)
 
 
 def accepted_at_the_end(ws: Workspace) -> None:
@@ -145,9 +182,7 @@ def signal_not_fit(ws: Workspace) -> None:
 def fitness_tools() -> list[HarnessTool]:
     tool = Tool(
         "accept_fitness",
-        "Bring a not_fit verdict that code computed to the researcher, who accepts or refuses it. "
-        "Do not call it for any other verdict: you cannot accept one, and the researcher accepts "
-        "it in the question at the end of the stage.",
+        describe(_SUMMARY, RULES, [_EXAMPLE]),
         AcceptArgs,
         _accept_fitness,
         mutates=True,
