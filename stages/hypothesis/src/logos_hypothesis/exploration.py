@@ -11,8 +11,10 @@ other rows besides.
 What is kept. Every read is logged before it is made, with the digest of its arguments, and the
 log keeps every pair it tested, whether or not the pair clears the false discovery rate. The
 Benjamini-Hochberg step-up runs over all the tests of the scan. The estimates stay in the log: a
-model reads only the rank and the direction of a pair, and no estimate of the exploration rows
-enters a hypothesis, a prior effect range or a smallest effect of interest."""
+model reads only the rank and the direction of a pair here. The object ``adjustment_evidence`` (see
+``adjustment_evidence.py``) is the one place a model reads exploration estimates, to argue the
+confounders of a claim; no estimate of the exploration rows enters a prior effect range or a
+smallest effect of interest."""
 
 from __future__ import annotations
 
@@ -126,16 +128,19 @@ def _recipe(snapshot: dict[str, Any]) -> TableRecipe | None:
     return TableRecipe(steps=steps, checks=checks)
 
 
-def _answer(ctx: RunContext, snapshot: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
-    """The answer to the scan: in the engine for a file the Platform sent, otherwise from the
-    researcher's runner. Either way the output firewall has checked it."""
+def _answers(
+    ctx: RunContext, snapshot: dict[str, Any], argses: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """One answer per scan of ``argses``, asked together: in the engine for a file the Platform
+    sent, otherwise from the researcher's runner. Either way the output firewall has checked
+    them."""
     primary = _primary(snapshot)
     info = dict(ctx.params.get("dataset") or {})
     sha256 = info.get("sha256") or primary.get("sha256")
     ask = TableAsk(
         filename=info.get("original_filename") or primary.get("filename") or "dataset",
         recipe=_recipe(snapshot),
-        calls=[TableCall(op=OP, args=args)],
+        calls=[TableCall(op=OP, args=args) for args in argses],
     )
     held = next(
         (i for i in ctx.inputs if i.ref.schema_id == PLATFORM_DATASET and i.ref.sha256 == sha256),
@@ -144,7 +149,7 @@ def _answer(ctx: RunContext, snapshot: dict[str, Any], args: dict[str, Any]) -> 
     if held is not None:
         frame = read_dataset(held.path, ask.filename, ask.max_unpacked_bytes).frame
         kept = kept_words(ask.recipe.steps) if ask.recipe is not None else None
-        return answer_screened(as_missing(stored(frame), kept), ask)[0]
+        return answer_screened(as_missing(stored(frame), kept), ask)
     if info.get("storage") == "platform":
         raise _NoAnswer("the Platform did not send the file of this dataset version")
     version = info.get("dataset_version_id") or primary.get("dataset_version_id")
@@ -154,9 +159,14 @@ def _answer(ctx: RunContext, snapshot: dict[str, Any], args: dict[str, Any]) -> 
         JobRequest(kind="table", dataset_version_id=version, snapshot_sha256=sha256, table=ask),
         timeout_seconds=int(ctx.settings.exploration_job_timeout_seconds),
     )
-    if result.status != "done" or not result.table:
+    if result.status != "done" or not result.table or len(result.table) != len(argses):
         raise _NoAnswer(result.error or f"the data host answered {result.status}")
-    return result.table[0]
+    return result.table
+
+
+def _answer(ctx: RunContext, snapshot: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+    """The answer to one scan."""
+    return _answers(ctx, snapshot, [args])[0]
 
 
 def adjusted(p_values: list[float]) -> list[float]:
@@ -164,13 +174,19 @@ def adjusted(p_values: list[float]) -> list[float]:
     return [float(q) for q in stats.false_discovery_control(p_values, method="bh")]
 
 
-def _read(answer: dict[str, Any], level: float) -> dict[str, Any]:
-    """What the log keeps of an answer: every test, ranked by its p, with its adjusted p."""
+def found_scan(answer: dict[str, Any]) -> dict[str, Any]:
+    """The scan an answer holds; ``_NoAnswer`` when the host answered an error or a reason."""
     if "error" in answer:
         raise _NoAnswer(str(answer["error"]))
     found = answer["exposure_scan"]
     if "reason" in found:
         raise _NoAnswer(str(found["reason"]))
+    return found
+
+
+def _read(answer: dict[str, Any], level: float) -> dict[str, Any]:
+    """What the log keeps of an answer: every test, ranked by its p, with its adjusted p."""
+    found = found_scan(answer)
     tests = found["tests"]
     q_values = adjusted([t["p_value"] for t in tests]) if tests else []
     paired = sorted(
@@ -261,6 +277,62 @@ def adjusted_scan(
     return done
 
 
+#: The purpose of the reads that give the agent the adjustment evidence; they propose no hypothesis.
+ADJUSTMENT_EVIDENCE_CHECK = "adjustment_evidence"
+#: The purposes of a logged read whose pairs are no candidates of the scan.
+_NOT_CANDIDATES = (RIVAL_CHECK, ADJUSTMENT_EVIDENCE_CHECK)
+
+
+def scan_base(ws: Workspace, settings: Any) -> dict[str, Any] | None:
+    """The arguments every scan of the exploration rows shares, without its columns: the rows (the
+    exploration part and no other), the cluster and the limits. ``None`` when the run has no
+    exploration rows."""
+    rows = rows_arg(ws.get("snapshot") or {})
+    if rows is None:
+        return None
+    return {
+        "cluster": rows.get("unit_column"),
+        "min_rows": settings.exploration_min_rows,
+        "min_cell": settings.exploration_min_cell,
+        "rows": rows,
+    }
+
+
+def logged_scans(
+    ctx: RunContext, ws: Workspace, argses: list[dict[str, Any]], purpose: str
+) -> list[dict[str, Any]] | str:
+    """The scans of ``argses`` on the exploration rows, asked together and logged as one read
+    before it is made, so the project record counts every test among those tried on those rows.
+    Returns the ``exposure_scan`` of each answer, or the reason when the read could not be made."""
+    snapshot = ws.get("snapshot") or {}
+    reads: list[dict[str, Any]] = ws.get(EXPLORATION_SCANS) or []
+    entry = {
+        "scan_id": f"scan-{len(reads) + 1}",
+        "op": OP,
+        "args_digest": _digest(argses),
+        "part": PART,
+        "status": "asked",
+        "purpose": purpose,
+    }
+    ws.put(EXPLORATION_SCANS, [*reads, entry], Actor.code)
+    try:
+        found = [found_scan(a) for a in _answers(ctx, snapshot, argses)]
+    except (_NoAnswer, TableError) as exc:
+        failed = {**entry, "status": "failed", "reason": str(exc)}
+        ws.put(EXPLORATION_SCANS, [*reads, failed], Actor.code)
+        return str(exc)
+    done = {
+        **entry,
+        "status": "answered",
+        "level": ctx.settings.exploration_fdr,
+        "rows": found[0]["n_rows"],
+        "pairs_tested": sum(len(f["tests"]) for f in found),
+        "skipped": sum(f["skipped"] for f in found),
+    }
+    ws.put(EXPLORATION_SCANS, [*reads, done], Actor.code)
+    return found
+
+
 def candidates(scan: dict[str, Any]) -> list[dict[str, Any]]:
     """The tests of an answered scan whose adjusted p is at most its level, best rank first."""
     return [t for t in scan.get("tests") or [] if t["q_value"] <= scan["level"]]
@@ -288,7 +360,7 @@ def agent_view(_ws: Workspace, scans: list[dict[str, Any]]) -> list[dict[str, An
                     "rank": t["rank"],
                 }
                 for t in candidates(scan)
-                if scan.get("purpose") != RIVAL_CHECK
+                if scan.get("purpose") not in _NOT_CANDIDATES
             ],
         }
         for scan in scans
@@ -314,7 +386,9 @@ _CANDIDATES_SHOWN = 3
 def _answered(ws: Workspace) -> dict[str, Any] | None:
     """The last scan of the log that was answered, other than a check of a rival."""
     scans = reversed(ws.get(EXPLORATION_SCANS) or [])
-    return next((s for s in scans if "tests" in s and s.get("purpose") != RIVAL_CHECK), None)
+    return next(
+        (s for s in scans if "tests" in s and s.get("purpose") not in _NOT_CANDIDATES), None
+    )
 
 
 def candidate_trace(

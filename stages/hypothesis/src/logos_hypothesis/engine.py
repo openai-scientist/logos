@@ -36,7 +36,15 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel
 
-from logos_hypothesis import __version__, earlier, exploration, inquiry, names, snapshot_view
+from logos_hypothesis import (
+    __version__,
+    adjustment_evidence,
+    earlier,
+    exploration,
+    inquiry,
+    names,
+    snapshot_view,
+)
 from logos_hypothesis.ask_again import ASK_AGAIN, ask_again_tools
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.appraisal import (
@@ -198,7 +206,13 @@ the evidence against a direction is stronger than the evidence for it, and say w
   the claim will speak for other rows (the row is not confirmed, or names no level, so the design
   runs every row), say so in the population and why. Never widen it silently.
 - Argue the confounders from the cards or a third column. They state what the claim assumes
-  away, and the design stage's reviewers read them. You do not choose the covariates.
+  away, and the design stage's reviewers read them. You do not choose the covariates. Read the
+  object "adjustment_evidence" before you argue them: for each pair it holds the crude estimate
+  and, column by column, the estimate with that column added and whether the column relates to
+  the exposure and to the outcome. A column that relates to both and moves the estimate is a
+  candidate common cause, but only its place in time and the mechanism say whether it is one: a
+  column the exposure could have changed is on the path or a collider, and adjusting for it
+  biases the estimate. Name the strongest common cause and say what it does to the estimate.
 - A causal claim on observational data is an effect under stated assumptions: state them.
 
 When the object "student_claim" has status stated, code stores that claim as the first
@@ -480,6 +494,7 @@ def _stage_gaps(ws: Workspace) -> list[str]:
         *selection_gaps(ws),
         *anatomy_findings(ws),
         *scan_gaps(ws),
+        *adjustment_evidence.gaps(ws),
         *rival_findings(ws),
     ]
 
@@ -507,6 +522,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
             _prelude_question,
             _prelude_snapshot,
             exploration_scan,
+            adjustment_evidence.prelude,
             earlier.prelude_earlier,
             ask_claim,
             _prelude_protocol,
@@ -546,6 +562,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         agent_views={
             "snapshot": snapshot_view.agent_view,
             EXPLORATION_SCANS: exploration.agent_view,
+            adjustment_evidence.OBJECT: adjustment_evidence.agent_view,
             OBJECT: hypotheses_view,
             SELECTED_GAPS: selected_gaps_view,
             earlier.EARLIER: earlier.agent_view,
