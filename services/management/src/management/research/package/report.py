@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from management.research.package import data, practical, reading, tableone
 from management.research.package import figures as fig
 from management.research.package.common import (
     BUNDLE,
@@ -36,6 +37,7 @@ from management.research.package.manifest import QUESTION_LEAD
 from management.research.package.references import (
     doi_link,
     evidence_rows,
+    method_references,
     parse_bibtex,
     reference_list,
     reference_text,
@@ -216,6 +218,19 @@ def _answer(
     return " ".join([first, *second])
 
 
+def _curved(bundle: Mapping[str, Any], hid: Any) -> str | None:
+    """One sentence when the straight-line check rejected the line: the slope is an average over
+    a relation that is not straight."""
+    check = as_dict(fig.shape_of(bundle, hid).get("straight_line"))
+    if not check.get("departs"):
+        return None
+    return (
+        "The straight-line check rejected a single straight line "
+        f"(p {num(check.get('p_value'))}): the slope above is an average over a curved relation, "
+        "and the means by fifth of the exposure in the results show its shape."
+    )
+
+
 def _rests_on(
     objects: Mapping[str, Any],
     row: Mapping[str, Any],
@@ -311,8 +326,14 @@ class _Builder:
             answer = ("Answer", _answer(row, verdict, hypothesis, result))
             state = ("Claim", f"{claim} {states}")
             withheld = row["claim_assessment"].get("value") in _CLAIM_WITHHELD
+            more: list[tuple[str, Any]] = []
+            outcome = ", ".join(str(c) for c in as_list(row["outcome"]))
+            if scale := practical.cover_sentence(result, outcome):
+                more.append(("On a practical scale", scale))
+            if curved := _curved(self.bundle, hid):
+                more.append(("Shape of the relation", curved))
             items: list[tuple[str, Any]] = (
-                [state, *question, answer] if withheld else [*question, answer, state]
+                [state, *question, answer, *more] if withheld else [*question, answer, *more, state]
             )
             rests = _rests_on(self.objects, row, verdict, result)
             if rests:
@@ -450,11 +471,13 @@ class _Builder:
                 f"95% interval {interval(row['ci_low'], row['ci_high'])}, p {num(row['p'])}, "
                 f"{num(row['rows_used'])} rows, margin {num(row['margin'])}.",
             )
-            for words in _practical(verdict, self.bundle, hid):
+            outcome = ", ".join(str(c) for c in as_list(row["outcome"]))
+            for words in practical.result_lines(result, outcome):
                 r.add("p", words)
             if verdict.get("headline", {}).get("text"):
                 r.add("p", "In the words the code wrote: " + str(verdict["headline"]["text"]))
             self.place(fig.lock_figure(self.objects, hypothesis))
+            self.place(fig.shape_figure(self.objects, hypothesis))
             specs = specifications(self.objects, hypothesis)
             if specs:
                 r.add(
@@ -475,10 +498,14 @@ class _Builder:
                             s["label"],
                             adjustment_words(s["covariates"]),
                             num(s["value"]),
-                            interval(s["low"], s["high"]),
-                            num(s["p"]),
+                            interval(s["low"], s["high"])
+                            if s["low"] is not None or s["high"] is not None
+                            else "not computed",
+                            num(s["p"])
+                            if s["p"] is not None or s["value"] is None
+                            else "not recorded",
                             num(s["n"]),
-                            s["verdict"] or "the plan",
+                            _spec_state(s),
                         )
                         for s in specs
                     ],
@@ -492,7 +519,7 @@ class _Builder:
             if verdict.get("adjustment_note"):
                 r.add("p", str(verdict["adjustment_note"]))
             self._sensitivity(hypothesis, verdict)
-            self._groups(hid)
+            self._table_one(hid)
             self._diagnostics(result)
             self._exploratory(hid)
         r.add("p", "The second computation.")
@@ -517,50 +544,15 @@ class _Builder:
         if reason:
             self.report.add("p", f"What the code concludes: {reason}")
 
-    def _groups(self, hid: Any) -> None:
-        for entry in as_list(self.bundle.get("tables_and_figures")):
-            if entry.get("chart_key") == "table_one":
-                self._table_one(entry, hid)
-        for entry in as_list(self.bundle.get("tables_and_figures")):
-            draft = fig.group_figure(entry) if fig.is_group_entry(entry) else None
-            if draft is None:
-                continue
-            self.place(draft)
-            rows = fig.group_rows(entry)
-            self.table(
-                ["Level", "Estimate", "95% interval", "Rows"],
-                [
-                    (
-                        x["label"],
-                        num(x["value"]),
-                        interval(x["low"], x["high"]),
-                        x["detail"].removeprefix("· "),
-                    )
-                    for x in rows
-                ],
-            )
-
-    def _table_one(self, entry: Mapping[str, Any], hid: Any) -> None:
-        found = as_dict(as_dict(as_dict(entry.get("data")).get("hypotheses")).get(hid))
-        groups = as_list(found.get("groups"))
-        if not groups:
+    def _table_one(self, hid: Any) -> None:
+        found = tableone.found_for(self.bundle, hid)
+        if not found:
+            for gap in tableone.gaps_for(self.bundle, hid):
+                self.report.add("p", f"Table 1 was not made. {gap}")
             return
-        header = ["Column and level"] + [f"{g.get('label')} (n {num(g.get('n'))})" for g in groups]
-        names: dict[str, dict[int, str]] = {}
-        for i, g in enumerate(groups):
-            for column in as_list(g.get("columns")):
-                for level in as_list(column.get("levels")):
-                    if is_number(level.get("share")):
-                        key = f"{column.get('column')}: {level.get('label')}"
-                        names.setdefault(key, {})[i] = f"{level['share'] * 100:.1f}%"
-        if not names:
-            return
-        self.table(
-            header,
-            [[k, *[v.get(i, "") for i in range(len(groups))]] for k, v in names.items()],
-            "Table 1. Who is in each exposure group: the share of the group at each level of a "
-            "column.",
-        )
+        header, rows, caption = tableone.table(found)
+        if rows:
+            self.table(header, rows, caption)
 
     def _diagnostics(self, result: Mapping[str, Any]) -> None:
         checks = as_list(result.get("diagnostics"))
@@ -572,7 +564,8 @@ class _Builder:
             [
                 (
                     plain(d.get("check")),
-                    _DIAGNOSTIC_WORDS.get(str(d.get("check")), "no description recorded"),
+                    d.get("measures")
+                    or _DIAGNOSTIC_WORDS.get(str(d.get("check")), "no description recorded"),
                     num(d.get("value")),
                     "yes" if d.get("bad") else "no",
                 )
@@ -616,8 +609,12 @@ class _Builder:
         for row in self.summary:
             hid = row["hypothesis_id"]
             verdict = main_verdict(self.bundle, main_id(self.hypothesis(hid)))
-            for words in _readings(self.objects, self.bundle, verdict, hid):
-                r.add("model", words)
+            if blocks := reading.reading_blocks(self.objects, hid):
+                if len(self.summary) > 1:
+                    r.add("h", 3, str(hid))
+                r.add("reading", blocks)
+            else:
+                r.add("p", f"{hid}: {reading.NO_READING}")
             assessment = as_dict(verdict.get("assessment"))
             r.add("p", f"{hid}: {claim_opening(row, verdict)}")
             if (
@@ -700,8 +697,14 @@ class _Builder:
             sentence += (
                 f" The two screeners agreed with Cohen's kappa {num(base['screening_agreement'])}."
             )
+        if is_number(flow.get("title_only")) and flow["title_only"]:
+            sentence += (
+                f" {num(flow['title_only'])} of the screened records had no abstract and were "
+                "judged on their title alone."
+            )
         r.add("p", sentence)
-        for cell in as_list(as_dict(base.get("evidence_map")).get("cells")):
+        evidence = as_dict(base.get("evidence_map"))
+        for cell in as_list(evidence.get("cells")):
             directions = ", ".join(
                 f"{n} {plain(k)}" for k, n in as_dict(cell.get("directions")).items()
             )
@@ -710,24 +713,36 @@ class _Builder:
                 f"On {cell.get('exposure')} and {cell.get('outcome')}: "
                 f"{cell.get('study_count')} studies, certainty {cell.get('certainty')} "
                 f"({'; '.join(as_list(cell.get('certainty_reasons')))}); strongest design "
-                f"{cell.get('strongest_design')}; directions as the review coded them: "
+                f"{cell.get('strongest_design')}; directions of the studies' cards: "
                 f"{directions or 'none'}; gaps: "
-                f"{'; '.join(as_list(cell.get('gaps'))) or 'none recorded'}.",
+                f"{'; '.join(plain(g) for g in as_list(cell.get('gaps'))) or 'none recorded'}.",
             )
+        if evidence.get("direction_basis"):
+            r.add("p", f"How to read the direction counts: {evidence['direction_basis']}")
+        self._chosen_gaps(base)
         rows = evidence_rows(self.objects)
         if rows:
             self.table(
-                ["Study", "Design", "Direction", "Effect as quoted", "Risk of bias"],
+                [
+                    "Study",
+                    "Design",
+                    "Direction",
+                    "Effect as quoted, with its unit",
+                    "Group the result is about",
+                    "On the scale of this table",
+                    "Risk of bias",
+                ],
                 rows,
-                "Effects are quoted as the abstracts state them. They are not pooled and not "
-                "put on the scale of this table.",
+                "Effects are quoted as the abstracts state them, with the unit the abstract "
+                "gives. They are not pooled and not converted; the scale column says whether "
+                "the review judged an effect to be in the unit of this table's columns.",
             )
         refs = reference_list(self.objects)
-        entries = parse_bibtex(base.get("bibtex"))
+        held = max(len(parse_bibtex(base.get("bibtex"))), len(as_list(base.get("references"))))
         if refs:
             r.add(
                 "p",
-                f"References cited above ({len(refs)} of the {len(entries)} the review holds; "
+                f"References cited above ({len(refs)} of the {held} the review holds; "
                 "the full list is in references.bib):",
             )
             r.add(
@@ -745,6 +760,42 @@ class _Builder:
         if restrictions:
             r.add("p", "Limits of the review:")
             r.add("ul", [str(x) for x in restrictions[:2]])
+        self._method_references()
+
+    def _chosen_gaps(self, base: Mapping[str, Any]) -> None:
+        for gap in as_list(base.get("chosen_gaps")):
+            if not isinstance(gap, dict):
+                continue
+            said = gap.get("sentences")
+            words = " ".join(str(s) for s in said) if isinstance(said, list) else str(said or "")
+            chosen = f"chosen by the {_who(gap.get('chosen_by'))}" + (
+                ", confirmed" if gap.get("confirmed") else ", not confirmed"
+            )
+            self.report.add(
+                "p",
+                f"The gap the review chose to work on ({chosen}): "
+                f"{gap.get('label') or plain(gap.get('kind'))}. {words}".strip(),
+            )
+
+    def _method_references(self) -> None:
+        r = self.report
+        methods = method_references(self.objects)
+        if methods:
+            r.add("h", 3, "Method references")
+            r.add("p", "The methods the analysis ran, each with its published source.")
+            r.add(
+                "refs",
+                [
+                    {
+                        "text": f"{m['method']} (used for {m['used_for']}). {reference_text(s)}",
+                        "link": doi_link(s),
+                        "label": f"doi:{s['doi']}" if s["doi"] else s["url"],
+                    }
+                    for m in methods
+                    for s in m["refs"]
+                ],
+            )
+            return
         standards = list(
             dict.fromkeys(
                 str(s.get("standard"))
@@ -774,24 +825,26 @@ class _Builder:
                 f"{attrs.get('represents')}. Stated by the {_who(attrs.get('stated_from'))}; "
                 f"{'confirmed' if attrs.get('confirmed') else 'not confirmed'} by the researcher.",
             )
-            origin = [
-                f"{label}: {source[key]}"
-                for label, key in (
-                    ("citation", "citation"),
-                    ("licence", "licence"),
-                    ("address", "source_url"),
+            if not snapshot.get("origin"):
+                origin = [
+                    f"{label}: {source[key]}"
+                    for label, key in (
+                        ("citation", "citation"),
+                        ("licence", "licence"),
+                        ("address", "source_url"),
+                    )
+                    if source.get(key)
+                ]
+                r.add(
+                    "p",
+                    "Origin: "
+                    + (
+                        "; ".join(origin)
+                        if origin
+                        else "citation, licence and address are not recorded."
+                    ),
                 )
-                if source.get(key)
-            ]
-            r.add(
-                "p",
-                "Origin: "
-                + (
-                    "; ".join(origin)
-                    if origin
-                    else "citation, licence and address are not recorded."
-                ),
-            )
+        self._origin(snapshot)
         split = as_dict(snapshot.get("split"))
         parts = as_dict(split.get("parts"))
         if parts:
@@ -802,6 +855,8 @@ class _Builder:
                 + ", ".join(f"{k} {num(v)} rows" for k, v in parts.items())
                 + ".",
             )
+            if counted := data.counted_line(split):
+                r.add("p", counted)
         meanings = {d.get("column"): d for d in as_list(snapshot.get("dictionary"))}
         rows = []
         for item in as_list(snapshot.get("question_map")):
@@ -825,12 +880,59 @@ class _Builder:
                 rows,
                 "What each question column means, and who wrote it.",
             )
+        if snapshot:
+            self._profile(snapshot)
+        if fitness := data.fitness_lines(snapshot):
+            r.add("p", fitness[0])
+            if fitness[1:]:
+                r.add("ul", fitness[1:])
+        if snapshot:
+            r.add("p", data.search_line(snapshot))
+        assumed = [str(c) for c in as_list(snapshot.get("sensitive_assumed"))]
+        if assumed:
+            r.add(
+                "p",
+                "Columns treated as sensitive without an answer from the researcher: "
+                + ", ".join(assumed)
+                + ".",
+            )
         r.add("h", 3, "Who decided what")
         decided = self._decided()
         if decided:
             self.table(["Who", "Decision", "When"], decided)
         else:
             r.add("p", NOT_HELD)
+
+    def _origin(self, snapshot: Mapping[str, Any]) -> None:
+        rows = data.origin_rows(snapshot)
+        if not rows:
+            return
+        self.table(
+            ["Where the data came from", "What the researcher said"],
+            rows,
+            "Origin of the data, in the researcher's words. A part they did not state is shown "
+            "as not stated; a report cannot say it for them.",
+        )
+
+    def _profile(self, snapshot: Mapping[str, Any]) -> None:
+        """The profile of the columns the question and the plan name."""
+        r = self.report
+        wanted: list[str] = []
+        for item in as_list(snapshot.get("question_map")):
+            if item.get("column"):
+                wanted.append(str(item["column"]))
+        for h in plan_hypotheses(self.objects):
+            program = as_dict(h.get("program"))
+            for key in ("exposure", "outcome", "covariates"):
+                wanted += [str(c) for c in as_list(program.get(key))]
+        r.add("p", data.profile_where(snapshot))
+        rows = data.profile_rows(snapshot, list(dict.fromkeys(wanted)))
+        if rows:
+            self.table(
+                ["Column", "Kind", "Empty cells", "Summary"],
+                rows,
+                "The columns of the question and the planned covariates, on the rows named above.",
+            )
 
     def _decided(self) -> list[tuple[Any, ...]]:
         rows: list[tuple[Any, ...]] = []
@@ -903,12 +1005,43 @@ class _Builder:
         programs = as_list(replication.get("programs"))
         if programs:
             self.table(
-                ["Program", "sha256"],
-                [(p.get("experiment_id"), p.get("program_sha256")) for p in programs],
+                ["Program", "Program sha256 (the digest the lock hashes)", "Computation sha256"],
+                [
+                    (
+                        p.get("experiment_id"),
+                        p.get("program_sha256"),
+                        p.get("computation_sha256") or "not recorded",
+                    )
+                    for p in programs
+                ],
+                "The computation digest covers what the program computes; compare it with the "
+                "one the plan records for the first answer.",
             )
         libraries = as_dict(replication.get("library_versions"))
         if libraries:
             r.add("p", "Libraries: " + ", ".join(f"{k} {v}" for k, v in libraries.items()) + ".")
+        environments = [
+            e
+            for e in as_list(
+                as_dict(get(self.objects, RESULT).get("provenance")).get("environments")
+            )
+            if isinstance(e, dict)
+        ]
+        if environments:
+            self.table(
+                ["Environment", "Runtime", "Packages", "Hardware", "OS", "Lockfile sha256"],
+                [
+                    (
+                        e.get("environment_id"),
+                        e.get("runtime"),
+                        num(e.get("packages")),
+                        e.get("hardware"),
+                        e.get("os") or "not recorded",
+                        e.get("lockfile_sha256"),
+                    )
+                    for e in environments
+                ],
+            )
         r.add(
             "p",
             "To reproduce: recompute each program of the lock on the source with the same "
@@ -932,53 +1065,18 @@ class _Builder:
         r.add("ul", files + [f"{g} (made from the members above)" for g in generated])
 
 
+def _spec_state(row: Mapping[str, Any]) -> str:
+    if row.get("not_computed"):
+        return f"not computed: {row['not_computed']}"
+    return str(row.get("verdict") or ("not recorded" if row.get("planned") else "no verdict"))
+
+
 def _fresh_words(state: str | None) -> str:
     if not state:
         return "not recorded."
     if state == "new test":
         return "New test: no earlier run of the platform used these rows for this claim."
     return state.capitalize() + "."
-
-
-def _practical(verdict: Mapping[str, Any], bundle: Mapping[str, Any], hid: Any) -> list[str]:
-    """The effect on a practical scale, when a stage published one under a known name."""
-    found = []
-    for item in (
-        verdict.get("practical_effect"),
-        as_dict(bundle.get("practical_effects")).get(hid),
-    ):
-        words = (
-            item
-            if isinstance(item, str)
-            else as_dict(item).get("text") or as_dict(item).get("words")
-        )
-        if words:
-            found.append(f"On a practical scale: {words}")
-    return found
-
-
-def _readings(
-    objects: Mapping[str, Any], bundle: Mapping[str, Any], verdict: Mapping[str, Any], hid: Any
-) -> list[str]:
-    """The readings a model wrote of the result, when a stage published them."""
-    raw = (
-        verdict.get("readings")
-        or bundle.get("readings")
-        or as_dict(get(objects, RESULT).get("results")).get("readings")
-    )
-    items = raw.get(hid) if isinstance(raw, dict) else raw
-    out = []
-    for item in [items] if isinstance(items, str) else as_list(items):
-        if isinstance(item, dict) and item.get("hypothesis_id") not in (None, hid):
-            continue
-        words = (
-            item
-            if isinstance(item, str)
-            else as_dict(item).get("text") or as_dict(item).get("reading")
-        )
-        if words:
-            out.append(f"{MODEL}{words}")
-    return out
 
 
 def build(

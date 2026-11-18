@@ -17,6 +17,7 @@ from management.research.package.common import (
     SNAPSHOT,
     as_dict,
     as_list,
+    chart_data,
     get,
     is_number,
     main_id,
@@ -24,7 +25,7 @@ from management.research.package.common import (
     main_verdict,
     plain,
 )
-from management.research.package.specs import specifications
+from management.research.package.specs import entry_of, specifications
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,8 @@ def specification_figure(objects: Mapping[str, Any], hypothesis: Mapping[str, An
     metric = rows[0]["metric"]
     rows = [r for r in rows if r["metric"] == metric]
     rule = hypothesis.get("decision_rule") or {}
+    upper = as_dict(entry_of(objects, hypothesis).get("margin")).get("upper")
+    margin = upper if is_number(upper) else rule.get("sesoi")
     for row in rows:
         said = [str(row["verdict"])] if row.get("verdict") else []
         if row.get("n") is not None:
@@ -100,7 +103,7 @@ def specification_figure(objects: Mapping[str, Any], hypothesis: Mapping[str, An
         tuple(str(r["experiment_id"]) for r in rows),
         _interval_figure(
             rows,
-            margin=rule.get("sesoi"),
+            margin=margin,
             unit=_unit(rule, metric),
             title=title,
             desc="One row per specification: the estimate as a point and its 95% interval as a "
@@ -393,7 +396,9 @@ _PART_ROLE = {
 def flow_figure(objects: Mapping[str, Any]) -> Draft | None:
     """The rows of the file, the three parts, and the rows each part kept."""
     snapshot, plan, bundle = get(objects, SNAPSHOT), get(objects, PLAN), get(objects, BUNDLE)
-    parts = as_dict(as_dict(snapshot.get("split")).get("parts"))
+    parts = as_dict(as_dict(snapshot.get("split")).get("parts")) or as_dict(
+        chart_data(bundle, "flow_diagram").get("rows_by_part")
+    )
     sources = as_list(snapshot.get("sources"))
     if not parts or not sources:
         return None
@@ -464,66 +469,114 @@ def flow_figure(objects: Mapping[str, Any]) -> Draft | None:
     )
 
 
-_LEVEL_KEYS = ("levels", "points", "groups", "bins", "rows")
-_VALUE_KEYS = ("estimate", "value", "mean", "effect")
-_LABEL_KEYS = ("label", "level", "bin", "group", "x")
-_LOW_KEYS = ("ci_low", "lower", "low")
-_HIGH_KEYS = ("ci_high", "upper", "high")
+SHAPE_KEY = "exposure_shape"
+_PLOT_LEFT = 64.0
+_PLOT_TOP = 18.0
+_PLOT_HEIGHT = 200.0
 
 
-def _first(item: Mapping[str, Any], keys: Sequence[str]) -> Any:
-    return next((item[k] for k in keys if item.get(k) is not None), None)
+def shape_of(bundle: Mapping[str, Any], hid: Any) -> dict[str, Any]:
+    """The shape of the exposure the execution stage computed for a hypothesis: the adjusted mean
+    outcome in each part of the exposure and the straight-line check; empty when it holds none."""
+    found = as_dict(as_dict(chart_data(bundle, SHAPE_KEY).get("hypotheses")).get(hid))
+    return found if as_list(found.get("parts")) else {}
 
 
-def group_rows(entry: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The levels of a dose-response or group table of the bundle, as plot rows; empty when the
-    entry holds none in a form this reads."""
-    data = as_dict(entry.get("data"))
-    levels: list[Any] = next((as_list(data[k]) for k in _LEVEL_KEYS if as_list(data.get(k))), [])
-    rows = []
-    for item in levels:
-        if not isinstance(item, dict):
-            continue
-        value = _first(item, _VALUE_KEYS)
-        if not is_number(value):
-            continue
-        rows.append(
-            {
-                "label": str(_first(item, _LABEL_KEYS) or "group"),
-                "value": value,
-                "low": _first(item, _LOW_KEYS),
-                "high": _first(item, _HIGH_KEYS),
-                "detail": f"· {svg.say(item['n'])} rows" if is_number(item.get("n")) else "",
-                "planned": False,
-            }
-        )
-    return rows
+def _slope_words(result: Mapping[str, Any]) -> str:
+    """The direction of the planned straight line: the sign of its slope, from the main
+    estimate, which is a slope per unit of the exposure for a linear model."""
+    estimate = as_dict(result.get("estimate"))
+    value = estimate.get("value")
+    if not is_number(value) or estimate.get("metric") != "linear_coefficient":
+        return "The planned model fits one straight line; its direction is not recorded."
+    if value == 0:
+        return "The planned straight line is flat."
+    word = "rises" if value > 0 else "falls"
+    return (
+        f"The planned straight line {word} with the exposure (slope {svg.say(value)} per unit "
+        "of the exposure)."
+    )
 
 
-def is_group_entry(entry: Mapping[str, Any]) -> bool:
-    key = str(entry.get("chart_key") or "")
-    return any(word in key for word in ("dose", "group", "level")) and key != "flow_diagram"
+def _check_words(check: Mapping[str, Any]) -> str:
+    if not is_number(check.get("p_value")):
+        return "The straight-line check is not recorded."
+    verb = "rejects" if check.get("departs") else "does not reject"
+    low, high = check.get("ci_low"), check.get("ci_high")
+    span = f" [{svg.say(low)}, {svg.say(high)}]" if is_number(low) and is_number(high) else ""
+    return (
+        f"The straight-line check (the squared exposure added to the planned model) {verb} a "
+        f"straight line: the squared term is {svg.say(check.get('squared_coefficient'))}"
+        f"{span}, p {svg.say(check['p_value'])}."
+    )
 
 
-def group_figure(entry: Mapping[str, Any]) -> Draft | None:
-    rows = group_rows(entry)
-    if not rows:
+def shape_figure(objects: Mapping[str, Any], hypothesis: Mapping[str, Any]) -> Draft | None:
+    """The adjusted mean outcome in each part of the exposure with its 95% interval, against the
+    exposure, with the direction of the planned line and the straight-line check in the caption."""
+    bundle = get(objects, BUNDLE)
+    hid = hypothesis.get("id")
+    found = shape_of(bundle, hid)
+    parts = [
+        p
+        for p in as_list(found.get("parts"))
+        if all(is_number(p.get(k)) for k in ("exposure_mean", "mean", "ci_low", "ci_high"))
+    ]
+    if len(parts) < 3:
         return None
-    low, high = _span(rows, None)
-    x_of = svg.scale(low, high)
-    key, y = svg.legend([("null", "dashed line: 0")], 16)
-    block, bottom = svg.interval_rows(rows, x_of, y + 8)
-    ruler, end = svg.axis(x_of, low, high, bottom + 2, "estimate in each level")
-    title = f"The estimate by level ({plain(entry.get('chart_key'))})"
+    result = main_result(bundle, main_id(hypothesis))
+    exposure, outcome = str(found.get("exposure")), str(found.get("outcome"))
+    xs = [float(p["exposure_mean"]) for p in parts]
+    low_x, high_x = svg.padded(min(xs), max(xs))
+    ys = [float(p[k]) for p in parts for k in ("ci_low", "ci_high")]
+    low_y, high_y = svg.padded(min(ys), max(ys))
+    x_to = svg.scale(low_x, high_x)
+
+    def x_of(v: float) -> float:
+        return _PLOT_LEFT + (x_to(v) - svg.LEFT) * (svg.RIGHT - _PLOT_LEFT) / (svg.RIGHT - svg.LEFT)
+
+    def y_of(v: float) -> float:
+        return _PLOT_TOP + (high_y - v) / ((high_y - low_y) or 1.0) * _PLOT_HEIGHT
+
+    base = _PLOT_TOP + _PLOT_HEIGHT
+    body = [svg.line(_PLOT_LEFT, _PLOT_TOP, _PLOT_LEFT, base)]
+    for t in svg.ticks(low_y, high_y):
+        body.append(svg.line(_PLOT_LEFT - 5, y_of(t), _PLOT_LEFT, y_of(t)))
+        body.append(svg.text(_PLOT_LEFT - 8, y_of(t) + 4, f"{t:g}", css="m", anchor="end"))
+    points = " ".join(
+        f"{svg.n1(x_of(p['exposure_mean']))},{svg.n1(y_of(p['mean']))}" for p in parts
+    )
+    body.append(f'<polyline class="ln" points="{points}"/>')
+    for p in parts:
+        x = x_of(p["exposure_mean"])
+        body += [
+            svg.line(x, y_of(p["ci_low"]), x, y_of(p["ci_high"]), "iv"),
+            svg.line(x - 5, y_of(p["ci_low"]), x + 5, y_of(p["ci_low"]), "iv"),
+            svg.line(x - 5, y_of(p["ci_high"]), x + 5, y_of(p["ci_high"]), "iv"),
+            svg.mark(x, y_of(p["mean"]), False),
+        ]
+    ruler, end = svg.axis(x_of, low_x, high_x, base, f"{exposure}: the mean of each part")
+    side = svg.text(
+        svg.LEFT, 12, f"adjusted mean of {svg.clip(outcome, 40)}, with its 95% interval", css="m"
+    )
+    count = len(parts)
+    unit = "fifth" if count == 5 else "part"
+    title = f"The shape of the relation for {hid}"
+    caption = (
+        f"Each point is the adjusted mean of {outcome} in one {unit} of {exposure} ({count} "
+        f"{unit}s, joined left to right), with its 95% interval. "
+        f"{_slope_words(result)} {_check_words(as_dict(found.get('straight_line')))}"
+    )
     return Draft(
-        "groups",
+        "shape",
         title,
-        "Read across the levels to see whether the estimate rises, falls or stays flat.",
-        (str(entry.get("slot_id") or entry.get("chart_key")),),
+        caption,
+        (str(found.get("experiment_id") or main_id(hypothesis)),),
         svg.frame(
-            end + 10,
-            key + block + ruler,
+            end + 24,
+            side + "".join(body) + ruler,
             title,
-            "The estimate and its interval in each level of the exposure.",
+            "The adjusted mean outcome and its interval in each part of the exposure.",
         ),
+        str(hid),
     )

@@ -58,6 +58,14 @@ def to_markdown(report: Report, title: str) -> str:
             lines += [f"> {rest[0]}", ""]
         elif kind == "ul":
             lines += [f"- {item}" for item in rest[0]] + [""]
+        elif kind == "reading":
+            lines += ["> *Written by the model, not computed.*", ">"]
+            for label, words in rest[0]:
+                if isinstance(words, list):
+                    lines += [f"> **{label}.**", ">"] + [f"> - {item}" for item in words] + [">"]
+                else:
+                    lines += [f"> **{label}.** {words}", ">"]
+            lines += [""]
         elif kind == "cover":
             for label, words in rest[0]:
                 if isinstance(words, list):
@@ -101,7 +109,7 @@ a{color:var(--link)}
 .cover{background:var(--card);border:1px solid var(--rule);border-radius:8px;
 padding:.9rem 1rem;margin:1rem 0}
 .cover p{margin:.5rem 0}
-.cover .label{font-weight:700}
+.cover .label,.model .label{font-weight:700}
 .model{border-left:4px solid var(--model);margin:1rem 0;padding:.1rem 1rem;color:var(--ink)}
 .model::before{content:"Written by the model, not computed";display:block;
 font-size:.8rem;font-weight:700;color:var(--model)}
@@ -141,6 +149,20 @@ def to_html(report: Report, title: str) -> str:
             out.append(f'<div class="model"><p>{escape(rest[0])}</p></div>')
         elif kind == "ul":
             out.append("<ul>" + "".join(f"<li>{escape(i)}</li>" for i in rest[0]) + "</ul>")
+        elif kind == "reading":
+            parts = []
+            for label, words in rest[0]:
+                if isinstance(words, list):
+                    parts.append(
+                        f'<p><span class="label">{escape(label)}.</span></p><ul>'
+                        + "".join(f"<li>{escape(item)}</li>" for item in words)
+                        + "</ul>"
+                    )
+                else:
+                    parts.append(
+                        f'<p><span class="label">{escape(label)}.</span> {escape(words)}</p>'
+                    )
+            out.append('<div class="model">' + "".join(parts) + "</div>")
         elif kind == "cover":
             parts = []
             for label, words in rest[0]:

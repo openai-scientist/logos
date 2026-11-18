@@ -108,6 +108,30 @@ def plain(code: Any) -> str:
     return str(code).replace("_", " ")
 
 
+def chart_data(bundle: Mapping[str, Any], chart_key: str) -> dict[str, Any]:
+    """The ``data`` of the entry of ``tables_and_figures`` with this chart key; empty when the
+    bundle holds none."""
+    for entry in as_list(bundle.get("tables_and_figures")):
+        if isinstance(entry, dict) and entry.get("chart_key") == chart_key:
+            return as_dict(entry.get("data"))
+    return {}
+
+
+def signed(value: Any) -> float | None:
+    """A number a table operation published: a plain number, or the ``{"abs", "negative"}`` pair
+    the firewall gives a number that may be negative. ``None`` for anything else."""
+    if is_number(value):
+        return float(value)
+    found = as_dict(value)
+    if is_number(found.get("abs")):
+        return -float(found["abs"]) if found.get("negative") else float(found["abs"])
+    return None
+
+
+def with_unit(value: Any, unit: Any = None) -> str:
+    return f"{num(value)} {unit}".strip() if unit else num(value)
+
+
 def second_computation(result: Mapping[str, Any]) -> str:
     if not result.get("estimate"):
         return "no estimate"

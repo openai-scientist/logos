@@ -10,10 +10,12 @@ from collections.abc import Mapping
 from typing import Any
 
 from management.research.package.common import (
+    BUNDLE,
     HYPOTHESES,
     LITERATURE,
     as_dict,
     as_list,
+    chart_data,
     get,
     plain,
 )
@@ -32,11 +34,16 @@ def parse_bibtex(text: Any) -> dict[str, dict[str, str]]:
     return found
 
 
-def _authors(entry: Mapping[str, Any], base_entry: Mapping[str, Any]) -> str:
+def _names(entry: Mapping[str, Any], base_entry: Mapping[str, Any]) -> list[str]:
     listed = as_list(base_entry.get("authors"))
     names = [str(a.get("name") if isinstance(a, dict) else a) for a in listed]
     if not names and entry.get("author"):
         names = [n.strip() for n in str(entry["author"]).split(" and ") if n.strip()]
+    return names
+
+
+def _authors(entry: Mapping[str, Any], base_entry: Mapping[str, Any]) -> str:
+    names = _names(entry, base_entry)
     if len(names) > 6:
         names = [*names[:6], "et al."]
     return ", ".join(names)
@@ -70,25 +77,55 @@ def cited_card_ids(objects: Mapping[str, Any]) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
+def _said(base_entry: Mapping[str, Any], entry: Mapping[str, Any], *names: str) -> str:
+    """A field of the structured reference, else the same field of the BibTeX entry."""
+    for source in (base_entry, entry):
+        for name in names:
+            if source.get(name):
+                return str(source[name])
+    return ""
+
+
 def _citation(entry: Mapping[str, Any], base_entry: Mapping[str, Any]) -> dict[str, str]:
+    """A citation from the structured reference of the base and the BibTeX entry: the structured
+    field wins, the BibTeX fills what it lacks."""
+    names = _names(entry, base_entry)
+    lead = _surname(names[0]) + (" et al." if len(names) > 1 else "") if names else ""
     return {
         "authors": _authors(entry, base_entry),
-        "year": str(entry.get("year") or ""),
-        "title": str(entry.get("title") or ""),
-        "venue": _venue(entry),
-        "volume": str(entry.get("volume") or ""),
-        "issue": str(entry.get("number") or entry.get("issue") or ""),
-        "pages": str(entry.get("pages") or ""),
-        "doi": str(entry.get("doi") or ""),
-        "url": str(entry.get("url") or ""),
+        "lead": lead,
+        "year": _said(base_entry, entry, "year"),
+        "title": _said(base_entry, entry, "title"),
+        "venue": _said(base_entry, entry, "venue") or _venue(entry),
+        "volume": _said(base_entry, entry, "volume"),
+        "issue": _said(base_entry, entry, "issue", "number"),
+        "pages": _said(base_entry, entry, "pages"),
+        "doi": _said(base_entry, entry, "doi"),
+        "url": _said(base_entry, entry, "url"),
     }
 
 
+def _structured(base: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """The structured references of the base by BibTeX key, and by card id for a card whose key
+    differs."""
+    found: dict[str, dict[str, Any]] = {}
+    for e in as_list(base.get("references")):
+        if isinstance(e, dict):
+            found[str(e.get("key") or e.get("id") or "")] = e
+    return found
+
+
+def _surname(name: str) -> str:
+    """The family name of an author written ``Family, Given`` or ``Given Family``."""
+    name = name.strip()
+    return name.split(",")[0].strip() if "," in name else (name.split() or [""])[-1]
+
+
 def _study_name(citation: Mapping[str, str], key: str) -> str:
-    first = citation["authors"].split(",")[0].strip()
     year = citation["year"]
-    if first and year:
-        return f"{first} ({year})"
+    names = citation.get("lead") or ""
+    if names and year:
+        return f"{names} ({year})"
     return citation["title"] or key
 
 
@@ -97,18 +134,45 @@ def reference_list(objects: Mapping[str, Any]) -> list[dict[str, str]]:
     card with no entry in the base's BibTeX has no reference line."""
     base = get(objects, LITERATURE)
     entries = parse_bibtex(base.get("bibtex"))
-    base_entries = {
-        str(e.get("key") or e.get("id") or ""): e
-        for e in as_list(base.get("references"))
-        if isinstance(e, dict)
-    }
+    base_entries = _structured(base)
     cards = _cards(base)
     found = []
     for card_id in cited_card_ids(objects):
         key = reference_key(cards.get(card_id, {"record_id": card_id.removeprefix("card-")}))
-        if key in entries:
-            found.append({"key": key, **_citation(entries[key], base_entries.get(key, {}))})
+        if key in entries or key in base_entries:
+            found.append({"key": key, **_citation(entries.get(key, {}), base_entries.get(key, {}))})
     return list({f["key"]: f for f in found}.values())
+
+
+def method_references(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The methods the execution stage names as used, each with its sources as the reference
+    rows of ``reference_text``: ``{"method", "used_for", "refs": [...]}``. Empty for a run
+    that published none."""
+    found = []
+    for item in as_list(chart_data(get(objects, BUNDLE), "method_references").get("methods")):
+        refs = [
+            {
+                "authors": str(s.get("authors") or ""),
+                "year": str(s.get("year") or ""),
+                "title": str(s.get("title") or ""),
+                "venue": str(s.get("venue") or ""),
+                "volume": "",
+                "issue": "",
+                "pages": "",
+                "doi": str(s.get("doi") or ""),
+                "url": "",
+            }
+            for s in as_list(as_dict(item).get("sources"))
+            if isinstance(s, dict)
+        ]
+        found.append(
+            {
+                "method": str(as_dict(item).get("method") or as_dict(item).get("key")),
+                "used_for": str(as_dict(item).get("used_for") or ""),
+                "refs": refs,
+            }
+        )
+    return found
 
 
 def reference_text(ref: Mapping[str, str]) -> str:
@@ -151,16 +215,47 @@ def _effect_words(card: Mapping[str, Any]) -> str:
             continue
         low, high = effect.get("ci_low"), effect.get("ci_high")
         span = f" [{low}, {high}]" if low is not None and high is not None else ""
-        said.append(f"{measure}: {value}{span}")
+        unit = f" {effect['unit']}" if effect.get("unit") else ""
+        said.append(f"{measure}: {value}{unit}{span}")
     return "; ".join(said) or "no effect quoted"
 
 
+def _group_words(card: Mapping[str, Any]) -> str:
+    groups = list(
+        dict.fromkeys(
+            str(e["result_population"])
+            for e in as_list(card.get("effects"))
+            if e.get("result_population")
+        )
+    )
+    return "; ".join(groups) or "the whole study"
+
+
+def _scale_words(card: Mapping[str, Any]) -> str:
+    said = {
+        e.get("same_scale_as_table")
+        for e in as_list(card.get("effects"))
+        if e.get("value") is not None
+    }
+    if not said:
+        return "no number to compare"
+    if said == {True}:
+        return "yes"
+    if said == {False}:
+        return "no"
+    if said == {None}:
+        return "not recorded"
+    return "some of them"
+
+
 def evidence_rows(objects: Mapping[str, Any]) -> list[list[str]]:
-    """One row per card of the evidence cells: study, design, direction, effect as quoted, risk
+    """One row per card of the evidence cells: study, design, direction, effect as quoted with
+    its unit, the group the result is about, whether it is on the scale of the table, and risk
     of bias."""
     base = get(objects, LITERATURE)
     cards = _cards(base)
     entries = parse_bibtex(base.get("bibtex"))
+    structured = _structured(base)
     appraisals = {str(a.get("card_id")): a for a in as_list(base.get("appraisals"))}
     rows = []
     for cell in as_list(as_dict(base.get("evidence_map")).get("cells")):
@@ -169,7 +264,7 @@ def evidence_rows(objects: Mapping[str, Any]) -> list[list[str]]:
             if not card:
                 continue
             key = reference_key(card)
-            citation = _citation(entries.get(key, {}), {})
+            citation = _citation(entries.get(key, {}), structured.get(key, {}))
             appraisal = appraisals.get(str(card_id), {})
             directions = sorted(
                 {
@@ -188,6 +283,8 @@ def evidence_rows(objects: Mapping[str, Any]) -> list[list[str]]:
                     plain(design or "not stated"),
                     ", ".join(directions) or "not stated",
                     _effect_words(card),
+                    _group_words(card),
+                    _scale_words(card),
                     plain(appraisal.get("risk_of_bias") or "not appraised"),
                 ]
             )

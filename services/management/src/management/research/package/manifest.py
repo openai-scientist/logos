@@ -24,6 +24,10 @@ from management.research.package.common import (
     second_computation,
     sha256_of,
 )
+from management.research.package.data import unanswered_origin
+from management.research.package.figures import shape_of
+from management.research.package.practical import contrasts
+from management.research.package.reading import settling_questions
 
 #: The owner of a plan gap, by its kind; a kind not listed is the researcher's to answer.
 _GAP_OWNERS = {
@@ -58,6 +62,7 @@ def _summary(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
         verdict, result = main_verdict(bundle, main), main_result(bundle, main)
         estimate = result.get("estimate") or {}
         assessment = verdict.get("assessment") or {}
+        outcome = as_list(program.get("outcome"))
         rows.append(
             {
                 "hypothesis_id": hypothesis.get("id"),
@@ -82,9 +87,50 @@ def _summary(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "next_step": verdict.get("next_step"),
                 "freshness": freshness(verdict) if verdict else None,
                 "second_computation": second_computation(result),
+                **_practical(result, outcome),
+                **_straight_line(bundle, hypothesis.get("id")),
             }
         )
     return rows
+
+
+def _practical(result: Mapping[str, Any], outcome: list[Any]) -> dict[str, Any]:
+    """The change between two exposure levels of the practical scale, when the result holds
+    one: the levels, the change and its interval."""
+    found = contrasts(result)
+    if not found:
+        return {}
+    pick = next((c for c in found if c.get("id") == "interquartile"), found[0])
+    scale = result.get("practical_scale") or {}
+    return {
+        "practical_scale": {
+            "exposure": scale.get("exposure"),
+            "outcome": outcome,
+            "metric": scale.get("metric"),
+            "contrast": pick.get("label"),
+            "from": pick.get("from"),
+            "to": pick.get("to"),
+            "change": pick.get("value"),
+            "ci_low": pick.get("ci_low"),
+            "ci_high": pick.get("ci_high"),
+            **({"odds_ratio": pick["odds_ratio"]} if pick.get("odds_ratio") else {}),
+        }
+    }
+
+
+def _straight_line(bundle: Mapping[str, Any], hid: Any) -> dict[str, Any]:
+    """The result of the straight-line check of the exposure's shape, when the stage ran it."""
+    check = (shape_of(bundle, hid).get("straight_line")) or {}
+    if not check:
+        return {}
+    return {
+        "straight_line_check": {
+            "departs": check.get("departs"),
+            "squared_coefficient": check.get("squared_coefficient"),
+            "p_value": check.get("p_value"),
+            "alpha": check.get("alpha"),
+        }
+    }
 
 
 def _decisions(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -194,6 +240,19 @@ def _open_questions(objects: Mapping[str, Any]) -> list[dict[str, str]]:
         asked += [
             (f"{hypothesis_id}: {note}", "next study", "bundle.grade")
             for note in as_list(entry.get("notes"))
+        ]
+    asked += [
+        (
+            f"origin of the data, {part}: not stated by the researcher",
+            "researcher",
+            "snapshot.origin",
+        )
+        for part in unanswered_origin(snapshot)
+    ]
+    for hypothesis in plan_hypotheses(objects):
+        asked += [
+            (found["text"], found["owner"], "interpretation.rests_on")
+            for found in settling_questions(objects, hypothesis.get("id"))
         ]
     owners = _fitness_owners(snapshot)
     seen: set[str] = set()
