@@ -133,38 +133,15 @@ def undescribed(ws: Workspace) -> list[str]:
     ]
 
 
-def _with_time_axis(
-    ctx: RunContext,
-    ws: Workspace,
-    row: dict[str, Any],
-    log: describe.Log,
-    passages: dict[str, list[str]],
-) -> dict[str, Any]:
+def _with_time_axis(row: dict[str, Any], log: describe.Log) -> dict[str, Any]:
     """The row with the time axis the model gave, marked model; code writes unknown, marked code,
     for a column the model answered without one. A time axis already set is kept: it is the
-    agent's correction. The researcher is asked about time only in a later stage. A passage the
-    model gave with a tier is kept as its evidence when it passes the same checks as the agent's
-    time_quote; the tier stays the model's, and a passage that fails leaves it as it was."""
+    agent's correction. The researcher is asked about time only in a later stage."""
     name = row["column"]
     if row.get("role") == "key" or row.get("time_axis") is not None or name not in log.answered:
         return row
     axis, mark = (log.time_axes[name], "model") if name in log.time_axes else ("unknown", "code")
-    row = {**row, "time_axis": axis, "source_marks": {**row["source_marks"], "time_axis": mark}}
-    quote = log.time_quotes.get(name)
-    if quote is None or axis not in TIME_TIERS:
-        return row
-    # a sentence the model copied from a listed passage stands for that whole passage, which names
-    # the column: the evidence is the entry of the documentation, not a line cut from it
-    quote = documents.listed_around(passages.get(name, []), quote)
-    refused = documents.time_quote_refusal(ws, name, quote, ctx.settings.quote_min_chars)
-    claim = None if refused else documents.claim_of(ws, name, quote)
-    if claim is None:
-        log.gaps.append(
-            f"describe: {name}: the passage given for its time axis is not kept"
-            + (f": {refused}" if refused else ": it does not name the column")
-        )
-        return row
-    return {**row, "time_claim": claim}
+    return {**row, "time_axis": axis, "source_marks": {**row["source_marks"], "time_axis": mark}}
 
 
 _DESCRIBE_SUMMARY = (
@@ -230,19 +207,12 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
     notes = with_lead_feedback("", ctx)
     batches = [names[start : start + size] for start in range(0, len(names), size)]
     logs = [describe.Log() for _ in batches]
-    # the passages of the documentation that name each column: code finds them, the model reads
-    passages = documents.passages_about(
-        ws,
-        names,
-        limit=ctx.settings.describe_passages,
-        max_chars=ctx.settings.describe_passage_chars,
-    )
 
     # a batch shows the model only its own columns and changes only them, so the batches wait for
     # the model side by side (``describe_parallel`` at once); what each answered goes into the card
     # in the order of the file, as when one follows the other
     with progress.reporting(ctx, progress.DESCRIBING):
-        describe.describe_batches(ctx, client, card, batches, notes, logs, passages)
+        describe.describe_batches(ctx, client, card, batches, notes, logs)
     for part in logs:
         log.merge(part)
     if not card.get("unit_of_observation"):
@@ -268,7 +238,7 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
             # the model's reading of what whole numbers are, with its reason, as later stages read
             row["measure_reason"] = v["measure_reason"]
             row["source_marks"] = {**row["source_marks"], "measure": "model"}
-        rows[name] = _with_time_axis(ctx, ws, row, log, passages)
+        rows[name] = _with_time_axis(row, log)
     anomalies.restate_measures(ws, [by_name[n] for n in names])
     waived = _unit_waived(ws)
     # a unit that was sent and refused is no statement that the values have none: it stays a gap

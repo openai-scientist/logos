@@ -48,6 +48,7 @@ from logos_engine.harness.derive import Derive
 
 from logos_dataset import (
     consequences,
+    dating,
     describe,
     documents,
     gaps,
@@ -115,13 +116,16 @@ withheld too.
   that was refused stays open. A measure the model proposed stays a proposal: the measure stays
   as the profile read it. Every column
   except a key
-  has a time axis, which answers one question: could any exposure have changed this column?
+  has a time axis, which places it beside both ends of the question: could the exposure have
+  changed this column, and could the outcome have?
   before: fixed (an inborn or fixed trait) or earlier than any exposure can act; concurrent: an
-  exposure may have changed it; after: later than, or derived from, an outcome; unknown: you
-  cannot tell, and it stays a gap. A time axis with no passage stays a proposal until the
+  exposure may have changed it, and it is recorded before the outcome; after: recorded at the
+  outcome's occasion or later, or derived from it; unknown: you cannot tell, and it stays a gap.
+  A time axis with no passage stays a proposal until the
   researcher confirms it; one that cites a passage stating when the column is recorded stands
-  when a second, independent reading of that passage gives the same answer, so when the
-  documentation dates a column, attach that passage.
+  when a second, independent reading of that passage allows the same answer. Once the question
+  map names the exposure and the outcome, code dates every column the documentation names from
+  its passages before the hand-off; attach a passage yourself only to correct one.
   time_quote attaches the exact passage of the documentation, or the whole
   label the file gives the column, naming the column or its label, as evidence for the question
   a later stage puts to the researcher. You do not ask the researcher about the time order of the
@@ -570,8 +574,10 @@ def _version() -> str:
 
 
 def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
-    """Read the passages the agent's tiers cite independently, so a tier stands only on a passage
-    whose reading agrees; then phrase the consequences."""
+    """Date the columns from the documentation against the exposure and the outcome, then read
+    the passages the tiers cite independently, so a tier stands only on a passage whose reading
+    allows it; then phrase the consequences."""
+    dating.date(ctx, ws)
     time_reading.read(ctx, ws)
     consequences.phrase(ctx, ws)
 

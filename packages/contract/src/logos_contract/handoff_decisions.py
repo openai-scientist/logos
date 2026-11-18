@@ -411,13 +411,27 @@ class TimeReading(ContractModel):
     """An independent reading of the passage an agent's ``column_time`` cites: the tier the
     passage alone gives the column, read by a second model that saw the passage, the column's
     name and the exposure's passage, never the agent's tier or reason. The agent's tier stands on
-    the passage only when the two agree (``agrees``); both stay on the record either way."""
+    the passage only when the two agree (``agrees``); both stay on the record either way.
+
+    A reading may answer two questions apart, each with the sentence it rests on: when the
+    column is fixed relative to the exposure (``exposure_answer``, ``sentence``) and whether it
+    is recorded before, at the occasion of, after or from the outcome (``outcome_answer``,
+    ``outcome_sentence``). ``tier`` is then the tier both answers allow, and ``agrees`` says the
+    agent's tier is one of those. An answer not asked (the exposure's own, the outcome's own) is
+    None."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
     ref: str = Field(min_length=1)
     tier: Literal["before", "concurrent", "after", "unknown"]
     sentence: str = ""
     agrees: bool
+    exposure_answer: Literal["fixed", "before", "after", "unknown"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    outcome_answer: Literal["before", "at", "after", "from", "unknown"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    outcome_sentence: str = Field(default="", exclude_if=lambda value: not value)
 
 
 def missing_parts(given: Any) -> list[str]:

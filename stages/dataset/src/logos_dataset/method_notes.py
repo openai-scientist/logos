@@ -78,6 +78,22 @@ def _alone(call: Call) -> str | None:
     return None
 
 
+def _silence(call: Call) -> str | None:
+    """A topic is silent on documents the run opened, or, for a scale, when no passage of them
+    names the column: code searched them for it."""
+    if not call.silent or documents.opened(call.ws):
+        return None
+    if call.topic.startswith(SCALE):
+        column = call.topic.removeprefix(SCALE)
+        if not documents.passages_about(call.ws, [column], limit=1, max_chars=call.min_chars + 50):
+            return None
+        return (
+            f"the documentation names {column} and this run has not opened it; read what it says "
+            "of the column with read_document before marking the topic silent"
+        )
+    return "this run has not opened the documents; read them with read_document first"
+
+
 def _sentence(call: Call) -> str | None:
     text = call.statement.strip()
     if call.silent or (
@@ -122,6 +138,12 @@ RULES = (
         "Send a sentence and the passage that backs it, or mark the topic silent and send neither.",
         _alone,
         "send both, or mark it silent and send neither",
+    ),
+    ToolRule(
+        "A topic is marked silent only after read_document opened the documents, or, for a "
+        "scale, when no passage of them names the column.",
+        _silence,
+        "read the documents with read_document, then note what they say or mark the topic silent",
     ),
     ToolRule(
         f"The sentence is one sentence of at most {MAX_STATEMENT} characters that ends with a "

@@ -1,14 +1,23 @@
 """An independent reading of the passages the agent's tiers cite.
 
 A passage of the documentation grounds an agent's tier of a column (``column_time``) only when a
-second reading of that passage alone gives the same tier (``logos_engine.decisions.grounded``).
+second reading of that passage alone allows the same tier (``logos_engine.decisions.grounded``).
 ``read`` makes that reading once per stage, before the hand-off, in one call for every tier that
-cites a passage and has not been read for its passage and value: the review model sees, for each
-column, its name, the quote and the quote of the exposure's own passage when there is one. It
-never sees the agent's tier or reason. Each record is then written again with the reading beside
-it (``Decision.time_reading``): it stands when the two agree and stays proposed when they do not,
-with both kept. The binding of a passage to its column is code's (``documents.claim_of``); what
-the passage says of time is the model's: no word list decides it."""
+cites a passage and has not been read for its passage. The review model sees, for each column,
+its name and the quote, and beside them the passages of the documentation that name the exposure
+and the outcome of the question (code finds them, ``documents.passages_about``). It never sees
+the agent's tier or reason.
+
+It answers two questions apart, each with the sentence of the passage it rests on, or none when
+the passage does not say: when is the column fixed relative to the exposure, and is it recorded
+before, at the occasion of, after or from the outcome. Time is not role: a column set at the
+outcome's occasion was not changed by the exposure in any way the first question sees, yet the
+outcome may have set it, so the second question is asked directly. Code then derives the tiers
+both answers allow (``allowed``); the agent's tier stands only when it is one of them. Each
+record is written again with the reading beside it (``Decision.time_reading``): it stands when
+the reading allows it and stays proposed when it does not, with both kept. The binding of a
+passage to its column is code's (``documents.claim_of``); what the passage says of time is the
+model's: no word list decides it."""
 
 from __future__ import annotations
 
@@ -21,39 +30,78 @@ from logos_engine.agent import Trace, run_call_blocking
 from logos_engine.context import RunContext
 from logos_engine.framing import RULE
 from logos_engine.harness import Workspace
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from logos_dataset import ledger
-from logos_dataset.workspace import question_rows
+from logos_dataset import documents, ledger
+from logos_dataset.workspace import outcome_column, question_rows
 
 TIERS = ("before", "concurrent", "after")
 #: The refs of a passage of the documentation a tier may cite.
 _DOCUMENTED = ("passage:document:", "passage:codebook:")
 
 SYSTEM = f"""You read passages of a table's documentation. For each listed column you see its \
-name, one passage that names it, and the passage about the exposure of the research question \
-when there is one. Nothing else.
+name and one passage that names it. Beside them you see the passages that name the exposure and \
+the outcome of the research question, when the question names them. Nothing else.
 
-Say what the passage alone says about one question: could the exposure have changed this column?
-- before: the column is fixed (an inborn or fixed trait) or recorded earlier than any exposure \
-can act;
-- concurrent: it is recorded while or after the exposure acts, so the exposure may have changed it;
-- after: it is recorded later than, or derived from, an outcome;
-- unknown: the passage does not say when the column is recorded or fixed.
-Give one sentence on why, from the words of the passage. Say unknown whenever the passage does not \
-state a time; never infer one from the column's name. Answer every listed column once.
+Answer two questions apart for each column, from its own passage read beside those of the \
+exposure and the outcome.
+
+exposure: when is the column fixed, relative to the exposure?
+- fixed: an inborn or fixed trait, which nothing done to the unit changes;
+- before: recorded or fixed earlier than the exposure acts;
+- after: recorded while or after the exposure acts, so the exposure may have changed it;
+- unknown: the passage does not say.
+
+outcome: when is the column recorded, relative to the outcome?
+- before: recorded earlier than the outcome;
+- at: recorded at the same occasion as the outcome, or by the same act;
+- after: recorded later than the outcome;
+- from: set from the outcome, or derived from it;
+- unknown: the passage does not say.
+
+For each answer other than unknown, copy into its sentence field the sentence of the column's \
+own passage that the answer rests on, exactly. For unknown, leave the sentence empty: say \
+unknown whenever the passage does not state it, and never infer a time from the column's name. \
+For the exposure itself answer only the outcome question (exposure: unknown); for the outcome \
+itself answer only the exposure question (outcome: unknown). When no exposure or no outcome is \
+named, answer about any exposure, or any outcome, the passages speak of. Answer every listed \
+column once.
 
 {RULE}"""
 
 
-class ColumnTier(BaseModel):
+class ColumnReading(BaseModel):
     column: str
-    tier: Literal["before", "concurrent", "after", "unknown"]
-    sentence: str = Field(min_length=1)
+    exposure: Literal["fixed", "before", "after", "unknown"]
+    exposure_sentence: str = ""
+    outcome: Literal["before", "at", "after", "from", "unknown"]
+    outcome_sentence: str = ""
 
 
 class TierAnswer(BaseModel):
-    columns: list[ColumnTier]
+    columns: list[ColumnReading]
+
+
+def allowed(exposure: str | None, outcome: str | None) -> set[str]:
+    """The tiers two answers allow. ``exposure`` is None for the exposure itself, ``outcome`` for
+    the outcome itself: that question is not asked of it. A fixed trait stays before whenever it
+    is recorded, unless the outcome sets it; a column the outcome sets, or one recorded at its
+    occasion or later and not fixed before the exposure, is after; nothing is allowed on a
+    passage that states neither."""
+    if exposure is None:  # the exposure acts at its own time, before or at the outcome's
+        return {"concurrent"} if outcome in ("before", "at") else set()
+    if outcome is None:  # the outcome is recorded once the exposure acted
+        return {"concurrent", "after"} if exposure == "after" else set()
+    found = set()
+    if exposure == "fixed" and outcome != "from":
+        found.add("before")
+    if exposure == "before" and outcome in ("before", "unknown"):
+        found.add("before")
+    if exposure == "after" and outcome in ("before", "unknown"):
+        found.add("concurrent")
+    if outcome in ("at", "after", "from") and exposure in ("after", "unknown"):
+        found.add("after")
+    return found
 
 
 def _cited(ws: Workspace) -> dict[str, tuple[str, str, str]]:
@@ -74,26 +122,52 @@ def _cited(ws: Workspace) -> dict[str, tuple[str, str, str]]:
     return found
 
 
-def _exposure_quote(ws: Workspace) -> dict[str, str] | None:
-    """The exposure of the question and the quote of its own passage, when one is recorded."""
+def anchors(ws: Workspace) -> tuple[str | None, str | None]:
+    """The exposure and the outcome of the question, when it names them."""
     exposure = next(
         (r["column"] for r in question_rows(ws) if r.get("kind") == "exposure" and r.get("column")),
         None,
     )
-    if exposure is None:
+    outcome = outcome_column(ws) or next(
+        (r["column"] for r in question_rows(ws) if r.get("kind") == "outcome" and r.get("column")),
+        None,
+    )
+    return exposure, outcome
+
+
+def anchor_view(
+    ws: Workspace, column: str | None, *, limit: int, max_chars: int
+) -> dict[str, object] | None:
+    """An end of the question with the passages of the documentation that name it."""
+    if column is None:
         return None
-    record = ledger.in_force(ledger.held(ws), COLUMN_TIME, exposure)
-    cites = record is not None and any(r.startswith(_DOCUMENTED) for r in record.evidence_refs)
-    return {"column": exposure, "passage": record.reason if cites and record else ""}
+    found = documents.passages_about(ws, [column], limit=limit, max_chars=max_chars)
+    return {"column": column, "passages": found.get(column, [])}
 
 
-def _problems(answer: TierAnswer, columns: list[str]) -> list[str]:
+def _problems(answer: TierAnswer, passages: dict[str, str]) -> list[str]:
+    columns = list(passages)
     said = [c.column for c in answer.columns]
     problems = []
     if missing := [c for c in columns if c not in said]:
         problems.append(f"answer every listed column; missing: {', '.join(missing)}")
     if extra := sorted({c for c in said if c not in columns or said.count(c) > 1}):
         problems.append(f"answer each listed column once and no other: {', '.join(extra)}")
+    for found in answer.columns:
+        held = documents._flat(passages.get(found.column, ""))
+        for question, value, sentence in (
+            ("exposure", found.exposure, found.exposure_sentence),
+            ("outcome", found.outcome, found.outcome_sentence),
+        ):
+            if value == "unknown" and sentence.strip():
+                problems.append(f"{found.column}: an unknown {question} answer has no sentence")
+            elif value != "unknown" and not (
+                sentence.strip() and documents._flat(sentence) in held
+            ):
+                problems.append(
+                    f"{found.column}: the {question} answer needs the sentence of its own passage "
+                    "it rests on, copied exactly; say unknown when the passage does not say"
+                )
     return problems
 
 
@@ -104,17 +178,20 @@ def read(ctx: RunContext, ws: Workspace) -> None:
     if not cited:
         return
     columns = sorted(cited)
-    exposure = _exposure_quote(ws)
+    passages = {c: cited[c][2] for c in columns}
+    exposure, outcome = anchors(ws)
+    limit, max_chars = ctx.settings.dating_passages, ctx.settings.dating_passage_chars
     task = json.dumps(
         {
-            "exposure": exposure,
-            "columns": [{"column": c, "passage": cited[c][2]} for c in columns],
+            "exposure": anchor_view(ws, exposure, limit=limit, max_chars=max_chars),
+            "outcome": anchor_view(ws, outcome, limit=limit, max_chars=max_chars),
+            "columns": [{"column": c, "passage": passages[c]} for c in columns],
         },
         ensure_ascii=False,
     )
 
     def check(answer: TierAnswer, trace: Trace) -> list[str]:
-        return [] if trace.final else _problems(answer, columns)
+        return [] if trace.final else _problems(answer, passages)
 
     result = run_call_blocking(
         ctx,
@@ -125,17 +202,27 @@ def read(ctx: RunContext, ws: Workspace) -> None:
         finish=Finish(TierAnswer, check),
         repairs=1,
     )
-    if result.output is None or _problems(result.output, columns):
+    if result.output is None or _problems(result.output, passages):
         return
     for found in result.output.columns:
-        tier, ref, quote = cited[found.column]
+        tier, ref, _ = cited[found.column]
         record = ledger.in_force(ledger.held(ws), COLUMN_TIME, found.column)
         if record is None:
             continue
+        on_exposure = None if found.column == exposure else found.exposure
+        on_outcome = None if found.column == outcome else found.outcome
+        tiers = allowed(on_exposure, on_outcome)
+        given = tier if tier in tiers else next((t for t in TIERS if t in tiers), "unknown")
         ledger.reread(
             ws,
             record,
             TimeReading(
-                ref=ref, tier=found.tier, sentence=found.sentence, agrees=found.tier == tier
+                ref=ref,
+                tier=given,
+                sentence=found.exposure_sentence.strip() if on_exposure else "",
+                agrees=tier in tiers,
+                exposure_answer=on_exposure,
+                outcome_answer=on_outcome,
+                outcome_sentence=found.outcome_sentence.strip() if on_outcome else "",
             ),
         )

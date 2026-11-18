@@ -194,9 +194,9 @@ class DatasetSettings(BaseModel):
     # a quote shorter than this cannot stand for a passage of the documentation
     quote_min_chars: int = Field(10, ge=1)
     # the passages of the documentation that name a column, shown with it when the columns are
-    # described: how many, and how long each may be
-    describe_passages: int = Field(3, ge=1)
-    describe_passage_chars: int = Field(600, ge=50)
+    # dated against the exposure and the outcome: how many, and how long each may be
+    dating_passages: int = Field(3, ge=1)
+    dating_passage_chars: int = Field(600, ge=50)
     # a local runner may take this long to answer a job; the job then counts as failed
     local_job_timeout_seconds: int = Field(1800, ge=1)
     # how often a computation over a table that is still going says so to the researcher

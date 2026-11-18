@@ -23,12 +23,14 @@ from typing import Any
 
 import pandas as pd
 from logos_contract.handoff_dataset import ClaimEvidence
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 from logos_tables.checks import level_text
 from logos_tables.codebook import LABEL_COLUMNS, _find, _key_column, _longest_text
 from pypdf import PdfReader
 
 DOCUMENTS = "documents"
+#: The ids of the documents the run opened with ``read_document``: code's record, never shown.
+OPENED = "documents_opened"
 #: Between two pages of a document's stored text; a quote stands on one page.
 PAGE_BREAK = "\f"
 _PROSE = (".txt", ".md", ".pdf")
@@ -301,6 +303,17 @@ def documents_of(ws: Workspace) -> list[dict[str, Any]]:
     return list(ws.get(DOCUMENTS) or [])
 
 
+def opened(ws: Workspace) -> list[str]:
+    """The ids of the documents ``read_document`` returned text of in this run."""
+    return list(ws.get(OPENED) or [])
+
+
+def mark_opened(ws: Workspace, document_id: str) -> None:
+    held = opened(ws)
+    if document_id not in held:
+        ws.put(OPENED, [*held, document_id], Actor.agent)
+
+
 def _flat(text: str) -> str:
     """Text as a quote is compared: the same characters, quotes and dashes; spacing and case do
     not count, since a PDF breaks lines where the page ends."""
@@ -467,8 +480,12 @@ def passages_about(
     of a column: the lines from the one that opens with its name or its own label to the next that
     opens with another column's (a PDF may put a blank line between the lines of one entry). A
     column with no such entry gets the blocks of text that name it. Each passage is a text that
-    ``claim_of`` takes as the evidence of a statement about the column."""
-    heads = {c: head for c in columns if (head := _head(ws, c)) is not None}
+    ``claim_of`` takes as the evidence of a statement about the column. Every column of the
+    sources opens an entry, so the entry of one column ends where the next column's begins,
+    whichever columns are asked."""
+    known = [c for held in (ws.get("columns") or {}).values() for c in held]
+    every = dict.fromkeys([*columns, *known])
+    heads = {c: head for c in every if (head := _head(ws, c)) is not None}
     entries: dict[str, list[str]] = {}
     pages = [p for d in documents_of(ws) for p in d["text"].split(PAGE_BREAK)]
     for page in pages:

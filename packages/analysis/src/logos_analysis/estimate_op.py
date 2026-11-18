@@ -100,4 +100,3 @@ def estimate_exploration(frame: pd.DataFrame, args: dict[str, Any]) -> dict[str,
             "n_rows": n_rows,
         }
     }
-
