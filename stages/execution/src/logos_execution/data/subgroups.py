@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -326,14 +327,25 @@ def _axis(
 
 
 def modifier_timing(
-    program: IndexedExperiment, timeline: Timeline, modifier: str
+    program: IndexedExperiment,
+    timeline: Timeline,
+    modifier: str,
+    answers: Mapping[str, str] | None = None,
 ) -> tuple[str, str]:
     """When the modifier stands against the exposure, and the words that say why.
+
+    The researcher's own answer for the column at the design stage (``answers``, the plan's
+    ``timing_answers``) comes first: the order is theirs to say.
 
     The dictionary says of each column whether an exposure could have changed it. The timing is
     ``before`` when a confirmed claim says no exposure could have changed the modifier, ``after``
     when a confirmed or a proposed claim says an exposure may have changed it or it comes from an
     outcome, and ``unknown`` when the modifier has no axis."""
+    word = (answers or {}).get(modifier)
+    if word == "before":
+        return "before", f"the researcher said {modifier} came before the exposure"
+    if word == "changed":
+        return "after", f"the researcher said the exposure could have changed {modifier}"
     found = _axis(program, timeline, [modifier])
     if found is None:
         return "unknown", "the dictionary gives no time axis for the modifier"
@@ -348,6 +360,7 @@ def _refusal(
     card: DataCard,
     modifiers: list[str],
     timeline: Timeline,
+    answers: Mapping[str, str] | None = None,
 ) -> str | None:
     if program.family not in LINEAR_FAMILIES:
         family = program.family.value if program.family else "none"
@@ -368,7 +381,7 @@ def _refusal(
             return f"the modifier {name} is not a variable of the card"
         if described.measure in NUMERIC_MEASURES:
             return f"the modifier {name} is a number; it has no levels to compare"
-        timing, said = modifier_timing(program, timeline, name)
+        timing, said = modifier_timing(program, timeline, name, answers)
         if timing == "after":
             return (
                 f"the modifier {name} is measured after the exposure ({said}): the exposure may "
@@ -462,6 +475,7 @@ def subgroup_scan(
     max_failed_share: float,
     timeline: Timeline = NO_TIMELINE,
     prior_scans: int = 0,
+    timing_answers: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The tried-ledger entry of a subgroup scan over ``modifiers`` on the rows ``keep`` selects.
 
@@ -485,7 +499,7 @@ def subgroup_scan(
     (``prior_tests`` of the project views). The bar is read at ``bar_quantile(prior_scans)``, and
     the entry then names the count and the quantile. A scan with no earlier scan has the bar and
     the entry it always had."""
-    reason = _refusal(program, card, modifiers, timeline)
+    reason = _refusal(program, card, modifiers, timeline, timing_answers)
     if reason is not None:
         return {"refused": reason}
     entry: dict[str, Any] = {
@@ -497,7 +511,7 @@ def subgroup_scan(
             "permutations": permutations,
             "seed": seed,
         },
-        "timing": {m: modifier_timing(program, timeline, m)[0] for m in modifiers},
+        "timing": {m: modifier_timing(program, timeline, m, timing_answers)[0] for m in modifiers},
         "rows_used": 0,
         "levels_tried": 0,
         "signal": None,

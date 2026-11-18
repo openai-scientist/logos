@@ -4,7 +4,7 @@ code confirm the candidates on rows the scan never saw. All of them wait for the
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from logos_contract.actions import CATALOGUE
@@ -109,6 +109,8 @@ def _explore(ctx: RunContext, args: ExploreArgs) -> dict[str, Any]:
             )
         )
     timeline = snapshot_of(ws).timeline or NO_TIMELINE
+    # the researcher's own order of each column and the exposure, given at the design stage
+    answers = (plan.robustness.get(args.hypothesis_id) or {}).get("timing_answers") or {}
     ledger = listing(ws, "ledger")
     index = len(ledger)
     try:
@@ -119,6 +121,7 @@ def _explore(ctx: RunContext, args: ExploreArgs) -> dict[str, Any]:
                 card_for(ctx, ws, args.hypothesis_id, []),
                 limits.explore_max_modifiers,
                 timeline,
+                answers,
             )
             if not modifiers:
                 return refuse(
@@ -146,6 +149,7 @@ def _explore(ctx: RunContext, args: ExploreArgs) -> dict[str, Any]:
         max_failed_share=limits.explore_max_failed_share,
         timeline=timeline,
         prior_scans=prior_tests(load_views(ctx), PROCEDURE, lock_of(ws).split_digest),
+        timing_answers=answers,
     )
     if "refused" in entry:
         return refuse(entry["refused"])
@@ -172,6 +176,7 @@ def _categorical_covariates(
     card: DataCard,
     most: int,
     timeline: Timeline = NO_TIMELINE,
+    answers: Mapping[str, str] | None = None,
 ) -> list[str]:
     """The covariates of the main program that the card describes with levels and that are not its
     exposure, outcome, a population filter or a column measured after the exposure, the first
@@ -183,7 +188,7 @@ def _categorical_covariates(
         if name not in used
         and (described := card.variable(name)) is not None
         and described.measure not in NUMERIC_MEASURES
-        and modifier_timing(main, timeline, name)[0] != "after"
+        and modifier_timing(main, timeline, name, answers)[0] != "after"
     ]
     return found[:most]
 

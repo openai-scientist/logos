@@ -595,10 +595,20 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
         "timing_confirmed": confirmed,
         "timing_source": source,
         **({"timing_carried": carried} if carried else {}),
+        # the researcher's word for each column they placed against the exposure, so the next
+        # stage reads their answer and not only the dictionary; left out when they gave none
+        **({"timing_answers": said} if (said := _researcher_words(ws, hid)) else {}),
         **({"timing_unconfirmed": columns} if columns else {}),
         **({"code_decided": kept} if kept else {}),
         **({"claim_ceiling": ceiling} if ceiling else {}),
     }
+
+
+def _researcher_words(ws: Workspace, hid: str) -> dict[str, str]:
+    """Each column the researcher placed before the exposure of ``hid`` or said the exposure could
+    have changed, with that word; a column they could not place is left out."""
+    words = ((ws.get(KEY) or {}).get("words") or {}).get(hid) or {}
+    return {c: w for c, w in sorted(words.items()) if w in (BEFORE, CHANGED)}
 
 
 def timing_words(confirmed: bool, source: str) -> str:
