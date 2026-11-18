@@ -280,12 +280,15 @@ def family_tools() -> list[HarnessTool]:
                 "set_adjustment",
                 describe(
                     "Set, in a workbench run and before the lock, the columns the plan of one "
-                    "hypothesis adjusts for, with your reason. Use it when the design does not "
-                    "compute with the adjustment code built (the gap names the columns that, "
-                    "left out, let it compute), or when a column code adjusts for is not a common "
-                    "cause. Code rebuilds the design and the first answer and writes your reason "
-                    "in the plan. A rival whose column you leave out stays open in the claim. "
-                    "Never choose a set by the size of its estimate.",
+                    "hypothesis adjusts for, with your reason. The adjustment is a judgment about "
+                    "what causes both the exposure and the outcome, and it is yours: code's first "
+                    "set holds only the columns someone placed in time, which can be none. Use "
+                    "it to put a common cause in, to take out a column that is on the path or a "
+                    "result of both, or when the design does not compute (the gap names the "
+                    "columns that, left out, let it compute). Code rebuilds the design and the "
+                    "first answer and writes your reason in the plan. A rival whose column you "
+                    "leave out stays open in the claim. Choose by what the columns are, never "
+                    "by the size of an estimate.",
                     ADJUSTMENT_RULES,
                 ),
                 SetArgs,

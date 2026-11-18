@@ -58,6 +58,8 @@ _NOTE_OF = {ADJUSTMENT_FLIPS: "adjustment_note", SCALES_DISAGREE: "scale_note"}
 #: The verdicts of the execution stage the package keeps by name; every other one (an interval
 #: that settles nothing, a program with no number) is "not shown".
 _KEPT_VERDICTS = frozenset({"supported", "contradicted", "equivalent", "trivial"})
+#: The claim assessments that withhold the claim of a verdict the package keeps by name.
+_WITHHELD = frozenset({"invalid", "inconclusive"})
 _GATES = (
     ("QG01", "Objective and metric"),
     ("QG02", "Data and environment provenance"),
@@ -942,6 +944,16 @@ def result_package(
         )
         if gained:
             why = f"{why} {gained}"
+        found = v.get("assessment") or {}
+        if found.get("value") in _WITHHELD and v["verdict"] in _KEPT_VERDICTS:
+            # the reason is the field a reader of the package is sure to read: a claim code
+            # withheld must not travel as the bare verdict of the planned test
+            why = (
+                f"The claim is withheld as {found['value']}: {str(found['reason']).rstrip('.')}. "
+                f"The planned test alone reads: {why}"
+            )
+        if note := v.get("adjustment_note"):
+            why = f"{why} {note}"
         entry = {
             "hypothesis_id": hid,
             "verdict": said,
