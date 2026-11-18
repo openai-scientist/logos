@@ -119,6 +119,11 @@ tasks:
     cmds:
       - uv run --package logos-eval python -m logos_eval.outcome_bench run --out .cache/bench/outcome {{.CLI_ARGS}}
 
+  bench:review:
+    desc: "Review bench: the hypothesis stage's own screening, with the real models, on SYNERGY's labelled systematic reviews (downloaded into .cache/bench/review); scores recall, precision, work saved and the agreement of repeated screenings; SPENDS MODEL QUOTA, run only when asked, in no test tier. Args after --: --reviews N, --pool K, --depth brief|systematic, --repeat R, --seed S, --keys A,B, --out DIR; report in DIR/report.md (default .cache/bench/review/report)"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.review_bench run {{.CLI_ARGS}}
+
   bench:latency:
     desc: "Time and memory of the dataset stage's table computations over a grid of sizes, no model; run it alone, with no test suite at the same time, at most 2 workers; report in .cache/bench/latency/latency.json; prints the groups over their target"
     env:

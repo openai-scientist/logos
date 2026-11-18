@@ -73,6 +73,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         before = platform.data("GET", "/admin/engines/hypothesis/settings")["overrides"]
         if not args.full_review:
             platform.set_engine_settings("hypothesis", {**before, **CHEAP_HYPOTHESIS})
+        # the design agent chooses the method in the workbench; the other mode repairs a plan
+        # code wrote
+        design = platform.data("GET", "/admin/engines/experiment_design/settings")["overrides"]
+        platform.set_engine_settings("experiment_design", {**design, "mode": "workbench"})
         try:
             for index, structure in enumerate(_structures(args)):
                 frame, truth = world.build(structure, world.fresh_seed())
@@ -104,6 +108,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 report.write(rows, args.out)
         finally:
             platform.set_engine_settings("hypothesis", before)
+            platform.set_engine_settings("experiment_design", design)
     except (PlatformError, TruthLeak) as exc:
         print(f"stopped: {exc}", file=sys.stderr)
         if rows:
