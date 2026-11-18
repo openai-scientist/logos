@@ -312,6 +312,7 @@ def headline(
     hypothesis: Mapping[str, Any],
     result: Mapping[str, Any] | None,
     evalue: Mapping[str, Any] | None = None,
+    agent_order: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """The headline of one main verdict that already carries its assessment: ``size`` (one of
     ``SIZES``), ``limit`` (the kind of the strongest reason to distrust it) and ``text`` (the
@@ -327,8 +328,22 @@ def headline(
         result,
     )
     limit, why = strongest_limit(verdict, hypothesis, evalue)
-    text = f"{said} {why}{adjustment_words(result)}{scope_words(hypothesis)}"
+    text = (
+        f"{said} {why}{adjustment_words(result)}{order_words(agent_order)}{scope_words(hypothesis)}"
+    )
     return {"size": size, "limit": limit, "text": text}
+
+
+def order_words(agent_order: Mapping[str, str] | None) -> str:
+    """The sentence that says the plan adjusts for columns on the agent's own reason for their
+    order with the exposure (``timing_agent_order`` of the plan): nobody confirmed that order, so
+    a reader must not take it for the researcher's knowledge. Empty when there is none."""
+    if not agent_order:
+        return ""
+    return (
+        f" Nobody confirmed that {', '.join(sorted(agent_order))} came before the exposure: the "
+        "plan adjusts for it on the agent's reason for the order."
+    )
 
 
 def adjustment_words(result: Mapping[str, Any] | None) -> str:

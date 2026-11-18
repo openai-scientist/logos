@@ -45,7 +45,8 @@ LOCK_REMINDED = "lock_reminded"
 #: The hypotheses whose researcher was asked the smallest effect that matters and stated none.
 MARGIN_NOT_KNOWN = "margin_not_known"
 #: The adjustment the agent chose for a hypothesis in place of the one code built, with its
-#: reason: ``{hypothesis: {"covariates": [...], "reason": "..."}}``.
+#: reason: ``{hypothesis: {"covariates": [...], "reason": "...", "order_reasons": {column:
+#: reason}}}``; ``order_reasons`` is there only for a column whose order nobody confirmed.
 ADJUSTMENT = "adjustment_choices"
 #: The group the agent says each hypothesis compares, against which reference, with its reason:
 #: ``{hypothesis: {"contrast": [reference, compared], "reason": "..."}}``. A reply of the

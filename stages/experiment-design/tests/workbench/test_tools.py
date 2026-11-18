@@ -13,6 +13,48 @@ from tests.workbench.test_design import _built
 LOCK_PLAN_ACTION = ActionType(name=LOCK_PLAN, group=ActionGroup.pinned)
 
 
+REASON = "Country is fixed at birth, so it was recorded before the exposure."
+
+
+def _open_country(tmp_path, word):
+    """A workbench run in which the timeline no longer places Country and the researcher answered
+    ``word`` for it ("" is unknown)."""
+    from logos_experiment_design.tools.timing import ANSWER
+    from tests.unit.test_confirm_timing import script
+
+    ctx, ws, _ = _built(tmp_path)
+    world.open_timeline(ws, "Country")
+    words = {"Country": word} if word else {}
+    script(ctx, ("researcher", ANSWER, "", words))
+    world.call(ctx, ws, "confirm_timing")
+    return ctx, ws, ["Country"]
+
+
+def test_an_open_order_column_adjusts_on_the_agents_reason_and_stays_unconfirmed(tmp_path):
+    from logos_experiment_design.plan import assemble
+
+    ctx, ws, columns = _open_country(tmp_path, "")
+    send = {"hypothesis_id": "H1", "covariates": columns, "reason": "Country is a common cause."}
+    assert "error" in world.call(ctx, ws, "set_adjustment", **send)
+    assert ws.get(state.ADJUSTMENT) is None
+    result = world.call(ctx, ws, "set_adjustment", **send, order_reasons={"Country": REASON})
+    assert "error" not in result
+    assert "Country" in ws.get("programs")["H1"]["covariates"]
+    entry = assemble(ws).robustness["H1"]
+    assert entry["timing_confirmed"] is False
+    assert entry["timing_agent_order"] == {"Country": REASON}
+    fork = next(f for f in entry["forks"] if f["name"] == "timing_Country")
+    assert "Country" not in fork["program"]["covariates"]
+
+
+def test_a_column_the_researcher_said_the_exposure_changed_is_refused_whatever_the_reason(tmp_path):
+    ctx, ws, columns = _open_country(tmp_path, "changed")
+    send = {"hypothesis_id": "H1", "covariates": columns, "reason": "Country is a common cause."}
+    result = world.call(ctx, ws, "set_adjustment", **send, order_reasons={"Country": REASON})
+    assert "error" in result
+    assert ws.get(state.ADJUSTMENT) is None
+
+
 def test_the_lock_tool_needs_the_researchers_sentence(tmp_path):
     ctx, ws, _ = _built(tmp_path)
     result = world.call(ctx, ws, "lock_plan")

@@ -25,7 +25,12 @@ from logos_experiment_design.plan import (
     label_reason,
 )
 from logos_experiment_design.science.diagnosis import DiagnosisError
-from logos_experiment_design.tools.dag import NOT_PLACED, barred_reason, confounders_of
+from logos_experiment_design.tools.dag import (
+    NOT_PLACED,
+    barred_reason,
+    confounders_of,
+    order_is_open,
+)
 from logos_experiment_design.tools.diagnosis import (
     PROGRESS,
     RELATIONS_TEXT,
@@ -125,7 +130,7 @@ def rival_columns_awaiting_timing(ws: Workspace) -> dict[str, list[str]]:
             for column in rival.get("columns") or []:
                 if column not in known or column in ends:
                     continue
-                if barred_reason(ws, hid, column, outcome) != NOT_PLACED:
+                if barred_reason(ws, hid, column, outcome, agent=False) != NOT_PLACED:
                     continue
                 if hid not in found.setdefault(column, []):
                     found[column].append(hid)
@@ -793,14 +798,27 @@ def build_hypothesis(
     chosen_set = (ws.get(state.ADJUSTMENT) or {}).get(hid)
     if chosen_set is not None:
         left_out = [c for c in covs if c not in chosen_set["covariates"]]
-        covs = list(chosen_set["covariates"])
+        said = chosen_set.get("order_reasons") or {}
+        # the researcher's later answer outranks the agent's order: a column the exposure could have
+        # changed leaves the set
+        covs = [
+            c
+            for c in chosen_set["covariates"]
+            if c not in said or barred_reason(ws, hid, c, outcome) is None
+        ]
+        resting = {c: why for c, why in said.items() if c in covs and order_is_open(ws, hid, c)}
         state.add_gap(
             ws,
             "adjustment_chosen",
             hid,
             f"{hid}: the agent set the adjustment to {', '.join(covs) or 'no column'}"
             + (f", leaving out {', '.join(left_out)}" if left_out else "")
-            + f": {chosen_set['reason']}",
+            + f": {chosen_set['reason']}"
+            + "".join(
+                f" {c} is in the set on the agent's own reason for its order, which the "
+                f"researcher did not confirm: {why}"
+                for c, why in resting.items()
+            ),
         )
     estimand = _estimand(ws, h, option, contrast)
     if found := estimand_problems(ws, hid, estimand):

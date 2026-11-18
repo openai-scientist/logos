@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from logos_experiment_design import timing
 from logos_experiment_design.tools.common import refuse
+from logos_experiment_design.tools.dag import order_is_open
 from logos_experiment_design.tools.workbench_rules import (
     ADJUSTMENT_RULES,
     COMPARISON_RULES,
@@ -78,12 +79,24 @@ def _gaps(ws: Any, hid: str) -> list[str]:
     ]
 
 
+ORDER_REASONS_HELP = (
+    "For each column in covariates whose order with the exposure nobody confirmed (the researcher "
+    "answered unknown, or was not asked): the column name and one plain sentence, at least 20 "
+    "characters, on why it came before the exposure, from how it is made or when it is recorded. "
+    "A column the researcher said the exposure could have changed is refused whatever the reason."
+)
+
+
 class TryArgs(BaseModel):
     hypothesis_id: str
     covariates: list[str] = Field(
         description="The columns the tried design adjusts for, and no other: any columns of the "
         "table that are not a key, not a near copy of the outcome and placed before the exposure. "
         "An empty list tries the design with no adjustment."
+    )
+    order_reasons: dict[str, str] = Field(
+        default_factory=dict,
+        description=ORDER_REASONS_HELP,
     )
 
 
@@ -98,6 +111,10 @@ class SetArgs(BaseModel):
         description="Why this set, in one plain sentence the researcher reads in the plan: for "
         "example which column made the model fail to compute, or why a column is a step on the "
         "way and not a common cause. Never a reason about the size of the estimate.",
+    )
+    order_reasons: dict[str, str] = Field(
+        default_factory=dict,
+        description=ORDER_REASONS_HELP,
     )
 
 
@@ -124,8 +141,16 @@ def describe_adjustment(args: SetArgs) -> str:
         f"{args.hypothesis_id}: adjust for {', '.join(columns) or 'no column'}. "
         f"The agent's reason: {args.reason.strip()}"
     )
-    left = placed_before_left_out(current_workspace(), args.hypothesis_id, columns)
+    ws = current_workspace()
+    for column, why in _open_reasons(ws, args.hypothesis_id, columns, args.order_reasons).items():
+        said += f" {column} rests on the agent's reason for its order, not confirmed: {why}"
+    left = placed_before_left_out(ws, args.hypothesis_id, columns)
     return f"{said} {_against_timing(left)}" if left else said
+
+
+def _open_reasons(ws: Any, hid: str, columns: list[str], given: dict[str, str]) -> dict[str, str]:
+    """The reasons for the columns of ``columns`` whose order nobody confirmed."""
+    return {c: given[c].strip() for c in columns if c in given and order_is_open(ws, hid, c)}
 
 
 def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
@@ -139,7 +164,18 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     choices = dict(ws.get(state.ADJUSTMENT) or {})
     ws.put(
         state.ADJUSTMENT,
-        {**choices, hid: {"covariates": columns, "reason": args.reason.strip()}},
+        {
+            **choices,
+            hid: {
+                "covariates": columns,
+                "reason": args.reason.strip(),
+                **(
+                    {"order_reasons": found}
+                    if (found := _open_reasons(ws, hid, columns, args.order_reasons))
+                    else {}
+                ),
+            },
+        },
         Actor.code,
     )
     build.clear(ws, hid)

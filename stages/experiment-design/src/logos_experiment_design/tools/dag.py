@@ -21,6 +21,7 @@ from logos_experiment_design.science.dag import (
 from logos_experiment_design.timing import BEFORE, CHANGED, words_of
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.workspace import (
+    agent_orders,
     dated_before,
     hypotheses_of,
     hypothesis_of,
@@ -102,10 +103,28 @@ def _placed_before(ws: Workspace, hid: str, name: str) -> bool:
     return dated_before(timeline_of(ws), name, exposure)
 
 
+def order_is_open(ws: Workspace, hid: str, name: str) -> bool:
+    """Whether nobody ordered ``name`` and the exposure of ``hid``: the timeline, with the
+    researcher's answers, puts it neither before nor after the exposure."""
+    exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    timeline = timeline_of(ws)
+    return not dated_before(timeline, name, exposure) and not any(
+        timeline.precedes(first, name) for first in exposure
+    )
+
+
+def _ordered(ws: Workspace, hid: str, name: str, agent: bool = True) -> bool:
+    """Whether ``name`` may stand before the exposure: the timeline says so, or, with ``agent``,
+    the agent gave its reason for the order and nobody ordered it the other way."""
+    if _placed_before(ws, hid, name):
+        return True
+    return agent and name in agent_orders(ws, hid) and order_is_open(ws, hid, name)
+
+
 def _unplaced_problem(ws: Workspace, hid: str, dag: dict[str, Any]) -> list[str]:
     """The adjustment set may hold only columns ordered before the exposure, on a snapshot with a
     timeline; a label in the dictionary orders nothing there."""
-    late = [n for n in dag.get("adjustment_set") or [] if not _placed_before(ws, hid, n)]
+    late = [n for n in dag.get("adjustment_set") or [] if not _ordered(ws, hid, n)]
     if not late:
         return []
     return [
@@ -118,9 +137,12 @@ def _unplaced_problem(ws: Workspace, hid: str, dag: dict[str, Any]) -> list[str]
 NOT_PLACED = "the timeline does not confirm that it came before the exposure"
 
 
-def barred_reason(ws: Workspace, hid: str, name: str, outcome: str) -> str | None:
+def barred_reason(
+    ws: Workspace, hid: str, name: str, outcome: str, agent: bool = True
+) -> str | None:
     """Why code bars the dictionary column ``name`` from the adjustment set of ``hid``, in words;
-    None when it may adjust, or is no column of the dictionary."""
+    None when it may adjust, or is no column of the dictionary. With ``agent`` a column whose order
+    nobody confirmed may adjust when the agent gave its reason for the order."""
     row = variables_of(ws).get(name)
     if row is None:
         return None
@@ -131,7 +153,7 @@ def barred_reason(ws: Workspace, hid: str, name: str, outcome: str) -> str | Non
     exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
     if name in adjustment.exposure_copies_of(ws, exposure):
         return "it is a copy of the exposure: " + adjustment.COPY_REASON
-    if not _placed_before(ws, hid, name):
+    if not _ordered(ws, hid, name, agent):
         return NOT_PLACED
     return None
 

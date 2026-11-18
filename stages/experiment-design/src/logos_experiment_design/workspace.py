@@ -288,6 +288,13 @@ def population_choice(ws: Workspace, hid: str) -> dict[str, Any] | None:
     return (ws.get("population_choices") or {}).get(hid)
 
 
+def agent_orders(ws: Workspace, hid: str) -> dict[str, str]:
+    """The columns the agent adjusts for on its own reason for their order with the exposure of
+    ``hid`` (column to reason): the order of each is the agent's, nobody confirmed it."""
+    held = (ws.get("adjustment_choices") or {}).get(hid) or {}
+    return dict(held.get("order_reasons") or {})
+
+
 def population_rows(ws: Workspace, hid: str) -> dict[str, int] | None:
     """The rows a chosen levels filter of ``hid`` keeps and leaves out, counted over the rows the
     releases read (none of the confirmation part): ``{kept, left_out}``; a cell that is missing or

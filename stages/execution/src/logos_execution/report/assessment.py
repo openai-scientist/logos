@@ -280,7 +280,14 @@ def with_layers(
                 differs=second_path_differs(results.get(experiment_id)),
                 needs_margin=needs_margin(hypothesis),
             )
-            layered["headline"] = headline(layered, hypothesis, results.get(experiment_id), evalue)
+            entry = plan.robustness.get(verdict["hypothesis_id"]) or {}
+            layered["headline"] = headline(
+                layered,
+                hypothesis,
+                results.get(experiment_id),
+                evalue,
+                entry.get("timing_agent_order"),
+            )
         found.append(layered)
     return found
 

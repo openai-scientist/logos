@@ -21,6 +21,7 @@ from logos_experiment_design.earlier import carried_of
 from logos_experiment_design.families import ADJUSTING, measures
 from logos_experiment_design.workspace import (
     TIMING,
+    agent_orders,
     dataset_timeline,
     hypotheses_of,
     hypothesis_of,
@@ -395,11 +396,16 @@ def timing_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     main = list(program.get("covariates") or [])
     seen = [main, *(f["program"].covariates for f in adjustment.comparison_forks(ws, hid))]
     found: list[dict[str, Any]] = []
+    taken: list[list[str]] = []
     for name in columns:
         moved = [c for c in main if c != name] if name in main else [*main, name]
-        if any(sorted(moved) == sorted(other) for other in seen):
+        # a column taken out is kept even when another comparison has the same set (the planned
+        # set with only that column, against no adjustment): execution finds it by its kind
+        others = [main, *taken] if name in main else seen
+        if any(sorted(moved) == sorted(other) for other in others):
             continue
         seen.append(moved)
+        taken.append(moved)
         change = (
             f"Comparison added by code: {name} taken out of the planned set."
             if name in main
@@ -599,8 +605,23 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
         # stage reads their answer and not only the dictionary; left out when they gave none
         **({"timing_answers": said} if (said := _researcher_words(ws, hid)) else {}),
         **({"timing_unconfirmed": columns} if columns else {}),
+        # the columns the plan adjusts for on the agent's own reason for their order, with the
+        # reason: the researcher did not confirm that order
+        **({"timing_agent_order": ordered} if (ordered := _agent_ordered(ws, hid)) else {}),
         **({"code_decided": kept} if kept else {}),
         **({"claim_ceiling": ceiling} if ceiling else {}),
+    }
+
+
+def _agent_ordered(ws: Workspace, hid: str) -> dict[str, str]:
+    """The columns of the planned set whose order with the exposure is the agent's reason alone."""
+    timeline = timeline_of(ws)
+    exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    return {
+        c: why
+        for c, why in agent_orders(ws, hid).items()
+        if held_in_plan(ws, hid, c)
+        and not any(timeline.precedes(c, e) or timeline.precedes(e, c) for e in exposure)
     }
 
 

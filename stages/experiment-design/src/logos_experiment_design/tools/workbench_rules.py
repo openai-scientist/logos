@@ -13,7 +13,7 @@ from logos_engine.harness import Workspace
 from logos_engine.harness.tool_rules import ToolRule
 
 from logos_experiment_design.tools.common import unknown_hypothesis
-from logos_experiment_design.tools.dag import barred_reason
+from logos_experiment_design.tools.dag import NOT_PLACED, barred_reason, order_is_open
 from logos_experiment_design.workbench import state
 from logos_experiment_design.workspace import (
     hypothesis_of,
@@ -41,6 +41,11 @@ class Call:
     levels: tuple[str, ...] = ()
     low: float | None = None
     high: float | None = None
+    order_reasons: tuple[tuple[str, str], ...] = ()
+
+
+#: The fewest characters of the agent's reason for the order of a column it adjusts for.
+MIN_ORDER_REASON = 20
 
 
 def _known(call: Call) -> bool:
@@ -104,14 +109,24 @@ def _not_barred(call: Call) -> str | None:
         return None
     hypothesis = hypothesis_of(call.ws, call.hypothesis_id) or {}
     ends = {*hypothesis["exposure"], *hypothesis["outcome"]}
+    reasons = dict(call.order_reasons)
     for name in call.covariates:
         if name in ends:
             continue  # the rule on the exposure and the outcome names it
-        if why := barred_reason(call.ws, call.hypothesis_id, name, hypothesis["outcome"][0]):
+        hid, outcome = call.hypothesis_id, hypothesis["outcome"][0]
+        why = barred_reason(call.ws, hid, name, outcome, agent=False)
+        if why == NOT_PLACED and order_is_open(call.ws, hid, name):
+            if len(reasons.get(name, "").strip()) >= MIN_ORDER_REASON:
+                continue
             return (
-                f"{name} cannot adjust: {why}. A column whose order is open is placed by the "
-                "researcher in confirm_timing"
+                f"{name} has no order with the exposure that anyone confirmed: to adjust for it, "
+                f"send order_reasons with the key {name!r} and one plain sentence of at least "
+                f"{MIN_ORDER_REASON} characters on why it came before the exposure (how it is "
+                "made, when it is recorded). The plan then rests on your reason and says the "
+                "researcher did not confirm the order"
             )
+        if why:
+            return f"{name} cannot adjust: {why}"
     return None
 
 
@@ -238,10 +253,11 @@ NOT_ENDS = ToolRule(
     "leave the exposure and the outcome out of the adjustment",
 )
 NOT_BARRED = ToolRule(
-    "No adjustment column is a key, a near copy of the outcome or a column not placed before "
-    "the exposure.",
+    "No adjustment column is a key, a near copy of the outcome, a copy of the exposure or a "
+    "column the exposure could have changed. A column whose order with the exposure nobody "
+    "confirmed needs your reason for the order in order_reasons.",
     _not_barred,
-    "leave that column out; the researcher places a column whose order is open in confirm_timing",
+    "leave that column out, or give a column whose order is open its reason in order_reasons",
 )
 HAS_GROUPS = ToolRule(
     "The exposure has groups; a numeric exposure is compared per unit and has no order to set.",
@@ -342,4 +358,5 @@ def call_of(ws: Workspace, args: Any) -> Call:
         levels=tuple(dict.fromkeys(getattr(args, "levels", ()))),
         low=getattr(args, "min", None),
         high=getattr(args, "max", None),
+        order_reasons=tuple((getattr(args, "order_reasons", None) or {}).items()),
     )

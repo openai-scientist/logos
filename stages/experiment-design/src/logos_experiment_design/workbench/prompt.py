@@ -23,7 +23,11 @@ what the researcher answered, and the researcher may decline any of it. What is 
   means nobody does and the plan says so;
 - the adjustment (set_adjustment): which columns the design holds fixed. try_adjustment shows on
   the exploration rows what a set changes, never changes the plan, and every design you try is
-  listed in the plan; use it to explain, not to pick the answer you like;
+  listed in the plan; use it to explain, not to pick the answer you like. The hypotheses carry
+  the common causes the earlier stage argued. When the researcher cannot place a column you judge
+  a common cause, you may still adjust for it with your reason for the order (how the column is
+  made, when it is recorded); the plan then rests on that reason until someone confirms it.
+  Leaving a common cause out is a choice too;
 - the comparison of a categorical exposure (set_comparison): which group the hypothesis is about
   and which it is compared with, read from the hypothesis's words;
 - the rows (set_population): who the question is about. When the question names a group of
