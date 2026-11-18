@@ -201,7 +201,10 @@ def _linear(analysis: Analysis) -> dict[str, Any]:
 
 def _without_each(analysis: Analysis, family: AnalysisFamily) -> list[dict[str, Any]]:
     """The estimate and interval of the exposure, as the registry computes them, without each
-    covariate in turn (the covariates that stay are the row's others)."""
+    covariate in turn (the covariates that stay are the row's others). ``left_out`` names the
+    covariate taken out and ``kept`` the ones that stay; ``covariate`` is the same name as
+    ``left_out`` and is kept for the readers that have it: it is the column that is *not* in the
+    model of that fit."""
     fits: list[dict[str, Any]] = []
     for name in analysis.row.covariates:
         kept = [c for c in analysis.row.covariates if c != name]
@@ -212,12 +215,18 @@ def _without_each(analysis: Analysis, family: AnalysisFamily) -> list[dict[str, 
             found = estimate(reduced, family)
         except NotComputedError as error:
             fits.append(
-                {"covariate": name, "gap": f"the model without it does not fit ({error.reason})"}
+                {
+                    "covariate": name,
+                    "left_out": name,
+                    "gap": f"the model without it does not fit ({error.reason})",
+                }
             )
             continue
         fits.append(
             {
                 "covariate": name,
+                "left_out": name,
+                "kept": kept,
                 "value": found.value,
                 "ci_low": found.ci_low,
                 "ci_high": found.ci_high,

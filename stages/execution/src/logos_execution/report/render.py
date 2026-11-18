@@ -1498,6 +1498,121 @@ def _not_studied_lines(plan: AnalysisPlan) -> list[str]:
     ]
 
 
+_MARK = re.compile(r"\{\{([A-Za-z0-9_.:-]+)\}\}")
+_INTERPRETATION_NOTE = (
+    "A model wrote this reading after the results were opened. Every number in it is a computed "
+    "fact or a figure of a cited study, put in by code from its mark; every reference is a record "
+    "of the run. It decides nothing: no verdict, grade, claim assessment or next step reads it."
+)
+
+
+def _resolved(text: str, facts: dict[str, dict[str, Any]]) -> str:
+    """``text`` with each mark replaced by its value and unit; a mark with no value stays."""
+
+    def value(match: re.Match[str]) -> str:
+        fact = facts.get(match.group(1))
+        if fact is None:
+            return match.group(0)
+        unit = str(fact.get("unit") or "")
+        return f"{fmt(fact.get('value'))}{f' {unit}' if unit else ''}"
+
+    return _MARK.sub(value, text)
+
+
+def _interpretation_lines(interpretation: dict[str, Any] | None, hid: str) -> list[str]:
+    """The model's reading of one main result, apart from the computed numbers above it."""
+    reading = next(
+        (r for r in (interpretation or {}).get("readings") or [] if r.get("hypothesis_id") == hid),
+        None,
+    )
+    if reading is None:
+        return []
+    facts = {f["key"]: f for f in (interpretation or {}).get("facts") or []}
+
+    def say(text: str) -> str:
+        return _resolved(text, facts)
+
+    def refs(entry: dict[str, Any]) -> str:
+        return f" [{', '.join(entry.get('refs') or [])}]" if entry.get("refs") else ""
+
+    out = [f"### How a model reads {hid}", "", f"_{_INTERPRETATION_NOTE}_", ""]
+    if reading.get("rests_on"):
+        out += ["**What the answer rests on**", ""]
+        for a in reading["rests_on"]:
+            made_by = str(a["made_by"]).replace("_", " ")
+            out.append(f"- {say(a['assumption'])} (assumed by: {made_by}){refs(a)}")
+            out += [
+                f"  - If {say(x['case'])}: {say(x['reading'])}{refs(x)}" for x in a["alternatives"]
+            ]
+            out.append(f"  - What would settle it: {say(a['settles'])}")
+        out.append("")
+    if reading.get("explanations"):
+        out += ["**Live explanations, strongest first**", ""]
+        for i, e in enumerate(reading["explanations"], 1):
+            kind = e["kind"].replace("_", " ")
+            out.append(f"{i}. {kind}: {say(e['statement'])}{refs(e)}")
+            if e.get("support"):
+                out.append(f"   - For: {say(e['support'])}")
+            if e.get("against"):
+                out.append(f"   - Against: {say(e['against'])}")
+            out.append(f"   - Test: {say(e['test'])}")
+        out.append("")
+    if reading.get("ruled_out"):
+        out += ["Ruled out by the records: "]
+        out += [
+            f"- {r['kind'].replace('_', ' ')}: {say(r['why'])}{refs(r)}"
+            for r in reading["ruled_out"]
+        ]
+        out.append("")
+    for part, title in (("size", "How big it is"), ("against_known", "Against what was known")):
+        if reading.get(part):
+            out += [f"**{title}**: {say(reading[part]['text'])}{refs(reading[part])}", ""]
+    if change := reading.get("would_change"):
+        out += [
+            f"**What would change the conclusion**: {say(change['text'])}{refs(change)}",
+            "",
+            f"**Next study**: {say(change['next_study'])}",
+            "",
+        ]
+    if reading.get("left_out"):
+        out += [
+            "Left out by the model: "
+            + "; ".join(
+                f"{part.replace('_', ' ')} ({why})" for part, why in reading["left_out"].items()
+            ),
+            "",
+        ]
+    for dropped in reading.get("not_published") or []:
+        out += [
+            f"Not published: {dropped['part']}, because it failed code's checks: "
+            f"{dropped['reason']}",
+            "",
+        ]
+    return out
+
+
+def _premortem_lines(interpretation: dict[str, Any] | None) -> list[str]:
+    """The researcher's reasons at the lock for an opposite result, set against the results by
+    the model, and what of the reading code did not publish."""
+    if not interpretation:
+        return []
+    out: list[str] = []
+    if marks := interpretation.get("premortem"):
+        out += ["## Reasons for an opposite result, named at the lock", ""]
+        out += [f"_{_INTERPRETATION_NOTE}_", ""]
+        out += [
+            f"- {m['item_id']}: {m['text']}: {m['status'].replace('_', ' ')}"
+            + (f" [{', '.join(m['refs'])}]" if m.get("refs") else "")
+            for m in marks
+        ]
+        out.append("")
+    if not interpretation.get("readings") and interpretation.get("findings"):
+        out += ["## Interpretation", "", "No reading is published: "]
+        out += [f"- {f}" for f in interpretation["findings"]]
+        out.append("")
+    return out
+
+
 def results_md(
     bundle: EvidenceBundle,
     plan: AnalysisPlan,
@@ -1531,6 +1646,8 @@ def results_md(
                 bundle,
             ),
         )
+        out += _interpretation_lines(bundle.interpretation, verdict["hypothesis_id"])
+    out += _premortem_lines(bundle.interpretation)
     out += _robustness_lines(bundle)
     out += ["## Deviations", ""]
     out += [f"- {_pairs(entry)}" for entry in bundle.deviation_log] or ["None recorded."]

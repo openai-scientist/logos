@@ -62,3 +62,19 @@ def test_the_firewall_passes_the_answer_and_stops_a_level_of_too_few_rows(frame,
     ok = {"table_one": {"groups": [{"label": "n"}]}}
     monkeypatch.setitem(firewall._UNLISTED, "table_one", lambda _f, _a: ok)
     assert screened_call(rare, "table_one", ARGS) == ok
+
+
+def test_a_number_is_cut_in_tertiles_in_order_with_their_cut_points_and_passes_the_firewall():
+    rows = pd.DataFrame({"x": [float(i) for i in range(1, 31)], "y": [-1.0] * 30})
+    args = {"exposure": "x", "covariates": ["y"], "min_cell": 5}
+    seen = screened_call(rows, "table_one", args)
+    assert seen == table_one(rows, args)  # a cut point is a size and a sign, so it passes
+    groups = seen["table_one"]["groups"]
+    assert [g["label"] for g in groups] == ["low", "middle", "high"]
+    cuts = [(g["above"], g["up_to"]) for g in groups]
+    # tertile edges of 1..30: 10.67 and 20.33; the end groups are open
+    assert cuts[0][0] is None and cuts[2][1] is None
+    assert cuts[0][1] == cuts[1][0] and cuts[1][1] == cuts[2][0]
+    assert cuts[0][1]["abs"] == pytest.approx(10.666666666666666)
+    assert cuts[1][1]["abs"] == pytest.approx(20.333333333333332)
+    assert groups[0]["columns"][0]["mean"] == {"abs": 1.0, "negative": True}

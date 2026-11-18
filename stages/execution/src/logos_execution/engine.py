@@ -161,7 +161,7 @@ Order of work:
   When the interval of that block overlaps the next block, the sentence says the two blocks
   cannot be told apart. Code prints the fit, the unexplained share and every overlap in the
   report.
-- interpret writes the competing explanations of each main result in one model call. Code calls it
+- interpret writes a scientific reading of each main result in one model call. Code calls it
   once the exploration is done; call it yourself only when code has not. The reference of an
   explanation names a record of its own hypothesis, and no explanation holds a number outside a
   mark of a fact. It changes no verdict, grade or tier.
@@ -224,7 +224,14 @@ def build_spec() -> EngineSpec:
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.BUNDLE_FILE, names.BUNDLE),
         build_handoff=handoff.build_bundle,
-        input_schemas=[names.SNAPSHOT, names.PLAN, names.LOCK, names.EXP_PLAN, names.DATASET_FILE],
+        input_schemas=[
+            names.SNAPSHOT,
+            names.PLAN,
+            names.LOCK,
+            names.EXP_PLAN,
+            names.DATASET_FILE,
+            names.LITERATURE,
+        ],
         required_input_schemas=[names.SNAPSHOT, names.PLAN, names.LOCK],
         settings_model=ExecutionSettings,
         review_object=OBJECT,

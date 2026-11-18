@@ -17,11 +17,17 @@ from typing import Any
 from logos_engine.harness import Workspace
 from logos_engine.publish import PlatformClosed
 
+from logos_execution.report.package import LIBRARIES
 from logos_execution.workspace import mapping, now, put
 
 OBJECT = "run_record"
 ENVIRONMENT_ID = "env-1"
 LOCKFILE = "uv.lock"
+
+
+#: What stands in the place of the lockfile in an image that carries none: the installed
+#: distributions, each as ``name==version`` on its own line, sorted.
+INSTALLED = "installed distributions"
 
 
 def lockfile_sha256() -> str | None:
@@ -33,15 +39,37 @@ def lockfile_sha256() -> str | None:
     return None
 
 
+def _installed() -> dict[str, str]:
+    """The version of each distribution installed in this process, by name."""
+    return {d.metadata["Name"]: d.version for d in metadata.distributions() if d.metadata["Name"]}
+
+
+def _version(name: str) -> str | None:
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def installed_sha256(installed: dict[str, str]) -> str:
+    """The sha256 of the installed distributions as ``name==version`` lines, sorted by name."""
+    lines = sorted(f"{name.lower()}=={version}" for name, version in installed.items())
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
 def environment() -> dict[str, Any]:
-    """The runtime, the lockfile, the package count and the host of this process."""
-    installed = {d.metadata["Name"] for d in metadata.distributions() if d.metadata["Name"]}
+    """The runtime, the lockfile and its digest, the package count, the versions of the analysis
+    libraries and the host of this process, all read from the process itself. An image with no
+    ``uv.lock`` is pinned by the digest of its installed distributions, and ``lockfile`` says so."""
+    installed = _installed()
+    digest = lockfile_sha256()
     return {
         "environment_id": ENVIRONMENT_ID,
         "runtime": f"{platform.python_implementation()} {platform.python_version()}",
-        "lockfile": LOCKFILE,
-        "lockfile_sha256": lockfile_sha256(),
+        "lockfile": LOCKFILE if digest else INSTALLED,
+        "lockfile_sha256": digest or installed_sha256(installed),
         "packages": len(installed),
+        "libraries": {name: _version(name) for name in LIBRARIES},
         "hardware": f"{platform.machine()}, {os.cpu_count()} cpus",
         "os": platform.platform(),
     }

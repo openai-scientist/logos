@@ -214,7 +214,7 @@ class _ExplorationScan(_ExposureScan):
 
 class _TableOne(BaseModel):
     exposure: str  # numeric with more than two values: tertiles; otherwise one group per value
-    covariates: list[str]  # the columns described in each group; never the outcome
+    covariates: list[str]  # the columns described in each group; an outcome only once unsealed
     min_cell: int = Field(ge=1)  # a group or a level of fewer rows is left out
 
 
@@ -663,35 +663,53 @@ def _as_numbers(part: pd.DataFrame, a: _ExplorationScan) -> pd.DataFrame:
 _TERTILES = {2: ("low", "high"), 3: ("low", "middle", "high")}
 
 
-def _groups(exposure: pd.Series) -> pd.Series:
-    """The group of each row: the tertile of a numeric exposure with more than two values (fewer
-    groups when ties leave fewer cut points), otherwise the exposure's own value as text."""
+def _groups(exposure: pd.Series) -> tuple[pd.Series, dict[str, tuple[float, float]]]:
+    """The group of each row, and the cut points of each tertile group as (above, up to). The
+    group is the tertile of a numeric exposure with more than two values (fewer groups when ties
+    leave fewer cut points), otherwise the exposure's own value as text, which has no cut points.
+    The first group has no lower cut point and the last no upper one: they are -inf and +inf."""
     if pd.api.types.is_numeric_dtype(exposure) and exposure.nunique() > 2:
-        codes = pd.qcut(exposure, 3, labels=False, duplicates="drop")
+        codes, edges = pd.qcut(exposure, 3, labels=False, duplicates="drop", retbins=True)
         words = _TERTILES.get(int(codes.max()) + 1 if codes.notna().any() else 0)
-        return codes.map(dict(enumerate(words))) if words else pd.Series(None, index=exposure.index)
-    return exposure.astype(str).where(exposure.notna())
+        if not words:
+            return pd.Series(None, index=exposure.index), {}
+        edges = [-np.inf, *edges[1:-1], np.inf]
+        cuts = {w: (edges[i], edges[i + 1]) for i, w in enumerate(words)}
+        return codes.map(dict(enumerate(words))), cuts
+    return exposure.astype(str).where(exposure.notna()), {}
 
 
 def table_one(frame: pd.DataFrame, args: Answer) -> Answer:
     """The operation ``table_one``. It is not in ``OPS``: it runs on a frame the engine holds.
 
-    The covariates described by exposure group: the rows of each group, and for each covariate the
-    mean (a size and a sign, see ``_signed``) and the standard deviation of a numeric one, or the
-    share of each level of a categorical one. A group of fewer than ``min_cell`` rows and a level
-    of fewer than ``min_cell`` rows in a group are left out; ``suppressed`` counts the groups left
-    out. No row and no cell value of one row leaves."""
+    The columns described by exposure group: the rows of each group, and for each listed column
+    the mean (a size and a sign, see ``_signed``) and the standard deviation of a numeric one, or
+    the rows and share of each level of a categorical one. The groups come in the order of the
+    exposure (low, middle, high for a numeric exposure) with the cut points that bound each (the
+    ``above`` and ``up_to`` of a tertile, left out at an open end). A group of fewer than
+    ``min_cell`` rows and a level of fewer than ``min_cell`` rows in a group are left out;
+    ``suppressed`` counts the groups left out. No row and no cell value of one row leaves. Which
+    columns may be listed is the caller's decision: an outcome of a sealed analysis is listed only
+    after the unseal."""
     a = _TableOne.model_validate(args)
-    group = _groups(frame[a.exposure])
+    group, cuts = _groups(frame[a.exposure])
+    order = [w for w in _TERTILES[3] if w in cuts] or sorted(group.dropna().unique())
     out: list[Answer] = []
     suppressed = 0
-    for label in sorted(group.dropna().unique()):
+    for label in order:
         part = frame.loc[group == label]
         if len(part) < a.min_cell:
             suppressed += 1
             continue
         columns = [_summary(name, part[name].dropna(), a.min_cell) for name in a.covariates]
-        out.append({"label": str(label), "n": len(part), "columns": columns})
+        cut = {}
+        if label in cuts:
+            above, up_to = cuts[label]
+            cut = {
+                "above": _signed(float(above)) if np.isfinite(above) else None,
+                "up_to": _signed(float(up_to)) if np.isfinite(up_to) else None,
+            }
+        out.append({"label": str(label), "n": len(part), **cut, "columns": columns})
     return {
         "table_one": {
             "exposure": a.exposure,
@@ -719,7 +737,7 @@ def _summary(name: str, cells: pd.Series, min_cell: int) -> Answer:
         "kind": "categorical",
         "n": len(cells),
         "levels": [
-            {"label": str(level), "share": int(n) / len(cells)}
+            {"label": str(level), "count": int(n), "share": int(n) / len(cells)}
             for level, n in sorted(counts.items())
             if n >= min_cell
         ],

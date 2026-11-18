@@ -116,7 +116,7 @@ TABLE_WORDS = frozenset(
         "covariate_screen", "collinearity", "vif", "mostly_missing", "constant", "many_levels",
         "dominance", "n_blocks", "blocks", "name", "weight", "draws", "seed", "rank_probability",
         "too_many_blocks", "too_few_blocks", "exploration_rows_only",
-        "table_one", "groups", "suppressed", "share", "low", "middle", "high",
+        "table_one", "groups", "suppressed", "share", "low", "middle", "high", "up_to",
         OUTCOME_BEFORE_UNSEAL,
         "screening", "findings", "not_applicable", "category", "severity", "statistic",
         "major", "minor", "plausibility", "value_completeness", "leakage", "missing_share",

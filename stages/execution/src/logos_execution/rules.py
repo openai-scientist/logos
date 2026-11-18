@@ -1029,6 +1029,14 @@ BOUNDARIES = (
     Boundary("candidates.details.card.statement", "judge", "the Skeptic: overclaim"),
     Boundary("tables_and_figures", "derive", "report.figures:figure_data"),
     Boundary("tables_and_figures.table_one", "derive", "table_one:describe_exposure_groups"),
+    Boundary("tables_and_figures.exposure_shape", "derive", "shape:describe_shape"),
+    Boundary(
+        "tables_and_figures.specifications", "derive", "report.specifications:specification_entries"
+    ),
+    Boundary(
+        "tables_and_figures.method_references", "derive", "report.references:reference_entries"
+    ),
+    Boundary("confirmatory_results.practical_scale", "derive", "data.results:_practical_scale_of"),
     Boundary("replication_package", "derive", "report.package:replication_package"),
     Boundary("replicator_report", "derive", "report.package:replicator_report"),
     Boundary("replicator_report", "check", "items:check_replicator"),

@@ -1,11 +1,13 @@
 """The story of the stage: the verdict of each hypothesis with its estimate, its grade, the
-certainty word of the grade, the reasons for the grade and its notes, the certainty cell, Table 1
-and the candidates with their tier. Code builds it from the objects the judging steps saved.
+certainty word of the grade, the reasons for the grade and its notes, the certainty cell, the
+numbers of every other specification of each hypothesis and the margin its plan set, Table 1 and
+the candidates with their tier. Code builds it from the objects the judging steps saved.
 Before the unseal there is no verdict and no estimate in the workspace, so the story then holds
 the decisions and nothing else."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from logos_contract.artifacts import StageStory, Validity
@@ -14,7 +16,7 @@ from logos_engine.harness import StoryBuilder, Workspace
 
 from logos_execution import handoff
 from logos_execution.names import ENGINE_KEY
-from logos_execution.workspace import listing, mapping, plan_of
+from logos_execution.workspace import listing, mapping, plan_of, sealed
 
 #: The kind of validity a reason of the grade limits, by the words the reason starts with. A reason
 #: that starts with none of them limits the statistical conclusion.
@@ -59,6 +61,57 @@ def _verdict(b: StoryBuilder, verdict: dict[str, Any], grade: dict[str, Any], re
             b.limitation(_kind(note), f"A limit of {name} that costs no point: {mark}", source)
 
 
+#: Parts of a result that are not numbers a reader quotes: the second computation repeats the
+#: estimate, the diagnostics are checks, ``planned`` repeats the main result.
+_NOT_QUOTED = frozenset({"second_path", "diagnostics", "planned", "program", "rival", "fields"})
+_KEY_PART = re.compile(r"[A-Za-z0-9_:-]+")
+_DEPTH = 3
+
+
+def _numbers(value: dict[str, Any], depth: int = _DEPTH):
+    """Each number of ``value`` with its dotted path, through nested objects (not lists), so a fact
+    a result gains later is quotable without this code naming it."""
+    for key, item in value.items():
+        if key in _NOT_QUOTED or not _KEY_PART.fullmatch(str(key)):
+            continue
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, int | float):
+            yield str(key), item
+        elif isinstance(item, dict) and depth > 1:
+            for path, number in _numbers(item, depth - 1):
+                yield f"{key}.{path}", number
+
+
+def _specifications(b: StoryBuilder, ws: Workspace, main_ids: set[str]) -> None:
+    """The numbers of every specification of a hypothesis, under ``v.<hid>.r.<id>``: its forks,
+    sensitivity analyses, replications and the tests run after the unseal, and every number of
+    the main result beyond its estimate, which ``_verdict`` names already. A text after the
+    unseal quotes them by their marks; the margin the plan set is ``v.<hid>.margin``."""
+    for hypothesis in plan_of(ws).hypotheses:
+        rule = hypothesis.get("decision_rule") or {}
+        if isinstance(rule.get("sesoi"), int | float):
+            b.fact(
+                f"v.{hypothesis['id']}.margin",
+                rule["sesoi"],
+                f"plan:{hypothesis['id']}",
+                unit=str(rule.get("sesoi_unit") or ""),
+            )
+    tests = [*listing(ws, "rival_tests"), *listing(ws, "post_hoc")]
+    entries = [*handoff.all_results(ws).values(), *tests]
+    for entry in entries:
+        hid, rid = entry.get("hypothesis_id"), entry.get("id") or entry.get("experiment_id")
+        if not hid or not rid or not _KEY_PART.fullmatch(str(rid).replace(".", "")):
+            continue
+        own = {k: v for k, v in entry.items() if not (rid in main_ids and k == "estimate")}
+        for path, number in _numbers(own):
+            b.fact(f"v.{hid}.r.{rid}.{path}", number, f"result:{rid}")
+    for hid, found in mapping(ws, "evalues").items():
+        if isinstance(found, dict):
+            for path, number in _numbers(found):
+                b.fact(f"v.{hid}.evalue.{path}", number, f"evalue:{hid}")
+
+
 def _table_one(b: StoryBuilder, record: dict[str, Any]) -> None:
     for hid, table in sorted((record.get("hypotheses") or {}).items()):
         source = f"table_one:{hid}"
@@ -86,6 +139,8 @@ def build_story(ws: Workspace) -> StageStory:
                 grades.get(verdict["experiment_id"], {}),
                 results.get(verdict["experiment_id"]) or {},
             )
+    if not sealed(ws):
+        _specifications(b, ws, mains)
 
     if record := ws.get("table_one"):
         _table_one(b, record)

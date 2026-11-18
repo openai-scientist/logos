@@ -84,6 +84,12 @@ FLAGS: dict[str, Flag] = {
         words="this result depends on the adjustment set",
         plain="the answer changes with the variables adjusted for",
     ),
+    # a diagnostic of the planned model outside the plan: it never changes a verdict or a grade
+    "line_poor": Flag(
+        points=0,
+        words="the straight line of the planned model describes the exposure poorly",
+        plain="one slope does not describe how the outcome changes along the exposure",
+    ),
     # a comparison set places the effect elsewhere against the margin; its reason is the flip note
     "adjustment_flips": Flag(
         points=1,

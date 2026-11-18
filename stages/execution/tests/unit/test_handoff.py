@@ -70,3 +70,16 @@ def test_a_run_that_never_unsealed_still_builds_its_files(tmp_path):
     assert bundle.replicator_report["ran"] is False  # nothing ran, so nothing is reproduced
     assert EvidenceRecords.model_validate(handoff.build_records(ws)).records == []
     assert isinstance(handoff.build_results_md(ws), str)
+
+
+def _table_one_roles(ws, hid="H1"):
+    groups = ws.get("table_one")["hypotheses"][hid]["groups"]
+    return {column["role"] for group in groups for column in group["columns"]}
+
+
+def test_table_one_lists_the_outcome_only_once_the_results_are_unsealed(done, tmp_path):
+    _, ws = done
+    assert "outcome" in _table_one_roles(ws)  # positive control: it is there after the unseal
+    _, blind = world.prepared(world.tampered(world.build(tmp_path)))
+    assert blind.get("table_one")["hypotheses"]["H1"]["groups"]  # the table was made
+    assert "outcome" not in _table_one_roles(blind)

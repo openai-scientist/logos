@@ -119,6 +119,7 @@ AGENT_VIEWS = {
             "claim_acceptances",
             "investigation",
             "table_one",
+            "exposure_shape",
             "blind_end",
             "blind_fallback",
             "blind_warnings",

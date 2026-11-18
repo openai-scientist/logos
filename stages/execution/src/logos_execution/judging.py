@@ -69,6 +69,7 @@ from logos_execution.report.judge import (
 )
 from logos_execution.report.package import replicator_report
 from logos_execution.screening import screen_exposures
+from logos_execution.shape import LINE_POOR, describe_shape, line_is_poor, note_of
 from logos_execution.table_one import describe_exposure_groups
 from logos_execution.validation import prepared, renames, validation_card
 from logos_execution.workspace import (
@@ -388,6 +389,8 @@ def judge_results(
         if note := scale_disagreement(rule, results.get(verdict["experiment_id"])):
             verdict["flags"].append(SCALES_DISAGREE)
             verdict["scale_note"] = note
+        if line_is_poor(ws, hid):
+            verdict["flags"].append(LINE_POOR)
         raised[hid] = verdict["flags"]
         next_step_after_flags(verdict)
         next_step_after_failed_musts(verdict, unmet[hid])
@@ -455,6 +458,7 @@ def judge_results(
                 *_assumed(plan, verdict, forks),
                 *ceiling_notes(hypothesis.get("claim_type", ""), verdict.get("claim_ceiling")),
                 *incomplete_rows_notes(dry_runs.get(verdict["experiment_id"])),
+                *([note_of(poor)] if (poor := line_is_poor(ws, verdict["hypothesis_id"])) else []),
             ]
             if verdict["experiment_id"] in mains
             else (),
@@ -608,6 +612,7 @@ def derive(ctx: RunContext, ws: Workspace) -> None:
     if ws.get("evalues") is None:  # the last object ``judge_results`` saves
         branches.record_fallbacks(ws, handoff.all_results(ws))
         branches.record_separation_merges(ws, handoff.all_results(ws))
+        describe_shape(ctx, ws)
         judge_results(ws, exposure_contrasts(ctx, ws), mapping(ws, "dry_runs"))
     label_not_fresh(ctx, ws)
     if ws.get("replicator") is None:

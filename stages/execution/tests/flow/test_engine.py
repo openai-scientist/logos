@@ -65,28 +65,45 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
 }
 
 
+#: The part of the first hypothesis's reading that types a number outside a mark on every try.
+TYPED_NUMBER = "size"
+
+
 def interpretation_answer(task: str) -> dict[str, Any]:
-    """A valid interpretation of the task the single call is shown: every kind of explanation for
-    each hypothesis, citing the first record of its own hypothesis."""
+    """The interpretation of the task the single call is shown, the same on every try: one live
+    explanation for each hypothesis citing the first record of its own hypothesis, the other
+    parts left out, except that the first hypothesis's size types a number."""
     hypotheses = json.loads(task[task.index("{") :])["hypotheses"]
-    return {
-        "readings": [
-            {
-                "hypothesis_id": h["hypothesis_id"],
-                "explanations": [
-                    {
-                        "kind": kind,
-                        "statement": "Another factor could sit behind the gap.",
-                        "test": "Check the gap where that factor cannot act.",
-                        "refs": [h["records"][0]["id"]],
-                    }
-                    for kind in KINDS
-                ],
+    readings = []
+    for i, h in enumerate(hypotheses):
+        ref = h["records"][0]["id"]
+        reading = {
+            "hypothesis_id": h["hypothesis_id"],
+            "explanations": [
+                {
+                    "kind": KINDS[0],
+                    "statement": "Another factor could sit behind the gap.",
+                    "support": "The main result fits it.",
+                    "against": "Nothing in this run.",
+                    "test": "Check the gap where that factor cannot act.",
+                    "refs": [ref],
+                }
+            ],
+            "left_out": {
+                "rests_on": "nothing",
+                "size": "nothing",
+                "against_known": "no cards",
+                "would_change": "nothing",
+            },
+        }
+        if i == 0:
+            del reading["left_out"][TYPED_NUMBER]
+            reading[TYPED_NUMBER] = {
+                "text": "The gap is 0.4 points, under the margin.",
+                "refs": [ref],
             }
-            for h in hypotheses
-        ],
-        "premortem": [],
-    }
+        readings.append(reading)
+    return {"readings": readings, "premortem": []}
 
 
 class ScriptedModel:
@@ -275,12 +292,20 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
             else:
                 score = "not scored"
             assert f"| {hid} | {probability} | {main_verdict[hid]} | {score} |" in section
-        # one call after the exploration wrote the explanations of both main results, and the
-        # package carries them
+        # one call after the exploration wrote the readings of both main results, and the package
+        # and the bundle carry them; the part that typed a number on every try is dropped alone,
+        # and the clean parts of the same answer are published
         written = json.loads(files["experiment_result.json"][1])["results"]["interpretation"]
-        assert written["findings"] == []
+        assert bundle.interpretation == written
         assert [r["hypothesis_id"] for r in written["readings"]] == ["H1", "H2"]
-        assert sum(INTERPRETER[:40] in m for m in model.seen) == 1
+        first, second = written["readings"]
+        assert TYPED_NUMBER not in first
+        assert [d["part"] for d in first["not_published"]] == [f"H1 {TYPED_NUMBER}"]
+        assert [e["kind"] for e in first["explanations"]] == [KINDS[0]]
+        assert [e["kind"] for e in second["explanations"]] == [KINDS[0]]
+        assert "not_published" not in second
+        first_tries = [m for m in model.seen if INTERPRETER[:40] in m and '"assistant"' not in m]
+        assert len(first_tries) == 1
         # the Engineer saw a receipt, never an estimate, before it opened the results
         sealed_task = next(m for m in model.seen if "Repair contract item unseal" in m)
         assert not any(f'"{k}":' in sealed_task for k in ESTIMATE_KEYS)

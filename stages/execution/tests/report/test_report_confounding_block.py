@@ -62,6 +62,7 @@ def judged(monkeypatch, sealed, contrasts=None, h2=None, claim_types=None):
     monkeypatch.setattr(judging, "snapshot_of", lambda _ws: s.snapshot())
     monkeypatch.setattr(judging.handoff, "all_results", lambda _ws: results)
     monkeypatch.setattr(judging, "put", lambda _ws, name, value: stored.update({name: value}))
+    monkeypatch.setattr(judging, "line_is_poor", lambda _ws, _hid: None)
     judging.judge_results(None, contrasts)
     return stored
 

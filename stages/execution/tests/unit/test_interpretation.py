@@ -1,5 +1,5 @@
-"""The competing explanations of each main result: one model call, checked by code, retried once
-and kept as a finding when it still fails. No verdict, grade or next step reads the object."""
+"""The reading of each main result: one model call, checked part by part by code. No verdict,
+grade or next step reads the object."""
 
 import pytest
 
@@ -34,7 +34,8 @@ def done(tmp_path_factory):
 
 
 def good_answer(ws, *, status="matched") -> dict:
-    """A valid answer built from the records of the run: every kind once for each hypothesis."""
+    """A valid answer built from the records of the run: one live explanation for each
+    hypothesis, the other parts left out with a reason."""
     records = records_of(ws)
     first = mains(ws)[0][0]["id"]
     marks = [
@@ -47,13 +48,20 @@ def good_answer(ws, *, status="matched") -> dict:
                 "hypothesis_id": h["id"],
                 "explanations": [
                     {
-                        "kind": kind,
-                        "statement": f"A {kind.split('_')[0]} story could be behind {h['id']}.",
-                        "test": f"Compare the {kind.split('_')[0]} story with the others.",
+                        "kind": KINDS[0],
+                        "statement": f"A {KINDS[0]} story could be behind {h['id']}.",
+                        "support": "The main result fits it.",
+                        "against": "Nothing in this run.",
+                        "test": f"Compare the {KINDS[0]} story with the others.",
                         "refs": [sorted(records[h["id"]])[0]],
                     }
-                    for kind in KINDS
                 ],
+                "left_out": {
+                    "rests_on": "nothing",
+                    "size": "nothing",
+                    "against_known": "no cards",
+                    "would_change": "nothing",
+                },
             }
             for h, _ in mains(ws)
         ],

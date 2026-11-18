@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_contract.artifacts.evidence import claim_key
+from logos_contract.artifacts.experiment_result import Interpretation
 from logos_contract.handoff import (
     ConfirmationTier,
     DatasetSnapshot,
@@ -20,7 +21,7 @@ from logos_contract.handoff import (
 )
 from logos_engine.harness import Workspace, story_decisions
 
-from logos_execution import names, programs, screening, table_one
+from logos_execution import names, programs, screening, shape, table_one
 from logos_execution.data import tables
 from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.redesign import KIND as REDESIGN_KIND
@@ -30,7 +31,9 @@ from logos_execution.report.figures import figure_data
 from logos_execution.report.grade import grade
 from logos_execution.report.package import replication_package, replicator_report
 from logos_execution.report.records import Unconfirmed, evidence_records
+from logos_execution.report.references import reference_entries
 from logos_execution.report.render import results_md
+from logos_execution.report.specifications import specification_entries
 from logos_execution.report.student import student_report_md
 from logos_execution.workspace import (
     base_seed,
@@ -268,13 +271,16 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
     results = {**posted, **failed_doubts(ws, posted)}
     found, _ = candidates_of(ws)
     package = package_of(ws)
+    post_hoc = [*listing(ws, "rival_tests"), *listing(ws, "post_hoc")]
+    verdicts, screened = layered_verdicts(ws), screening.summary(ws)
+    checks = [c["check"] for c in mapping(ws, "investigation").get("checks") or []]
     bundle = assemble_bundle(
         bundle_id=BUNDLE_ID,
         version=ws.ctx.request.round,
         plan=plan,
         snapshot=snapshot,
         lock=lock,
-        verdicts=layered_verdicts(ws),
+        verdicts=verdicts,
         results=results,
         grades=mapping(ws, "grades"),
         evalues=mapping(ws, "evalues"),
@@ -282,6 +288,9 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         figures=[
             *figure_data(plan, results, dry_runs, snapshot.split.get("parts")),
             *table_one.figure_entries(ws),
+            *shape.figure_entries(ws),
+            *specification_entries(plan, results, post_hoc),
+            *reference_entries(plan, results, verdicts, screened, checks),
         ],
         package=package,
         replicator=ws.get("replicator") or {**replicator_report(package, {}), "ran": False},
@@ -289,10 +298,14 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         deviation_log=listing(ws, "deviations"),
         tried_ledger=listing(ws, "ledger"),
         candidates=found,
-        post_hoc=[*listing(ws, "rival_tests"), *listing(ws, "post_hoc")],
-        screen=screening.summary(ws),
+        post_hoc=post_hoc,
+        screen=screened,
         claim_acceptances=listing(ws, "claim_acceptances"),
     )
+    if (written := ws.get("interpretation")) is not None:
+        # the reading the result package carries, checked against the same shape
+        reading = Interpretation.model_validate(written).model_dump(mode="json")
+        bundle = bundle.model_copy(update={"interpretation": reading})
     if ws.get("blind_end"):
         return bundle.model_copy(
             update={"ended_blind": True, "next_step": NextStepKind.revise_plan}

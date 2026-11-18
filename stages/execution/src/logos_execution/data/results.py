@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 from logos_analysis.freedman_lane import freedman_lane
 from logos_analysis.marginal import average_marginal_effect
+from logos_analysis.practical import practical_scale
 from logos_analysis.program import (
     ProgramRun,
     estimate_program,
@@ -193,6 +194,16 @@ def _unmeasured_confounding_of(analysis: Analysis, family: AnalysisFamily) -> di
         return {"linear": gap, "without": gap}
 
 
+def _practical_scale_of(analysis: Analysis, found: Estimate) -> dict[str, Any] | None:
+    """The estimate of a numeric exposure over the quartile range and one standard deviation of the
+    exposure as plain JSON; None when the estimate is no slope per unit. It is the estimate
+    rescaled, sealed with it. A computation that raises is a gap there, never a failed program."""
+    try:
+        return rounded(practical_scale(analysis, found))
+    except Exception as error:  # noqa: BLE001 - a failed rescaling is a recorded gap
+        return {"gap": f"the practical scale raised {type(error).__name__}"}
+
+
 def freedman_lane_body(
     program: IndexedExperiment,
     card: DataCard,
@@ -263,7 +274,9 @@ def program_result(
     ``permutation_units`` names the unit column and the units. The regression families then
     cluster their standard errors by that unit; ``se_method`` names how the standard errors of the
     estimate were computed. A main program also carries ``unmeasured_confounding``, the numbers of
-    its sensitivity to an unmeasured confounder that need the rows. ``merge_rare_below`` is the
+    its sensitivity to an unmeasured confounder that need the rows, and, for a slope per unit of a
+    numeric exposure, ``practical_scale``, the same estimate over the quartile range and one
+    standard deviation of the exposure. ``merge_rare_below`` is the
     threshold of the plan's separation branch; ``separation_merged`` names the covariates it
     merged and is absent when none. A comparison design (``kind`` fork) runs no permutation test
     and says so under ``permutation_not_run``."""
@@ -338,6 +351,8 @@ def program_result(
                 margin = marginal_effect_of(analysis)
                 if margin is not None:
                     result["marginal_effect"] = margin
+            if kind == "main" and (scale := _practical_scale_of(analysis, found)) is not None:
+                result["practical_scale"] = scale
             if kind == "main":
                 result["unmeasured_confounding"] = _unmeasured_confounding_of(
                     analysis, AnalysisFamily(result["fallback"] or program.family)
