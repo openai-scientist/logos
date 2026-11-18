@@ -543,7 +543,9 @@ def analysed_frame(
         kept = kept.loc[_in_population(kept, [rule]).to_numpy()]
     names = list(dict.fromkeys([*program["outcome"], *program["exposure"], *program["covariates"]]))
     transforms = program.get("transforms") or []
-    produced = {t["into"] for t in transforms if t.get("into")}
+    # a transform that writes a column of the table in place (an ordered scale read as numbers)
+    # reads that column first: only a name the release does not describe is made by a transform
+    produced = {t["into"] for t in transforms if t.get("into")} - set(release.kind)
     needed = {n for n in names if n not in produced} | {
         n for t in transforms for n in t["variables"] if n not in produced
     }
