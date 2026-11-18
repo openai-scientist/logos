@@ -101,6 +101,9 @@ UNSETTLED_REPLY = (
     "tell me what you need from me."
 )
 #: The reports of a stage the driver saves beside the hand-off objects, by file name.
+#: The pipeline that ends in a manuscript, and the one that ends when execution is accepted.
+FULL_PIPELINE = "dataset_first"
+RESEARCH_PIPELINE = "research"
 REPORT_FILES = frozenset(
     {"results.md", "student_report.md", "story.json", "records.json", "review_findings.json"}
 )
@@ -218,8 +221,10 @@ class Platform:
         domains: list[str],
         validation_version_id: str | None = None,
         mode: str = "light",
+        pipeline: str = FULL_PIPELINE,
     ) -> dict[str, Any]:
         body = {
+            "pipeline": pipeline,
             "problem": problem,
             "intent": INTENT,
             "dataset_version_id": version_id,
@@ -440,6 +445,8 @@ class Config:
     margins: dict[str, str] | None = None
     #: The interaction mode of the run: ``auto`` lets the Platform route signals into loops.
     mode: str = "light"
+    #: The pipeline of the run: the one that ends at execution when the proof ends there.
+    pipeline: str = FULL_PIPELINE
 
 
 @dataclass
@@ -781,9 +788,15 @@ def start(
             record.project_id, f"e2e-{validation_path.stem}-{tag}-validation", validation_path
         )
     run = platform.start_run(
-        record.project_id, version_id, config.problem, config.domains, validation_id, config.mode
+        record.project_id,
+        version_id,
+        config.problem,
+        config.domains,
+        validation_id,
+        config.mode,
+        config.pipeline,
     )
-    if run.get("pipeline_key") != "dataset_first":
+    if run.get("pipeline_key") != config.pipeline:
         raise PlatformError(0, "WRONG_PIPELINE", f"the run uses {run.get('pipeline_key')!r}")
     record.run_id = run["id"]
     print(f"run {record.run_id} started in project {record.project_id}")
@@ -924,6 +937,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         timing=dict(item.split("=", 1) for item in args.timing) or None,
         margins=dict(item.split("=", 1) for item in args.margin) or None,
         mode=args.mode,
+        pipeline=RESEARCH_PIPELINE if args.last_stage == "execution" else FULL_PIPELINE,
     )
     record = Record()
     platform = Platform(args.url, args.origin)
