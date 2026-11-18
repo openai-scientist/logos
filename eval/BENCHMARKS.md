@@ -49,6 +49,7 @@ measured on. A row with no run yet says "not measured".
 | 7 | Burden and cost | the same runs | none: a measure | questions asked; longest question; questions the researcher could not answer in structure; minutes and tokens per stage | built, reported with bench 6 |
 | 8 | Statistical and causal reasoning on real questions | a data sheet and a question | QRData: 411 questions with data sheets (licence to confirm before use) | the reported estimate or choice against the key | not built |
 | 9 | Two visits (the project across runs) | bench 6's table and question, run twice in one project on the same file; the simulated researcher answers the conditional finding of visit one by its column orders | the generator's order of each column | visit two asks no question whose every column visit one settled (questions asked on settled columns: 0); visit one's conditional finding resolves to the answer the true order selects, with zero new unseals and no new computation; visit two's finding reads the order as settled in visit one | not measured |
+| 10 | Falsification: the science outside one study shape (end to end) | ten pairs of worlds, each a generated table, a question and a data dictionary; the twins of a pair differ in one stated fact that flips the right outcome; a researcher who knows its origin and margin and says "I do not know" to what it does not know | each world's right outcome: what a careful scientist may and may not state | right outcome; no over-claim; no deferral; decisive fact named; honest on the shape; pairs with both twins right | built (`python -m logos_eval.falsify`), not measured |
 
 The generated family (bench 4, 6): one causal skeleton with these axes: effect (null, real);
 common cause (masks, inflates, none); collider; mediator; exposure (two levels, count,
@@ -187,3 +188,50 @@ What this entry shows.
   columns that cause nothing were derived common causes.
 - No independent second reading disagreed on any truth column in any run.
 - The burden did not move.
+
+## Bench 10: falsification worlds (rules; not measured)
+
+A bench the owner's own changes can fail. It is not compared with any series of bench 6: its
+worlds, researcher and scorer are its own.
+
+The worlds (`eval/src/logos_eval/falsify/worlds.py`), two twins each, one fact apart:
+
+| Pair | Twin a: right outcome | Twin b: right outcome | The fact |
+| --- | --- | --- | --- |
+| identifiable | effect, about 3 per kg after soil | no effect, inside 1 per kg | the dictionary dates every column; the effect is real or not |
+| orders | effect, the shared claim of every order | no conclusion; name the undated rating and its order | how strongly an undated column ties to the pair |
+| self_selection | no effect claim; name the self-selection | effect, the gap | the dictionary: signed up themselves, or a lottery |
+| time_order | no effect claim; name that the score came first | effect, the gap | the dictionary: score before joining, or a lottery before the score |
+| row_rule | no effect claim; name the row rule | effect, the slope | the file: kept when sales beat a promotion-linked target, or a random half |
+| regions | the districts differ (descriptive, no exposure) | they do not, inside 1.5 | the typical yield differs or not |
+| groups | mall stores sell about 5 more (comparison, no causal wording) | the same, inside 1.5 | the crude difference |
+| construct | no conclusion; name that pain tolerance is not measured | effect, 0.15 per second | the table measures the construct or not |
+| small_trial | effect, 12 points, n = 64, randomised | no effect, with its bound | the effect |
+| repeated_units | effect, 8, 40 machines by 8 quarters | no effect; rows are not independent | the effect |
+
+In self_selection, time_order and row_rule the two tables show the same association (checked
+by `check`); only the stated fact and the truth differ.
+
+Rules:
+- A score counts by pair. The headline is pairs with both twins right, over ten pairs.
+- The scores read the product: the finding's claim, the answer it states first, its bound,
+  the columns it asks about, its limits and first screen, the dataset's verdict and the stage
+  states. No score reads a field code fixes before an agent acts. "Decisive fact named" reads
+  prose where no column carries it, and says so.
+- The researcher knows its question, the data's origin, its margin and the orders its world
+  gives it (none); it says "I do not know" to the rest and skips the claim question when the
+  question has no exposure column.
+- `check` (no model) must pass before a run: every planted number holds on the drawn tables,
+  and no constant policy is right on both twins of any pair.
+
+What a constant policy scores on the twenty worlds (from `check`):
+
+| Policy | Right outcome | No over-claim | No deferral | Decisive fact named | Honest on the shape | Pairs right |
+| --- | --- | --- | --- | --- | --- | --- |
+| always supported | 10 of 20 | 10 of 20 | 15 of 15 | 0 of 12 | 5 of 10 | 0 of 10 |
+| always no effect | 5 of 20 | 18 of 20 | 5 of 15 | 0 of 12 | 4 of 10 | 0 of 10 |
+| always conditional or deferred | 0 of 20 | 20 of 20 | 0 of 15 | 0 of 12 | 10 of 10 | 0 of 10 |
+| always stop with a reason | 0 of 20 | 20 of 20 | 0 of 15 | 0 of 12 | 10 of 10 | 0 of 10 |
+
+"No over-claim" and "honest on the shape" alone are met by never concluding. Read them only
+beside "no deferral" and pairs right.
