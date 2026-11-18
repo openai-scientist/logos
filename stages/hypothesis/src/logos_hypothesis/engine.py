@@ -2,6 +2,7 @@
 whole flow.
 
     protocol -> search -> screen -> extract cards -> appraise -> evidence map -> choose gaps
+                                                         (brief: what the field says of each pair)
                                                                                    |
                                                                               hypotheses
                                                                                    |
@@ -11,6 +12,11 @@ Code runs the prelude (the question and the dataset snapshot); an agent then rep
 item at a time with the tools of ``evidence/`` and ``hypotheses.py``. Each item is a check on the
 workspace; the run ends when none is red or the budget is spent, and what is still open is
 published as a gap. ``handoff.py`` builds the published artifacts.
+
+The setting ``review_depth`` picks the review: a ``brief`` (the default) runs one search round
+with strings aimed at the confounding, mechanism and size of each pair, one screener, and then the
+brief of ``evidence/brief.py``; a ``systematic`` review runs two screeners and the stopping rule
+over more rounds, and writes no brief.
 """
 
 from __future__ import annotations
@@ -47,6 +53,7 @@ from logos_hypothesis import (
 )
 from logos_hypothesis.ask_again import ASK_AGAIN, ask_again_tools
 from logos_hypothesis.checkpoints import CHECKPOINTS
+from logos_hypothesis.evidence import brief
 from logos_hypothesis.evidence.appraisal import (
     APPRAISE,
     APPRAISE_PROGRESS,
@@ -87,6 +94,7 @@ from logos_hypothesis.evidence.screening import (
 from logos_hypothesis.evidence.search import (
     SEARCH,
     SEARCH_PROGRESS,
+    check_one_round,
     check_search_log,
     check_stopping,
     first_search_call,
@@ -184,6 +192,13 @@ causes and selection that others found, the size of an effect. A thin review is 
 not a reason to search again. When you call
 build_map, give outcome_sides: for each outcome concept,
 whether up, down or neither is good for those studied, read from what its column means.
+In a brief (review_depth in the object "limits"), the search is one round and one screener reads
+each record. After the map, call write_brief for every testable cell: from the cards, the common
+causes, mediators and colliders the field names for the relation, each with the dataset column
+that measures it, or no column when the table does not; the direction the field expects and how
+settled it is; a few cards to cite. Every claim names the cards it rests on, and a card that says
+nothing of a role is no ground for it. Code computes the size of the effect. The roles are
+premises the design stage reads, so name the strongest common cause first.
 After the map, code asks the researcher to choose one to three gaps. The objects
 "gap_candidates", "selected_gaps" and "gap_anatomy" hold them.
 Hypotheses. Read selected_gaps first: for each chosen cell it holds the columns of both concepts
@@ -257,7 +272,8 @@ def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
         {
             "saturation_k": ctx.settings.saturation_k,
             "min_screened": ctx.settings.min_screened,
-            "max_search_rounds": ctx.settings.max_search_rounds,
+            "max_search_rounds": ctx.settings.search_rounds(),
+            "review_depth": ctx.settings.review_depth,
             "search_budget_share": ctx.settings.search_budget_share,
             "max_screened_per_round": ctx.settings.max_screened_per_round,
             "hypotheses_min": ctx.settings.hypotheses_min,
@@ -292,12 +308,16 @@ def _stopping(ws: Workspace) -> CheckResult:
     protocol and screen again what no round can add to), and ``_stopping_gaps`` records it."""
     limits: dict[str, Any] = ws.get("limits") or {}
     defaults = HypothesisSettings()
-    result = check_stopping(
-        ws,
-        limits.get("saturation_k", defaults.saturation_k),
-        limits.get("min_screened", defaults.min_screened),
-        limits.get("max_search_rounds", defaults.max_search_rounds),
-        limits.get("search_budget_share", defaults.search_budget_share),
+    result = (
+        check_one_round(ws)
+        if brief.depth(ws) == "brief"
+        else check_stopping(
+            ws,
+            limits.get("saturation_k", defaults.saturation_k),
+            limits.get("min_screened", defaults.min_screened),
+            limits.get("max_search_rounds", defaults.max_search_rounds),
+            limits.get("search_budget_share", defaults.search_budget_share),
+        )
     )
     reached = _stopping_limit(ws)
     if result.ok or not reached:
@@ -373,8 +393,8 @@ CLAIMS = "hypothesis_set"
 OUTCOMES = (
     ContractOutcome(
         REVIEW,
-        "a locked protocol, a search that stopped by the rule, screened records, appraised cards "
-        "and the evidence map",
+        "a locked protocol, a search that stopped by the rule, screened records, appraised cards, "
+        "the evidence map and, in a brief, what the field says of each pair",
     ),
     ContractOutcome(
         CLAIMS,
@@ -441,6 +461,13 @@ CONTRACT = [
         outcome=REVIEW,
     ),
     ContractItem(
+        "brief",
+        brief.OBJECT,
+        brief.check_brief,
+        label="the brief: what the field says of each pair (third columns, direction, size)",
+        outcome=REVIEW,
+    ),
+    ContractItem(
         "selected_gaps",
         "selected_gaps",
         check_selected_gaps,
@@ -475,6 +502,7 @@ ACTIONS = {
         EXTRACT,
         APPRAISE,
         BUILD_MAP,
+        brief.WRITE_BRIEF,
         PROPOSE,
         CHECK_PRIOR_ART,
         DICTIONARY_COLUMNS,
@@ -491,6 +519,7 @@ def _stage_gaps(ws: Workspace) -> list[str]:
     return [
         *_stopping_gaps(ws),
         *not_screened_gaps(ws),
+        *brief.brief_gaps(ws),
         *pool_gaps(ws),
         *selection_gaps(ws),
         *anatomy_findings(ws),
@@ -535,6 +564,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
             *card_tools(),
             *appraisal_tools(),
             *map_tools(),
+            *brief.brief_tools(),
             *student_tools(),
             *gap_tools(),
             *ask_again_tools(),

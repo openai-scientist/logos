@@ -6,9 +6,10 @@ Cochrane rapid-review guidance asks for dual screening when a search yields a fe
 records); in a larger review it decides every fifth record, and every other record of the call
 when kappa is below the target of the settings. When the two disagree a third screener settles it.
 Code computes Cohen's kappa over the pairs and publishes it with the target and the 2x2 counts, so
-the reader sees how far the screeners agreed. A record with no abstract is looked up by DOI in the
-other sources; one still without an abstract is read on its title alone, is never included, and is
-kept as not read in full.
+the reader sees how far the screeners agreed. A brief (``review_depth``) has the first screener
+alone, so it measures no agreement and its published method says so. A record with no abstract is
+looked up by DOI in the other sources; one still without an abstract is read on its title alone,
+is never included, and is kept as not read in full.
 
 Code picks the records a search round screens: at most ``max_screened_per_round``, taken in turn
 from the queries, each in its sources' rank order, so every exposure x outcome pair gets its top
@@ -445,11 +446,17 @@ async def _screen(
     target = ctx.settings.screening_kappa_target
     limit = ctx.settings.screening_dual_limit
     share = ctx.settings.search_budget_share
+    single = ctx.settings.review_depth == "brief"
     ws.put("screening_kappa_target", target, Actor.code)
     ws.put("screening_dual_limit", limit, Actor.code)
+    ws.put("screening_screeners", 1 if single else 2, Actor.code)
     # A small review has every record screened twice; a large one every fifth, picked by position,
-    # so the share is exact and no hash decides it.
-    checked = {r.record_id for r in (judged if len(records) <= limit else judged[::DUAL_EVERY])}
+    # so the share is exact and no hash decides it. A brief has one screener.
+    checked = (
+        set()
+        if single
+        else {r.record_id for r in (judged if len(records) <= limit else judged[::DUAL_EVERY])}
+    )
     redone = {r.record_id for r in todo}
     position = {r.record_id: n for n, r in enumerate(todo)}
     kept = [s for s in screened if s.record_id not in redone]
@@ -513,7 +520,7 @@ async def _screen(
             return got
         for d in got:
             decisions[d.record_id] = [d]
-        if stem != "screen-first":
+        if stem != "screen-first" or single:
             return None
         failure = await second_screen(
             [r for r in batch if r.record_id in checked], f"screen-second-{n}"
@@ -629,7 +636,7 @@ async def _screen(
         "third_screener": sum(1 for s in added if len(s.decisions) == 3),
         "kappa": kappa,
         "kappa_target": target,
-        "dual_screened_all": escalated or len(records) <= limit,
+        "dual_screened_all": not single and (escalated or len(records) <= limit),
         "not_screened_beyond_round_cap": sum(
             1 for r in left.values() if r is NotScreenedReason.round_cap
         ),
@@ -712,7 +719,9 @@ def check_screening(ws: Workspace) -> CheckResult:
     read = [s for s in screenings if not s.title_only and s.reason is not ExclusionReason.retracted]
     single = [s.record_id for s in read if len(s.decisions) < 2]
     limit = ws.get("screening_dual_limit") or 0
-    if len(records) <= limit:
+    if ws.get("screening_screeners") == 1:
+        pass  # a brief: one screener decides each record, and the published method says so
+    elif len(records) <= limit:
         if single:
             return CheckResult(
                 False,

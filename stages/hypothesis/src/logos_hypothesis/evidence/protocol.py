@@ -1,7 +1,10 @@
 """The review protocol: the question, the criteria and the search strings.
 
 The agent names the concepts (a label and up to two other terms each); code composes the search
-strings from them: every exposure term with every outcome term of each cell, in a fixed order.
+strings from them: every exposure term with every outcome term of each cell, in a fixed order. A
+brief adds, for each cell, the shortest term of each concept with each of ``AIMS`` (the confounding,
+the mechanism and the size of the effect), so its one round finds what the design needs of the
+pair.
 
 Each edit is a new version. Locking is the acceptance of the protocol; search and screening read
 only a locked version. An edit after screening is an amendment, and every version stays in the
@@ -89,6 +92,44 @@ def compose_queries(
     return queries
 
 
+#: What a brief asks of each pair besides the pair itself: what the field holds as common causes,
+#: mediators and colliders, how the exposure acts, and the size of the effect, which a review of
+#: many studies reports.
+AIMS = ("confounding", "mechanism", "meta-analysis")
+
+
+def _shortest(concept: Concept) -> str:
+    """The term of a concept with the fewest words, the first on a tie: a label that describes the
+    column ("Tutoring received (approximate measure of weekly tutoring amount)") finds little, and
+    two runs that word the label differently often share a short term."""
+    return min(_terms(concept), key=lambda term: len(term.split()))
+
+
+def aimed(exposure: Concept, outcome: Concept) -> list[str]:
+    """The strings a brief adds for one cell: the shortest term of each concept with each aim, in
+    a fixed order."""
+    pair = f"{_shortest(exposure)} {_shortest(outcome)}"
+    return [f"{pair} {aim}" for aim in AIMS]
+
+
+def brief_queries(
+    exposures: list[Concept], outcomes: list[Concept], with_dataset: bool
+) -> list[str]:
+    """The search strings of a brief: those of ``compose_queries``, then for each cell the strings
+    aimed at its confounding, mechanism and size. The same concepts give the same list."""
+    cells = cells_to_search(exposures, outcomes, with_dataset) or cells_to_search(
+        exposures, outcomes, False
+    )
+    queries = compose_queries(exposures, outcomes, with_dataset)
+    seen = {q.lower() for q in queries}
+    for exposure, outcome in cells:
+        for query in aimed(exposure, outcome):
+            if query.lower() not in seen:
+                seen.add(query.lower())
+                queries.append(query)
+    return queries
+
+
 def query_cells(protocols: list[dict[str, Any]]) -> dict[str, list[tuple[str, str]]]:
     """The cells each search string was composed for, over every protocol version: the string
     in lower case -> the (exposure key, outcome key) pairs, in the order of the versions and their
@@ -100,11 +141,11 @@ def query_cells(protocols: list[dict[str, Any]]) -> dict[str, list[tuple[str, st
         for exposure in exposures:
             for outcome in outcomes:
                 cell = (exposure.key, outcome.key)
-                for e_term in _terms(exposure):
-                    for o_term in _terms(outcome):
-                        found = cells.setdefault(f"{e_term} {o_term}".lower(), [])
-                        if cell not in found:
-                            found.append(cell)
+                strings = [f"{e} {o}" for e in _terms(exposure) for o in _terms(outcome)]
+                for query in [*strings, *aimed(exposure, outcome)]:
+                    found = cells.setdefault(query.lower(), [])
+                    if cell not in found:
+                        found.append(cell)
     return cells
 
 
@@ -291,7 +332,8 @@ def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
     if reason:
         return {"error": reason}
     version = (previous["version"] if previous else 0) + 1
-    queries = compose_queries(args.exposures, args.outcomes, ws.get("snapshot") is not None)
+    compose = brief_queries if ctx.settings.review_depth == "brief" else compose_queries
+    queries = compose(args.exposures, args.outcomes, ws.get("snapshot") is not None)
     protocol = Protocol(**dict(args), search_strings=queries, version=version, locked=False)
     ws.put("protocol", protocol.model_dump(mode="json"), Actor.agent)
     result: dict[str, Any] = {

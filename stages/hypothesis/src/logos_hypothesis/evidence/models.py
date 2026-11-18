@@ -229,6 +229,22 @@ class RoundCoverage(Coverage):
     cells: list[CellCoverage] = Field(default_factory=list)
 
 
+class ReviewMethod(_Record):
+    """How deep the review went: the setting, the screeners per record, the rounds, the sources
+    and, in plain sentences, what it did not do."""
+
+    depth: Literal["brief", "systematic"]
+    #: Screeners who decide a record with an abstract: one in a brief; two in a systematic review
+    #: (on every record or a share of them, as ``screening_dual_limit`` sets).
+    screeners: int = Field(ge=1)
+    rounds_allowed: int = Field(ge=1)
+    rounds_run: int = Field(ge=0)
+    sources_asked: list[str] = Field(default_factory=list)
+    #: Each source that failed for at least one query, with its last error.
+    sources_failed: dict[str, str] = Field(default_factory=dict)
+    not_done: list[str] = Field(default_factory=list)
+
+
 class Prisma(_Record):
     """The PRISMA 2020 flow; ``check_prisma`` proves the counts add up."""
 
@@ -256,6 +272,9 @@ class Prisma(_Record):
     coverage: list[RoundCoverage] = Field(
         default_factory=list, exclude_if=lambda rounds: not rounds
     )
+    #: How the review was run and what it did not do; set in the published base, left out in the
+    #: workspace.
+    method: ReviewMethod | None = Field(None, exclude_if=lambda method: method is None)
 
 
 # -- screening ------------------------------------------------------------------------------------

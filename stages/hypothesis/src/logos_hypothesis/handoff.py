@@ -33,9 +33,10 @@ from logos_contract.handoff_decisions import DIRECTION, GAP, MECHANISM, Decision
 from logos_engine.harness import Workspace
 
 from logos_hypothesis import exposure_listing, gaps, ledger
+from logos_hypothesis.evidence import brief
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
-from logos_hypothesis.evidence.models import Card, EvidenceMap, Protocol, Record
+from logos_hypothesis.evidence.models import Card, EvidenceMap, Protocol, Record, ReviewMethod
 from logos_hypothesis.evidence.screening import agreement_restrictions
 from logos_hypothesis.evidence.search import (
     RATE_LIMIT,
@@ -447,7 +448,9 @@ def build_literature_base(ws: Workspace) -> LiteratureBase:
             screening,
             ws.get("not_screened") or [],
             ws.versions("protocol"),
-        ).model_dump(mode="json"),
+        )
+        .model_copy(update={"method": review_method(ws)})
+        .model_dump(mode="json"),
         screening=screening,
         screening_agreement=ws.get("kappa"),
         evidence_cards=cards,
@@ -456,7 +459,43 @@ def build_literature_base(ws: Workspace) -> LiteratureBase:
         bibtex=_bibtex(cited),
         references=references_of(cited, cards),
         chosen_gaps=chosen_gaps_of(ws),
-        decisions=[r for r in ledger.held(ws) if r.kind == GAP],
+        decisions=[r for r in ledger.held(ws) if r.kind == GAP or r.id in brief.records_of(ws)],
+        brief=ws.get(brief.OBJECT) or [],
+    )
+
+
+def review_method(ws: Workspace) -> ReviewMethod:
+    """How the review was run and, in plain sentences, what it did not do."""
+    depth = brief.depth(ws)
+    log = ws.get("search_log") or []
+    limits = ws.get("limits") or {}
+    screeners = int(ws.get("screening_screeners") or (1 if depth == "brief" else 2))
+    failed = {
+        source: next(e["error"] for e in reversed(log) if e["source"] == source and e["error"])
+        for source in failed_sources(log)
+    }
+    rounds = int(limits.get("max_search_rounds") or 1)
+    not_done = [
+        f"{source} did not answer every query ({error}), so what it holds is missing"
+        for source, error in sorted(failed.items())
+    ]
+    if screeners == 1:
+        not_done.append(
+            "one screener decided each record: no second screener, so no agreement between "
+            "screeners was measured"
+        )
+    if depth == "brief":
+        not_done.append(
+            f"{rounds} search round: the review did not search until a round found nothing new"
+        )
+    return ReviewMethod(
+        depth=depth,  # type: ignore[arg-type]
+        screeners=screeners,
+        rounds_allowed=rounds,
+        rounds_run=max((e["round"] for e in log), default=0),
+        sources_asked=sorted({e["source"] for e in log}),
+        sources_failed=failed,
+        not_done=not_done,
     )
 
 

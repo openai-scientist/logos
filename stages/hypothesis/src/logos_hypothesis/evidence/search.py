@@ -338,6 +338,22 @@ def check_stopping(
     )
 
 
+def check_one_round(ws: Workspace) -> CheckResult:
+    """The search of a brief: one round that a source answered, with its records screened or
+    counted as not screened. A brief does not search for saturation; the published method says
+    so."""
+    log = ws.get("search_log") or []
+    if not log:
+        return CheckResult(False, "no search round has run yet")
+    if all(entry.get("error") for entry in log):
+        return CheckResult(False, "no source answered the round, so the search found nothing")
+    done = {s["record_id"] for s in ws.get("screening") or []}
+    done |= {n["record_id"] for n in ws.get("not_screened") or []}
+    if any(r["record_id"] not in done for r in ws.get("records") or []):
+        return CheckResult(False, "screen the records of the round first")
+    return CheckResult(True)
+
+
 def refuse_early_give_up(
     ws: Workspace, max_rounds: int | None, budget_share: float | None = None
 ) -> str:
@@ -526,8 +542,14 @@ def _run_search(
                 "that repeats strings finds nothing new. Write a protocol version with a new term "
                 "for a concept of the evidence map, lock it, then search with it"
             }
-        cap = ctx.settings.max_search_rounds
-        if round_number > cap:
+        cap = ctx.settings.search_rounds()
+        # A brief asks a source again once for the queries it failed for a reason asking again
+        # can mend: that round finds no new string, it fills the hole of the first.
+        mendable = failed_sources(log, rate_limited=False)
+        retry = ctx.settings.review_depth == "brief" and all(
+            q in mendable.get(s, []) for q, named in asked.items() for s in named
+        )
+        if round_number > cap + (1 if retry else 0):
             return {
                 "error": f"the search has run its limit of {cap} rounds; code records the "
                 "stopping item as a gap of the review, so go on with the records you have"

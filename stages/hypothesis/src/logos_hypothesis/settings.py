@@ -32,6 +32,14 @@ class HypothesisSettings(BaseModel):
     openalex_email: str = ""
 
     # -- rapid review
+    #: How deep the literature review goes. ``brief`` answers what the design needs of each pair
+    #: of the question: one search round whose strings also ask for the confounding, the mechanism
+    #: and the size of the effect, one screener, then a brief whose claims each rest on a card.
+    #: ``systematic`` is the full rapid review: two screeners with their agreement, the stopping
+    #: rule over up to ``max_search_rounds`` rounds and no brief. Both appraise every card, since
+    #: the evidence map grades its cells from the appraisals, and both state in the PRISMA flow
+    #: what they did not do.
+    review_depth: Literal["brief", "systematic"] = "brief"
     #: The search stops when its last round added fewer than this many eligible papers.
     saturation_k: int = Field(2, ge=1)
     #: The search does not stop before this many records are screened.
@@ -41,6 +49,11 @@ class HypothesisSettings(BaseModel):
     #: round cost minutes and changed no hypothesis, and a review that did not reach saturation
     #: says so. A study that needs a fuller review raises it.
     max_search_rounds: int = Field(2, ge=1)
+
+    def search_rounds(self) -> int:
+        """The rounds the review may run: one for a brief."""
+        return 1 if self.review_depth == "brief" else self.max_search_rounds
+
     #: A search round after the first starts only while the stage has spent at most this share of
     #: its token cap, and screening, the first round's too, starts no new batch past it: what is
     #: screened stays and the other records are counted as not screened. The cards, the map and

@@ -36,7 +36,7 @@ from logos_hypothesis import (
     snapshot_view,
     time_order,
 )
-from logos_hypothesis.evidence import rivals, stakes
+from logos_hypothesis.evidence import brief, rivals, stakes
 from logos_hypothesis.evidence.claim_support import (
     all_refuted,
     cited_effects,
@@ -988,6 +988,13 @@ def _draft(
         supported_effects(support),
         list(args.variables.exposure),
     )
+    # In a brief, the size the field reports for the pair stands when the cited cards give none:
+    # its cards join the evidence trail, so the design reads the cards the margin comes from.
+    sized = None
+    if prior_range is None:
+        sized = prior_range = brief.size_range(
+            ws, args.exposure, args.outcome, list(args.variables.exposure) or None
+        )
     sesoi = sesoi_suggestion(prior_range)
     stored: dict[str, Any] = {
         "id": f"H{len(found) + 1}",
@@ -1034,7 +1041,17 @@ def _draft(
             {
                 "cell": {"exposure": args.exposure, "outcome": args.outcome},
                 "card_ids": list(args.card_ids),
-            }
+            },
+            *(
+                [
+                    {
+                        "cell": {"exposure": args.exposure, "outcome": args.outcome},
+                        "card_ids": sized["card_ids"],
+                    }
+                ]
+                if sized
+                else []
+            ),
         ],
         "prior_art": None,
         **({"exploration": trace} if trace is not None else {}),

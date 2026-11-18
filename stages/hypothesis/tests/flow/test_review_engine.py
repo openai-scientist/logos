@@ -467,7 +467,7 @@ async def start(
     tmp_path: Path, settings: dict[str, Any] | None = None, model: ScriptedReview | None = None
 ) -> tuple[EngineHarness, ScriptedReview]:
     """The harness of a run; ``settings`` are added to the fixture's and ``model`` stands in for
-    the scripted one."""
+    the scripted one. The fixture is a systematic review unless ``settings`` asks for a brief."""
     model = model or ScriptedReview()
     kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
     h = EngineHarness(
@@ -475,7 +475,12 @@ async def start(
         tmp_path / "runs",
         client_factory=lambda role, _config, _usage, _settings: model,
         # The fixture search finds a handful of papers, fewer than the deployed floor.
-        settings={"literature_inter_query_delay_sec": 0, "min_screened": 1, **(settings or {})},
+        settings={
+            "literature_inter_query_delay_sec": 0,
+            "min_screened": 1,
+            "review_depth": "systematic",
+            **(settings or {}),
+        },
     )
     return await h.start(), model
 
@@ -600,6 +605,8 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
         meta = files["hypotheses.json"][0]
         assert meta.metadata["gaps"] == []
         states = last_states(h)
+        # a systematic review writes no brief; every other item is green
+        assert states.pop("brief") == "not_applicable"
         assert set(states.values()) == {"green"} and len(states) == 10
         assert_review(files)
         story = StageStory.model_validate(files["story.json"][1])
@@ -697,6 +704,145 @@ async def test_the_set_carries_the_snapshots_decisions_with_its_own_premises(tmp
         assert (named[column]["reason"], named[column]["status"]) == (held.reason, held.status)
 
 
+def brief_of(exposure: str, outcome: str, third: list[dict[str, Any]], direction: dict[str, Any]):
+    return {
+        "exposure": exposure,
+        "outcome": outcome,
+        "third_variables": third,
+        "direction": direction,
+        "citable": direction["card_ids"],
+    }
+
+
+def third(concept: str, column: str | None, title: str) -> dict[str, Any]:
+    return {
+        "concept": concept,
+        "role": "common_cause",
+        "column": column,
+        "card_ids": [card_id(title)],
+        "reason": f"{concept} drives both the work setting and the outcome",
+    }
+
+
+#: The brief of both cells: age (fixed before the exposure on the timeline), organisation size
+#: (fixed after it) and a rival no column measures for satisfaction, whose cards disagree; none
+#: for pay, whose cards agree.
+BRIEF = {
+    "pairs": [
+        brief_of(
+            "remote",
+            "satisfaction",
+            [
+                third("age", "Age", TITLES[0]),
+                third("organisation size", "OrgSize", TITLES[1]),
+                third("personality", None, TITLES[0]),
+            ],
+            {
+                "expected": "> 0",
+                "settled": "mixed",
+                "card_ids": [card_id(TITLES[0]), card_id(TITLES[1])],
+                "reason": "one card reports more satisfaction, one less",
+            },
+        ),
+        brief_of(
+            "remote",
+            "pay",
+            [],
+            {
+                "expected": "> 0",
+                "settled": "settled",
+                "card_ids": [card_id(TITLES[2]), card_id(TITLES[5])],
+                "reason": "both cards report higher pay",
+            },
+        ),
+    ]
+}
+
+
+async def test_a_brief_publishes_its_premises_with_their_cards_and_states_what_it_did_not_do(
+    tmp_path, monkeypatch
+):
+    """The default depth: one round with strings aimed at each pair, one screener, and a brief.
+    Each role and direction is a record with its cards; a common cause the timeline places before
+    the exposure stands, the others and an unsettled direction are proposed. Code computes the size
+    only where the cards agree in sign. The base says what the brief did not do."""
+    with_timeline = assessed_snapshot()
+    with_timeline["timeline"] = {"tiers": ["before", "concurrent", "after"], "columns": {}}
+    with_timeline["decisions"] = [
+        tier("Age", "before", "agent"),
+        tier("RemoteWork", "concurrent", "agent"),
+        tier("OrgSize", "after", "agent"),
+        tier("JobSat", "after", "agent"),
+        tier("ConvertedCompYearly", "after", "agent"),
+    ]
+    monkeypatch.setitem(globals(), "assessed_snapshot", lambda: with_timeline)
+    monkeypatch.setitem(SCRIPT, "brief", [[("write_brief", BRIEF)]])
+    h, model = await start(tmp_path, {"review_depth": "brief"})
+    async with h:
+        await run_light(h)
+        files = uploaded(h)
+    states = last_states(h)
+    assert (states["brief"], states["stopping"], states["screening"]) == ("green",) * 3
+    base = LiteratureBase.model_validate(files["literature_base.json"][1])
+    # one round, with the strings aimed at the confounding, mechanism and size of each pair
+    assert {e["round"] for e in base.search_log} == {1}
+    queries = {e["query"] for e in base.search_log}
+    assert {f"Remote work Pay {aim}" for aim in ("confounding", "mechanism", "meta-analysis")} <= (
+        queries
+    )
+    # one screener: no second or third decision, and the method says so
+    assert (model.structured["second"], model.structured["third"]) == (0, 0)
+    assert all(len(s["decisions"]) == 1 for s in base.screening)
+    method = Prisma.model_validate(base.prisma_flow).method
+    assert method is not None
+    assert (method.depth, method.screeners, method.rounds_allowed, method.rounds_run) == (
+        "brief",
+        1,
+        1,
+        1,
+    )
+    assert method.sources_asked == ["openalex"] and method.sources_failed == {}
+    assert method.not_done
+    assert sorted(c["card_id"] for c in base.evidence_cards) == sorted(card_id(t) for t in INCLUDED)
+    # the records of the brief, with their cards
+    records = base.decisions
+
+    def held(kind: str, subject: str) -> tuple[Any, ...]:
+        found = in_force(records, kind, subject)
+        assert found is not None, (kind, subject)
+        return found.value, found.by, found.status, found.evidence_refs
+
+    cards = {t: f"card:{card_id(t)}" for t in TITLES}
+    roles = "covariate_role", "RemoteWork->JobSat:"
+    assert held(roles[0], roles[1] + "Age") == (
+        "common_cause",
+        "agent",
+        "standing",
+        [cards[TITLES[0]]],
+    )
+    assert held(roles[0], roles[1] + "OrgSize")[2] == "proposed"
+    assert held(roles[0], roles[1] + "personality")[2] == "proposed"
+    assert held("direction", "RemoteWork->JobSat")[:3] == ("> 0", "agent", "proposed")
+    assert held("direction", "RemoteWork->ConvertedCompYearly") == (
+        "> 0",
+        "agent",
+        "standing",
+        [cards[TITLES[2]], cards[TITLES[5]]],
+    )
+    # the size, computed by code: none where the cards disagree in sign, the smallest r where
+    # they agree
+    sizes = {(e["exposure"], e["outcome"]): e["effect_size"] for e in base.brief}
+    assert sizes[("remote", "satisfaction")]["margin"]["value"] is None
+    assert sizes[("remote", "satisfaction")]["margin"]["limitation"]
+    assert sizes[("remote", "pay")]["margin"]["value"] == 0.08
+    assert sizes[("remote", "pay")]["range"]["card_ids"] == sorted(
+        [card_id(TITLES[2]), card_id(TITLES[5])]
+    )
+    # the set carries the brief's records
+    selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
+    assert in_force(selected.decisions, roles[0], roles[1] + "Age").status == "standing"
+
+
 async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_path, monkeypatch):
     # the top gap alone is chosen: the first hypothesis sits on its cell, the second is a theory
     off_the_gap = {**H2, "basis": "theory", "mechanism": "Remote work widens the labour market."}
@@ -718,8 +864,11 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         assert any("handed over without a valid selection" in g for g in gaps)
         # it waits for the away researcher: one repair task, then no more
         assert last_states(h)["selected_set"] == "red"
-        assert {k: v for k, v in last_states(h).items() if k != "selected_set"} == {
-            k: "green" for k in last_states(h) if k != "selected_set"
+        # a systematic review writes no brief
+        assert last_states(h)["brief"] == "not_applicable"
+        other = ("selected_set", "brief")
+        assert {k: v for k, v in last_states(h).items() if k not in other} == {
+            k: "green" for k in last_states(h) if k not in other
         }
         assert_review(files)
         artifact = HypothesesArtifact.model_validate(files["hypotheses.json"][1])
@@ -908,6 +1057,7 @@ async def test_a_budget_stop_in_the_middle_of_screening_still_reaches_cards_and_
         settings={
             "literature_inter_query_delay_sec": 0,
             "min_screened": 1,
+            "review_depth": "systematic",
             "screening_batch": 2,
             "screening_concurrency": 1,
             "search_budget_share": 0.5,
@@ -962,6 +1112,7 @@ def budget_harness(tmp_path: Path, model: ScriptedReview) -> EngineHarness:
         settings={
             "literature_inter_query_delay_sec": 0,
             "min_screened": 1,
+            "review_depth": "systematic",
             "screening_batch": 2,
             "screening_concurrency": 1,
             "search_budget_share": 0.5,

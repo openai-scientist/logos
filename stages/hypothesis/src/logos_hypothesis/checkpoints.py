@@ -57,6 +57,16 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="Code counts the cards by topic and finds the gaps. It can be run again.",
         risk="A map built on few or weak cards can show a gap that is only a gap in your search.",
     ),
+    "hypothesis.write_brief": Checkpoint(
+        decides="Write what the studies say about each pair: the third factors that drive both, "
+        "the expected direction and the cards to cite.",
+        why="The table cannot tell which other columns cause both the exposure and the outcome. "
+        "The studies can, and the design stage reads this as its starting point.",
+        if_approved="Each factor and direction is recorded with the studies it rests on. Code "
+        "adds the size of the effect when a study reports one it can convert.",
+        risk="A factor read wrongly from a study can lead the design to adjust for the wrong "
+        "column. You can overrule each one.",
+    ),
     "hypothesis.dictionary_columns": Checkpoint(
         decides="List the columns of the data dictionary.",
         why="The names, types, time axes and roles of the columns guide which exposures and "
