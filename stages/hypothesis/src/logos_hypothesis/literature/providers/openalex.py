@@ -33,7 +33,7 @@ MAX_PER_REQUEST = 50
 LOOKUP_BATCH = 50
 _SELECT = (
     "id,title,authorships,publication_year,primary_location,"
-    "cited_by_count,doi,ids,abstract_inverted_index,type,publication_date,is_retracted"
+    "cited_by_count,doi,ids,abstract_inverted_index,type,publication_date,is_retracted,biblio"
 )
 
 
@@ -154,12 +154,15 @@ def parse_work(item: dict[str, Any]) -> Paper:
     title = re.sub(r"\s+", " ", str(item.get("title") or "")).strip()
     authors = tuple(
         Author(
-            name=str((a.get("author") or {}).get("display_name") or "Unknown"),
+            name=str((a.get("author") or {}).get("display_name")).strip(),
             affiliation=str(((a.get("institutions") or [{}])[0] or {}).get("display_name") or ""),
         )
         for a in item.get("authorships") or []
-        if isinstance(a, dict)
+        if isinstance(a, dict) and str((a.get("author") or {}).get("display_name") or "").strip()
     )
+    biblio = item.get("biblio") or {}
+    first_page, last_page = (str(biblio.get(k) or "").strip() for k in ("first_page", "last_page"))
+    pages = f"{first_page}-{last_page}" if first_page and last_page else first_page
     source_info = (item.get("primary_location") or {}).get("source") or {}
     venue = str(source_info.get("display_name") or "").strip()
     if venue and re.match(r"^[a-z]{2,}\.[A-Z]{2}$", venue):
@@ -188,6 +191,10 @@ def parse_work(item: dict[str, Any]) -> Paper:
         venue=venue,
         citation_count=int(item.get("cited_by_count") or 0),
         is_retracted=item.get("is_retracted") is True,
+        volume=str(biblio.get("volume") or "").strip(),
+        issue=str(biblio.get("issue") or "").strip(),
+        pages=pages,
+        pub_type=str(item.get("type") or "").strip(),
         doi=doi,
         arxiv_id=arxiv_id,
         url=url,

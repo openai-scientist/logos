@@ -156,6 +156,17 @@ class Record(_Record):
     #: Whether a source reports the work as retracted; code excludes such a record.
     is_retracted: bool = False
     found_in_round: int = Field(ge=1)
+    #: What the source's own record says about the work, kept so a reference can be written from
+    #: it. A field the source did not give stays empty, and an empty one is left out so a record
+    #: stored before these fields existed reads the same.
+    authors: list[str] = Field(default_factory=list, exclude_if=lambda names: not names)
+    venue: str = Field("", exclude_if=lambda text: not text)
+    volume: str = Field("", exclude_if=lambda text: not text)
+    issue: str = Field("", exclude_if=lambda text: not text)
+    pages: str = Field("", exclude_if=lambda text: not text)
+    #: The source's own publication type, as it words it (``journal-article``, ``preprint``).
+    type: str = Field("", exclude_if=lambda text: not text)
+    url: str = Field("", exclude_if=lambda text: not text)
 
 
 #: What the capture-recapture estimate assumes, printed with every estimate.
@@ -234,6 +245,12 @@ class Prisma(_Record):
     #: screened plus the not screened ones.
     not_screened: int = Field(0, ge=0)
     not_screened_by_reason: dict[NotScreenedReason, int] = Field(default_factory=dict)
+    #: Of the screened records, those that no source gave an abstract for, judged on the title
+    #: alone; left out when zero. Such a record is never included. One whose title fits the
+    #: criteria is excluded with the reason ``no_abstract`` (kept, not read in full), so
+    #: ``excluded_by_reason["no_abstract"]`` is a part of this count, not a second count of it;
+    #: the rest were excluded on their title for another reason.
+    title_only: int = Field(0, ge=0, exclude_if=lambda count: not count)
     #: The coverage of the search after each round; left out when empty, so a flow stored
     #: before the field existed reads the same.
     coverage: list[RoundCoverage] = Field(
@@ -308,6 +325,16 @@ class Effect(_Record):
     exposure_column: str | None = Field(None, exclude_if=lambda column: column is None)
     #: Which way of ``outcome_text`` is good for those studied.
     outcome_good: OutcomeGood | None = Field(None, exclude_if=lambda good: good is None)
+    #: The unit or scale of ``value`` as the abstract words it ("mm Hg", "per standard
+    #: deviation"); None when the abstract states none. Copied from the abstract.
+    unit: str | None = Field(None, exclude_if=lambda text: text is None)
+    #: The group this result is about when it is a part of the study's population ("girls",
+    #: "adults over 60"), copied from the abstract; None when it is the whole study.
+    result_population: str | None = Field(None, exclude_if=lambda text: text is None)
+    #: Whether ``value`` is on the same scale as the table's column of the exposure and the
+    #: column of the outcome, as the agent judged it from the units the task lists; None when
+    #: there is no value or the units give no ground. Nothing is converted or pooled.
+    same_scale_as_table: bool | None = Field(None, exclude_if=lambda flag: flag is None)
 
 
 _OPPOSITE: dict[str, Direction] = {"positive": "negative", "negative": "positive"}
@@ -447,7 +474,19 @@ class MapCell(_Record):
     pairs: list[ColumnPair] = Field(default_factory=list, exclude_if=lambda pairs: not pairs)
 
 
+#: What the direction counts of the map and its cells mean, printed with every map.
+DIRECTION_BASIS = (
+    "Each count is a number of cards. A card is read on the good side of its outcome: positive "
+    "means the outcome moves to its good side when the exposure rises or is present, negative "
+    "that it moves to its bad side, null no change, mixed that the card's effects disagree. "
+    "Where a fall of the outcome is good (falling_is_good), a fall of the outcome counts "
+    "positive; the direction of the effect as the study measured it is on the card."
+)
+
+
 class EvidenceMap(_Record):
+    #: How to read every ``directions`` count of the cells.
+    direction_basis: str = DIRECTION_BASIS
     cells: list[MapCell]
     #: What ``risk_of_bias`` in the cells is: a quick judgment from the abstract, not a tool.
     risk_of_bias_label: str = RISK_OF_BIAS_LABEL

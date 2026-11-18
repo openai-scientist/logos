@@ -62,12 +62,19 @@ SCREEN = ActionType(name="hypothesis.screen", group=ActionGroup.content_judgment
 SCREEN_PROGRESS = f"{ENGINE_KEY}.screen_progress"
 
 
-#: The reasons a screener may give. Code alone excludes a retracted record.
-REASONS = [reason.value for reason in ExclusionReason if reason is not ExclusionReason.retracted]
+#: The reasons a screener may give. Code alone excludes a retracted record, and code alone gives
+#: ``no_abstract``: to a record read on its title alone whose title fits.
+REASONS = [
+    reason.value
+    for reason in ExclusionReason
+    if reason not in (ExclusionReason.retracted, ExclusionReason.no_abstract)
+]
 
 _RULES = (
     "Answer with one decision for every record shown, and no other record: record_id, include "
-    "(true or false), score (0 to 1, your confidence in your own decision) and reason. When "
+    "(true or false), score (0 to 1, your confidence in your own decision) and reason. Apply "
+    "every criterion as written, the study design included: a design that the inclusion criteria "
+    "do not name does not meet them, and is excluded as wrong_design. When "
     "include is false, reason is required and is exactly one of: " + ", ".join(REASONS) + ". "
     "When include is true, reason must be null. Judge from the title, year and abstract only. A "
     "record whose abstract is empty is judged from its title alone: answer include true only when "
@@ -756,9 +763,17 @@ def agreement_restrictions(ws: Workspace) -> list[str]:
     unread = [s.record_id for s in screenings if s.title_only]
     if unread:
         titles = {r["record_id"]: r["title"] for r in ws.get("records") or []}
+        kept = [
+            s.record_id
+            for s in screenings
+            if s.title_only and s.reason is ExclusionReason.no_abstract
+        ]
         lines.append(
             f"No source gave an abstract for {len(unread)} records, so they were read on their "
-            "title alone, none was included and none counts toward the screened records: "
+            f"title alone and none was included: {len(kept)} of them have a title that fits the "
+            "criteria and are kept as not read in full (reason no_abstract), the other "
+            f"{len(unread) - len(kept)} were excluded on their title for another reason. None "
+            "counts toward the records read with an abstract: "
             + "; ".join(titles.get(i, i) for i in unread)
             + "."
         )

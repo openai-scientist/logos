@@ -6,6 +6,7 @@ open, and the run's gaps say what is missing."""
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any
 
 from logos_contract.artifacts.hypothesis import (
@@ -30,7 +31,7 @@ from logos_contract.handoff import (
 )
 from logos_engine.harness import Workspace
 
-from logos_hypothesis import exposure_listing
+from logos_hypothesis import exposure_listing, gaps
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
 from logos_hypothesis.evidence.models import Card, EvidenceMap, Protocol, Record
@@ -240,20 +241,118 @@ def build_evidence(ws: Workspace) -> EvidenceArtifact:
 # -- literature_base.json ---------------------------------------------------------------------
 
 
-def _bibtex(records: list[Record]) -> str:
-    def clean(value: object) -> str:
-        return re.sub(r"[{}]", "", str(value))
+#: The BibTeX entry type of a source's own publication type; no type, or one not listed, is a
+#: ``misc``: the type of a reference is never guessed.
+_BIBTEX_TYPES = {
+    "journal-article": "article",
+    "article": "article",
+    "journalarticle": "article",
+    "review": "article",
+    "proceedings-article": "inproceedings",
+    "conference": "inproceedings",
+    "book": "book",
+    "book-chapter": "incollection",
+    "booksection": "incollection",
+}
+#: The BibTeX field that holds the venue of each entry type.
+_VENUE_FIELDS = {"article": "journal", "inproceedings": "booktitle", "incollection": "booktitle"}
 
+
+def _clean(value: object) -> str:
+    return re.sub(r"[{}]", "", str(value))
+
+
+def _bibtex_author(name: str) -> str:
+    """One author as BibTeX reads it: a name that holds ``and`` or a comma is one name, braced."""
+    name = _clean(name).strip()
+    return f"{{{name}}}" if re.search(r"\band\b|,", name) else name
+
+
+def _bibtex(records: list[Record]) -> str:
+    """One entry per record, with every field the source's record gave and none it did not."""
     entries = []
     for record in records:
+        kind = _BIBTEX_TYPES.get(record.type.lower(), "misc")
         fields = [("title", record.title)]
+        if record.authors:
+            fields.append(("author", " and ".join(_bibtex_author(n) for n in record.authors)))
+        if record.venue:
+            fields.append((_VENUE_FIELDS.get(kind, "howpublished"), record.venue))
         if record.year:
             fields.append(("year", str(record.year)))
+        if record.volume:
+            fields.append(("volume", record.volume))
+        if record.issue:
+            fields.append(("number", record.issue))
+        if record.pages:
+            fields.append(("pages", re.sub(r"(?<!-)-(?!-)", "--", record.pages)))
         if record.doi:
             fields.append(("doi", record.doi))
-        body = ",\n".join(f"  {name} = {{{clean(value)}}}" for name, value in fields)
-        entries.append(f"@article{{{record.record_id},\n{body}\n}}")
+        if record.url:
+            fields.append(("url", record.url))
+        body = ",\n".join(
+            f"  {name} = {{{value if name == 'author' else _clean(value)}}}"
+            for name, value in fields
+        )
+        entries.append(f"@{kind}{{{record.record_id},\n{body}\n}}")
     return "\n\n".join(entries)
+
+
+def references_of(records: list[Record], cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The included studies as structured references. ``key`` is the BibTeX key and the
+    ``reference_key`` of each card of the study, so a card id leads to its title, authors and
+    source; a field the source did not give is absent."""
+    card_of = {c["record_id"]: c["card_id"] for c in cards}
+    out: list[dict[str, Any]] = []
+    for record in records:
+        reference: dict[str, Any] = {"key": record.record_id, "title": record.title}
+        if record.record_id in card_of:
+            reference["card_id"] = card_of[record.record_id]
+        if record.authors:
+            reference["authors"] = list(record.authors)
+        for name, value in (
+            ("year", record.year or None),
+            ("venue", record.venue),
+            ("volume", record.volume),
+            ("issue", record.issue),
+            ("pages", record.pages),
+            ("type", record.type),
+            ("doi", record.doi),
+            ("url", record.url),
+        ):
+            if value:
+                reference[name] = value
+        out.append(reference)
+    return out
+
+
+def chosen_gaps_of(ws: Workspace) -> list[dict[str, Any]]:
+    """The gaps the review chose, as code stored them: the cell, what a study on it would add
+    (the gap kind), why it stays open, the cards it rests on and the sentences that explain it."""
+    chosen = ws.get(gaps.SELECTED)
+    if not chosen:
+        return []
+    ranked = {g["id"]: g for g in (ws.get(gaps.CANDIDATES) or {}).get("ranked") or []}
+    explained = {a["gap_id"]: a for a in ws.get(gaps.ANATOMY) or []}
+    out: list[dict[str, Any]] = []
+    for gap_id in chosen["ids"]:
+        gap, anatomy = ranked.get(gap_id), explained.get(gap_id)
+        if gap is None and anatomy is None:
+            continue
+        entry: dict[str, Any] = {
+            "id": gap_id,
+            "chosen_by": chosen["by"],
+            "confirmed": bool(chosen["confirmed"]),
+        }
+        if gap is not None:
+            for name in ("exposure", "outcome", "label", "kind", "reasons", "studies", "card_ids"):
+                entry[name] = gap[name]
+            entry["certainty"] = gap.get("certainty")
+        if anatomy is not None:
+            entry["sentences"] = anatomy["sentences"]
+            entry["tags"] = anatomy.get("tags", [])
+        out.append(entry)
+    return out
 
 
 def _protocol_versions(ws: Workspace) -> list[dict[str, Any]]:
@@ -311,6 +410,14 @@ def review_restrictions(ws: Workspace) -> list[str]:
         )
     if unnamed:
         restrictions.append("Searched but not named in the protocol: " + ", ".join(unnamed) + ".")
+    designs = Counter(str(a["design"]) for a in ws.get("appraisals") or [])
+    if designs:
+        restrictions.append(
+            "Included studies by appraised design, to read against the protocol's inclusion "
+            "criteria: "
+            + ", ".join(f"{name} {count}" for name, count in sorted(designs.items()))
+            + "."
+        )
     restrictions.extend(agreement_restrictions(ws))
     return [*restrictions, *exposure_listing.record_lines(ws.get(EXPOSURE_LISTING) or [])]
 
@@ -325,6 +432,8 @@ def build_literature_base(ws: Workspace) -> LiteratureBase:
     records = ws.get("records") or []
     screening = ws.get("screening") or []
     included = {s["record_id"] for s in screening if s["include"]}
+    cards = [{**c, "reference_key": c["record_id"]} for c in cards_with_support(ws)]
+    cited = [Record.model_validate(r) for r in records if r["record_id"] in included]
     return LiteratureBase(
         id=LITERATURE_BASE_ID,
         version=1,
@@ -340,10 +449,12 @@ def build_literature_base(ws: Workspace) -> LiteratureBase:
         ).model_dump(mode="json"),
         screening=screening,
         screening_agreement=ws.get("kappa"),
-        evidence_cards=cards_with_support(ws),
+        evidence_cards=cards,
         appraisals=ws.get("appraisals") or [],
         evidence_map=_published_map(ws).model_dump(mode="json"),
-        bibtex=_bibtex([Record.model_validate(r) for r in records if r["record_id"] in included]),
+        bibtex=_bibtex(cited),
+        references=references_of(cited, cards),
+        chosen_gaps=chosen_gaps_of(ws),
     )
 
 

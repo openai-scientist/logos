@@ -337,7 +337,10 @@ def protocol_tools() -> list[HarnessTool]:
         "write_protocol",
         "Write the review protocol as a new version: question, PECO, exposure and outcome "
         "concepts (a label, up to two other terms, and dataset columns when a dataset is given), "
-        "inclusion and exclusion criteria and sources. Code composes the search strings from the "
+        "inclusion and exclusion criteria and sources. The screeners apply the criteria as "
+        "written: a study design the inclusion criteria do not name is excluded, so name every "
+        "design whose result bears on the relation (a trial of the exposure is evidence about "
+        "it even when the table at hand is observational). Code composes the search strings from the "
         "labels and terms of the concepts and returns them. After screening it is an amendment: "
         "leave out question, peco, inclusion, exclusion and year_min to keep them as they are; "
         "once it is locked, new terms or sources keep the screening done so far, and a change of "

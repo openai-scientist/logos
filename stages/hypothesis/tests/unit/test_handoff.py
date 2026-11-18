@@ -246,6 +246,52 @@ def test_the_published_map_states_that_the_review_is_restricted_and_which_source
     assert base.prisma_flow["identified_by_source"] == {"openalex": 4, "arxiv": 0}
 
 
+def test_a_reference_keeps_what_its_source_gave_and_its_card_points_to_it():
+    ws = workspace()
+    full = _record("p-1", "Alpha").model_copy(
+        update={
+            "authors": ["Ada Lovelace", "Alan Turing"],
+            "venue": "Journal of Work",
+            "volume": "12",
+            "issue": "3",
+            "pages": "101-110",
+            "type": "journal-article",
+            "url": "https://doi.org/10.1/p-1",
+        }
+    )
+    ws.put(
+        "records",
+        [full.model_dump(mode="json"), *[r.model_dump(mode="json") for r in RECORDS[1:]]],
+        Actor.code,
+    )
+    base = build_literature_base(ws)
+    first, second = base.references
+    assert first == {
+        "key": "p-1",
+        "title": "Alpha",
+        "card_id": "card-p-1",
+        "authors": ["Ada Lovelace", "Alan Turing"],
+        "year": 2020,
+        "venue": "Journal of Work",
+        "volume": "12",
+        "issue": "3",
+        "pages": "101-110",
+        "type": "journal-article",
+        "doi": "10.1/p-1",
+        "url": "https://doi.org/10.1/p-1",
+    }
+    # a source that gave nothing more adds nothing: no author, venue or type is made up
+    assert second == {"key": "p-2", "title": "Beta study", "card_id": "card-p-2", "doi": "10.1/p-2"}
+    assert {c["card_id"]: c["reference_key"] for c in base.evidence_cards} == {
+        "card-p-1": "p-1",
+        "card-p-2": "p-2",
+    }
+    assert (
+        "@article{p-1," in base.bibtex and "author = {Ada Lovelace and Alan Turing}" in base.bibtex
+    )
+    assert "pages = {101--110}" in base.bibtex and "@misc{p-2," in base.bibtex
+
+
 # -- hypothesis_set.json --------------------------------------------------------------------------
 
 

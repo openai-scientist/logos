@@ -68,6 +68,17 @@ Rules, all checked by code:
   example recovery), down when a fall is good (for example mortality), neither when it is neither.
 - exposure_column is the one column listed under the exposure concept in the task that measures
   exposure_text. Give null when no listed column does; never give a column that is not listed.
+- unit is the unit or scale of value as the abstract words it ("mm Hg", "per standard
+  deviation", "odds ratio"), copied word for word; null when the abstract states none.
+  result_population is the group this result is about when it is only a part of the study's
+  population ("girls", "adults over 60"), copied word for word; null when it is the whole study.
+- same_scale_as_table is true when value is in the unit of the table's column of this exposure and
+  the column of this outcome (the task lists their units), false when it is on another scale (a
+  percentage, a standardised or per-year change, a ratio, another unit), and null when there is no
+  value or the units give no ground. Never convert a value.
+- direction is read for the exposure as it rises or is present, never for its fall. When the
+  abstract words the exposure as a fall ("a decline of 1 session was associated with higher SBP"),
+  give the opposite direction ("negative": the outcome falls when the exposure rises).
 - value, ci_low and ci_high are numbers that appear in that effect's quote. If the quote says
   "decreased by 0.3", the value may be -0.3. Leave a number null when the abstract does not give it.
 - value is the effect itself, never a sample size, a year or a p-value. ci_low is not above
@@ -127,6 +138,11 @@ def _meaning_problems(effect: Effect, source: str, columns: Collection[str] | No
             problems.append(f"{label} is empty; copy the study's words for it from the abstract")
         elif not _found(text, source):
             problems.append(f"{label} {text[:80]!r} is not in the abstract word for word")
+    for label, text in (("unit", effect.unit), ("result_population", effect.result_population)):
+        if text is not None and not _found(text, source):
+            problems.append(f"{label} {text[:80]!r} is not in the abstract word for word")
+    if effect.same_scale_as_table is not None and effect.value is None:
+        problems.append("same_scale_as_table is set but the effect has no value; leave it null")
     if effect.kind is None:
         problems.append("kind is empty; use contrast, association or descriptive")
     if effect.outcome_good is None:
@@ -298,8 +314,29 @@ def _included_ids(ws: Workspace) -> list[str]:
     ]
 
 
-def _card_task(record: Record, protocol: Protocol, nonce: str) -> dict[str, Any]:
+def _column_units(ws: Workspace, protocol: Protocol) -> list[dict[str, str]]:
+    """The unit of each table column that measures a concept of the protocol, from the dictionary;
+    empty without a snapshot. The units let the extraction judge whether a quoted value is on the
+    table's scale."""
+    wanted = [
+        column
+        for group in (protocol.exposures, protocol.outcomes)
+        for concept in group
+        for column in concept.columns
+    ]
+    rows = {r["column"]: r for r in (ws.get("snapshot") or {}).get("dictionary") or []}
+    return [
+        {"column": column, "unit": str(rows[column].get("unit") or "")}
+        for column in dict.fromkeys(wanted)
+        if column in rows
+    ]
+
+
+def _card_task(
+    record: Record, protocol: Protocol, nonce: str, units: list[dict[str, str]] | None = None
+) -> dict[str, Any]:
     return {
+        **({"table_columns": units} if units else {}),
         "title": frame(record.title, nonce),
         "abstract": frame(record.abstract, nonce),
         "review_population": protocol.peco.population,
@@ -357,7 +394,12 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
             f"extract-{record_id}",
             role="stage",
             system=SYSTEM,
-            task=_card_task(record, protocol, nonce_for(ctx, f"extract-{record_id}")),
+            task=_card_task(
+                record,
+                protocol,
+                nonce_for(ctx, f"extract-{record_id}"),
+                _column_units(ws, protocol),
+            ),
             finish=Finish(CardDraft, check),
         )
         return result.reason if result.output is None else _build(card_id, record_id, result.output)

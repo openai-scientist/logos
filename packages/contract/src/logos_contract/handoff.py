@@ -172,6 +172,24 @@ class DatasetSnapshot(HandoffObject):
     #: The exploratory relations handed to the hypothesis stage; left out when empty for the same
     #: reason.
     leads: list[Lead] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: What the researcher said of where the data came from, part by part, with the reading
+    #: "not stated by the researcher" for each part they left out, and the limits that follow.
+    #: Left out when empty, for the same reason.
+    origin: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    #: A descriptive profile of each column, computed on the rows the profile names (never a
+    #: confirmation row). Left out when empty, for the same reason.
+    table_profile: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    #: The verdict of the table for the question, its reasons and who accepted it. Left out when
+    #: empty, for the same reason.
+    fitness_verdict: dict[str, Any] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
+    #: Marked columns whose mark nobody confirmed or denied: code's mark stands as an assumption.
+    #: Left out when empty, for the same reason.
+    sensitive_assumed: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: What each search of public data looked for and what it found. Left out when empty, for the
+    #: same reason.
+    public_search: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _known_fields(self) -> Self:
@@ -191,6 +209,18 @@ class LiteratureBase(HandoffObject):
     appraisals: list[dict[str, Any]] = Field(default_factory=list)
     evidence_map: dict[str, Any] = Field(default_factory=dict)
     bibtex: str = ""
+    #: The included studies as structured references: ``key`` is the BibTeX key and the
+    #: ``reference_key`` of its evidence card, ``card_id`` the card; ``authors``, ``venue``,
+    #: ``volume``, ``issue``, ``pages``, ``type`` and ``url`` appear only when the source gave
+    #: them. Left out when empty, so an object saved before the field existed keeps its hash.
+    references: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: The gaps the review chose to work on, as code knows them: the cell, the kind of gap, why it
+    #: stays open and the cards it rests on. Left out when empty, for the same reason.
+    chosen_gaps: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -517,6 +547,12 @@ class EvidenceBundle(HandoffObject):
     #: empty, so a bundle saved without them keeps the hash it had before the field existed.
     claim_acceptances: list[ClaimAcceptance] = Field(
         default_factory=list, exclude_if=lambda value: not value
+    )
+    #: A model's reading of each main result after the unseal, checked by code, in the shape of
+    #: the result package's ``results.interpretation``. It decides nothing. Left out when absent,
+    #: so a bundle saved without it keeps its hash.
+    interpretation: dict[str, Any] | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
 

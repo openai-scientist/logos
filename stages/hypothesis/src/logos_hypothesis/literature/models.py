@@ -128,6 +128,13 @@ class Paper:
     published: str = ""
     #: True when the source says the work is retracted; False when it says nothing.
     is_retracted: bool = False
+    #: What the source's own record says about where the work appeared; empty when it says
+    #: nothing. Nothing here is ever guessed.
+    volume: str = ""
+    issue: str = ""
+    pages: str = ""
+    #: The source's own publication type, as it words it (``journal-article``, ``preprint``).
+    pub_type: str = ""
 
     def is_published_by(self, cutoff: date) -> bool:
         """False when the paper is known to be dated after ``cutoff`` (the day itself counts as
@@ -176,6 +183,10 @@ class Paper:
             "cite_key": self.cite_key,
             "published": self.published,
             "is_retracted": self.is_retracted,
+            "volume": self.volume,
+            "issue": self.issue,
+            "pages": self.pages,
+            "pub_type": self.pub_type,
             "source_records": [r.to_dict() for r in self.source_records],
         }
 
@@ -213,6 +224,10 @@ class Paper:
             bib_key=str(data.get("cite_key", "")),
             published=str(data.get("published", "")),
             is_retracted=bool(data.get("is_retracted", False)),
+            volume=str(data.get("volume", "")),
+            issue=str(data.get("issue", "")),
+            pages=str(data.get("pages", "")),
+            pub_type=str(data.get("pub_type", "")),
         )
 
 

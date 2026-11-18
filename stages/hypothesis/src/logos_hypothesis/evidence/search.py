@@ -86,6 +86,7 @@ def build_prisma(
         excluded=len(excluded),
         included=len(screening) - len(excluded),
         excluded_by_reason=dict(Counter(s["reason"] for s in excluded if s.get("reason"))),
+        title_only=sum(1 for s in screening if s.get("title_only")),
         identified_by_source=by_source,
         not_screened=len(left_out),
         not_screened_by_reason=dict(Counter(NotScreenedReason(n["reason"]) for n in left_out)),
@@ -383,6 +384,13 @@ def _new_records(
                 doi=normalise_doi(paper.doi),
                 is_retracted=paper.is_retracted,
                 found_in_round=round_number,
+                authors=[a.name for a in paper.authors],
+                venue=paper.venue,
+                volume=paper.volume,
+                issue=paper.issue,
+                pages=paper.pages,
+                type=paper.pub_type,
+                url=paper.url,
             )
         )
     return added
